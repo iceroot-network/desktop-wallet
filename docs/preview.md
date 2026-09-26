@@ -19,3 +19,4 @@ The full IceRoot wallet provides the features below, following the rules in [Pro
 | Migrations | Shows migration records, warns that migration links are public and permanent, and uses a fresh account per migration | Demo shows one sample migration entry |
 | Networks | Mainnet and the public testnet, each with its own signing domain | The selector is a saved preference; nothing connects |
 
+[Back to the desktop wallet](../README.md)

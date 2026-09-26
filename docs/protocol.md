@@ -94,3 +94,4 @@ A transaction carries the sender address, nonce, fee (in ROOT), an optional memo
 - After 4 rounds (about 28 minutes) without new finality, the API reports "stalled" and wallets can warn; blocks and transactions continue. After 24 rounds (about 2.8 hours) without new finality, blocks carry no user transactions until finality resumes.
 - Assets can migrate in from other chains. A migration delivers the migrated asset only, never ROOT. The link between a source address and an IceRoot account is public and permanent, so the wallet warns the user and uses one fresh account per migration.
 
+[Back to the desktop wallet](../README.md)
