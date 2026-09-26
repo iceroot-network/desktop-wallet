@@ -20,6 +20,7 @@ import type { DemoData } from "./mockData";
 import { DemoOverview, DemoWallets, DemoAssets, DemoActivity, DemoGovernance, DemoReceive } from "./DemoPages";
 import { demoTransfer, demoVote } from "./demoSession";
 import type { DemoTransferEntry } from "./demoSession";
+import type { VoteEntry } from "./vote";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
 import { SendFlow } from "./SendFlow";
 import { WalletActionFlow } from "./WalletFlows";
@@ -162,9 +163,9 @@ export default function App() {
     const next = demoTransfer(demoData, selected.id, entries, memo);
     setDemoData(next.data); return next.result;
   }
-  function simulateVote(walletId: string, validatorId: string | null) {
+  function simulateVote(walletId: string, vote: VoteEntry[]) {
     if (!demoData) return;
-    setDemoData(demoVote(demoData, walletId, validatorId));
+    setDemoData(demoVote(demoData, walletId, vote));
   }
   function navigate(next: Page) { setBackgroundPreview(null); setAction(null); setPage(next); setSidebarOpen(false); setWalletMenu(false); setNetworkMenu(false); }
   function openSetup(initial: SetupStep = "choose") { setWalletMenu(false); setAction({ kind: "setup", initial }); }
@@ -194,7 +195,7 @@ export default function App() {
     if (demoProfile) {
       setDemoProfile(next);
       if (demoData && (change.kind === "saveContact" || change.kind === "removeContact")) setDemoData({ ...demoData, contacts: next.contacts });
-      if (demoData && change.kind === "addWallet") setDemoData({ ...demoData, wallets: [...demoData.wallets, { id: change.wallet.id, name: change.wallet.name, address: change.wallet.address || `DEMO-WALLET-${change.wallet.id}`, createdAt: change.wallet.createdAt, openingBalance: 0, balance: 0, assets: [], voteValidatorId: null }] });
+      if (demoData && change.kind === "addWallet") setDemoData({ ...demoData, wallets: [...demoData.wallets, { id: change.wallet.id, name: change.wallet.name, address: change.wallet.address || `DEMO-WALLET-${change.wallet.id}`, createdAt: change.wallet.createdAt, openingBalance: 0, balance: 0, assets: [], vote: [] }] });
       if (demoData && change.kind === "renameWallet") setDemoData({ ...demoData, wallets: demoData.wallets.map(wallet => wallet.id === change.id ? { ...wallet, name: change.name } : wallet) });
       if (demoData && change.kind === "removeWallet") setDemoData({ ...demoData, wallets: demoData.wallets.filter(wallet => wallet.id !== change.id) });
       return;
@@ -293,7 +294,7 @@ export default function App() {
           {page === "send" && <SendFlow selected={selected} contacts={state.contacts} privateMode={state.hideBalances} network={state.network} demoBalance={demoData?.wallets.find(wallet => wallet.id === selected?.id)?.balance} onTransfer={demoProfile ? simulateTransfer : undefined} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />}
           {page === "receive" && (demoProps ? <DemoReceive {...demoProps} /> : <Receive selected={selected} privateMode={state.hideBalances} onSetup={openSetup} onCopy={copy} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
-          {page === "governance" && (demoProps ? <DemoGovernance {...demoProps} votes={Object.fromEntries(demoProps.data.wallets.map(wallet => [wallet.id, wallet.voteValidatorId]))} onVote={simulateVote} /> : <Governance />)}
+          {page === "governance" && (demoProps ? <DemoGovernance {...demoProps} votes={Object.fromEntries(demoProps.data.wallets.map(wallet => [wallet.id, wallet.vote]))} onVote={simulateVote} /> : <Governance />)}
           {page === "settings" && <Settings state={state} demo={!!demoProfile} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile} />}
         </>}
       </div></main>

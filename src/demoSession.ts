@@ -1,10 +1,14 @@
 import type { DemoData, DemoTransaction } from "./mockData";
+import { sameVote, voteProblem } from "./vote";
+import type { VoteEntry } from "./vote";
 
 export type DemoTransferEntry = { recipient: string; amount: string };
 export type DemoTransferResult = { status: "confirmed" | "failed"; ids: string[]; fee: number; reason?: string };
 // ROOT has 18 decimals. Demo arithmetic runs on integer base units.
 const DECIMALS = 18;
 const ONE_ROOT = 10n ** 18n;
+/** Sample fee for a vote. Real fees are size-based and a vote pays no surcharge. */
+export const DEMO_VOTE_FEE = 0.1;
 const plain = (value: number) => {
   const text = String(value);
   return /e/i.test(text) ? value.toFixed(DECIMALS) : text;
@@ -44,12 +48,16 @@ export function demoTransfer(data: DemoData, walletId: string, entries: DemoTran
   return { data: { ...data, wallets, transactions: [...receipts, ...incoming, ...data.transactions] }, result: { status: failed ? "failed" : "confirmed", ids: receipts.map(tx => tx.id), fee: failed ? 0 : decimal(fee), ...(failed ? { reason: "This sample wallet does not have enough ROOT for the amount and demo fee." } : {}) } };
 }
 
-export function demoVote(data: DemoData, walletId: string, validatorId: string | null): DemoData {
+export function demoVote(data: DemoData, walletId: string, vote: VoteEntry[]): DemoData {
   const wallet = data.wallets.find(item => item.id === walletId);
-  const validator = data.validators.find(item => item.id === validatorId);
-  if (!wallet || (validatorId !== null && !validator)) throw new Error("Select a sample validator.");
-  if (wallet.voteValidatorId === validatorId) throw new Error(validatorId ? "This sample wallet already supports that validator." : "There is no demo vote to remove.");
-  if (wallet.balance < 1) throw new Error("This sample wallet needs 1 ROOT for the demo fee.");
-  const tx: DemoTransaction = { id: `DEMO-TX-${crypto.randomUUID()}`, walletId, kind: validatorId === null ? "unvote" : "vote", direction: "neutral", status: "confirmed", amount: 0, assetId: "root", fee: 1, timestamp: new Date().toISOString(), from: wallet.address, to: validator?.address ?? "DEMO-VALIDATOR-UNVOTE", memo: validator ? `Demo vote for ${validator.name}` : "Demo vote removed", blockHeight: Math.max(...data.transactions.map(tx => tx.blockHeight ?? 0)) + 1, ...(validatorId ? { validatorId } : {}) };
-  return { ...data, wallets: data.wallets.map(item => item.id === walletId ? { ...item, balance: decimal(units(item.balance) - ONE_ROOT), voteValidatorId: validatorId } : item), transactions: [tx, ...data.transactions] };
+  if (!wallet) throw new Error("Choose a sample wallet first.");
+  if (data.validators.some(validator => validator.address === wallet.address)) throw new Error("Validator accounts cannot vote.");
+  const problem = voteProblem(vote, new Set(data.validators.map(validator => validator.id)));
+  if (problem) throw new Error(problem);
+  if (!vote.length && !wallet.vote.length) throw new Error("There is no demo vote to remove.");
+  if (sameVote(wallet.vote, vote)) throw new Error("This sample wallet already has that vote.");
+  const fee = units(DEMO_VOTE_FEE);
+  if (units(wallet.balance) < fee) throw new Error(`This sample wallet needs ${DEMO_VOTE_FEE} ROOT for the demo fee.`);
+  const tx: DemoTransaction = { id: `DEMO-TX-${crypto.randomUUID()}`, walletId, kind: vote.length ? "vote" : "unvote", direction: "neutral", status: "confirmed", amount: 0, assetId: "root", fee: DEMO_VOTE_FEE, timestamp: new Date().toISOString(), from: wallet.address, to: null, memo: vote.length ? `Demo vote for ${vote.length} validators` : "Demo vote removed", blockHeight: Math.max(...data.transactions.map(tx => tx.blockHeight ?? 0)) + 1, ...(vote.length ? { validatorCount: vote.length } : {}) };
+  return { ...data, wallets: data.wallets.map(item => item.id === walletId ? { ...item, balance: decimal(units(item.balance) - fee), vote } : item), transactions: [tx, ...data.transactions] };
 }
