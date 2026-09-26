@@ -11,7 +11,7 @@ const ONE_ROOT = 10n ** 18n;
 export const MAX_TRANSFER_RECIPIENTS = 256;
 export const MAX_MEMO_BYTES = 255;
 export const memoBytes = (memo: string) => new TextEncoder().encode(memo).length;
-/** Sample fee for a vote. Real fees are size-based and a vote pays no surcharge. */
+/** Sample fee for a vote. A real fee is size-based, and the wallet reads its inputs from the node. */
 export const DEMO_VOTE_FEE = 0.1;
 const plain = (value: number) => {
   const text = String(value);
