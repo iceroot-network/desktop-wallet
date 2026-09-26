@@ -36,3 +36,7 @@ See the [protocol reference](docs/protocol.md) and [full-wallet capability compa
 The React interface lives in `src/`; Tauri commands and platform configuration are in `src-tauri/`. Application fonts and artwork are bundled locally. Font licenses are in `public/licenses/`.
 
 [Contributing](https://github.com/iceroot-network/.github/blob/prod/CONTRIBUTING.md). Work on `dev`. Production changes reach `prod` through a reviewed `dev` → `prod` pull request.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
