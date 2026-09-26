@@ -10,8 +10,9 @@ The full IceRoot wallet provides the features below, following the rules in [Pro
 | Receive address | Shows the account's Bech32m address | No address is derived and no QR code is shown; watch references are unvalidated strings |
 | Balances and history | Per-asset balances and history from the node API | Not connected; the demo profile reads a local JSON fixture |
 | Transfers | Signs and broadcasts a transfer of one asset to 1 to 256 recipients, with an optional memo and a fee in ROOT | Drafts transfers through Details, Review and Result; nothing is signed or sent |
-| Voting | Signs votes that assign the account's ROOT vote weight to validators | Demo only, against a sample validator directory |
-| Validator registration and resignation | Registration with the 75 ROOT surcharge; resignation and its revoke | Not provided |
+| Voting | Signs votes that split the account's ROOT vote weight across 20 to 53 validators, at most 5% to each, with automatic filling (Diverse, Best sharing, Random or Manual) and each validator's sharing score | Demo only, against a sample validator directory; a demo vote names 20 to 53 validators and splits evenly |
+| Validator registration and resignation | Registration with the 250 ROOT surcharge; resignation and its revoke | Not provided |
+| Names, swaps and time locks | Sends to names, always showing the address next to the name; hash time-locked swap flows; claims time-locked entries | Not provided |
 | Second key, key rotation, native multisig | Registers a second key, rotates keys while keeping the address, converts an account to M-of-N | Not provided |
 | Burn | A burn option for any asset | Not provided |
 | Asset details | Ledger facts from the node; issuer claims shown only when their hash matches the chain; verified badges; unknown assets collapsed with a warning and a **hide unknown assets** switch | Demo shows three sample assets |
