@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Local tooling and private configuration
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+coverage/

@@ -1,0 +1,453 @@
+{
+  "schemaVersion": 1,
+  "network": "testnet",
+  "snapshotAt": "2026-09-25T15:30:00Z",
+  "historyStartsAt": "2026-09-20T00:00:00Z",
+  "wallets": [
+    {
+      "id": "everyday",
+      "name": "Everyday",
+      "address": "DEMO-TESTNET-EVERYDAY-001",
+      "balance": 12480.35,
+      "assets": [
+        {
+          "assetId": "aurora",
+          "balance": 1000,
+          "openingBalance": 0
+        },
+        {
+          "assetId": "moss",
+          "balance": 3200,
+          "openingBalance": 0
+        }
+      ],
+      "voteValidatorId": "northstar",
+      "createdAt": "2026-09-01T10:00:00Z",
+      "openingBalance": 11657.95
+    },
+    {
+      "id": "reserve",
+      "name": "Reserve",
+      "address": "DEMO-TESTNET-RESERVE-002",
+      "balance": 38200,
+      "assets": [
+        {
+          "assetId": "moss",
+          "balance": 12500,
+          "openingBalance": 12500
+        }
+      ],
+      "voteValidatorId": "permafrost",
+      "createdAt": "2026-09-01T10:10:00Z",
+      "openingBalance": 37501.1
+    },
+    {
+      "id": "studio",
+      "name": "Studio",
+      "address": "DEMO-TESTNET-STUDIO-003",
+      "balance": 965.8,
+      "assets": [
+        {
+          "assetId": "aurora",
+          "balance": 480,
+          "openingBalance": 500
+        }
+      ],
+      "voteValidatorId": "glacier",
+      "createdAt": "2026-09-03T11:00:00Z",
+      "openingBalance": 889.0
+    }
+  ],
+  "assets": [
+    {
+      "id": "root",
+      "name": "IceRoot",
+      "symbol": "ROOT",
+      "decimals": 18,
+      "color": "ice",
+      "description": "The native asset of the IceRoot demo network.",
+      "reference": "DEMO-ASSET-ROOT"
+    },
+    {
+      "id": "aurora",
+      "name": "Aurora",
+      "symbol": "AUR",
+      "decimals": 4,
+      "color": "lilac",
+      "description": "A sample community asset with a migration history.",
+      "reference": "DEMO-ASSET-AURORA"
+    },
+    {
+      "id": "moss",
+      "name": "Moss Collective",
+      "symbol": "MOSS",
+      "decimals": 2,
+      "color": "moss",
+      "description": "A sample project asset held across two wallets.",
+      "reference": "DEMO-ASSET-MOSS"
+    }
+  ],
+  "transactions": [
+    {
+      "id": "DEMO-TX-0001",
+      "walletId": "everyday",
+      "kind": "transfer",
+      "direction": "incoming",
+      "status": "pending",
+      "amount": 125,
+      "assetId": "root",
+      "fee": 0,
+      "timestamp": "2026-09-25T15:20:00Z",
+      "from": "DEMO-CONTACT-ROWAN-001",
+      "to": "DEMO-TESTNET-EVERYDAY-001",
+      "memo": "Awaiting a demo confirmation",
+      "blockHeight": null
+    },
+    {
+      "id": "DEMO-TX-0016",
+      "walletId": "everyday",
+      "kind": "transfer",
+      "direction": "incoming",
+      "status": "confirmed",
+      "amount": 250,
+      "assetId": "root",
+      "fee": 0,
+      "timestamp": "2026-09-25T14:20:00Z",
+      "from": "DEMO-CONTACT-ROWAN-001",
+      "to": "DEMO-TESTNET-EVERYDAY-001",
+      "memo": "September contribution",
+      "blockHeight": 20416
+    },
+    {
+      "id": "DEMO-TX-0015",
+      "walletId": "everyday",
+      "kind": "vote",
+      "direction": "neutral",
+      "status": "confirmed",
+      "amount": 0,
+      "assetId": "root",
+      "fee": 1,
+      "timestamp": "2026-09-25T13:20:00Z",
+      "from": "DEMO-TESTNET-EVERYDAY-001",
+      "to": "DEMO-VALIDATOR-NORTHSTAR",
+      "memo": "Support Northstar",
+      "blockHeight": 20415,
+      "validatorId": "northstar"
+    },
+    {
+      "id": "DEMO-TX-0014",
+      "walletId": "studio",
+      "kind": "transfer",
+      "direction": "outgoing",
+      "status": "confirmed",
+      "amount": 20,
+      "assetId": "aurora",
+      "fee": 0.1,
+      "timestamp": "2026-09-25T12:20:00Z",
+      "from": "DEMO-TESTNET-STUDIO-003",
+      "to": "DEMO-CONTACT-FERN-003",
+      "memo": "Design session",
+      "blockHeight": 20414
+    },
+    {
+      "id": "DEMO-TX-0013",
+      "walletId": "everyday",
+      "kind": "transfer",
+      "direction": "outgoing",
+      "status": "confirmed",
+      "amount": 75.5,
+      "assetId": "root",
+      "fee": 0.1,
+      "timestamp": "2026-09-25T11:20:00Z",
+      "from": "DEMO-TESTNET-EVERYDAY-001",
+      "to": "DEMO-CONTACT-ALPINE-002",
+      "memo": "Shared studio supplies",
+      "blockHeight": 20413
+    },
+    {
+      "id": "DEMO-TX-0012",
+      "walletId": "reserve",
+      "kind": "transfer",
+      "direction": "incoming",
+      "status": "confirmed",
+      "amount": 1200,
+      "assetId": "root",
+      "fee": 0,
+      "timestamp": "2026-09-24T16:20:00Z",
+      "from": "DEMO-CONTACT-ROWAN-001",
+      "to": "DEMO-TESTNET-RESERVE-002",
+      "memo": "Monthly reserve",
+      "blockHeight": 20412
+    },
+    {
+      "id": "DEMO-TX-0011",
+      "walletId": "everyday",
+      "kind": "migration",
+      "direction": "incoming",
+      "status": "confirmed",
+      "amount": 800,
+      "assetId": "aurora",
+      "fee": 1,
+      "timestamp": "2026-09-24T14:20:00Z",
+      "from": "DEMO-CONTACT-ROWAN-001",
+      "to": "DEMO-TESTNET-EVERYDAY-001",
+      "memo": "Aurora asset migration",
+      "blockHeight": 20411
+    },
+    {
+      "id": "DEMO-TX-0010",
+      "walletId": "studio",
+      "kind": "transfer",
+      "direction": "outgoing",
+      "status": "confirmed",
+      "amount": 42,
+      "assetId": "root",
+      "fee": 0.1,
+      "timestamp": "2026-09-24T11:20:00Z",
+      "from": "DEMO-TESTNET-STUDIO-003",
+      "to": "DEMO-CONTACT-ALPINE-002",
+      "memo": "Workspace contribution",
+      "blockHeight": 20410
+    },
+    {
+      "id": "DEMO-TX-0009",
+      "walletId": "everyday",
+      "kind": "transfer",
+      "direction": "outgoing",
+      "status": "failed",
+      "amount": 200,
+      "assetId": "root",
+      "fee": 0,
+      "timestamp": "2026-09-23T17:20:00Z",
+      "from": "DEMO-TESTNET-EVERYDAY-001",
+      "to": "DEMO-CONTACT-ROWAN-001",
+      "memo": "Demo failure \u00b7 no funds moved",
+      "blockHeight": null
+    },
+    {
+      "id": "DEMO-TX-0008",
+      "walletId": "everyday",
+      "kind": "transfer",
+      "direction": "incoming",
+      "status": "confirmed",
+      "amount": 650,
+      "assetId": "root",
+      "fee": 0,
+      "timestamp": "2026-09-23T13:20:00Z",
+      "from": "DEMO-CONTACT-ROWAN-001",
+      "to": "DEMO-TESTNET-EVERYDAY-001",
+      "memo": "Project milestone",
+      "blockHeight": 20408
+    },
+    {
+      "id": "DEMO-TX-0007",
+      "walletId": "reserve",
+      "kind": "vote",
+      "direction": "neutral",
+      "status": "confirmed",
+      "amount": 0,
+      "assetId": "root",
+      "fee": 1,
+      "timestamp": "2026-09-22T15:20:00Z",
+      "from": "DEMO-TESTNET-RESERVE-002",
+      "to": "DEMO-VALIDATOR-PERMAFROST",
+      "memo": "Support Permafrost",
+      "blockHeight": 20407,
+      "validatorId": "permafrost"
+    },
+    {
+      "id": "DEMO-TX-0006",
+      "walletId": "studio",
+      "kind": "transfer",
+      "direction": "incoming",
+      "status": "confirmed",
+      "amount": 120,
+      "assetId": "root",
+      "fee": 0,
+      "timestamp": "2026-09-22T12:20:00Z",
+      "from": "DEMO-CONTACT-ROWAN-001",
+      "to": "DEMO-TESTNET-STUDIO-003",
+      "memo": "Design contribution",
+      "blockHeight": 20406
+    },
+    {
+      "id": "DEMO-TX-0005",
+      "walletId": "everyday",
+      "kind": "transfer",
+      "direction": "incoming",
+      "status": "confirmed",
+      "amount": 200,
+      "assetId": "aurora",
+      "fee": 0,
+      "timestamp": "2026-09-21T16:20:00Z",
+      "from": "DEMO-CONTACT-ROWAN-001",
+      "to": "DEMO-TESTNET-EVERYDAY-001",
+      "memo": "Community allocation",
+      "blockHeight": 20405
+    },
+    {
+      "id": "DEMO-TX-0004",
+      "walletId": "reserve",
+      "kind": "transfer",
+      "direction": "outgoing",
+      "status": "confirmed",
+      "amount": 500,
+      "assetId": "root",
+      "fee": 0.1,
+      "timestamp": "2026-09-21T13:20:00Z",
+      "from": "DEMO-TESTNET-RESERVE-002",
+      "to": "DEMO-CONTACT-FERN-003",
+      "memo": "Community grant",
+      "blockHeight": 20404
+    },
+    {
+      "id": "DEMO-TX-0003",
+      "walletId": "everyday",
+      "kind": "transfer",
+      "direction": "incoming",
+      "status": "confirmed",
+      "amount": 3200,
+      "assetId": "moss",
+      "fee": 0,
+      "timestamp": "2026-09-20T15:20:00Z",
+      "from": "DEMO-CONTACT-ROWAN-001",
+      "to": "DEMO-TESTNET-EVERYDAY-001",
+      "memo": "Moss Collective allocation",
+      "blockHeight": 20403
+    },
+    {
+      "id": "DEMO-TX-0002",
+      "walletId": "studio",
+      "kind": "vote",
+      "direction": "neutral",
+      "status": "confirmed",
+      "amount": 0,
+      "assetId": "root",
+      "fee": 1,
+      "timestamp": "2026-09-20T12:20:00Z",
+      "from": "DEMO-TESTNET-STUDIO-003",
+      "to": "DEMO-VALIDATOR-GLACIER",
+      "memo": "Support Glacier",
+      "blockHeight": 20402,
+      "validatorId": "glacier"
+    }
+  ],
+  "validators": [
+    {
+      "id": "northstar",
+      "name": "Northstar",
+      "tagline": "A steady point in the network.",
+      "rank": 1,
+      "uptime": 99.98,
+      "votingBalance": 8204000,
+      "validatedBlocks": 28406,
+      "status": "active",
+      "color": "ice",
+      "address": "DEMO-VALIDATOR-NORTHSTAR"
+    },
+    {
+      "id": "permafrost",
+      "name": "Permafrost",
+      "tagline": "Built for the long run.",
+      "rank": 2,
+      "uptime": 99.95,
+      "votingBalance": 7890000,
+      "validatedBlocks": 27986,
+      "status": "active",
+      "color": "lilac",
+      "address": "DEMO-VALIDATOR-PERMAFROST"
+    },
+    {
+      "id": "glacier",
+      "name": "Glacier",
+      "tagline": "Independent. Carefully operated.",
+      "rank": 3,
+      "uptime": 99.92,
+      "votingBalance": 7125000,
+      "validatedBlocks": 25600,
+      "status": "active",
+      "color": "ice",
+      "address": "DEMO-VALIDATOR-GLACIER"
+    },
+    {
+      "id": "blue-spruce",
+      "name": "Blue Spruce",
+      "tagline": "Community at its roots.",
+      "rank": 4,
+      "uptime": 99.89,
+      "votingBalance": 6840000,
+      "validatedBlocks": 24012,
+      "status": "active",
+      "color": "moss",
+      "address": "DEMO-VALIDATOR-BLUE-SPRUCE"
+    },
+    {
+      "id": "icefield",
+      "name": "Icefield",
+      "tagline": "Clear signals. Consistent validation.",
+      "rank": 5,
+      "uptime": 99.96,
+      "votingBalance": 6518000,
+      "validatedBlocks": 23240,
+      "status": "active",
+      "color": "ice",
+      "address": "DEMO-VALIDATOR-ICEFIELD"
+    },
+    {
+      "id": "rime",
+      "name": "Rime",
+      "tagline": "Small footprint, strong participation.",
+      "rank": 6,
+      "uptime": 99.81,
+      "votingBalance": 5981000,
+      "validatedBlocks": 22104,
+      "status": "active",
+      "color": "lilac",
+      "address": "DEMO-VALIDATOR-RIME"
+    },
+    {
+      "id": "boreal",
+      "name": "Boreal",
+      "tagline": "A northern perspective.",
+      "rank": 7,
+      "uptime": 99.87,
+      "votingBalance": 5425000,
+      "validatedBlocks": 21782,
+      "status": "active",
+      "color": "moss",
+      "address": "DEMO-VALIDATOR-BOREAL"
+    },
+    {
+      "id": "snowcap",
+      "name": "Snowcap",
+      "tagline": "Ready for the next round.",
+      "rank": 8,
+      "uptime": 99.9,
+      "votingBalance": 3812000,
+      "validatedBlocks": 18940,
+      "status": "standby",
+      "color": "ice",
+      "address": "DEMO-VALIDATOR-SNOWCAP"
+    }
+  ],
+  "contacts": [
+    {
+      "id": "demo-contact-rowan",
+      "name": "Rowan",
+      "address": "DEMO-CONTACT-ROWAN-001",
+      "note": "Community contributions"
+    },
+    {
+      "id": "demo-contact-alpine",
+      "name": "Alpine Studio",
+      "address": "DEMO-CONTACT-ALPINE-002",
+      "note": "Shared workspace"
+    },
+    {
+      "id": "demo-contact-fern",
+      "name": "Fern",
+      "address": "DEMO-CONTACT-FERN-003",
+      "note": "Design collaborator"
+    }
+  ]
+}

@@ -1,0 +1,150 @@
+/* Quiet, code-native scenery on the frame, never on top of the wallet cards. */
+.app-shell:has(> .wallet-backdrop) { position: relative; isolation: isolate; }
+.wallet-backdrop { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; user-select: none; color: #80cee0; background: radial-gradient(ellipse at 80% -12%, #16435648, transparent 51%), radial-gradient(ellipse at -8% 100%, #102f3f40, transparent 46%), #07121b; animation: backdrop-reveal .4s ease-out both; }
+.backdrop-artwork { display: block; height: 100%; width: 100%; }
+.backdrop-artwork path, .backdrop-artwork circle { vector-effect: non-scaling-stroke; }
+.backdrop-branches { stroke: currentColor; stroke-width: .85; opacity: .16; stroke-linecap: round; stroke-linejoin: round; }
+.backdrop-root-tips { fill: currentColor; stroke: none; opacity: .65; }
+.backdrop-facets { fill: currentColor; fill-opacity: .025; stroke: currentColor; stroke-width: .8; stroke-opacity: .14; }
+.backdrop-glacier-ridge { stroke: currentColor; stroke-width: .85; opacity: .16; stroke-linejoin: round; }
+.backdrop-glacier-faces { fill: currentColor; opacity: .025; }
+.backdrop-secondary-lines { stroke: currentColor; stroke-width: .65; opacity: .08; }
+.backdrop-contours { stroke: currentColor; stroke-width: .75; opacity: .11; stroke-linecap: round; }
+.backdrop-constellations { stroke: currentColor; stroke-width: .65; opacity: .12; }
+.backdrop-stars { fill: currentColor; opacity: .3; }
+.backdrop-star-glints { stroke: currentColor; stroke-width: .7; opacity: .3; }
+.backdrop-crystal-lines { stroke: currentColor; stroke-width: .8; opacity: .14; stroke-linejoin: round; }
+.backdrop-crystal-faces { fill: currentColor; opacity: .026; }
+.wallet-backdrop-plain { background: #07121b; }
+[data-theme="light"] .wallet-backdrop .backdrop-artwork { opacity: .65; }
+.profile-flow-screen[data-theme="light"] > .wallet-backdrop { color: #3b7b90; background: radial-gradient(ellipse at 80% -12%, #b9dbe95c, transparent 51%), #dce7eb; }
+.profile-flow-screen[data-theme="light"] > .wallet-backdrop-plain { background: #dce7eb; }
+
+/* Motion is opt-in and entirely native SVG/CSS: no frame-by-frame JavaScript. */
+.backdrop-root-flow { fill: none; stroke: currentColor; stroke-linecap: round; }
+.backdrop-root-flow path { opacity: 0; }
+.root-flow-halo { stroke-width: 6; stroke-dasharray: 2.6 97.4; }
+.root-flow-point { stroke-width: 1.8; stroke-dasharray: .35 99.65; }
+.backdrop-contour-ribbons { fill: none; stroke: currentColor; stroke-width: 44; opacity: .022; stroke-linecap: round; }
+.backdrop-contour-ribbons path { transform-origin: 50% 50%; }
+.backdrop-meteor { opacity: 0; }
+.backdrop-meteor-origin { opacity: .55; }
+.wallet-backdrop[data-motion="false"] * { animation-play-state: paused !important; }
+.background-motion-control { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
+.background-motion-control > div { display: grid; gap: 6px; }
+.background-motion-control > div > span { color: var(--text); font-size: 12px; font-weight: 500; }
+.background-motion-control small { color: var(--muted); font-size: 10px; line-height: 1.5; }
+.settings-panel > .background-motion-control { margin: 0 26px 24px; }
+.profile-appearance-section > .background-motion-control { margin-top: 20px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .has-background-motion .root-flow-point { animation: root-flow-point var(--root-duration, 22s) linear var(--root-delay, -4s) infinite; }
+  .has-background-motion .root-flow-halo { animation: root-flow-halo var(--root-duration, 22s) linear var(--root-delay, -4s) infinite; }
+  .has-background-motion .backdrop-contours { transform-origin: 50% 50%; animation: contour-drift 38s ease-in-out -12s infinite alternate; }
+  .has-background-motion .contour-ribbon-a { animation: contour-ribbon 32s ease-in-out -7s infinite alternate; }
+  .has-background-motion .contour-ribbon-b { animation: contour-ribbon 43s ease-in-out -26s infinite alternate-reverse; }
+  .has-background-motion .backdrop-star { animation: star-twinkle 11s ease-in-out -5s infinite; }
+  .has-background-motion .backdrop-stardust { animation: stardust-twinkle 17s ease-in-out -8s infinite; }
+  .has-background-motion .backdrop-stars > circle:nth-child(3n) { animation-duration: 14s; animation-delay: -9s; }
+  .has-background-motion .backdrop-stars > circle:nth-child(3n + 1) { animation-duration: 19s; animation-delay: -2s; }
+  .has-background-motion .backdrop-stars > circle:nth-child(4n) { animation-duration: 23s; animation-delay: -17s; }
+  .has-background-motion .backdrop-star-glints { animation: star-glint 19s ease-in-out -9s infinite; }
+  .has-background-motion .meteor-a { animation: shooting-star 37s linear -8s infinite; }
+  .has-background-motion .meteor-b { animation: shooting-star 53s linear -29s infinite; }
+  .has-background-motion .backdrop-glacier-faces { animation: ice-breathe 23s ease-in-out -7s infinite; }
+  .has-background-motion .backdrop-glacier-ridge { animation: ice-edge-shimmer 29s ease-in-out -16s infinite; }
+  .has-background-motion .backdrop-crystal-faces { animation: ice-breathe 27s ease-in-out -15s infinite; }
+  .has-background-motion .backdrop-crystal-lines { animation: ice-edge-shimmer 31s ease-in-out -4s infinite; }
+}
+
+@keyframes root-flow-point {
+  0% { stroke-dashoffset: 100; opacity: 0; }
+  10% { opacity: .42; }
+  74% { opacity: .3; }
+  100% { stroke-dashoffset: 0; opacity: 0; }
+}
+@keyframes root-flow-halo {
+  0% { stroke-dashoffset: 100; opacity: 0; }
+  10% { opacity: .045; }
+  74% { opacity: .025; }
+  100% { stroke-dashoffset: 0; opacity: 0; }
+}
+@keyframes contour-drift {
+  from { transform: translate(-12px, -9px) skewX(-.7deg); opacity: .09; }
+  to { transform: translate(13px, 17px) skewX(.8deg); opacity: .15; }
+}
+@keyframes contour-ribbon {
+  from { transform: translate(-25px, -14px) scale(1.015); }
+  to { transform: translate(20px, 29px) scale(.985); }
+}
+@keyframes star-twinkle {
+  0%, 100% { opacity: .44; }
+  37% { opacity: 1; }
+  68% { opacity: .59; }
+}
+@keyframes stardust-twinkle {
+  0%, 100% { opacity: .17; }
+  42% { opacity: .6; }
+  74% { opacity: .3; }
+}
+@keyframes star-glint {
+  0%, 100% { opacity: .12; }
+  46% { opacity: .32; }
+  71% { opacity: .2; }
+}
+@keyframes shooting-star {
+  0%, 70% { transform: translate(0, 0); opacity: 0; }
+  70.4% { opacity: .72; }
+  72.1% { opacity: .3; }
+  73%, 100% { transform: translate(255px, -89px); opacity: 0; }
+}
+@keyframes ice-breathe {
+  0%, 100% { opacity: .019; }
+  48% { opacity: .047; }
+}
+@keyframes ice-edge-shimmer {
+  0%, 100% { opacity: .11; }
+  46% { opacity: .2; }
+  73% { opacity: .14; }
+}
+
+/* Native radio controls keep the small visual picker fully keyboard usable. */
+.background-picker { display: block; container-type: inline-size; padding: 0; margin: 0; border: 0; min-width: 0; }
+.background-picker-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.background-picker > legend { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.background-choice { position: relative; display: flex; flex-direction: column; gap: 9px; min-width: 0; cursor: pointer; padding: 0; }
+.background-choice > input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; padding: 0; margin: 0; opacity: 0; cursor: pointer; }
+.background-choice-preview { position: relative; display: block; overflow: hidden; aspect-ratio: 2.15; width: 100%; border: 1px solid var(--border); border-radius: 11px; background: radial-gradient(ellipse at 75% -5%, #173d4e80, transparent 72%), #091924; color: #88cfdf; transition: border-color .18s, box-shadow .18s; }
+.background-choice-preview-plain { background: #091924; }
+.background-preview-art { display: block; height: 100%; width: 100%; }
+.background-preview-art path, .background-preview-art circle { vector-effect: non-scaling-stroke; }
+.background-preview-art .preview-lines { stroke: currentColor; stroke-width: .75; opacity: .48; stroke-linecap: round; stroke-linejoin: round; }
+.background-preview-art .preview-fill { fill: currentColor; opacity: .09; }
+.background-preview-art .preview-fill.faint { opacity: .045; }
+.background-preview-art .preview-points { fill: currentColor; opacity: .8; }
+.background-choice-label { color: var(--muted); font-size: 11px; font-weight: 500; line-height: 1.3; padding-left: 2px; }
+.background-choice:hover .background-choice-preview { border-color: var(--accent-border); }
+.background-choice.selected .background-choice-preview { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.background-choice.selected .background-choice-label { color: var(--text); }
+.background-choice > input:focus-visible + .background-choice-preview { outline: 2px solid var(--accent); outline-offset: 4px; }
+.background-choice-check { position: absolute; top: 8px; right: 8px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: #a5e5f1; color: #102c37; box-shadow: 0 1px 7px #06151c33; }
+@keyframes backdrop-reveal { from { opacity: 0; } to { opacity: 1; } }
+@media (max-width: 700px) {
+  .wallet-backdrop .backdrop-artwork { width: 145%; margin-left: -22.5%; }
+  .background-picker-options { gap: 12px 10px; }
+  .background-choice-preview { aspect-ratio: 1.65; }
+  .background-choice-label { font-size: 10px; }
+  .background-choice-check { top: 6px; right: 6px; width: 17px; height: 17px; }
+}
+@container (min-width: 540px) {
+  .background-picker-options { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container (max-width: 330px) {
+  .background-picker-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .background-choice-preview { aspect-ratio: 2; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wallet-backdrop { animation: none; }
+  .wallet-backdrop * { animation: none !important; transition: none !important; }
+  .background-choice-preview { transition: none; }
+}
