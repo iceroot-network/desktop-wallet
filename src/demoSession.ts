@@ -7,6 +7,10 @@ export type DemoTransferResult = { status: "confirmed" | "failed"; ids: string[]
 // ROOT has 18 decimals. Demo arithmetic runs on integer base units.
 const DECIMALS = 18;
 const ONE_ROOT = 10n ** 18n;
+/** One transfer pays 1 to 256 recipients, and its memo holds at most 255 bytes of UTF-8. */
+export const MAX_TRANSFER_RECIPIENTS = 256;
+export const MAX_MEMO_BYTES = 255;
+export const memoBytes = (memo: string) => new TextEncoder().encode(memo).length;
 /** Sample fee for a vote. Real fees are size-based and a vote pays no surcharge. */
 export const DEMO_VOTE_FEE = 0.1;
 const plain = (value: number) => {
@@ -23,6 +27,8 @@ const decimal = (value: bigint) => Number(`${value / ONE_ROOT}.${(value % ONE_RO
 export function demoTransfer(data: DemoData, walletId: string, entries: DemoTransferEntry[], memo: string): { data: DemoData; result: DemoTransferResult } {
   const wallet = data.wallets.find(item => item.id === walletId);
   if (!wallet) throw new Error("Choose a sample wallet first.");
+  if (entries.length > MAX_TRANSFER_RECIPIENTS) throw new Error(`A transfer pays at most ${MAX_TRANSFER_RECIPIENTS} recipients.`);
+  if (memoBytes(memo) > MAX_MEMO_BYTES) throw new Error(`A memo holds at most ${MAX_MEMO_BYTES} bytes.`);
   if (!entries.length || entries.some(item => !/^\d+(?:\.\d{1,18})?$/.test(item.amount) || item.amount.length > 40 || units(item.amount) <= 0n || !/^DEMO-[A-Za-z0-9-]+$/.test(item.recipient))) throw new Error("Use a demo address and an amount with up to 18 decimal places.");
   const amounts = entries.map(item => units(item.amount));
   const fee = ONE_ROOT / 10n * BigInt(entries.length);
