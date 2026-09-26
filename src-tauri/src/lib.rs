@@ -473,7 +473,7 @@ mod tests {
 
     #[test]
     fn migrates_named_v1_without_changing_original_file() {
-        let legacy = r#"{"version":1,"profileName":"IceRoot Operator","network":"testnet","theme":"dark","currency":"EUR","hideBalances":true,"selectedWalletId":"w1","profiles":[{"id":"w1","name":"Watch","kind":"watch","address":"ice1abc123","createdAt":"2026-09-20T00:00:00.000Z"}],"contacts":[{"id":"c1","name":"Alex","address":"ice1friend","note":"colleague"}]}"#;
+        let legacy = r#"{"version":1,"profileName":"IceRoot Operator","network":"testnet","theme":"dark","currency":"EUR","hideBalances":true,"selectedWalletId":"w1","profiles":[{"id":"w1","name":"Watch","kind":"watch","address":"tice1abc123","createdAt":"2026-09-20T00:00:00.000Z"}],"contacts":[{"id":"c1","name":"Alex","address":"tice1friend","note":"colleague"}]}"#;
         let mut file = tempfile::NamedTempFile::new().expect("temporary file");
         file.write_all(legacy.as_bytes()).expect("write v1 fixture");
         let state = read_state(file.path()).expect("v1 state should migrate in memory");
@@ -551,7 +551,7 @@ mod tests {
 
     #[test]
     fn old_v2_profiles_gain_default_appearance_without_changing_the_file() {
-        let old = r#"{"version":2,"theme":"dark","userProfiles":[{"id":"p1","name":"Operator","createdAt":"2026-09-25T00:00:00.000Z","network":"testnet","currency":"EUR","hideBalances":true,"selectedWalletId":"w1","wallets":[{"id":"w1","name":"Watch","kind":"watch","address":"ice1reference","createdAt":"2026-09-20T00:00:00.000Z"}],"contacts":[{"id":"c1","name":"Alex","address":"ice1friend","note":"Keep me"}]}]}"#;
+        let old = r#"{"version":2,"theme":"dark","userProfiles":[{"id":"p1","name":"Operator","createdAt":"2026-09-25T00:00:00.000Z","network":"testnet","currency":"EUR","hideBalances":true,"selectedWalletId":"w1","wallets":[{"id":"w1","name":"Watch","kind":"watch","address":"tice1reference","createdAt":"2026-09-20T00:00:00.000Z"}],"contacts":[{"id":"c1","name":"Alex","address":"tice1friend","note":"Keep me"}]}]}"#;
         let mut file = tempfile::NamedTempFile::new().expect("temporary file");
         file.write_all(old.as_bytes()).expect("write old v2 fixture");
         let state = read_state(file.path()).expect("old v2 should load");
@@ -563,7 +563,7 @@ mod tests {
         assert_eq!(profile.currency, Currency::Eur);
         assert!(profile.hide_balances);
         assert_eq!(profile.selected_wallet_id.as_deref(), Some("w1"));
-        assert_eq!(profile.wallets[0].address, "ice1reference");
+        assert_eq!(profile.wallets[0].address, "tice1reference");
         assert_eq!(profile.contacts[0].note, "Keep me");
         assert_eq!(fs::read_to_string(file.path()).unwrap(), old);
         let canonical = serde_json::to_value(state).expect("encode canonical state");
