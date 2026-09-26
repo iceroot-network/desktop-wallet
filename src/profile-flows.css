@@ -26,7 +26,7 @@
 .profile-demo-entry { margin-top: 14px; }
 .profile-demo-entry p { margin: 9px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .profile-appearance-intro { display: flex; align-items: center; gap: 20px; margin-bottom: 28px; }
-.profile-selected-avatar { width: 76px; height: 76px; border-radius: 22px; font-size: 25px; }
+.profile-selected-avatar { width: 76px; height: 76px; border-radius: var(--ir-radius-shell); font-size: 25px; }
 .profile-appearance-intro h2 { font-size: 29px; margin-bottom: 7px; }
 .profile-appearance-intro .profile-flow-lead { margin: 0; font-size: 13px; }
 .profile-appearance-section + .profile-appearance-section { margin-top: 31px; padding-top: 25px; border-top: 1px solid var(--border); }
@@ -48,6 +48,6 @@
   .profile-flow-actions { margin-top: 28px; flex-wrap: wrap; }
   .profile-flow-review > div { gap: 15px; }
   .profile-appearance-intro { gap: 14px; }
-  .profile-appearance-intro .profile-selected-avatar { width: 64px; height: 64px; border-radius: 18px; }
+  .profile-appearance-intro .profile-selected-avatar { width: 64px; height: 64px; border-radius: var(--ir-radius-card); }
   .profile-appearance-intro h2 { font-size: 25px; }
 }
