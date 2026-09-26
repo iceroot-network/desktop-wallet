@@ -1,0 +1,94 @@
+/* IceRoot design system 1.0.0. Generated from tokens.json; do not edit. */
+:root {
+  --ir-design-version: "1.0.0";
+  --ir-font-sans: "Hanken Grotesk", system-ui, sans-serif;
+  --ir-font-mono: "Geist Mono", ui-monospace, monospace;
+  --ir-brand-ice: #ffffff;
+  --ir-brand-root: #8adff2;
+  --ir-frame: #07121b;
+  --ir-radius-small: 8px;
+  --ir-radius-control: 12px;
+  --ir-radius-card: 18px;
+  --ir-radius-shell: 22px;
+  --ir-radius-pill: 999px;
+  --ir-space-1: 4px;
+  --ir-space-2: 8px;
+  --ir-space-3: 12px;
+  --ir-space-4: 16px;
+  --ir-space-5: 20px;
+  --ir-space-6: 24px;
+  --ir-space-8: 32px;
+  --ir-space-10: 40px;
+  --ir-space-12: 48px;
+  --ir-space-16: 64px;
+  --ir-type-meta: 12px;
+  --ir-type-label: 13px;
+  --ir-type-body: 14px;
+  --ir-type-reading: 16px;
+  --ir-type-section: 18px;
+  --ir-type-page: clamp(28px, 3vw, 32px);
+  --ir-leading-ui: 1.5;
+  --ir-leading-reading: 1.7;
+  --ir-leading-heading: 1.15;
+  --ir-control-compact: 40px;
+  --ir-control-touch: 44px;
+  --ir-control-native: 52px;
+  --ir-icon-stroke: 1.75;
+  --ir-motion-quick: 180ms;
+  --ir-motion-page: 240ms;
+  --ir-motion-flow: 420ms;
+  --ir-ease: cubic-bezier(.22, .8, .22, 1);
+}
+:root, [data-theme="dark"] {
+  --ir-color-canvas: #07121b;
+  --ir-color-surface: #0e202c;
+  --ir-color-raised: #132936;
+  --ir-color-low: #0a1b26;
+  --ir-color-hover: #1a3442;
+  --ir-color-text: #ecf5f9;
+  --ir-color-muted: #94adb9;
+  --ir-color-faint: #819daa;
+  --ir-color-line: #ffffff0d;
+  --ir-color-border: #ffffff15;
+  --ir-color-accent: #8adff2;
+  --ir-color-accent-strong: #52c9e4;
+  --ir-color-accent-text: #8adff2;
+  --ir-color-accent-soft: #71d8ed13;
+  --ir-color-accent-border: #71d8ed3d;
+  --ir-color-button-ink: #08242e;
+  --ir-color-danger: #f2a2ab;
+  --ir-color-danger-soft: #eb728016;
+  --ir-color-success: #8ed7b2;
+  --ir-color-warning: #e5bf82;
+  --ir-color-field: #0b1d29;
+  --ir-color-shadow: 0 12px 40px #0000000e;
+  --ir-color-border-strong: #284452;
+}
+[data-theme="light"] {
+  --ir-color-canvas: #dce7eb;
+  --ir-color-surface: #e7eff2;
+  --ir-color-raised: #f1f5f6;
+  --ir-color-low: #dce7eb;
+  --ir-color-hover: #d6e4e9;
+  --ir-color-text: #142f3b;
+  --ir-color-muted: #425e6b;
+  --ir-color-faint: #4b6673;
+  --ir-color-line: #21495818;
+  --ir-color-border: #234b5b35;
+  --ir-color-accent: #09718e;
+  --ir-color-accent-strong: #086982;
+  --ir-color-accent-text: #086982;
+  --ir-color-accent-soft: #087f9d0b;
+  --ir-color-accent-border: #087f9d38;
+  --ir-color-button-ink: #ffffff;
+  --ir-color-danger: #ad3d50;
+  --ir-color-danger-soft: #bf44560a;
+  --ir-color-success: #257550;
+  --ir-color-warning: #795415;
+  --ir-color-field: #e6eef1;
+  --ir-color-shadow: 0 2px 7px #15394808, 0 10px 28px #15394805;
+  --ir-color-border-strong: #79929e;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --ir-motion-quick: 0ms; --ir-motion-page: 0ms; --ir-motion-flow: 0ms; }
+}

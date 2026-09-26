@@ -1,0 +1,27 @@
+{
+  "version": "1.0.0",
+  "files": {
+    "tokens.json": "444171d3d6a476b2c6016663b70eb9812ca0950d36dcb795fb7f16be3fdb48fa",
+    "tokens.css": "119e6c7e4cd3e54ddf697daaa7aa99ade0986232ec36a02e1b15027f2f23efe1",
+    "fonts.css": "3cd3ea93e67593d2e797c0c0a8c72c10e523d2d329f45075fca02073786fae44",
+    "verify.mjs": "933c96ca15e59c7f4076e3ff2e716616c2db3307d0ec2e6a42b15ed6f5ad5b80",
+    "fonts/geist-mono-latin-400-normal.woff2": "3f98383b122fe015a48536cd4a1cda855a201718923ffe74931a01597107b9b5",
+    "fonts/geist-mono-latin-500-normal.woff2": "72971bd4908d3984fa1b1426bb363730e4957e16a0f58bfbca76993095715488",
+    "fonts/geist-mono-latin-600-normal.woff2": "8b111a81bab818cf5393b81149c69d6a1756f3acc3a846decafef01974d12bd3",
+    "fonts/hanken-grotesk-latin-400-normal.woff2": "787b3fdd0b7e6d59ae7ce14ce7a41d1a44616584b4c919b527da951972d5d87d",
+    "fonts/hanken-grotesk-latin-500-normal.woff2": "31f666af7bff625900c46aa34a05d8620482ba2db37db7b63749b693ab0c72ec",
+    "fonts/hanken-grotesk-latin-600-normal.woff2": "58f23b7ae3e13b21a4dca4c05360be87b3531d60fc1cbff89732cac8fb3019ae",
+    "fonts/hanken-grotesk-latin-700-normal.woff2": "d85de6e272296d06f8205ad11e27140274e0ef97050232777d146eabb71c312d",
+    "licenses/Geist-Mono-LICENSE.txt": "cc815ed4fc045f0e991abb10395b7932bd028c6a067deb13316d6002105074e6",
+    "licenses/Hanken-Grotesk-LICENSE.txt": "f45f60ca871850c58d8dc9c973bd6fcad40c137e9d037172b961e8ca68c87ef7"
+  },
+  "adapters": {
+    "wallet": "78bf11e95dd65add900345e1c91b04675db2c5bb05b4d17388ae84301eb39c7c",
+    "iceroot-browser-wallet": "4f1f47c546af0f5800a2727c4a316a10ad570a74c52708606d34473590b4a9db",
+    "iceroot-mobile-wallet": "08192507fe1aeb168390b0a268f87f78e15d3588bf00c962ebc85d9156c8af14",
+    "explorer": "8faba09fef432c2964d20b66e599c39b35c5eba41cbc7074892b89e3c254fee6",
+    "website": "50b34cbf5623c6cceb64630e8d465cea2975e04bae409dd9e902268906205109",
+    "validators": "07e0b76d4b49abb897a4543d711911771aab181c93f94b440f7055f33166f7ef",
+    "docs": "dd24f508725960187000790bcaea632a2fbae7e25ecbc7c60ca4ba3824cc8319"
+  }
+}

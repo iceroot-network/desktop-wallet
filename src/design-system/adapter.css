@@ -1,0 +1,28 @@
+/* IceRoot 1.0.0 application adapter. Maintained in mediakit/design-system/adapters. */
+:root, :root[data-theme], [data-theme] {
+  --mono: var(--ir-font-mono);
+  --ground: var(--ir-frame);
+  --surface: var(--ir-color-surface);
+  --surface-high: var(--ir-color-raised);
+  --surface-low: var(--ir-color-low);
+  --surface-hover: var(--ir-color-hover);
+  --text: var(--ir-color-text);
+  --muted: var(--ir-color-muted);
+  --faint: var(--ir-color-faint);
+  --line: var(--ir-color-line);
+  --border: var(--ir-color-border);
+  --accent: var(--ir-color-accent);
+  --accent-strong: var(--ir-color-accent-strong);
+  --accent-soft: var(--ir-color-accent-soft);
+  --accent-border: var(--ir-color-accent-border);
+  --button-ink: var(--ir-color-button-ink);
+  --red: var(--ir-color-danger);
+  --red-soft: var(--ir-color-danger-soft);
+  --field: var(--ir-color-field);
+  --shadow: var(--ir-color-shadow);
+  --radius: var(--ir-radius-card);
+  --green: var(--ir-color-success);
+}
+:root { font-family: var(--ir-font-sans); }
+.button, .icon-button, input, select, textarea { border-radius: var(--ir-radius-control); }
+.lucide { stroke-width: var(--ir-icon-stroke); }
