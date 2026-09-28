@@ -1,0 +1,86 @@
+// The connection to the network: one connected `Network` per open profile.
+//
+// Everything the wallet reads, builds and submits goes through the `Network` that `openNetwork`
+// returns: balances, history, validators, the rules and fees of the next block, and the drafts.
+// Nothing about the network is a constant in this app; the relay URL is the only setting.
+//
+// Porting:
+// - Browser wallet (MV3 extension): the wallet page calls `init` with the URL of the `.wasm` file
+//   it ships and `connect` without a transport, so requests use the page's own `fetch`; the
+//   devnet origin goes into the page's `connect-src`. The sandbox and the service worker never
+//   connect.
+// - Mobile wallet (Tauri): the same as here, through the Tauri HTTP plugin, to the hosted HTTPS
+//   devnet endpoint with its access token in `headers` (phones refuse plain HTTP to a remote host).
+
+import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
+import { isTauri } from "@tauri-apps/api/core";
+import { init, connect, profiles, IceRootError, type Network } from "@iceroot-network/sdk";
+
+/**
+ * The network a profile connects to, as the profile stores it. Only a devnet exists in SDK 0.1.0;
+ * testnet and mainnet get profiles of their own once their geneses exist.
+ */
+export type NetworkSetting = {
+  readonly kind: "devnet";
+  /** The node's API origin plus the base path `/api`. */
+  readonly relay: string;
+  /** The chain identity pinned on first contact; absent until then. Public, not a secret. */
+  readonly nethash?: string;
+};
+
+/**
+ * The local devnet relay. Desktop only: the Tauri HTTP plugin may reach only the URLs that
+ * `src-tauri/capabilities/main.json` allows, and `storage.ts` and `src-tauri/src/lib.rs` accept
+ * only this relay, so a new relay is added in all three places.
+ */
+export const DEVNET_RELAY = "http://127.0.0.1:6003/api";
+
+export const defaultNetwork: NetworkSetting = { kind: "devnet", relay: DEVNET_RELAY };
+
+/**
+ * Loads the SDK's WebAssembly module and connects. `connect` reads the chain the node serves and
+ * refuses one whose identity differs from `setting.nethash` with `NetworkMismatch`; without a
+ * pinned identity it pins the node's, which the caller stores in the profile.
+ */
+export async function openNetwork(setting: NetworkSetting): Promise<{ net: Network; nethash: string }> {
+  // Fetches `iceroot_sdk_bg.wasm` from the app's own origin. Needs `'wasm-unsafe-eval'` in the
+  // CSP's `script-src` (src-tauri/tauri.conf.json); the call does nothing once the module is loaded.
+  await init();
+  const net = await connect(
+    profiles.devnet({ relays: [setting.relay], nethash: setting.nethash }),
+    // Desktop only: inside Tauri, node requests leave from Rust through the HTTP plugin, so the
+    // webview's `connect-src` needs no node origin. Outside Tauri (the browser preview of
+    // `npm run dev`, and Node in tests) the SDK's default transport, the page's `fetch`, is used.
+    // Never pass `globalThis.fetch` itself: the SDK calls the transport as a method, and a
+    // browser's `fetch` refuses to run with another `this` ("Illegal invocation").
+    isTauri() ? { transport: tauriFetch } : {},
+  );
+  return { net, nethash: net.chain.nethash };
+}
+
+/** Whether the node now serves another chain than the pinned one: a devnet that was reset. */
+export function isNetworkChanged(error: unknown): boolean {
+  return error instanceof IceRootError && error.code === "NetworkMismatch";
+}
+
+/**
+ * A sentence for an error the holder should see. Node failures read the same everywhere; any
+ * other SDK error keeps its own message after `fallback`, since it names the rule or the value
+ * that was refused. The wallet's own errors are sentences already and are shown as they are.
+ */
+export function errorText(error: unknown, fallback: string): string {
+  if (error instanceof IceRootError) {
+    switch (error.code) {
+      case "NodeUnavailable":
+      case "Timeout":
+      case "BadResponse":
+      case "RateLimited":
+        return "The network is unavailable. Try again in a moment.";
+      case "NetworkMismatch":
+        return "The devnet was reset: it now has another identity.";
+      default:
+        return `${fallback}: ${error.message}`;
+    }
+  }
+  return error instanceof Error && error.message ? error.message : `${fallback}.`;
+}
