@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Check,
@@ -23,6 +23,9 @@ import type { DemoTransferEntry } from "./demoSession";
 import type { VoteEntry } from "./vote";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
 import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
+import { ConnectionDetails, ConnectionMockPicker, ConnectionRow, mockSnapshot } from "./ConnectionStatus";
+import { demoConnection, previewConnection } from "./connection";
+import type { ConnectionState } from "./connection";
 import { SendFlow } from "./SendFlow";
 import { WalletActionFlow } from "./WalletFlows";
 import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
@@ -40,7 +43,7 @@ function viewFor(profile: UserProfile | null, theme: AppState["theme"]): WalletV
       selectedWalletId: null, profiles: [], contacts: [] };
 }
 
-type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "settings";
+type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "settings" | "connection";
 
 
 const primaryNav: { id: Page; label: string; icon: LucideIcon }[] = [
@@ -64,7 +67,8 @@ const titles: Record<Page, { title: string; sub: string }> = {
   receive: { title: "Receive", sub: "A place for your next transfer." },
   contacts: { title: "Contacts", sub: "Familiar names for the people you transact with." },
   governance: { title: "Governance", sub: "Your voice in the network." },
-  settings: { title: "Settings", sub: "Preferences, privacy, and local data." }
+  settings: { title: "Settings", sub: "Preferences, privacy, and local data." },
+  connection: { title: "Connection", sub: "How this wallet reaches the IceRoot network." }
 };
 
 function uid(): string { return crypto.randomUUID(); }
@@ -97,6 +101,7 @@ export default function App() {
   const [compactWindow, setCompactWindow] = useState(() => window.matchMedia("(max-width: 800px)").matches);
   const [walletMenu, setWalletMenu] = useState(false);
   const [networkMenu, setNetworkMenu] = useState(false);
+  const [mockConnection, setMockConnection] = useState<ConnectionState | "">("");
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const loadSucceeded = useRef(false);
   const skipInitialSave = useRef(true);
@@ -129,6 +134,10 @@ export default function App() {
   const activeProfile = demoProfile ?? appState.userProfiles.find(profile => profile.id === activeProfileId) ?? null;
   const state = viewFor(activeProfile, demoProfile ? demoTheme : appState.theme);
   const selected = state.profiles.find(profile => profile.id === state.selectedWalletId) ?? state.profiles[0] ?? null;
+  const connectionSource = demoProfile ? demoConnection : previewConnection;
+  const sourceConnection = useSyncExternalStore(connectionSource.subscribe, connectionSource.getSnapshot);
+  const connection = import.meta.env.DEV && mockConnection ? mockSnapshot(mockConnection) : sourceConnection;
+  const networkLabel = demoProfile ? "Demo · fictional data" : `${state.network === "mainnet" ? "Mainnet" : "Testnet"} preview`;
   function updateState(updater: (current: WalletView) => WalletView) {
     if (persisting) return;
     if (demoProfile) {
@@ -291,9 +300,8 @@ export default function App() {
     {sidebarOpen && <button className="mobile-scrim" onClick={() => setSidebarOpen(false)} aria-label="Close menu" />}
     <div className="app-main">
       <header className="topbar" inert={persisting}>
-        <div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu" aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button><div className="breadcrumb"><span>{state.profileName}</span><ChevronRight size={13} /><span>{titles[page].title}</span></div></div>
+        <div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu" aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button><ConnectionRow snapshot={connection} onOpen={() => navigate("connection")} />{import.meta.env.DEV && <ConnectionMockPicker value={mockConnection} onChange={setMockConnection} />}<div className="breadcrumb"><span>{state.profileName}</span><ChevronRight size={13} /><span>{titles[page].title}</span></div></div>
         <div className="topbar-actions">
-          <span className="top-status" title="This wallet has no live network connection"><span /> {demoProfile ? "Demo · fictional data" : `${state.network === "mainnet" ? "Mainnet" : "Testnet"} preview`}</span>
           <button className="icon-button top-help" onClick={() => navigate("settings")} title="About the preview" aria-label="About the preview"><CircleHelp size={18} /></button>
           <button className="account-pill" onClick={() => { setWalletMenu(!walletMenu); }} aria-expanded={walletMenu} aria-label="Open profile and wallets"><Avatar avatarId={state.avatarId} name={state.profileName} /><strong>{state.profileName}</strong><ChevronDown size={14} /></button>
           {walletMenu && <div className="wallet-popover"><div className="popover-profile"><Avatar className="mini-avatar" avatarId={state.avatarId} name={state.profileName} /><span><strong>{state.profileName}</strong><small>Current profile</small></span></div><div className="popover-title">WALLETS</div>{state.profiles.map(profile => <button key={profile.id} onClick={() => { updateState(current => ({ ...current, selectedWalletId: profile.id })); setWalletMenu(false); navigate("wallets"); }}><span className="mini-avatar">{initials(profile.name)}</span>{profile.name}{selected?.id === profile.id && <Check size={15} />}</button>)}<button onClick={() => { setWalletMenu(false); openSetup(); }}><Plus size={15} /> Add wallet</button><button onClick={switchProfile}><Users size={15} /> Switch profile</button></div>}
@@ -312,6 +320,7 @@ export default function App() {
           {page === "receive" && (demoProps ? <DemoReceive {...demoProps} /> : <Receive selected={selected} privateMode={state.hideBalances} onSetup={openSetup} onCopy={copy} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
           {page === "governance" && (demoProps ? <DemoGovernance {...demoProps} votes={Object.fromEntries(demoProps.data.wallets.map(wallet => [wallet.id, wallet.vote]))} onVote={simulateVote} /> : <Governance />)}
+          {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} mock={import.meta.env.DEV && mockConnection !== ""} />}
           {page === "settings" && <Settings state={state} demo={!!demoProfile} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile} />}
         </>}
       </div></main>
