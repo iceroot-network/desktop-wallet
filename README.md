@@ -29,7 +29,7 @@ For a browser preview, run `npm run dev` and open <http://127.0.0.1:5173>. It us
 - Transfers to one or more recipients with one memo, votes, and validator registration, resignation and revoke, each through a review screen that shows exactly what is signed and the network's fee.
 - Votes in the four modes of the SDK's vote library (Diversity, Reliability, Maximum Rewards, Support Newcomers) or by hand, with every pick's reasons. The last selection is checked when the wallet opens and on the governance page; the wallet reports picks that no longer meet their criteria and never changes a vote by itself.
 
-Keys are held for the session only. Locking, switching profiles, closing the window or five minutes without input releases them; signing again asks for the recovery phrase. The metadata file and exports hold wallet names, addresses, address indices, the last vote selection, contacts and preferences, never a phrase or key. Back up a new phrase before using the wallet: it is the only way to open the wallet again.
+Keys are held for the session only, and opened only to sign: drafts are built and reviewed from the wallet's public key. Locking, switching profiles, closing the window or five minutes without input releases them; signing again asks for the recovery phrase. The metadata file and exports hold wallet names, addresses, public keys, address indices, the last vote selection, contacts and preferences, never a phrase or key. Back up a new phrase before using the wallet: it is the only way to open the wallet again.
 
 What waits for later releases is in [wallet capabilities](docs/preview.md). The [protocol reference](docs/protocol.md) describes the future IceRoot rules; the wallet reads the connected network's actual rules, token precision and fees.
 
@@ -45,39 +45,42 @@ npm install @iceroot-network/sdk@0.1.0 && git rm -r vendor
 
 ## How the wallet uses the SDK
 
-Six modules hold every SDK call; the screens only call them.
+Seven modules hold every SDK call; the screens only call them. None of them imports React.
 
 | Module | Role | SDK calls |
 |---|---|---|
-| [`src/network.ts`](src/network.ts) | One connected network per open profile; the pinned devnet identity; error sentences | `init`, `connect`, `profiles.devnet`, `IceRootError` |
-| [`src/keys.ts`](src/keys.ts) | Keys for the session: one open `Account` per wallet, released on lock | `Mnemonic.generate`, `Mnemonic.check`, `net.keys.fromPhrase`, `Account.release`, `Address.check` |
-| [`src/walletData.ts`](src/walletData.ts) | Balances, votes, the validator directory and history, as `bigint` base units | `net.accounts.get`, `balanceOf`, `net.validators.list`, `net.history.forAccount`, `Amount.format` |
-| [`src/session.ts`](src/session.ts) | Build a draft, show it, then sign, submit and wait; the result sentences | `net.build.*`, `draft.sign`, `net.submit`, `net.transactions.wait` |
+| [`src/network.ts`](src/network.ts) | One connected network per open profile; the pinned devnet identity and its change; error sentences | `init`, `connect`, `profiles.devnet`, `IceRootError` |
+| [`src/keys.ts`](src/keys.ts) | Derivation from a phrase and a profile (no network needed); on the desktop, one open `Account` per wallet, released on lock | `Mnemonic.generate`, `Mnemonic.check`, `Keys.fromPhrase`, `Keys.fromLegacyPassphrase`, `Account.release`, `Address.check` |
+| [`src/walletData.ts`](src/walletData.ts) | Balances, votes, the validator directory and history, as `bigint` base units; chain text made safe to show | `net.refresh`, `net.accounts.get`, `balanceOf`, `net.validators.list`, `net.history.forAccount`, `Amount.format` |
+| [`src/session.ts`](src/session.ts) | Build a draft with no key, review it, then sign, submit and wait; the same across two contexts with serialized drafts | `net.build.*`, `Address.fromPublicKey`, `Draft.deserialize`, `draft.sign`, `net.submit`, `net.transactions.wait` |
 | [`src/vote.ts`](src/vote.ts) | Vote rules from the network, manual votes, who may vote | `VoteRules.of`, `validateVote`, `split` |
-| [`src/voteModes.ts`](src/voteModes.ts) | The four modes, the review lines, the kept selection and its check | `VoteSnapshot.fromNode`, `select`, `check`, `MODE_NAMES` |
+| [`src/voteModes.ts`](src/voteModes.ts) | The four modes, the planned vote, the review lines, the kept selection and its check | `VoteSnapshot.fromNode`, `select`, `check`, `MODE_NAMES` |
+| [`src/lifecycle.ts`](src/lifecycle.ts) | The order of calls for an open profile: connect and pin, follow new blocks (newest read wins), check kept selections, the inactivity lock | `net.watch`, and the modules above |
 
-The screens that use them: [`src/App.tsx`](src/App.tsx) (connection, refresh on new blocks, the kept-selection check, the inactivity lock), [`src/WalletFlows.tsx`](src/WalletFlows.tsx) (create, import, watch), [`src/TransactionFlow.tsx`](src/TransactionFlow.tsx) (Details, Review and Result for every transaction), [`src/SendFlow.tsx`](src/SendFlow.tsx), [`src/GovernancePage.tsx`](src/GovernancePage.tsx) and [`src/WalletPages.tsx`](src/WalletPages.tsx).
+The screens that use them: [`src/App.tsx`](src/App.tsx) (subscribes to the lifecycle; the two-step approval of a new devnet identity), [`src/WalletFlows.tsx`](src/WalletFlows.tsx) (create, import, watch), [`src/TransactionFlow.tsx`](src/TransactionFlow.tsx) (Details, Review and Result for every transaction), [`src/SendFlow.tsx`](src/SendFlow.tsx), [`src/GovernancePage.tsx`](src/GovernancePage.tsx) and [`src/WalletPages.tsx`](src/WalletPages.tsx).
 
 ## Porting to the browser and mobile wallets
 
-The browser wallet (a web app and a Manifest V3 extension) and the mobile wallet (Tauri for Android and iOS) can take the six modules above almost as they are. Their SDK guides are `docs/apps/browser-wallet.md` and `docs/apps/mobile-wallet.md` in the SDK repository.
+The browser wallet (a web app and a Manifest V3 extension) and the mobile wallet (Tauri for Android and iOS) can take the seven modules above almost as they are. Their SDK guides are `docs/apps/browser-wallet.md` and `docs/apps/mobile-wallet.md` in the SDK repository; the references below name their steps. The other guides named here are in the same `docs/` folder: `devnet.md`, `keystore.md`, `rules.md`, `quickstart/tauri.md` and `quickstart/mv3-extension.md`.
 
 | Here | Browser wallet (MV3 extension) | Mobile wallet (Tauri) |
 |---|---|---|
-| `network.ts`: `connect` through the Tauri HTTP plugin | The wallet page connects with the page's own `fetch` (no transport); the devnet origin goes into the page's `connect-src`. The sandbox and service worker never connect | The same file, through the HTTP plugin, to the hosted HTTPS devnet endpoint with its access token in `headers` |
-| `keys.ts`: keys in WebAssembly memory for the session, phrase entered each session | Keys only in the sandbox page, for one operation, from its encrypted vault, which moves to the SDK keystore (web preset). The wallet page never holds an `Account` | No create, import or signing until the SDK's native plugin and its keystore (mobile preset); `watchAddress` only |
-| `walletData.ts` | The same calls in `wallet.js` | The same calls in the domain layer |
-| `session.ts`: `send` signs, submits and waits in one context | Build in the wallet page, `draft.serialize()` to the sandbox, which reviews (`Draft.deserialize`) and signs; back with `SignedTransaction.deserialize`, then `submitSigned` | The `prepare*` functions give real fee quotes now; `send` waits for the native plugin |
+| `network.ts`: `connect` through the Tauri HTTP plugin, `headers` empty | The wallet page connects with the page's own `fetch` (no transport); the devnet origin goes into the page's `connect-src` (browser-wallet.md, steps 2 and 6). The sandbox and service worker never connect | The same file, through the HTTP plugin, to the hosted HTTPS devnet endpoint with its token in `headers` (mobile-wallet.md, steps 1.4 and 2; devnet.md, "The hosted devnet endpoint") |
+| `keys.ts`: `deriveAccount` plus the desktop's session map; phrase entered each session | `deriveAccount` in the sandbox page, for one operation, from its vault, with `scheme: "legacy-passphrase"` for existing 12-word vaults (browser-wallet.md, steps 4 and 5); the vault moves to the SDK keystore with the web preset (keystore.md). No session map: the wallet page never holds an `Account` | No create, import or signing until the SDK's native plugin and its keystore with the mobile preset (mobile-wallet.md, step 5); `watchAddress` only |
+| `walletData.ts` | The same calls in `wallet.js` (browser-wallet.md, step 6) | The same calls in the domain layer (mobile-wallet.md, step 2) |
+| `session.ts`: prepare with no key; `send` signs, submits and waits in one context | The wallet page prepares from the identity's public key and passes `draft.serialize()`; the sandbox runs `reviewDraft` and `signDraft`; back with `SignedTransaction.deserialize`, then `submitSigned` (browser-wallet.md, steps 4 and 7) | The prepare functions give real fee quotes now (mobile-wallet.md, step 3); signing waits for the native plugin |
 | `vote.ts`, `voteModes.ts` | The same library (`IceRootSdk.vote` in classic scripts) | The same; a selection needs no key |
-| `storage.ts` and `src-tauri/src/lib.rs`: metadata in a JSON file, validated in TypeScript and Rust | The extension's own storage | The app's preferences |
-| Tests: `src/*.test.ts` with recorded devnet answers | The same replay transport (`src/test/replay.ts`) works with any `connect` | The same |
+| `lifecycle.ts` | Steps 1 to 3 in the wallet page. The inactivity lock is the identity page's own idle lock of the vault (browser-wallet.md, step 5) | Steps 1 to 3; no keys to lock until the native plugin |
+| `storage.ts` and `src-tauri/src/lib.rs`: metadata in a JSON file, validated in TypeScript and Rust | The extension's own storage, and the identity metadata (`scheme`, `account`, `index`, public key) next to the vault (browser-wallet.md, step 5) | The app's preferences, with the endpoint's token (mobile-wallet.md, step 1.4) |
+| Tests: see [Checks](#checks) | The logic tests and the replay transport, in `node:test` | The same, in its own runner |
 
 What is desktop only, and what replaces it elsewhere:
 
-- **The Tauri HTTP plugin and its permission.** `src-tauri/capabilities/main.json` lets the plugin reach only `http://127.0.0.1:6003/api/*`; `src/network.ts`, `src/storage.ts` and `src-tauri/src/lib.rs` accept only that relay. The mobile wallet uses the same plugin with its hosted HTTPS endpoint in its own capability file. The browser wallet has no plugin: its page's `connect-src` names the devnet origin.
-- **The CSP** in `src-tauri/tauri.conf.json` (`csp` and `devCsp`): `'wasm-unsafe-eval'` in `script-src` lets the WebAssembly module compile, and `connect-src` needs no node origin because requests leave from Rust. The extension adds `'wasm-unsafe-eval'` to `extension_pages` and `sandbox` in its manifest and keeps the sandbox's `connect-src 'none'`. The mobile wallet makes the same change as here. `'wasm-unsafe-eval'` is recognised by WebKit from Safari 16 on; check it on the oldest supported macOS and iOS before a release.
-- **Metadata storage in Rust** (`load_app_state`, `save_app_state`): the other wallets keep their settings in their own storage, with the same rule that no phrase or key is ever written unencrypted.
-- **Session keys** in `src/keys.ts` are how the desktop wallet signs until the native plugin; when it arrives, `openWallet` reads the keystore instead and the rest stays.
+- **The Tauri HTTP plugin and its permission.** `src-tauri/capabilities/main.json` lets the plugin reach only `http://127.0.0.1:6003/api/*`; `src/network.ts`, `src/storage.ts` and `src-tauri/src/lib.rs` accept only that relay, and `src/config.test.ts` checks that the three agree. The mobile wallet uses the same plugin with its hosted HTTPS endpoint in its own capability file, and checks stored settings against that endpoint, never against a local relay a phone cannot reach (mobile-wallet.md, step 1.3 and 1.4). The browser wallet has no plugin: its page's `connect-src` names the devnet origin (browser-wallet.md, step 2).
+- **The CSP** in `src-tauri/tauri.conf.json` (`csp` and `devCsp`): `'wasm-unsafe-eval'` in `script-src` lets the WebAssembly module compile, and `connect-src` needs no node origin because requests leave from Rust. The extension adds `'wasm-unsafe-eval'` to `extension_pages` and `sandbox` in its manifest and to the meta policies of `index.html` and `sandbox.html`, and keeps the sandbox's `connect-src 'none'` (browser-wallet.md, step 2; mv3-extension.md, steps 3 and 4). The mobile wallet makes the same change as here (mobile-wallet.md, step 1.2). `'wasm-unsafe-eval'` is recognised by WebKit from Safari 16 on; check it on the oldest supported macOS and iOS before a release (tauri.md, step 2).
+- **Metadata storage in Rust** (`load_app_state`, `save_app_state`, `app-state.json`): the other wallets keep their settings in their own storage, with the same rule that no phrase or key is ever written unencrypted (rules.md, rule 12).
+- **Session keys** (the map in `src/keys.ts` and the inactivity lock in `src/lifecycle.ts`) are how the desktop wallet signs until the native plugin; when it arrives, the derivation reads the keystore with the desktop preset instead, and the rest stays (tauri.md, step 6).
+- **The UI tests** (`src/*.test.tsx`) run React components in jsdom; the other wallets have their own screens.
 
 ## Checks
 
@@ -90,7 +93,12 @@ cargo test --manifest-path src-tauri/Cargo.toml
 node src/design-system/verify.mjs wallet
 ```
 
-`npm test` runs the unit tests without a network: [`src/test/replay.ts`](src/test/replay.ts) answers the SDK's requests from [`src/test/devnet-answers.json`](src/test/devnet-answers.json), answers a local devnet gave, so the SDK decodes real node answers. `cargo test` needs the platform's Tauri development libraries.
+`npm test` runs the unit tests without a network: [`src/test/replay.ts`](src/test/replay.ts) answers the SDK's requests from [`src/test/devnet-answers.json`](src/test/devnet-answers.json), answers a local devnet gave, so the SDK decodes real node answers. Submissions and the wait for a block go through the replay too: an accepted transaction is found in a block as the devnet answered. `cargo test` needs the platform's Tauri development libraries.
+
+Which tests another wallet can copy:
+
+- **Logic tests**, portable: `network.test.ts`, `keys.test.ts`, `walletData.test.ts`, `session.test.ts`, `vote.test.ts`, `voteModes.test.ts` and `lifecycle.test.ts`, with `test/replay.ts`. They import no React and need no DOM. In a plain-JS project with `node:test`, drop the type annotations, replace `expect` with `node:assert/strict`, `vi.spyOn` with `mock.method` and `vi.mock` with `mock.module` (Node 22.3 or later, with `--experimental-test-module-mocks`), and load the recording with `import recording from "./devnet-answers.json" with { type: "json" }`.
+- **Desktop only**: `config.test.ts` (the Tauri configuration against `DEVNET_RELAY`), `storage.test.ts` (the metadata file), and the UI tests `App.test.tsx`, `WalletFlows.test.tsx`, `TransactionFlow.test.tsx` and `GovernancePage.test.tsx` (React in jsdom). What they check carries over to the other wallets' screens: nothing is signed before the review, a locked key is asked for only to sign, a taken nonce leads to a new review, and a vote's review shows the picks of exactly the draft on screen.
 
 `npm run test:devnet` runs [`src/devnet.test.ts`](src/devnet.test.ts) against a live devnet: it creates a wallet, funds it from a genesis account, sends a transfer to two recipients, sees a draft with a taken nonce refused, votes in Diversity mode and checks the kept selection. Set `ICEROOT_DEVNET_RELAY` and `ICEROOT_DEVNET_FUNDER`, or run it inside the SDK's devnet harness, which starts a short-lived local devnet and stops it afterwards; [`scripts/devnet-test.mjs`](scripts/devnet-test.mjs) explains both. `-- --record src/test/devnet-answers.json` records the answers the unit tests replay.
 

@@ -253,6 +253,10 @@ fn validate_address(address: &str) -> bool {
 /// The devnet setting with the allowed relay and, when pinned, a lowercase 64-digit network hash.
 /// A preview preference ("mainnet" or "testnet") is converted when the file is read, so it is
 /// never valid in the state that is saved.
+///
+/// Desktop only: the relay must be `DEVNET_RELAY`, the one the HTTP permission allows. A mobile
+/// wallet checks against its hosted HTTPS endpoint instead (mobile-wallet.md, step 1.4); keeping
+/// this local relay there would lock it to an address a phone cannot reach.
 fn validate_network(network: &Network) -> bool {
     match network {
         Network::Devnet(setting) => {
