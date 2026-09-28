@@ -11,7 +11,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { Account, Network } from "@iceroot-network/sdk";
 import { openNetwork } from "./network";
-import { lockAll, newPhrase, openWallet } from "./keys";
+import { lockAll, newPhrase, openNewWallet } from "./keys";
 import { historyOf, loadWalletData } from "./walletData";
 import { isStaleNonce, prepareTransfer, prepareVote, send } from "./session";
 import { sameVote, voteProblem } from "./vote";
@@ -38,8 +38,8 @@ describe.skipIf(!relay || !funderPassphrase)("the wallet on a local devnet", () 
 
   test("a new wallet is funded, sends one transfer and votes", async () => {
     const units = (whole: bigint) => whole * 10n ** BigInt(net.token.decimals);
-    const wallet = openWallet(net, "wallet", newPhrase(), { index: 0 });
-    const other = openWallet(net, "other", newPhrase(), { index: 0 });
+    const wallet = openNewWallet(net, "wallet", newPhrase(), { index: 0 });
+    const other = openNewWallet(net, "other", newPhrase(), { index: 0 });
     const refs = [{ id: "wallet", name: "Wallet", address: wallet.address }];
 
     // A new address reads as an empty account.

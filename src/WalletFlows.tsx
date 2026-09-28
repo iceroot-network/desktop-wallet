@@ -4,7 +4,7 @@ import { ArrowRight, Check, Download, Eye, Plus, Trash2 } from "lucide-react";
 import type { Network } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
 import { errorText } from "./network";
-import { newPhrase, openWallet, phraseProblem, releaseWallet, watchAddress } from "./keys";
+import { newPhrase, openNewWallet, phraseProblem, releaseWallet, watchAddress } from "./keys";
 import type { Contact, WalletReference } from "./storage";
 import "./wallet-flows.css";
 
@@ -86,7 +86,9 @@ export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network
         throw new Error("Enter the requested words of your recovery phrase to confirm you wrote it down.");
       }
     }
-    const account = openWallet(connected, id, phrase, { index });
+    // The first open of a new wallet: its address is saved now, and every later open checks
+    // against it (keys.ts, `openWallet`).
+    const account = openNewWallet(connected, id, phrase, { index });
     return { ...base, kind: "phrase", address: account.address, index };
   }
 

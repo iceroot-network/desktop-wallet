@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { Mnemonic, type Network } from "@iceroot-network/sdk";
 import { loadAppState, saveAppState, type AppState, type WalletReference } from "./storage";
 import { defaultNetwork } from "./network";
-import { lockAll, openWallet } from "./keys";
+import { lockAll, openNewWallet } from "./keys";
 import { recordedNetwork } from "./test/replay";
 
 // Storage writes through Tauri's `invoke` in the native app and to localStorage in the browser
@@ -25,7 +25,7 @@ function profileWith(wallets: WalletReference[]): AppState {
 
 test("writes addresses and indices while keys are open, never the phrase", async () => {
   const phrase = Mnemonic.generate();
-  const account = openWallet(net, "wallet", phrase, { index: 3 });
+  const account = openNewWallet(net, "wallet", phrase, { index: 3 });
   const state = profileWith([{ id: "wallet", name: "Wallet", kind: "phrase", address: account.address, index: 3, createdAt: "2026-01-01" }]);
 
   await saveAppState(state);

@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Mnemonic, type Account, type Network, type TxWaitResult } from "@iceroot-network/sdk";
 import { TransactionFlow } from "./TransactionFlow";
-import { accountFor, lockAll, openWallet } from "./keys";
+import { accountFor, lockAll, openNewWallet } from "./keys";
 import { prepareVote } from "./session";
 import type { WalletReference } from "./storage";
 import { recordedNetwork, type SubmitAnswer } from "./test/replay";
@@ -14,7 +14,7 @@ async function setup(submit: SubmitAnswer = "accepted") {
   const { net, requests } = await recordedNetwork({ submit });
   vi.spyOn(net.transactions, "wait").mockImplementation(async id => ({ state: "confirmed", id, confirmations: 1n, record: { block: { height: 42n } } }) as unknown as TxWaitResult);
   const phrase = Mnemonic.generate();
-  const account = openWallet(net, "wallet", phrase, { index: 0 });
+  const account = openNewWallet(net, "wallet", phrase, { index: 0 });
   const wallet: WalletReference = { id: "wallet", name: "Wallet", kind: "phrase", address: account.address, index: 0, createdAt: "2026-01-01" };
   // A withdrawal: the smallest vote draft there is.
   const build = vi.fn((sender: Account) => prepareVote(net, sender, []));
