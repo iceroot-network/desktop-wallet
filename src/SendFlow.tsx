@@ -36,7 +36,7 @@ export function SendFlow({ selected, contacts, privateMode, network, onExit, dem
   const memoTooLong = memoBytes(memo.trim()) > MAX_MEMO_BYTES;
   const canReview = entries.length > 0 && entries.length <= MAX_TRANSFER_RECIPIENTS && !memoTooLong && entries.every(row => validAddressReference(row.recipient.trim()) && validAmount(row.amount.trim()) && (!onTransfer || (/^DEMO-[A-Za-z0-9-]+$/.test(row.recipient.trim()) && /^\d+(?:\.\d{1,18})?$/.test(row.amount.trim()) && row.amount.trim().length <= 40)));
   const total = canReview ? totalAmount(entries.map(row => row.amount.trim())) : "—";
-  const networkName = network === "mainnet" ? "Mainnet" : "Testnet";
+  const networkName = onTransfer ? "Offline demo" : network === "mainnet" ? "Mainnet preview" : "Testnet preview";
   useEffect(() => { setStep(0); setResult(null); }, [network, selected?.id]);
   function review(event: FormEvent) { event.preventDefault(); if (canReview) { setShowContacts(false); setStep(1); } }
   function updateRow(id: string, field: "recipient" | "amount", value: string) {
