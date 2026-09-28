@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { Network, TxRecord } from "@iceroot-network/sdk";
 import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
-import { formatAmount, historyOf, type WalletData } from "./walletData";
+import { formatAmount, historyOf, safeText, type WalletData } from "./walletData";
 import "./demo-pages.css";
 
 /** What every page of a connected profile reads: the network, the wallet data and the selection. */
@@ -48,7 +48,10 @@ export function WalletReceive(props: WalletPageProps) {
 
 const DIRECTION: Record<string, string> = { sent: "Sent", received: "Received", "to-self": "To yourself", other: "Other" };
 
-/** A wallet's history, a page at a time, read again on each new block. */
+/**
+ * A wallet's history, a page at a time, read again on each new block. Everything a record holds
+ * comes from the node, so its text (memo, addresses) is shown through `safeText`.
+ */
 export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
   const wallet = walletFor(props);
   const [page, setPage] = useState(1);
@@ -73,10 +76,10 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
       <summary>{record.details.kind} · {DIRECTION[record.direction ?? "other"]} · {record.block ? `confirmed in block ${record.block.height}` : "pending"}</summary>
       <dl className="demo-facts">
         <div><dt>Transaction</dt><dd><code>{record.id}</code></dd></div>
-        <div><dt>Sender</dt><dd><code>{record.sender}</code></dd></div>
+        <div><dt>Sender</dt><dd><code>{safeText(record.sender)}</code></dd></div>
         <div><dt>Fee</dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, record.fee)}</dd></div>
-        {record.memo && <div><dt>Memo</dt><dd>{record.memo}</dd></div>}
-        {record.details.kind === "transfer" && record.details.recipients.map((recipient, index) => <div key={index}><dt><code>{recipient.address}</code></dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, recipient.amount)}</dd></div>)}
+        {record.memo && <div><dt>Memo</dt><dd>{safeText(record.memo)}</dd></div>}
+        {record.details.kind === "transfer" && record.details.recipients.map((recipient, index) => <div key={index}><dt><code>{safeText(recipient.address)}</code></dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, recipient.amount)}</dd></div>)}
         {record.details.kind === "vote" && <div><dt>Vote</dt><dd>{record.details.entries.length ? `${record.details.entries.length} validators` : "Withdrawn"}</dd></div>}
       </dl>
     </details>)}

@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "vitest";
 import { Mnemonic, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
-import { addressProblem, formatAmount, historyOf, loadWalletData, uptime } from "./walletData";
+import { addressProblem, formatAmount, historyOf, loadWalletData, safeText, uptime } from "./walletData";
 import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
 
 let net: Network;
@@ -60,4 +60,12 @@ test("checks addresses against the network and computes production from assigned
   expect(addressProblem(net, "DEMO-ADDRESS")).toContain("not an address of the connected network");
   expect(uptime({ production: { produced: 3n, missed: 1n } } as ValidatorInfo)).toBe(75);
   expect(uptime({ production: { produced: 0n, missed: 0n } } as ValidatorInfo)).toBeNull();
+});
+
+test("shows chain text without characters that reorder or split it", () => {
+  // A memo that would show "evil" backwards after a right-to-left override.
+  expect(safeText("pay \u202Elive\u202C now")).toBe("pay \\u202Elive\\u202C now");
+  expect(safeText("line\nbreak\u2028and\ttab")).toBe("line\\u000Abreak\\u2028and\\u0009tab");
+  expect(safeText("back\\slash")).toBe("back\\\\slash");
+  expect(safeText("genesis_12 · 雪")).toBe("genesis_12 · 雪");
 });

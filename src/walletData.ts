@@ -4,8 +4,9 @@
 // A node failure throws: the pages show an error and a retry, never sample or cached data as if it
 // were current. Amounts stay `bigint` base units until `formatAmount` turns them into text.
 //
-// Porting: the same calls serve the browser wallet's page (`wallet.js`) and the mobile wallet's
-// domain layer. Only where the list of wallets comes from differs.
+// Porting: the same calls serve the browser wallet's page (`wallet.js`, browser-wallet.md, step 6)
+// and the mobile wallet's domain layer (mobile-wallet.md, step 2). Only where the list of wallets
+// comes from differs.
 
 import { Address, Amount, balanceOf, type AccountInfo, type Network, type TxRecord, type ValidatorInfo } from "@iceroot-network/sdk";
 
@@ -38,6 +39,10 @@ export type WalletData = {
  * preview without checks) is listed in `unreadable` instead of failing the whole read.
  */
 export async function loadWalletData(net: Network, refs: readonly WalletRef[]): Promise<WalletData> {
+  // Reads the node's status: the height the pages show ("Read at block N"), which `net.rules` and
+  // the fees of the next draft follow. The SDK caches no reads, so nothing else needs refreshing.
+  // One request per call: on a `net.watch` block event the watch has just read the status, so a
+  // wallet on a slow link may skip it there and use `net.height`.
   const status = await net.refresh();
   const readable: WalletRef[] = [];
   const unreadable: { ref: WalletRef; problem: string }[] = [];
@@ -71,6 +76,19 @@ export async function historyOf(net: Network, address: string, page = 1): Promis
 /** An amount of the network's token with its symbol, such as "1,250.5 dRT". */
 export function formatAmount(net: Network, units: bigint): string {
   return `${Amount.format(units, net.token.decimals, { grouping: true })} ${net.token.symbol}`;
+}
+
+/**
+ * Text from the chain or the node, made safe to show: a memo, a validator's name, an address in a
+ * record. Control characters, line and paragraph separators and bidirectional formatting
+ * characters are written as `\uXXXX`, and a backslash as `\\`, as the SDK writes the lines of
+ * `draft.summary`. React already escapes HTML; this stops text that reorders or splits what the
+ * holder reads, such as a memo with U+202E that shows an address backwards.
+ */
+export function safeText(text: string): string {
+  // The same characters as the SDK's own escaping of `draft.summary.lines`.
+  return text.replace(/[\\\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, (char) =>
+    char === "\\" ? "\\\\" : `\\u${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}`);
 }
 
 /** Why `text` is not an address of the connected network, or null when it is one. */
