@@ -134,9 +134,9 @@ export function Onboarding({ theme, onFinish, onBack }: { theme: "light" | "dark
           <div className="profile-flow-actions"><button className="button button-ghost" onClick={() => changeStep(0)}><ArrowLeft size={16} /> Back</button><button className="button button-primary" onClick={() => changeStep(2)}>Continue <ArrowRight size={16} /></button></div>
         </>}
         {step === 2 && <>
-          <h2>Choose a network.</h2>
-          <p className="profile-flow-lead">You can switch this later.</p>
-          <div className="onboarding-network-list">{(["mainnet", "testnet"] as const).map(item => <button key={item} className={network === item ? "selected" : ""} aria-pressed={network === item} onClick={() => setNetwork(item)}><span className="network-choice-icon">{item === "mainnet" ? <Globe2 size={22} /> : <Snowflake size={22} />}</span><span><strong>{item === "mainnet" ? "Mainnet" : "Testnet"}</strong><small>{item === "mainnet" ? "Production view" : "Testing view"}</small></span><span className="network-choice-radio">{network === item && <Check size={13} />}</span></button>)}</div>
+          <h2>Choose a network view.</h2>
+          <p className="profile-flow-lead">This saves a preference only. You can switch it later.</p>
+          <div className="onboarding-network-list">{(["mainnet", "testnet"] as const).map(item => <button key={item} className={network === item ? "selected" : ""} aria-pressed={network === item} onClick={() => setNetwork(item)}><span className="network-choice-icon">{item === "mainnet" ? <Globe2 size={22} /> : <Snowflake size={22} />}</span><span><strong>{item === "mainnet" ? "Mainnet" : "Testnet"}</strong><small>{item === "mainnet" ? "Mainnet not live" : "Public testnet not launched"}</small></span><span className="network-choice-radio">{network === item && <Check size={13} />}</span></button>)}</div>
           <p className="profile-flow-note">Both networks are unconnected previews.</p>
           <div className="profile-flow-actions"><button className="button button-ghost" onClick={() => changeStep(1)}><ArrowLeft size={16} /> Back</button><button className="button button-primary" onClick={() => changeStep(3)}>Review <ArrowRight size={16} /></button></div>
         </>}
