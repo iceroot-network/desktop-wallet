@@ -1,0 +1,63 @@
+import { beforeAll, expect, test } from "vitest";
+import { Mnemonic, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
+import { addressProblem, formatAmount, historyOf, loadWalletData, uptime } from "./walletData";
+import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
+
+let net: Network;
+let requests: string[];
+beforeAll(async () => { ({ net, requests } = await recordedNetwork()); });
+
+test("reads each wallet's balance in base units and every page of validators", async () => {
+  const addresses = recordedAddresses();
+  const refs = addresses.map((address, index) => ({ id: `w${index}`, name: `Wallet ${index}`, address }));
+  const data = await loadWalletData(net, refs);
+  expect(data.wallets.map(wallet => wallet.ref.address)).toEqual(addresses);
+  for (const wallet of data.wallets) {
+    expect(typeof wallet.balance).toBe("bigint");
+    expect(wallet.balance).toBe(wallet.info.balances.find(balance => balance.asset === net.token.assetId)?.amount ?? 0n);
+  }
+  // The devnet has 53 genesis validators; the directory is read with pages of 100.
+  expect(data.validators.length).toBeGreaterThanOrEqual(53);
+  expect(requests).toContain("GET /delegates?page=1&limit=100");
+  expect(data.height).toBeGreaterThan(0n);
+  expect(data.unreadable).toEqual([]);
+});
+
+test("reads an address the chain has never seen as an empty account", async () => {
+  const account = net.keys.fromPhrase(Mnemonic.generate());
+  const data = await loadWalletData(net, [{ id: "new", name: "New", address: account.address }]);
+  expect(data.wallets[0].balance).toBe(0n);
+  expect(data.wallets[0].info.vote).toEqual([]);
+  account.release();
+});
+
+test("lists a wallet whose address is not of this network instead of failing the read", async () => {
+  const [address] = recordedAddresses();
+  const data = await loadWalletData(net, [{ id: "ok", name: "Ok", address }, { id: "old", name: "Old", address: "DEMO-WALLET-1" }]);
+  expect(data.wallets.map(wallet => wallet.ref.id)).toEqual(["ok"]);
+  expect(data.unreadable).toEqual([{ ref: expect.objectContaining({ id: "old" }), problem: expect.stringContaining("not an address of the connected network") }]);
+});
+
+test("reads a page of history, newest first, with the transfer's recipients", async () => {
+  const [address] = recordedHistories();
+  const page = await historyOf(net, address);
+  // The devnet test's wallet: its funding, received, and its transfer to two recipients, sent.
+  const transfer = page.records.find(record => record.details.kind === "transfer" && record.details.recipients.length === 2);
+  expect(transfer).toMatchObject({ direction: "sent", status: "confirmed", sender: address });
+  expect(transfer?.block?.height).toBeGreaterThan(0n);
+  expect(page.records.some(record => record.direction === "received")).toBe(true);
+  expect(page.hasNext).toBe(false);
+});
+
+test("formats amounts from base units with the network's decimals and symbol", () => {
+  expect(formatAmount(net, 123_456_789_012n)).toBe(`1,234.56789012 ${net.token.symbol}`);
+  expect(formatAmount(net, 900_719_925_474_099_300n)).toBe(`9,007,199,254.740993 ${net.token.symbol}`);
+});
+
+test("checks addresses against the network and computes production from assigned slots", () => {
+  const [address] = recordedAddresses();
+  expect(addressProblem(net, address)).toBeNull();
+  expect(addressProblem(net, "DEMO-ADDRESS")).toContain("not an address of the connected network");
+  expect(uptime({ production: { produced: 3n, missed: 1n } } as ValidatorInfo)).toBe(75);
+  expect(uptime({ production: { produced: 0n, missed: 0n } } as ValidatorInfo)).toBeNull();
+});

@@ -1,0 +1,98 @@
+// A transport for `connect` that answers from a recording instead of a node, so the unit tests run
+// the real SDK (its decoding of node answers, the rules, the drafts and their fees) without a
+// network. `devnet-answers.json` holds answers a local devnet gave during `npm run test:devnet --
+// --record src/test/devnet-answers.json` (see scripts/devnet-test.mjs).
+//
+// The same pattern works in any app: pass `transport` to `connect`. The browser wallet can use it in
+// its own tests unchanged.
+
+import { connect, init, profiles, type Network } from "@iceroot-network/sdk";
+import recording from "./devnet-answers.json";
+
+type Answer = { method: string; target: string; status: number; headers: Record<string, string>; body: string };
+type Submission = Answer & { request: string };
+type Recording = { recordedAt: string; answers: Answer[]; submissions: Submission[] };
+
+const recorded = recording as Recording;
+
+/** The relay the tests connect to. Nothing listens there: the transport answers every request. */
+export const RELAY = "http://127.0.0.1:6003/api";
+
+/** How the replayed node answers a submission: as it accepted one, or as it refused a taken nonce. */
+export type SubmitAnswer = "accepted" | "nonce";
+
+/** The ids of the transactions of a submission request, in order. */
+function submittedIds(request: string): string[] {
+  const body = JSON.parse(request) as { transactions?: { id?: string }[] };
+  return (body.transactions ?? []).map(transaction => String(transaction.id));
+}
+
+/**
+ * The recorded answer to a submission like `kind`, with the recorded transaction's id replaced by
+ * the id of the transaction just submitted: a node answers with the ids it accepted or refused.
+ */
+function submissionAnswer(kind: SubmitAnswer, request: string): Response {
+  const template = recorded.submissions.find(submission => {
+    const accepted = JSON.parse(submission.body)?.data?.accept?.length > 0;
+    return kind === "accepted" ? accepted : !accepted && submission.body.includes("nonce");
+  });
+  if (!template) throw new Error(`the recording has no ${kind} submission`);
+  const [oldId] = submittedIds(template.request);
+  const [newId] = submittedIds(request);
+  return new Response(template.body.replaceAll(oldId, newId), { status: template.status, headers: template.headers });
+}
+
+const json = { "content-type": "application/json; charset=utf-8" };
+
+/** A node's answer to a path it has nothing recorded for. */
+function notFound(): Response {
+  return new Response(JSON.stringify({ statusCode: 404, error: "Not Found", message: "Not found" }), { status: 404, headers: json });
+}
+
+/**
+ * The node's answer for an address the chain has never seen: a fresh account, in the shape the
+ * devnet gave for its genesis account before its first transaction.
+ */
+function freshAccount(address: string): Response {
+  return new Response(JSON.stringify({ data: { address, balance: "0", nonce: "0", attributes: {}, votingFor: {} } }), { status: 200, headers: json });
+}
+
+/**
+ * A `fetch`-like transport over the recording. `requests` lists what the SDK asked for, as
+ * "METHOD /target", for assertions.
+ */
+export function replayTransport(options: { submit?: SubmitAnswer } = {}) {
+  const answers = new Map(recorded.answers.map(answer => [`${answer.method} ${answer.target}`, answer]));
+  const requests: string[] = [];
+  const transport = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const method = init?.method ?? "GET";
+    const target = url.slice(RELAY.length);
+    requests.push(`${method} ${target}`);
+    if (method === "POST" && target === "/transactions") return submissionAnswer(options.submit ?? "accepted", String(init?.body));
+    const answer = answers.get(`${method} ${target}`);
+    if (answer) return new Response(answer.body, { status: answer.status, headers: answer.headers });
+    const account = /^\/wallets\/([^/?]+)$/.exec(target);
+    return method === "GET" && account ? freshAccount(decodeURIComponent(account[1])) : notFound();
+  };
+  return { transport, requests };
+}
+
+/** A network connected through the replay: the chain, rules and state of the recorded devnet. */
+export async function recordedNetwork(options: { submit?: SubmitAnswer } = {}): Promise<{ net: Network; requests: string[] }> {
+  await init();
+  const { transport, requests } = replayTransport(options);
+  // No request budget: nothing is sent anywhere.
+  const net = await connect(profiles.devnet({ relays: [RELAY] }), { transport, rateLimit: false });
+  return { net, requests };
+}
+
+/** The addresses whose account the recording holds; read them with `net.accounts.get`. */
+export function recordedAddresses(): string[] {
+  return recorded.answers.filter(answer => /^\/wallets\/[^/?]+$/.test(answer.target) && answer.status === 200).map(answer => answer.target.split("/")[2]);
+}
+
+/** The addresses whose first page of history the recording holds. */
+export function recordedHistories(): string[] {
+  return recorded.answers.filter(answer => /^\/wallets\/[^/?]+\/transactions\?page=1&/.test(answer.target)).map(answer => answer.target.split("/")[2]);
+}

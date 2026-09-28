@@ -1,0 +1,96 @@
+// End to end on a local devnet, through the wallet's own modules: create a wallet, fund it from a
+// devnet genesis account, send one transfer to two recipients, refuse a draft whose nonce was
+// taken meanwhile, vote in Diversity mode and check the kept selection.
+//
+//   npm run test:devnet
+//
+// `scripts/devnet-test.mjs` runs this file with ICEROOT_DEVNET_RELAY and ICEROOT_DEVNET_FUNDER set
+// (see the script for where they come from). Without them the test is skipped, so `npm test`
+// never needs a devnet. Devnet tokens have no value.
+
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import type { Account, Network } from "@iceroot-network/sdk";
+import { openNetwork } from "./network";
+import { lockAll, newPhrase, openWallet } from "./keys";
+import { historyOf, loadWalletData } from "./walletData";
+import { isStaleNonce, prepareTransfer, prepareVote, send } from "./session";
+import { sameVote, voteProblem } from "./vote";
+import { choose, keepSelection, readKeptSelection, readSnapshot, reviewLines, stalePicks } from "./voteModes";
+
+const relay: string | undefined = import.meta.env.ICEROOT_DEVNET_RELAY;
+const funderPassphrase: string | undefined = import.meta.env.ICEROOT_DEVNET_FUNDER;
+
+describe.skipIf(!relay || !funderPassphrase)("the wallet on a local devnet", () => {
+  let net: Network;
+  let funder: Account;
+
+  beforeAll(async () => {
+    ({ net } = await openNetwork({ kind: "devnet", relay: relay! }));
+    // Test setup only: a devnet's genesis accounts hold its supply under legacy passphrase keys.
+    // The wallet itself never imports one.
+    funder = net.keys.fromLegacyPassphrase(funderPassphrase!);
+  });
+
+  afterAll(() => {
+    funder?.release();
+    lockAll();
+  });
+
+  test("a new wallet is funded, sends one transfer and votes", async () => {
+    const units = (whole: bigint) => whole * 10n ** BigInt(net.token.decimals);
+    const wallet = openWallet(net, "wallet", newPhrase(), { index: 0 });
+    const other = openWallet(net, "other", newPhrase(), { index: 0 });
+    const refs = [{ id: "wallet", name: "Wallet", address: wallet.address }];
+
+    // A new address reads as an empty account.
+    expect((await loadWalletData(net, refs)).wallets[0].balance).toBe(0n);
+
+    const funding = await send(net, await prepareTransfer(net, funder, [{ recipient: wallet.address, amount: "100" }], "funding"), funder);
+    expect(funding.state).toBe("confirmed");
+    expect((await loadWalletData(net, refs)).wallets[0].balance).toBe(units(100n));
+
+    // One transfer, two recipients: one transaction, one fee. A second draft is built before the
+    // first is sent, so both carry the same nonce.
+    const recipients = [{ recipient: other.address, amount: "1.5" }, { recipient: funder.address, amount: "0.25" }];
+    const draft = await prepareTransfer(net, wallet, recipients, "desktop wallet check");
+    const stale = await prepareTransfer(net, wallet, [{ recipient: other.address, amount: "1" }], "");
+    expect(draft.summary.amount).toBe(units(175n) / 100n);
+    expect(draft.summary.total).toBe(draft.summary.amount + draft.fee);
+    expect(draft.summary.lines.some(line => line.includes(other.address))).toBe(true);
+    const sent = await send(net, draft, wallet);
+    expect(sent).toMatchObject({ state: "confirmed" });
+
+    // The second draft's nonce is now taken: the node refuses it and the flow builds again.
+    const refused = await send(net, stale, wallet);
+    expect(refused.state).toBe("rejected");
+    expect(isStaleNonce(refused)).toBe(true);
+
+    const afterTransfer = await loadWalletData(net, refs);
+    expect(afterTransfer.wallets[0].balance).toBe(units(100n) - draft.summary.total);
+    const history = await historyOf(net, wallet.address);
+    expect(history.records.find(record => record.id === sent.id)).toMatchObject({ direction: "sent", status: "confirmed" });
+
+    // One vote, Diversity mode, 20 picks, each with its reasons. A node takes votes only for
+    // validators whose node it has seen running (the list shows their node version); on a new
+    // devnet they announce themselves as the chain runs, at the latest in its second round.
+    for (let block = 0; ; block++) {
+      const operating = (await loadWalletData(net, [])).validators.filter(validator => validator.status === "active" && validator.version !== undefined);
+      if (operating.length >= 20) break;
+      expect(block, `20 validators announce their node (${operating.length} so far)`).toBeLessThan(2 * net.economics.seats);
+      await new Promise(resolve => setTimeout(resolve, net.economics.blockTimeSeconds * 1000));
+    }
+    const snapshot = await readSnapshot(net);
+    const selection = choose(net, snapshot, wallet.address, "diversity", 20, 0);
+    expect(reviewLines(selection).every(line => line.reasons.length > 0)).toBe(true);
+    expect(voteProblem(net, selection.vote)).toBeNull();
+    const voted = await send(net, await prepareVote(net, wallet, selection.vote), wallet);
+    expect(voted.state).toBe("confirmed");
+    const afterVote = await loadWalletData(net, refs);
+    expect(sameVote(afterVote.wallets[0].info.vote, selection.vote)).toBe(true);
+
+    // The kept selection, checked against a fresh snapshot, still meets its criteria.
+    const kept = readKeptSelection(keepSelection(selection));
+    expect(kept).not.toBeNull();
+    expect(stalePicks(kept!, await readSnapshot(net))).toEqual([]);
+  }, 600_000);
+});
