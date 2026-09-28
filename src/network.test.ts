@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { IceRootError, NetworkMismatch, NodeUnavailable } from "@iceroot-network/sdk";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
-import { defaultNetwork, errorText, isNetworkChanged, openNetwork } from "./network";
+import { changedIdentity, defaultNetwork, errorText, isNetworkChanged, openNetwork } from "./network";
 
 const mocks = vi.hoisted(() => ({ tauri: false, connect: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => mocks.tauri }));
@@ -21,11 +21,20 @@ test("sends node requests through Rust inside Tauri, and through the SDK's own f
   await openNetwork({ ...defaultNetwork, nethash: "cd".repeat(32) });
   expect(mocks.connect.mock.calls[1][1]).toEqual({});
   expect(mocks.connect.mock.calls[1][0].chain.nethash).toBe("cd".repeat(32));
+
+  // A hosted endpoint's token goes with every request; the desktop's local relay needs none.
+  await openNetwork(defaultNetwork, { headers: { authorization: "Bearer token" } });
+  expect(mocks.connect.mock.calls[2][1]).toEqual({ headers: { authorization: "Bearer token" } });
 });
 
 test("recognises a reset devnet and says what went wrong in a sentence", () => {
   expect(isNetworkChanged(new NetworkMismatch("another chain"))).toBe(true);
   expect(isNetworkChanged(new Error("other"))).toBe(false);
+  // Both identities, to show the holder before the new one is pinned.
+  const reset = new NetworkMismatch("another chain", { reason: "nethash", expected: "ab".repeat(32), actual: "cd".repeat(32) });
+  expect(changedIdentity(reset)).toEqual({ pinned: "ab".repeat(32), served: "cd".repeat(32) });
+  expect(changedIdentity(new NetworkMismatch("another profile", { reason: "profile", expected: "devnet", actual: "testnet" }))).toBeNull();
+  expect(changedIdentity(new NodeUnavailable("no relay answered"))).toBeNull();
   expect(errorText(new NodeUnavailable("no relay answered"), "Could not connect")).toBe("The network is unavailable. Try again in a moment.");
   expect(errorText(new IceRootError("InvalidName", "names are 1 to 20 characters"), "Could not register")).toBe("Could not register: names are 1 to 20 characters");
   expect(errorText(new Error("This recovery phrase belongs to another wallet."), "Could not sign")).toBe("This recovery phrase belongs to another wallet.");
