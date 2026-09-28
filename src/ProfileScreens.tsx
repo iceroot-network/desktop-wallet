@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { ArrowLeft, ArrowRight, Check, Globe2, Plus, Settings2, Snowflake, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Plus, Settings2, Trash2 } from "lucide-react";
+import { defaultNetwork, type NetworkSetting } from "./network";
 import Brand from "./Brand";
 import { Avatar, AvatarPicker, avatarName } from "./Avatar";
 import { BackgroundMotionToggle, BackgroundPicker, WalletBackdrop, backgroundName } from "./Background";
@@ -12,7 +13,7 @@ import "./profile-flows.css";
 export function ProfileFlowScreen({ theme, backgroundId, backgroundMotion = false, children }: { theme: "light" | "dark"; backgroundId?: string | null; backgroundMotion?: boolean; children: ReactNode }) {
   return <div className="profile-flow-screen" data-theme={theme}>
     <WalletBackdrop backgroundId={backgroundId} motion={backgroundMotion} />
-    <header className="profile-flow-top"><Brand /><span>Wallet preview · v0.1</span></header>
+    <header className="profile-flow-top"><Brand /><span>Wallet · v0.1</span></header>
     <main className="profile-flow-main">{children}</main>
   </div>;
 }
@@ -20,11 +21,11 @@ export function ProfileFlowScreen({ theme, backgroundId, backgroundMotion = fals
 export function OnboardingFrame({ theme, children }: { theme: "light" | "dark"; children: ReactNode }) {
   return <div className="onboarding-shell" data-theme={theme}>
     <aside className="onboarding-aside"><div className="onboarding-brand"><Brand /></div><div className="onboarding-brand-card"><img src="/brand/iceroot-symbol.png" alt="IceRoot logo" /></div><IceLandscape /><div className="onboarding-art-copy"><span className="eyebrow">ROOTED IN POSSIBILITY</span><p>Your place in the network.</p></div></aside>
-    <div className="onboarding-main"><div className="onboarding-top"><span>ICEROOT WALLET</span><span className="onboarding-version">Preview · v0.1</span></div><div className="onboarding-inner">{children}</div></div>
+    <div className="onboarding-main"><div className="onboarding-top"><span>ICEROOT WALLET</span><span className="onboarding-version">Devnet · v0.1</span></div><div className="onboarding-inner">{children}</div></div>
   </div>;
 }
 
-export function ProfileChooser({ theme, profiles, error, onSelect, onCreate, onRename, onRemove, onDemo, demoLoading = false }: { theme: "light" | "dark"; profiles: UserProfile[]; error: string | null; onSelect: (profile: UserProfile) => void; onCreate: () => void; onRename: (id: string, name: string) => void | Promise<void>; onRemove: (id: string) => void | Promise<void>; onDemo?: () => void; demoLoading?: boolean }) {
+export function ProfileChooser({ theme, profiles, error, onSelect, onCreate, onRename, onRemove }: { theme: "light" | "dark"; profiles: UserProfile[]; error: string | null; onSelect: (profile: UserProfile) => void; onCreate: () => void; onRename: (id: string, name: string) => void | Promise<void>; onRemove: (id: string) => void | Promise<void> }) {
   const [action, setAction] = useState<{ kind: "rename" | "remove"; profile: UserProfile } | null>(null);
   const [step, setStep] = useState(1);
   const [draft, setDraft] = useState("");
@@ -66,7 +67,7 @@ export function ProfileChooser({ theme, profiles, error, onSelect, onCreate, onR
             <dl className="profile-flow-review">
               <div><dt>Wallets</dt><dd>{profile.wallets.length}</dd></div>
               <div><dt>Contacts</dt><dd>{profile.contacts.length}</dd></div>
-              <div><dt>Network view</dt><dd>{profile.network === "mainnet" ? "Mainnet" : "Testnet"}</dd></div>
+              <div><dt>Network view</dt><dd>Devnet</dd></div>
             </dl>
             <p className="profile-flow-note">This cannot be undone.</p>
             {(saveError || error) && <p className="onboarding-error" role="alert">{saveError || error}</p>}
@@ -90,21 +91,20 @@ export function ProfileChooser({ theme, profiles, error, onSelect, onCreate, onR
   return <OnboardingFrame theme={theme}><section className="onboarding-card profile-chooser">
       <h1>{profiles.length ? "Choose a profile" : "Welcome to IceRoot"}</h1>
       <p className="onboarding-lead">{profiles.length ? "Select a profile to open its wallets." : "Create a profile to get started."}</p>
-      {profiles.length > 0 && <div className="profile-choices">{profiles.map(profile => <div className="profile-choice" key={profile.id}><button className="profile-choice-open" onClick={() => onSelect(profile)}><Avatar avatarId={profile.avatarId} name={profile.name} className="profile-preview-avatar" /><span><strong>{profile.name}</strong><small>{profile.network === "mainnet" ? "Mainnet" : "Testnet"} preview</small></span><ArrowRight size={17} /></button><div className="profile-choice-actions"><button className="icon-button" aria-label={`Rename ${profile.name}`} title="Rename profile" onClick={() => startAction("rename", profile)}><Settings2 size={16} /></button><button className="icon-button" aria-label={`Remove ${profile.name}`} title="Remove profile" onClick={() => startAction("remove", profile)}><Trash2 size={16} /></button></div></div>)}</div>}
+      {profiles.length > 0 && <div className="profile-choices">{profiles.map(profile => <div className="profile-choice" key={profile.id}><button className="profile-choice-open" onClick={() => onSelect(profile)}><Avatar avatarId={profile.avatarId} name={profile.name} className="profile-preview-avatar" /><span><strong>{profile.name}</strong><small>Devnet</small></span><ArrowRight size={17} /></button><div className="profile-choice-actions"><button className="icon-button" aria-label={`Rename ${profile.name}`} title="Rename profile" onClick={() => startAction("rename", profile)}><Settings2 size={16} /></button><button className="icon-button" aria-label={`Remove ${profile.name}`} title="Remove profile" onClick={() => startAction("remove", profile)}><Trash2 size={16} /></button></div></div>)}</div>}
       <button className="button button-primary onboarding-primary" onClick={onCreate}><Plus size={16} /> Create profile</button>
-      {onDemo && <div className="profile-demo-entry"><button className="button button-secondary" disabled={demoLoading} onClick={onDemo}>{demoLoading ? "Opening demo…" : "Explore demo"} <ArrowRight size={16} /></button><p>Sample wallets, transfers and validators.</p></div>}
-      {!profiles.length && <p className="onboarding-fine">Wallets and network features are previews. No keys or funds are created.</p>}
+      {!profiles.length && <p className="onboarding-fine">Wallet keys stay in memory for this session only.</p>}
       {error && <p className="onboarding-error" role="alert">{error}</p>}
     </section></OnboardingFrame>;
 }
 
-export function Onboarding({ theme, onFinish, onBack }: { theme: "light" | "dark"; onFinish: (profileName: string, network: "mainnet" | "testnet", avatarId: string, backgroundId: string, backgroundMotion: boolean) => Promise<void>; onBack: () => void }) {
+export function Onboarding({ theme, onFinish, onBack }: { theme: "light" | "dark"; onFinish: (profileName: string, network: NetworkSetting, avatarId: string, backgroundId: string, backgroundMotion: boolean) => Promise<void>; onBack: () => void }) {
   const [step, setStep] = useState(0);
   const [profileName, setProfileName] = useState("");
   const [avatarId, setAvatarId] = useState("avatar-01");
   const [backgroundId, setBackgroundId] = useState("roots");
   const [backgroundMotion, setBackgroundMotion] = useState(false);
-  const [network, setNetwork] = useState<"mainnet" | "testnet">("mainnet");
+  const network = defaultNetwork;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -121,7 +121,7 @@ export function Onboarding({ theme, onFinish, onBack }: { theme: "light" | "dark
     <Flow title="Create profile" steps={[
       { id: "profile", title: "Profile", summary: profileName.trim() || "Your name" },
       { id: "appearance", title: "Appearance", summary: <span className="profile-appearance-summary"><Avatar avatarId={avatarId} name={profileName} /><span>{avatarName(avatarId)}<small>{backgroundName(backgroundId)}</small></span></span> },
-      { id: "network", title: "Network", summary: network === "mainnet" ? "Mainnet" : "Testnet" },
+      { id: "network", title: "Network", summary: "Devnet" },
       { id: "review", title: "Review" }
     ]} current={step} onStep={busy ? undefined : changeStep} onExit={busy ? undefined : onBack}>
       <div className="profile-flow-content" aria-busy={busy}>
@@ -138,17 +138,17 @@ export function Onboarding({ theme, onFinish, onBack }: { theme: "light" | "dark
           <div className="profile-flow-actions"><button className="button button-ghost" onClick={() => changeStep(0)}><ArrowLeft size={16} /> Back</button><button className="button button-primary" onClick={() => changeStep(2)}>Continue <ArrowRight size={16} /></button></div>
         </>}
         {step === 2 && <>
-          <h2>Choose a network view.</h2>
-          <p className="profile-flow-lead">This saves a preference only. You can switch it later.</p>
-          <div className="onboarding-network-list">{(["mainnet", "testnet"] as const).map(item => <button key={item} className={network === item ? "selected" : ""} aria-pressed={network === item} onClick={() => setNetwork(item)}><span className="network-choice-icon">{item === "mainnet" ? <Globe2 size={22} /> : <Snowflake size={22} />}</span><span><strong>{item === "mainnet" ? "Mainnet" : "Testnet"}</strong><small>{item === "mainnet" ? "Mainnet not live" : "Public testnet not launched"}</small></span><span className="network-choice-radio">{network === item && <Check size={13} />}</span></button>)}</div>
-          <p className="profile-flow-note">Both networks are unconnected previews.</p>
+          <h2>Connect to the devnet.</h2>
+          <p className="profile-flow-lead">Profiles connect to the local devnet. Its tokens have no value.</p>
+          <div className="onboarding-network-list"><strong>Devnet</strong><p>Mainnet and Testnet are not yet available.</p></div>
+          <p className="profile-flow-note">The devnet identity is pinned on first connection.</p>
           <div className="profile-flow-actions"><button className="button button-ghost" onClick={() => changeStep(1)}><ArrowLeft size={16} /> Back</button><button className="button button-primary" onClick={() => changeStep(3)}>Review <ArrowRight size={16} /></button></div>
         </>}
         {step === 3 && <>
           <h2>Your profile, at a glance.</h2>
           <p className="profile-flow-lead">Check these details, then create your profile.</p>
           <div className="profile-review-identity"><Avatar avatarId={avatarId} name={profileName} className="profile-selected-avatar" /><div><strong>{profileName.trim()}</strong><span>{avatarName(avatarId)} · {backgroundName(backgroundId)}</span></div></div>
-          <dl className="profile-flow-review"><div><dt>Profile name</dt><dd>{profileName.trim()}</dd></div><div><dt>Network</dt><dd>{network === "mainnet" ? "Mainnet" : "Testnet"} preview</dd></div></dl>
+          <dl className="profile-flow-review"><div><dt>Profile name</dt><dd>{profileName.trim()}</dd></div><div><dt>Network</dt><dd>Devnet</dd></div></dl>
           <p className="profile-flow-note">No keys or funds are created.</p>
           {error && <p className="onboarding-error" role="alert">{error}</p>}
           <div className="profile-flow-actions"><button className="button button-ghost" disabled={busy} onClick={() => changeStep(2)}><ArrowLeft size={16} /> Back</button><button className="button button-primary" disabled={busy} onClick={finish}>{busy ? "Creating…" : "Create profile"} {!busy && <ArrowRight size={16} />}</button></div>

@@ -1,0 +1,85 @@
+import { useEffect, useState } from "react";
+import type { Network, TxRecord } from "@iceroot-network/sdk";
+import { IceLandscape } from "./Illustrations";
+import { errorText } from "./network";
+import { formatAmount, historyOf, type WalletData } from "./walletData";
+import "./demo-pages.css";
+
+/** What every page of a connected profile reads: the network, the wallet data and the selection. */
+export type WalletPageProps = { net: Network; data: WalletData; selectedWalletId: string; onSelectWallet: (id: string) => void; hideBalances?: boolean };
+
+const walletFor = (props: WalletPageProps) => props.data.wallets.find(wallet => wallet.ref.id === props.selectedWalletId);
+const hidden = "••••";
+
+export function WalletSelect(props: WalletPageProps) {
+  if (props.data.wallets.length < 2) return null;
+  return <label className="demo-wallet-select">Wallet<select value={props.selectedWalletId} onChange={event => props.onSelectWallet(event.target.value)}>{props.data.wallets.map(wallet => <option key={wallet.ref.id} value={wallet.ref.id}>{wallet.ref.name}</option>)}</select></label>;
+}
+
+/** Wallets the network cannot read, with the reason: never shown with a balance. */
+function Unreadable({ data }: { data: WalletData }) {
+  if (!data.unreadable.length) return null;
+  return <div className="error-banner" role="note"><div>{data.unreadable.map(({ ref, problem }) => <p key={ref.id}>{ref.name}: {problem}</p>)}</div></div>;
+}
+
+export function WalletOverview(props: WalletPageProps & { onSend: () => void; onReceive: () => void; onActivity: () => void; onGovernance: () => void }) {
+  const wallet = walletFor(props);
+  return <div className="dashboard-view">
+    <Unreadable data={props.data} />
+    <section className="portfolio-hero"><div className="portfolio-copy"><span className="eyebrow">WALLET BALANCE</span><WalletSelect {...props} /><h2>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</h2><span className="connection-note">Read at block {String(props.data.height)}</span><div className="portfolio-actions"><button className="button button-primary" onClick={props.onSend}>Send</button><button className="button button-secondary" onClick={props.onReceive}>Receive</button></div></div><IceLandscape /><div className="portfolio-footer"><span>IceRoot Devnet</span><span>{wallet?.ref.name ?? "Add your first wallet"}</span></div></section>
+    <div className="overview-summary"><button onClick={props.onActivity}>View activity</button><button onClick={props.onGovernance}>Validators and your vote</button></div>
+    <WalletAssets {...props} />
+    <WalletActivity {...props} compact />
+  </div>;
+}
+
+export function WalletAssets(props: WalletPageProps) {
+  const wallet = walletFor(props);
+  // Today's devnet has one asset, ROOT; other assets arrive with the "assets" capability.
+  return <section className="panel"><div className="panel-head"><h2>Assets</h2><WalletSelect {...props} /></div><div className="demo-asset-row"><strong>{props.net.token.symbol}</strong><span>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</span></div></section>;
+}
+
+export function WalletReceive(props: WalletPageProps) {
+  const [message, setMessage] = useState("");
+  const wallet = walletFor(props);
+  // The address was checked against the connected network when the data was read.
+  return <section className="panel receive-card"><WalletSelect {...props} /><h2>Receive {props.net.token.symbol}</h2>{wallet ? <><code>{props.hideBalances ? hidden : wallet.ref.address}</code><button className="button button-secondary" onClick={() => { void navigator.clipboard.writeText(wallet.ref.address).then(() => setMessage("Address copied"), () => setMessage("Clipboard unavailable")); }}>Copy address</button></> : <p>Add a wallet first.</p>}<p role="status">{message}</p></section>;
+}
+
+const DIRECTION: Record<string, string> = { sent: "Sent", received: "Received", "to-self": "To yourself", other: "Other" };
+
+/** A wallet's history, a page at a time, read again on each new block. */
+export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
+  const wallet = walletFor(props);
+  const [page, setPage] = useState(1);
+  const [records, setRecords] = useState<readonly TxRecord[] | null>(null);
+  const [hasNext, setHasNext] = useState(false);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  useEffect(() => { setPage(1); }, [wallet?.ref.address]);
+  useEffect(() => {
+    let cancelled = false; setError("");
+    if (wallet) void historyOf(props.net, wallet.ref.address, page).then(
+      result => { if (!cancelled) { setRecords(result.records); setHasNext(result.hasNext); } },
+      reason => { if (!cancelled) { setRecords(null); setError(errorText(reason, "The history could not be read")); } });
+    return () => { cancelled = true; };
+  }, [props.net, wallet?.ref.address, props.data.height, page, retry]);
+  const shown = props.compact ? records?.slice(0, 5) : records;
+  return <section className="panel"><div className="panel-head"><h2>{props.compact ? "Recent activity" : "Activity"}</h2><WalletSelect {...props} /></div>
+    {error && <p role="alert">{error} <button className="text-link" onClick={() => setRetry(retry + 1)}>Retry</button></p>}
+    {!error && !records && wallet && <p role="status">Reading the history…</p>}
+    {records?.length === 0 && <p>No transactions {page === 1 ? "yet" : "on this page"}.</p>}
+    {shown?.map(record => <details className="demo-detail" key={record.id}>
+      <summary>{record.details.kind} · {DIRECTION[record.direction ?? "other"]} · {record.block ? `confirmed in block ${record.block.height}` : "pending"}</summary>
+      <dl className="demo-facts">
+        <div><dt>Transaction</dt><dd><code>{record.id}</code></dd></div>
+        <div><dt>Sender</dt><dd><code>{record.sender}</code></dd></div>
+        <div><dt>Fee</dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, record.fee)}</dd></div>
+        {record.memo && <div><dt>Memo</dt><dd>{record.memo}</dd></div>}
+        {record.details.kind === "transfer" && record.details.recipients.map((recipient, index) => <div key={index}><dt><code>{recipient.address}</code></dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, recipient.amount)}</dd></div>)}
+        {record.details.kind === "vote" && <div><dt>Vote</dt><dd>{record.details.entries.length ? `${record.details.entries.length} validators` : "Withdrawn"}</dd></div>}
+      </dl>
+    </details>)}
+    {!props.compact && <div className="flow-actions"><button className="button button-ghost" disabled={page === 1} onClick={() => setPage(page - 1)}>Newer</button><span>Page {page}</span><button className="button button-ghost" disabled={!hasNext} onClick={() => setPage(page + 1)}>Older</button></div>}
+  </section>;
+}

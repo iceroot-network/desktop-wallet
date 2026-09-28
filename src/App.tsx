@@ -1,49 +1,52 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check,
   ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download,
-  Fingerprint, Gauge, Globe2, HandCoins, Layers3, LayoutDashboard, ListTree, LockKeyhole, Menu, Network,
+  Gauge, Globe2, HandCoins, Layers3, LayoutDashboard, ListTree, LockKeyhole, Menu, Network as NetworkIcon,
   PanelLeftClose, PanelLeftOpen, Plus, Search, Settings2, ShieldCheck, Signature, TimerReset, Trash2,
   Users, Vote, Wallet2, X
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { AssetIllustration, IceLandscape, NetworkIllustration } from "./Illustrations";
+import { AssetIllustration, IceLandscape } from "./Illustrations";
 import { emptyState, loadAppState, saveAppState } from "./storage";
 import type { AppState, Contact, UserProfile, WalletReference } from "./storage";
 import Brand from "./Brand";
 import { Avatar } from "./Avatar";
 import { BackgroundMotionToggle, WalletBackdrop, backgroundName } from "./Background";
 import { AppearanceFlow } from "./AppearanceFlow";
-import { loadDemoData } from "./mockData";
-import type { DemoData } from "./mockData";
-import { DemoOverview, DemoWallets, DemoAssets, DemoActivity, DemoGovernance, DemoReceive } from "./DemoPages";
-import { demoTransfer, demoVote } from "./demoSession";
-import type { DemoTransferEntry } from "./demoSession";
-import type { VoteEntry } from "./vote";
+import type { Network } from "@iceroot-network/sdk";
+import { loadWalletData, formatAmount, type WalletData } from "./walletData";
+import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
+import { WalletGovernance } from "./GovernancePage";
+import { openNetwork, defaultNetwork, errorText, isNetworkChanged, type NetworkSetting } from "./network";
+import { readKeptSelection, readSnapshot, stalePicks } from "./voteModes";
+import { lockAll, releaseWallet } from "./keys";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
 import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
 import { ConnectionDetails, ConnectionMockPicker, ConnectionRow, mockSnapshot } from "./ConnectionStatus";
-import { demoConnection, previewConnection } from "./connection";
-import type { ConnectionState } from "./connection";
+import type { ConnectionSnapshot, ConnectionState } from "./connection";
 import { SendFlow } from "./SendFlow";
 import { WalletActionFlow } from "./WalletFlows";
 import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
 
 type Profile = WalletReference;
 type WalletView = {
-  theme: "light" | "dark"; profileName: string; avatarId: string | null; backgroundId: string; backgroundMotion: boolean; network: "mainnet" | "testnet";
+  theme: "light" | "dark"; profileName: string; avatarId: string | null; backgroundId: string; backgroundMotion: boolean; network: NetworkSetting;
   currency: "USD" | "EUR"; hideBalances: boolean; selectedWalletId: string | null;
   profiles: WalletReference[]; contacts: Contact[];
 };
 function viewFor(profile: UserProfile | null, theme: AppState["theme"]): WalletView {
   return profile ? { theme, profileName: profile.name, avatarId: profile.avatarId ?? null, backgroundId: profile.backgroundId ?? "roots", backgroundMotion: profile.backgroundMotion ?? false, network: profile.network, currency: profile.currency,
     hideBalances: profile.hideBalances, selectedWalletId: profile.selectedWalletId, profiles: profile.wallets, contacts: profile.contacts }
-    : { theme, profileName: "", avatarId: null, backgroundId: "roots", backgroundMotion: false, network: "mainnet", currency: "USD", hideBalances: false,
+    : { theme, profileName: "", avatarId: null, backgroundId: "roots", backgroundMotion: false, network: defaultNetwork, currency: "USD", hideBalances: false,
       selectedWalletId: null, profiles: [], contacts: [] };
 }
 
 type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "settings" | "connection";
+
+/** Keys are released after this long without a pointer or key press. */
+const LOCK_AFTER_MS = 5 * 60 * 1000;
 
 
 // An item without a page is a planned feature: it appears only in dev mode, with a disabled look.
@@ -65,7 +68,7 @@ const navSections: { label: string; items: NavItem[] }[] = [
   { label: "Network", items: [
     { label: "Staking", icon: HandCoins },
     { page: "governance", label: "Governance", icon: Vote },
-    { label: "Peers", icon: Network }
+    { label: "Peers", icon: NetworkIcon }
   ] },
   { label: "Security", items: [
     { label: "Auto-lock", icon: TimerReset },
@@ -97,6 +100,8 @@ const titles: Record<Page, { title: string; sub: string }> = {
 };
 
 function uid(): string { return crypto.randomUUID(); }
+/** How each kind of wallet reference is labelled. */
+const KIND_LABEL: Record<WalletReference["kind"], string> = { phrase: "Wallet", watch: "Watch-only", workspace: "Preview entry, no key" };
 function truncate(value: string, start = 10, end = 8): string {
   return value.length <= start + end + 3 ? value : `${value.slice(0, start)}…${value.slice(-end)}`;
 }
@@ -114,12 +119,13 @@ export default function App() {
   const [persisting, setPersisting] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
   const [page, setPage] = useState<Page>("overview");
-  const [demoData, setDemoData] = useState<DemoData | null>(null);
-  const [demoProfile, setDemoProfile] = useState<UserProfile | null>(null);
+  const [data, setData] = useState<WalletData | null>(null);
+  const [net, setNet] = useState<Network | null>(null);
+  const [networkError, setNetworkError] = useState("");
+  const [networkChanged, setNetworkChanged] = useState(false);
+  const [voteWarnings, setVoteWarnings] = useState<{ walletId: string; text: string }[]>([]);
+  const [retry, setRetry] = useState(0);
   const [backgroundPreview, setBackgroundPreview] = useState<{ backgroundId: string; backgroundMotion: boolean } | null>(null);
-  const [demoTheme, setDemoTheme] = useState<AppState["theme"]>("dark");
-  const [demoLoading, setDemoLoading] = useState(false);
-  const [demoError, setDemoError] = useState<string | null>(null);
   const [action, setAction] = useState<WalletAction | { kind: "appearance" } | null>(null);
   const [toast, setToast] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -131,6 +137,8 @@ export default function App() {
   const [devMode, setDevMode] = useState(() => readPreference(devModeKey));
   const [navHint, setNavHint] = useState<{ label: string; top: number; left: number } | null>(null);
   const navHintTarget = useRef<HTMLElement | null>(null);
+  const latestState = useRef(appState);
+  latestState.current = appState;
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const loadSucceeded = useRef(false);
   const skipInitialSave = useRef(true);
@@ -166,21 +174,15 @@ export default function App() {
     return () => clearTimeout(timeout);
   }, [toast]);
 
-  const activeProfile = demoProfile ?? appState.userProfiles.find(profile => profile.id === activeProfileId) ?? null;
-  const state = viewFor(activeProfile, demoProfile ? demoTheme : appState.theme);
+  const activeProfile = appState.userProfiles.find(profile => profile.id === activeProfileId) ?? null;
+  const state = viewFor(activeProfile, appState.theme);
   const selected = state.profiles.find(profile => profile.id === state.selectedWalletId) ?? state.profiles[0] ?? null;
-  const connectionSource = demoProfile ? demoConnection : previewConnection;
-  const sourceConnection = useSyncExternalStore(connectionSource.subscribe, connectionSource.getSnapshot);
+  // The connection chip follows the connection below: connecting until the node answers, then live.
+  const sourceConnection: ConnectionSnapshot = { state: net ? "live" : networkChanged ? "untrusted-rpc" : networkError ? "offline" : "connecting", blockHeight: null };
   const connection = import.meta.env.DEV && mockConnection ? mockSnapshot(mockConnection) : sourceConnection;
-  const networkLabel = demoProfile ? "Demo · fictional data" : `${state.network === "mainnet" ? "Mainnet" : "Testnet"} preview`;
+  const networkLabel = "Devnet";
   function updateState(updater: (current: WalletView) => WalletView) {
     if (persisting) return;
-    if (demoProfile) {
-      const next = updater(viewFor(demoProfile, demoTheme));
-      setDemoTheme(next.theme);
-      setDemoProfile({ ...demoProfile, name: next.profileName, avatarId: next.avatarId, backgroundId: next.backgroundId, backgroundMotion: next.backgroundMotion, network: "testnet", currency: next.currency, hideBalances: next.hideBalances, selectedWalletId: next.selectedWalletId, wallets: next.profiles, contacts: next.contacts });
-      return;
-    }
     if (!loadSucceeded.current || loadFailed || !activeProfileId) return;
     setAppState(current => {
       const profile = current.userProfiles.find(item => item.id === activeProfileId);
@@ -193,31 +195,103 @@ export default function App() {
     });
     setStorageError(null);
   }
-  async function openDemo() {
-    if (demoLoading) return;
-    setDemoLoading(true); setDemoError(null);
-    try {
-      const data = await loadDemoData();
-      setDemoData(data); setDemoTheme(appState.theme);
-      setDemoProfile({ id: "demo-profile", name: "Demo profile", avatarId: "avatar-01", backgroundId: "roots", createdAt: data.snapshotAt, network: "testnet", currency: "USD", hideBalances: false, selectedWalletId: data.wallets[0].id, wallets: data.wallets.map(wallet => ({ id: wallet.id, name: wallet.name, kind: "watch", address: wallet.address, createdAt: wallet.createdAt })), contacts: data.contacts });
-      navigate("overview");
-    } catch (error) { setDemoError(String(error)); }
-    finally { setDemoLoading(false); }
+  // The SDK's lifecycle for an open profile: connect once, read on every new block, check the kept
+  // vote selections once, and release every key on lock, profile switch, close and inactivity.
+
+  // Connect when a profile opens (or on "Retry"). On first contact the node's identity is pinned in
+  // the profile; later a reset devnet fails with NetworkMismatch until the holder accepts it.
+  useEffect(() => {
+    let cancelled = false;
+    setNet(null); setData(null); setNetworkError(""); setNetworkChanged(false);
+    lockAll();
+    if (activeProfile) void openNetwork(activeProfile.network).then(async ({ net: connected, nethash }) => {
+      if (cancelled) return;
+      if (!activeProfile.network.nethash) {
+        const latest = latestState.current;
+        await persistState({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === activeProfile.id ? { ...profile, network: { ...profile.network, nethash } } : profile) });
+      }
+      if (!cancelled) setNet(connected);
+    }).catch(error => { if (!cancelled) { setNetworkError(errorText(error, "Could not connect to the devnet")); setNetworkChanged(isNetworkChanged(error)); } });
+    return () => { cancelled = true; lockAll(); };
+  }, [activeProfileId, retry]);
+
+  // Read the wallets now and after every new block. `net.watch` polls the node's height once per
+  // block time and reports a block only when the height moved; a failed poll is an error event.
+  // Only wallets with an address are read: a preview entry has none.
+  const walletRefs = activeProfile?.wallets;
+  useEffect(() => {
+    if (!net || !walletRefs) return;
+    let cancelled = false;
+    let latestRead = 0;
+    const readable = walletRefs.filter(wallet => wallet.kind !== "workspace");
+    const reload = async () => {
+      // A slow read never replaces the answer of a newer one.
+      const read = ++latestRead;
+      try {
+        const fresh = await loadWalletData(net, readable);
+        if (!cancelled && read === latestRead) { setData(fresh); setNetworkError(""); }
+      } catch (error) {
+        // Never keep showing old balances as if they were current.
+        if (!cancelled && read === latestRead) { setData(null); setNetworkError(errorText(error, "Could not read the wallets")); }
+      }
+    };
+    void reload();
+    const stop = net.watch({}, event => {
+      if (cancelled) return;
+      if (event.type === "block") void reload();
+      if (event.type === "error") { setData(null); setNetworkError(errorText(event.error, "Could not read the network")); }
+    });
+    return () => { cancelled = true; stop(); };
+  }, [net, walletRefs]);
+
+  // When the profile opens: check each kept vote selection against one fresh snapshot, and report
+  // the picks that no longer meet their criteria. The vote itself is never changed here.
+  useEffect(() => {
+    let cancelled = false;
+    setVoteWarnings([]);
+    const kept = (activeProfile?.wallets ?? []).flatMap(wallet => {
+      const selection = wallet.selection ? readKeptSelection(wallet.selection) : null;
+      return selection ? [{ wallet, selection }] : [];
+    });
+    if (net && kept.length) void readSnapshot(net).then(snapshot => {
+      if (!cancelled) setVoteWarnings(kept.flatMap(({ wallet, selection }) => stalePicks(selection, snapshot).map(text => ({ walletId: wallet.id, text: `${wallet.name}: ${text}` }))));
+    }, error => {
+      if (!cancelled) setVoteWarnings([{ walletId: "", text: errorText(error, "Could not check your kept vote selections") }]);
+    });
+    return () => { cancelled = true; };
+  }, [net]);
+
+  // Release every key after LOCK_AFTER_MS without input, and when the window goes away.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const reset = () => { clearTimeout(timer); timer = setTimeout(() => { lockAll(); setAction(null); setPage("overview"); setToast("Wallet keys locked after inactivity"); }, LOCK_AFTER_MS); };
+    reset();
+    window.addEventListener("pointerdown", reset); window.addEventListener("keydown", reset); window.addEventListener("pagehide", lockAll);
+    return () => { clearTimeout(timer); window.removeEventListener("pointerdown", reset); window.removeEventListener("keydown", reset); window.removeEventListener("pagehide", lockAll); lockAll(); };
+  }, []);
+
+  /** After a confirmed transaction: read again at once, never compute a balance locally. */
+  async function refreshData() {
+    if (!net || !activeProfile) return;
+    try { setData(await loadWalletData(net, activeProfile.wallets.filter(wallet => wallet.kind !== "workspace"))); setNetworkError(""); }
+    catch (error) { setData(null); setNetworkError(errorText(error, "Could not read the wallets")); }
   }
-  function simulateTransfer(entries: DemoTransferEntry[], memo: string) {
-    if (!demoData || !selected) throw new Error("Choose a sample wallet.");
-    const next = demoTransfer(demoData, selected.id, entries, memo);
-    setDemoData(next.data); return next.result;
-  }
-  function simulateVote(walletId: string, vote: VoteEntry[]) {
-    if (!demoData) return;
-    setDemoData(demoVote(demoData, walletId, vote));
+  /** Keeps (or clears) a wallet's vote selection. Reads the latest state: it runs after a wait for a block. */
+  async function saveSelection(walletId: string, selection?: string) {
+    const latest = latestState.current;
+    const profiles = latest.userProfiles.map(profile => profile.id === activeProfileId ? { ...profile, wallets: profile.wallets.map(wallet => {
+      if (wallet.id !== walletId) return wallet;
+      const { selection: _previous, ...rest } = wallet;
+      return selection ? { ...rest, selection } : rest;
+    }) } : profile);
+    await persistState({ ...latest, userProfiles: profiles });
+    setVoteWarnings(current => current.filter(warning => warning.walletId !== walletId));
   }
   function toggleSidebarLabels() { setNavHint(null); setSidebarLabels(!sidebarLabels); writePreference(sidebarLabelsKey, !sidebarLabels); }
   function toggleDevMode() { setDevMode(!devMode); writePreference(devModeKey, !devMode); }
   function navigate(next: Page) { setNavHint(null); setBackgroundPreview(null); setAction(null); setPage(next); setSidebarOpen(false); setWalletMenu(false); setNetworkMenu(false); }
-  function openSetup(initial: SetupStep = "choose") { setWalletMenu(false); setAction({ kind: "setup", initial }); }
-  function openContact(contact?: Contact) { setAction({ kind: "contact", contact }); }
+  function openSetup(initial: SetupStep = "choose") { if (!net) { setToast("Connect to the devnet first"); return; } setWalletMenu(false); setAction({ kind: "setup", initial }); }
+  function openContact(contact?: Contact) { if (!net) { setToast("Connect to the devnet first"); return; } setAction({ kind: "contact", contact }); }
   async function persistState(next: AppState) {
     setPersisting(true);
     try {
@@ -231,29 +305,22 @@ export default function App() {
   async function applyWalletChange(change: WalletChange) {
     if (!activeProfile) return;
     if (change.kind === "reset") {
-      if (demoProfile) { await openDemo(); return; }
+      lockAll();
       await persistState(emptyState); setAction(null); setActiveProfileId(null); navigate("overview"); return;
     }
     let next = activeProfile;
+    if (change.kind === "addWallet" && change.wallet.address && next.wallets.some(wallet => wallet.address === change.wallet.address)) throw new Error("This address is already a wallet of this profile.");
     if (change.kind === "addWallet") next = { ...next, wallets: [...next.wallets, change.wallet], selectedWalletId: change.wallet.id };
     if (change.kind === "saveContact") next = { ...next, contacts: next.contacts.some(contact => contact.id === change.contact.id) ? next.contacts.map(contact => contact.id === change.contact.id ? change.contact : contact) : [...next.contacts, change.contact] };
     if (change.kind === "renameWallet") next = { ...next, wallets: next.wallets.map(wallet => wallet.id === change.id ? { ...wallet, name: change.name } : wallet) };
     if (change.kind === "removeWallet") next = { ...next, wallets: next.wallets.filter(wallet => wallet.id !== change.id), selectedWalletId: next.selectedWalletId === change.id ? next.wallets.find(wallet => wallet.id !== change.id)?.id ?? null : next.selectedWalletId };
     if (change.kind === "removeContact") next = { ...next, contacts: next.contacts.filter(contact => contact.id !== change.id) };
-    if (demoProfile) {
-      setDemoProfile(next);
-      if (demoData && (change.kind === "saveContact" || change.kind === "removeContact")) setDemoData({ ...demoData, contacts: next.contacts });
-      if (demoData && change.kind === "addWallet") setDemoData({ ...demoData, wallets: [...demoData.wallets, { id: change.wallet.id, name: change.wallet.name, address: change.wallet.address || `DEMO-WALLET-${change.wallet.id}`, createdAt: change.wallet.createdAt, openingBalance: 0, balance: 0, assets: [], vote: [] }] });
-      if (demoData && change.kind === "renameWallet") setDemoData({ ...demoData, wallets: demoData.wallets.map(wallet => wallet.id === change.id ? { ...wallet, name: change.name } : wallet) });
-      if (demoData && change.kind === "removeWallet") setDemoData({ ...demoData, wallets: demoData.wallets.filter(wallet => wallet.id !== change.id) });
-      return;
-    }
+    if (change.kind === "removeWallet") releaseWallet(change.id);
     await persistState({ ...appState, userProfiles: appState.userProfiles.map(profile => profile.id === next.id ? next : profile) });
   }
   async function saveAppearance(avatarId: string | null, backgroundId: string, backgroundMotion: boolean) {
     if (!activeProfile) return;
     const next = { ...activeProfile, avatarId, backgroundId, backgroundMotion };
-    if (demoProfile) { setDemoProfile(next); return; }
     await persistState({ ...appState, userProfiles: appState.userProfiles.map(profile => profile.id === next.id ? next : profile) });
   }
   async function copy(value: string, label = "Copied") {
@@ -261,14 +328,14 @@ export default function App() {
     catch { setToast("Clipboard unavailable"); }
   }
   function exportLocalData() {
-    const blob = new Blob([JSON.stringify(demoProfile && demoData ? demoData : appState, null, 2)], { type: "application/json" });
+    const blob = new Blob([JSON.stringify(appState, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.href = url; link.download = demoProfile ? "iceroot-demo-session.json" : "iceroot-wallet-preview-data.json"; link.click();
+    link.href = url; link.download = "iceroot-wallet-metadata.json"; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     setToast("Local metadata exported");
   }
-  async function finishOnboarding(profileName: string, network: "mainnet" | "testnet", avatarId: string, backgroundId: string, backgroundMotion: boolean) {
+  async function finishOnboarding(profileName: string, network: NetworkSetting, avatarId: string, backgroundId: string, backgroundMotion: boolean) {
     const profile: UserProfile = { id: uid(), name: profileName.trim(), avatarId, backgroundId, backgroundMotion, createdAt: new Date().toISOString(),
       network, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] };
     const next: AppState = { ...appState, userProfiles: [...appState.userProfiles, profile] };
@@ -290,28 +357,21 @@ export default function App() {
     openNewProfile(profile.id, "Wallet preview created.");
   }
 
-  function switchNetwork(network: "mainnet" | "testnet") {
-    if (demoProfile) { setNetworkMenu(false); setToast("The demo uses fictional data, not a live testnet"); return; }
-    updateState(current => ({ ...current, network }));
-    setNetworkMenu(false);
-    setToast(`${network === "mainnet" ? "Mainnet" : "Testnet"} preview selected`);
-  }
+  function switchProfile() { lockAll(); setNet(null); setData(null); setAction(null); setWalletMenu(false); setNetworkMenu(false); setActiveProfileId(null); navigate("overview"); }
 
-  function switchProfile() { setDemoProfile(null); setDemoData(null); setAction(null); setWalletMenu(false); setNetworkMenu(false); setActiveProfileId(null); navigate("overview"); }
-
-  if (loadFailed) return <div className="load-failure" data-theme={state.theme}><Brand /><div className="load-failure-card"><LockKeyhole size={28} /><span className="eyebrow">LOCAL DATA ERROR</span><h1>Wallet data could not be opened.</h1><p>{storageError}</p><p>Your existing local file has been left untouched. The preview is locked until the read error is resolved.</p><button className="button button-primary" onClick={() => window.location.reload()}>Try again</button></div></div>;
-  if (!ready) return <div className="boot-screen" data-theme={state.theme}><Brand /><div className="loading-state"><div className="spinner" />Opening your wallet preview…</div></div>;
+  if (loadFailed) return <div className="load-failure" data-theme={state.theme}><Brand /><div className="load-failure-card"><LockKeyhole size={28} /><span className="eyebrow">LOCAL DATA ERROR</span><h1>Wallet data could not be opened.</h1><p>{storageError}</p><p>Your existing local file has been left untouched. The wallet is locked until the read error is resolved.</p><button className="button button-primary" onClick={() => window.location.reload()}>Try again</button></div></div>;
+  if (!ready) return <div className="boot-screen" data-theme={state.theme}><Brand /><div className="loading-state"><div className="spinner" />Opening your wallet…</div></div>;
   const setupProfile = walletSetup && appState.userProfiles.find(profile => profile.id === walletSetup.profileId);
   if (!activeProfile && walletSetup && setupProfile) return walletSetup.stage === "welcome"
     ? <WalletWelcome theme={state.theme} name={setupProfile.name} onCreate={() => setWalletSetup({ ...walletSetup, stage: "create" })} onSkip={() => openNewProfile(setupProfile.id, "Profile ready. Welcome to IceRoot.")} />
     : <CreateWalletFlow theme={state.theme} backgroundId={setupProfile.backgroundId} backgroundMotion={setupProfile.backgroundMotion} onFinish={() => finishWalletSetup(setupProfile)} onExit={() => setWalletSetup({ ...walletSetup, stage: "welcome" })} />;
   if (!activeProfile) return creatingProfile
     ? <Onboarding theme={state.theme} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
-    : <ProfileChooser theme={state.theme} profiles={appState.userProfiles} error={demoError ?? storageError} onDemo={openDemo} demoLoading={demoLoading} onSelect={profile => profile.wallets.length ? setActiveProfileId(profile.id) : setWalletSetup({ profileId: profile.id, stage: "welcome" })} onCreate={() => setCreatingProfile(true)}
+    : <ProfileChooser theme={state.theme} profiles={appState.userProfiles} error={storageError} onSelect={profile => profile.wallets.length ? setActiveProfileId(profile.id) : setWalletSetup({ profileId: profile.id, stage: "welcome" })} onCreate={() => setCreatingProfile(true)}
         onRename={(id, name) => persistState({ ...appState, userProfiles: appState.userProfiles.map(profile => profile.id === id ? { ...profile, name } : profile) })}
         onRemove={id => persistState({ ...appState, userProfiles: appState.userProfiles.filter(profile => profile.id !== id) })} />;
 
-  const demoProps = demoProfile && demoData ? { data: demoData, selectedWalletId: selected?.id ?? demoData.wallets[0]?.id ?? "", onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })), hideBalances: state.hideBalances } : null;
+  const walletProps = net && data ? { net, data, selectedWalletId: selected?.id ?? "", onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })), hideBalances: state.hideBalances } : null;
   const labelsShown = sidebarLabels && !compactWindow;
   // Hints are fixed to the viewport, so the scrolling nav cannot clip them.
   function showNavHint(target: HTMLElement, label: string) {
@@ -332,10 +392,10 @@ export default function App() {
   const hint = { onHint: showNavHint, onHintEnd: () => setNavHint(null) };
   const sidebar = <aside id="wallet-navigation" className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}${labelsShown ? " is-expanded" : ""}`} inert={persisting || (compactWindow && !sidebarOpen)} aria-hidden={compactWindow && !sidebarOpen ? true : undefined}>
     <div className="sidebar-top"><Brand compact={!labelsShown} /><button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button></div>
-    <button className="network-select" type="button" onClick={() => setNetworkMenu(!networkMenu)} aria-expanded={networkMenu} aria-label={`IceRoot ${state.network === "mainnet" ? "Mainnet" : "Testnet"} · preview, choose network`} title="Choose network" disabled={!!demoProfile}>
-      <span className="network-avatar"><Globe2 size={18} /></span><span><strong>IceRoot</strong><small>{state.network === "mainnet" ? "Mainnet" : "Testnet"} · preview</small></span><ChevronDown size={15} />
+    <button className="network-select" type="button" onClick={() => setNetworkMenu(!networkMenu)} aria-expanded={networkMenu} aria-label="IceRoot Devnet, choose network" title="Choose network">
+      <span className="network-avatar"><Globe2 size={18} /></span><span><strong>IceRoot</strong><small>Devnet</small></span><ChevronDown size={15} />
     </button>
-    {networkMenu && <div className="network-options"><span className="eyebrow">NETWORK PREVIEW</span>{(["mainnet", "testnet"] as const).map(network => <button key={network} className={state.network === network ? "selected" : ""} aria-pressed={state.network === network} onClick={() => switchNetwork(network)}><span className="network-option-dot" /><span><strong>{network === "mainnet" ? "Mainnet" : "Testnet"}</strong><small>Unconnected preview</small></span>{state.network === network && <Check size={16} />}</button>)}</div>}
+    {networkMenu && <div className="network-options"><strong>Devnet</strong><p>Mainnet and Testnet are not yet available.</p></div>}
     <nav aria-label="Main navigation" onScroll={followNavHint}>
       {navSections.map(section => {
         const items = section.items.filter(item => item.page || devMode);
@@ -371,29 +431,31 @@ export default function App() {
       <header className="topbar" inert={persisting}>
         <div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu" aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button><ConnectionRow snapshot={connection} showBlock={devMode} onOpen={() => navigate("connection")} />{import.meta.env.DEV && <ConnectionMockPicker value={mockConnection} onChange={setMockConnection} />}<div className="breadcrumb"><span>{state.profileName}</span><ChevronRight size={13} /><span>{titles[page].title}</span></div></div>
         <div className="topbar-actions">
-          <button className="icon-button top-help" onClick={() => navigate("settings")} title="About the preview" aria-label="About the preview"><CircleHelp size={18} /></button>
+          <button className="icon-button top-help" onClick={() => navigate("settings")} title="About the wallet" aria-label="About the wallet"><CircleHelp size={18} /></button>
           <button className="account-pill" onClick={() => { setWalletMenu(!walletMenu); }} aria-expanded={walletMenu} aria-label="Open profile and wallets"><Avatar avatarId={state.avatarId} name={state.profileName} /><strong>{state.profileName}</strong><ChevronDown size={14} /></button>
-          {walletMenu && <div className="wallet-popover"><div className="popover-profile"><Avatar className="mini-avatar" avatarId={state.avatarId} name={state.profileName} /><span><strong>{state.profileName}</strong><small>Current profile</small></span></div><div className="popover-title">WALLETS</div>{state.profiles.map(profile => <button key={profile.id} onClick={() => { updateState(current => ({ ...current, selectedWalletId: profile.id })); setWalletMenu(false); navigate("wallets"); }}><span className="mini-avatar">{initials(profile.name)}</span>{profile.name}{selected?.id === profile.id && <Check size={15} />}</button>)}<button onClick={() => { setWalletMenu(false); openSetup(); }}><Plus size={15} /> Add wallet</button><button onClick={switchProfile}><Users size={15} /> Switch profile</button></div>}
+          {walletMenu && <div className="wallet-popover"><div className="popover-profile"><Avatar className="mini-avatar" avatarId={state.avatarId} name={state.profileName} /><span><strong>{state.profileName}</strong><small>Current profile</small></span></div><div className="popover-title">WALLETS</div>{state.profiles.map(profile => <button key={profile.id} onClick={() => { updateState(current => ({ ...current, selectedWalletId: profile.id })); setWalletMenu(false); navigate("wallets"); }}><span className="mini-avatar">{initials(profile.name)}</span>{profile.name}{selected?.id === profile.id && <Check size={15} />}</button>)}<button onClick={() => { setWalletMenu(false); openSetup(); }}><Plus size={15} /> Add wallet</button><button onClick={() => { lockAll(); navigate("overview"); setToast("Wallet keys locked"); }}>Lock wallets</button><button onClick={switchProfile}><Users size={15} /> Switch profile</button></div>}
         </div>
       </header>
-      <div className={`workspace-row ${page === "overview" && !action && !demoProfile ? "with-rail" : ""}`}>
+      <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
       <main className="content" data-page={page}><div key={page} className="page-frame">
         {!action && page !== "send" && <div className="page-heading"><div><h1>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}</div>}
+        {voteWarnings.length > 0 && <div className="error-banner" role="note"><div>{voteWarnings.map((warning, index) => <p key={index}>{warning.text}</p>)}<p>Your vote has not changed.</p><button onClick={() => navigate("governance")}>Review a new selection</button></div></div>}
+        {networkError && <div className="error-banner" role="alert">{networkChanged ? "The devnet identity changed. Approve the new identity to reconnect." : networkError}<button onClick={() => setRetry(value => value + 1)}>Retry</button>{networkChanged && <button onClick={() => { updateState(current => ({ ...current, network: { kind: "devnet", relay: current.network.relay } })); setRetry(value => value + 1); }}>Accept new devnet identity</button>}</div>}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
-        {action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} demo={!!demoProfile} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
-          {page === "overview" && (demoProps ? <DemoOverview {...demoProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} />)}
-          {page === "wallets" && (demoProps ? <DemoWallets {...demoProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} /> : <Wallets state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => setAction({ kind: "removeWallet", wallet })} onNavigate={navigate} />)}
-          {page === "assets" && (demoProps ? <DemoAssets {...demoProps} /> : <Assets />)}
-          {page === "activity" && (demoProps ? <DemoActivity {...demoProps} /> : <ActivityPage />)}
-          {page === "send" && <SendFlow selected={selected} contacts={state.contacts} privateMode={state.hideBalances} network={state.network} demoBalance={demoData?.wallets.find(wallet => wallet.id === selected?.id)?.balance} onTransfer={demoProfile ? simulateTransfer : undefined} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />}
-          {page === "receive" && (demoProps ? <DemoReceive {...demoProps} /> : <Receive selected={selected} privateMode={state.hideBalances} onSetup={openSetup} onCopy={copy} />)}
+        {action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
+          {page === "overview" && (walletProps ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} />)}
+          {page === "wallets" && <Wallets data={data} net={net} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => setAction({ kind: "removeWallet", wallet })} onNavigate={navigate} />}
+          {page === "assets" && (walletProps ? <WalletAssets {...walletProps} /> : <Assets />)}
+          {page === "activity" && (walletProps ? <WalletActivity {...walletProps} /> : <ActivityPage />)}
+          {page === "send" && net && <SendFlow key={selected?.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={net} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />}
+          {page === "receive" && (walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} privateMode={state.hideBalances} onSetup={openSetup} onCopy={copy} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
-          {page === "governance" && (demoProps ? <DemoGovernance {...demoProps} votes={Object.fromEntries(demoProps.data.wallets.map(wallet => [wallet.id, wallet.vote]))} onVote={simulateVote} /> : <Governance />)}
+          {page === "governance" && walletProps && <WalletGovernance key={selected?.id} {...walletProps} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} showBlock={devMode} network={networkLabel} mock={import.meta.env.DEV && mockConnection !== ""} />}
-          {page === "settings" && <Settings state={state} demo={!!demoProfile} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile} />}
+          {page === "settings" && <Settings state={state} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile} />}
         </>}
       </div></main>
-      {page === "overview" && !action && !demoProfile && <DashboardRail state={state} selected={selected} onSetup={openSetup} onNavigate={navigate} onSelect={id => { updateState(current => ({ ...current, selectedWalletId: id })); navigate("wallets"); }} />}
+      {page === "overview" && !action && <DashboardRail state={state} selected={selected} onSetup={openSetup} onNavigate={navigate} onSelect={id => { updateState(current => ({ ...current, selectedWalletId: id })); navigate("wallets"); }} />}
       </div>
     </div>
     {toast && <div className="toast" role="status"><Check size={16} />{toast}</div>}
@@ -412,43 +474,52 @@ function NavButton({ item, active, onClick, onHint, onHintEnd }: { item: NavItem
 
 function DashboardRail({ state, selected, onSetup, onSelect }: { state: WalletView; selected: Profile | null; onSetup: (step?: SetupStep) => void; onNavigate: (page: Page) => void; onSelect: (id: string) => void }) {
   return <aside className="context-rail" aria-label="Wallet shortcuts">
-    <div className="rail-actions"><button onClick={() => onSetup("workspace")}><span><Plus size={20} /></span>Create preview</button><button onClick={() => onSetup("import")}><span><Download size={19} /></span>Import · unavailable</button></div>
+    <div className="rail-actions"><button onClick={() => onSetup("create")}><span><Plus size={20} /></span>Create wallet</button><button onClick={() => onSetup("import")}><span><Download size={19} /></span>Import wallet</button></div>
     <div className="rail-section-head"><span className="eyebrow">MY WALLETS</span><span>{state.profiles.length}</span></div>
-    {state.profiles.length ? <div className="rail-wallets">{state.profiles.map(profile => <button key={profile.id} onClick={() => onSelect(profile.id)} className={selected?.id === profile.id ? "active" : ""}><span className="rail-wallet-avatar">{initials(profile.name)}</span><span><strong>{profile.name}</strong><small>{profile.kind === "watch" ? "Watch reference" : "Wallet preview"}</small></span><ChevronRight size={15} /></button>)}</div> : <div className="rail-empty"><span className="rail-empty-icon"><Wallet2 size={23} /></span><strong>No wallets yet</strong></div>}
+    {state.profiles.length ? <div className="rail-wallets">{state.profiles.map(profile => <button key={profile.id} onClick={() => onSelect(profile.id)} className={selected?.id === profile.id ? "active" : ""}><span className="rail-wallet-avatar">{initials(profile.name)}</span><span><strong>{profile.name}</strong><small>{KIND_LABEL[profile.kind]}</small></span><ChevronRight size={15} /></button>)}</div> : <div className="rail-empty"><span className="rail-empty-icon"><Wallet2 size={23} /></span><strong>No wallets yet</strong></div>}
   </aside>;
 }
 
 function Overview({ state, onNavigate }: { state: WalletView; onNavigate: (page: Page) => void }) {
   return <div className="dashboard-view">
     <section className="portfolio-hero">
-      <div className="portfolio-copy"><span className="eyebrow">TOTAL PORTFOLIO</span><h2>{state.hideBalances ? "••••" : "—"}<span>{state.currency}</span></h2><span className="connection-note"><span />Network connection unavailable</span><div className="portfolio-actions"><button className="button button-primary" onClick={() => onNavigate("send")}><ArrowUpRight size={17} />Send</button><button className="button button-secondary" onClick={() => onNavigate("receive")}><ArrowDownLeft size={17} />Receive</button></div></div>
+      <div className="portfolio-copy"><span className="eyebrow">TOTAL PORTFOLIO</span><h2>{state.hideBalances ? "••••" : "-"}<span>{state.currency}</span></h2><span className="connection-note"><span />Network connection unavailable</span><div className="portfolio-actions"><button className="button button-primary" onClick={() => onNavigate("send")}><ArrowUpRight size={17} />Send</button><button className="button button-secondary" onClick={() => onNavigate("receive")}><ArrowDownLeft size={17} />Receive</button></div></div>
       <IceLandscape />
-      <div className="portfolio-footer"><span>IceRoot {state.network === "mainnet" ? "Mainnet" : "Testnet"}</span><span className="preview-badge">Wallet preview</span></div>
+      <div className="portfolio-footer"><span>IceRoot Devnet</span><span className="preview-badge">Wallet</span></div>
     </section>
     <div className="overview-summary"><button onClick={() => onNavigate("wallets")}><span className="summary-icon"><Wallet2 size={19} /></span><span><strong>{state.profiles.length} {state.profiles.length === 1 ? "wallet" : "wallets"}</strong><small>In this profile</small></span><ArrowRight size={16} /></button><button onClick={() => onNavigate("contacts")}><span className="summary-icon"><Users size={19} /></span><span><strong>{state.contacts.length} {state.contacts.length === 1 ? "contact" : "contacts"}</strong><small>In your address book</small></span><ArrowRight size={16} /></button></div>
-    <section className="dashboard-transactions"><div className="dashboard-section-head"><h2>Recent activity</h2><button className="text-link" onClick={() => onNavigate("activity")}>View all <ArrowRight size={15} /></button></div><div className="dashboard-table-empty"><span className="empty-activity-icon"><Activity size={22} /></span><div><strong>A fresh start</strong><p>This preview cannot load network transactions.</p></div></div></section>
+    <section className="dashboard-transactions"><div className="dashboard-section-head"><h2>Recent activity</h2><button className="text-link" onClick={() => onNavigate("activity")}>View all <ArrowRight size={15} /></button></div><div className="dashboard-table-empty"><span className="empty-activity-icon"><Activity size={22} /></span><div><strong>A fresh start</strong><p>Connect to read network transactions.</p></div></div></section>
   </div>;
 }
 
-function Wallets({ state, selected, onSetup, onSelect, onCopy, onRename, onDelete, onNavigate }: { state: WalletView; selected: Profile | null; onSetup: (step?: SetupStep) => void; onSelect: (id: string) => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onNavigate: (page: Page) => void }) {
+function Wallets({ data, net, state, selected, onSetup, onSelect, onCopy, onRename, onDelete, onNavigate }: { data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; onSetup: (step?: SetupStep) => void; onSelect: (id: string) => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onNavigate: (page: Page) => void }) {
   const [view, setView] = useState<"list" | "detail">("list");
-  const [tab, setTab] = useState<"activity" | "governance" | "sign" | "assets">("activity");
-  if (view === "detail" && selected) return <div className="wallet-detail-shell"><div className="wallet-detail-band"><button className="wallet-back" onClick={() => setView("list")}><ArrowLeft size={15} /> My wallets</button><div className="wallet-detail-band-main"><span className="wallet-avatar large">{initials(selected.name)}</span><div><span className="eyebrow">{selected.kind === "watch" ? "WATCH REFERENCE" : "WALLET PREVIEW"}</span><h2>{selected.name}</h2><div className="wallet-band-address">{selected.address ? <><code>{state.hideBalances ? "••••••••••••" : truncate(selected.address, 18, 13)}</code><button className="icon-button" onClick={() => onCopy(selected.address, "Address reference copied")} aria-label="Copy address reference"><Copy size={15} /></button></> : <span>No address generated</span>}</div><strong>{state.hideBalances ? "••••" : "—"} <small>Balance unavailable</small></strong></div><div className="wallet-band-actions"><span className="wallet-band-status"><span className="tiny-dot" /> Preview</span><button onClick={() => onNavigate("receive")}><ArrowDownLeft size={16} /> Receive</button><button onClick={() => onNavigate("send")}><ArrowUpRight size={16} /> Send</button><button onClick={() => onRename(selected)} title="Rename wallet" aria-label="Rename wallet"><Settings2 size={17} /></button><button onClick={() => onDelete(selected)} title="Remove wallet" aria-label="Remove wallet"><Trash2 size={17} /></button></div></div></div>
-    <div className="wallet-detail-body"><div className="wallet-detail-primary"><nav className="wallet-tabs" aria-label="Wallet sections">{(["activity", "governance", "sign", "assets"] as const).map(item => <button key={item} aria-pressed={tab === item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><div className="wallet-tab-content" key={tab}>{tab === "activity" ? <div className="wallet-tab-empty"><Activity size={22} /><strong>No activity yet</strong><p>This preview cannot load network transactions.</p></div> : tab === "governance" ? <div className="wallet-tab-empty"><Vote size={23} /><strong>Governance preview</strong><p>Voting and validator registration are not implemented in this preview.</p><button className="text-link" onClick={() => onNavigate("governance")}>View governance <ArrowRight size={14} /></button></div> : tab === "sign" ? <div className="wallet-tab-empty"><Fingerprint size={23} /><strong>Sign & verify</strong><p>Message signing is not connected in this preview.</p></div> : <div className="wallet-tab-empty"><Layers3 size={23} /><strong>Asset data unavailable</strong><p>This preview cannot query asset IDs, provenance or balances from a node.</p><button className="text-link" onClick={() => onNavigate("assets")}>Explore assets <ArrowRight size={14} /></button></div>}</div><div className="wallet-detail-meta"><div><span>TYPE</span><strong>{selected.kind === "watch" ? "Watch reference" : "Wallet preview"}</strong></div><div><span>CREATED</span><strong>{new Date(selected.createdAt).toLocaleDateString()}</strong></div><div><span>NETWORK</span><strong>{state.network === "mainnet" ? "Mainnet" : "Testnet"} preview</strong></div></div></div><aside className="wallet-detail-side" aria-label="Your wallets">{state.profiles.map(profile => <button key={profile.id} className={selected.id === profile.id ? "active" : ""} onClick={() => onSelect(profile.id)}><span className="wallet-avatar">{initials(profile.name)}</span><strong>{profile.name}</strong></button>)}<button className="wallet-side-add" onClick={() => onSetup()}><Plus size={18} /> Add wallet</button></aside></div>
+  const [tab, setTab] = useState<"activity" | "governance" | "assets">("activity");
+  const displayBalance = (id?: string) => {
+    if (state.hideBalances) return "••••";
+    if (!net || !data) return "Balance unavailable";
+    if (id && data.unreadable.some(item => item.ref.id === id)) return "Not an address of this network";
+    const wallets = id ? data.wallets.filter(wallet => wallet.ref.id === id) : data.wallets;
+    // Amounts stay bigint base units: the total is a bigint sum, formatted once.
+    return wallets.length ? formatAmount(net, wallets.reduce((total, wallet) => total + wallet.balance, 0n)) : "No wallet balance";
+  };
+  const pageProps = net && data ? { net, data, selectedWalletId: selected?.id ?? "", onSelectWallet: onSelect, hideBalances: state.hideBalances } : null;
+  if (view === "detail" && selected) return <div className="wallet-detail-shell"><div className="wallet-detail-band"><button className="wallet-back" onClick={() => setView("list")}><ArrowLeft size={15} /> My wallets</button><div className="wallet-detail-band-main"><span className="wallet-avatar large">{initials(selected.name)}</span><div><span className="eyebrow">{KIND_LABEL[selected.kind].toUpperCase()}</span><h2>{selected.name}</h2><div className="wallet-band-address">{selected.address ? <><code>{state.hideBalances ? "••••••••••••" : truncate(selected.address, 18, 13)}</code><button className="icon-button" onClick={() => onCopy(selected.address, "Address reference copied")} aria-label="Copy address reference"><Copy size={15} /></button></> : <span>No address generated</span>}</div><strong>{displayBalance(selected.id)}</strong></div><div className="wallet-band-actions"><span className="wallet-band-status"><span className="tiny-dot" /> Devnet</span><button onClick={() => onNavigate("receive")}><ArrowDownLeft size={16} /> Receive</button><button onClick={() => onNavigate("send")}><ArrowUpRight size={16} /> Send</button><button onClick={() => onRename(selected)} title="Rename wallet" aria-label="Rename wallet"><Settings2 size={17} /></button><button onClick={() => onDelete(selected)} title="Remove wallet" aria-label="Remove wallet"><Trash2 size={17} /></button></div></div></div>
+    <div className="wallet-detail-body"><div className="wallet-detail-primary"><nav className="wallet-tabs" aria-label="Wallet sections">{(["activity", "governance", "assets"] as const).map(item => <button key={item} aria-pressed={tab === item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><div className="wallet-tab-content" key={tab}>{tab === "activity" ? (pageProps ? <WalletActivity {...pageProps} /> : <p>Connect to read history.</p>) : tab === "governance" ? <div className="wallet-tab-empty"><Vote size={23} /><strong>Governance</strong><p>Review votes and validator actions.</p><button className="text-link" onClick={() => onNavigate("governance")}>View governance <ArrowRight size={14} /></button></div> : pageProps ? <WalletAssets {...pageProps} /> : <p>Connect to read balances.</p>}</div><div className="wallet-detail-meta"><div><span>TYPE</span><strong>{KIND_LABEL[selected.kind]}</strong></div><div><span>CREATED</span><strong>{new Date(selected.createdAt).toLocaleDateString()}</strong></div><div><span>NETWORK</span><strong>Devnet</strong></div></div></div><aside className="wallet-detail-side" aria-label="Your wallets">{state.profiles.map(profile => <button key={profile.id} className={selected.id === profile.id ? "active" : ""} onClick={() => onSelect(profile.id)}><span className="wallet-avatar">{initials(profile.name)}</span><strong>{profile.name}</strong></button>)}<button className="wallet-side-add" onClick={() => onSetup()}><Plus size={18} /> Add wallet</button></aside></div>
   </div>;
-  return <div className="wallet-index-view"><section className="wallet-greeting"><span className="profile-preview-avatar">{initials(state.profileName)}</span><div><h2>Hello, {state.profileName}.</h2><p>Total balance <strong>{state.hideBalances ? "••••" : "—"}</strong> <small>Not connected</small></p></div><div className="wallet-greeting-actions"><button onClick={() => onSetup("workspace")}><span><Plus size={19} /></span>Create preview</button><button onClick={() => onSetup("import")}><span><Download size={18} /></span>Import · unavailable</button></div></section><section className="wallet-index-card"><div className="wallet-index-heading"><h2>My wallets</h2><span>{state.profiles.length}</span></div>{state.profiles.length ? <div className="wallet-card-grid">{state.profiles.map(profile => <button key={profile.id} className="wallet-card" onClick={() => { onSelect(profile.id); setView("detail"); setTab("activity"); }}><span className="wallet-avatar large">{initials(profile.name)}</span><span className="wallet-card-copy"><strong>{profile.name}</strong><small>{profile.kind === "watch" ? "Watch reference" : "Preview wallet"}</small><em>Balance unavailable</em></span><ChevronRight size={18} /></button>)}</div> : <div className="wallet-card-empty"><span className="wallet-avatar large"><Wallet2 size={22} /></span><div><strong>No wallets yet</strong><p>Create a local preview with the button above. No keys or funds are created.</p></div></div>}</section></div>;
+  return <div className="wallet-index-view"><section className="wallet-greeting"><span className="profile-preview-avatar">{initials(state.profileName)}</span><div><h2>Hello, {state.profileName}.</h2><p>Total balance <strong>{displayBalance()}</strong></p></div><div className="wallet-greeting-actions"><button onClick={() => onSetup("create")}><span><Plus size={19} /></span>Create wallet</button><button onClick={() => onSetup("import")}><span><Download size={18} /></span>Import wallet</button></div></section><section className="wallet-index-card"><div className="wallet-index-heading"><h2>My wallets</h2><span>{state.profiles.length}</span></div>{state.profiles.length ? <div className="wallet-card-grid">{state.profiles.map(profile => <button key={profile.id} className="wallet-card" onClick={() => { onSelect(profile.id); setView("detail"); setTab("activity"); }}><span className="wallet-avatar large">{initials(profile.name)}</span><span className="wallet-card-copy"><strong>{profile.name}</strong><small>{KIND_LABEL[profile.kind]}</small><em>{displayBalance(profile.id)}</em></span><ChevronRight size={18} /></button>)}</div> : <div className="wallet-card-empty"><span className="wallet-avatar large"><Wallet2 size={22} /></span><div><strong>No wallets yet</strong><p>Create a wallet or import a recovery phrase with the buttons above.</p></div></div>}</section></div>;
 }
 
 function Assets() {
-  return <section className="simple-empty-page"><AssetIllustration /><span className="eyebrow">A HOME FOR YOUR ASSETS</span><h2>More than a balance.</h2><p>This preview cannot load asset records. The Explore demo uses fictional assets and balances.</p><span className="preview-badge">Network connection unavailable</span></section>;
+  return <section className="simple-empty-page"><AssetIllustration /><span className="eyebrow">A HOME FOR YOUR ASSETS</span><h2>More than a balance.</h2><p>Connect to read asset balances.</p><span className="preview-badge">Network connection unavailable</span></section>;
 }
 
 function ActivityPage() {
-  return <section className="simple-empty-page"><div className="activity-illustration" role="img" aria-label="An empty transaction timeline"><span /><span /><span /><i><Activity size={25} /></i></div><h2>Your story starts here.</h2><p>This preview cannot load network activity. The Explore demo shows sample transfers and account events.</p><span className="preview-badge">No activity yet</span></section>;
+  return <section className="simple-empty-page"><div className="activity-illustration" role="img" aria-label="An empty transaction timeline"><span /><span /><span /><i><Activity size={25} /></i></div><h2>Your story starts here.</h2><p>Connect to read account history.</p><span className="preview-badge">No activity yet</span></section>;
 }
 
 function Receive({ selected, privateMode, onSetup, onCopy }: { selected: Profile | null; privateMode: boolean; onSetup: (step?: SetupStep) => void; onCopy: (value: string, label?: string) => void }) {
-  return <section className="simple-empty-page receive-simple"><span className="simple-empty-icon"><ArrowDownLeft size={27} /></span><h2>Receive address unavailable</h2><p>This preview creates no keys, so no receive address is derived.</p>{selected?.kind === "watch" && <div className="reference-box"><span className="eyebrow">SAVED WATCH REFERENCE · UNVERIFIED</span><div><code>{privateMode ? "••••••••••••" : selected.address}</code><button className="icon-button" onClick={() => onCopy(selected.address, "Reference copied")} aria-label="Copy saved reference"><Copy size={17} /></button></div></div>}{!selected && <button className="button button-secondary" onClick={() => onSetup()}>Add wallet</button>}</section>;
+  return <section className="simple-empty-page receive-simple"><span className="simple-empty-icon"><ArrowDownLeft size={27} /></span><h2>Receive address unavailable</h2><p>Connect to verify the saved address against the network.</p>{selected?.kind === "watch" && <div className="reference-box"><span className="eyebrow">SAVED WATCH REFERENCE · UNVERIFIED</span><div><code>{privateMode ? "••••••••••••" : selected.address}</code><button className="icon-button" onClick={() => onCopy(selected.address, "Reference copied")} aria-label="Copy saved reference"><Copy size={17} /></button></div></div>}{!selected && <button className="button button-secondary" onClick={() => onSetup()}>Add wallet</button>}</section>;
 }
 
 function Contacts({ contacts, privateMode, onAdd, onEdit, onDelete, onCopy }: { contacts: Contact[]; privateMode: boolean; onAdd: () => void; onEdit: (contact: Contact) => void; onDelete: (contact: Contact) => void; onCopy: (value: string, label?: string) => void }) {
@@ -457,12 +528,7 @@ function Contacts({ contacts, privateMode, onAdd, onEdit, onDelete, onCopy }: { 
   return <section className="contact-index"><div className="contact-index-head"><h2>Address book <span className="count-badge">{contacts.length}</span></h2><span className="eyebrow">SAVED ON THIS DEVICE</span></div>{contacts.length > 0 && <label className="search-field contact-search"><Search size={16} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search contacts" aria-label="Search contacts" /></label>}{matches.length ? <div className="contact-card-grid">{matches.map(contact => <article className="contact-card" key={contact.id}><span className="contact-avatar">{initials(contact.name)}</span><div className="contact-card-main"><strong>{contact.name}</strong><code title={privateMode ? "Hidden in privacy mode" : contact.address}>{privateMode ? "••••••••••••" : truncate(contact.address, 15, 9)}</code>{contact.note && <small>{contact.note}</small>}</div><div className="contact-card-actions"><button className="icon-button" onClick={() => onCopy(contact.address, "Address reference copied")} title="Copy reference" aria-label={`Copy ${contact.name} address reference`}><Copy size={15} /></button><button className="icon-button" onClick={() => onEdit(contact)} title="Edit contact" aria-label={`Edit ${contact.name}`}><Settings2 size={15} /></button><button className="icon-button" onClick={() => onDelete(contact)} title="Remove contact" aria-label={`Remove ${contact.name}`}><Trash2 size={15} /></button></div></article>)}</div> : <div className="contact-empty-card"><span className="contact-empty-mark"><Users size={23} /></span><div><strong>{query ? "No matching contacts" : "Create a contact"}</strong><p>{query ? "Try another name or address reference." : "Save names and address references for future transfers."}</p>{!query && <button className="text-link" onClick={onAdd}>Add your first contact <ArrowRight size={14} /></button>}</div></div>}</section>;
 }
 
-function Governance() {
-  const [tab, setTab] = useState<"vote" | "validator">("vote");
-  return <section className="governance-simple"><div className="segmented governance-tabs" role="group" aria-label="Governance view"><button aria-pressed={tab === "vote"} className={tab === "vote" ? "selected" : ""} onClick={() => setTab("vote")}>Voting</button><button aria-pressed={tab === "validator"} className={tab === "validator" ? "selected" : ""} onClick={() => setTab("validator")}>Validators</button></div><div className="simple-empty-page" key={tab}><NetworkIllustration /><h2>{tab === "vote" ? "A network shaped by you." : "Help the network grow."}</h2><p>{tab === "vote" ? "Voting is not implemented in this preview. The Explore demo simulates manual votes with sample balances." : "Validator registration and resignation are not implemented in this preview."}</p><span className="preview-badge">{tab === "vote" ? "Voting unavailable" : "Validator tools unavailable"}</span></div></section>;
-}
-
-function Settings({ state, onChange, onExport, onReset, onSwitchProfile, onAppearance, demo = false }: { demo?: boolean; state: WalletView; onAppearance: () => void; onChange: (updater: (current: WalletView) => WalletView) => void; onExport: () => void; onReset: () => void; onSwitchProfile: () => void }) {
+function Settings({ state, onChange, onExport, onReset, onSwitchProfile, onAppearance }: { state: WalletView; onAppearance: () => void; onChange: (updater: (current: WalletView) => WalletView) => void; onExport: () => void; onReset: () => void; onSwitchProfile: () => void }) {
   const [profileDraft, setProfileDraft] = useState(state.profileName ?? "");
   useEffect(() => setProfileDraft(state.profileName ?? ""), [state.profileName]);
   function saveProfile(event: FormEvent) {
@@ -474,8 +540,8 @@ function Settings({ state, onChange, onExport, onReset, onSwitchProfile, onAppea
   return <div className="settings-grid">
     <section className="panel settings-panel"><div className="panel-head"><h2>Profile</h2><button className="text-link" onClick={onSwitchProfile}>Switch profile <ArrowRight size={14} /></button></div><form className="profile-edit" onSubmit={saveProfile}><label className="field"><span>Name</span><input maxLength={80} required value={profileDraft} onChange={event => setProfileDraft(event.target.value)} /></label><button className="button button-secondary" disabled={!profileDraft.trim() || profileDraft.trim() === state.profileName} type="submit">Save</button></form></section>
     <section className="panel settings-panel"><div className="panel-head"><h2>Appearance</h2></div><div className="profile-appearance-row"><Avatar avatarId={state.avatarId} name={state.profileName} /><span><strong>{state.profileName}</strong><small>{backgroundName(state.backgroundId)} background</small></span><button className="button button-secondary" onClick={onAppearance}>Customize</button></div>{state.backgroundId !== "plain" && <BackgroundMotionToggle value={state.backgroundMotion} onChange={backgroundMotion => onChange(current => ({ ...current, backgroundMotion }))} />}</section>
-    <section className="panel settings-panel"><div className="panel-head"><h2>Network view</h2></div><div className="settings-network-options" role="group" aria-label="Network view">{(["mainnet", "testnet"] as const).map(network => <button key={network} className={state.network === network ? "selected" : ""} aria-pressed={state.network === network} disabled={demo} onClick={() => onChange(current => ({ ...current, network }))}><span className="network-option-dot" /><span><strong>{network === "mainnet" ? "Mainnet" : "Testnet"}</strong></span>{state.network === network && <Check size={16} />}</button>)}</div><p className="setting-footnote">{demo ? "This demo uses fictional data. The public testnet has not launched." : "Both views are unconnected previews. This profile keeps its wallets and contacts when switching."}</p></section>
+    <section className="panel settings-panel"><div className="panel-head"><h2>Network</h2></div><p>Devnet. Mainnet and Testnet are not yet available.</p></section>
     <section className="panel settings-panel"><div className="panel-head"><h2>Display & privacy</h2></div><div className="setting-row"><strong>Theme</strong><div className="segmented theme-choice" role="group" aria-label="Appearance"><button className={state.theme === "light" ? "selected" : ""} aria-pressed={state.theme === "light"} onClick={() => onChange(current => ({ ...current, theme: "light" }))}>Light</button><button className={state.theme === "dark" ? "selected" : ""} aria-pressed={state.theme === "dark"} onClick={() => onChange(current => ({ ...current, theme: "dark" }))}>Dark</button></div></div><div className="setting-row"><strong>Display currency</strong><select value={state.currency} onChange={event => onChange(current => ({ ...current, currency: event.target.value as "USD" | "EUR" }))} aria-label="Display currency"><option value="USD">USD</option><option value="EUR">EUR</option></select></div><div className="setting-row"><strong>Privacy mode</strong><button className={`toggle ${state.hideBalances ? "on" : ""}`} role="switch" aria-checked={state.hideBalances} aria-label="Privacy mode" onClick={() => onChange(current => ({ ...current, hideBalances: !current.hideBalances }))}><span /></button></div></section>
-    <section className="panel settings-panel"><div className="panel-head"><h2>{demo ? "Demo session" : "Local data"}</h2></div><p className="settings-copy">{demo ? "Sample changes last for this session. Export a copy or start fresh." : "Metadata is stored unencrypted on this device. Export includes all profiles, saved references and notes. No private keys are stored."}</p><div className="data-actions"><button className="button button-secondary" onClick={onExport}><Download size={16} /> {demo ? "Export demo" : "Export all metadata"}</button><button className="button button-ghost danger-text" onClick={onReset}><Trash2 size={16} /> {demo ? "Reset demo" : "Clear all data"}</button></div></section>
+    <section className="panel settings-panel"><div className="panel-head"><h2>Local data</h2></div><p className="settings-copy">Metadata is stored unencrypted on this device. Export includes all profiles, wallet references and notes. No private keys are stored.</p><div className="data-actions"><button className="button button-secondary" onClick={onExport}><Download size={16} /> Export all metadata</button><button className="button button-ghost danger-text" onClick={onReset}><Trash2 size={16} /> Clear all data</button></div></section>
   </div>;
 }

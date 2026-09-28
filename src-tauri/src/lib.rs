@@ -1,3 +1,12 @@
+//! The desktop wallet's native side: the profile metadata file and the HTTP plugin.
+//!
+//! Desktop only. The webview keeps no secret here: `app-state.json` in the app data directory
+//! holds profiles, wallet references (addresses and address indices), contacts, preferences and
+//! each profile's network setting, validated field by field in both directions, so a stray field
+//! such as a phrase is refused. Keys stay in the SDK's WebAssembly memory for the session only
+//! (`src/keys.ts`) until the SDK's native plugin brings its keystore with the desktop preset. The
+//! browser and mobile wallets keep the same kind of metadata in their own storage.
+
 use std::{
     collections::HashSet,
     fs::{self, File},
@@ -13,6 +22,13 @@ const STATE_FILE_NAME: &str = "app-state.json";
 const MAX_STATE_BYTES: u64 = 1_048_576;
 const LEGACY_PROFILE_ID: &str = "legacy-v1-profile";
 const LEGACY_CREATED_AT: &str = "1970-01-01T00:00:00.000Z";
+/// The only relay a profile may name: the one `capabilities/main.json` lets the HTTP plugin reach
+/// (`DEVNET_RELAY` in `src/network.ts`). A new relay is added in all three places.
+const DEVNET_RELAY: &str = "http://127.0.0.1:6003/api";
+/// The largest address index of a derivation path: 2^31 - 1.
+const MAX_ADDRESS_INDEX: u32 = 2_147_483_647;
+/// A kept vote selection is about 3 KB for 53 picks (`src/voteModes.ts`).
+const MAX_SELECTION_BYTES: usize = 16_384;
 
 struct PersistenceLock(Mutex<()>);
 
@@ -24,16 +40,40 @@ enum Currency {
     Eur,
 }
 
+/// The network a profile connects to (`NetworkSetting` in `src/network.ts`). Files written by the
+/// preview hold "mainnet" or "testnet", a preference that connected nowhere; they load as the
+/// devnet setting and are never written again.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+enum Network {
+    Devnet(NetworkSetting),
+    Legacy(LegacyNetwork),
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Network {
+enum LegacyNetwork {
     Mainnet,
     Testnet,
 }
 
+/// A devnet: its relay and, after the first contact, its pinned identity (public, not a secret).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct NetworkSetting {
+    kind: String,
+    relay: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nethash: Option<String>,
+}
+
 impl Default for Network {
     fn default() -> Self {
-        Self::Mainnet
+        Self::Devnet(NetworkSetting {
+            kind: "devnet".into(),
+            relay: DEVNET_RELAY.into(),
+            nethash: None,
+        })
     }
 }
 
@@ -50,9 +90,12 @@ impl Default for Theme {
     }
 }
 
+/// `Phrase`: a signing wallet whose key comes from a recovery phrase entered each session.
+/// `Watch`: an address only. `Workspace`: an entry of the preview, with no key and no address.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum WalletKind {
+    Phrase,
     Workspace,
     Watch,
 }
@@ -65,6 +108,12 @@ struct WalletReference {
     kind: WalletKind,
     address: String,
     created_at: String,
+    /// `Phrase` wallets: the address index within the phrase, at account 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    index: Option<u32>,
+    /// `Phrase` wallets: the last vote selection signed, as `src/voteModes.ts` keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -120,7 +169,7 @@ struct LegacyAppState {
     version: u8,
     #[serde(default)]
     profile_name: Option<String>,
-    #[serde(default)]
+    #[serde(default = "legacy_network")]
     network: Network,
     #[serde(default)]
     theme: Theme,
@@ -129,6 +178,10 @@ struct LegacyAppState {
     selected_wallet_id: Option<String>,
     profiles: Vec<WalletReference>,
     contacts: Vec<Contact>,
+}
+
+fn legacy_network() -> Network {
+    Network::Legacy(LegacyNetwork::Mainnet)
 }
 
 #[derive(Deserialize)]
@@ -177,6 +230,25 @@ fn validate_address(address: &str) -> bool {
         && !address.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// The devnet setting with the allowed relay and, when pinned, a lowercase 64-digit network hash.
+/// A preview preference ("mainnet" or "testnet") is converted when the file is read, so it is
+/// never valid in the state that is saved.
+fn validate_network(network: &Network) -> bool {
+    match network {
+        Network::Devnet(setting) => {
+            setting.kind == "devnet"
+                && setting.relay == DEVNET_RELAY
+                && setting.nethash.as_ref().is_none_or(|hash| {
+                    hash.len() == 64
+                        && hash
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                })
+        }
+        Network::Legacy(_) => false,
+    }
+}
+
 fn validate_references(
     wallets: &[WalletReference],
     contacts: &[Contact],
@@ -196,12 +268,24 @@ fn validate_references(
         {
             return Err("A wallet reference has invalid metadata.".into());
         }
+        let signing_fields = wallet.index.is_some() || wallet.selection.is_some();
         match wallet.kind {
-            WalletKind::Workspace if !wallet.address.is_empty() => {
-                return Err("A local workspace cannot have a chain address yet.".into());
+            WalletKind::Phrase => {
+                if !validate_address(&wallet.address)
+                    || wallet.index.is_some_and(|index| index > MAX_ADDRESS_INDEX)
+                    || wallet
+                        .selection
+                        .as_ref()
+                        .is_some_and(|selection| selection.len() > MAX_SELECTION_BYTES)
+                {
+                    return Err("A signing wallet has an invalid address or index.".into());
+                }
             }
-            WalletKind::Watch if !validate_address(&wallet.address) => {
+            WalletKind::Watch if !validate_address(&wallet.address) || signing_fields => {
                 return Err("A watch-only reference has an invalid address.".into());
+            }
+            WalletKind::Workspace if !wallet.address.is_empty() || signing_fields => {
+                return Err("A local workspace cannot have a chain address.".into());
             }
             _ => {}
         }
@@ -236,6 +320,9 @@ fn validate_state(state: &AppState) -> Result<(), String> {
     }
     let mut profile_ids = HashSet::new();
     for profile in &state.user_profiles {
+        if !validate_network(&profile.network) {
+            return Err("A user profile has invalid network settings.".into());
+        }
         if !validate_id(&profile.id) || !profile_ids.insert(profile.id.as_str()) {
             return Err("A user profile has an invalid or duplicate ID.".into());
         }
@@ -273,7 +360,7 @@ fn migrate_legacy(legacy: LegacyAppState) -> Result<AppState, String> {
     let should_import = legacy.profile_name.is_some()
         || !legacy.profiles.is_empty()
         || !legacy.contacts.is_empty()
-        || legacy.network != Network::Mainnet
+        || legacy.network != Network::Legacy(LegacyNetwork::Mainnet)
         || legacy.currency != Currency::Usd
         || legacy.hide_balances;
     let user_profiles = if should_import {
@@ -291,7 +378,7 @@ fn migrate_legacy(legacy: LegacyAppState) -> Result<AppState, String> {
             background_id: default_background(),
             background_motion: false,
             created_at,
-            network: legacy.network,
+            network: Network::default(),
             currency: legacy.currency,
             hide_balances: legacy.hide_balances,
             selected_wallet_id: legacy.selected_wallet_id,
@@ -320,8 +407,13 @@ fn decode_state(data: &[u8]) -> Result<AppState, String> {
             migrate_legacy(legacy)
         }
         2 => {
-            let state: AppState = serde_json::from_slice(data)
+            let mut state: AppState = serde_json::from_slice(data)
                 .map_err(|error| format!("Wallet metadata is invalid: {error}"))?;
+            for profile in &mut state.user_profiles {
+                if matches!(profile.network, Network::Legacy(_)) {
+                    profile.network = Network::default();
+                }
+            }
             validate_state(&state)?;
             Ok(state)
         }
@@ -424,6 +516,20 @@ mod tests {
             kind: WalletKind::Workspace,
             address: String::new(),
             created_at: "2026-09-25T00:00:00.000Z".into(),
+            index: None,
+            selection: None,
+        }
+    }
+
+    fn phrase_wallet(id: &str) -> WalletReference {
+        WalletReference {
+            id: id.into(),
+            name: "Signing".into(),
+            kind: WalletKind::Phrase,
+            address: "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn".into(),
+            created_at: "2026-09-25T00:00:00.000Z".into(),
+            index: Some(1),
+            selection: Some(r#"{"mode":"diversity","height":"80","entries":[]}"#.into()),
         }
     }
 
@@ -435,12 +541,119 @@ mod tests {
             background_id: default_background(),
             background_motion: false,
             created_at: "2026-09-25T00:00:00.000Z".into(),
-            network: Network::Mainnet,
+            network: Network::default(),
             currency: Currency::Usd,
             hide_balances: false,
             selected_wallet_id: None,
             wallets: Vec::new(),
             contacts: Vec::new(),
+        }
+    }
+
+    fn devnet(nethash: Option<&str>) -> Network {
+        Network::Devnet(NetworkSetting {
+            kind: "devnet".into(),
+            relay: DEVNET_RELAY.into(),
+            nethash: nethash.map(String::from),
+        })
+    }
+
+    #[test]
+    fn devnet_settings_and_signing_references_round_trip() {
+        let mut profile = user_profile("p1");
+        profile.network = devnet(Some(&"ab".repeat(32)));
+        profile.wallets.push(phrase_wallet("w1"));
+        let state = AppState {
+            user_profiles: vec![profile],
+            ..AppState::default()
+        };
+        let loaded = decode_state(&serde_json::to_vec(&state).unwrap()).unwrap();
+        let wallet = &loaded.user_profiles[0].wallets[0];
+        assert_eq!(loaded.user_profiles[0].network, state.user_profiles[0].network);
+        assert!(matches!(wallet.kind, WalletKind::Phrase));
+        assert_eq!(wallet.index, Some(1));
+        assert_eq!(wallet.address, "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn");
+        assert_eq!(wallet.selection, state.user_profiles[0].wallets[0].selection);
+    }
+
+    #[test]
+    fn invalid_devnet_settings_and_unknown_network_fields_are_refused() {
+        let other_relay = Network::Devnet(NetworkSetting {
+            kind: "devnet".into(),
+            relay: "http://203.0.113.1:6003/api".into(),
+            nethash: None,
+        });
+        let short_hash = devnet(Some("ab"));
+        let uppercase_hash = devnet(Some(&"AB".repeat(32)));
+        for network in [other_relay, short_hash, uppercase_hash] {
+            let mut profile = user_profile("p1");
+            profile.network = network;
+            let state = AppState {
+                user_profiles: vec![profile],
+                ..AppState::default()
+            };
+            assert!(validate_state(&state).is_err());
+        }
+        let state = AppState {
+            user_profiles: vec![user_profile("p1")],
+            ..AppState::default()
+        };
+        let mut raw = serde_json::to_value(&state).unwrap();
+        raw["userProfiles"][0]["network"]["phrase"] = serde_json::json!("never save");
+        assert!(decode_state(&serde_json::to_vec(&raw).unwrap()).is_err());
+    }
+
+    #[test]
+    fn preview_network_preference_loads_as_devnet_and_is_never_saved() {
+        let mut profile = user_profile("p1");
+        profile.network = Network::Legacy(LegacyNetwork::Testnet);
+        let state = AppState {
+            user_profiles: vec![profile],
+            ..AppState::default()
+        };
+        assert!(validate_state(&state).is_err());
+        let loaded = decode_state(&serde_json::to_vec(&state).unwrap()).unwrap();
+        assert_eq!(loaded.user_profiles[0].network, Network::default());
+    }
+
+    #[test]
+    fn each_wallet_kind_keeps_only_its_own_fields() {
+        let cases = [
+            // A signing wallet needs an address.
+            WalletReference {
+                address: String::new(),
+                ..phrase_wallet("w1")
+            },
+            // Past the largest hardened index.
+            WalletReference {
+                index: Some(MAX_ADDRESS_INDEX + 1),
+                ..phrase_wallet("w1")
+            },
+            // A kept selection is small; a whole serialized selection is not kept.
+            WalletReference {
+                selection: Some("x".repeat(MAX_SELECTION_BYTES + 1)),
+                ..phrase_wallet("w1")
+            },
+            // A watch-only address has no index.
+            WalletReference {
+                kind: WalletKind::Watch,
+                selection: None,
+                ..phrase_wallet("w1")
+            },
+            // A preview entry has no address.
+            WalletReference {
+                address: "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn".into(),
+                ..workspace("w1")
+            },
+        ];
+        for wallet in cases {
+            let mut profile = user_profile("p1");
+            profile.wallets.push(wallet);
+            let state = AppState {
+                user_profiles: vec![profile],
+                ..AppState::default()
+            };
+            assert!(validate_state(&state).is_err());
         }
     }
 
@@ -462,10 +675,10 @@ mod tests {
     }
 
     #[test]
-    fn rejects_chain_address_on_local_workspace() {
+    fn rejects_malformed_wallet_reference() {
         let mut profile = user_profile("p1");
-        let mut wallet = workspace("w1");
-        wallet.address = "ice1unsafe".into();
+        let mut wallet = phrase_wallet("w1");
+        wallet.address = "not an address".into();
         profile.wallets.push(wallet);
         let state = AppState {
             user_profiles: vec![profile],
@@ -490,7 +703,7 @@ mod tests {
         assert_eq!(profile.background_id.as_deref(), Some("roots"));
         assert!(!profile.background_motion);
         assert_eq!(profile.created_at, "2026-09-20T00:00:00.000Z");
-        assert_eq!(profile.network, Network::Testnet);
+        assert_eq!(profile.network, Network::default());
         assert_eq!(profile.currency, Currency::Eur);
         assert!(profile.hide_balances);
         assert_eq!(profile.selected_wallet_id.as_deref(), Some("w1"));
@@ -562,7 +775,7 @@ mod tests {
         assert_eq!(profile.avatar_id, None);
         assert_eq!(profile.background_id.as_deref(), Some("roots"));
         assert!(!profile.background_motion);
-        assert_eq!(profile.network, Network::Testnet);
+        assert_eq!(profile.network, Network::default());
         assert_eq!(profile.currency, Currency::Eur);
         assert!(profile.hide_balances);
         assert_eq!(profile.selected_wallet_id.as_deref(), Some("w1"));

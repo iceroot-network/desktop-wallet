@@ -1,11 +1,36 @@
+// Profile metadata: names, appearance, the network setting with its pinned identity, wallet
+// references, contacts and preferences. Never a recovery phrase or a key: the parsers below accept
+// only the fields they list, so a stray secret field is refused before anything is written.
+//
+// Desktop only: the native app keeps this state in `app-state.json` in the app data directory
+// through the Tauri commands of `src-tauri/src/lib.rs`, which validate it again in Rust. The
+// browser preview (`npm run dev`) keeps it in `localStorage`, which is acceptable only because it
+// holds no secret.
+//
+// Porting: the browser wallet keeps its settings in its own extension storage and the mobile
+// wallet in its preferences; each keeps the same kind of references and the pinned identity, and
+// a key only in the SDK's keystore format once it adopts it.
+
+import { defaultNetwork, type NetworkSetting } from "./network";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
+/** One wallet of a profile. The address is public; the key is held in keys.ts for the session only. */
 export type WalletReference = {
   id: string;
   name: string;
-  kind: "workspace" | "watch";
+  /**
+   * `phrase`: a wallet whose key comes from a recovery phrase the holder enters each session; it
+   * can sign. `watch`: an address only, read but never signed for. `workspace`: an entry made by
+   * the earlier preview, with no key and no address; it is shown so the holder can remove it.
+   */
+  kind: "phrase" | "watch" | "workspace";
+  /** The address on the connected network; empty only for a `workspace` entry. */
   address: string;
   createdAt: string;
+  /** `phrase` wallets: the address index within the phrase, at account 0. */
+  index?: number;
+  /** `phrase` wallets: the last vote selection it signed, as voteModes.ts keeps it. */
+  selection?: string;
 };
 
 export type Contact = {
@@ -22,7 +47,7 @@ export type UserProfile = {
   backgroundId?: string | null;
   backgroundMotion?: boolean;
   createdAt: string;
-  network: "mainnet" | "testnet";
+  network: NetworkSetting;
   currency: "USD" | "EUR";
   hideBalances: boolean;
   selectedWalletId: string | null;
@@ -80,15 +105,32 @@ export function validAddressReference(value: string): boolean {
   return value.length > 0 && new TextEncoder().encode(value).length <= 256 && !/[\s\p{Cc}]/u.test(value);
 }
 
+/** The largest address index of a derivation path: 2^31 - 1. */
+const MAX_INDEX = 2_147_483_647;
+/** A kept selection is about 3 KB for 53 picks; see voteModes.ts. */
+const MAX_SELECTION_CHARS = 16_384;
+
 function parseWallets(raw: unknown): WalletReference[] {
   if (!Array.isArray(raw) || raw.length > 100) invalid("Invalid wallet references. Existing data was not changed.");
   const ids = new Set<string>();
   return raw.map(value => {
-    if (!isRecord(value) || !exactKeys(value, ["id", "name", "kind", "address", "createdAt"]) || !validId(value.id) || ids.has(value.id) || !validText(value.name, 80) || (value.kind !== "workspace" && value.kind !== "watch") || typeof value.address !== "string" || !validText(value.createdAt, 64) || (value.kind === "workspace" && value.address !== "") || (value.kind === "watch" && !validAddressReference(value.address))) {
+    const optional = ["index", "selection"].filter(key => isRecord(value) && Object.hasOwn(value, key));
+    if (!isRecord(value) || !exactKeys(value, ["id", "name", "kind", "address", "createdAt", ...optional]) || !validId(value.id) || ids.has(value.id) || !validText(value.name, 80) || !validText(value.createdAt, 64) || typeof value.address !== "string") {
       invalid("Invalid wallet reference. Existing data was not changed.");
     }
+    const validIndex = value.index === undefined || (Number.isSafeInteger(value.index) && (value.index as number) >= 0 && (value.index as number) <= MAX_INDEX);
+    const validKept = value.selection === undefined || (typeof value.selection === "string" && value.selection.length <= MAX_SELECTION_CHARS);
+    const valid = value.kind === "phrase" ? validAddressReference(value.address) && validIndex && validKept
+      : value.kind === "watch" ? validAddressReference(value.address) && optional.length === 0
+      : value.kind === "workspace" ? value.address === "" && optional.length === 0
+      : false;
+    if (!valid) invalid("Invalid wallet reference. Existing data was not changed.");
     ids.add(value.id);
-    return { id: value.id, name: value.name, kind: value.kind, address: value.address, createdAt: value.createdAt };
+    return {
+      id: value.id, name: value.name, kind: value.kind as WalletReference["kind"], address: value.address, createdAt: value.createdAt,
+      ...(typeof value.index === "number" ? { index: value.index } : {}),
+      ...(typeof value.selection === "string" ? { selection: value.selection } : {})
+    };
   });
 }
 
@@ -108,10 +150,21 @@ function validSelection(selectedWalletId: unknown, wallets: WalletReference[]): 
   return selectedWalletId === null || (typeof selectedWalletId === "string" && wallets.some(wallet => wallet.id === selectedWalletId));
 }
 
+/**
+ * The profile's network: the devnet setting, or "mainnet" or "testnet" from the preview, which
+ * saved a preference only and becomes the devnet setting when loaded. The relay must be the one
+ * the Tauri HTTP permission allows (network.ts).
+ */
+function validNetwork(value: unknown): boolean {
+  if (value === "mainnet" || value === "testnet") return true;
+  if (!isRecord(value) || !exactKeys(value, ["kind", "relay", ...(Object.hasOwn(value, "nethash") ? ["nethash"] : [])])) return false;
+  return value.kind === "devnet" && value.relay === defaultNetwork.relay && (value.nethash === undefined || (typeof value.nethash === "string" && /^[a-f0-9]{64}$/.test(value.nethash)));
+}
+
 function parseUserProfile(raw: unknown): UserProfile {
   const keys = ["id", "name", "createdAt", "network", "currency", "hideBalances", "selectedWalletId", "wallets", "contacts"];
   const optionalKeys = ["avatarId", "backgroundId", "backgroundMotion"];
-  if (!isRecord(raw) || !exactKeys(raw, [...keys, ...optionalKeys.filter(key => Object.hasOwn(raw, key))]) || !validId(raw.id) || !validText(raw.name, 80) || !validText(raw.createdAt, 64) || (raw.network !== "mainnet" && raw.network !== "testnet") || (raw.currency !== "USD" && raw.currency !== "EUR") || typeof raw.hideBalances !== "boolean" || (Object.hasOwn(raw, "avatarId") && raw.avatarId !== null && !validAvatarId(raw.avatarId)) || (Object.hasOwn(raw, "backgroundId") && raw.backgroundId !== null && !validBackgroundId(raw.backgroundId)) || (Object.hasOwn(raw, "backgroundMotion") && typeof raw.backgroundMotion !== "boolean")) {
+  if (!isRecord(raw) || !exactKeys(raw, [...keys, ...optionalKeys.filter(key => Object.hasOwn(raw, key))]) || !validId(raw.id) || !validText(raw.name, 80) || !validText(raw.createdAt, 64) || !validNetwork(raw.network) || (raw.currency !== "USD" && raw.currency !== "EUR") || typeof raw.hideBalances !== "boolean" || (Object.hasOwn(raw, "avatarId") && raw.avatarId !== null && !validAvatarId(raw.avatarId)) || (Object.hasOwn(raw, "backgroundId") && raw.backgroundId !== null && !validBackgroundId(raw.backgroundId)) || (Object.hasOwn(raw, "backgroundMotion") && typeof raw.backgroundMotion !== "boolean")) {
     invalid("Invalid user profile. Existing data was not changed.");
   }
   const wallets = parseWallets(raw.wallets);
@@ -124,7 +177,7 @@ function parseUserProfile(raw: unknown): UserProfile {
     backgroundId: Object.hasOwn(raw, "backgroundId") ? (typeof raw.backgroundId === "string" ? raw.backgroundId : null) : "roots",
     backgroundMotion: raw.backgroundMotion === true,
     createdAt: raw.createdAt,
-    network: raw.network,
+    network: typeof raw.network === "string" ? { ...defaultNetwork } : raw.network as NetworkSetting,
     currency: raw.currency,
     hideBalances: raw.hideBalances,
     selectedWalletId: raw.selectedWalletId,
@@ -171,7 +224,7 @@ function migrateV1(raw: Record<string, unknown>): AppState {
       backgroundId: "roots",
       backgroundMotion: false,
       createdAt: wallets[0]?.createdAt ?? legacyCreatedAt,
-      network,
+      network: { ...defaultNetwork },
       currency: raw.currency,
       hideBalances: raw.hideBalances,
       selectedWalletId: raw.selectedWalletId,
