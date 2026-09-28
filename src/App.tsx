@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check,
@@ -20,12 +20,12 @@ import { loadWalletData, formatAmount, type WalletData } from "./walletData";
 import { checkKeptSelections, connectProfile, followWallets, startInactivityLock } from "./lifecycle";
 import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
 import { WalletGovernance } from "./GovernancePage";
-import { defaultNetwork, errorText, changedIdentity, type NetworkSetting } from "./network";
+import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, type NetworkSetting } from "./network";
 import { lockAll, releaseWallet } from "./keys";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
 import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
 import { ConnectionDetails, ConnectionMockPicker, ConnectionRow, mockSnapshot } from "./ConnectionStatus";
-import type { ConnectionSnapshot, ConnectionState } from "./connection";
+import { createConnection, type ConnectionState } from "./connection";
 import { SendFlow } from "./SendFlow";
 import { WalletActionFlow } from "./WalletFlows";
 import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
@@ -180,9 +180,11 @@ export default function App() {
   const activeProfile = appState.userProfiles.find(profile => profile.id === activeProfileId) ?? null;
   const state = viewFor(activeProfile, appState.theme);
   const selected = state.profiles.find(profile => profile.id === state.selectedWalletId) ?? state.profiles[0] ?? null;
-  // The connection chip follows the connection below: connecting until the node answers, then live.
-  const sourceConnection: ConnectionSnapshot = { state: net ? "live" : identityChange ? "untrusted-rpc" : networkError ? "offline" : "connecting", blockHeight: null };
-  const connection = import.meta.env.DEV && mockConnection ? mockSnapshot(mockConnection) : sourceConnection;
+  // The link to the chain, as the lifecycle below reports it (connection.ts): the chip and the
+  // Connection page read it.
+  const [connectionStore] = useState(() => createConnection());
+  const liveConnection = useSyncExternalStore(connectionStore.subscribe, connectionStore.getSnapshot);
+  const connection = import.meta.env.DEV && mockConnection ? mockSnapshot(mockConnection, liveConnection) : liveConnection;
   const networkLabel = "Devnet";
   function updateState(updater: (current: WalletView) => WalletView) {
     if (persisting) return;
@@ -203,19 +205,29 @@ export default function App() {
   // inactivity. Each effect only subscribes to a step and turns its results into state.
 
   // Step 1, when a profile opens (or on "Retry"): connect, pinning the node's identity on first
-  // contact. A reset devnet fails with NetworkMismatch until the holder approves the new identity.
+  // contact. A reset devnet fails with NetworkMismatch until the holder approves the new identity:
+  // the link reads as untrusted, since the node serves another chain than the pinned one.
   useEffect(() => {
     let cancelled = false;
     setNet(null); setData(null); setNetworkError(""); setIdentityChange(null); setConfirmingIdentity(false);
     lockAll();
-    if (activeProfile) void connectProfile(activeProfile.network, async nethash => {
-      if (cancelled) return;
-      const latest = latestState.current;
-      await persistState({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === activeProfile.id ? { ...profile, network: { ...profile.network, nethash } } : profile) });
-    }).then(connected => { if (!cancelled) setNet(connected); })
-      .catch(error => { if (!cancelled) { setNetworkError(errorText(error, "Could not connect to the devnet")); setIdentityChange(changedIdentity(error)); } });
+    if (activeProfile) {
+      connectionStore.connecting(activeProfile.network.relay, activeProfile.network.nethash ?? null);
+      void connectProfile(activeProfile.network, async nethash => {
+        if (cancelled) return;
+        const latest = latestState.current;
+        await persistState({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === activeProfile.id ? { ...profile, network: { ...profile.network, nethash } } : profile) });
+      }).then(connected => { if (!cancelled) { setNet(connected); connectionStore.connected(connected.chain.nethash, connected.height, connected.configuration.blockTime); } })
+        .catch(error => {
+          if (cancelled) return;
+          const message = errorText(error, "Could not connect to the devnet");
+          setNetworkError(message); setIdentityChange(changedIdentity(error));
+          connectionStore.failed(isNetworkChanged(error) ? "untrusted-rpc" : "offline", message);
+        });
+    } else connectionStore.closed();
     return () => { cancelled = true; lockAll(); };
   }, [activeProfileId, retry]);
+  useEffect(() => () => connectionStore.closed(), []);
 
   // Step 2: read the wallets now and after every new block. Only wallets with an address are
   // read: a preview entry has none. An error clears the data: old balances are never shown as
@@ -224,8 +236,9 @@ export default function App() {
   useEffect(() => {
     if (!net || !walletRefs) return;
     return followWallets(net, walletRefs.filter(wallet => wallet.kind !== "workspace"), {
-      onData: fresh => { setData(fresh); setNetworkError(""); },
-      onError: message => { setData(null); setNetworkError(message); },
+      onData: fresh => { setData(fresh); setNetworkError(""); connectionStore.answered(fresh.height); },
+      // The watch goes on after a failed read or poll, so the link is reconnecting.
+      onError: message => { setData(null); setNetworkError(message); connectionStore.failed("reconnecting", message); },
     });
   }, [net, walletRefs]);
 
@@ -246,8 +259,13 @@ export default function App() {
   /** After a confirmed transaction: read again at once, never compute a balance locally. */
   async function refreshData() {
     if (!net || !activeProfile) return;
-    try { setData(await loadWalletData(net, activeProfile.wallets.filter(wallet => wallet.kind !== "workspace"))); setNetworkError(""); }
-    catch (error) { setData(null); setNetworkError(errorText(error, "Could not read the wallets")); }
+    try {
+      const fresh = await loadWalletData(net, activeProfile.wallets.filter(wallet => wallet.kind !== "workspace"));
+      setData(fresh); setNetworkError(""); connectionStore.answered(fresh.height);
+    } catch (error) {
+      const message = errorText(error, "Could not read the wallets");
+      setData(null); setNetworkError(message); connectionStore.failed("reconnecting", message);
+    }
   }
   /** Keeps (or clears) a wallet's vote selection. Reads the latest state: it runs after a wait for a block. */
   async function saveSelection(walletId: string, selection?: string) {
@@ -425,7 +443,7 @@ export default function App() {
           {page === "receive" && (walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} privateMode={state.hideBalances} onSetup={openSetup} onCopy={copy} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
           {page === "governance" && walletProps && <WalletGovernance key={selected?.id} {...walletProps} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
-          {page === "connection" && <ConnectionDetails snapshot={connection} showBlock={devMode} network={networkLabel} mock={import.meta.env.DEV && mockConnection !== ""} />}
+          {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} mock={import.meta.env.DEV && mockConnection !== ""} />}
           {page === "settings" && <Settings state={state} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile} />}
         </>}
       </div></main>

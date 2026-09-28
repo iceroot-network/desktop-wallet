@@ -40,9 +40,14 @@ export function ConnectionRow({ snapshot, showBlock, onOpen }: { snapshot: Conne
   </div>;
 }
 
-export function ConnectionDetails({ snapshot, showBlock, network, mock = false }: { snapshot: ConnectionSnapshot; showBlock: boolean; network: string; mock?: boolean }) {
+/**
+ * The Connection page: the state, and the facts behind it from the network module and the SDK
+ * lifecycle: the relay, the pinned chain identity, the height of the last block read and the last
+ * error. The block height here is a fact of the link, so it shows in every mode.
+ */
+export function ConnectionDetails({ snapshot, network, mock = false }: { snapshot: ConnectionSnapshot; network: string; mock?: boolean }) {
   const copy = connectionStates[snapshot.state];
-  const block = showBlock ? blockHeightText(snapshot) : null;
+  const block = blockHeightText(snapshot);
   return <div className="connection-page">
     <section className="panel connection-summary" data-tone={copy.tone}>
       <span className="connection-art"><ConnectionIcon state={snapshot.state} size={30} /></span>
@@ -51,7 +56,10 @@ export function ConnectionDetails({ snapshot, showBlock, network, mock = false }
       <p className="connection-action">{copy.action}</p>
       <dl className="connection-facts">
         <div><dt>Network</dt><dd>{network}</dd></div>
-        {block && <div><dt>Block height</dt><dd><BlockHeight text={block} /></dd></div>}
+        <div><dt>Relay</dt><dd><code>{snapshot.relay ?? "None"}</code></dd></div>
+        <div><dt>Chain identity</dt><dd>{snapshot.nethash ? <code>{snapshot.nethash}</code> : "Pinned on first connection"}</dd></div>
+        <div><dt>Block height</dt><dd>{block ?? "Not read yet"}</dd></div>
+        <div><dt>Last error</dt><dd>{snapshot.lastError ? `${snapshot.lastError.text} (${new Date(snapshot.lastError.at).toLocaleTimeString()})` : "None"}</dd></div>
       </dl>
     </section>
     <section className="panel connection-guide-panel" aria-labelledby="connection-guide">
@@ -66,9 +74,12 @@ export function ConnectionDetails({ snapshot, showBlock, network, mock = false }
 
 const mockBlockHeight = 1_284_391;
 
-/** Development builds only: a sample snapshot so every state, and the block row, can be viewed. */
-export function mockSnapshot(state: ConnectionState): ConnectionSnapshot {
-  return { state, blockHeight: state === "live" || state === "stalled" || state === "reconnecting" ? mockBlockHeight : null };
+/**
+ * Development builds only: `actual` with a sample state and height, so every state, and the block
+ * row, can be viewed. The page marks it [mock].
+ */
+export function mockSnapshot(state: ConnectionState, actual: ConnectionSnapshot): ConnectionSnapshot {
+  return { ...actual, state, blockHeight: state === "live" || state === "stalled" || state === "reconnecting" ? mockBlockHeight : null };
 }
 
 export function ConnectionMockPicker({ value, onChange }: { value: ConnectionState | ""; onChange: (value: ConnectionState | "") => void }) {

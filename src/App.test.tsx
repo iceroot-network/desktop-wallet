@@ -51,3 +51,35 @@ test("a node that does not answer shows an error and a retry, never a balance", 
   await screen.findByText("The network is unavailable. Try again in a moment.");
   expect(mocks.open).toHaveBeenCalledTimes(2);
 });
+
+/** The value of one fact on the Connection page. */
+function fact(label: string): string {
+  return screen.getByText(label, { selector: "dt" }).closest("div")?.querySelector("dd")?.textContent ?? "";
+}
+
+test("the connection chip opens the relay, the pinned identity, the height and the last error", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: /^Connection status: ?Live$/ }));
+
+  await screen.findByRole("heading", { name: "Live" });
+  expect(fact("Relay")).toBe(defaultNetwork.relay);
+  expect(fact("Chain identity")).toBe(net.chain.nethash);
+  // The height of the last read, which the app made through this same network.
+  await vi.waitFor(() => expect(fact("Block height")).toBe(Number(net.height).toLocaleString("en")));
+  expect(fact("Last error")).toBe("None");
+});
+
+test("a failed connection reads as offline, with its error on the connection page", async () => {
+  mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: /^Connection status: ?Offline$/ }));
+
+  await screen.findByRole("heading", { name: "Offline" });
+  expect(fact("Relay")).toBe(defaultNetwork.relay);
+  expect(fact("Chain identity")).toBe("Pinned on first connection");
+  expect(fact("Block height")).toBe("Not read yet");
+  expect(fact("Last error")).toContain("The network is unavailable. Try again in a moment.");
+});
