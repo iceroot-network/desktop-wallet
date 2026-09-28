@@ -48,10 +48,16 @@ export function evenVote(names: readonly string[]): VoteEntry[] {
   return names.length === 0 ? [] : split(names);
 }
 
-/** Whether two votes name the same validators with the same shares, in any order. */
+/**
+ * Whether two votes name the same validators with the same shares, in any order. A vote that
+ * names a validator twice is never the same as another: the network refuses such a vote, and
+ * "same" also tells the holder that a vote they signed is on chain.
+ */
 export function sameVote(a: readonly VoteEntry[], b: readonly VoteEntry[]): boolean {
   const shares = new Map(a.map((entry) => [entry.validator, entry.basisPoints]));
-  return a.length === b.length && b.every((entry) => shares.get(entry.validator) === entry.basisPoints);
+  const named = new Set(b.map((entry) => entry.validator));
+  return shares.size === a.length && named.size === b.length && a.length === b.length
+    && b.every((entry) => shares.get(entry.validator) === entry.basisPoints);
 }
 
 /** A share as a percentage: 500 basis points are "5%". */

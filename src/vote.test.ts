@@ -20,6 +20,11 @@ test("splits a manual vote in whole basis points", () => {
   expect(evenVote([])).toEqual([]);
   expect(sameVote(vote, [...vote].reverse())).toBe(true);
   expect(sameVote(vote, vote.slice(1))).toBe(false);
+  // A validator named twice never makes two different votes look the same.
+  const [first, second] = [{ validator: "genesis_1", basisPoints: 5_000 }, { validator: "genesis_2", basisPoints: 5_000 }];
+  expect(sameVote([first, first], [first, second])).toBe(false);
+  expect(sameVote([first, second], [first, first])).toBe(false);
+  expect(sameVote([first, first], [first, first])).toBe(false);
   expect(formatShare(500)).toBe("5%");
 });
 
