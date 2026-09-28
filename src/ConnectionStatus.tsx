@@ -21,14 +21,15 @@ function ConnectionIcon({ state, size, still = false }: { state: ConnectionState
   return <Icon size={size} className={`connection-icon${motion}`} aria-hidden="true" />;
 }
 
+/** A developer detail: callers pass showBlock only in dev mode, and the tag marks it as such. */
 function BlockHeight({ text }: { text: string }) {
   return <span className="connection-block">block {text}<span className="dev-tag">dev</span></span>;
 }
 
 /** The topbar chip. The topbar sits on the dark app frame in both themes, so the row resolves the dark tokens. */
-export function ConnectionRow({ snapshot, onOpen }: { snapshot: ConnectionSnapshot; onOpen: () => void }) {
+export function ConnectionRow({ snapshot, showBlock, onOpen }: { snapshot: ConnectionSnapshot; showBlock: boolean; onOpen: () => void }) {
   const copy = connectionStates[snapshot.state];
-  const block = blockHeightText(snapshot);
+  const block = showBlock ? blockHeightText(snapshot) : null;
   // Only the chip is live, so a moving block height is never announced.
   return <div className="connection-row" data-theme="dark">
     <span aria-live="polite" aria-atomic="true"><button type="button" className="connection-chip" data-tone={copy.tone} onClick={onOpen} title={copy.meaning}>
@@ -39,9 +40,9 @@ export function ConnectionRow({ snapshot, onOpen }: { snapshot: ConnectionSnapsh
   </div>;
 }
 
-export function ConnectionDetails({ snapshot, network, mock = false }: { snapshot: ConnectionSnapshot; network: string; mock?: boolean }) {
+export function ConnectionDetails({ snapshot, showBlock, network, mock = false }: { snapshot: ConnectionSnapshot; showBlock: boolean; network: string; mock?: boolean }) {
   const copy = connectionStates[snapshot.state];
-  const block = blockHeightText(snapshot);
+  const block = showBlock ? blockHeightText(snapshot) : null;
   return <div className="connection-page">
     <section className="panel connection-summary" data-tone={copy.tone}>
       <span className="connection-art"><ConnectionIcon state={snapshot.state} size={30} /></span>

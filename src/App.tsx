@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent } from "react";
 import {
-  Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Check,
-  ChevronDown, ChevronRight, CircleHelp, Copy, Download,
-  Fingerprint, Globe2, Layers3, LayoutDashboard, LockKeyhole, Menu,
-  Plus, Search, Settings2, ShieldCheck, Trash2,
+  Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check,
+  ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download,
+  Fingerprint, Gauge, Globe2, HandCoins, Layers3, LayoutDashboard, ListTree, LockKeyhole, Menu, Network,
+  PanelLeftClose, PanelLeftOpen, Plus, Search, Settings2, ShieldCheck, Signature, TimerReset, Trash2,
   Users, Vote, Wallet2, X
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -46,18 +46,43 @@ function viewFor(profile: UserProfile | null, theme: AppState["theme"]): WalletV
 type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "settings" | "connection";
 
 
-const primaryNav: { id: Page; label: string; icon: LucideIcon }[] = [
-  { id: "overview", label: "Overview", icon: LayoutDashboard },
-  { id: "wallets", label: "Wallets", icon: Wallet2 },
-  { id: "assets", label: "Assets", icon: Layers3 },
-  { id: "activity", label: "Activity", icon: Activity }
+// An item without a page is a planned feature: it appears only in dev mode, with a disabled look.
+type NavItem = { label: string; icon: LucideIcon; page?: Page };
+const navSections: { label: string; items: NavItem[] }[] = [
+  { label: "Wallet", items: [
+    { page: "overview", label: "Overview", icon: LayoutDashboard },
+    { page: "wallets", label: "Wallets", icon: Wallet2 },
+    { label: "HD accounts", icon: ListTree },
+    { label: "Multisig", icon: Signature },
+    { page: "assets", label: "Assets", icon: Layers3 },
+    { page: "activity", label: "Activity", icon: Activity }
+  ] },
+  { label: "Transact", items: [
+    { page: "send", label: "Send", icon: ArrowUpRight },
+    { page: "receive", label: "Receive", icon: ArrowDownLeft },
+    { page: "contacts", label: "Contacts", icon: Users }
+  ] },
+  { label: "Network", items: [
+    { label: "Staking", icon: HandCoins },
+    { page: "governance", label: "Governance", icon: Vote },
+    { label: "Peers", icon: Network }
+  ] },
+  { label: "Security", items: [
+    { label: "Auto-lock", icon: TimerReset },
+    { label: "Risk legend", icon: Gauge }
+  ] }
 ];
-const actionNav: { id: Page; label: string; icon: LucideIcon }[] = [
-  { id: "send", label: "Send", icon: ArrowUpRight },
-  { id: "receive", label: "Receive", icon: ArrowDownLeft },
-  { id: "contacts", label: "Contacts", icon: Users },
-  { id: "governance", label: "Governance", icon: Vote }
-];
+const notificationsItem: NavItem = { label: "Notifications", icon: Bell };
+const sidebarLabelsKey = "iceroot.wallet.preview.sidebar-labels";
+const devModeKey = "iceroot.wallet.preview.dev-mode";
+
+// Display preferences for this device only; without storage they last for the session.
+function readPreference(key: string): boolean {
+  try { return window.localStorage.getItem(key) === "1"; } catch { return false; }
+}
+function writePreference(key: string, value: boolean) {
+  try { window.localStorage.setItem(key, value ? "1" : "0"); } catch { return; }
+}
 const titles: Record<Page, { title: string; sub: string }> = {
   overview: { title: "Overview", sub: "A little clarity for everything you hold." },
   wallets: { title: "Wallets", sub: "View your wallets and saved address references." },
@@ -102,6 +127,10 @@ export default function App() {
   const [walletMenu, setWalletMenu] = useState(false);
   const [networkMenu, setNetworkMenu] = useState(false);
   const [mockConnection, setMockConnection] = useState<ConnectionState | "">("");
+  const [sidebarLabels, setSidebarLabels] = useState(() => readPreference(sidebarLabelsKey));
+  const [devMode, setDevMode] = useState(() => readPreference(devModeKey));
+  const [navHint, setNavHint] = useState<{ label: string; top: number; left: number } | null>(null);
+  const navHintTarget = useRef<HTMLElement | null>(null);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const loadSucceeded = useRef(false);
   const skipInitialSave = useRef(true);
@@ -111,6 +140,12 @@ export default function App() {
     const resize = () => setCompactWindow(query.matches);
     query.addEventListener("change", resize);
     return () => query.removeEventListener("change", resize);
+  }, []);
+  useEffect(() => {
+    // A hint holds viewport coordinates, which a resize invalidates.
+    const clearHint = () => setNavHint(null);
+    window.addEventListener("resize", clearHint);
+    return () => window.removeEventListener("resize", clearHint);
   }, []);
   useEffect(() => {
     loadAppState().then(saved => { loadSucceeded.current = true; setAppState(saved); }).catch(error => {
@@ -178,7 +213,9 @@ export default function App() {
     if (!demoData) return;
     setDemoData(demoVote(demoData, walletId, vote));
   }
-  function navigate(next: Page) { setBackgroundPreview(null); setAction(null); setPage(next); setSidebarOpen(false); setWalletMenu(false); setNetworkMenu(false); }
+  function toggleSidebarLabels() { setNavHint(null); setSidebarLabels(!sidebarLabels); writePreference(sidebarLabelsKey, !sidebarLabels); }
+  function toggleDevMode() { setDevMode(!devMode); writePreference(devModeKey, !devMode); }
+  function navigate(next: Page) { setNavHint(null); setBackgroundPreview(null); setAction(null); setPage(next); setSidebarOpen(false); setWalletMenu(false); setNetworkMenu(false); }
   function openSetup(initial: SetupStep = "choose") { setWalletMenu(false); setAction({ kind: "setup", initial }); }
   function openContact(contact?: Contact) { setAction({ kind: "contact", contact }); }
   async function persistState(next: AppState) {
@@ -275,21 +312,52 @@ export default function App() {
         onRemove={id => persistState({ ...appState, userProfiles: appState.userProfiles.filter(profile => profile.id !== id) })} />;
 
   const demoProps = demoProfile && demoData ? { data: demoData, selectedWalletId: selected?.id ?? demoData.wallets[0]?.id ?? "", onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })), hideBalances: state.hideBalances } : null;
-  const sidebar = <aside id="wallet-navigation" className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`} inert={persisting || (compactWindow && !sidebarOpen)} aria-hidden={compactWindow && !sidebarOpen ? true : undefined}>
-    <div className="sidebar-top"><Brand compact /><button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button></div>
-    <button className="network-select" type="button" onClick={() => setNetworkMenu(!networkMenu)} aria-expanded={networkMenu} aria-label="Choose network preview" title="Choose network" disabled={!!demoProfile}>
+  const labelsShown = sidebarLabels && !compactWindow;
+  // Hints are fixed to the viewport, so the scrolling nav cannot clip them.
+  function showNavHint(target: HTMLElement, label: string) {
+    if (labelsShown) return;
+    navHintTarget.current = target;
+    const rect = target.getBoundingClientRect();
+    setNavHint({ label, top: rect.top + rect.height / 2, left: rect.right + 13 });
+  }
+  // Focus scrolls the nav to reveal the focused item, so a focused item's hint follows it; a hover hint ends.
+  function followNavHint(event: { currentTarget: HTMLElement }) {
+    const target = navHintTarget.current;
+    if (!target || document.activeElement !== target) { setNavHint(null); return; }
+    const rect = target.getBoundingClientRect();
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (rect.bottom < bounds.top || rect.top > bounds.bottom) { setNavHint(null); return; }
+    setNavHint(current => current && { ...current, top: rect.top + rect.height / 2, left: rect.right + 13 });
+  }
+  const hint = { onHint: showNavHint, onHintEnd: () => setNavHint(null) };
+  const sidebar = <aside id="wallet-navigation" className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}${labelsShown ? " is-expanded" : ""}`} inert={persisting || (compactWindow && !sidebarOpen)} aria-hidden={compactWindow && !sidebarOpen ? true : undefined}>
+    <div className="sidebar-top"><Brand compact={!labelsShown} /><button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button></div>
+    <button className="network-select" type="button" onClick={() => setNetworkMenu(!networkMenu)} aria-expanded={networkMenu} aria-label={`IceRoot ${state.network === "mainnet" ? "Mainnet" : "Testnet"} · preview, choose network`} title="Choose network" disabled={!!demoProfile}>
       <span className="network-avatar"><Globe2 size={18} /></span><span><strong>IceRoot</strong><small>{state.network === "mainnet" ? "Mainnet" : "Testnet"} · preview</small></span><ChevronDown size={15} />
     </button>
     {networkMenu && <div className="network-options"><span className="eyebrow">NETWORK PREVIEW</span>{(["mainnet", "testnet"] as const).map(network => <button key={network} className={state.network === network ? "selected" : ""} aria-pressed={state.network === network} onClick={() => switchNetwork(network)}><span className="network-option-dot" /><span><strong>{network === "mainnet" ? "Mainnet" : "Testnet"}</strong><small>Unconnected preview</small></span>{state.network === network && <Check size={16} />}</button>)}</div>}
-    <nav aria-label="Main navigation">
-      <span className="nav-label">Wallet</span>
-      {primaryNav.map(item => <NavButton key={item.id} item={item} active={page === item.id} onClick={() => navigate(item.id)} />)}
-      <span className="nav-label nav-label-gap">Actions</span>
-      {actionNav.map(item => <NavButton key={item.id} item={item} active={page === item.id} onClick={() => navigate(item.id)} />)}
+    <nav aria-label="Main navigation" onScroll={followNavHint}>
+      {navSections.map(section => {
+        const items = section.items.filter(item => item.page || devMode);
+        return items.length > 0 && <div key={section.label} className="nav-section" role="group" aria-label={section.label}>
+          <span className="nav-label" aria-hidden="true">{section.label}</span>
+          {items.map(item => <NavButton key={item.label} item={item} active={page === item.page} onClick={() => item.page && navigate(item.page)} {...hint} />)}
+        </div>;
+      })}
     </nav>
     <div className="sidebar-bottom">
-
-      <button className={`nav-link settings-link ${page === "settings" ? "active" : ""}`} onClick={() => navigate("settings")} aria-label="Settings" title="Settings"><Settings2 size={18} /><span>Settings</span></button>
+      {devMode && <NavButton item={notificationsItem} active={false} onClick={() => {}} {...hint} />}
+      <NavButton item={{ page: "settings", label: "Settings", icon: Settings2 }} active={page === "settings"} onClick={() => navigate("settings")} {...hint} />
+      <div className="sidebar-utilities">
+        <button type="button" role="switch" aria-checked={devMode} aria-label="Dev mode" className={`sidebar-utility dev-mode-switch${devMode ? " is-on" : ""}`} onClick={() => { setNavHint(null); toggleDevMode(); }}
+          onMouseEnter={event => showNavHint(event.currentTarget, `Dev mode: ${devMode ? "on" : "off"}`)} onFocus={event => showNavHint(event.currentTarget, `Dev mode: ${devMode ? "on" : "off"}`)} onMouseLeave={hint.onHintEnd} onBlur={hint.onHintEnd}>
+          <CodeXml size={17} /><span className="sidebar-utility-label">Dev mode</span><span className="dev-switch-track" aria-hidden="true" />
+        </button>
+        {!compactWindow && <button type="button" className="sidebar-utility" aria-label={labelsShown ? "Hide labels" : "Show labels"} title={labelsShown ? "Hide labels" : undefined} onClick={toggleSidebarLabels}
+          onMouseEnter={event => showNavHint(event.currentTarget, "Show labels")} onFocus={event => showNavHint(event.currentTarget, "Show labels")} onMouseLeave={hint.onHintEnd} onBlur={hint.onHintEnd}>
+          {labelsShown ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}
+        </button>}
+      </div>
       <div className="sidebar-version">v0.1</div>
     </div>
   </aside>;
@@ -297,10 +365,11 @@ export default function App() {
   return <div className="app-shell" data-theme={state.theme}>
     <WalletBackdrop backgroundId={backgroundPreview?.backgroundId ?? state.backgroundId} motion={backgroundPreview?.backgroundMotion ?? state.backgroundMotion} />
     {sidebar}
+    {navHint && <span className="nav-hint" style={{ top: navHint.top, left: navHint.left }} aria-hidden="true">{navHint.label}</span>}
     {sidebarOpen && <button className="mobile-scrim" onClick={() => setSidebarOpen(false)} aria-label="Close menu" />}
     <div className="app-main">
       <header className="topbar" inert={persisting}>
-        <div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu" aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button><ConnectionRow snapshot={connection} onOpen={() => navigate("connection")} />{import.meta.env.DEV && <ConnectionMockPicker value={mockConnection} onChange={setMockConnection} />}<div className="breadcrumb"><span>{state.profileName}</span><ChevronRight size={13} /><span>{titles[page].title}</span></div></div>
+        <div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu" aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button><ConnectionRow snapshot={connection} showBlock={devMode} onOpen={() => navigate("connection")} />{import.meta.env.DEV && <ConnectionMockPicker value={mockConnection} onChange={setMockConnection} />}<div className="breadcrumb"><span>{state.profileName}</span><ChevronRight size={13} /><span>{titles[page].title}</span></div></div>
         <div className="topbar-actions">
           <button className="icon-button top-help" onClick={() => navigate("settings")} title="About the preview" aria-label="About the preview"><CircleHelp size={18} /></button>
           <button className="account-pill" onClick={() => { setWalletMenu(!walletMenu); }} aria-expanded={walletMenu} aria-label="Open profile and wallets"><Avatar avatarId={state.avatarId} name={state.profileName} /><strong>{state.profileName}</strong><ChevronDown size={14} /></button>
@@ -320,7 +389,7 @@ export default function App() {
           {page === "receive" && (demoProps ? <DemoReceive {...demoProps} /> : <Receive selected={selected} privateMode={state.hideBalances} onSetup={openSetup} onCopy={copy} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
           {page === "governance" && (demoProps ? <DemoGovernance {...demoProps} votes={Object.fromEntries(demoProps.data.wallets.map(wallet => [wallet.id, wallet.vote]))} onVote={simulateVote} /> : <Governance />)}
-          {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} mock={import.meta.env.DEV && mockConnection !== ""} />}
+          {page === "connection" && <ConnectionDetails snapshot={connection} showBlock={devMode} network={networkLabel} mock={import.meta.env.DEV && mockConnection !== ""} />}
           {page === "settings" && <Settings state={state} demo={!!demoProfile} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile} />}
         </>}
       </div></main>
@@ -332,9 +401,13 @@ export default function App() {
   </div>;
 }
 
-function NavButton({ item, active, onClick }: { item: { label: string; icon: LucideIcon }; active: boolean; onClick: () => void }) {
+function NavButton({ item, active, onClick, onHint, onHintEnd }: { item: NavItem; active: boolean; onClick: () => void; onHint: (target: HTMLElement, label: string) => void; onHintEnd: () => void }) {
   const Icon = item.icon;
-  return <button className={`nav-link ${active ? "active" : ""}`} onClick={onClick} title={item.label} aria-label={item.label} aria-current={active ? "page" : undefined}><Icon size={18} strokeWidth={active ? 2 : 1.75} /><span>{item.label}</span>{active && <span className="nav-indicator" />}</button>;
+  const planned = !item.page;
+  return <button className={`nav-link${active ? " active" : ""}${planned ? " is-planned" : ""}`} onClick={planned ? undefined : onClick} aria-disabled={planned || undefined} aria-label={item.label} aria-current={active ? "page" : undefined}
+    onMouseEnter={event => onHint(event.currentTarget, item.label)} onFocus={event => onHint(event.currentTarget, item.label)} onMouseLeave={onHintEnd} onBlur={onHintEnd}>
+    <Icon size={18} strokeWidth={active ? 2 : 1.75} /><span>{item.label}</span>{active && <span className="nav-indicator" />}
+  </button>;
 }
 
 function DashboardRail({ state, selected, onSetup, onSelect }: { state: WalletView; selected: Profile | null; onSetup: (step?: SetupStep) => void; onNavigate: (page: Page) => void; onSelect: (id: string) => void }) {
