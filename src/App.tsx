@@ -22,6 +22,7 @@ import { demoTransfer, demoVote } from "./demoSession";
 import type { DemoTransferEntry } from "./demoSession";
 import type { VoteEntry } from "./vote";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
+import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
 import { SendFlow } from "./SendFlow";
 import { WalletActionFlow } from "./WalletFlows";
 import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
@@ -78,6 +79,7 @@ export default function App() {
   const [appState, setAppState] = useState<AppState>(emptyState);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
   const [creatingProfile, setCreatingProfile] = useState(false);
+  const [walletSetup, setWalletSetup] = useState<{ profileId: string; stage: "welcome" | "create" } | null>(null);
   const [ready, setReady] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [persisting, setPersisting] = useState(false);
@@ -225,10 +227,21 @@ export default function App() {
       network, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] };
     const next: AppState = { ...appState, userProfiles: [...appState.userProfiles, profile] };
     await persistState(next);
-    setActiveProfileId(profile.id);
+    setWalletSetup({ profileId: profile.id, stage: "welcome" });
     setCreatingProfile(false);
     setStorageError(null);
-    setToast("Profile ready. Welcome to IceRoot.");
+  }
+  function openNewProfile(profileId: string, message: string) {
+    setWalletSetup(null);
+    setActiveProfileId(profileId);
+    navigate("overview");
+    setToast(message);
+  }
+  async function finishWalletSetup(profile: UserProfile) {
+    const wallet: WalletReference = { id: uid(), name: "Main wallet", kind: "workspace", address: "", createdAt: new Date().toISOString() };
+    const next = { ...profile, wallets: [...profile.wallets, wallet], selectedWalletId: wallet.id };
+    await persistState({ ...appState, userProfiles: appState.userProfiles.map(item => item.id === next.id ? next : item) });
+    openNewProfile(profile.id, "Wallet preview created.");
   }
 
   function switchNetwork(network: "mainnet" | "testnet") {
@@ -242,9 +255,13 @@ export default function App() {
 
   if (loadFailed) return <div className="load-failure" data-theme={state.theme}><Brand /><div className="load-failure-card"><LockKeyhole size={28} /><span className="eyebrow">LOCAL DATA ERROR</span><h1>Wallet data could not be opened.</h1><p>{storageError}</p><p>Your existing local file has been left untouched. The preview is locked until the read error is resolved.</p><button className="button button-primary" onClick={() => window.location.reload()}>Try again</button></div></div>;
   if (!ready) return <div className="boot-screen" data-theme={state.theme}><Brand /><div className="loading-state"><div className="spinner" />Opening your wallet preview…</div></div>;
+  const setupProfile = walletSetup && appState.userProfiles.find(profile => profile.id === walletSetup.profileId);
+  if (!activeProfile && walletSetup && setupProfile) return walletSetup.stage === "welcome"
+    ? <WalletWelcome theme={state.theme} name={setupProfile.name} onCreate={() => setWalletSetup({ ...walletSetup, stage: "create" })} onSkip={() => openNewProfile(setupProfile.id, "Profile ready. Welcome to IceRoot.")} />
+    : <CreateWalletFlow theme={state.theme} backgroundId={setupProfile.backgroundId} backgroundMotion={setupProfile.backgroundMotion} onFinish={() => finishWalletSetup(setupProfile)} onExit={() => setWalletSetup({ ...walletSetup, stage: "welcome" })} />;
   if (!activeProfile) return creatingProfile
     ? <Onboarding theme={state.theme} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
-    : <ProfileChooser theme={state.theme} profiles={appState.userProfiles} error={demoError ?? storageError} onDemo={openDemo} demoLoading={demoLoading} onSelect={profile => setActiveProfileId(profile.id)} onCreate={() => setCreatingProfile(true)}
+    : <ProfileChooser theme={state.theme} profiles={appState.userProfiles} error={demoError ?? storageError} onDemo={openDemo} demoLoading={demoLoading} onSelect={profile => profile.wallets.length ? setActiveProfileId(profile.id) : setWalletSetup({ profileId: profile.id, stage: "welcome" })} onCreate={() => setCreatingProfile(true)}
         onRename={(id, name) => persistState({ ...appState, userProfiles: appState.userProfiles.map(profile => profile.id === id ? { ...profile, name } : profile) })}
         onRemove={id => persistState({ ...appState, userProfiles: appState.userProfiles.filter(profile => profile.id !== id) })} />;
 

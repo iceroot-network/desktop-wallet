@@ -9,11 +9,18 @@ import { IceLandscape } from "./Illustrations";
 import type { UserProfile } from "./storage";
 import "./profile-flows.css";
 
-function ProfileFlowScreen({ theme, backgroundId, backgroundMotion = false, children }: { theme: "light" | "dark"; backgroundId?: string | null; backgroundMotion?: boolean; children: ReactNode }) {
+export function ProfileFlowScreen({ theme, backgroundId, backgroundMotion = false, children }: { theme: "light" | "dark"; backgroundId?: string | null; backgroundMotion?: boolean; children: ReactNode }) {
   return <div className="profile-flow-screen" data-theme={theme}>
     <WalletBackdrop backgroundId={backgroundId} motion={backgroundMotion} />
     <header className="profile-flow-top"><Brand /><span>Wallet preview · v0.1</span></header>
     <main className="profile-flow-main">{children}</main>
+  </div>;
+}
+
+export function OnboardingFrame({ theme, children }: { theme: "light" | "dark"; children: ReactNode }) {
+  return <div className="onboarding-shell" data-theme={theme}>
+    <aside className="onboarding-aside"><div className="onboarding-brand"><Brand /></div><div className="onboarding-brand-card"><img src="/brand/iceroot-symbol.png" alt="IceRoot logo" /></div><IceLandscape /><div className="onboarding-art-copy"><span className="eyebrow">ROOTED IN POSSIBILITY</span><p>Your place in the network.</p></div></aside>
+    <div className="onboarding-main"><div className="onboarding-top"><span>ICEROOT WALLET</span><span className="onboarding-version">Preview · v0.1</span></div><div className="onboarding-inner">{children}</div></div>
   </div>;
 }
 
@@ -80,9 +87,7 @@ export function ProfileChooser({ theme, profiles, error, onSelect, onCreate, onR
     </ProfileFlowScreen>;
   }
 
-  return <div className="onboarding-shell" data-theme={theme}>
-    <aside className="onboarding-aside"><div className="onboarding-brand"><Brand /></div><div className="onboarding-brand-card"><img src="/brand/iceroot-symbol.png" alt="IceRoot logo" /></div><IceLandscape /><div className="onboarding-art-copy"><span className="eyebrow">ROOTED IN POSSIBILITY</span><p>Your place in the network.</p></div></aside>
-    <div className="onboarding-main"><div className="onboarding-top"><span>ICEROOT WALLET</span><span className="onboarding-version">Preview · v0.1</span></div><div className="onboarding-inner"><section className="onboarding-card profile-chooser">
+  return <OnboardingFrame theme={theme}><section className="onboarding-card profile-chooser">
       <h1>{profiles.length ? "Choose a profile" : "Welcome to IceRoot"}</h1>
       <p className="onboarding-lead">{profiles.length ? "Select a profile to open its wallets." : "Create a profile to get started."}</p>
       {profiles.length > 0 && <div className="profile-choices">{profiles.map(profile => <div className="profile-choice" key={profile.id}><button className="profile-choice-open" onClick={() => onSelect(profile)}><Avatar avatarId={profile.avatarId} name={profile.name} className="profile-preview-avatar" /><span><strong>{profile.name}</strong><small>{profile.network === "mainnet" ? "Mainnet" : "Testnet"} preview</small></span><ArrowRight size={17} /></button><div className="profile-choice-actions"><button className="icon-button" aria-label={`Rename ${profile.name}`} title="Rename profile" onClick={() => startAction("rename", profile)}><Settings2 size={16} /></button><button className="icon-button" aria-label={`Remove ${profile.name}`} title="Remove profile" onClick={() => startAction("remove", profile)}><Trash2 size={16} /></button></div></div>)}</div>}
@@ -90,8 +95,7 @@ export function ProfileChooser({ theme, profiles, error, onSelect, onCreate, onR
       {onDemo && <div className="profile-demo-entry"><button className="button button-secondary" disabled={demoLoading} onClick={onDemo}>{demoLoading ? "Opening demo…" : "Explore demo"} <ArrowRight size={16} /></button><p>Sample wallets, transfers and validators.</p></div>}
       {!profiles.length && <p className="onboarding-fine">Wallets and network features are previews. No keys or funds are created.</p>}
       {error && <p className="onboarding-error" role="alert">{error}</p>}
-    </section></div></div>
-  </div>;
+    </section></OnboardingFrame>;
 }
 
 export function Onboarding({ theme, onFinish, onBack }: { theme: "light" | "dark"; onFinish: (profileName: string, network: "mainnet" | "testnet", avatarId: string, backgroundId: string, backgroundMotion: boolean) => Promise<void>; onBack: () => void }) {
