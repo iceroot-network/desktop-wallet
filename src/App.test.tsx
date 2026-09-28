@@ -83,3 +83,15 @@ test("a failed connection reads as offline, with its error on the connection pag
   expect(fact("Block height")).toBe("Not read yet");
   expect(fact("Last error")).toContain("The network is unavailable. Try again in a moment.");
 });
+
+test("a profile without a wallet opens the welcome step, whose import leads to the wallet import", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+  await screen.findByRole("heading", { name: /Welcome to IceRoot, Empty profile/ });
+  expect(screen.getByRole("button", { name: /Import an existing wallet/ })).toHaveProperty("disabled", false);
+
+  fireEvent.click(screen.getByRole("button", { name: /Import an existing wallet/ }));
+  await screen.findByLabelText(/^Recovery phrase/);
+});

@@ -341,11 +341,11 @@ export default function App() {
     navigate("overview");
     setToast(message);
   }
-  async function finishWalletSetup(profile: UserProfile) {
-    const wallet: WalletReference = { id: uid(), name: "Main wallet", kind: "workspace", address: "", createdAt: new Date().toISOString() };
-    const next = { ...profile, wallets: [...profile.wallets, wallet], selectedWalletId: wallet.id };
-    await persistState({ ...appState, userProfiles: appState.userProfiles.map(item => item.id === next.id ? next : item) });
-    openNewProfile(profile.id, "Wallet preview created.");
+  /** Saves the first wallet of a new profile, created with its own recovery phrase (CreateWallet.tsx), and opens the profile. */
+  async function finishWalletSetup(profileId: string, wallet: WalletReference) {
+    const latest = latestState.current;
+    await persistState({ ...latest, userProfiles: latest.userProfiles.map(item => item.id === profileId ? { ...item, wallets: [...item.wallets, wallet], selectedWalletId: wallet.id } : item) });
+    openNewProfile(profileId, "Wallet created");
   }
 
   function switchProfile() { lockAll(); setNet(null); setData(null); setAction(null); setWalletMenu(false); setNetworkMenu(false); setActiveProfileId(null); navigate("overview"); }
@@ -354,8 +354,9 @@ export default function App() {
   if (!ready) return <div className="boot-screen" data-theme={state.theme}><Brand /><div className="loading-state"><div className="spinner" />Opening your wallet…</div></div>;
   const setupProfile = walletSetup && appState.userProfiles.find(profile => profile.id === walletSetup.profileId);
   if (!activeProfile && walletSetup && setupProfile) return walletSetup.stage === "welcome"
-    ? <WalletWelcome theme={state.theme} name={setupProfile.name} onCreate={() => setWalletSetup({ ...walletSetup, stage: "create" })} onSkip={() => openNewProfile(setupProfile.id, "Profile ready. Welcome to IceRoot.")} />
-    : <CreateWalletFlow theme={state.theme} backgroundId={setupProfile.backgroundId} backgroundMotion={setupProfile.backgroundMotion} onFinish={() => finishWalletSetup(setupProfile)} onExit={() => setWalletSetup({ ...walletSetup, stage: "welcome" })} />;
+    ? <WalletWelcome theme={state.theme} name={setupProfile.name} onCreate={() => setWalletSetup({ ...walletSetup, stage: "create" })}
+        onImport={() => { openNewProfile(setupProfile.id, "Profile ready. Import your wallet."); setAction({ kind: "setup", initial: "import" }); }} onSkip={() => openNewProfile(setupProfile.id, "Profile ready. Welcome to IceRoot.")} />
+    : <CreateWalletFlow theme={state.theme} backgroundId={setupProfile.backgroundId} backgroundMotion={setupProfile.backgroundMotion} network={setupProfile.network} onFinish={wallet => finishWalletSetup(setupProfile.id, wallet)} onExit={() => setWalletSetup({ ...walletSetup, stage: "welcome" })} />;
   if (!activeProfile) return creatingProfile
     ? <Onboarding theme={state.theme} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
     : <ProfileChooser theme={state.theme} profiles={appState.userProfiles} error={storageError} onSelect={profile => profile.wallets.length ? setActiveProfileId(profile.id) : setWalletSetup({ profileId: profile.id, stage: "welcome" })} onCreate={() => setCreatingProfile(true)}

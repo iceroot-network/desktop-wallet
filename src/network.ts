@@ -20,7 +20,7 @@
 
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { isTauri } from "@tauri-apps/api/core";
-import { init, connect, profiles, IceRootError, type Network } from "@iceroot-network/sdk";
+import { init, connect, profiles, IceRootError, type Network, type ProfileSource } from "@iceroot-network/sdk";
 
 /**
  * The network a profile connects to, as the profile stores it. Only a devnet exists in SDK 0.1.0;
@@ -78,6 +78,17 @@ export async function openNetwork(setting: NetworkSetting, extras: ConnectExtras
     },
   );
   return { net, nethash: net.chain.nethash };
+}
+
+/**
+ * The profile of `setting` without connecting, for keys.ts before the profile has ever connected:
+ * the first wallet of a new profile is created during onboarding, with no devnet needed. It
+ * carries the devnet's address format and key scheme; the chain identity is pinned later, on the
+ * first connection. Loads the SDK's WebAssembly module first, as `openNetwork` does.
+ */
+export async function offlineProfile(setting: NetworkSetting): Promise<ProfileSource> {
+  await init();
+  return profiles.devnet({ relays: [setting.relay], nethash: setting.nethash });
 }
 
 /** Whether the node now serves another chain than the pinned one: a devnet that was reset. */

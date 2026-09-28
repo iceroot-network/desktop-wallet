@@ -5,8 +5,6 @@
 .wallet-welcome-skip { margin-top: 20px; }
 
 .create-wallet-fields { display: grid; gap: 18px; }
-.create-wallet-mismatch { display: block; margin-top: 8px; color: var(--red); font-size: 11px; line-height: 1.5; }
-.create-wallet-mismatch:empty { margin-top: 0; }
 .create-wallet-ack { display: flex; align-items: flex-start; gap: 12px; margin-top: 24px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-high); color: var(--text); font-size: 13px; line-height: 1.5; cursor: pointer; }
 .create-wallet-ack:hover { background: var(--surface-hover); }
 .create-wallet-ack.selected { border-color: var(--accent-border); background: var(--accent-soft); }
