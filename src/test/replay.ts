@@ -3,8 +3,9 @@
 // network. `devnet-answers.json` holds answers a local devnet gave during `npm run test:devnet --
 // --record src/test/devnet-answers.json` (see scripts/devnet-test.mjs).
 //
-// The same pattern works in any app: pass `transport` to `connect`. The browser wallet can use it in
-// its own tests unchanged.
+// The same pattern works in any app: pass `transport` to `connect`. The browser and mobile wallets
+// can use this file in their own tests; a plain-JS project drops the types and loads the recording
+// with an import attribute (README, "Checks").
 
 import { connect, init, profiles, type Network } from "@iceroot-network/sdk";
 import recording from "./devnet-answers.json";
@@ -18,7 +19,10 @@ const recorded = recording as Recording;
 /** The relay the tests connect to. Nothing listens there: the transport answers every request. */
 export const RELAY = "http://127.0.0.1:6003/api";
 
-/** How the replayed node answers a submission: as it accepted one, or as it refused a taken nonce. */
+/**
+ * How the replayed node answers a submission: as it accepted one, or as it refused a taken nonce.
+ * An accepted transaction is then found in a block at once (see `confirmedAnswer`).
+ */
 export type SubmitAnswer = "accepted" | "nonce";
 
 /** The ids of the transactions of a submission request, in order. */
@@ -44,6 +48,20 @@ function submissionAnswer(kind: SubmitAnswer, request: string): Response {
 
 const json = { "content-type": "application/json; charset=utf-8" };
 
+/**
+ * The node's answer for a transaction in a block (`GET /transactions/{id}`, which
+ * `net.transactions.wait` polls): the first confirmed transaction of a recorded history page,
+ * with the id of the transaction just submitted. Only its block matters to the wallet.
+ */
+function confirmedAnswer(id: string): Response {
+  for (const answer of recorded.answers) {
+    if (!/^\/wallets\/[^/?]+\/transactions\?/.test(answer.target)) continue;
+    const confirmed = (JSON.parse(answer.body) as { data: { blockHeight?: number }[] }).data.find(record => record.blockHeight !== undefined);
+    if (confirmed) return new Response(JSON.stringify({ data: { ...confirmed, id } }), { status: 200, headers: json });
+  }
+  throw new Error("the recording has no confirmed transaction");
+}
+
 /** A node's answer to a path it has nothing recorded for. */
 function notFound(): Response {
   return new Response(JSON.stringify({ statusCode: 404, error: "Not Found", message: "Not found" }), { status: 404, headers: json });
@@ -64,12 +82,20 @@ function freshAccount(address: string): Response {
 export function replayTransport(options: { submit?: SubmitAnswer } = {}) {
   const answers = new Map(recorded.answers.map(answer => [`${answer.method} ${answer.target}`, answer]));
   const requests: string[] = [];
+  // Transactions this node accepted: they are in a block from the next read on.
+  const accepted = new Set<string>();
   const transport = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const method = init?.method ?? "GET";
     const target = url.slice(RELAY.length);
     requests.push(`${method} ${target}`);
-    if (method === "POST" && target === "/transactions") return submissionAnswer(options.submit ?? "accepted", String(init?.body));
+    if (method === "POST" && target === "/transactions") {
+      const answer = submissionAnswer(options.submit ?? "accepted", String(init?.body));
+      if ((options.submit ?? "accepted") === "accepted") for (const id of submittedIds(String(init?.body))) accepted.add(id);
+      return answer;
+    }
+    const lookup = /^\/transactions\/([0-9a-f]{64})(\?|$)/.exec(target);
+    if (method === "GET" && lookup && accepted.has(lookup[1])) return confirmedAnswer(lookup[1]);
     const answer = answers.get(`${method} ${target}`);
     if (answer) return new Response(answer.body, { status: answer.status, headers: answer.headers });
     const account = /^\/wallets\/([^/?]+)$/.exec(target);
