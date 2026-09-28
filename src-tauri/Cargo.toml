@@ -5,6 +5,9 @@ description = "IceRoot desktop wallet shell"
 authors = ["IceRoot"]
 edition = "2021"
 license = "Apache-2.0"
+# The oldest toolchain that builds the locked dependencies (this crate itself needs 1.82 for
+# `Option::is_none_or`). Raise it with them.
+rust-version = "1.88"
 
 [lib]
 name = "iceroot_wallet_lib"
