@@ -1,25 +1,25 @@
 # Wallet capabilities
 
-## Planned wallet and this preview
+This release connects to a devnet through the IceRoot TypeScript SDK. Every figure on its screens comes from the node: node failures show an error and a retry, and no sample data stands in for them.
 
-The full IceRoot wallet is planned to provide the features below, following the rules in [Protocol](protocol.md#protocol). The full-wallet column describes requirements, not shipped capabilities. This preview creates no keys, signs no transaction, and connects to no node. Heartwood Core, the production Rust node, is in development; a reference devnet runs, but the public testnet has not launched and mainnet is not live.
+| Feature | This release |
+| --- | --- |
+| Wallet setup | Create a wallet from a new 24-word phrase, confirmed by three of its words; import an 18, 21 or 24 word phrase at any address index; watch an address. Every address is checked against the connected network. |
+| Keys | Held in the SDK's WebAssembly memory for the session only, and released on lock, profile switch, window close and after five minutes without input. Signing asks for the phrase when the wallet's key is not open. Only addresses, address indices and settings are stored. |
+| Network | A local devnet with its identity pinned on first contact. A reset devnet is refused until the holder accepts its new identity. Mainnet and Testnet wait for their network profiles. |
+| Accounts | Balances in exact base units, paged history and the validator directory, read again on every new block and after each confirmed transaction. |
+| Transfers | One transaction and one fee for all recipients, within the network's recipient and memo limits. The review shows exactly what is signed: each effect, the memo, the fee and the total. |
+| Votes | The four modes of the SDK's vote library and a manual vote, including withdrawal. The review shows every pick with its source and reasons, and the notices of a mode that topped up from Diversity. The last selection is checked when the wallet opens and on the governance page; the wallet reports picks that no longer meet their criteria and never changes a vote by itself. |
+| Validator actions | Registration, temporary and permanent resignation, and revoke, offered as the account's status and the network's capabilities allow. The network checks the name and sets the fee, registration surcharge included. |
+| Results | Confirmed in a block (not final: the devnet has no finality), refused with the node's reason, dropped, or not yet included. When the account sent another transaction meanwhile, the wallet builds the transaction again and shows the new review. |
 
-| Capability | Planned full IceRoot wallet | This preview build |
-| --- | --- | --- |
-| Recovery phrase and keys | Creates a 24-word IceRoot recovery phrase or imports an 18-, 21- or 24-word one, and derives ML-DSA-65 keys. Its key store is never shared with another chain's wallet | No keys. **Create preview** saves a local name only; **Import** is a placeholder |
-| Receive address | Shows the account's Bech32m address | No address is derived and no QR code is shown; watch references are unvalidated strings |
-| Balances and history | Per-asset balances and history from the node API | Not connected; the demo profile reads a local JSON fixture |
-| Transfers | Signs and broadcasts a transfer of one asset to 1 to 256 recipients, with an optional memo and a fee in ROOT | Drafts transfers through Details, Review and Result; nothing is signed or sent |
-| Voting | Signs votes that split the account's ROOT vote weight across 20 to 53 validators, at most 5% to each, with automatic filling (Diversity, Reliability, Maximum Rewards, Support Newcomers or Manual), a review of every pick before signing, and each validator's sharing score | Demo only, against a sample validator directory; a demo vote names 20 to 53 validators and splits evenly |
-| Validator registration and resignation | Registration with the 250 ROOT surcharge; temporary or permanent resignation, and the revoke of a temporary one | Not provided |
-| Names, swaps and time locks | Sends to names, always showing the address next to the name with its age and transfer history, and warns about unverified or changed names; hash time-locked swap flows; claims time-locked entries | Not provided |
-| Second key, key rotation, native multisig | Registers a second key, rotates keys while keeping the address, converts an account to M-of-N, and creates and approves multisig payments with no command line | Not provided |
-| Burn | A burn option for any asset | Not provided |
-| Asset details | Ledger facts from the node; issuer claims shown only when their hash matches the chain; verified badges; unknown assets collapsed with a warning and a **hide unknown assets** switch | Demo shows three sample assets |
-| Finality | Shows "final" or "not final yet (about N minutes)" for every block and transaction | Not shown |
-| Migrations | Shows source and destination class and cut-off; warns before exits or swaps involving a classical chain past its cut-off; warns that migration links are public and permanent, and uses a fresh account per migration | Demo shows one fictional migration entry; no migration or cut-off checks |
-| Networks | Mainnet and the public testnet, each with its own signing domain | The selector is a saved preference; nothing connects |
+## Waiting for later releases
 
-Automatic vote modes, reward-sharing scores and owed-versus-received displays are planned. The demo offers manual selection with an even split only. Validator reward sharing is measured outside consensus and is never guaranteed or enforced by the protocol.
+- **Keys across restarts** wait for the SDK's native plugin, which runs the SDK keystore with the desktop preset. The wallet does not design a vault of its own.
+- **Reliability, Maximum Rewards and Support Newcomers** need an indexer's windowed production, measured payouts and declarations for their full criteria. On a young devnet they top up from Diversity, and the review says so.
+- **Names, swaps, time locks, key rotation, multisig, other assets, finality and migrations** have no screens yet. Each appears once the network offers its capability.
+- **Second keys.** The wallet does not register one, and it refuses to sign for an account that has one.
+
+The native HTTP permission reaches only the local devnet relay, `http://127.0.0.1:6003/api`. Another relay, such as a hosted devnet endpoint, is added to the permission in `src-tauri/capabilities/main.json` and to the accepted network settings in `src/network.ts`, `src/storage.ts` and `src-tauri/src/lib.rs`. The WebAssembly content security policy needs a check on the oldest supported macOS WebKit before a native release.
 
 [Back to the desktop wallet](../README.md)
