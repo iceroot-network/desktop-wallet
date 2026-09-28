@@ -37,8 +37,8 @@ export type NetworkSetting = {
 /**
  * The local devnet relay. Desktop only: the Tauri HTTP plugin may reach only the URLs that
  * `src-tauri/capabilities/main.json` allows, and `storage.ts` and `src-tauri/src/lib.rs` accept
- * only this relay, so a new relay is added in all three places. The mobile wallet names its
- * hosted HTTPS endpoint instead.
+ * only this relay, so a new relay is added in all three places (`config.test.ts` checks that
+ * they agree). The mobile wallet names its hosted HTTPS endpoint instead.
  */
 export const DEVNET_RELAY = "http://127.0.0.1:6003/api";
 
