@@ -1,10 +1,10 @@
 ## Protocol
 
-This section lists the IceRoot Network rules the wallet relies on. Heartwood Core is the node software. Where a rule is fixed but its exact byte encoding, identifier or endpoint is not given here, that detail will be published in the Heartwood Core specification; the wallet takes such details from that specification and from the node, not from constants in this document.
+This section lists the specified IceRoot Network rules the planned full wallet relies on. It does not describe features implemented in this preview. Heartwood Core, the production Rust node, is in development. A reference devnet runs; the public testnet has not launched and mainnet is not live. Where a rule is fixed but its exact byte encoding, identifier or endpoint is not given here, that detail will be published in the Heartwood Core specification; the wallet takes such details from that specification and from the node, not from constants in this document.
 
 ### Network and token
 
-- IceRoot will run a public testnet and a mainnet. The app's Mainnet and Testnet choices refer to these two networks.
+- IceRoot plans a public testnet and a mainnet. The app's Mainnet and Testnet choices save a preference only; neither connects to a network.
 - ROOT is the native token. It has 18 decimals: 1 ROOT is 10^18 base units.
 - Every amount is an unsigned 128-bit integer of base units, on the wire, in state and in the API. Amounts do not fit a JavaScript `number`; handle them as integers (for example `bigint`). The JSON representation will be published in the Heartwood Core specification.
 - An account is identified by its address. It holds one balance per AssetID and one sequential nonce shared across all assets.
@@ -12,7 +12,7 @@ This section lists the IceRoot Network rules the wallet relies on. Heartwood Cor
 
 ### Keys, signatures and addresses
 
-- **Recovery phrase.** The wallet generates 24-word BIP39 recovery phrases and accepts 18-, 21- and 24-word phrases on import. Keys use hardened-only derivation. The ML-DSA key comes from a SLIP-0010-style seed derivation. Phrases shorter than 18 words are refused; FIPS 204 needs a seed of at least 192 bits. The derivation path and the seed-to-key encoding will be published in the Heartwood Core specification.
+- **Recovery phrase.** The planned wallet generates 24-word BIP39 recovery phrases and accepts 18-, 21- and 24-word phrases on import. Keys use hardened-only derivation. The ML-DSA key comes from a SLIP-0010-style seed derivation. Phrases shorter than 18 words are refused; FIPS 204 needs a seed of at least 192 bits. The derivation path and the seed-to-key encoding will be published in the Heartwood Core specification.
 - **Own recovery phrase.** The IceRoot wallet has its own recovery phrase and never shares a key store or a process with another chain's wallet.
 - **Signature scheme.** Every signature is ML-DSA-65 (FIPS 204); no classical scheme is accepted. The signature-scheme identifier lets a later network upgrade add another scheme. Public key: 1,952 bytes. Signature: 3,309 bytes. Every signature carries a signature-scheme identifier and length-prefixed witness bytes.
 - **Address.** An address is a 32-byte hash of the account's public key, written in Bech32m with the prefix `ice` on mainnet and `tice` on the public testnet, so addresses read `ice1...` and `tice1...`. A mainnet address is about 62 characters of lowercase letters and digits. The 6-character checksum detects every error that touches up to 4 characters and can locate it. The hash input will be published in the Heartwood Core specification.
@@ -51,6 +51,10 @@ A transaction carries the sender address, nonce, fee (in ROOT), an optional memo
 | Lock, claim, refund | A hash time-locked transfer; the expiry height lies at least 900 blocks (about 2 hours) above the lock's block |
 | Time-locked transfer, claim | Places units in non-revocable entries, each claimable by its recipient after its unlock time |
 
+An atomic swap offer is bound to the maker's current nonce and an expiry height. Any later transaction by the maker cancels open offers. Matching and order books stay off-chain; the protocol provides no order book or liquidity pool.
+
+Time-locked entries use slot times, eight seconds per slot from genesis, so missed slots do not shift their calendar schedule. Nothing unlocks automatically: after the unlock time, anyone may submit an entry's claim, the units always go to the entry's recipient, and the submitter pays the fee in ROOT. Until claimed, locked units remain in escrow and carry no vote weight. No one can revoke an entry.
+
 - **Memo.** At most 255 bytes of UTF-8, signed, and part of the transaction id. Non-canonical UTF-8 is rejected. One memo per transaction; there are no per-recipient tags.
 - **Transfers.** One AssetID per transaction; there are no mixed-asset transfers. Any asset can be sent to any address.
 - **Fees are always paid in ROOT**, whatever asset moves. A holder with no ROOT cannot move assets until they obtain some.
@@ -74,13 +78,14 @@ A transaction carries the sender address, nonce, fee (in ROOT), an optional memo
 - Votes and resignation revokes enter a node's transaction pool only for validators currently attested online; otherwise the node answers `ERR_OFFLINE`.
 - **Validator registration** pays a 250 ROOT surcharge on top of the size-based fee. It records the validator's name and registers its consensus, node and migration attestation keys, each with proof of possession. It is refused while the account has an active vote. From then on the validator account cannot vote and its balance carries no vote weight; a permanent resignation makes it an ordinary account again. The account key holds the validator's funds, is never on a server, and may register a second key. The consensus key signs blocks and online attestations, never transactions. The registration fields will be published in the Heartwood Core specification.
 - A validator can resign temporarily or permanently. Only a temporary resignation can be revoked. A resignation that would leave fewer than 53 validators that have not resigned is refused.
-- A validator declares what it shares with its voters in a `SHARE_DECLARE` transaction, which pays a 25 ROOT surcharge. Consensus stores the terms and pays nothing; the wallet shows each validator's sharing score, measured outside consensus.
+- A validator declares what it shares with its voters in a `SHARE_DECLARE` transaction, which pays a 25 ROOT surcharge. Consensus stores the terms and pays nothing. The planned wallet shows each validator's sharing score, the share of its vote weight that comes from addresses its validator account funded directly, and each voter's owed-versus-received amounts, with missed-payout warnings. Sharing is measured outside consensus, never enforced or guaranteed.
 
 ### Names
 
 - An account can hold one name, and validators and other accounts share one namespace. A name is 1 to 20 lowercase letters from a to z, with no digits, capitals or symbols. Names that contain `iceroot` or `heartwood`, reserved names and names with a banned word are refused.
 - `NAME_REGISTER` gives the sending account its name for a 125 ROOT surcharge. A name has no renewal and no expiry. It moves only to a fresh account, which submits the holder's signed authorization in `NAME_CLAIM` as its first transaction and pays 125 ROOT. The name of an account that is or ever was a validator never moves.
 - A name is a label, not proof of identity. The wallet always shows the address next to a name, with the name's age and how often and when it last changed hands, and warns when a saved name's address has changed since it was last used.
+- Planned display protections include verified labels, look-alike flags, a warning before sending to an unverified name, a display blocklist and reporting. Local profile and contact names in this preview are not registered account names.
 
 ### Native assets
 
@@ -109,5 +114,15 @@ A transaction carries the sender address, nonce, fee (in ROOT), an optional memo
 - In the API every block and transaction carries `finalized`, `/node/status` shows `finalizedHeight`, and `confirmations` is tip − height + 1. The wallet shows "final" or "not final yet (about N minutes)".
 - After 4 rounds (about 28 minutes) without new finality, the API reports "stalled" and wallets can warn; blocks and transactions continue. After 24 rounds (about 2.8 hours) without new finality, blocks carry no user transactions except the claims and refunds of hash time-locked transfers, until finality resumes.
 - Assets can migrate in from other chains. A migration delivers the migrated asset only, never ROOT, and the holder pays nothing to receive it. The link between a source address and an IceRoot account is public and permanent, so the wallet warns the user and uses one fresh account per migration.
+
+### Source networks and cut-offs
+
+A registered source network is post-quantum only when both its ownership signatures and its finality are post-quantum; all other source networks are classical. Ethereum (ERC-20 tokens) is the only source network planned for launch, and it is classical.
+
+Each classical source has a cut-off recorded in consensus state as an IceRoot height and matching source block. The validator quorum sets it at registration, before certifying any lists, and can move it earlier, never later. Ethereum's first cut-off value has not been set yet; it is fixed before mainnet. Post-quantum sources have no cut-off.
+
+After a classical source's cut-off, consensus refuses new external asset registrations from it, event lists whose source range reaches past the cut-off block, any snapshot list whatever its snapshot block, and late bindings. Late-binding deadlines must be at or below the cut-off. Lists certified before the cut-off stay creditable indefinitely. An event list whose whole range lies at or before the cut-off block can still be certified afterwards, because each of its burns named its IceRoot account in a transaction the source chain finalized before the cut-off.
+
+The planned wallet shows each source and destination's class and cut-off. It warns before an exit to a classical destination past its cut-off or a hash time-locked swap with a classical chain past its cut-off. Consensus does not block these exits or swaps. A cross-chain swap is only as secure as the other chain, and it gives one party a free option: that party can let the swap lapse while the other party's units stay locked until expiry. The planned wallet enforces the ordering of the two locks' expiry times and chooses locks longer than IceRoot's 900-block minimum for swaps with other chains.
 
 [Back to the desktop wallet](../README.md)
