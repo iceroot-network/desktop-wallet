@@ -9,9 +9,10 @@
 // Porting: the browser and mobile wallets use the same calls. A selection needs no key, so the
 // mobile wallet can offer it now and sign it once the native plugin arrives.
 
-import { IceRootError, type Network } from "@iceroot-network/sdk";
-import { MAX_PICKS, MIN_PICKS, MODES, MODE_NAMES, VoteRules, VoteSnapshot, check, select, type Mode, type PickSource, type Selection } from "@iceroot-network/sdk/vote";
+import { IceRootError, type Network, type VoteEntry } from "@iceroot-network/sdk";
+import { MAX_PICKS, MIN_PICKS, MODES, MODE_NAMES, VoteRules, VoteSnapshot, check, select, type Mode, type PickSource, type Selection, type Voter } from "@iceroot-network/sdk/vote";
 import { errorText } from "./network";
+import { evenVote, sameVote, voteProblem } from "./vote";
 
 export { MODES, MODE_NAMES, type Mode };
 
@@ -34,9 +35,9 @@ export function readSnapshot(net: Network): Promise<VoteSnapshot> {
 }
 
 /**
- * A selection in `mode` for the review screen. `count` is the number of picks (20 to 53, within
- * the network's rules) and `draw` is one higher for each "Draw again". Throws the library's
- * errors; `selectionProblem` turns them into sentences.
+ * A selection in `mode` for the review screen. `count` is the number of picks, within
+ * `pickRange(net)`, and `draw` is one higher for each "Draw again". Throws the library's errors;
+ * `selectionProblem` turns them into sentences.
  */
 export function choose(net: Network, snapshot: VoteSnapshot, address: string, mode: Mode, count: number, draw: number): Selection {
   // The rules in force at the next block; never written by hand.
@@ -57,6 +58,33 @@ export function reviewLines(selection: Selection) {
     source: pick.source === "top-up" ? "Top-up from Diversity" : `From ${MODE_NAMES[selection.mode]}`,
     reasons: pick.reasons.map((reason) => reason.text),
   }));
+}
+
+/** How the holder chose a vote: one of the four modes, or validators by hand (shared evenly). */
+export type VoteChoice =
+  | { readonly mode: Mode; readonly count: number; readonly draw: number }
+  | { readonly mode: "manual"; readonly names: readonly string[] };
+
+/**
+ * The entries of the vote the holder chose, and the selection they come from (null for a manual
+ * vote). A pure function of its inputs, so the review screen shows exactly what was built, and
+ * "Draw again" is the same call with `draw + 1`. Throws a sentence for a vote the network would
+ * refuse, and for one that is the account's current vote already.
+ */
+export function planVote(net: Network, snapshot: VoteSnapshot, address: string, choice: VoteChoice, current: readonly VoteEntry[], voter: Voter): { readonly entries: readonly VoteEntry[]; readonly selection: Selection | null } {
+  let entries: readonly VoteEntry[];
+  let selection: Selection | null = null;
+  if (choice.mode === "manual") {
+    entries = evenVote(choice.names);
+  } else {
+    try { selection = choose(net, snapshot, address, choice.mode, choice.count, choice.draw); }
+    catch (reason) { throw new Error(selectionProblem(reason)); }
+    entries = selection.vote;
+  }
+  const problem = voteProblem(net, entries, voter);
+  if (problem) throw new Error(problem);
+  if (sameVote(entries, current)) throw new Error(entries.length ? "This is your current vote already." : "This wallet has no vote to withdraw.");
+  return { entries, selection };
 }
 
 /** A sentence for a selection the library refused. */
@@ -110,7 +138,9 @@ export function readKeptSelection(text: string): KeptSelection | null {
     const value: unknown = JSON.parse(text);
     if (typeof value !== "object" || value === null) return null;
     const { mode, height, entries } = value as Record<string, unknown>;
-    if (!MODES.includes(mode as Mode) || typeof height !== "string" || !/^\d{1,20}$/.test(height) || !Array.isArray(entries) || entries.length > 53) return null;
+    // At most the library's MAX_PICKS, since `select` never makes more; not the network's current
+    // limit, which may change after the selection was signed (the check reports that instead).
+    if (!MODES.includes(mode as Mode) || typeof height !== "string" || !/^\d{1,20}$/.test(height) || !Array.isArray(entries) || entries.length > MAX_PICKS) return null;
     const valid = entries.every((entry: unknown) => {
       if (typeof entry !== "object" || entry === null) return false;
       const { validator, source, step } = entry as Record<string, unknown>;

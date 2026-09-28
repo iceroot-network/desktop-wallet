@@ -1,7 +1,7 @@
 import { beforeAll, expect, test } from "vitest";
 import { Mnemonic, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
-import { NotEnoughValidators, VoteSnapshot } from "@iceroot-network/sdk/vote";
-import { MODES, choose, keepSelection, pickRange, readKeptSelection, reviewLines, selectionProblem, stalePicks } from "./voteModes";
+import { MAX_PICKS, NotEnoughValidators, VoteSnapshot } from "@iceroot-network/sdk/vote";
+import { MODES, choose, keepSelection, pickRange, planVote, readKeptSelection, reviewLines, selectionProblem, stalePicks } from "./voteModes";
 import { voteProblem } from "./vote";
 import { loadWalletData } from "./walletData";
 import { recordedNetwork } from "./test/replay";
@@ -60,8 +60,25 @@ test("keeps a small form of the selection and reports picks that no longer meet 
   expect(flagged[0]).toMatch(new RegExp(`^${gone}: `));
 });
 
+test("plans the vote the holder chose, and refuses one the network or the account would not change", () => {
+  const snapshot = snapshotOf(validators);
+  const planned = planVote(net, snapshot, address, { mode: "diversity", count: 20, draw: 0 }, [], "ordinary");
+  expect(planned.selection?.vote).toEqual(planned.entries);
+  expect(planned.entries).toEqual(choose(net, snapshot, address, "diversity", 20, 0).vote);
+
+  const manual = planVote(net, snapshot, address, { mode: "manual", names: ["genesis_1", "genesis_2"] }, [], "ordinary");
+  expect(manual).toEqual({ entries: [{ validator: "genesis_1", basisPoints: 5_000 }, { validator: "genesis_2", basisPoints: 5_000 }], selection: null });
+  expect(() => planVote(net, snapshot, address, { mode: "manual", names: ["genesis_1", "genesis_2"] }, manual.entries, "ordinary")).toThrow("This is your current vote already.");
+  expect(() => planVote(net, snapshot, address, { mode: "manual", names: [] }, [], "ordinary")).toThrow("This wallet has no vote to withdraw.");
+  expect(() => planVote(net, snapshotOf(validators.slice(0, 5)), address, { mode: "diversity", count: 20, draw: 0 }, [], "ordinary")).toThrow(/^Only \d+ validators can be picked now/);
+});
+
 test("refuses kept text it did not write", () => {
   expect(readKeptSelection("not json")).toBeNull();
+  // More picks than any selection has.
+  const entries = Array.from({ length: MAX_PICKS + 1 }, (_, index) => ({ validator: `v${index}`, source: "mode", step: 1 }));
+  expect(readKeptSelection(JSON.stringify({ mode: "diversity", height: "1", entries }))).toBeNull();
+  expect(readKeptSelection(JSON.stringify({ mode: "diversity", height: "1", entries: entries.slice(1) }))).not.toBeNull();
   expect(readKeptSelection(JSON.stringify({ mode: "fastest", height: "1", entries: [] }))).toBeNull();
   expect(readKeptSelection(JSON.stringify({ mode: "diversity", height: "1", entries: [{ validator: "a", source: "mode", step: 0 }] }))).toBeNull();
 });
