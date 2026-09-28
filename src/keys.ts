@@ -12,7 +12,7 @@
 //
 // Desktop only: the session map (`openWallet`, `openNewWallet`, `accountFor`, `releaseWallet`,
 // `lockAll`). The desktop wallet has no key store yet, so the holder types the recovery phrase each
-// session and only the address and its index are stored. The app releases every
+// session and only the address, its public key and its index are stored. The app releases every
 // handle when the holder locks the wallets, switches profile, closes the window, and after five
 // minutes without input (lifecycle.ts), and a single handle when its wallet is removed. With the
 // native plugin, the derivation becomes `net.keys.fromKeystore(stored, password, options)` over the
@@ -136,7 +136,7 @@ export function openWallet(source: ProfileSource, walletId: string, phrase: stri
 
 /**
  * Opens the key of a wallet being created or imported, whose address is not known yet: the caller
- * saves `account.address` as the wallet's, and every later open goes
+ * saves `account.address` (and `account.publicKey`) as the wallet's, and every later open goes
  * through `openWallet` with that address. Desktop only.
  */
 export function openNewWallet(source: ProfileSource, walletId: string, phrase: string, place: KeyPlace): Account {

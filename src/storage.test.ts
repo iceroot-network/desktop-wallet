@@ -26,12 +26,12 @@ function profileWith(wallets: WalletReference[]): AppState {
 test("writes addresses and indices while keys are open, never the phrase", async () => {
   const phrase = Mnemonic.generate();
   const account = openNewWallet(net, "wallet", phrase, { index: 3 });
-  const state = profileWith([{ id: "wallet", name: "Wallet", kind: "phrase", address: account.address, index: 3, createdAt: "2026-01-01" }]);
+  const state = profileWith([{ id: "wallet", name: "Wallet", kind: "phrase", address: account.address, publicKey: account.publicKey, index: 3, createdAt: "2026-01-01" }]);
 
   await saveAppState(state);
   expect(saved).not.toContain(phrase);
   expect(saved).not.toContain(phrase.split(" ").slice(0, 3).join(" "));
-  expect((await loadAppState()).userProfiles[0].wallets[0]).toMatchObject({ kind: "phrase", address: account.address, index: 3 });
+  expect((await loadAppState()).userProfiles[0].wallets[0]).toMatchObject({ kind: "phrase", address: account.address, publicKey: account.publicKey, index: 3 });
 
   bridge.native = true;
   await saveAppState(state);
@@ -53,6 +53,8 @@ test("keeps each wallet kind to its own fields", async () => {
   const cases: WalletReference[] = [
     { id: "w", name: "Signing", kind: "phrase", address: "", createdAt: "2026-01-01" },
     { id: "w", name: "Watch", kind: "watch", address: "dAddress", index: 0, createdAt: "2026-01-01" },
+    { id: "w", name: "Watch", kind: "watch", address: "dAddress", publicKey: `02${"ab".repeat(32)}`, createdAt: "2026-01-01" },
+    { id: "w", name: "Signing", kind: "phrase", address: "dAddress", publicKey: `02${"AB".repeat(32)}`, createdAt: "2026-01-01" },
     { id: "w", name: "Preview", kind: "workspace", address: "dAddress", createdAt: "2026-01-01" },
     { id: "w", name: "Signing", kind: "phrase", address: "dAddress", index: 2 ** 31, createdAt: "2026-01-01" },
     { id: "w", name: "Signing", kind: "phrase", address: "dAddress", selection: "x".repeat(20_000), createdAt: "2026-01-01" },

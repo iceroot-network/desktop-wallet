@@ -2,33 +2,71 @@
 // Result:
 //
 //   1. Details: `prepareTransfer`, `prepareVote`, `prepareRegistration` or `prepareResignation`
-//      build a draft. The builder reads the sender's nonce and the fee floor from the node and
-//      checks the draft against every rule of the next block, so nothing here is a constant.
+//      build a draft. No key is needed: the sender is its public key (or its address, once the
+//      account has sent a transaction). The builder reads the sender's nonce and the fee floor from
+//      the node and checks the draft against every rule of the next block, so nothing here is a
+//      constant.
 //   2. Review: the screen shows exactly the draft (`draft.summary.lines`, `draft.fee`,
 //      `draft.summary.total`); nothing is signed yet.
-//   3. Result: `send` signs the reviewed draft, submits it and follows it into a block.
+//   3. Result: the key is opened only now; the reviewed draft is signed, submitted and followed
+//      into a block.
+//
+// Two ways to sign, for the two shapes of wallet:
+// - One context (this desktop wallet): `send` signs the `Draft` object the Review step showed,
+//   submits it and waits.
+// - Two contexts (the browser wallet): the context with the network builds the draft and passes
+//   `draft.serialize()` to the context with the key. That one recomputes the review from the bytes
+//   (`reviewDraft`), shows it, and on approval signs with `signDraft`, which checks that the bytes
+//   still give the summary the holder saw. `signed.serialize()` goes back; the network side
+//   restores it with `SignedTransaction.deserialize(bytes, net.profile)` and calls `submitSigned`.
+//   `reviewDraft` and `signDraft` take a profile, not a network, since a sandbox page has none.
 //
 // Porting:
-// - Browser wallet (MV3 extension): the wallet page builds the draft and passes
-//   `draft.serialize()` to the sandbox, which recomputes the review from the bytes
-//   (`Draft.deserialize`), signs and returns `signed.serialize()`; the wallet page restores it with
-//   `SignedTransaction.deserialize(bytes, net.profile)` and calls `submitSigned`. `send` itself is
-//   the one-context shortcut used here.
-// - Mobile wallet (Tauri): the prepare functions give real fee quotes now, from the sender's
-//   address or public key; `send` waits for the native plugin.
+// - Browser wallet (MV3 extension): the wallet page calls the prepare functions with the
+//   identity's public key from its metadata, and `submitSigned`; the sandbox page runs
+//   `reviewDraft` and `signDraft` (browser-wallet.md, step 4 "The sandbox" and step 7 "Transfers
+//   and votes"). The wallet page never holds a key.
+// - Mobile wallet (Tauri): the prepare functions give real fee quotes now, from the stored address
+//   or public key (mobile-wallet.md, step 3 "Quotes without keys"); signing waits for the native
+//   plugin.
 
 import {
   Address,
   Amount,
+  Draft,
   IceRootError,
   type Account,
-  type Draft,
+  type DraftSummary,
   type Network,
+  type ProfileSource,
   type RejectionReason,
   type Resignation,
   type SignedTransaction,
   type VoteEntry,
 } from "@iceroot-network/sdk";
+
+/**
+ * Who a draft is from. Building needs no key, so a wallet builds with a string:
+ * - the sender's public key (hex): works for every account, including one that has never sent a
+ *   transaction. The wallet keeps it with the address when the wallet is created or imported.
+ * - the sender's address: works once the account has sent a transaction, since the node learns
+ *   the public key from it. For a new account the builder refuses it with `InvalidArgument`.
+ * An open `Account` works too, but the wallet never opens a key just to build.
+ */
+export type Sender = Account | string;
+
+/**
+ * The sender to build with for a saved wallet, with no key: its public key when the wallet kept
+ * one, else its address. A kept public key must give the kept address, since a draft names its
+ * sender by public key and the review shows the address derived from it.
+ */
+export function senderOf(net: Network, wallet: { readonly address: string; readonly publicKey?: string }): string {
+  if (wallet.publicKey === undefined) return wallet.address;
+  if (Address.fromPublicKey(wallet.publicKey, net).toString() !== wallet.address) {
+    throw new Error("This wallet's public key does not match its address. Remove the wallet and import it again.");
+  }
+  return wallet.publicKey;
+}
 
 /** One row of the Details step, as typed. */
 export type TransferEntry = { readonly recipient: string; readonly amount: string };
@@ -46,7 +84,7 @@ export const memoBytes = (memo: string) => new TextEncoder().encode(memo).length
  * Throws a sentence that names the row for an address of another network or an amount with more
  * decimals than the token has, before anything is asked of the node.
  */
-export async function prepareTransfer(net: Network, from: Account, entries: readonly TransferEntry[], memo: string): Promise<Draft> {
+export async function prepareTransfer(net: Network, from: Sender, entries: readonly TransferEntry[], memo: string): Promise<Draft> {
   const { decimals, symbol } = net.token;
   const to = entries.map((entry, index) => {
     const check = Address.check(entry.recipient.trim(), net);
@@ -62,13 +100,12 @@ export async function prepareTransfer(net: Network, from: Account, entries: read
   });
   const { maxMemoBytes } = transferLimits(net);
   if (memoBytes(memo.trim()) > maxMemoBytes) throw new Error(`A memo holds at most ${maxMemoBytes} bytes.`);
-  // `from` is the Account, not its address: a new account has not sent a transaction yet, so the
-  // node does not know its public key and would refuse a draft built from the address alone.
+  // See `Sender` for what `from` may be.
   return net.build.transfer({ from, to, memo: memo.trim() });
 }
 
 /** The Details step of a vote. No entries withdraws the account's vote. */
-export function prepareVote(net: Network, from: Account, entries: readonly VoteEntry[]): Promise<Draft> {
+export function prepareVote(net: Network, from: Sender, entries: readonly VoteEntry[]): Promise<Draft> {
   return net.build.vote({ from, entries });
 }
 
@@ -76,12 +113,12 @@ export function prepareVote(net: Network, from: Account, entries: readonly VoteE
  * The Details step of a validator registration. The registration surcharge is part of
  * `draft.fee`, and the builder refuses a name the network does not accept (`InvalidName`).
  */
-export function prepareRegistration(net: Network, from: Account, name: string): Promise<Draft> {
+export function prepareRegistration(net: Network, from: Sender, name: string): Promise<Draft> {
   return net.build.registerValidator({ from, name: name.trim() });
 }
 
 /** The Details step of a temporary or permanent resignation, or the revoke of a temporary one. */
-export function prepareResignation(net: Network, from: Account, resignation: Resignation): Promise<Draft> {
+export function prepareResignation(net: Network, from: Sender, resignation: Resignation): Promise<Draft> {
   return net.build.resignValidator({ from, resignation });
 }
 
@@ -91,13 +128,55 @@ export type SendResult =
   | { readonly state: "rejected"; readonly id: string; readonly reason: RejectionReason; readonly nodeCode: string; readonly message: string }
   | { readonly state: "dropped" | "not-yet"; readonly id: string };
 
-/** The Result step: signs the draft the Review step showed, submits it and waits for a block. */
+/**
+ * The Result step in one context: signs the `Draft` object the Review step showed, submits it and
+ * waits for a block. Throws `WrongKey` for a key the draft does not name, and for a sender with a
+ * second key.
+ */
 export async function send(net: Network, draft: Draft, account: Account): Promise<SendResult> {
-  // Throws `WrongKey` for a key the draft does not name, and for a sender with a second key.
   return submitSigned(net, draft.sign(account));
 }
 
-/** Submits a transaction signed elsewhere (in the browser wallet, its sandbox page) and follows it. */
+/**
+ * The Review step where the key is: the draft again from its bytes (`draft.serialize()`), with the
+ * summary and fee recomputed from the transaction's own fields, so the screen shows what will be
+ * signed, not what it was told. Refuses a draft for another network or profile
+ * (`NetworkMismatch`); `source` must have a pinned network hash. In the browser wallet this runs
+ * in the sandbox page, with the profile the wallet page stored.
+ */
+export function reviewDraft(source: ProfileSource, bytes: Uint8Array): Draft {
+  return Draft.deserialize(bytes, source);
+}
+
+/**
+ * Signs a draft that travelled as bytes, but only if its bytes still give the summary the holder
+ * reviewed (`reviewed`: the summary `reviewDraft` returned, or a JSON copy of it with amounts as
+ * decimal strings). Refuses another network like `reviewDraft`, and a key the draft does not name
+ * with `WrongKey`. In the browser wallet this runs in the sandbox page, with a key derived for
+ * this one call and released after it; `signed.serialize()` goes back to the wallet page.
+ */
+export function signDraft(source: ProfileSource, bytes: Uint8Array, reviewed: DraftSummary, account: Account): SignedTransaction {
+  const draft = Draft.deserialize(bytes, source);
+  if (reviewText(draft.summary) !== reviewText(reviewed)) {
+    throw new Error("This is not the transaction you reviewed. Review it again.");
+  }
+  return draft.sign(account);
+}
+
+/**
+ * What the holder saw of a draft, as text for comparison: the network, the sender, the nonce, every
+ * line (each effect, the memo and the fee), the amount, the fee and the total. Amounts are decimal
+ * strings, so a JSON copy of a summary compares the same as the summary itself.
+ */
+function reviewText(summary: DraftSummary): string {
+  const { nethash, kind, from, publicKey, nonce, lines, amount, total, fee, secondSignature } = summary;
+  return JSON.stringify([nethash, kind, from, publicKey, String(nonce), lines, String(amount), String(total), String(fee.amount), secondSignature]);
+}
+
+/**
+ * Submits a signed transaction and follows it into a block: the one `send` signed, or one restored
+ * from the bytes a signing context returned (`SignedTransaction.deserialize(bytes, net.profile)`).
+ */
 export async function submitSigned(net: Network, signed: SignedTransaction): Promise<SendResult> {
   // A refusal is an outcome with its reason, not an error.
   const result = await net.submit(signed);

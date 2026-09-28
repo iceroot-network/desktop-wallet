@@ -38,8 +38,9 @@ test("creates a wallet: the phrase is confirmed, its key opened, and only the ad
   if (change.kind !== "addWallet") return;
   expect(change.wallet).toMatchObject({ kind: "phrase", name: "Savings", index: 0 });
   expect(accountFor(change.wallet.id)?.address).toBe(change.wallet.address);
+  expect(change.wallet.publicKey).toBe(accountFor(change.wallet.id)?.publicKey);
   // What is saved holds no phrase: no field for one, and not its words in order.
-  expect(Object.keys(change.wallet).sort()).toEqual(["address", "createdAt", "id", "index", "kind", "name"]);
+  expect(Object.keys(change.wallet).sort()).toEqual(["address", "createdAt", "id", "index", "kind", "name", "publicKey"]);
   expect(JSON.stringify(change)).not.toContain(words.slice(0, 2).join(" "));
 });
 
@@ -55,7 +56,7 @@ test("imports at an address index and releases the key when saving fails", async
   fireEvent.click(screen.getByRole("button", { name: /Save wallet/ }));
   await screen.findByText("The disk is full.");
   const saved = (onSave.mock.calls[0] as unknown as [WalletChange])[0];
-  expect(saved).toMatchObject({ kind: "addWallet", wallet: { kind: "phrase", address: expected.address, index: 2 } });
+  expect(saved).toMatchObject({ kind: "addWallet", wallet: { kind: "phrase", address: expected.address, publicKey: expected.publicKey, index: 2 } });
   if (saved.kind === "addWallet") expect(accountFor(saved.wallet.id)).toBeUndefined();
   expect(screen.getByLabelText(/^Recovery phrase/)).toBeTruthy();
   expected.release();

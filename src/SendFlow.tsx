@@ -38,7 +38,7 @@ export function SendFlow({ selected, contacts, privateMode, net, balance, onChan
     title="Send a transfer"
     net={net}
     wallet={selected}
-    build={account => prepareTransfer(net, account, entries, memo)}
+    build={from => prepareTransfer(net, from, entries, memo)}
     review={draft => <div className="transfer-total"><span className="flow-symbol"><ArrowUpRight size={24} /></span><span className="eyebrow">TRANSFER AMOUNT</span><strong>{formatAmount(net, draft.summary.amount)}</strong><span>{entries.length} {entries.length === 1 ? "recipient" : "recipients"} · one transaction</span></div>}
     onConfirmed={onChanged}
     onExit={onExit}

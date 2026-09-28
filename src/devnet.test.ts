@@ -45,15 +45,16 @@ describe.skipIf(!relay || !funderPassphrase)("the wallet on a local devnet", () 
     // A new address reads as an empty account.
     expect((await loadWalletData(net, refs)).wallets[0].balance).toBe(0n);
 
-    const funding = await send(net, await prepareTransfer(net, funder, [{ recipient: wallet.address, amount: "100" }], "funding"), funder);
+    // Drafts are built with no key, from the sender's public key; the key only signs.
+    const funding = await send(net, await prepareTransfer(net, funder.publicKey, [{ recipient: wallet.address, amount: "100" }], "funding"), funder);
     expect(funding.state).toBe("confirmed");
     expect((await loadWalletData(net, refs)).wallets[0].balance).toBe(units(100n));
 
     // One transfer, two recipients: one transaction, one fee. A second draft is built before the
     // first is sent, so both carry the same nonce.
     const recipients = [{ recipient: other.address, amount: "1.5" }, { recipient: funder.address, amount: "0.25" }];
-    const draft = await prepareTransfer(net, wallet, recipients, "desktop wallet check");
-    const stale = await prepareTransfer(net, wallet, [{ recipient: other.address, amount: "1" }], "");
+    const draft = await prepareTransfer(net, wallet.publicKey, recipients, "desktop wallet check");
+    const stale = await prepareTransfer(net, wallet.publicKey, [{ recipient: other.address, amount: "1" }], "");
     expect(draft.summary.amount).toBe(units(175n) / 100n);
     expect(draft.summary.total).toBe(draft.summary.amount + draft.fee);
     expect(draft.summary.lines.some(line => line.includes(other.address))).toBe(true);
@@ -83,7 +84,8 @@ describe.skipIf(!relay || !funderPassphrase)("the wallet on a local devnet", () 
     const selection = choose(net, snapshot, wallet.address, "diversity", 20, 0);
     expect(reviewLines(selection).every(line => line.reasons.length > 0)).toBe(true);
     expect(voteProblem(net, selection.vote)).toBeNull();
-    const voted = await send(net, await prepareVote(net, wallet, selection.vote), wallet);
+    // The wallet has sent a transaction, so the node knows its public key: its address builds too.
+    const voted = await send(net, await prepareVote(net, wallet.address, selection.vote), wallet);
     expect(voted.state).toBe("confirmed");
     const afterVote = await loadWalletData(net, refs);
     expect(sameVote(afterVote.wallets[0].info.vote, selection.vote)).toBe(true);

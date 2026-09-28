@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Account, Draft, Resignation, VoteEntry } from "@iceroot-network/sdk";
+import type { Draft, Resignation, VoteEntry } from "@iceroot-network/sdk";
 import type { Selection, VoteSnapshot } from "@iceroot-network/sdk/vote";
 import { MODES, MODE_NAMES, MODE_TEXT, choose, keepSelection, pickRange, readKeptSelection, readSnapshot, reviewLines, selectionProblem, stalePicks, type Mode } from "./voteModes";
 import { evenVote, formatShare, mayVote, sameVote, voteLimits, voteProblem, voterFor } from "./vote";
-import { prepareRegistration, prepareResignation, prepareVote } from "./session";
+import { prepareRegistration, prepareResignation, prepareVote, type Sender } from "./session";
 import { errorText } from "./network";
 import { formatAmount, uptime } from "./walletData";
 import { TransactionFlow } from "./TransactionFlow";
@@ -77,17 +77,17 @@ export function WalletGovernance(props: WalletPageProps & { selected: WalletRefe
     setOperation(next);
   }
 
-  async function build(account: Account): Promise<Draft> {
-    if (operation === "register") return prepareRegistration(net, account, registrationName);
-    if (operation !== "vote" && operation !== null) return prepareResignation(net, account, operation);
-    if (!snapshot) throw new Error("Read the validators first.");
+  async function build(from: Sender): Promise<Draft> {
+    if (operation === "register") return prepareRegistration(net, from, registrationName);
+    if (operation !== "vote" && operation !== null) return prepareResignation(net, from, operation);
+    if (!snapshot || !selected) throw new Error("Read the validators first.");
     let entries: readonly VoteEntry[];
     if (mode === "manual") {
       entries = evenVote(names);
       setSelection(null);
     } else {
       let picked: Selection;
-      try { picked = choose(net, snapshot, account.address, mode, count, draw.current); }
+      try { picked = choose(net, snapshot, selected.address, mode, count, draw.current); }
       catch (reason) { throw new Error(selectionProblem(reason)); }
       setSelection(picked);
       entries = picked.vote;
@@ -95,7 +95,7 @@ export function WalletGovernance(props: WalletPageProps & { selected: WalletRefe
     const problem = voteProblem(net, entries, voter);
     if (problem) throw new Error(problem);
     if (view && sameVote(entries, view.info.vote)) throw new Error(entries.length ? "This is your current vote already." : "This wallet has no vote to withdraw.");
-    return prepareVote(net, account, entries);
+    return prepareVote(net, from, entries);
   }
 
   function review(_draft: Draft, rebuild: () => void) {

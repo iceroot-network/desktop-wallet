@@ -1,11 +1,16 @@
 //! The desktop wallet's native side: the profile metadata file and the HTTP plugin.
 //!
 //! Desktop only. The webview keeps no secret here: `app-state.json` in the app data directory
-//! holds profiles, wallet references (addresses and address indices), contacts, preferences and
-//! each profile's network setting, validated field by field in both directions, so a stray field
-//! such as a phrase is refused. Keys stay in the SDK's WebAssembly memory for the session only
-//! (`src/keys.ts`) until the SDK's native plugin brings its keystore with the desktop preset. The
-//! browser and mobile wallets keep the same kind of metadata in their own storage.
+//! holds profiles, wallet references (addresses, public keys and address indices), contacts,
+//! preferences and each profile's network setting, validated field by field in both directions,
+//! so a stray field such as a phrase is refused. Keys stay in the SDK's WebAssembly memory for the
+//! session only (`src/keys.ts`) until the SDK's native plugin brings its keystore with the desktop
+//! preset.
+//!
+//! Elsewhere: the browser wallet keeps the same kind of metadata in its extension storage and its
+//! identity metadata next to the encrypted vault (browser-wallet.md, step 5); the mobile wallet in
+//! its preferences, with the hosted endpoint's token (mobile-wallet.md, step 1.4). Neither needs
+//! this file or these commands.
 
 use std::{
     collections::HashSet,
@@ -29,6 +34,8 @@ const DEVNET_RELAY: &str = "http://127.0.0.1:6003/api";
 const MAX_ADDRESS_INDEX: u32 = 2_147_483_647;
 /// A kept vote selection is about 3 KB for 53 picks (`src/voteModes.ts`).
 const MAX_SELECTION_BYTES: usize = 16_384;
+/// A public key in lowercase hex: 66 digits on today's devnet, larger for later key schemes.
+const MAX_PUBLIC_KEY_CHARS: usize = 4_096;
 
 struct PersistenceLock(Mutex<()>);
 
@@ -111,6 +118,10 @@ struct WalletReference {
     /// `Phrase` wallets: the address index within the phrase, at account 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     index: Option<u32>,
+    /// `Phrase` wallets: the public key as lowercase hex, public like the address. Drafts are built
+    /// from it with no key open (`senderOf` in `src/session.ts`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    public_key: Option<String>,
     /// `Phrase` wallets: the last vote selection signed, as `src/voteModes.ts` keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selection: Option<String>,
@@ -224,6 +235,15 @@ fn validate_text(value: &str, max_chars: usize, allow_empty: bool, multiline: bo
         .all(|c| !c.is_control() || (multiline && (c == '\n' || c == '\t')))
 }
 
+fn validate_public_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() % 2 == 0
+        && key.len() <= MAX_PUBLIC_KEY_CHARS
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 fn validate_address(address: &str) -> bool {
     !address.is_empty()
         && address.len() <= 256
@@ -268,11 +288,16 @@ fn validate_references(
         {
             return Err("A wallet reference has invalid metadata.".into());
         }
-        let signing_fields = wallet.index.is_some() || wallet.selection.is_some();
+        let signing_fields =
+            wallet.index.is_some() || wallet.public_key.is_some() || wallet.selection.is_some();
         match wallet.kind {
             WalletKind::Phrase => {
                 if !validate_address(&wallet.address)
                     || wallet.index.is_some_and(|index| index > MAX_ADDRESS_INDEX)
+                    || wallet
+                        .public_key
+                        .as_ref()
+                        .is_some_and(|key| !validate_public_key(key))
                     || wallet
                         .selection
                         .as_ref()
@@ -517,6 +542,7 @@ mod tests {
             address: String::new(),
             created_at: "2026-09-25T00:00:00.000Z".into(),
             index: None,
+            public_key: None,
             selection: None,
         }
     }
@@ -529,6 +555,7 @@ mod tests {
             address: "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn".into(),
             created_at: "2026-09-25T00:00:00.000Z".into(),
             index: Some(1),
+            public_key: Some(format!("02{}", "ab".repeat(32))),
             selection: Some(r#"{"mode":"diversity","height":"80","entries":[]}"#.into()),
         }
     }
@@ -573,6 +600,7 @@ mod tests {
         assert!(matches!(wallet.kind, WalletKind::Phrase));
         assert_eq!(wallet.index, Some(1));
         assert_eq!(wallet.address, "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn");
+        assert_eq!(wallet.public_key, state.user_profiles[0].wallets[0].public_key);
         assert_eq!(wallet.selection, state.user_profiles[0].wallets[0].selection);
     }
 
@@ -629,6 +657,11 @@ mod tests {
                 index: Some(MAX_ADDRESS_INDEX + 1),
                 ..phrase_wallet("w1")
             },
+            // A public key is lowercase hex.
+            WalletReference {
+                public_key: Some(format!("02{}", "AB".repeat(32))),
+                ..phrase_wallet("w1")
+            },
             // A kept selection is small; a whole serialized selection is not kept.
             WalletReference {
                 selection: Some("x".repeat(MAX_SELECTION_BYTES + 1)),
@@ -637,6 +670,14 @@ mod tests {
             // A watch-only address has no index.
             WalletReference {
                 kind: WalletKind::Watch,
+                public_key: None,
+                selection: None,
+                ..phrase_wallet("w1")
+            },
+            // Nor a public key.
+            WalletReference {
+                kind: WalletKind::Watch,
+                index: None,
                 selection: None,
                 ..phrase_wallet("w1")
             },
