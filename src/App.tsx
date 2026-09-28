@@ -17,10 +17,10 @@ import { BackgroundMotionToggle, WalletBackdrop, backgroundName } from "./Backgr
 import { AppearanceFlow } from "./AppearanceFlow";
 import type { Network } from "@iceroot-network/sdk";
 import { loadWalletData, formatAmount, type WalletData } from "./walletData";
+import { checkKeptSelections, connectProfile, followWallets, startInactivityLock } from "./lifecycle";
 import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
 import { WalletGovernance } from "./GovernancePage";
-import { openNetwork, defaultNetwork, errorText, isNetworkChanged, type NetworkSetting } from "./network";
-import { readKeptSelection, readSnapshot, stalePicks } from "./voteModes";
+import { defaultNetwork, errorText, changedIdentity, type NetworkSetting } from "./network";
 import { lockAll, releaseWallet } from "./keys";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
 import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
@@ -122,7 +122,10 @@ export default function App() {
   const [data, setData] = useState<WalletData | null>(null);
   const [net, setNet] = useState<Network | null>(null);
   const [networkError, setNetworkError] = useState("");
-  const [networkChanged, setNetworkChanged] = useState(false);
+  // A reset devnet: the pinned identity and the one the node serves now, and whether the holder is
+  // at the second step of approving the new one.
+  const [identityChange, setIdentityChange] = useState<{ pinned: string; served: string } | null>(null);
+  const [confirmingIdentity, setConfirmingIdentity] = useState(false);
   const [voteWarnings, setVoteWarnings] = useState<{ walletId: string; text: string }[]>([]);
   const [retry, setRetry] = useState(0);
   const [backgroundPreview, setBackgroundPreview] = useState<{ backgroundId: string; backgroundMotion: boolean } | null>(null);
@@ -178,7 +181,7 @@ export default function App() {
   const state = viewFor(activeProfile, appState.theme);
   const selected = state.profiles.find(profile => profile.id === state.selectedWalletId) ?? state.profiles[0] ?? null;
   // The connection chip follows the connection below: connecting until the node answers, then live.
-  const sourceConnection: ConnectionSnapshot = { state: net ? "live" : networkChanged ? "untrusted-rpc" : networkError ? "offline" : "connecting", blockHeight: null };
+  const sourceConnection: ConnectionSnapshot = { state: net ? "live" : identityChange ? "untrusted-rpc" : networkError ? "offline" : "connecting", blockHeight: null };
   const connection = import.meta.env.DEV && mockConnection ? mockSnapshot(mockConnection) : sourceConnection;
   const networkLabel = "Devnet";
   function updateState(updater: (current: WalletView) => WalletView) {
@@ -195,80 +198,50 @@ export default function App() {
     });
     setStorageError(null);
   }
-  // The SDK's lifecycle for an open profile: connect once, read on every new block, check the kept
-  // vote selections once, and release every key on lock, profile switch, close and inactivity.
+  // The SDK's lifecycle for an open profile (lifecycle.ts): connect once, read on every new block,
+  // check the kept vote selections once, and release every key on lock, profile switch, close and
+  // inactivity. Each effect only subscribes to a step and turns its results into state.
 
-  // Connect when a profile opens (or on "Retry"). On first contact the node's identity is pinned in
-  // the profile; later a reset devnet fails with NetworkMismatch until the holder accepts it.
+  // Step 1, when a profile opens (or on "Retry"): connect, pinning the node's identity on first
+  // contact. A reset devnet fails with NetworkMismatch until the holder approves the new identity.
   useEffect(() => {
     let cancelled = false;
-    setNet(null); setData(null); setNetworkError(""); setNetworkChanged(false);
+    setNet(null); setData(null); setNetworkError(""); setIdentityChange(null); setConfirmingIdentity(false);
     lockAll();
-    if (activeProfile) void openNetwork(activeProfile.network).then(async ({ net: connected, nethash }) => {
+    if (activeProfile) void connectProfile(activeProfile.network, async nethash => {
       if (cancelled) return;
-      if (!activeProfile.network.nethash) {
-        const latest = latestState.current;
-        await persistState({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === activeProfile.id ? { ...profile, network: { ...profile.network, nethash } } : profile) });
-      }
-      if (!cancelled) setNet(connected);
-    }).catch(error => { if (!cancelled) { setNetworkError(errorText(error, "Could not connect to the devnet")); setNetworkChanged(isNetworkChanged(error)); } });
+      const latest = latestState.current;
+      await persistState({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === activeProfile.id ? { ...profile, network: { ...profile.network, nethash } } : profile) });
+    }).then(connected => { if (!cancelled) setNet(connected); })
+      .catch(error => { if (!cancelled) { setNetworkError(errorText(error, "Could not connect to the devnet")); setIdentityChange(changedIdentity(error)); } });
     return () => { cancelled = true; lockAll(); };
   }, [activeProfileId, retry]);
 
-  // Read the wallets now and after every new block. `net.watch` polls the node's height once per
-  // block time and reports a block only when the height moved; a failed poll is an error event.
-  // Only wallets with an address are read: a preview entry has none.
+  // Step 2: read the wallets now and after every new block. Only wallets with an address are
+  // read: a preview entry has none. An error clears the data: old balances are never shown as
+  // current.
   const walletRefs = activeProfile?.wallets;
   useEffect(() => {
     if (!net || !walletRefs) return;
-    let cancelled = false;
-    let latestRead = 0;
-    const readable = walletRefs.filter(wallet => wallet.kind !== "workspace");
-    const reload = async () => {
-      // A slow read never replaces the answer of a newer one.
-      const read = ++latestRead;
-      try {
-        const fresh = await loadWalletData(net, readable);
-        if (!cancelled && read === latestRead) { setData(fresh); setNetworkError(""); }
-      } catch (error) {
-        // Never keep showing old balances as if they were current.
-        if (!cancelled && read === latestRead) { setData(null); setNetworkError(errorText(error, "Could not read the wallets")); }
-      }
-    };
-    void reload();
-    const stop = net.watch({}, event => {
-      if (cancelled) return;
-      if (event.type === "block") void reload();
-      if (event.type === "error") { setData(null); setNetworkError(errorText(event.error, "Could not read the network")); }
+    return followWallets(net, walletRefs.filter(wallet => wallet.kind !== "workspace"), {
+      onData: fresh => { setData(fresh); setNetworkError(""); },
+      onError: message => { setData(null); setNetworkError(message); },
     });
-    return () => { cancelled = true; stop(); };
   }, [net, walletRefs]);
 
-  // When the profile opens: check each kept vote selection against one fresh snapshot, and report
-  // the picks that no longer meet their criteria. The vote itself is never changed here.
+  // Step 3, once per connection: report the picks of each kept vote selection that no longer meet
+  // their criteria. The vote itself is never changed here.
   useEffect(() => {
     let cancelled = false;
     setVoteWarnings([]);
-    const kept = (activeProfile?.wallets ?? []).flatMap(wallet => {
-      const selection = wallet.selection ? readKeptSelection(wallet.selection) : null;
-      return selection ? [{ wallet, selection }] : [];
-    });
-    if (net && kept.length) void readSnapshot(net).then(snapshot => {
-      if (!cancelled) setVoteWarnings(kept.flatMap(({ wallet, selection }) => stalePicks(selection, snapshot).map(text => ({ walletId: wallet.id, text: `${wallet.name}: ${text}` }))));
-    }, error => {
-      if (!cancelled) setVoteWarnings([{ walletId: "", text: errorText(error, "Could not check your kept vote selections") }]);
-    });
+    if (net) void checkKeptSelections(net, activeProfile?.wallets ?? []).then(
+      warnings => { if (!cancelled) setVoteWarnings(warnings); },
+      error => { if (!cancelled) setVoteWarnings([{ walletId: "", text: errorText(error, "Could not check your kept vote selections") }]); });
     return () => { cancelled = true; };
   }, [net]);
 
-  // Release every key after LOCK_AFTER_MS without input, and when the window goes away.
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    const reset = () => { clearTimeout(timer); timer = setTimeout(() => { lockAll(); setAction(null); setPage("overview"); setToast("Wallet keys locked after inactivity"); }, LOCK_AFTER_MS); };
-    reset();
-    window.addEventListener("pointerdown", reset); window.addEventListener("keydown", reset); window.addEventListener("pagehide", lockAll);
-    return () => { clearTimeout(timer); window.removeEventListener("pointerdown", reset); window.removeEventListener("keydown", reset); window.removeEventListener("pagehide", lockAll); lockAll(); };
-  }, []);
+  // Step 4: release every key after LOCK_AFTER_MS without input, and when the window goes away.
+  useEffect(() => startInactivityLock(window, LOCK_AFTER_MS, () => { setAction(null); setPage("overview"); setToast("Wallet keys locked after inactivity"); }), []);
 
   /** After a confirmed transaction: read again at once, never compute a balance locally. */
   async function refreshData() {
@@ -440,7 +413,8 @@ export default function App() {
       <main className="content" data-page={page}><div key={page} className="page-frame">
         {!action && page !== "send" && <div className="page-heading"><div><h1>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}</div>}
         {voteWarnings.length > 0 && <div className="error-banner" role="note"><div>{voteWarnings.map((warning, index) => <p key={index}>{warning.text}</p>)}<p>Your vote has not changed.</p><button onClick={() => navigate("governance")}>Review a new selection</button></div></div>}
-        {networkError && <div className="error-banner" role="alert">{networkChanged ? "The devnet identity changed. Approve the new identity to reconnect." : networkError}<button onClick={() => setRetry(value => value + 1)}>Retry</button>{networkChanged && <button onClick={() => { updateState(current => ({ ...current, network: { kind: "devnet", relay: current.network.relay } })); setRetry(value => value + 1); }}>Accept new devnet identity</button>}</div>}
+        {networkError && <IdentityBanner error={networkError} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => setConfirmingIdentity(true)} onKeep={() => setConfirmingIdentity(false)}
+          onPin={served => { updateState(current => ({ ...current, network: { kind: "devnet", relay: current.network.relay, nethash: served } })); setRetry(value => value + 1); }} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
         {action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
           {page === "overview" && (walletProps ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} />)}
@@ -461,6 +435,24 @@ export default function App() {
     {toast && <div className="toast" role="status"><Check size={16} />{toast}</div>}
 
   </div>;
+}
+
+/**
+ * A connection error, or a devnet whose chain identity changed. Approving a new identity takes two
+ * steps and names both identities (rules.md, rule 14), and the wallet pins exactly the identity the
+ * holder approved, so a node that changes again meanwhile is refused again. The approval exists
+ * only because a devnet is reset routinely and its tokens have no value; on a network with real
+ * funds a changed identity means a wrong or hostile relay, never a reset.
+ */
+function IdentityBanner({ error, change, confirming, onRetry, onReview, onKeep, onPin }: { error: string; change: { pinned: string; served: string } | null; confirming: boolean; onRetry: () => void; onReview: () => void; onKeep: () => void; onPin: (served: string) => void }) {
+  if (!change) return <div className="error-banner" role="alert">{error}<button onClick={onRetry}>Retry</button></div>;
+  if (!confirming) return <div className="error-banner" role="alert">The devnet identity changed: the node now serves another chain.<button onClick={onRetry}>Retry</button><button onClick={onReview}>Review the new identity</button></div>;
+  return <div className="error-banner" role="alert"><div>
+    <p>Pin the new devnet identity? Your wallets keep their addresses, but balances, history and votes will be those of the new chain.</p>
+    <p>Pinned now: <code>{change.pinned}</code></p>
+    <p>The node serves: <code>{change.served}</code></p>
+    <button onClick={() => onPin(change.served)}>Pin the new identity</button><button onClick={onKeep}>Keep the old one</button>
+  </div></div>;
 }
 
 function NavButton({ item, active, onClick, onHint, onHintEnd }: { item: NavItem; active: boolean; onClick: () => void; onHint: (target: HTMLElement, label: string) => void; onHintEnd: () => void }) {

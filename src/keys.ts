@@ -14,7 +14,7 @@
 // `lockAll`). The desktop wallet has no key store yet, so the holder types the recovery phrase each
 // session and only the address and its index are stored. The app releases every
 // handle when the holder locks the wallets, switches profile, closes the window, and after five
-// minutes without input (App.tsx), and a single handle when its wallet is removed. With the
+// minutes without input (lifecycle.ts), and a single handle when its wallet is removed. With the
 // native plugin, the derivation becomes `net.keys.fromKeystore(stored, password, options)` over the
 // SDK's keystore with the desktop preset, and the rest of this module stays.
 //

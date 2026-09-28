@@ -58,7 +58,8 @@ export type ConnectExtras = {
 /**
  * Loads the SDK's WebAssembly module and connects. `connect` reads the chain the node serves and
  * refuses one whose identity differs from `setting.nethash` with `NetworkMismatch`; without a
- * pinned identity it pins the node's, which the caller stores in the profile.
+ * pinned identity it pins the node's, which the caller stores in the profile (lifecycle.ts,
+ * `connectProfile`).
  */
 export async function openNetwork(setting: NetworkSetting, extras: ConnectExtras = {}): Promise<{ net: Network; nethash: string }> {
   // Fetches `iceroot_sdk_bg.wasm` from the app's own origin. Needs `'wasm-unsafe-eval'` in the
