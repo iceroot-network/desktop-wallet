@@ -1,6 +1,7 @@
 // End to end on a local devnet, through the wallet's own modules: create a wallet, fund it from a
-// devnet genesis account, send one transfer to two recipients, refuse a draft whose nonce was
-// taken meanwhile, vote in Diversity mode and check the kept selection.
+// devnet genesis account, send one transfer to two recipients through two contexts (the draft read
+// without a network, as a sandbox page reads it, and on the connection), refuse a draft whose nonce
+// was taken meanwhile, sign in to a website, vote in Diversity mode and check the kept selection.
 //
 //   npm run test:devnet
 //
@@ -9,11 +10,12 @@
 // never needs a devnet. Devnet tokens have no value.
 
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import type { Account, Network } from "@iceroot-network/sdk";
+import { Messages, SignIn, type Account, type Network } from "@iceroot-network/sdk";
 import { openNetwork } from "./network";
 import { lockAll, newPhrase, openNewWallet } from "./keys";
 import { historyOf, loadWalletData } from "./walletData";
-import { isStaleNonce, prepareTransfer, prepareVote, send } from "./session";
+import { isStaleNonce, prepareTransfer, prepareVote, restoreSigned, reviewDraft, send, signDraft, submitSigned } from "./session";
+import { checkSignIn, signInProblem, signSignIn } from "./messages";
 import { sameVote, voteProblem } from "./vote";
 import { choose, keepSelection, readKeptSelection, readSnapshot, reviewLines, stalePicks } from "./voteModes";
 
@@ -58,7 +60,14 @@ describe.skipIf(!relay || !funderPassphrase)("the wallet on a local devnet", () 
     expect(draft.summary.amount).toBe(units(175n) / 100n);
     expect(draft.summary.total).toBe(draft.summary.amount + draft.fee);
     expect(draft.summary.lines.some(line => line.includes(other.address))).toBe(true);
-    const sent = await send(net, draft, wallet);
+    // Two contexts, as the browser wallet signs: the bytes travel to a context with the key and no
+    // network, whose review reads the fee as unverified; on the connection it reads as the floor.
+    const bytes = draft.serialize();
+    const sandboxReview = reviewDraft(net.profile, bytes);
+    expect(sandboxReview.summary.fee).toMatchObject({ amount: draft.fee, source: "unverified" });
+    expect(reviewDraft(net, bytes).summary.fee).toMatchObject({ amount: draft.fee, source: "floor" });
+    const signedBytes = signDraft(net.profile, bytes, sandboxReview.summary, wallet).serialize();
+    const sent = await submitSigned(net, restoreSigned(net, draft, signedBytes));
     expect(sent).toMatchObject({ state: "confirmed" });
 
     // The second draft's nonce is now taken: the node refuses it and the flow builds again.
@@ -70,6 +79,18 @@ describe.skipIf(!relay || !funderPassphrase)("the wallet on a local devnet", () 
     expect(afterTransfer.wallets[0].balance).toBe(units(100n) - draft.summary.total);
     const history = await historyOf(net, wallet.address);
     expect(history.records.find(record => record.id === sent.id)).toMatchObject({ direction: "sent", status: "confirmed" });
+
+    // A website's sign-in: its server builds the challenge for the wallet's key; the wallet checks
+    // it for the asking origin and signs it only through the checked path; the server verifies it.
+    const origin = "https://portal.example";
+    const now = new Date();
+    const challenge = SignIn.build({ origin, publicKey: wallet.publicKey, nonce: "c3".repeat(32), issuedAt: now, expiresAt: new Date(now.getTime() + 120_000) }, net);
+    expect(checkSignIn(net, challenge, { origin, address: wallet.address, publicKey: wallet.publicKey })).toMatchObject({ origin, address: wallet.address });
+    const signedIn = signSignIn(wallet, challenge, origin);
+    expect(Messages.verify({ message: challenge, ...signedIn }, net)).toBe(true);
+    let relayed: unknown;
+    try { signSignIn(wallet, challenge, "https://elsewhere.example"); } catch (error) { relayed = error; }
+    expect(signInProblem(relayed)).toBe("Do not sign in: this request is for another website or another wallet.");
 
     // One vote, Diversity mode, 20 picks, each with its reasons. A node takes votes only for
     // validators whose node it has seen running (the list shows their node version); on a new
