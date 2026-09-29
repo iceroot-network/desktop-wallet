@@ -1,0 +1,71 @@
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { MAX_KEYSTORE_CHARS, keystoresPersist, loadKeystore, removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
+// The Rust side, as text through Vite's `?raw` import, to check both ceilings agree.
+import rustText from "../src-tauri/src/lib.rs?raw";
+
+// Keystores go through Tauri's `invoke` in the native app and stay in memory in the browser
+// preview; `invoke` is replaced here, and localStorage is stubbed to catch any write.
+const bridge = vi.hoisted(() => ({ native: false, invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => bridge.native, invoke: bridge.invoke }));
+
+const keystore = `irks:${"Ab-_09".repeat(20)}`;
+const setItem = vi.fn();
+
+beforeEach(() => {
+  bridge.native = false; bridge.invoke.mockReset(); setItem.mockReset();
+  vi.stubGlobal("window", { localStorage: { getItem: () => null, setItem } });
+});
+afterEach(async () => { bridge.native = false; await removeAllKeystores(); vi.unstubAllGlobals(); });
+
+test("saves, loads and removes through the native commands with both ids", async () => {
+  bridge.native = true;
+  bridge.invoke.mockResolvedValueOnce(undefined).mockResolvedValueOnce(keystore).mockResolvedValue(undefined);
+  expect(keystoresPersist()).toBe(true);
+  await saveKeystore("profile", "wallet", keystore);
+  await expect(loadKeystore("profile", "wallet")).resolves.toBe(keystore);
+  await removeKeystore("profile", "wallet");
+  await removeProfileKeystores("profile");
+  await removeAllKeystores();
+  expect(bridge.invoke.mock.calls).toEqual([
+    ["save_keystore", { profileId: "profile", walletId: "wallet", keystore }],
+    ["load_keystore", { profileId: "profile", walletId: "wallet" }],
+    ["remove_keystore", { profileId: "profile", walletId: "wallet" }],
+    ["remove_profile_keystores", { profileId: "profile" }],
+    ["remove_all_keystores"]
+  ]);
+});
+
+test("refuses text that is not a keystore before anything is written", async () => {
+  bridge.native = true;
+  const phrase = "abandon ability able about above absent absorb abstract absurd abuse access accident";
+  for (const text of [phrase, "irks:a b", "irks:", "IRKS:abc", `irks:${"a".repeat(MAX_KEYSTORE_CHARS)}`]) {
+    await expect(saveKeystore("profile", "wallet", text)).rejects.toThrow("not a wallet keystore");
+  }
+  expect(bridge.invoke).not.toHaveBeenCalled();
+});
+
+test("refuses a stored text that is not a keystore", async () => {
+  bridge.native = true;
+  bridge.invoke.mockResolvedValue("{\"phrase\":\"abandon\"}");
+  await expect(loadKeystore("profile", "wallet")).rejects.toThrow("could not be read");
+  bridge.invoke.mockResolvedValue(null);
+  await expect(loadKeystore("profile", "wallet")).resolves.toBeNull();
+});
+
+test("the browser preview keeps keystores in memory only, never in localStorage", async () => {
+  expect(keystoresPersist()).toBe(false);
+  await saveKeystore("profile", "wallet", keystore);
+  await saveKeystore("other", "wallet", keystore);
+  await expect(loadKeystore("profile", "wallet")).resolves.toBe(keystore);
+  await expect(saveKeystore("profile", "wallet", keystore)).rejects.toThrow("already has a keystore");
+  await removeProfileKeystores("profile");
+  await expect(loadKeystore("profile", "wallet")).resolves.toBeNull();
+  await expect(loadKeystore("other", "wallet")).resolves.toBe(keystore);
+  expect(setItem).not.toHaveBeenCalled();
+  expect(bridge.invoke).not.toHaveBeenCalled();
+});
+
+test("the TypeScript and Rust ceilings agree", () => {
+  expect(MAX_KEYSTORE_CHARS).toBe(1024);
+  expect(rustText).toContain("const MAX_KEYSTORE_CHARS: usize = 1_024;");
+});

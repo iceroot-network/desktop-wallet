@@ -1,6 +1,7 @@
 // Profile metadata: names, appearance, the network setting with its pinned identity, wallet
-// references, contacts and preferences. Never a recovery phrase or a key: the parsers below accept
-// only the fields they list, so a stray secret field is refused before anything is written.
+// references, contacts and preferences. Never a recovery phrase, a keystore or a key: the parsers
+// below accept only the fields they list, so a stray secret field is refused before anything is
+// written. A wallet's keystore lives apart from this state (keystores.ts).
 //
 // Desktop only: the native app keeps this state in `app-state.json` in the app data directory
 // through the Tauri commands of `src-tauri/src/lib.rs`, which validate it again in Rust. The
@@ -21,7 +22,8 @@ export type WalletReference = {
   id: string;
   name: string;
   /**
-   * `phrase`: a wallet whose key comes from a recovery phrase the holder enters each session; it
+   * `phrase`: a wallet whose key comes from its recovery phrase, opened from its keystore with its
+   * password when it has one (keystores.ts), otherwise from the phrase entered each session; it
    * can sign. `watch`: an address only, read but never signed for. `workspace`: an entry made by
    * the earlier preview, with no key and no address; it is shown so the holder can remove it.
    */

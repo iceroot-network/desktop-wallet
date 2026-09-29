@@ -1,11 +1,12 @@
 //! The desktop wallet's native side: the profile metadata file and the HTTP plugin.
 //!
-//! Desktop only. The webview keeps no secret here: `app-state.json` in the app data directory
-//! holds profiles, wallet references (addresses, public keys and address indices), contacts,
-//! preferences and each profile's network setting, validated field by field in both directions,
-//! so a stray field such as a phrase is refused. Keys stay in the SDK's WebAssembly memory for the
-//! session only (`src/keys.ts`) until the SDK's native plugin brings its keystore with the desktop
-//! preset.
+//! Desktop only. `app-state.json` in the app data directory holds profiles, wallet references
+//! (addresses, public keys and address indices), contacts, preferences and each profile's network
+//! setting, validated field by field in both directions, so a stray field such as a phrase is
+//! refused. A wallet with a password has its SDK keystore (the `irks:` text of the SDK's `armor`:
+//! the phrase encrypted by the SDK under that password) in a file of its own under `keystores/` in
+//! the app's local data directory. `save_keystore` checks both ids and the text form and never
+//! replaces a file. No phrase, password or key is written by these commands.
 //!
 //! Elsewhere: the browser wallet keeps the same kind of metadata in its extension storage and its
 //! identity metadata next to the encrypted vault (browser-wallet.md, step 5); the mobile wallet in
@@ -16,7 +17,7 @@ use std::{
     collections::HashSet,
     fs::{self, File},
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Mutex,
 };
 
@@ -36,6 +37,12 @@ const MAX_ADDRESS_INDEX: u32 = 2_147_483_647;
 const MAX_SELECTION_BYTES: usize = 16_384;
 /// A public key in lowercase hex: 66 digits on today's devnet, larger for later key schemes.
 const MAX_PUBLIC_KEY_CHARS: usize = 4_096;
+const KEYSTORE_DIR_NAME: &str = "keystores";
+/// The SDK keystore's text form: `irks:` and unpadded base64url.
+const KEYSTORE_PREFIX: &str = "irks:";
+/// The longest keystore text accepted, as `MAX_KEYSTORE_CHARS` in `src/keystores.ts` (a test checks
+/// the two agree). The SDK publishes no maximum; `src/keys.test.ts` checks a 24-word keystore fits.
+const MAX_KEYSTORE_CHARS: usize = 1_024;
 
 struct PersistenceLock(Mutex<()>);
 
@@ -97,7 +104,8 @@ impl Default for Theme {
     }
 }
 
-/// `Phrase`: a signing wallet whose key comes from a recovery phrase entered each session.
+/// `Phrase`: a signing wallet whose key comes from its recovery phrase: from its keystore and
+/// password when it has one (`save_keystore`), otherwise from the phrase entered each session.
 /// `Watch`: an address only. `Workspace`: an entry of the preview, with no key and no address.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -522,6 +530,164 @@ fn save_app_state(
     Ok(state)
 }
 
+fn validate_keystore_text(text: &str) -> bool {
+    text.len() <= MAX_KEYSTORE_CHARS
+        && text.strip_prefix(KEYSTORE_PREFIX).is_some_and(|body| {
+            !body.is_empty()
+                && body
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        })
+}
+
+/// An id as lowercase hex: a file name that no case-insensitive file system can fold onto
+/// another id's, and that is never a reserved Windows name such as `CON`.
+fn hex_name(id: &str) -> String {
+    id.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// `keystores/p-<profile>/w-<wallet>.irks`, both ids in hex. Both ids pass `validate_id` first, so
+/// every path stays inside the keystore directory.
+fn keystore_path(root: &Path, profile_id: &str, wallet_id: &str) -> Result<PathBuf, String> {
+    if !validate_id(profile_id) || !validate_id(wallet_id) {
+        return Err("A keystore reference has an invalid ID.".into());
+    }
+    Ok(profile_keystore_dir(root, profile_id)?.join(format!("w-{}.irks", hex_name(wallet_id))))
+}
+
+fn profile_keystore_dir(root: &Path, profile_id: &str) -> Result<PathBuf, String> {
+    if !validate_id(profile_id) {
+        return Err("A keystore reference has an invalid ID.".into());
+    }
+    Ok(root
+        .join(KEYSTORE_DIR_NAME)
+        .join(format!("p-{}", hex_name(profile_id))))
+}
+
+fn write_keystore(root: &Path, profile_id: &str, wallet_id: &str, text: &str) -> Result<(), String> {
+    if !validate_keystore_text(text) {
+        return Err("This is not a wallet keystore.".into());
+    }
+    let path = keystore_path(root, profile_id, wallet_id)?;
+    let dir = path.parent().ok_or("Could not find the keystore directory.")?;
+    fs::create_dir_all(dir)
+        .map_err(|error| format!("Could not create the keystore directory: {error}"))?;
+    // A temporary file in the same directory; tempfile creates it readable by its owner only on Unix.
+    let mut temp = tempfile::NamedTempFile::new_in(dir)
+        .map_err(|error| format!("Could not stage the keystore: {error}"))?;
+    temp.write_all(text.as_bytes())
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|error| format!("Could not write the keystore: {error}"))?;
+    // A wallet id has one keystore for its life: an existing file is never replaced.
+    temp.persist_noclobber(&path)
+        .map_err(|error| format!("Could not save the keystore: {}", error.error))?;
+    Ok(())
+}
+
+fn read_keystore(root: &Path, profile_id: &str, wallet_id: &str) -> Result<Option<String>, String> {
+    let path = keystore_path(root, profile_id, wallet_id)?;
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Could not open the keystore: {error}")),
+    };
+    let mut data = Vec::new();
+    file.take(MAX_KEYSTORE_CHARS as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|error| format!("Could not read the keystore: {error}"))?;
+    let text = String::from_utf8(data).map_err(|_| "The stored keystore could not be read.".to_string())?;
+    if !validate_keystore_text(&text) {
+        return Err("The stored keystore could not be read.".into());
+    }
+    Ok(Some(text))
+}
+
+/// A file or folder that is already gone is not an error.
+fn removed(result: std::io::Result<()>) -> Result<(), String> {
+    match result {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("Could not remove the keystore: {error}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn delete_keystore(root: &Path, profile_id: &str, wallet_id: &str) -> Result<(), String> {
+    removed(fs::remove_file(keystore_path(root, profile_id, wallet_id)?))
+}
+
+fn delete_profile_keystores(root: &Path, profile_id: &str) -> Result<(), String> {
+    removed(fs::remove_dir_all(profile_keystore_dir(root, profile_id)?))
+}
+
+fn delete_all_keystores(root: &Path) -> Result<(), String> {
+    removed(fs::remove_dir_all(root.join(KEYSTORE_DIR_NAME)))
+}
+
+/// The local, non-roaming app data directory: a keystore never travels with a roaming profile.
+fn keystore_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map_err(|error| format!("Could not find local app data: {error}"))
+}
+
+fn keystore_guard(lock: &PersistenceLock) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+    lock.0.lock().map_err(|_| "Wallet metadata is busy.".to_string())
+}
+
+#[tauri::command]
+fn save_keystore(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+    profile_id: String,
+    wallet_id: String,
+    keystore: String,
+) -> Result<(), String> {
+    let _guard = keystore_guard(&lock)?;
+    write_keystore(&keystore_root(&app)?, &profile_id, &wallet_id, &keystore)
+}
+
+#[tauri::command]
+fn load_keystore(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+    profile_id: String,
+    wallet_id: String,
+) -> Result<Option<String>, String> {
+    let _guard = keystore_guard(&lock)?;
+    read_keystore(&keystore_root(&app)?, &profile_id, &wallet_id)
+}
+
+#[tauri::command]
+fn remove_keystore(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+    profile_id: String,
+    wallet_id: String,
+) -> Result<(), String> {
+    let _guard = keystore_guard(&lock)?;
+    delete_keystore(&keystore_root(&app)?, &profile_id, &wallet_id)
+}
+
+#[tauri::command]
+fn remove_profile_keystores(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+    profile_id: String,
+) -> Result<(), String> {
+    let _guard = keystore_guard(&lock)?;
+    delete_profile_keystores(&keystore_root(&app)?, &profile_id)
+}
+
+#[tauri::command]
+fn remove_all_keystores(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+) -> Result<(), String> {
+    let _guard = keystore_guard(&lock)?;
+    delete_all_keystores(&keystore_root(&app)?)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -529,7 +695,15 @@ pub fn run() {
         // `capabilities/main.json` allows. Desktop only: the browser wallet uses the page's fetch.
         .plugin(tauri_plugin_http::init())
         .manage(PersistenceLock(Mutex::new(())))
-        .invoke_handler(tauri::generate_handler![load_app_state, save_app_state])
+        .invoke_handler(tauri::generate_handler![
+            load_app_state,
+            save_app_state,
+            save_keystore,
+            load_keystore,
+            remove_keystore,
+            remove_profile_keystores,
+            remove_all_keystores
+        ])
         .run(tauri::generate_context!())
         .expect("error while running IceRoot Wallet");
 }
@@ -886,5 +1060,80 @@ mod tests {
         let decoded = decode_state(&serde_json::to_vec(&state).unwrap()).expect("nullable appearance");
         assert!(decoded.user_profiles[0].avatar_id.is_none());
         assert!(decoded.user_profiles[0].background_id.is_none());
+    }
+
+    /// The text form's shape only; the SDK's own round trip is tested in `src/keys.test.ts`.
+    fn keystore_text(fill: &str) -> String {
+        format!("irks:{}", fill.repeat(20))
+    }
+
+    #[test]
+    fn a_keystore_round_trips_and_is_never_overwritten() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let first = keystore_text("Ab-_09");
+        write_keystore(root.path(), "p1", "w1", &first).expect("first write");
+        assert_eq!(read_keystore(root.path(), "p1", "w1").expect("read"), Some(first.clone()));
+        assert!(write_keystore(root.path(), "p1", "w1", &keystore_text("Zz")).is_err());
+        assert_eq!(read_keystore(root.path(), "p1", "w1").expect("read again"), Some(first));
+        assert_eq!(read_keystore(root.path(), "p1", "w2").expect("missing"), None);
+    }
+
+    #[test]
+    fn keystore_text_must_be_the_sdk_text_form() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let long = format!("irks:{}", "a".repeat(MAX_KEYSTORE_CHARS));
+        for text in ["", "irks:", "IRKS:abc", "irks:abc=", "irks:a b", "irks:é", "abandon ability able", long.as_str()] {
+            assert!(write_keystore(root.path(), "p1", "w1", text).is_err(), "accepted {text:?}");
+        }
+        assert!(!root.path().join(KEYSTORE_DIR_NAME).exists(), "a refused keystore created files");
+    }
+
+    #[test]
+    fn keystore_ids_never_leave_the_keystore_directory() {
+        let root = Path::new("root");
+        let too_long = "a".repeat(81);
+        for id in ["../p", "a/b", "a\\b", "", "a.b", too_long.as_str()] {
+            assert!(keystore_path(root, id, "w1").is_err(), "accepted profile {id:?}");
+            assert!(keystore_path(root, "p1", id).is_err(), "accepted wallet {id:?}");
+        }
+        let path = keystore_path(root, "CON", "w1").expect("valid ids");
+        assert_eq!(path, root.join(KEYSTORE_DIR_NAME).join("p-434f4e").join("w-7731.irks"));
+    }
+
+    #[test]
+    fn ids_that_differ_only_in_case_keep_separate_keystores() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        write_keystore(root.path(), "p1", "Wallet", &keystore_text("Aa")).expect("upper");
+        write_keystore(root.path(), "p1", "wallet", &keystore_text("Bb")).expect("lower");
+        assert_eq!(read_keystore(root.path(), "p1", "Wallet").unwrap(), Some(keystore_text("Aa")));
+        assert_eq!(read_keystore(root.path(), "p1", "wallet").unwrap(), Some(keystore_text("Bb")));
+    }
+
+    #[test]
+    fn a_planted_oversized_or_foreign_file_is_refused_on_read() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let path = keystore_path(root.path(), "p1", "w1").unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, format!("irks:{}", "a".repeat(2_048))).unwrap();
+        assert!(read_keystore(root.path(), "p1", "w1").is_err());
+        fs::write(&path, r#"{"phrase":"abandon ability able"}"#).unwrap();
+        assert!(read_keystore(root.path(), "p1", "w1").is_err());
+    }
+
+    #[test]
+    fn removing_a_profile_removes_only_its_keystores() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        write_keystore(root.path(), "p1", "w1", &keystore_text("Aa")).unwrap();
+        write_keystore(root.path(), "p2", "w1", &keystore_text("Bb")).unwrap();
+        delete_profile_keystores(root.path(), "p1").expect("remove p1");
+        assert_eq!(read_keystore(root.path(), "p1", "w1").unwrap(), None);
+        assert_eq!(read_keystore(root.path(), "p2", "w1").unwrap(), Some(keystore_text("Bb")));
+        delete_profile_keystores(root.path(), "p1").expect("removing again is fine");
+        delete_keystore(root.path(), "p2", "w1").expect("remove one");
+        assert_eq!(read_keystore(root.path(), "p2", "w1").unwrap(), None);
+        delete_keystore(root.path(), "p2", "w1").expect("removing a missing keystore is fine");
+        delete_all_keystores(root.path()).expect("remove all");
+        assert!(!root.path().join(KEYSTORE_DIR_NAME).exists());
+        delete_all_keystores(root.path()).expect("removing all again is fine");
     }
 }
