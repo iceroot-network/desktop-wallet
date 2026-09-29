@@ -22,8 +22,10 @@ function openRemoval(profile: UserProfile) {
 test("removing a profile with phrase wallets says their keystores go and only their recovery phrases open them", () => {
   openRemoval(profileWith([phraseWallet, watchWallet]));
   const warning = screen.getByText(/stored keystores/);
-  expect(warning.textContent).toMatch(/password/);
-  expect(warning.textContent).toMatch(/only (with )?(its|their) recovery phrase/);
+  // A phrase wallet imported in the profile (WalletFlows.tsx) has no keystore and no password, and
+  // its reference does not say so: the note claims a password only of a wallet protected with one.
+  expect(warning.textContent).toMatch(/A wallet protected with a password then opens only with its recovery phrase/);
+  expect(warning.textContent).not.toMatch(/their passwords/);
 });
 
 test("a profile with no phrase wallet is removed without the keystore warning", () => {

@@ -75,7 +75,7 @@ export function ProfileChooser({ theme, profiles, error, onSelect, onCreate, onR
               <div><dt>Contacts</dt><dd>{profile.contacts.length}</dd></div>
               <div><dt>Network view</dt><dd>Devnet</dd></div>
             </dl>
-            {profile.wallets.some(wallet => wallet.kind === "phrase") && <p className="profile-flow-note">The stored keystores of its wallets are deleted too: their passwords no longer open them, and those wallets open again only with their recovery phrases.</p>}
+            {profile.wallets.some(wallet => wallet.kind === "phrase") && <p className="profile-flow-note">Any stored keystores of its wallets are deleted too. A wallet protected with a password then opens only with its recovery phrase.</p>}
             <p className="profile-flow-note">This cannot be undone.</p>
             {(saveError || error) && <p className="onboarding-error" role="alert">{saveError || error}</p>}
             <div className="profile-flow-actions"><button className="button button-ghost" disabled={busy} onClick={() => setAction(null)}>Keep profile</button><button className="button button-danger" disabled={busy} onClick={saveAction}>{busy ? "Removing…" : "Remove profile"}</button></div>
