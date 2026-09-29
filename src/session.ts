@@ -272,7 +272,11 @@ export function resultText(net: Network, result: SendResult): string {
       // characters: shown as what the node said, never as the wallet's sentence.
       return `The network refused the transaction (${result.reason}). The node said: ${result.nodeCode}, "${result.message}"`;
     case "dropped":
-      return "The network dropped the transaction. It is not on chain; review it again.";
+      // What the relay reports: the transaction is in no block and no longer in the pool. It stays
+      // valid, and a relay that kept it back can still broadcast it. A draft built again takes the
+      // account's next nonce, which is the dropped one's while that one is not executed, so then
+      // at most one of the two can be.
+      return "The network reports the transaction dropped: it is in no block and no longer waiting. Check the history, then review it again to send it.";
     case "not-yet":
       return "No block has included the transaction yet. Check the history later before sending it again.";
   }

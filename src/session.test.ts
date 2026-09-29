@@ -188,7 +188,10 @@ test("tells dropped, not yet included and failed waits apart", async () => {
   const from = newAccount();
   const draft = await prepareVote(net, from.publicKey, []);
   waitAnswers({ state: "dropped" } as Partial<TxWaitResult>);
-  expect((await send(net, draft, from)).state).toBe("dropped");
+  const dropped = await send(net, draft, from);
+  expect(dropped.state).toBe("dropped");
+  // The relay's report, not a fact of the chain: the history comes first.
+  expect(resultText(net, dropped)).toBe("The network reports the transaction dropped: it is in no block and no longer waiting. Check the history, then review it again to send it.");
   vi.restoreAllMocks();
   waitAnswers(new Timeout("still pending"));
   const later = await send(net, draft, from);
