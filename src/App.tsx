@@ -315,8 +315,21 @@ export default function App() {
     if (change.kind === "renameWallet") next = { ...next, wallets: next.wallets.map(wallet => wallet.id === change.id ? { ...wallet, name: change.name } : wallet) };
     if (change.kind === "removeWallet") next = { ...next, wallets: next.wallets.filter(wallet => wallet.id !== change.id), selectedWalletId: next.selectedWalletId === change.id ? next.wallets.find(wallet => wallet.id !== change.id)?.id ?? null : next.selectedWalletId };
     if (change.kind === "removeContact") next = { ...next, contacts: next.contacts.filter(contact => contact.id !== change.id) };
-    if (change.kind === "removeWallet") { releaseWallet(change.id); await removeKeystore(activeProfile.id, change.id); }
-    await persistState({ ...appState, userProfiles: appState.userProfiles.map(profile => profile.id === next.id ? next : profile) });
+    const saved = { ...appState, userProfiles: appState.userProfiles.map(profile => profile.id === next.id ? next : profile) };
+    if (change.kind === "removeWallet") {
+      releaseWallet(change.id);
+      await removeKeystore(activeProfile.id, change.id);
+      // The keystore is gone: if the metadata cannot be saved now, the wallet stays listed, but its
+      // password no longer opens it, and the next signing asks for its recovery phrase.
+      const phraseWallet = activeProfile.wallets.some(wallet => wallet.id === change.id && wallet.kind === "phrase");
+      try { await persistState(saved); }
+      catch (reason) {
+        if (!phraseWallet) throw reason;
+        throw new Error(`${errorText(reason, "Your changes could not be saved")} Any keystore of this wallet is already removed, so only its recovery phrase opens it now. Remove the wallet again to finish.`);
+      }
+      return;
+    }
+    await persistState(saved);
   }
   async function saveAppearance(avatarId: string | null, backgroundId: string, backgroundMotion: boolean) {
     if (!activeProfile) return;

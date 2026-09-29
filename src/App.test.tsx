@@ -200,6 +200,27 @@ test("a keystore that cannot be removed leaves the wallet and its metadata in pl
   expect(await screen.findByText("Main wallet", { selector: ".wallet-card strong" })).toBeTruthy();
 });
 
+test("a wallet whose keystore went but whose metadata could not be saved is said to open only with its phrase", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  const [address] = recordedAddresses();
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Main wallet", kind: "phrase", address, publicKey: "02".padEnd(66, "0"), index: 0, createdAt: "2026-01-01" }], contacts: [] }] });
+  // The desktop's metadata command rejects with its error text as a plain string, as Tauri does.
+  mocks.save.mockImplementation(async state => {
+    if (state.userProfiles[0].wallets.length === 0) throw "Could not save wallet metadata: Access is denied. (os error 5)";
+  });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Main wallet", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
+  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+
+  const alert = await screen.findByText(/could not be saved/);
+  expect(stores.remove).toHaveBeenCalledExactlyOnceWith("profile", "wallet");
+  // The wallet is still listed, but its password no longer opens it: the holder is told so.
+  expect(alert.textContent).toMatch(/only its recovery phrase opens it/);
+});
+
 const PASSWORD = "correct horse battery";
 const emptyState = () => ({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
 const savedWallets = () => mocks.save.mock.calls.flatMap(([state]) => state.userProfiles.flatMap((profile: { wallets: unknown[] }) => profile.wallets));
