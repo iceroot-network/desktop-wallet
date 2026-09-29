@@ -22,6 +22,7 @@ import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./W
 import { WalletGovernance } from "./GovernancePage";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, type NetworkSetting } from "./network";
 import { lockAll, releaseWallet } from "./keys";
+import { removeAllKeystores, removeKeystore, removeProfileKeystores } from "./keystores";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
 import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
 import { ConnectionDetails, ConnectionMockPicker, ConnectionRow, mockSnapshot } from "./ConnectionStatus";
@@ -297,6 +298,9 @@ export default function App() {
     if (!activeProfile) return;
     if (change.kind === "reset") {
       lockAll();
+      // Keystores go first: if they cannot be removed nothing else is, and if the metadata save
+      // then fails, the wallets ask for their recovery phrase.
+      await removeAllKeystores();
       await persistState(emptyState); setAction(null); setActiveProfileId(null); navigate("overview"); return;
     }
     let next = activeProfile;
@@ -306,7 +310,7 @@ export default function App() {
     if (change.kind === "renameWallet") next = { ...next, wallets: next.wallets.map(wallet => wallet.id === change.id ? { ...wallet, name: change.name } : wallet) };
     if (change.kind === "removeWallet") next = { ...next, wallets: next.wallets.filter(wallet => wallet.id !== change.id), selectedWalletId: next.selectedWalletId === change.id ? next.wallets.find(wallet => wallet.id !== change.id)?.id ?? null : next.selectedWalletId };
     if (change.kind === "removeContact") next = { ...next, contacts: next.contacts.filter(contact => contact.id !== change.id) };
-    if (change.kind === "removeWallet") releaseWallet(change.id);
+    if (change.kind === "removeWallet") { releaseWallet(change.id); await removeKeystore(activeProfile.id, change.id); }
     await persistState({ ...appState, userProfiles: appState.userProfiles.map(profile => profile.id === next.id ? next : profile) });
   }
   async function saveAppearance(avatarId: string | null, backgroundId: string, backgroundMotion: boolean) {
@@ -361,7 +365,7 @@ export default function App() {
     ? <Onboarding theme={state.theme} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
     : <ProfileChooser theme={state.theme} profiles={appState.userProfiles} error={storageError} onSelect={profile => profile.wallets.length ? setActiveProfileId(profile.id) : setWalletSetup({ profileId: profile.id, stage: "welcome" })} onCreate={() => setCreatingProfile(true)}
         onRename={(id, name) => persistState({ ...appState, userProfiles: appState.userProfiles.map(profile => profile.id === id ? { ...profile, name } : profile) })}
-        onRemove={id => persistState({ ...appState, userProfiles: appState.userProfiles.filter(profile => profile.id !== id) })} />;
+        onRemove={async id => { await removeProfileKeystores(id); await persistState({ ...appState, userProfiles: appState.userProfiles.filter(profile => profile.id !== id) }); }} />;
 
   const walletProps = net && data ? { net, data, selectedWalletId: selected?.id ?? "", onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })), hideBalances: state.hideBalances } : null;
   const labelsShown = sidebarLabels && !compactWindow;

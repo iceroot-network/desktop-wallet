@@ -12,6 +12,9 @@ import { recordedAddresses, recordedNetwork } from "./test/replay";
 const mocks = vi.hoisted(() => ({ open: vi.fn(), load: vi.fn(), save: vi.fn() }));
 vi.mock("./network", async original => ({ ...await original<typeof import("./network")>(), openNetwork: mocks.open }));
 vi.mock("./storage", async original => ({ ...await original<typeof import("./storage")>(), loadAppState: mocks.load, saveAppState: mocks.save }));
+// Keystore files are replaced too, so each test can see which were written or removed, and when.
+const stores = vi.hoisted(() => ({ save: vi.fn(), load: vi.fn(), remove: vi.fn(), removeProfile: vi.fn(), removeAll: vi.fn() }));
+vi.mock("./keystores", async original => ({ ...await original<typeof import("./keystores")>(), saveKeystore: stores.save, loadKeystore: stores.load, removeKeystore: stores.remove, removeProfileKeystores: stores.removeProfile, removeAllKeystores: stores.removeAll }));
 
 let net: Network;
 beforeEach(async () => {
@@ -20,6 +23,8 @@ beforeEach(async () => {
   const [address] = recordedAddresses();
   mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" }], contacts: [] }] });
   mocks.save.mockResolvedValue(undefined);
+  for (const store of Object.values(stores)) store.mockResolvedValue(undefined);
+  stores.load.mockResolvedValue(null);
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
@@ -94,4 +99,60 @@ test("a profile without a wallet opens the welcome step, whose import leads to t
 
   fireEvent.click(screen.getByRole("button", { name: /Import an existing wallet/ }));
   await screen.findByLabelText(/^Recovery phrase/);
+});
+
+/** The call order of the first save whose state satisfies `when`. */
+function saveOrder(when: (state: { userProfiles: { id: string; wallets: { id: string }[] }[] }) => boolean): number {
+  const index = mocks.save.mock.calls.findIndex(([state]) => when(state));
+  expect(index).toBeGreaterThanOrEqual(0);
+  return mocks.save.mock.invocationCallOrder[index];
+}
+
+test("removing a wallet removes its keystore before the metadata that names it", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
+  const confirm = (await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!;
+  fireEvent.click(confirm);
+  await screen.findByText("Wallet removed.");
+  expect(stores.remove).toHaveBeenCalledWith("profile", "wallet");
+  expect(stores.remove.mock.invocationCallOrder[0]).toBeLessThan(saveOrder(state => state.userProfiles[0].wallets.length === 0));
+});
+
+test("clearing all data removes every keystore before the empty state is saved", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Clear all data/ }));
+  expect(await screen.findByText(/stored keystores/)).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "Clear local data" }));
+  await vi.waitFor(() => expect(mocks.save.mock.calls.some(([state]) => state.userProfiles.length === 0)).toBe(true));
+  expect(stores.removeAll).toHaveBeenCalledTimes(1);
+  expect(stores.removeAll.mock.invocationCallOrder[0]).toBeLessThan(saveOrder(state => state.userProfiles.length === 0));
+});
+
+test("removing a profile removes its keystores before the profile list is saved", async () => {
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove Test profile" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Remove profile" }));
+  await vi.waitFor(() => expect(mocks.save.mock.calls.some(([state]) => state.userProfiles.length === 0)).toBe(true));
+  expect(stores.removeProfile).toHaveBeenCalledWith("profile");
+  expect(stores.removeProfile.mock.invocationCallOrder[0]).toBeLessThan(saveOrder(state => state.userProfiles.length === 0));
+});
+
+test("a keystore that cannot be removed leaves the wallet and its metadata in place", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  stores.remove.mockRejectedValue(new Error("The keystore file is in use."));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
+  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+  await vi.waitFor(() => expect(stores.remove).toHaveBeenCalled());
+  expect(mocks.save.mock.calls.some(([state]) => state.userProfiles[0].wallets.length === 0)).toBe(false);
 });
