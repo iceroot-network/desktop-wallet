@@ -4,7 +4,8 @@
 //
 // Desktop only: the native app keeps one file per wallet under `keystores/` in its local data
 // directory, through the commands of `src-tauri/src/lib.rs`, which check both ids and the text form
-// again and never replace a file. Keystores stay out of `app-state.json`, so the metadata file and
+// again and never replace a file. Saving the text a file already holds succeeds: another try after
+// a failed save may find the keystore its first try left. Keystores stay out of `app-state.json`, so the metadata file and
 // its export hold none. The browser preview has no app data directory: it keeps keystores in this
 // module's memory until the page reloads, and the create step says so.
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -36,7 +37,9 @@ const previewKey = (profileId: string, walletId: string) => `${profileId}/${wall
 export async function saveKeystore(profileId: string, walletId: string, keystore: string): Promise<void> {
   if (!validKeystoreText(keystore)) throw new Error("This is not a wallet keystore. Nothing was saved.");
   if (isTauri()) { await command("save_keystore", { profileId, walletId, keystore }); return; }
-  if (previewKeystores.has(previewKey(profileId, walletId))) throw new Error("This wallet already has a keystore.");
+  const existing = previewKeystores.get(previewKey(profileId, walletId));
+  if (existing === keystore) return;
+  if (existing !== undefined) throw new Error("This wallet already has a keystore.");
   previewKeystores.set(previewKey(profileId, walletId), keystore);
 }
 

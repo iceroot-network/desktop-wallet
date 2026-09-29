@@ -353,7 +353,9 @@ export default function App() {
   /**
    * Saves the first wallet of a new profile (CreateWallet.tsx): its keystore first, then the
    * metadata that names it, and opens the profile. A failed metadata save removes the keystore
-   * again, so a keystore stays without its wallet only if that removal fails too.
+   * again. If that removal fails too, the holder is told the keystore stays; another try comes with
+   * the same wallet id and keystore text (CreateWallet.tsx, `sealed`), which the keystore save
+   * accepts, so the file ends up named by the wallet.
    */
   async function finishWalletSetup(profileId: string, wallet: WalletReference, keystore: string) {
     await saveKeystore(profileId, wallet.id, keystore);
@@ -361,7 +363,8 @@ export default function App() {
       const latest = latestState.current;
       await persistState({ ...latest, userProfiles: latest.userProfiles.map(item => item.id === profileId ? { ...item, wallets: [...item.wallets, wallet], selectedWalletId: wallet.id } : item) });
     } catch (reason) {
-      await removeKeystore(profileId, wallet.id).catch(() => {});
+      const removal = await removeKeystore(profileId, wallet.id).then(() => null, (error: unknown) => error);
+      if (removal !== null) throw new Error(`${errorText(reason, "Could not save the wallet")} Its keystore could not be removed: the recovery phrase, encrypted under your password, stays on this device until you save the wallet or remove this profile.`);
       throw reason;
     }
     openNewProfile(profileId, "Wallet created");

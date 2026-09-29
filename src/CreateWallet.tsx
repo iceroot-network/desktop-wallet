@@ -53,8 +53,10 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
   const [checked, setChecked] = useState(false);
   const [passwordCheck, setPasswordCheck] = useState<{ problem: string | null; matches: boolean }>({ problem: null, matches: false });
   const [passwordAck, setPasswordAck] = useState(false);
-  // What sealing gave, kept for another try after a failed save: public fields and the keystore text.
-  const [sealed, setSealed] = useState<{ address: string; publicKey: string; keystore: string } | null>(null);
+  // What sealing gave, kept for another try after a failed save: the wallet's id, public fields and
+  // the keystore text. Another try saves the same keystore under the same id, so a keystore file a
+  // failed save left behind is still this wallet's.
+  const [sealed, setSealed] = useState<{ id: string; address: string; publicKey: string; keystore: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const bankButtons = useRef(new Map<string, HTMLButtonElement>());
@@ -140,7 +142,7 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
       try {
         // A hidden window can hold the paint past the inactivity lock, which ends wallet creation.
         if (lockCount() !== locksBefore) throw new Error("The wallets locked before this wallet was protected. Nothing was saved.");
-        result = sealNewWallet(source, phrase, password);
+        result = { id: crypto.randomUUID(), ...sealNewWallet(source, phrase, password) };
       }
       catch (reason) { setError(errorText(reason, "Could not protect the wallet")); setBusy(false); return; }
       finally { clearPasswordFields(); }
@@ -148,7 +150,7 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
       setSealed(result); setPhrase(""); setChallenge(null); setPlacements({}); setAnnouncement("");
     }
     try {
-      await onFinish({ id: crypto.randomUUID(), name: name.trim(), kind: "phrase", address: result.address, publicKey: result.publicKey, index: 0, createdAt: new Date().toISOString() }, result.keystore);
+      await onFinish({ id: result.id, name: name.trim(), kind: "phrase", address: result.address, publicKey: result.publicKey, index: 0, createdAt: new Date().toISOString() }, result.keystore);
     } catch (reason) { setError(errorText(reason, "Could not save the wallet")); setBusy(false); }
   }
 

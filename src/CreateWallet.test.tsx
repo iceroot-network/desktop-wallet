@@ -163,7 +163,7 @@ test("after a failed save the sealed wallet is kept, and saving again asks for n
   const [[first, firstKeystore], [second, secondKeystore]] = onFinish.mock.calls;
   expect(second.address).toBe(first.address);
   expect(secondKeystore).toBe(firstKeystore);
-  expect(second.id).not.toBe(first.id);
+  expect(second.id).toBe(first.id);
 });
 
 test("a lock while the password waits for the paint seals nothing and saves nothing", async () => {

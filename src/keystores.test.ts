@@ -68,7 +68,10 @@ test("the browser preview keeps keystores in memory only, never in localStorage"
   await saveKeystore("profile", "wallet", keystore);
   await saveKeystore("other", "wallet", keystore);
   await expect(loadKeystore("profile", "wallet")).resolves.toBe(keystore);
-  await expect(saveKeystore("profile", "wallet", keystore)).rejects.toThrow("already has a keystore");
+  // The same text again is the keystore it already has; other text never replaces it.
+  await expect(saveKeystore("profile", "wallet", keystore)).resolves.toBeUndefined();
+  await expect(saveKeystore("profile", "wallet", `irks:${"Zz".repeat(20)}`)).rejects.toThrow("already has a keystore");
+  await expect(loadKeystore("profile", "wallet")).resolves.toBe(keystore);
   await removeProfileKeystores("profile");
   await expect(loadKeystore("profile", "wallet")).resolves.toBeNull();
   await expect(loadKeystore("other", "wallet")).resolves.toBe(keystore);

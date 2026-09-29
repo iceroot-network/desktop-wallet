@@ -258,9 +258,34 @@ test("a failed metadata save removes the new keystore, and saving again complete
   await screen.findByText("Wallet created");
   expect(stores.save).toHaveBeenCalledTimes(2);
   const [, secondId, secondKeystore] = stores.save.mock.calls[1];
-  expect(secondId).not.toBe(firstId);
+  expect(secondId).toBe(firstId);
   expect(secondKeystore).toBe(stores.save.mock.calls[0][2]);
   expect(stores.remove).toHaveBeenCalledOnce();
+});
+
+test("a keystore the rollback cannot remove is named in the error, and saving again reuses it under the same wallet", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue(emptyState());
+  let refused = false;
+  mocks.save.mockImplementation(async state => {
+    if (!refused && state.userProfiles[0].wallets.length > 0) { refused = true; throw "Could not save wallet metadata: There is not enough space on the disk. (os error 112)"; }
+  });
+  stores.remove.mockRejectedValueOnce(new Error("Could not remove the keystore: The process cannot access the file because it is being used by another process. (os error 32)"));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+  await reachPassword(await startCreate());
+  fireEvent.click(screen.getByRole("button", { name: /Create wallet/ }));
+
+  // The holder is told that an encrypted copy of the phrase stays on this device.
+  await screen.findByText(/Its keystore could not be removed/, {}, { timeout: 10_000 });
+  const [, firstId, firstKeystore] = stores.save.mock.calls[0];
+  expect(stores.remove).toHaveBeenCalledExactlyOnceWith("empty", firstId);
+
+  fireEvent.click(screen.getByRole("button", { name: /Save wallet/ }));
+  await screen.findByText("Wallet created");
+  // The same keystore under the same id: the file the rollback left is the wallet's own.
+  expect(stores.save.mock.calls).toEqual([["empty", firstId, firstKeystore], ["empty", firstId, firstKeystore]]);
+  expect(new Set(savedWallets().map(wallet => (wallet as { id: string }).id))).toEqual(new Set([firstId]));
 });
 
 test("a keystore that cannot be saved leaves no wallet in the metadata, and saving again completes", async () => {

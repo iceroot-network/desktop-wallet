@@ -586,9 +586,19 @@ fn write_keystore(root: &Path, profile_id: &str, wallet_id: &str, text: &str) ->
     temp.write_all(text.as_bytes())
         .and_then(|_| temp.as_file().sync_all())
         .map_err(|error| format!("Could not write the keystore: {}", io_reason(&error)))?;
-    // A wallet id has one keystore for its life: an existing file is never replaced.
-    temp.persist_noclobber(&path)
-        .map_err(|error| format!("Could not save the keystore: {}", io_reason(&error.error)))?;
+    // A wallet id has one keystore for its life: an existing file is never replaced. One that
+    // already holds exactly this text is the same keystore, saved by an earlier try whose wallet
+    // metadata could not be saved; the staged copy is dropped.
+    if let Err(error) = temp.persist_noclobber(&path) {
+        let same = error.error.kind() == std::io::ErrorKind::AlreadyExists
+            && fs::read(&path).is_ok_and(|existing| existing == text.as_bytes());
+        if !same {
+            return Err(format!(
+                "Could not save the keystore: {}",
+                io_reason(&error.error)
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -1084,6 +1094,29 @@ mod tests {
         assert!(write_keystore(root.path(), "p1", "w1", &keystore_text("Zz")).is_err());
         assert_eq!(read_keystore(root.path(), "p1", "w1").expect("read again"), Some(first));
         assert_eq!(read_keystore(root.path(), "p1", "w2").expect("missing"), None);
+    }
+
+    #[test]
+    fn saving_the_text_a_keystore_already_holds_succeeds() {
+        // Another try after a failed wallet save may find the keystore its first try left.
+        let root = tempfile::tempdir().expect("temporary directory");
+        let text = keystore_text("Ab-_09");
+        write_keystore(root.path(), "p1", "w1", &text).expect("first write");
+        write_keystore(root.path(), "p1", "w1", &text).expect("the same text again");
+        assert_eq!(
+            read_keystore(root.path(), "p1", "w1").expect("read"),
+            Some(text)
+        );
+        let dir = keystore_path(root.path(), "p1", "w1")
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        assert_eq!(
+            fs::read_dir(dir).unwrap().count(),
+            1,
+            "a staged file was left behind"
+        );
     }
 
     #[test]
