@@ -8,14 +8,15 @@ This release connects to a devnet through the IceRoot TypeScript SDK. Every figu
 | Keys | Held in the SDK's WebAssembly memory for the session only, and released on lock, profile switch, window close and after five minutes without input. Signing asks for the phrase when the wallet's key is not open. Only addresses, address indices and settings are stored. |
 | Network | A local devnet with its identity pinned on first contact. A reset devnet is refused until the holder accepts its new identity. The connection chip and its page show the link's state, the relay, the pinned identity, the block height and the last error. Mainnet and Testnet wait for their network profiles. |
 | Accounts | Balances in exact base units, paged history and the validator directory, read again on every new block and after each confirmed transaction. |
-| Transfers | One transaction and one fee for all recipients, within the network's recipient and memo limits. The review shows exactly what is signed: each effect, the memo, the fee and the total. |
+| Transfers | One transaction and one fee for all recipients, within the network's recipient and memo limits. The review shows exactly what is signed: each effect, the memo, the fee with where it comes from, and the total. |
 | Votes | The four modes of the SDK's vote library and a manual vote, including withdrawal. The review shows every pick with its source and reasons, and the notices of a mode that topped up from Diversity. The last selection is checked when the wallet opens and on the governance page; the wallet reports picks that no longer meet their criteria and never changes a vote by itself. |
 | Validator actions | Registration, temporary and permanent resignation, and revoke, offered as the account's status and the network's capabilities allow. The network checks the name and sets the fee, registration surcharge included. |
 | Results | Confirmed in a block (not final: the devnet has no finality), refused with the node's reason, dropped, or not yet included. When the account sent another transaction meanwhile, the wallet builds the transaction again and shows the new review. |
 
 ## Waiting for later releases
 
-- **Keys across restarts** wait for the SDK's native plugin, which runs the SDK keystore with the desktop preset. The wallet does not design a vault of its own.
+- **Keys across restarts** wait for the wallet to move to the SDK's native plugin, which runs the SDK keystore with the desktop preset. The wallet does not design a vault of its own.
+- **Message signing and website sign-in** have no screen: the desktop receives no website's requests. `src/messages.ts` signs messages only as text and a sign-in only after its checks, for the browser wallet to copy and for the devnet test.
 - **Reliability, Maximum Rewards and Support Newcomers** need an indexer's windowed production, measured payouts and declarations for their full criteria. On a young devnet they top up from Diversity, and the review says so.
 - **Names, swaps, time locks, key rotation, multisig, other assets, finality and migrations** have no screens yet. Each appears once the network offers its capability.
 - **Second keys.** The wallet does not register one, and it refuses to sign for an account that has one.
