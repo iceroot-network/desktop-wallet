@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "vitest";
-import { Mnemonic, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
+import { Address, Mnemonic, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
 import { addressProblem, formatAmount, historyOf, loadWalletData, safeText, uptime } from "./walletData";
 import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
 
@@ -68,4 +68,21 @@ test("shows chain text without characters that reorder or split it", () => {
   expect(safeText("line\nbreak\u2028and\ttab")).toBe("line\\u000Abreak\\u2028and\\u0009tab");
   expect(safeText("back\\slash")).toBe("back\\\\slash");
   expect(safeText("genesis_12 · 雪")).toBe("genesis_12 · 雪");
+  // Invisible format characters, spaces other than the ASCII space, and runs of ASCII spaces.
+  expect(safeText("zero\u200Bwidth\u00ADsoft")).toBe("zero\\u200Bwidth\\u00ADsoft");
+  expect(safeText("no\u00A0break\u2003em")).toBe("no\\u00A0break\\u2003em");
+  expect(safeText("one space, then  two")).toBe("one space, then\\u0020\\u0020two");
+});
+
+test("escapes chain text exactly as the SDK escapes the lines of what is signed", async () => {
+  // A memo is shown twice: in a draft's review lines, escaped by the SDK, and in the history,
+  // escaped by safeText. Both must read the same.
+  const memo = "rent \u202Efor\u202C  May\u00A0\u200Bnow\\ \t end";
+  const account = net.keys.fromPhrase(Mnemonic.generate());
+  try {
+    const draft = await net.build.transfer({ from: account.publicKey, to: [{ address: Address.parse(recordedAddresses()[0], net), amount: 1n }], memo });
+    expect(draft.summary.lines).toContain(`Memo: ${safeText(memo)}`);
+  } finally {
+    account.release();
+  }
 });
