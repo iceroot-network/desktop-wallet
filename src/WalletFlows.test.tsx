@@ -1,0 +1,80 @@
+// @vitest-environment jsdom
+import { afterEach, expect, test, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { Mnemonic } from "@iceroot-network/sdk";
+import { WalletActionFlow, type WalletChange } from "./WalletFlows";
+import { accountFor, lockAll } from "./keys";
+import { recordedAddresses, recordedNetwork } from "./test/replay";
+
+afterEach(() => { cleanup(); lockAll(); });
+
+test("creates a wallet: the phrase is confirmed, its key opened, and only the address is saved", async () => {
+  const { net } = await recordedNetwork();
+  const onSave = vi.fn(async (_change: WalletChange) => {});
+  render(<WalletActionFlow action={{ kind: "setup", initial: "create" }} net={net} onSave={onSave} onExit={() => {}} />);
+
+  const words = within(screen.getByRole("list", { name: "Recovery phrase" })).getAllByRole("listitem").map(item => item.textContent ?? "");
+  expect(words).toHaveLength(24);
+  fireEvent.change(screen.getByLabelText(/^Wallet name/), { target: { value: "Savings" } });
+  fireEvent.click(screen.getByRole("button", { name: "I wrote the words down" }));
+
+  // Three positions are asked, at random; a wrong word is refused.
+  const asked = screen.getAllByLabelText(/^Word \d+$/) as HTMLInputElement[];
+  expect(asked).toHaveLength(3);
+  for (const input of asked) fireEvent.change(input, { target: { value: "wrong" } });
+  fireEvent.click(screen.getByRole("button", { name: /Save wallet/ }));
+  await screen.findByText(/Enter the requested words/);
+  expect(onSave).not.toHaveBeenCalled();
+
+  for (const input of screen.getAllByLabelText(/^Word \d+$/) as HTMLInputElement[]) {
+    const position = Number(input.labels?.[0].textContent?.replace("Word ", ""));
+    fireEvent.change(input, { target: { value: words[position - 1] } });
+  }
+  fireEvent.click(screen.getByRole("button", { name: /Save wallet/ }));
+  await screen.findByText("Wallet ready.");
+
+  const change = onSave.mock.calls[0][0];
+  expect(change.kind).toBe("addWallet");
+  if (change.kind !== "addWallet") return;
+  expect(change.wallet).toMatchObject({ kind: "phrase", name: "Savings", index: 0 });
+  expect(accountFor(change.wallet.id)?.address).toBe(change.wallet.address);
+  expect(change.wallet.publicKey).toBe(accountFor(change.wallet.id)?.publicKey);
+  // What is saved holds no phrase: no field for one, and not its words in order.
+  expect(Object.keys(change.wallet).sort()).toEqual(["address", "createdAt", "id", "index", "kind", "name", "publicKey"]);
+  expect(JSON.stringify(change)).not.toContain(words.slice(0, 2).join(" "));
+});
+
+test("imports at an address index and releases the key when saving fails", async () => {
+  const { net } = await recordedNetwork();
+  const phrase = Mnemonic.generate();
+  const expected = net.keys.fromPhrase(phrase, { account: 0, index: 2 });
+  const onSave = vi.fn(async () => { throw new Error("The disk is full."); });
+  render(<WalletActionFlow action={{ kind: "setup", initial: "import" }} net={net} onSave={onSave} onExit={() => {}} />);
+  fireEvent.change(screen.getByLabelText(/^Wallet name/), { target: { value: "Imported" } });
+  fireEvent.change(screen.getByLabelText(/^Recovery phrase/), { target: { value: phrase } });
+  fireEvent.change(screen.getByLabelText(/^Address index/), { target: { value: "2" } });
+  fireEvent.click(screen.getByRole("button", { name: /Save wallet/ }));
+  await screen.findByText("The disk is full.");
+  const saved = (onSave.mock.calls[0] as unknown as [WalletChange])[0];
+  expect(saved).toMatchObject({ kind: "addWallet", wallet: { kind: "phrase", address: expected.address, publicKey: expected.publicKey, index: 2 } });
+  if (saved.kind === "addWallet") expect(accountFor(saved.wallet.id)).toBeUndefined();
+  expect(screen.getByLabelText(/^Recovery phrase/)).toBeTruthy();
+  expected.release();
+});
+
+test("watches only an address of the connected network", async () => {
+  const { net } = await recordedNetwork();
+  const onSave = vi.fn(async (_change: WalletChange) => {});
+  render(<WalletActionFlow action={{ kind: "setup", initial: "watch" }} net={net} onSave={onSave} onExit={() => {}} />);
+  fireEvent.change(screen.getByLabelText(/^Wallet name/), { target: { value: "Watched" } });
+  fireEvent.change(screen.getByLabelText(/^Address(?! index)/), { target: { value: "DEMO-ADDRESS" } });
+  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
+  await screen.findByText(/not an address of the connected network/);
+  expect(onSave).not.toHaveBeenCalled();
+
+  const [address] = recordedAddresses();
+  fireEvent.change(screen.getByLabelText(/^Address(?! index)/), { target: { value: ` ${address} ` } });
+  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
+  await screen.findByText("Address saved.");
+  expect(onSave.mock.calls[0][0]).toMatchObject({ kind: "addWallet", wallet: { kind: "watch", address } });
+});

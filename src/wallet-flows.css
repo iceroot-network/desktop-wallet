@@ -53,3 +53,30 @@
 .profile-appearance-row strong { font-size: 14px; font-weight: 500; }
 .profile-appearance-row small { margin-top: 5px; font-size: 12px; color: var(--muted); }
 .appearance-result-avatar.profile-avatar { width: 96px; height: 96px; border-radius: 28px; margin: 16px; }
+
+.transaction-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
+.transaction-fields li { margin-block: 8px; overflow-wrap: anywhere; }
+/* The lines of what is signed: each one line, without a bullet; a long one (a memo) wraps with its
+   continuation indented, so the end of a line never looks like a line of its own. */
+.signed-lines { list-style: none; padding: 0; }
+.signed-lines li { padding-left: 2em; text-indent: -2em; }
+.flow-facts dt { flex: none; color: var(--muted); }
+.flow-facts dd { min-width: 0; margin: 0; text-align: right; overflow-wrap: anywhere; }
+.flow-facts dd small { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
+
+/* Recovery phrase, shown once to be written down. */
+.phrase-words { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px 16px; margin: 0; padding-left: 28px; }
+.phrase-words li { font-size: 13px; }
+
+/* Vote modes, picks and their reasons. */
+.vote-modes, .vote-manual { display: grid; gap: 10px; border: 0; margin: 0; padding: 0; min-width: 0; }
+.vote-modes legend, .vote-manual legend { margin-bottom: 8px; font-size: 13px; color: var(--muted); }
+.vote-manual { max-height: 320px; overflow-y: auto; }
+.choice { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; line-height: 1.45; text-align: left; cursor: pointer; }
+.choice input { flex: none; width: 15px; height: 15px; margin: 3px 0 0; padding: 0; accent-color: var(--accent); }
+.choice span { flex: 1; min-width: 0; }
+.vote-review { display: grid; gap: 12px; }
+.vote-picks { display: grid; gap: 12px; margin: 0; padding-left: 22px; }
+.vote-picks > li > div { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.vote-picks small { color: var(--muted); }
+.vote-picks ul { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; }

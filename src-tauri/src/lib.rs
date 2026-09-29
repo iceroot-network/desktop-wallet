@@ -1,8 +1,23 @@
+//! The desktop wallet's native side: the profile metadata file and the HTTP plugin.
+//!
+//! Desktop only. `app-state.json` in the app data directory holds profiles, wallet references
+//! (addresses, public keys and address indices), contacts, preferences and each profile's network
+//! setting, validated field by field in both directions, so a stray field such as a phrase is
+//! refused. A wallet with a password has its SDK keystore (the `irks:` text of the SDK's `armor`:
+//! the phrase encrypted by the SDK under that password) in a file of its own under `keystores/` in
+//! the app's local data directory. `save_keystore` checks both ids and the text form and never
+//! replaces a file. No phrase, password or key is written by these commands.
+//!
+//! Elsewhere: the browser wallet keeps the same kind of metadata in its extension storage and its
+//! identity metadata next to the encrypted vault (browser-wallet.md, step 5); the mobile wallet in
+//! its preferences, with the hosted endpoint's token (mobile-wallet.md, step 1.4). Neither needs
+//! this file or these commands.
+
 use std::{
     collections::HashSet,
     fs::{self, File},
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Mutex,
 };
 
@@ -13,6 +28,21 @@ const STATE_FILE_NAME: &str = "app-state.json";
 const MAX_STATE_BYTES: u64 = 1_048_576;
 const LEGACY_PROFILE_ID: &str = "legacy-v1-profile";
 const LEGACY_CREATED_AT: &str = "1970-01-01T00:00:00.000Z";
+/// The only relay a profile may name: the one `capabilities/main.json` lets the HTTP plugin reach
+/// (`DEVNET_RELAY` in `src/network.ts`). A new relay is added in all three places.
+const DEVNET_RELAY: &str = "http://127.0.0.1:6003/api";
+/// The largest address index of a derivation path: 2^31 - 1.
+const MAX_ADDRESS_INDEX: u32 = 2_147_483_647;
+/// A kept vote selection is about 3 KB for 53 picks (`src/voteModes.ts`).
+const MAX_SELECTION_BYTES: usize = 16_384;
+/// A public key in lowercase hex: 66 digits on today's devnet, larger for later key schemes.
+const MAX_PUBLIC_KEY_CHARS: usize = 4_096;
+const KEYSTORE_DIR_NAME: &str = "keystores";
+/// The SDK keystore's text form: `irks:` and unpadded base64url.
+const KEYSTORE_PREFIX: &str = "irks:";
+/// The longest keystore text accepted, as `MAX_KEYSTORE_CHARS` in `src/keystores.ts` (a test checks
+/// the two agree). The SDK publishes no maximum; `src/keys.test.ts` checks a 24-word keystore fits.
+const MAX_KEYSTORE_CHARS: usize = 1_024;
 
 struct PersistenceLock(Mutex<()>);
 
@@ -24,16 +54,40 @@ enum Currency {
     Eur,
 }
 
+/// The network a profile connects to (`NetworkSetting` in `src/network.ts`). Files written by the
+/// preview hold "mainnet" or "testnet", a preference that connected nowhere; they load as the
+/// devnet setting and are never written again.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+enum Network {
+    Devnet(NetworkSetting),
+    Legacy(LegacyNetwork),
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Network {
+enum LegacyNetwork {
     Mainnet,
     Testnet,
 }
 
+/// A devnet: its relay and, after the first contact, its pinned identity (public, not a secret).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct NetworkSetting {
+    kind: String,
+    relay: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nethash: Option<String>,
+}
+
 impl Default for Network {
     fn default() -> Self {
-        Self::Mainnet
+        Self::Devnet(NetworkSetting {
+            kind: "devnet".into(),
+            relay: DEVNET_RELAY.into(),
+            nethash: None,
+        })
     }
 }
 
@@ -50,9 +104,13 @@ impl Default for Theme {
     }
 }
 
+/// `Phrase`: a signing wallet whose key comes from its recovery phrase: from its keystore and
+/// password when it has one (`save_keystore`), otherwise from the phrase entered each session.
+/// `Watch`: an address only. `Workspace`: an entry of the preview, with no key and no address.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum WalletKind {
+    Phrase,
     Workspace,
     Watch,
 }
@@ -65,6 +123,16 @@ struct WalletReference {
     kind: WalletKind,
     address: String,
     created_at: String,
+    /// `Phrase` wallets: the address index within the phrase, at account 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    index: Option<u32>,
+    /// `Phrase` wallets: the public key as lowercase hex, public like the address. Drafts are built
+    /// from it with no key open (`senderOf` in `src/session.ts`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    public_key: Option<String>,
+    /// `Phrase` wallets: the last vote selection signed, as `src/voteModes.ts` keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -120,7 +188,7 @@ struct LegacyAppState {
     version: u8,
     #[serde(default)]
     profile_name: Option<String>,
-    #[serde(default)]
+    #[serde(default = "legacy_network")]
     network: Network,
     #[serde(default)]
     theme: Theme,
@@ -129,6 +197,10 @@ struct LegacyAppState {
     selected_wallet_id: Option<String>,
     profiles: Vec<WalletReference>,
     contacts: Vec<Contact>,
+}
+
+fn legacy_network() -> Network {
+    Network::Legacy(LegacyNetwork::Mainnet)
 }
 
 #[derive(Deserialize)]
@@ -171,10 +243,42 @@ fn validate_text(value: &str, max_chars: usize, allow_empty: bool, multiline: bo
         .all(|c| !c.is_control() || (multiline && (c == '\n' || c == '\t')))
 }
 
+fn validate_public_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() % 2 == 0
+        && key.len() <= MAX_PUBLIC_KEY_CHARS
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 fn validate_address(address: &str) -> bool {
     !address.is_empty()
         && address.len() <= 256
         && !address.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// The devnet setting with the allowed relay and, when pinned, a lowercase 64-digit network hash.
+/// A preview preference ("mainnet" or "testnet") is converted when the file is read, so it is
+/// never valid in the state that is saved.
+///
+/// Desktop only: the relay must be `DEVNET_RELAY`, the one the HTTP permission allows. A mobile
+/// wallet checks against its hosted HTTPS endpoint instead (mobile-wallet.md, step 1.4); keeping
+/// this local relay there would lock it to an address a phone cannot reach.
+fn validate_network(network: &Network) -> bool {
+    match network {
+        Network::Devnet(setting) => {
+            setting.kind == "devnet"
+                && setting.relay == DEVNET_RELAY
+                && setting.nethash.as_ref().is_none_or(|hash| {
+                    hash.len() == 64
+                        && hash
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                })
+        }
+        Network::Legacy(_) => false,
+    }
 }
 
 fn validate_references(
@@ -196,12 +300,29 @@ fn validate_references(
         {
             return Err("A wallet reference has invalid metadata.".into());
         }
+        let signing_fields =
+            wallet.index.is_some() || wallet.public_key.is_some() || wallet.selection.is_some();
         match wallet.kind {
-            WalletKind::Workspace if !wallet.address.is_empty() => {
-                return Err("A local workspace cannot have a chain address yet.".into());
+            WalletKind::Phrase => {
+                if !validate_address(&wallet.address)
+                    || wallet.index.is_some_and(|index| index > MAX_ADDRESS_INDEX)
+                    || wallet
+                        .public_key
+                        .as_ref()
+                        .is_some_and(|key| !validate_public_key(key))
+                    || wallet
+                        .selection
+                        .as_ref()
+                        .is_some_and(|selection| selection.len() > MAX_SELECTION_BYTES)
+                {
+                    return Err("A signing wallet has an invalid address or index.".into());
+                }
             }
-            WalletKind::Watch if !validate_address(&wallet.address) => {
+            WalletKind::Watch if !validate_address(&wallet.address) || signing_fields => {
                 return Err("A watch-only reference has an invalid address.".into());
+            }
+            WalletKind::Workspace if !wallet.address.is_empty() || signing_fields => {
+                return Err("A local workspace cannot have a chain address.".into());
             }
             _ => {}
         }
@@ -236,6 +357,9 @@ fn validate_state(state: &AppState) -> Result<(), String> {
     }
     let mut profile_ids = HashSet::new();
     for profile in &state.user_profiles {
+        if !validate_network(&profile.network) {
+            return Err("A user profile has invalid network settings.".into());
+        }
         if !validate_id(&profile.id) || !profile_ids.insert(profile.id.as_str()) {
             return Err("A user profile has an invalid or duplicate ID.".into());
         }
@@ -273,7 +397,7 @@ fn migrate_legacy(legacy: LegacyAppState) -> Result<AppState, String> {
     let should_import = legacy.profile_name.is_some()
         || !legacy.profiles.is_empty()
         || !legacy.contacts.is_empty()
-        || legacy.network != Network::Mainnet
+        || legacy.network != Network::Legacy(LegacyNetwork::Mainnet)
         || legacy.currency != Currency::Usd
         || legacy.hide_balances;
     let user_profiles = if should_import {
@@ -291,7 +415,7 @@ fn migrate_legacy(legacy: LegacyAppState) -> Result<AppState, String> {
             background_id: default_background(),
             background_motion: false,
             created_at,
-            network: legacy.network,
+            network: Network::default(),
             currency: legacy.currency,
             hide_balances: legacy.hide_balances,
             selected_wallet_id: legacy.selected_wallet_id,
@@ -320,8 +444,13 @@ fn decode_state(data: &[u8]) -> Result<AppState, String> {
             migrate_legacy(legacy)
         }
         2 => {
-            let state: AppState = serde_json::from_slice(data)
+            let mut state: AppState = serde_json::from_slice(data)
                 .map_err(|error| format!("Wallet metadata is invalid: {error}"))?;
+            for profile in &mut state.user_profiles {
+                if matches!(profile.network, Network::Legacy(_)) {
+                    profile.network = Network::default();
+                }
+            }
             validate_state(&state)?;
             Ok(state)
         }
@@ -401,11 +530,215 @@ fn save_app_state(
     Ok(state)
 }
 
+fn validate_keystore_text(text: &str) -> bool {
+    text.len() <= MAX_KEYSTORE_CHARS
+        && text.strip_prefix(KEYSTORE_PREFIX).is_some_and(|body| {
+            !body.is_empty()
+                && body
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        })
+}
+
+/// An id as lowercase hex: a file name that no case-insensitive file system can fold onto
+/// another id's, and that is never a reserved Windows name such as `CON`.
+fn hex_name(id: &str) -> String {
+    id.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The operating system's reason alone. tempfile adds the file's path to its errors, and a keystore
+/// error is shown to the holder as it is, so no path goes with it.
+fn io_reason(error: &std::io::Error) -> std::io::Error {
+    error
+        .raw_os_error()
+        .map_or_else(|| std::io::Error::from(error.kind()), std::io::Error::from_raw_os_error)
+}
+
+/// `keystores/p-<profile>/w-<wallet>.irks`, both ids in hex. Both ids pass `validate_id` first, so
+/// every path stays inside the keystore directory.
+fn keystore_path(root: &Path, profile_id: &str, wallet_id: &str) -> Result<PathBuf, String> {
+    if !validate_id(profile_id) || !validate_id(wallet_id) {
+        return Err("A keystore reference has an invalid ID.".into());
+    }
+    Ok(profile_keystore_dir(root, profile_id)?.join(format!("w-{}.irks", hex_name(wallet_id))))
+}
+
+fn profile_keystore_dir(root: &Path, profile_id: &str) -> Result<PathBuf, String> {
+    if !validate_id(profile_id) {
+        return Err("A keystore reference has an invalid ID.".into());
+    }
+    Ok(root
+        .join(KEYSTORE_DIR_NAME)
+        .join(format!("p-{}", hex_name(profile_id))))
+}
+
+/// Creates `dir` and any missing parent. On Unix they are readable by their owner only: with the
+/// default mode, other local users could list which profiles keep keystores, and how many.
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(dir)
+    }
+}
+
+fn write_keystore(root: &Path, profile_id: &str, wallet_id: &str, text: &str) -> Result<(), String> {
+    if !validate_keystore_text(text) {
+        return Err("This is not a wallet keystore.".into());
+    }
+    let path = keystore_path(root, profile_id, wallet_id)?;
+    let dir = path.parent().ok_or("Could not find the keystore directory.")?;
+    create_private_dir(dir)
+        .map_err(|error| format!("Could not create the keystore directory: {error}"))?;
+    // A temporary file in the same directory; tempfile creates it readable by its owner only on Unix.
+    let mut temp = tempfile::NamedTempFile::new_in(dir)
+        .map_err(|error| format!("Could not stage the keystore: {}", io_reason(&error)))?;
+    temp.write_all(text.as_bytes())
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|error| format!("Could not write the keystore: {}", io_reason(&error)))?;
+    // A wallet id has one keystore for its life: an existing file is never replaced. One that
+    // already holds exactly this text is the same keystore, saved by an earlier try whose wallet
+    // metadata could not be saved; the staged copy is dropped.
+    if let Err(error) = temp.persist_noclobber(&path) {
+        let same = error.error.kind() == std::io::ErrorKind::AlreadyExists
+            && fs::read(&path).is_ok_and(|existing| existing == text.as_bytes());
+        if !same {
+            return Err(format!(
+                "Could not save the keystore: {}",
+                io_reason(&error.error)
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_keystore(root: &Path, profile_id: &str, wallet_id: &str) -> Result<Option<String>, String> {
+    let path = keystore_path(root, profile_id, wallet_id)?;
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Could not open the keystore: {error}")),
+    };
+    let mut data = Vec::new();
+    file.take(MAX_KEYSTORE_CHARS as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|error| format!("Could not read the keystore: {error}"))?;
+    let text = String::from_utf8(data).map_err(|_| "The stored keystore could not be read.".to_string())?;
+    if !validate_keystore_text(&text) {
+        return Err("The stored keystore could not be read.".into());
+    }
+    Ok(Some(text))
+}
+
+/// A file or folder that is already gone is not an error.
+fn removed(result: std::io::Result<()>) -> Result<(), String> {
+    match result {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("Could not remove the keystore: {error}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn delete_keystore(root: &Path, profile_id: &str, wallet_id: &str) -> Result<(), String> {
+    removed(fs::remove_file(keystore_path(root, profile_id, wallet_id)?))
+}
+
+fn delete_profile_keystores(root: &Path, profile_id: &str) -> Result<(), String> {
+    removed(fs::remove_dir_all(profile_keystore_dir(root, profile_id)?))
+}
+
+fn delete_all_keystores(root: &Path) -> Result<(), String> {
+    removed(fs::remove_dir_all(root.join(KEYSTORE_DIR_NAME)))
+}
+
+/// The local, non-roaming app data directory: a keystore never travels with a roaming profile.
+fn keystore_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map_err(|error| format!("Could not find local app data: {error}"))
+}
+
+fn keystore_guard(lock: &PersistenceLock) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+    lock.0.lock().map_err(|_| "Wallet metadata is busy.".to_string())
+}
+
+#[tauri::command]
+fn save_keystore(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+    profile_id: String,
+    wallet_id: String,
+    keystore: String,
+) -> Result<(), String> {
+    let _guard = keystore_guard(&lock)?;
+    write_keystore(&keystore_root(&app)?, &profile_id, &wallet_id, &keystore)
+}
+
+#[tauri::command]
+fn load_keystore(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+    profile_id: String,
+    wallet_id: String,
+) -> Result<Option<String>, String> {
+    let _guard = keystore_guard(&lock)?;
+    read_keystore(&keystore_root(&app)?, &profile_id, &wallet_id)
+}
+
+#[tauri::command]
+fn remove_keystore(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+    profile_id: String,
+    wallet_id: String,
+) -> Result<(), String> {
+    let _guard = keystore_guard(&lock)?;
+    delete_keystore(&keystore_root(&app)?, &profile_id, &wallet_id)
+}
+
+#[tauri::command]
+fn remove_profile_keystores(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+    profile_id: String,
+) -> Result<(), String> {
+    let _guard = keystore_guard(&lock)?;
+    delete_profile_keystores(&keystore_root(&app)?, &profile_id)
+}
+
+#[tauri::command]
+fn remove_all_keystores(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+) -> Result<(), String> {
+    let _guard = keystore_guard(&lock)?;
+    delete_all_keystores(&keystore_root(&app)?)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Node requests of the SDK (`src/network.ts`), limited to the URLs that
+        // `capabilities/main.json` allows. Desktop only: the browser wallet uses the page's fetch.
+        .plugin(tauri_plugin_http::init())
         .manage(PersistenceLock(Mutex::new(())))
-        .invoke_handler(tauri::generate_handler![load_app_state, save_app_state])
+        .invoke_handler(tauri::generate_handler![
+            load_app_state,
+            save_app_state,
+            save_keystore,
+            load_keystore,
+            remove_keystore,
+            remove_profile_keystores,
+            remove_all_keystores
+        ])
         .run(tauri::generate_context!())
         .expect("error while running IceRoot Wallet");
 }
@@ -421,6 +754,22 @@ mod tests {
             kind: WalletKind::Workspace,
             address: String::new(),
             created_at: "2026-09-25T00:00:00.000Z".into(),
+            index: None,
+            public_key: None,
+            selection: None,
+        }
+    }
+
+    fn phrase_wallet(id: &str) -> WalletReference {
+        WalletReference {
+            id: id.into(),
+            name: "Signing".into(),
+            kind: WalletKind::Phrase,
+            address: "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn".into(),
+            created_at: "2026-09-25T00:00:00.000Z".into(),
+            index: Some(1),
+            public_key: Some(format!("02{}", "ab".repeat(32))),
+            selection: Some(r#"{"mode":"diversity","height":"80","entries":[]}"#.into()),
         }
     }
 
@@ -432,12 +781,133 @@ mod tests {
             background_id: default_background(),
             background_motion: false,
             created_at: "2026-09-25T00:00:00.000Z".into(),
-            network: Network::Mainnet,
+            network: Network::default(),
             currency: Currency::Usd,
             hide_balances: false,
             selected_wallet_id: None,
             wallets: Vec::new(),
             contacts: Vec::new(),
+        }
+    }
+
+    fn devnet(nethash: Option<&str>) -> Network {
+        Network::Devnet(NetworkSetting {
+            kind: "devnet".into(),
+            relay: DEVNET_RELAY.into(),
+            nethash: nethash.map(String::from),
+        })
+    }
+
+    #[test]
+    fn devnet_settings_and_signing_references_round_trip() {
+        let mut profile = user_profile("p1");
+        profile.network = devnet(Some(&"ab".repeat(32)));
+        profile.wallets.push(phrase_wallet("w1"));
+        let state = AppState {
+            user_profiles: vec![profile],
+            ..AppState::default()
+        };
+        let loaded = decode_state(&serde_json::to_vec(&state).unwrap()).unwrap();
+        let wallet = &loaded.user_profiles[0].wallets[0];
+        assert_eq!(loaded.user_profiles[0].network, state.user_profiles[0].network);
+        assert!(matches!(wallet.kind, WalletKind::Phrase));
+        assert_eq!(wallet.index, Some(1));
+        assert_eq!(wallet.address, "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn");
+        assert_eq!(wallet.public_key, state.user_profiles[0].wallets[0].public_key);
+        assert_eq!(wallet.selection, state.user_profiles[0].wallets[0].selection);
+    }
+
+    #[test]
+    fn invalid_devnet_settings_and_unknown_network_fields_are_refused() {
+        let other_relay = Network::Devnet(NetworkSetting {
+            kind: "devnet".into(),
+            relay: "http://203.0.113.1:6003/api".into(),
+            nethash: None,
+        });
+        let short_hash = devnet(Some("ab"));
+        let uppercase_hash = devnet(Some(&"AB".repeat(32)));
+        for network in [other_relay, short_hash, uppercase_hash] {
+            let mut profile = user_profile("p1");
+            profile.network = network;
+            let state = AppState {
+                user_profiles: vec![profile],
+                ..AppState::default()
+            };
+            assert!(validate_state(&state).is_err());
+        }
+        let state = AppState {
+            user_profiles: vec![user_profile("p1")],
+            ..AppState::default()
+        };
+        let mut raw = serde_json::to_value(&state).unwrap();
+        raw["userProfiles"][0]["network"]["phrase"] = serde_json::json!("never save");
+        assert!(decode_state(&serde_json::to_vec(&raw).unwrap()).is_err());
+    }
+
+    #[test]
+    fn preview_network_preference_loads_as_devnet_and_is_never_saved() {
+        let mut profile = user_profile("p1");
+        profile.network = Network::Legacy(LegacyNetwork::Testnet);
+        let state = AppState {
+            user_profiles: vec![profile],
+            ..AppState::default()
+        };
+        assert!(validate_state(&state).is_err());
+        let loaded = decode_state(&serde_json::to_vec(&state).unwrap()).unwrap();
+        assert_eq!(loaded.user_profiles[0].network, Network::default());
+    }
+
+    #[test]
+    fn each_wallet_kind_keeps_only_its_own_fields() {
+        let cases = [
+            // A signing wallet needs an address.
+            WalletReference {
+                address: String::new(),
+                ..phrase_wallet("w1")
+            },
+            // Past the largest hardened index.
+            WalletReference {
+                index: Some(MAX_ADDRESS_INDEX + 1),
+                ..phrase_wallet("w1")
+            },
+            // A public key is lowercase hex.
+            WalletReference {
+                public_key: Some(format!("02{}", "AB".repeat(32))),
+                ..phrase_wallet("w1")
+            },
+            // A kept selection is small; a whole serialized selection is not kept.
+            WalletReference {
+                selection: Some("x".repeat(MAX_SELECTION_BYTES + 1)),
+                ..phrase_wallet("w1")
+            },
+            // A watch-only address has no index.
+            WalletReference {
+                kind: WalletKind::Watch,
+                public_key: None,
+                selection: None,
+                ..phrase_wallet("w1")
+            },
+            // Nor a public key.
+            WalletReference {
+                kind: WalletKind::Watch,
+                index: None,
+                selection: None,
+                ..phrase_wallet("w1")
+            },
+            // A preview entry has no address.
+            WalletReference {
+                address: "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn".into(),
+                ..workspace("w1")
+            },
+        ];
+        for wallet in cases {
+            let mut profile = user_profile("p1");
+            profile.wallets.push(wallet);
+            let state = AppState {
+                user_profiles: vec![profile],
+                ..AppState::default()
+            };
+            assert!(validate_state(&state).is_err());
         }
     }
 
@@ -459,10 +929,10 @@ mod tests {
     }
 
     #[test]
-    fn rejects_chain_address_on_local_workspace() {
+    fn rejects_malformed_wallet_reference() {
         let mut profile = user_profile("p1");
-        let mut wallet = workspace("w1");
-        wallet.address = "ice1unsafe".into();
+        let mut wallet = phrase_wallet("w1");
+        wallet.address = "not an address".into();
         profile.wallets.push(wallet);
         let state = AppState {
             user_profiles: vec![profile],
@@ -487,7 +957,7 @@ mod tests {
         assert_eq!(profile.background_id.as_deref(), Some("roots"));
         assert!(!profile.background_motion);
         assert_eq!(profile.created_at, "2026-09-20T00:00:00.000Z");
-        assert_eq!(profile.network, Network::Testnet);
+        assert_eq!(profile.network, Network::default());
         assert_eq!(profile.currency, Currency::Eur);
         assert!(profile.hide_balances);
         assert_eq!(profile.selected_wallet_id.as_deref(), Some("w1"));
@@ -559,7 +1029,7 @@ mod tests {
         assert_eq!(profile.avatar_id, None);
         assert_eq!(profile.background_id.as_deref(), Some("roots"));
         assert!(!profile.background_motion);
-        assert_eq!(profile.network, Network::Testnet);
+        assert_eq!(profile.network, Network::default());
         assert_eq!(profile.currency, Currency::Eur);
         assert!(profile.hide_balances);
         assert_eq!(profile.selected_wallet_id.as_deref(), Some("w1"));
@@ -625,5 +1095,137 @@ mod tests {
         let decoded = decode_state(&serde_json::to_vec(&state).unwrap()).expect("nullable appearance");
         assert!(decoded.user_profiles[0].avatar_id.is_none());
         assert!(decoded.user_profiles[0].background_id.is_none());
+    }
+
+    /// The text form's shape only; the SDK's own round trip is tested in `src/keys.test.ts`.
+    fn keystore_text(fill: &str) -> String {
+        format!("irks:{}", fill.repeat(20))
+    }
+
+    #[test]
+    fn a_keystore_round_trips_and_is_never_overwritten() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let first = keystore_text("Ab-_09");
+        write_keystore(root.path(), "p1", "w1", &first).expect("first write");
+        assert_eq!(read_keystore(root.path(), "p1", "w1").expect("read"), Some(first.clone()));
+        assert!(write_keystore(root.path(), "p1", "w1", &keystore_text("Zz")).is_err());
+        assert_eq!(read_keystore(root.path(), "p1", "w1").expect("read again"), Some(first));
+        assert_eq!(read_keystore(root.path(), "p1", "w2").expect("missing"), None);
+    }
+
+    #[test]
+    fn saving_the_text_a_keystore_already_holds_succeeds() {
+        // Another try after a failed wallet save may find the keystore its first try left.
+        let root = tempfile::tempdir().expect("temporary directory");
+        let text = keystore_text("Ab-_09");
+        write_keystore(root.path(), "p1", "w1", &text).expect("first write");
+        write_keystore(root.path(), "p1", "w1", &text).expect("the same text again");
+        assert_eq!(
+            read_keystore(root.path(), "p1", "w1").expect("read"),
+            Some(text)
+        );
+        let dir = keystore_path(root.path(), "p1", "w1")
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        assert_eq!(
+            fs::read_dir(dir).unwrap().count(),
+            1,
+            "a staged file was left behind"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keystore_directories_are_readable_by_their_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("temporary directory");
+        write_keystore(root.path(), "p1", "w1", &keystore_text("Aa")).expect("write");
+        let path = keystore_path(root.path(), "p1", "w1").unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600, "keystore file");
+        assert_eq!(
+            mode(path.parent().unwrap()),
+            0o700,
+            "profile keystore directory"
+        );
+        assert_eq!(
+            mode(&root.path().join(KEYSTORE_DIR_NAME)),
+            0o700,
+            "keystore directory"
+        );
+    }
+
+    #[test]
+    fn keystore_text_must_be_the_sdk_text_form() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let long = format!("irks:{}", "a".repeat(MAX_KEYSTORE_CHARS));
+        for text in ["", "irks:", "IRKS:abc", "irks:abc=", "irks:a b", "irks:é", "abandon ability able", long.as_str()] {
+            assert!(write_keystore(root.path(), "p1", "w1", text).is_err(), "accepted {text:?}");
+        }
+        assert!(!root.path().join(KEYSTORE_DIR_NAME).exists(), "a refused keystore created files");
+    }
+
+    #[test]
+    fn keystore_ids_never_leave_the_keystore_directory() {
+        let root = Path::new("root");
+        let too_long = "a".repeat(81);
+        for id in ["../p", "a/b", "a\\b", "", "a.b", too_long.as_str()] {
+            assert!(keystore_path(root, id, "w1").is_err(), "accepted profile {id:?}");
+            assert!(keystore_path(root, "p1", id).is_err(), "accepted wallet {id:?}");
+        }
+        let path = keystore_path(root, "CON", "w1").expect("valid ids");
+        assert_eq!(path, root.join(KEYSTORE_DIR_NAME).join("p-434f4e").join("w-7731.irks"));
+    }
+
+    #[test]
+    fn ids_that_differ_only_in_case_keep_separate_keystores() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        write_keystore(root.path(), "p1", "Wallet", &keystore_text("Aa")).expect("upper");
+        write_keystore(root.path(), "p1", "wallet", &keystore_text("Bb")).expect("lower");
+        assert_eq!(read_keystore(root.path(), "p1", "Wallet").unwrap(), Some(keystore_text("Aa")));
+        assert_eq!(read_keystore(root.path(), "p1", "wallet").unwrap(), Some(keystore_text("Bb")));
+    }
+
+    #[test]
+    fn a_planted_oversized_or_foreign_file_is_refused_on_read() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let path = keystore_path(root.path(), "p1", "w1").unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, format!("irks:{}", "a".repeat(2_048))).unwrap();
+        assert!(read_keystore(root.path(), "p1", "w1").is_err());
+        fs::write(&path, r#"{"phrase":"abandon ability able"}"#).unwrap();
+        assert!(read_keystore(root.path(), "p1", "w1").is_err());
+    }
+
+    #[test]
+    fn a_keystore_error_keeps_the_reason_and_drops_the_path() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let missing = root.path().join("no-such-directory");
+        let error = tempfile::NamedTempFile::new_in(&missing).expect_err("no directory to stage in");
+        // tempfile names the path; the reason alone does not.
+        assert!(error.to_string().contains("no-such-directory"));
+        let reason = io_reason(&error).to_string();
+        assert!(!reason.contains("no-such-directory"));
+        assert_eq!(io_reason(&error).kind(), error.kind());
+        assert!(!reason.is_empty());
+    }
+
+    #[test]
+    fn removing_a_profile_removes_only_its_keystores() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        write_keystore(root.path(), "p1", "w1", &keystore_text("Aa")).unwrap();
+        write_keystore(root.path(), "p2", "w1", &keystore_text("Bb")).unwrap();
+        delete_profile_keystores(root.path(), "p1").expect("remove p1");
+        assert_eq!(read_keystore(root.path(), "p1", "w1").unwrap(), None);
+        assert_eq!(read_keystore(root.path(), "p2", "w1").unwrap(), Some(keystore_text("Bb")));
+        delete_profile_keystores(root.path(), "p1").expect("removing again is fine");
+        delete_keystore(root.path(), "p2", "w1").expect("remove one");
+        assert_eq!(read_keystore(root.path(), "p2", "w1").unwrap(), None);
+        delete_keystore(root.path(), "p2", "w1").expect("removing a missing keystore is fine");
+        delete_all_keystores(root.path()).expect("remove all");
+        assert!(!root.path().join(KEYSTORE_DIR_NAME).exists());
+        delete_all_keystores(root.path()).expect("removing all again is fine");
     }
 }

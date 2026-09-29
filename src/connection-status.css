@@ -1,0 +1,68 @@
+/* Connection status: a chip in the topbar and its detail page. */
+[data-tone] { --connection-icon: var(--connection-tone); }
+[data-tone="positive"] { --connection-tone: var(--ir-color-success); }
+[data-tone="progress"] { --connection-tone: var(--ir-color-accent-text); }
+[data-tone="warning"] { --connection-tone: var(--ir-color-warning); }
+[data-tone="neutral"] { --connection-tone: var(--ir-color-faint); }
+[data-tone="danger"] { --connection-tone: var(--ir-color-danger); }
+[data-tone="demo"] { --connection-tone: var(--ir-color-muted); --connection-icon: var(--ir-color-accent); }
+
+.connection-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.connection-chip { position: relative; isolation: isolate; display: inline-flex; align-items: center; gap: 7px; min-height: 28px; padding: 0 11px 0 10px; border: 0; border-radius: var(--ir-radius-pill); background: transparent; color: var(--connection-tone); font-size: 12px; font-weight: 500; white-space: nowrap; }
+/* currentColor tints the chip in the state's colour without color-mix, which the safari14 build target lacks. */
+.connection-chip::before, .connection-chip::after { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; }
+.connection-chip::before { background: currentColor; opacity: .1; }
+.connection-chip::after { border: 1px solid currentColor; opacity: .3; }
+.connection-chip:hover::before { opacity: .17; }
+.connection-chip[data-tone="demo"]::before { background: var(--ir-color-accent-soft); opacity: 1; }
+.connection-chip[data-tone="demo"]::after { border-color: var(--ir-color-accent-border); opacity: 1; }
+.connection-chip[data-tone="demo"]:hover::before { background: var(--ir-color-hover); }
+.connection-icon { flex: none; color: var(--connection-icon); }
+.connection-dot { position: relative; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--connection-icon); }
+.connection-dot.is-pulsing::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: inherit; animation: connection-pulse 1.8s ease-out infinite; }
+.connection-icon.is-turning { animation: connection-turn 1s linear infinite; }
+.connection-icon.is-turning-slow { animation: connection-turn 2.6s linear infinite; }
+.connection-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+.connection-block { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font: 500 11px/1.4 var(--mono); white-space: nowrap; }
+.dev-tag { padding: 2px 5px; border: 1px solid var(--ir-color-accent-border); border-radius: var(--ir-radius-small); background: var(--ir-color-accent-soft); color: var(--ir-color-accent-text); font: 500 10px/1 var(--mono); }
+
+.connection-mock { display: inline-flex; align-items: center; gap: 6px; color: var(--ir-color-warning); font: 500 10px/1 var(--mono); }
+.connection-mock select { height: 28px; padding: 0 8px; border-radius: 8px; font-size: 11px; }
+
+.connection-page { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: 20px; align-items: start; }
+.connection-summary { padding: 28px 26px 12px; }
+.connection-art { display: grid; place-items: center; width: 64px; height: 64px; margin-bottom: 22px; border: 1px solid var(--border); border-radius: var(--ir-radius-card); background: var(--surface-low); color: var(--connection-icon); }
+.connection-art .connection-dot { width: 16px; height: 16px; }
+.connection-summary h2 { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--connection-tone); font-size: 24px; font-weight: 500; letter-spacing: -.03em; }
+.connection-mock-tag { color: var(--ir-color-warning); font: 500 11px/1 var(--mono); letter-spacing: 0; }
+.connection-meaning { margin: 9px 0 0; color: var(--text); font-size: 14px; line-height: 1.55; }
+.connection-action { margin: 5px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.connection-facts { margin: 22px 0 0; padding: 0; }
+.connection-facts > div { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 14px 0; border-top: 1px solid var(--line); }
+.connection-facts dt { flex: none; color: var(--muted); font-size: 12px; }
+.connection-facts dd { min-width: 0; margin: 0; font-size: 13px; font-weight: 500; text-align: right; overflow-wrap: anywhere; }
+.connection-facts code { font: 500 12px/1.5 var(--mono); }
+.connection-guide { margin: 0; padding: 0 24px 12px; list-style: none; }
+.connection-guide li { display: flex; align-items: center; gap: 14px; min-height: 60px; padding: 10px 0; border-top: 1px solid var(--line); }
+.connection-guide li:first-child { border-top: 0; }
+.connection-guide strong, .connection-guide small { display: block; }
+.connection-guide strong { font-size: 13px; font-weight: 500; }
+.connection-guide small { margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.connection-mark { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border: 1px solid var(--border); border-radius: var(--ir-radius-control); background: var(--surface-low); color: var(--connection-icon); }
+.connection-mark .connection-dot { width: 9px; height: 9px; }
+
+@keyframes connection-pulse { from { transform: scale(1); opacity: .6; } to { transform: scale(2.6); opacity: 0; } }
+@keyframes connection-turn { to { transform: rotate(360deg); } }
+
+@media (max-width: 1050px) {
+  .connection-page { grid-template-columns: 1fr; }
+}
+@media (max-width: 650px) {
+  .connection-row .connection-block { display: none; }
+}
+/* Forced colours drop backgrounds and keep opacity, so the dot and the chip outline need system colours. */
+@media (forced-colors: active) {
+  .connection-dot, .connection-dot.is-pulsing::after { forced-color-adjust: none; background: CanvasText; }
+  .connection-chip::after { opacity: 1; }
+}

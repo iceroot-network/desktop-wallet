@@ -1,0 +1,365 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { NodeUnavailable, type Network } from "@iceroot-network/sdk";
+import App from "./App";
+import { defaultNetwork } from "./network";
+import { formatAmount } from "./walletData";
+import { recordedAddresses, recordedNetwork } from "./test/replay";
+
+// The app opens its network with openNetwork and keeps its state with storage.ts; both are
+// replaced here: the network by the recorded devnet, the state file by a stub.
+const mocks = vi.hoisted(() => ({ open: vi.fn(), load: vi.fn(), save: vi.fn() }));
+vi.mock("./network", async original => ({ ...await original<typeof import("./network")>(), openNetwork: mocks.open }));
+vi.mock("./storage", async original => ({ ...await original<typeof import("./storage")>(), loadAppState: mocks.load, saveAppState: mocks.save }));
+// Keystore files are replaced too, so each test can see which were written or removed, and when.
+const stores = vi.hoisted(() => ({ save: vi.fn(), load: vi.fn(), remove: vi.fn(), removeProfile: vi.fn(), removeAll: vi.fn() }));
+vi.mock("./keystores", async original => ({ ...await original<typeof import("./keystores")>(), saveKeystore: stores.save, loadKeystore: stores.load, removeKeystore: stores.remove, removeProfileKeystores: stores.removeProfile, removeAllKeystores: stores.removeAll }));
+
+let net: Network;
+beforeEach(async () => {
+  ({ net } = await recordedNetwork());
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  const [address] = recordedAddresses();
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" }], contacts: [] }] });
+  mocks.save.mockResolvedValue(undefined);
+  for (const store of Object.values(stores)) store.mockResolvedValue(undefined);
+  stores.load.mockResolvedValue(null);
+});
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+
+test("opens a profile, pins the devnet identity and shows the balance the node reports", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+
+  const [address] = recordedAddresses();
+  const balance = formatAmount(net, (await net.accounts.get(address)).balances[0]?.amount ?? 0n);
+  expect((await screen.findAllByText(balance)).length).toBeGreaterThan(0);
+  // First contact: the node's identity is kept with the profile.
+  expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ userProfiles: [expect.objectContaining({ network: { ...defaultNetwork, nethash: net.chain.nethash } })] }));
+
+  // A watch-only wallet can be read but never signs.
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Send" }));
+  await screen.findByText("Watched cannot send");
+});
+
+test("a node that does not answer shows an error and a retry, never a balance", async () => {
+  mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByText("The network is unavailable. Try again in a moment.");
+  expect(screen.queryByRole("button", { name: /^Connection status: ?Live$/ })).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await screen.findByText("The network is unavailable. Try again in a moment.");
+  expect(mocks.open).toHaveBeenCalledTimes(2);
+});
+
+/** The value of one fact on the Connection page. */
+function fact(label: string): string {
+  return screen.getByText(label, { selector: "dt" }).closest("div")?.querySelector("dd")?.textContent ?? "";
+}
+
+test("the connection chip opens the relay, the pinned identity, the height and the last error", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: /^Connection status: ?Live$/ }));
+
+  await screen.findByRole("heading", { name: "Live" });
+  expect(fact("Relay")).toBe(defaultNetwork.relay);
+  expect(fact("Chain identity")).toBe(net.chain.nethash);
+  // The height of the last read, which the app made through this same network.
+  await vi.waitFor(() => expect(fact("Block height")).toBe(Number(net.height).toLocaleString("en")));
+  expect(fact("Last error")).toBe("None");
+});
+
+test("a failed connection reads as offline, with its error on the connection page", async () => {
+  mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: /^Connection status: ?Offline$/ }));
+
+  await screen.findByRole("heading", { name: "Offline" });
+  expect(fact("Relay")).toBe(defaultNetwork.relay);
+  expect(fact("Chain identity")).toBe("Pinned on first connection");
+  expect(fact("Block height")).toBe("Not read yet");
+  expect(fact("Last error")).toContain("The network is unavailable. Try again in a moment.");
+});
+
+test("a profile without a wallet opens the welcome step, whose import leads to the wallet import", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+  await screen.findByRole("heading", { name: /Welcome to IceRoot, Empty profile/ });
+  expect(screen.getByRole("button", { name: /Import an existing wallet/ })).toHaveProperty("disabled", false);
+
+  fireEvent.click(screen.getByRole("button", { name: /Import an existing wallet/ }));
+  await screen.findByLabelText(/^Recovery phrase/);
+});
+
+test("the inactivity lock stops wallet creation, says so, and saves nothing", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
+    render(<App />);
+    fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+    fireEvent.click(await screen.findByRole("button", { name: /Create a new wallet/ }));
+    await screen.findByRole("heading", { name: /Create a new wallet|Wallet|Recovery phrase/, level: 2 });
+    expect(screen.queryByRole("heading", { name: /Welcome to IceRoot, Empty profile/ })).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1000);
+    await screen.findByRole("heading", { name: /Welcome to IceRoot, Empty profile/ });
+    expect(await screen.findByText(/Wallet creation stopped after five minutes without input/)).toBeTruthy();
+    expect(mocks.save.mock.calls.some(([state]) => state.userProfiles.some((profile: { wallets: unknown[] }) => profile.wallets.length > 0))).toBe(false);
+    expect(stores.save).not.toHaveBeenCalled();
+
+    // Creating again starts over, and the notice goes with the welcome step.
+    fireEvent.click(screen.getByRole("button", { name: /Create a new wallet/ }));
+    await vi.waitFor(() => expect(screen.queryByText(/Wallet creation stopped/)).toBeNull());
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+/** The call order of the first save whose state satisfies `when`. */
+function saveOrder(when: (state: { userProfiles: { id: string; wallets: { id: string }[] }[] }) => boolean): number {
+  const index = mocks.save.mock.calls.findIndex(([state]) => when(state));
+  expect(index).toBeGreaterThanOrEqual(0);
+  return mocks.save.mock.invocationCallOrder[index];
+}
+
+test("removing a wallet removes its keystore before the metadata that names it", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
+  const confirm = (await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!;
+  fireEvent.click(confirm);
+  await screen.findByText("Wallet removed.");
+  expect(stores.remove).toHaveBeenCalledWith("profile", "wallet");
+  expect(stores.remove.mock.invocationCallOrder[0]).toBeLessThan(saveOrder(state => state.userProfiles[0].wallets.length === 0));
+});
+
+test("clearing all data removes every keystore before the empty state is saved", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Clear all data/ }));
+  expect(await screen.findByText(/stored keystores/)).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "Clear local data" }));
+  await vi.waitFor(() => expect(mocks.save.mock.calls.some(([state]) => state.userProfiles.length === 0)).toBe(true));
+  expect(stores.removeAll).toHaveBeenCalledTimes(1);
+  expect(stores.removeAll.mock.invocationCallOrder[0]).toBeLessThan(saveOrder(state => state.userProfiles.length === 0));
+});
+
+test("removing a profile removes its keystores before the profile list is saved", async () => {
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove Test profile" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Remove profile" }));
+  await vi.waitFor(() => expect(mocks.save.mock.calls.some(([state]) => state.userProfiles.length === 0)).toBe(true));
+  expect(stores.removeProfile).toHaveBeenCalledWith("profile");
+  expect(stores.removeProfile.mock.invocationCallOrder[0]).toBeLessThan(saveOrder(state => state.userProfiles.length === 0));
+});
+
+test("a profile whose keystores cannot be removed stays, and the reason is shown as written", async () => {
+  stores.removeProfile.mockRejectedValue(new Error("Could not remove the keystore: The process cannot access the file because it is being used by another process. (os error 32)"));
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove Test profile" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Remove profile" }));
+  await screen.findByText("Could not save the change: Could not remove the keystore: The process cannot access the file because it is being used by another process. (os error 32)");
+  expect(mocks.save.mock.calls.some(([state]) => state.userProfiles.length === 0)).toBe(false);
+  expect(screen.getByText("Test profile")).toBeTruthy();
+});
+
+test("a keystore that cannot be removed leaves the wallet and its metadata in place, and says why", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  const [address] = recordedAddresses();
+  // A wallet with a keystore: one created with a password.
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Main wallet", kind: "phrase", address, publicKey: "02".padEnd(66, "0"), index: 0, createdAt: "2026-01-01" }], contacts: [] }] });
+  stores.remove.mockRejectedValue(new Error("The keystore file is in use."));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Main wallet", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
+  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+  // The removal has run its course once its failure is shown; only then can no save have followed.
+  await screen.findByText("The keystore file is in use.");
+  expect(stores.remove).toHaveBeenCalledExactlyOnceWith("profile", "wallet");
+  expect(mocks.save.mock.calls.some(([state]) => state.userProfiles[0].wallets.length === 0)).toBe(false);
+  expect(screen.queryByText("Wallet removed.")).toBeNull();
+  fireEvent.click(screen.getAllByRole("button", { name: "Cancel" }).find(button => button.closest(".flow-actions"))!);
+  expect(await screen.findByText("Main wallet", { selector: ".wallet-card strong" })).toBeTruthy();
+});
+
+test("a wallet whose keystore went but whose metadata could not be saved is said to open only with its phrase", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  const [address] = recordedAddresses();
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Main wallet", kind: "phrase", address, publicKey: "02".padEnd(66, "0"), index: 0, createdAt: "2026-01-01" }], contacts: [] }] });
+  // The desktop's metadata command rejects with its error text as a plain string, as Tauri does.
+  mocks.save.mockImplementation(async state => {
+    if (state.userProfiles[0].wallets.length === 0) throw "Could not save wallet metadata: Access is denied. (os error 5)";
+  });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Main wallet", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
+  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+
+  const alert = await screen.findByText(/could not be saved/);
+  expect(stores.remove).toHaveBeenCalledExactlyOnceWith("profile", "wallet");
+  // The wallet is still listed, but its password no longer opens it: the holder is told so.
+  expect(alert.textContent).toMatch(/only its recovery phrase opens it/);
+});
+
+const PASSWORD = "correct horse battery";
+const emptyState = () => ({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
+const savedWallets = () => mocks.save.mock.calls.flatMap(([state]) => state.userProfiles.flatMap((profile: { wallets: unknown[] }) => profile.wallets));
+
+/** Opens the empty profile's wallet creation and returns the words its backup step shows. */
+async function startCreate(): Promise<string[]> {
+  fireEvent.click(await screen.findByRole("button", { name: /Create a new wallet/ }));
+  const grid = await screen.findByRole("list", { name: "Recovery phrase" });
+  return within(grid).getAllByRole("listitem").map(item => item.querySelector(".phrase-word")?.textContent ?? "");
+}
+
+/** Confirms the backup, checks the words and fills in the password step. */
+async function reachPassword(words: string[]) {
+  fireEvent.click(screen.getByLabelText(/cannot recover this wallet/));
+  fireEvent.click(screen.getByRole("button", { name: /written it down/ }));
+  const bank = await screen.findByRole("group", { name: "Word bank" });
+  for (const slot of [...document.querySelectorAll(".verify-open .phrase-index")].map(item => Number(item.textContent))) fireEvent.click(within(bank).getByRole("button", { name: words[slot - 1] }));
+  fireEvent.click(screen.getByRole("button", { name: /Verify phrase/ }));
+  await screen.findByRole("heading", { name: "Set a password" });
+  fireEvent.change(screen.getByLabelText(/^Password/, { selector: "input" }), { target: { value: PASSWORD } });
+  fireEvent.change(screen.getByLabelText(/^Confirm password/), { target: { value: PASSWORD } });
+  fireEvent.click(screen.getByLabelText(/If I forget this password/));
+}
+
+test("a new wallet's keystore is saved before the metadata that names it, and never inside it", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue(emptyState());
+  render(<App />);
+  fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+  await reachPassword(await startCreate());
+  expect(stores.save).not.toHaveBeenCalled();
+  expect(savedWallets()).toEqual([]);
+
+  fireEvent.click(screen.getByRole("button", { name: /Create wallet/ }));
+  await screen.findByText("Wallet created", {}, { timeout: 10_000 });
+  expect(stores.save).toHaveBeenCalledOnce();
+  const [profileId, walletId, keystore] = stores.save.mock.calls[0];
+  expect(profileId).toBe("empty");
+  expect(keystore).toMatch(/^irks:/);
+  expect(savedWallets()).toContainEqual(expect.objectContaining({ id: walletId, kind: "phrase", index: 0 }));
+  expect(stores.save.mock.invocationCallOrder[0]).toBeLessThan(saveOrder(state => state.userProfiles[0].wallets.some(wallet => wallet.id === walletId)));
+  expect(mocks.save.mock.calls.some(([state]) => JSON.stringify(state).includes("irks:"))).toBe(false);
+});
+
+test("a failed metadata save removes the new keystore, and saving again completes", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue(emptyState());
+  let refused = false;
+  // The desktop's metadata command rejects with its error text as a plain string, as Tauri does.
+  mocks.save.mockImplementation(async state => {
+    if (!refused && state.userProfiles[0].wallets.length > 0) { refused = true; throw "Could not save wallet metadata: There is not enough space on the disk. (os error 112)"; }
+  });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+  await reachPassword(await startCreate());
+  fireEvent.click(screen.getByRole("button", { name: /Create wallet/ }));
+
+  await screen.findByText("Could not save the wallet.", {}, { timeout: 10_000 });
+  const [, firstId] = stores.save.mock.calls[0];
+  expect(stores.remove).toHaveBeenCalledExactlyOnceWith("empty", firstId);
+  expect(stores.remove.mock.invocationCallOrder[0]).toBeGreaterThan(stores.save.mock.invocationCallOrder[0]);
+
+  fireEvent.click(screen.getByRole("button", { name: /Save wallet/ }));
+  await screen.findByText("Wallet created");
+  expect(stores.save).toHaveBeenCalledTimes(2);
+  const [, secondId, secondKeystore] = stores.save.mock.calls[1];
+  expect(secondId).toBe(firstId);
+  expect(secondKeystore).toBe(stores.save.mock.calls[0][2]);
+  expect(stores.remove).toHaveBeenCalledOnce();
+});
+
+test("a keystore the rollback cannot remove is named in the error, and saving again reuses it under the same wallet", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue(emptyState());
+  let refused = false;
+  mocks.save.mockImplementation(async state => {
+    if (!refused && state.userProfiles[0].wallets.length > 0) { refused = true; throw "Could not save wallet metadata: There is not enough space on the disk. (os error 112)"; }
+  });
+  stores.remove.mockRejectedValueOnce(new Error("Could not remove the keystore: The process cannot access the file because it is being used by another process. (os error 32)"));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+  await reachPassword(await startCreate());
+  fireEvent.click(screen.getByRole("button", { name: /Create wallet/ }));
+
+  // The holder is told that an encrypted copy of the phrase stays on this device.
+  await screen.findByText(/Its keystore could not be removed/, {}, { timeout: 10_000 });
+  const [, firstId, firstKeystore] = stores.save.mock.calls[0];
+  expect(stores.remove).toHaveBeenCalledExactlyOnceWith("empty", firstId);
+
+  fireEvent.click(screen.getByRole("button", { name: /Save wallet/ }));
+  await screen.findByText("Wallet created");
+  // The same keystore under the same id: the file the rollback left is the wallet's own.
+  expect(stores.save.mock.calls).toEqual([["empty", firstId, firstKeystore], ["empty", firstId, firstKeystore]]);
+  expect(new Set(savedWallets().map(wallet => (wallet as { id: string }).id))).toEqual(new Set([firstId]));
+});
+
+test("a keystore that cannot be saved leaves no wallet in the metadata, and saving again completes", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue(emptyState());
+  stores.save.mockRejectedValueOnce(new Error("Could not save the keystore: There is not enough space on the disk. (os error 112)"));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+  await reachPassword(await startCreate());
+  fireEvent.click(screen.getByRole("button", { name: /Create wallet/ }));
+
+  await screen.findByText("Could not save the keystore: There is not enough space on the disk. (os error 112)", {}, { timeout: 10_000 });
+  expect(savedWallets()).toEqual([]);
+  // Nothing was written, so nothing is rolled back.
+  expect(stores.remove).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /Save wallet/ }));
+  await screen.findByText("Wallet created");
+  expect(stores.save).toHaveBeenCalledTimes(2);
+  // Every later save names the one wallet whose keystore was saved.
+  expect(new Set(savedWallets().map(wallet => (wallet as { id: string }).id))).toEqual(new Set([stores.save.mock.calls[1][1]]));
+});
+
+test("clearing all data stops with everything in place when the keystores cannot be removed", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  stores.removeAll.mockRejectedValue(new Error("Could not remove the keystore: The process cannot access the file because it is being used by another process. (os error 32)"));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Clear all data/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Clear local data" }));
+  await screen.findByText("Could not remove the keystore: The process cannot access the file because it is being used by another process. (os error 32)");
+  expect(mocks.save.mock.calls.some(([state]) => state.userProfiles.length === 0)).toBe(false);
+});
+
+test("cancelling on the password step returns to the welcome step with nothing written", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue(emptyState());
+  render(<App />);
+  fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+  const words = await startCreate();
+  await reachPassword(words);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await screen.findByRole("heading", { name: /Welcome to IceRoot, Empty profile/ });
+
+  expect(await startCreate()).not.toEqual(words);
+  expect(stores.save).not.toHaveBeenCalled();
+  expect(savedWallets()).toEqual([]);
+});

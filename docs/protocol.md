@@ -1,10 +1,10 @@
 ## Protocol
 
-This section lists the specified IceRoot Network rules the planned full wallet relies on. It does not describe features implemented in this preview. Heartwood Core, the production Rust node, is in development. A reference devnet runs; the public testnet has not launched and mainnet is not live. Where a rule is fixed but its exact byte encoding, identifier or endpoint is not given here, that detail will be published in the Heartwood Core specification; the wallet takes such details from that specification and from the node, not from constants in this document.
+This section lists the specified IceRoot Network rules the planned full wallet relies on. It describes the future IceRoot network, not the current devnet. The wallet reads the connected network's rules through the SDK. Heartwood Core, the production Rust node, is in development. A reference devnet runs; the public testnet has not launched and mainnet is not live. Where a rule is fixed but its exact byte encoding, identifier or endpoint is not given here, that detail will be published in the Heartwood Core specification; the wallet takes such details from that specification and from the node, not from constants in this document.
 
 ### Network and token
 
-- IceRoot plans a public testnet and a mainnet. The app's Mainnet and Testnet choices save a preference only; neither connects to a network.
+- IceRoot plans a public testnet and a mainnet. Mainnet and Testnet remain unavailable in this release; the wallet connects to a devnet.
 - ROOT is the native token. It has 18 decimals: 1 ROOT is 10^18 base units.
 - Every amount is an unsigned 128-bit integer of base units, on the wire, in state and in the API. Amounts do not fit a JavaScript `number`; handle them as integers (for example `bigint`). The JSON representation will be published in the Heartwood Core specification.
 - An account is identified by its address. It holds one balance per AssetID and one sequential nonce shared across all assets.

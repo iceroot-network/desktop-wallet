@@ -1,0 +1,170 @@
+// The connection to the network: one connected `Network` per open profile.
+//
+// Everything the wallet reads, builds and submits goes through the `Network` that `openNetwork`
+// returns: balances, history, validators, the rules and fees of the next block, and the drafts.
+// Nothing about the network is a constant in this app; the relay URL is the only setting.
+//
+// Desktop only: the Tauri HTTP plugin as transport, its permission in
+// `src-tauri/capabilities/main.json`, and the one local relay `DEVNET_RELAY`. The rest is portable.
+//
+// What the SDK refuses of a relay, in every wallet: an answer larger than 8 MiB, a Retry-After
+// of more than a minute (the SDK asks the next relay instead), a relay of the profile that serves
+// another chain (each is checked before its first answer is used), and a node's own text in an
+// error's message (it stays in the error's `details`). `errorText` words these for the holder.
+//
+// Porting:
+// - Browser wallet (MV3 extension): the wallet page calls `init` with the URL of the `.wasm` file
+//   it ships and `connect` without a transport, so requests use the page's own `fetch`; the devnet
+//   origin goes into the page's `connect-src` (browser-wallet.md, step 2 "Content Security
+//   Policies", and step 6 "The live devnet wallet" for `openDevnet` with the token in `headers`).
+//   The sandbox and the service worker never connect.
+// - Mobile wallet (Tauri): the same file on the SDK's native plugin, `@iceroot-network/sdk/tauri`,
+//   which sends every request from Rust, so `connect` takes no transport. It connects to the hosted
+//   HTTPS devnet endpoint (devnet.md, "The hosted devnet endpoint"), with its access token in
+//   `headers` (mobile-wallet.md, step 1.4 and step 2); a phone never reaches the local relay here.
+//   `connect` refuses a header that HTTP does not allow with `InvalidArgument`, naming the header
+//   and never its value: trim the pasted token and check it when the holder saves the settings.
+
+import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
+import { isTauri } from "@tauri-apps/api/core";
+import { init, connect, profiles, IceRootError, type Network, type ProfileSource } from "@iceroot-network/sdk";
+
+/**
+ * The network a profile connects to, as the profile stores it. Only a devnet exists in SDK 0.1.0;
+ * testnet and mainnet get profiles of their own once their geneses exist.
+ */
+export type NetworkSetting = {
+  readonly kind: "devnet";
+  /** The node's API origin plus the base path `/api`. */
+  readonly relay: string;
+  /** The chain identity pinned on first contact; absent until then. Public, not a secret. */
+  readonly nethash?: string;
+};
+
+/**
+ * The local devnet relay. Desktop only: the Tauri HTTP plugin may reach only the URLs that
+ * `src-tauri/capabilities/main.json` allows, and `storage.ts` and `src-tauri/src/lib.rs` accept
+ * only this relay, so a new relay is added in all three places (`config.test.ts` checks that
+ * they agree). The mobile wallet names its hosted HTTPS endpoint instead.
+ */
+export const DEVNET_RELAY = "http://127.0.0.1:6003/api";
+
+export const defaultNetwork: NetworkSetting = { kind: "devnet", relay: DEVNET_RELAY };
+
+/** What `openNetwork` may add to every request. */
+export type ConnectExtras = {
+  /**
+   * Extra headers for every node request, such as `{ authorization: "Bearer <token>" }` for the
+   * hosted devnet endpoint. The desktop leaves this empty: its local relay needs no token. The
+   * mobile wallet fills it from the token the holder entered in its settings; a token is never
+   * committed or built into the app (devnet.md, "The hosted devnet endpoint").
+   */
+  readonly headers?: Readonly<Record<string, string>>;
+};
+
+/**
+ * Loads the SDK's WebAssembly module and connects. `connect` reads the chain the node serves and
+ * refuses one whose identity differs from `setting.nethash` with `NetworkMismatch`; without a
+ * pinned identity it pins the node's, which the caller stores in the profile (lifecycle.ts,
+ * `connectProfile`).
+ */
+export async function openNetwork(setting: NetworkSetting, extras: ConnectExtras = {}): Promise<{ net: Network; nethash: string }> {
+  // Fetches `iceroot_sdk_bg.wasm` from the app's own origin. Needs `'wasm-unsafe-eval'` in the
+  // CSP's `script-src` (src-tauri/tauri.conf.json); the call does nothing once the module is loaded.
+  await init();
+  const net = await connect(
+    profiles.devnet({ relays: [setting.relay], nethash: setting.nethash }),
+    // Desktop only: inside Tauri, node requests leave from Rust through the HTTP plugin, so the
+    // webview's `connect-src` needs no node origin. Outside Tauri (the browser preview of
+    // `npm run dev`, and Node in tests) the SDK's default transport, the page's `fetch`, is used.
+    // Never pass `globalThis.fetch` itself: the SDK calls the transport as a method, and a
+    // browser's `fetch` refuses to run with another `this` ("Illegal invocation").
+    {
+      ...(isTauri() ? { transport: tauriFetch } : {}),
+      ...(extras.headers ? { headers: extras.headers } : {}),
+    },
+  );
+  return { net, nethash: net.chain.nethash };
+}
+
+/**
+ * The profile of `setting` without connecting, for keys.ts before the profile has ever connected:
+ * the first wallet of a new profile is created during onboarding, with no devnet needed. It
+ * carries the devnet's address format and key scheme; the chain identity is pinned later, on the
+ * first connection. Loads the SDK's WebAssembly module first, as `openNetwork` does.
+ */
+export async function offlineProfile(setting: NetworkSetting): Promise<ProfileSource> {
+  await init();
+  return profiles.devnet({ relays: [setting.relay], nethash: setting.nethash });
+}
+
+/**
+ * Whether the node now serves another chain than the pinned one: a devnet that was reset. A draft
+ * refused because it was built under other network rules (`NetworkMismatch` with reason
+ * `configuration`, session.ts) is not: the connection itself is still the pinned chain.
+ */
+export function isNetworkChanged(error: unknown): boolean {
+  return error instanceof IceRootError && error.code === "NetworkMismatch" && error.details["reason"] !== "configuration";
+}
+
+/**
+ * The pinned chain identity and the one the node serves now, from a `NetworkMismatch` of
+ * `connect`, or null for any other error. The holder is shown both and asked before the new one is
+ * pinned; the wallet then pins exactly the identity the holder approved (rules.md, rule 14).
+ */
+export function changedIdentity(error: unknown): { readonly pinned: string; readonly served: string } | null {
+  if (!isNetworkChanged(error)) return null;
+  const { reason, expected, actual } = (error as IceRootError).details;
+  return reason === "nethash" && typeof expected === "string" && typeof actual === "string" ? { pinned: expected, served: actual } : null;
+}
+
+/**
+ * A sentence for an error the holder should see. Node failures read the same everywhere; any
+ * other SDK error keeps its own message after `fallback`, since it names the rule or the value
+ * that was refused. An SDK message is always the SDK's own words: a node's text, when a refusal
+ * carries one, stays in `details` and is never shown here. The wallet's own errors are sentences
+ * already and are shown as they are.
+ */
+export function errorText(error: unknown, fallback: string): string {
+  if (error instanceof IceRootError) {
+    switch (error.code) {
+      case "NodeUnavailable":
+      case "Timeout":
+      case "BadResponse":
+        // BadResponse includes an answer the SDK refuses to read: larger than 8 MiB, about another
+        // record than the one asked for, or a chain configuration it does not load.
+        return "The network is unavailable. Try again in a moment.";
+      case "RateLimited": {
+        // The SDK honours a relay's Retry-After for at most a minute and then asks the next relay;
+        // this is the answer of the last one. Its wait, when it gave one, is its own figure.
+        const seconds = error.details["retryAfterSeconds"];
+        return typeof seconds === "number" && Number.isInteger(seconds) && seconds > 0 && seconds <= 60
+          ? `The node is limiting requests. Try again in ${seconds} second${seconds === 1 ? "" : "s"}.`
+          : "The node is limiting requests. Try again later.";
+      }
+      case "NetworkMismatch":
+        // A draft read on the connection (session.ts, `reviewDraft`) that was built under other
+        // network rules than the ones this connection loaded, or under rules that changed since.
+        if (error.details["reason"] === "configuration") return "This transaction was prepared under other network rules than the connected network's. Prepare it again.";
+        return "The devnet was reset: it now has another identity.";
+      case "WrongPasswordOrCorrupt":
+        // Also a changed keystore: the SDK cannot tell the two apart, by design, and its guide says
+        // to say "Wrong password" and nothing more (desktop-wallet.md, step 3).
+        return "Wrong password.";
+      case "ParamsOutOfRange":
+        return "This keystore asks for more memory or work than this wallet allows, so it was not opened.";
+      case "OutOfMemory":
+        return "This device could not spare the memory to open the keystore. Close other apps and try again.";
+      case "InvalidPassword":
+        return error.details["reason"] === "too-long" ? "The password is longer than 1,024 bytes." : "Enter the password.";
+      case "Malformed":
+      case "UnsupportedVersion":
+      case "UnsupportedKdf":
+      case "UnsupportedPayload":
+        return "The stored keystore could not be read. Nothing was opened.";
+      default:
+        return `${fallback}: ${error.message}`;
+    }
+  }
+  return error instanceof Error && error.message ? error.message : `${fallback}.`;
+}

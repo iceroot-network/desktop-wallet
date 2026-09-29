@@ -1,0 +1,85 @@
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { Mnemonic, type Network } from "@iceroot-network/sdk";
+import { loadAppState, saveAppState, type AppState, type WalletReference } from "./storage";
+import { defaultNetwork } from "./network";
+import { lockAll, openNewWallet } from "./keys";
+import { recordedNetwork } from "./test/replay";
+
+// Storage writes through Tauri's `invoke` in the native app and to localStorage in the browser
+// preview; both are replaced here so the test can read exactly what would be written.
+const bridge = vi.hoisted(() => ({ native: false, invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => bridge.native, invoke: bridge.invoke }));
+
+let saved: string | null;
+let net: Network;
+beforeAll(async () => { ({ net } = await recordedNetwork()); });
+beforeEach(() => {
+  saved = null; bridge.native = false; bridge.invoke.mockReset();
+  vi.stubGlobal("window", { localStorage: { getItem: () => saved, setItem: (_key: string, value: string) => { saved = value; } } });
+});
+afterEach(() => { lockAll(); vi.unstubAllGlobals(); });
+
+function profileWith(wallets: WalletReference[]): AppState {
+  return { version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Profile", network: { ...defaultNetwork, nethash: "ab".repeat(32) }, createdAt: "2026-01-01", currency: "USD", hideBalances: false, selectedWalletId: wallets[0]?.id ?? null, contacts: [], wallets }] };
+}
+
+test("writes addresses and indices while keys are open, never the phrase", async () => {
+  const phrase = Mnemonic.generate();
+  const account = openNewWallet(net, "wallet", phrase, { index: 3 });
+  const state = profileWith([{ id: "wallet", name: "Wallet", kind: "phrase", address: account.address, publicKey: account.publicKey, index: 3, createdAt: "2026-01-01" }]);
+
+  await saveAppState(state);
+  expect(saved).not.toContain(phrase);
+  expect(saved).not.toContain(phrase.split(" ").slice(0, 3).join(" "));
+  expect((await loadAppState()).userProfiles[0].wallets[0]).toMatchObject({ kind: "phrase", address: account.address, publicKey: account.publicKey, index: 3 });
+
+  bridge.native = true;
+  await saveAppState(state);
+  expect(bridge.invoke).toHaveBeenCalledWith("save_app_state", { state: expect.objectContaining({ version: 2 }) });
+  expect(JSON.stringify(bridge.invoke.mock.calls)).not.toContain(phrase);
+});
+
+test("refuses a field it does not know, such as a phrase, before anything is written", async () => {
+  const state = profileWith([{ id: "wallet", name: "Wallet", kind: "phrase", address: "dAddress", index: 0, createdAt: "2026-01-01" }]);
+  Object.assign(state.userProfiles[0].wallets[0], { phrase: Mnemonic.generate() });
+  await expect(saveAppState(state)).rejects.toThrow("Invalid wallet reference");
+  expect(saved).toBeNull();
+  bridge.native = true;
+  await expect(saveAppState(state)).rejects.toThrow("Invalid wallet reference");
+  expect(bridge.invoke).not.toHaveBeenCalled();
+});
+
+test("keeps each wallet kind to its own fields", async () => {
+  const cases: WalletReference[] = [
+    { id: "w", name: "Signing", kind: "phrase", address: "", createdAt: "2026-01-01" },
+    { id: "w", name: "Watch", kind: "watch", address: "dAddress", index: 0, createdAt: "2026-01-01" },
+    { id: "w", name: "Watch", kind: "watch", address: "dAddress", publicKey: `02${"ab".repeat(32)}`, createdAt: "2026-01-01" },
+    { id: "w", name: "Signing", kind: "phrase", address: "dAddress", publicKey: `02${"AB".repeat(32)}`, createdAt: "2026-01-01" },
+    { id: "w", name: "Preview", kind: "workspace", address: "dAddress", createdAt: "2026-01-01" },
+    { id: "w", name: "Signing", kind: "phrase", address: "dAddress", index: 2 ** 31, createdAt: "2026-01-01" },
+    { id: "w", name: "Signing", kind: "phrase", address: "dAddress", selection: "x".repeat(20_000), createdAt: "2026-01-01" },
+  ];
+  for (const wallet of cases) await expect(saveAppState(profileWith([wallet]))).rejects.toThrow("Invalid wallet reference");
+  expect(saved).toBeNull();
+});
+
+test("loads the preview's network preference and entries without changing the stored file", async () => {
+  const old = profileWith([{ id: "entry", name: "Preview entry", kind: "workspace", address: "", createdAt: "2026-01-01" }]);
+  Object.assign(old.userProfiles[0], { network: "testnet", avatarId: "avatar-02", contacts: [{ id: "contact", name: "Contact", address: "reference", note: "Keep" }] });
+  saved = JSON.stringify(old);
+  const original = saved;
+  const loaded = await loadAppState();
+  expect(loaded.userProfiles[0].network).toEqual(defaultNetwork);
+  expect(loaded.userProfiles[0].wallets[0]).toMatchObject({ kind: "workspace", address: "" });
+  expect(loaded.userProfiles[0].contacts[0].note).toBe("Keep");
+  expect(saved).toBe(original);
+});
+
+test("accepts only the relay the native HTTP permission allows", async () => {
+  const state = profileWith([]);
+  state.userProfiles[0].network = { kind: "devnet", relay: "http://203.0.113.1:6003/api" };
+  await expect(saveAppState(state)).rejects.toThrow("Invalid user profile");
+  state.userProfiles[0].network = { ...defaultNetwork, nethash: "AB".repeat(32) };
+  await expect(saveAppState(state)).rejects.toThrow("Invalid user profile");
+  expect(saved).toBeNull();
+});

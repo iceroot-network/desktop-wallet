@@ -1,0 +1,152 @@
+// The link to the chain, as the connection chip and the Connection page show it.
+//
+// `createConnection` is the live source. App.tsx reports each step of the SDK lifecycle
+// (lifecycle.ts) to it: `connecting` when a profile opens or the holder retries, `connected` once
+// `connectProfile` returns, `failed` when it throws (untrusted when the node serves another chain
+// than the pinned one, offline otherwise), `answered` with the height of each read of
+// `followWallets`, and `failed` with "reconnecting" on its errors, since the watch goes on. The
+// chip and the page read it through `subscribe` and `getSnapshot`.
+//
+// Portable: no React, no Tauri. A browser wallet page or the mobile wallet reports the same steps
+// from its own lifecycle.
+
+export type ConnectionState = "live" | "connecting" | "reconnecting" | "stalled" | "offline" | "untrusted-rpc" | "demo";
+export type ConnectionTone = "positive" | "progress" | "warning" | "neutral" | "danger" | "demo";
+export type ConnectionSnapshot = {
+  readonly state: ConnectionState;
+  /** The height of the node's last block, as last read; null until the node answers. */
+  readonly blockHeight: number | null;
+  /** The relay the profile connects through; null when no profile is open. */
+  readonly relay: string | null;
+  /** The chain identity the profile pinned on first contact; null until then. */
+  readonly nethash: string | null;
+  /** The last failure, as a sentence, and when it happened. It stays after the link recovers. */
+  readonly lastError: { readonly text: string; readonly at: number } | null;
+};
+export type ConnectionCopy = { readonly label: string; readonly meaning: string; readonly action: string; readonly tone: ConnectionTone };
+
+/** Where the wallet reads the state of its link to the chain. */
+export type ConnectionSource = {
+  subscribe: (listener: () => void) => () => void;
+  /** Returns the same object until the state changes, as useSyncExternalStore requires. */
+  getSnapshot: () => ConnectionSnapshot;
+};
+
+export const connectionStates: Readonly<Record<ConnectionState, ConnectionCopy>> = {
+  live: { label: "Live", meaning: "Connected, new blocks arriving", action: "Balances and activity are up to date.", tone: "positive" },
+  connecting: { label: "Connecting", meaning: "Connecting to the network", action: "Balances may be out of date until the wallet connects.", tone: "progress" },
+  reconnecting: { label: "Reconnecting", meaning: "Connection lost, retrying", action: "The wallet keeps retrying. If this lasts, check your internet connection.", tone: "warning" },
+  stalled: { label: "Stalled", meaning: "Connected, but no new blocks", action: "Transfers you send now wait until new blocks arrive.", tone: "warning" },
+  offline: { label: "Offline", meaning: "No connection", action: "Check your internet connection. Balances may be out of date.", tone: "neutral" },
+  "untrusted-rpc": { label: "Untrusted RPC", meaning: "The RPC endpoint isn’t trusted", action: "Don’t send or sign anything until the wallet uses a trusted endpoint.", tone: "danger" },
+  demo: { label: "Demo · not connected", meaning: "Sample data, not connected to a node", action: "Balances and activity are samples. Nothing here reaches a network.", tone: "demo" }
+};
+
+/**
+ * Status guide order: from a healthy link to an untrusted one. This wallet has no demo mode, so
+ * the guide leaves the demo state out.
+ */
+export const connectionOrder: readonly ConnectionState[] = ["live", "connecting", "reconnecting", "stalled", "offline", "untrusted-rpc"];
+
+/** The formatted block height, or null unless it is a safe non-negative integer. */
+export function blockHeightText(snapshot: ConnectionSnapshot): string | null {
+  const height = snapshot.blockHeight;
+  return height !== null && Number.isSafeInteger(height) && height >= 0 ? height.toLocaleString("en") : null;
+}
+
+/** A failure state: what a failed connect or a failed read means for the link. */
+export type FailedState = "offline" | "reconnecting" | "untrusted-rpc";
+
+/** The live source, and the steps the lifecycle reports to it. */
+export type ConnectionStore = ConnectionSource & {
+  /** A profile opens, or the holder retries: connecting to `relay`. The last error stays. */
+  connecting(relay: string, nethash: string | null): void;
+  /**
+   * The node serves the pinned chain `nethash` at `height`. Blocks are expected every
+   * `blockTimeSeconds`; after three block times without a new one the link reads as stalled.
+   */
+  connected(nethash: string, height: bigint, blockTimeSeconds: number): void;
+  /** The node answered at `height`, by a new block or a read: the link works. */
+  answered(height: bigint): void;
+  /** A failure: a connect that failed (offline, or untrusted when the node serves another chain), or a read that failed while the watch goes on (reconnecting). */
+  failed(state: FailedState, text: string): void;
+  /** No profile is open: nothing is known, and the last error is forgotten. */
+  closed(): void;
+};
+
+/** How many block times without a new block make a link stalled. */
+const STALL_BLOCKS = 3;
+
+const closedSnapshot: ConnectionSnapshot = Object.freeze({ state: "offline", blockHeight: null, relay: null, nethash: null, lastError: null });
+
+/**
+ * A connection source the lifecycle keeps current. "Stalled" means only that no new block arrived
+ * for three block times while the node still answers; the protocol's own stall, on missing
+ * finality, is not read here.
+ */
+export function createConnection(now: () => number = Date.now): ConnectionStore {
+  let snapshot = closedSnapshot;
+  let movedAt = 0;
+  let stallAfterMs = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const listeners = new Set<() => void>();
+
+  function publish(next: Partial<ConnectionSnapshot>) {
+    snapshot = Object.freeze({ ...snapshot, ...next });
+    for (const listener of listeners) listener();
+  }
+  function stopTimer() {
+    clearTimeout(timer);
+    timer = undefined;
+  }
+  /** Live until three block times pass without a new block, then stalled; checked again then. */
+  function settle() {
+    stopTimer();
+    const quiet = now() - movedAt;
+    if (quiet >= stallAfterMs) {
+      if (snapshot.state !== "stalled") publish({ state: "stalled" });
+      return;
+    }
+    if (snapshot.state !== "live") publish({ state: "live" });
+    timer = setTimeout(settle, stallAfterMs - quiet);
+  }
+  /** Heights past 2^53 cannot be shown exactly; the page then shows none. */
+  function heightOf(height: bigint): number | null {
+    return height >= 0n && height <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(height) : null;
+  }
+
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    getSnapshot: () => snapshot,
+    connecting(relay, nethash) {
+      stopTimer();
+      publish({ state: "connecting", relay, nethash, blockHeight: null });
+    },
+    connected(nethash, height, blockTimeSeconds) {
+      stallAfterMs = STALL_BLOCKS * Math.max(1, blockTimeSeconds) * 1000;
+      movedAt = now();
+      publish({ nethash, blockHeight: heightOf(height) });
+      settle();
+    },
+    answered(height) {
+      if (snapshot.state === "connecting" || snapshot.relay === null) return;
+      const next = heightOf(height);
+      if (next !== snapshot.blockHeight) {
+        movedAt = now();
+        publish({ blockHeight: next });
+      }
+      settle();
+    },
+    failed(state, text) {
+      stopTimer();
+      publish({ state, lastError: { text, at: now() } });
+    },
+    closed() {
+      stopTimer();
+      if (snapshot !== closedSnapshot) { snapshot = closedSnapshot; for (const listener of listeners) listener(); }
+    },
+  };
+}

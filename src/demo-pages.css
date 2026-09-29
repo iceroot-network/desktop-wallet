@@ -289,3 +289,13 @@
 @media (prefers-reduced-motion: reduce) {
   .demo-detail { animation: none; }
 }
+
+.demo-validator-row { flex-wrap: wrap; }
+.demo-validator-row code { overflow-wrap: anywhere; }
+.demo-asset-row { display: flex; justify-content: space-between; padding: 20px; }
+.panel-body { display: grid; gap: 12px; padding: 0 26px 24px; min-width: 0; }
+.panel-body p { margin: 0; }
+.vote-current { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.vote-current li { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.vote-check { font-size: 13px; }
+.vote-flagged { margin: 8px 0; padding-left: 18px; color: var(--ir-color-warning, var(--text)); }
