@@ -56,6 +56,13 @@
 
 .transaction-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
 .transaction-fields li { margin-block: 8px; overflow-wrap: anywhere; }
+/* The lines of what is signed: each one line, without a bullet; a long one (a memo) wraps with its
+   continuation indented, so the end of a line never looks like a line of its own. */
+.signed-lines { list-style: none; padding: 0; }
+.signed-lines li { padding-left: 2em; text-indent: -2em; }
+.flow-facts dt { flex: none; color: var(--muted); }
+.flow-facts dd { min-width: 0; margin: 0; text-align: right; overflow-wrap: anywhere; }
+.flow-facts dd small { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
 
 /* Recovery phrase, shown once to be written down. */
 .phrase-words { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px 16px; margin: 0; padding-left: 28px; }

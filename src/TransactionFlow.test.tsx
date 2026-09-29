@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Mnemonic, type Network } from "@iceroot-network/sdk";
 import { TransactionFlow } from "./TransactionFlow";
 import { accountFor, lockAll, openNewWallet } from "./keys";
-import { prepareVote, type Sender } from "./session";
+import { prepareVote, reviewDraft, type Sender } from "./session";
 import type { WalletReference } from "./storage";
 import { recordedNetwork, type SubmitAnswer } from "./test/replay";
 
@@ -36,6 +36,8 @@ test("builds from the public key, shows the draft for review before anything is 
   expect(build).toHaveBeenCalledExactlyOnceWith(account.publicKey);
   expect(submissions(requests)).toBe(0);
   expect(screen.getByText("Fee")).toBeTruthy();
+  // Built on the connection: the fee is the floor of the connected network's rules.
+  expect(screen.getByText("The minimum fee under the connected network's rules.")).toBeTruthy();
   expect(screen.getByRole("list", { name: "What you sign" }).children.length).toBeGreaterThan(0);
 
   fireEvent.click(sign);
@@ -91,4 +93,15 @@ test("two quick clicks on 'Sign and submit' submit the transaction once", async 
   fireEvent.click(sign);
   await screen.findByText(/^Confirmed in block/);
   expect(submissions(requests)).toBe(1);
+});
+
+test("shows a fee read without the network as an amount, never as the network's minimum", async () => {
+  const { net, wallet } = await setup();
+  // A draft that travelled as bytes and was read with the profile alone, as a sandbox page reads it.
+  const build = vi.fn(async (from: Sender) => reviewDraft(net.profile, (await prepareVote(net, from, [])).serialize()));
+  render(<TransactionFlow title="Vote" net={net} wallet={wallet} build={build} onConfirmed={() => {}} onExit={() => {}}>Withdraw the vote</TransactionFlow>);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and submit" });
+  expect(screen.getByText("Not checked against the network's rules here: this is the amount the transaction pays.")).toBeTruthy();
+  expect(screen.queryByText(/minimum/i)).toBeNull();
 });

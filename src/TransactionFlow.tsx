@@ -3,7 +3,7 @@ import type { Account, Draft, Network } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
 import { accountFor, openWallet } from "./keys";
 import { errorText } from "./network";
-import { isOfflineValidator, isStaleNonce, resultText, send, senderOf, type SendResult, type Sender } from "./session";
+import { feeNote, isOfflineValidator, isStaleNonce, resultText, send, senderOf, type SendResult, type Sender } from "./session";
 import { formatAmount } from "./walletData";
 import type { WalletReference } from "./storage";
 
@@ -13,7 +13,9 @@ import type { WalletReference } from "./storage";
  * - Details: the caller's fields (`children`). "Review transaction" calls `build` with the
  *   wallet's public key or address (`senderOf`): no key is opened to build.
  * - Review: exactly the draft: one line per effect, then the memo and the fee
- *   (`draft.summary.lines`), the sender, the fee and the total. `review` adds the caller's own
+ *   (`draft.summary.lines`, each shown as one line: a long one wraps with its continuation
+ *   indented, so its end never looks like a line of its own), the sender, the fee with where it
+ *   comes from (`feeNote`), and the total. `review` adds the caller's own
  *   explanation above it (a transfer's total, a vote's picks and their reasons); it gets the
  *   draft and `rebuild`, which builds a new draft, for "Draw again". When the wallet's key is not
  *   open, the recovery phrase is asked here. Only "Sign and submit" opens the key and signs.
@@ -23,7 +25,9 @@ import type { WalletReference } from "./storage";
  * Porting: in the browser wallet the Details step is the wallet page, which builds the draft and
  * serializes it; the Review step and "Sign and submit" are the identity page's approval screen,
  * fed by the sandbox's `reviewDraft` and `signDraft` (session.ts); the Result step is the wallet
- * page again, with `submitSigned`. The mobile wallet keeps Details and Review and disables
+ * page again, with `restoreSigned` and `submitSigned`. The sandbox reads the draft with a profile
+ * alone, so its fee is `unverified`: `feeNote` shows it as an amount, never as the network's
+ * minimum. The mobile wallet keeps Details and Review and disables
  * "Sign and submit" until the native plugin (mobile-wallet.md, step 3).
  */
 export function TransactionFlow({ title, net, wallet, build, children, review, onConfirmed, onExit, resultActions }: {
@@ -121,10 +125,10 @@ export function TransactionFlow({ title, net, wallet, build, children, review, o
         {notice && <p className="flow-note" role="status">{notice}</p>}
         {review?.(draft, () => void rebuild())}
         <p className="flow-intro">This is exactly what you sign:</p>
-        <ul aria-label="What you sign">{draft.summary.lines.map((line, index) => <li key={index}>{line}</li>)}</ul>
+        <ul className="signed-lines" aria-label="What you sign">{draft.summary.lines.map((line, index) => <li key={index}>{line}</li>)}</ul>
         <dl className="flow-facts">
           <div><dt>From</dt><dd><code>{draft.summary.from}</code></dd></div>
-          <div><dt>Fee</dt><dd>{formatAmount(net, draft.fee)}</dd></div>
+          <div><dt>Fee</dt><dd>{formatAmount(net, draft.fee)}<small>{feeNote(draft.summary.fee)}</small></dd></div>
           <div><dt>Total leaving the account</dt><dd>{formatAmount(net, draft.summary.total)}</dd></div>
         </dl>
         {locked && <label className="field"><span>Recovery phrase of {wallet.name}</span><textarea autoComplete="off" autoCapitalize="off" spellCheck={false} value={phrase} onChange={event => setPhrase(event.target.value)} /><small>Opens the wallet's key to sign, and keeps it open for this session. Never saved.</small></label>}
