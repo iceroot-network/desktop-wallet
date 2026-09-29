@@ -75,11 +75,22 @@ function freshAccount(address: string): Response {
   return new Response(JSON.stringify({ data: { address, balance: "0", nonce: "0", attributes: {}, votingFor: {} } }), { status: 200, headers: json });
 }
 
+/** How the replayed node differs from the recording. */
+export type ReplayOptions = {
+  /** How it answers a submission. */
+  readonly submit?: SubmitAnswer;
+  /**
+   * The chain's crypto configuration it serves instead of the recorded one: a changed copy of
+   * `recordedCryptoConfiguration()`, such as one with a milestone after the recorded height.
+   */
+  readonly configuration?: Record<string, unknown>;
+};
+
 /**
  * A `fetch`-like transport over the recording. `requests` lists what the SDK asked for, as
  * "METHOD /target", for assertions.
  */
-export function replayTransport(options: { submit?: SubmitAnswer } = {}) {
+export function replayTransport(options: ReplayOptions = {}) {
   const answers = new Map(recorded.answers.map(answer => [`${answer.method} ${answer.target}`, answer]));
   const requests: string[] = [];
   // Transactions this node accepted: they are in a block from the next read on.
@@ -94,6 +105,9 @@ export function replayTransport(options: { submit?: SubmitAnswer } = {}) {
       if ((options.submit ?? "accepted") === "accepted") for (const id of submittedIds(String(init?.body))) accepted.add(id);
       return answer;
     }
+    if (method === "GET" && target === "/node/configuration/crypto" && options.configuration) {
+      return new Response(JSON.stringify({ data: options.configuration }), { status: 200, headers: json });
+    }
     const lookup = /^\/transactions\/([0-9a-f]{64})(\?|$)/.exec(target);
     if (method === "GET" && lookup && accepted.has(lookup[1])) return confirmedAnswer(lookup[1]);
     const answer = answers.get(`${method} ${target}`);
@@ -105,7 +119,7 @@ export function replayTransport(options: { submit?: SubmitAnswer } = {}) {
 }
 
 /** A network connected through the replay: the chain, rules and state of the recorded devnet. */
-export async function recordedNetwork(options: { submit?: SubmitAnswer } = {}): Promise<{ net: Network; requests: string[] }> {
+export async function recordedNetwork(options: ReplayOptions = {}): Promise<{ net: Network; requests: string[] }> {
   await init();
   const { transport, requests } = replayTransport(options);
   // No request budget: nothing is sent anywhere.

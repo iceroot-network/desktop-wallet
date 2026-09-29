@@ -15,7 +15,7 @@ import type { WalletReference } from "./storage";
  * - Review: exactly the draft: one line per effect, then the memo and the fee
  *   (`draft.summary.lines`, each shown as one line: a long one wraps with its continuation
  *   indented, so its end never looks like a line of its own), the sender, the fee with where it
- *   comes from (`feeNote`), and the total. `review` adds the caller's own
+ *   comes from (`feeNote`, with the connection), and the total. `review` adds the caller's own
  *   explanation above it (a transfer's total, a vote's picks and their reasons); it gets the
  *   draft and `rebuild`, which builds a new draft, for "Draw again". When the wallet's key is not
  *   open, the recovery phrase is asked here. Only "Sign and submit" opens the key and signs.
@@ -26,9 +26,10 @@ import type { WalletReference } from "./storage";
  * serializes it; the Review step and "Sign and submit" are the identity page's approval screen,
  * fed by the sandbox's `reviewDraft` and `signDraft` (session.ts); the Result step is the wallet
  * page again, with `restoreSigned` and `submitSigned`. The sandbox reads the draft with a profile
- * alone, so its fee is `unverified`: `feeNote` shows it as an amount, never as the network's
- * minimum. The mobile wallet keeps the three steps in one context, as here, and signs with the
- * account the native plugin opened from its keystore (mobile-wallet.md, steps 3 and 5).
+ * alone, so its fee is `unverified`: `feeNote`, given no network there, shows it as an amount,
+ * never as the network's minimum. The mobile wallet keeps the three steps in one context, as here,
+ * and signs with the account the native plugin opened from its keystore (mobile-wallet.md, steps 3
+ * and 5).
  */
 export function TransactionFlow({ title, net, wallet, build, children, review, onConfirmed, onExit, resultActions }: {
   title: string;
@@ -128,7 +129,7 @@ export function TransactionFlow({ title, net, wallet, build, children, review, o
         <ul className="signed-lines" aria-label="What you sign">{draft.summary.lines.map((line, index) => <li key={index}>{line}</li>)}</ul>
         <dl className="flow-facts">
           <div><dt>From</dt><dd><code>{draft.summary.from}</code></dd></div>
-          <div><dt>Fee</dt><dd>{formatAmount(net, draft.fee)}<small>{feeNote(draft.summary.fee)}</small></dd></div>
+          <div><dt>Fee</dt><dd>{formatAmount(net, draft.fee)}<small>{feeNote(draft.summary, net)}</small></dd></div>
           <div><dt>Total leaving the account</dt><dd>{formatAmount(net, draft.summary.total)}</dd></div>
         </dl>
         {locked && <label className="field"><span>Recovery phrase of {wallet.name}</span><textarea autoComplete="off" autoCapitalize="off" spellCheck={false} value={phrase} onChange={event => setPhrase(event.target.value)} /><small>Opens the wallet's key to sign, and keeps it open for this session. Never saved.</small></label>}

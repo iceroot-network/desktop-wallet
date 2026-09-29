@@ -24,7 +24,9 @@
 // Reading a draft from its bytes: `reviewDraft` and `signDraft` take the connected `Network` where
 // the context has one, and then read the draft on the chain that connection loaded: a fee at the
 // floor reads `floor`, and a draft built under other network rules (another fee table, or rules
-// that changed since it was built) is refused with `NetworkMismatch`, reason `configuration`. A
+// that changed since it was built) is refused with `NetworkMismatch`, reason `configuration`. That
+// floor is the one at the draft's height, which its builder chose, so `feeNote` calls it the
+// minimum only where the fee rules at that height are those of the connection's next block. A
 // context with no network, such as a sandbox page, passes the profile alone. The draft then
 // carries the rules it was built under, which the pinned network hash does not cover, so its fee
 // reads `unverified`: show it as an amount (`feeNote`), never as the network's minimum.
@@ -39,7 +41,8 @@
 // - Mobile wallet (Tauri): the prepare functions give real fee quotes now, from the stored address
 //   or public key (mobile-wallet.md, step 3 "Quotes without keys"), on the native plugin's entry.
 //   Signing is one context, as here: `send` with the account the plugin opened from the keystore
-//   (step 5), so the fee reads `floor`.
+//   (step 5), so the fee reads `floor`. There `net.chain.rules` returns a promise, so `feeNote`
+//   awaits it.
 
 import {
   Address,
@@ -48,12 +51,12 @@ import {
   IceRootError,
   SignedTransaction,
   type Account,
-  type DraftFee,
   type DraftSummary,
   type Network,
   type ProfileSource,
   type RejectionReason,
   type Resignation,
+  type Rules,
   type VoteEntry,
 } from "@iceroot-network/sdk";
 
@@ -151,21 +154,46 @@ export async function send(net: Network, draft: Draft, account: Account): Promis
 
 /**
  * What the Review step says of a draft's fee, next to the amount, by where the fee comes from
- * (`draft.summary.fee.source`):
- * - `floor`: the exact floor of the rules of the network this wallet is connected to.
- * - `explicit`: a fee the draft was built with that is not that floor.
+ * (`summary.fee.source`). `net` is the connection the draft was built or read on, where the
+ * context has one.
+ * - `floor`: the exact floor under the connection's rules, at the draft's height (`summary.height`).
+ *   The builder chose that height, and a milestone between it and the next block can change the
+ *   fee table, so the fee is called the minimum only where the fee rules at both heights are the
+ *   same. The wallet's own drafts are built for the next block. Without `net`, nothing here says
+ *   which rules are the network's, and the fee is shown as an amount.
+ * - `explicit`: a fee the draft was built with (an exact amount, or a multiple of the floor), or a
+ *   fee read from bytes that is not the floor. An exact amount can equal the floor and still read
+ *   `explicit`, so the note never says it is not the minimum.
  * - `unverified`: a draft read from its bytes with a profile alone. Whoever built it chose the
  *   rules its floor comes from, so the fee is shown as an amount and never called the network's
  *   minimum.
  */
-export function feeNote(fee: DraftFee): string {
-  switch (fee.source) {
-    case "floor":
-      return "The minimum fee under the connected network's rules.";
-    case "explicit":
-      return "Not the network's minimum: the fee this transaction was prepared with.";
-    case "unverified":
-      return "Not checked against the network's rules here: this is the amount the transaction pays.";
+export function feeNote(summary: DraftSummary, net?: Network): string {
+  const { source } = summary.fee;
+  if (source === "explicit") return "A fee chosen when this transaction was prepared, not computed as the network's minimum.";
+  if (source === "floor" && net) {
+    return sameFeeRules(net, summary.height)
+      ? "The minimum fee under the connected network's rules."
+      : "The network's fee rules differ between the height this transaction was prepared for and the next block: this is the amount the transaction pays.";
+  }
+  return "Not checked against the network's rules here: this is the amount the transaction pays.";
+}
+
+/**
+ * Whether the fee rules at `height` are those of the connection's next block: whether a floor is
+ * in force, and the same dynamic fee table (enabled or not, its minimum fee and the bytes it adds
+ * for each operation). A floor computed at `height` is then the next block's. A height the chain
+ * gives no rules for counts as different.
+ */
+function sameFeeRules(net: Network, height: number): boolean {
+  const feeRules = ({ fees: { floorAvailable, dynamic } }: Rules) => JSON.stringify([
+    floorAvailable,
+    dynamic && [dynamic.enabled, dynamic.minFee, Object.entries(dynamic.addonBytes).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))],
+  ]);
+  try {
+    return feeRules(net.chain.rules(height)) === feeRules(net.rules);
+  } catch {
+    return false;
   }
 }
 
@@ -176,8 +204,9 @@ export function feeNote(fee: DraftFee): string {
  * (`NetworkMismatch`).
  *
  * `source` is the connected `Network` where the context has one: the draft is then read on that
- * connection's chain, a fee at the floor reads `floor`, and a draft built under other network
- * rules is refused (`NetworkMismatch`, reason `configuration`). Without a network, `source` is the
+ * connection's chain, a fee at the floor of the draft's height reads `floor` (show it with
+ * `feeNote` and that network), and a draft built under other network rules is refused
+ * (`NetworkMismatch`, reason `configuration`). Without a network, `source` is the
  * profile, with a pinned network hash, and a fee at the floor the bytes carry reads `unverified`
  * (see `feeNote`). In the browser wallet this runs in the sandbox page, with the profile the wallet
  * page stored.

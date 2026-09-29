@@ -101,7 +101,7 @@ test("reviews and signs a draft that travelled as bytes, as the browser wallet's
   // The bytes carry the rules the draft was built under, which the pinned network hash does not
   // cover: without a network, a fee at their floor is unverified, never the network's minimum.
   expect(reviewed.summary.fee.source).toBe("unverified");
-  expect(feeNote(reviewed.summary.fee)).not.toMatch(/minimum/i);
+  expect(feeNote(reviewed.summary)).not.toMatch(/minimum/i);
   // The holder's review may come back as JSON, with amounts as strings: it still matches.
   const shown = JSON.parse(JSON.stringify(reviewed.summary, (_key, value) => typeof value === "bigint" ? value.toString() : value));
   const signed = signDraft(profile, bytes, shown, from);
@@ -122,8 +122,7 @@ test("reads a draft on the connection, where its fee is the floor, and refuses o
   // With the connected network, the draft is read on the chain this connection loaded.
   const onConnection = reviewDraft(net, built.serialize());
   expect(onConnection.summary.fee.source).toBe("floor");
-  expect(feeNote(onConnection.summary.fee)).toBe("The minimum fee under the connected network's rules.");
-  expect(feeNote({ ...onConnection.summary.fee, source: "explicit" })).toMatch(/^Not the network's minimum/);
+  expect(feeNote(onConnection.summary, net)).toBe("The minimum fee under the connected network's rules.");
 
   // A draft built under a fee table of its builder's choosing: ten times the devnet's floor.
   const configuration = recordedCryptoConfiguration() as { milestones: { dynamicFees?: { minFee: number } }[] };
@@ -142,6 +141,38 @@ test("reads a draft on the connection, where its fee is the floor, and refuses o
   expect((refusal as NetworkMismatch).details["reason"]).toBe("configuration");
   expect(errorText(refusal, "Could not review the transaction")).toBe("This transaction was prepared under other network rules than the connected network's. Prepare it again.");
   expect(() => signDraft(net, bytes, offline.summary, from)).toThrow(NetworkMismatch);
+});
+
+test("calls a fee the minimum only under the fee rules of the connection's next block", async () => {
+  // The recorded devnet with one more milestone, a few blocks after its next one, that doubles the
+  // minimum fee. The pinned network hash does not cover milestones, so the chain is the same.
+  const configuration = recordedCryptoConfiguration() as { milestones: { height: number; dynamicFees?: { minFee: number } }[] };
+  const last = configuration.milestones[configuration.milestones.length - 1];
+  const change = net.nextHeight + 3;
+  const milestones = [...configuration.milestones, { ...last, height: change, dynamicFees: { ...last.dynamicFees!, minFee: last.dynamicFees!.minFee * 2 } }];
+  const { net: changing } = await recordedNetwork({ configuration: { ...configuration, milestones } });
+  const from = newAccount();
+  const [recipient] = recordedAddresses();
+
+  // The wallet's own draft is built for the next block: its floor is that block's minimum.
+  const built = await prepareTransfer(changing, from.publicKey, [{ recipient, amount: "1" }], "");
+  expect(built.summary.height).toBe(changing.nextHeight);
+  expect(feeNote(built.summary, changing)).toBe("The minimum fee under the connected network's rules.");
+  // Without the connection, nothing says which rules are the network's.
+  expect(feeNote(built.summary)).not.toMatch(/minimum/i);
+
+  // A builder may choose a height after the milestone. Read on the connection, its fee is the floor
+  // of that height, twice the next block's minimum: it is shown as an amount.
+  const operation = { kind: "transfer" as const, to: [{ address: Address.parse(recipient, changing), amount: 100_000_000n }] };
+  const later = reviewDraft(changing, Draft.build(changing.chain, { operation }, { sender: from.publicKey, nonce: 1n, height: change + 2 }).serialize());
+  expect(later.summary.fee.source).toBe("floor");
+  expect(later.fee).toBe(built.fee * 2n);
+  expect(feeNote(later.summary, changing)).toBe("The network's fee rules differ between the height this transaction was prepared for and the next block: this is the amount the transaction pays.");
+
+  // An exact fee equal to the floor reads `explicit`: never called the minimum, nor denied to be it.
+  const exact = Draft.build(changing.chain, { operation, fee: built.fee }, { sender: from.publicKey, nonce: 1n, height: changing.nextHeight });
+  expect(exact.summary.fee).toMatchObject({ amount: exact.summary.fee.floor, source: "explicit" });
+  expect(feeNote(exact.summary, changing)).toBe("A fee chosen when this transaction was prepared, not computed as the network's minimum.");
 });
 
 test("submits a returned transaction only if it is the draft that was sent", async () => {

@@ -14,7 +14,7 @@ import { Messages, SignIn, type Account, type Network } from "@iceroot-network/s
 import { openNetwork } from "./network";
 import { lockAll, newPhrase, openNewWallet } from "./keys";
 import { historyOf, loadWalletData } from "./walletData";
-import { isStaleNonce, prepareTransfer, prepareVote, restoreSigned, reviewDraft, send, signDraft, submitSigned } from "./session";
+import { feeNote, isStaleNonce, prepareTransfer, prepareVote, restoreSigned, reviewDraft, send, signDraft, submitSigned } from "./session";
 import { checkSignIn, signInProblem, signSignIn } from "./messages";
 import { sameVote, voteProblem } from "./vote";
 import { choose, keepSelection, readKeptSelection, readSnapshot, reviewLines, stalePicks } from "./voteModes";
@@ -65,7 +65,10 @@ describe.skipIf(!relay || !funderPassphrase)("the wallet on a local devnet", () 
     const bytes = draft.serialize();
     const sandboxReview = reviewDraft(net.profile, bytes);
     expect(sandboxReview.summary.fee).toMatchObject({ amount: draft.fee, source: "unverified" });
-    expect(reviewDraft(net, bytes).summary.fee).toMatchObject({ amount: draft.fee, source: "floor" });
+    expect(feeNote(sandboxReview.summary)).not.toMatch(/minimum/i);
+    const onConnection = reviewDraft(net, bytes);
+    expect(onConnection.summary.fee).toMatchObject({ amount: draft.fee, source: "floor" });
+    expect(feeNote(onConnection.summary, net)).toBe("The minimum fee under the connected network's rules.");
     const signedBytes = signDraft(net.profile, bytes, sandboxReview.summary, wallet).serialize();
     const sent = await submitSigned(net, restoreSigned(net, draft, signedBytes));
     expect(sent).toMatchObject({ state: "confirmed" });
