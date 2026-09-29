@@ -6,8 +6,8 @@
 //      account has sent a transaction). The builder reads the sender's nonce and the fee floor from
 //      the node and checks the draft against every rule of the next block, so nothing here is a
 //      constant.
-//   2. Review: the screen shows exactly the draft (`draft.summary.lines`, `draft.fee`,
-//      `draft.summary.total`); nothing is signed yet.
+//   2. Review: the screen shows exactly the draft (`draft.summary.lines`, `draft.fee` with
+//      `feeNote`, `draft.summary.total`); nothing is signed yet.
 //   3. Result: the key is opened only now; the reviewed draft is signed, submitted and followed
 //      into a block.
 //
@@ -18,14 +18,24 @@
 //   `draft.serialize()` to the context with the key. That one recomputes the review from the bytes
 //   (`reviewDraft`), shows it, and on approval signs with `signDraft`, which checks that the bytes
 //   still give the summary the holder saw. `signed.serialize()` goes back; the network side
-//   restores it with `SignedTransaction.deserialize(bytes, net.profile)` and calls `submitSigned`.
-//   `reviewDraft` and `signDraft` take a profile, not a network, since a sandbox page has none.
+//   restores it with `restoreSigned`, which refuses anything but that draft, signed, and calls
+//   `submitSigned`.
+//
+// Reading a draft from its bytes: `reviewDraft` and `signDraft` take the connected `Network` where
+// the context has one, and then read the draft on the chain that connection loaded: a fee at the
+// floor reads `floor`, and a draft built under other network rules (another fee table, or rules
+// that changed since it was built) is refused with `NetworkMismatch`, reason `configuration`. A
+// context with no network, such as a sandbox page, passes the profile alone. The draft then
+// carries the rules it was built under, which the pinned network hash does not cover, so its fee
+// reads `unverified`: show it as an amount (`feeNote`), never as the network's minimum.
 //
 // Porting:
 // - Browser wallet (MV3 extension): the wallet page calls the prepare functions with the
-//   identity's public key from its metadata, and `submitSigned`; the sandbox page runs
-//   `reviewDraft` and `signDraft` (browser-wallet.md, step 4 "The sandbox" and step 7 "Transfers
-//   and votes"). The wallet page never holds a key.
+//   identity's public key from its metadata, then `restoreSigned` and `submitSigned`; the sandbox
+//   page runs `reviewDraft` and `signDraft` with the profile, so its approval screen shows an
+//   `unverified` fee as an amount (browser-wallet.md, step 4 "The sandbox" and step 7 "Transfers
+//   and votes"). The wallet page, which is connected, may read the same bytes with `reviewDraft`
+//   and its `Network` to check the rules. The wallet page never holds a key.
 // - Mobile wallet (Tauri): the prepare functions give real fee quotes now, from the stored address
 //   or public key (mobile-wallet.md, step 3 "Quotes without keys"); signing waits for the native
 //   plugin.
@@ -35,13 +45,14 @@ import {
   Amount,
   Draft,
   IceRootError,
+  SignedTransaction,
   type Account,
+  type DraftFee,
   type DraftSummary,
   type Network,
   type ProfileSource,
   type RejectionReason,
   type Resignation,
-  type SignedTransaction,
   type VoteEntry,
 } from "@iceroot-network/sdk";
 
@@ -138,29 +149,68 @@ export async function send(net: Network, draft: Draft, account: Account): Promis
 }
 
 /**
+ * What the Review step says of a draft's fee, next to the amount, by where the fee comes from
+ * (`draft.summary.fee.source`):
+ * - `floor`: the exact floor of the rules of the network this wallet is connected to.
+ * - `explicit`: a fee the draft was built with that is not that floor.
+ * - `unverified`: a draft read from its bytes with a profile alone. Whoever built it chose the
+ *   rules its floor comes from, so the fee is shown as an amount and never called the network's
+ *   minimum.
+ */
+export function feeNote(fee: DraftFee): string {
+  switch (fee.source) {
+    case "floor":
+      return "The minimum fee under the connected network's rules.";
+    case "explicit":
+      return "Not the network's minimum: the fee this transaction was prepared with.";
+    case "unverified":
+      return "Not checked against the network's rules here: this is the amount the transaction pays.";
+  }
+}
+
+/**
  * The Review step where the key is: the draft again from its bytes (`draft.serialize()`), with the
  * summary and fee recomputed from the transaction's own fields, so the screen shows what will be
  * signed, not what it was told. Refuses a draft for another network or profile
- * (`NetworkMismatch`); `source` must have a pinned network hash. In the browser wallet this runs
- * in the sandbox page, with the profile the wallet page stored.
+ * (`NetworkMismatch`).
+ *
+ * `source` is the connected `Network` where the context has one: the draft is then read on that
+ * connection's chain, a fee at the floor reads `floor`, and a draft built under other network
+ * rules is refused (`NetworkMismatch`, reason `configuration`). Without a network, `source` is the
+ * profile, with a pinned network hash, and a fee at the floor the bytes carry reads `unverified`
+ * (see `feeNote`). In the browser wallet this runs in the sandbox page, with the profile the wallet
+ * page stored.
  */
-export function reviewDraft(source: ProfileSource, bytes: Uint8Array): Draft {
+export function reviewDraft(source: Network | ProfileSource, bytes: Uint8Array): Draft {
   return Draft.deserialize(bytes, source);
 }
 
 /**
  * Signs a draft that travelled as bytes, but only if its bytes still give the summary the holder
  * reviewed (`reviewed`: the summary `reviewDraft` returned, or a JSON copy of it with amounts as
- * decimal strings). Refuses another network like `reviewDraft`, and a key the draft does not name
- * with `WrongKey`. In the browser wallet this runs in the sandbox page, with a key derived for
- * this one call and released after it; `signed.serialize()` goes back to the wallet page.
+ * decimal strings). Reads the bytes as `reviewDraft` does, with the same `source`, and refuses a
+ * key the draft does not name with `WrongKey`. In the browser wallet this runs in the sandbox page,
+ * with a key derived for this one call and released after it; `signed.serialize()` goes back to the
+ * wallet page, which checks it with `restoreSigned`.
  */
-export function signDraft(source: ProfileSource, bytes: Uint8Array, reviewed: DraftSummary, account: Account): SignedTransaction {
+export function signDraft(source: Network | ProfileSource, bytes: Uint8Array, reviewed: DraftSummary, account: Account): SignedTransaction {
   const draft = Draft.deserialize(bytes, source);
   if (reviewText(draft.summary) !== reviewText(reviewed)) {
     throw new Error("This is not the transaction you reviewed. Review it again.");
   }
   return draft.sign(account);
+}
+
+/**
+ * The signed transaction a signing context sent back (`signed.serialize()` of `signDraft`),
+ * restored on the network side and checked to be exactly `draft`, the one that was sent for
+ * signing: its unsigned bytes, signed, at its height (`signed.matches`). A mix-up of requests, or
+ * a context that signed something else, is refused before anything is submitted.
+ */
+export function restoreSigned(net: Network, draft: Draft, bytes: Uint8Array): SignedTransaction {
+  const signed = SignedTransaction.deserialize(bytes, net.profile);
+  if (!signed.matches(draft)) throw new Error("The signed transaction is not the one you reviewed. Nothing was sent.");
+  return signed;
 }
 
 /**
@@ -174,8 +224,8 @@ function reviewText(summary: DraftSummary): string {
 }
 
 /**
- * Submits a signed transaction and follows it into a block: the one `send` signed, or one restored
- * from the bytes a signing context returned (`SignedTransaction.deserialize(bytes, net.profile)`).
+ * Submits a signed transaction and follows it into a block: the one `send` signed, or the one
+ * `restoreSigned` restored from the bytes a signing context returned.
  */
 export async function submitSigned(net: Network, signed: SignedTransaction): Promise<SendResult> {
   // A refusal is an outcome with its reason, not an error.

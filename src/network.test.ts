@@ -35,6 +35,12 @@ test("recognises a reset devnet and says what went wrong in a sentence", () => {
   expect(changedIdentity(reset)).toEqual({ pinned: "ab".repeat(32), served: "cd".repeat(32) });
   expect(changedIdentity(new NetworkMismatch("another profile", { reason: "profile", expected: "devnet", actual: "testnet" }))).toBeNull();
   expect(changedIdentity(new NodeUnavailable("no relay answered"))).toBeNull();
+  // A draft built under other network rules is refused on the connection; the chain is the same.
+  const otherRules = new NetworkMismatch("the draft was built under another network configuration", { reason: "configuration" });
+  expect(isNetworkChanged(otherRules)).toBe(false);
+  expect(changedIdentity(otherRules)).toBeNull();
+  expect(errorText(otherRules, "Could not sign")).toBe("This transaction was prepared under other network rules than the connected network's. Prepare it again.");
+  expect(errorText(reset, "Could not connect")).toBe("The devnet was reset: it now has another identity.");
   expect(errorText(new NodeUnavailable("no relay answered"), "Could not connect")).toBe("The network is unavailable. Try again in a moment.");
   expect(errorText(new IceRootError("InvalidName", "names are 1 to 20 characters"), "Could not register")).toBe("Could not register: names are 1 to 20 characters");
   expect(errorText(new Error("This recovery phrase belongs to another wallet."), "Could not sign")).toBe("This recovery phrase belongs to another wallet.");

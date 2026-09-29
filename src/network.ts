@@ -91,9 +91,13 @@ export async function offlineProfile(setting: NetworkSetting): Promise<ProfileSo
   return profiles.devnet({ relays: [setting.relay], nethash: setting.nethash });
 }
 
-/** Whether the node now serves another chain than the pinned one: a devnet that was reset. */
+/**
+ * Whether the node now serves another chain than the pinned one: a devnet that was reset. A draft
+ * refused because it was built under other network rules (`NetworkMismatch` with reason
+ * `configuration`, session.ts) is not: the connection itself is still the pinned chain.
+ */
 export function isNetworkChanged(error: unknown): boolean {
-  return error instanceof IceRootError && error.code === "NetworkMismatch";
+  return error instanceof IceRootError && error.code === "NetworkMismatch" && error.details["reason"] !== "configuration";
 }
 
 /**
@@ -121,6 +125,9 @@ export function errorText(error: unknown, fallback: string): string {
       case "RateLimited":
         return "The network is unavailable. Try again in a moment.";
       case "NetworkMismatch":
+        // A draft read on the connection (session.ts, `reviewDraft`) that was built under other
+        // network rules than the ones this connection loaded, or under rules that changed since.
+        if (error.details["reason"] === "configuration") return "This transaction was prepared under other network rules than the connected network's. Prepare it again.";
         return "The devnet was reset: it now has another identity.";
       default:
         return `${fallback}: ${error.message}`;

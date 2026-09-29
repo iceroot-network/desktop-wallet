@@ -1,7 +1,8 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { Mnemonic, NetworkMismatch, SignedTransaction, Timeout, profiles, type Account, type Network, type TxWaitResult } from "@iceroot-network/sdk";
-import { isOfflineValidator, isStaleNonce, memoBytes, prepareTransfer, prepareVote, resultText, reviewDraft, send, senderOf, signDraft, submitSigned, transferLimits } from "./session";
-import { RELAY, recordedNetwork, recordedAddresses } from "./test/replay";
+import { Address, Chain, Draft, Mnemonic, NetworkMismatch, Timeout, profiles, type Account, type Network, type TxWaitResult } from "@iceroot-network/sdk";
+import { errorText } from "./network";
+import { feeNote, isOfflineValidator, isStaleNonce, memoBytes, prepareTransfer, prepareVote, restoreSigned, resultText, reviewDraft, send, senderOf, signDraft, submitSigned, transferLimits } from "./session";
+import { RELAY, recordedCryptoConfiguration, recordedNetwork, recordedAddresses } from "./test/replay";
 
 let net: Network;
 let account: Account;
@@ -97,16 +98,59 @@ test("reviews and signs a draft that travelled as bytes, as the browser wallet's
   expect(reviewed.summary.lines).toEqual(built.summary.lines);
   expect(reviewed.fee).toBe(built.fee);
   expect(reviewed.summary.total).toBe(built.summary.total);
+  // The bytes carry the rules the draft was built under, which the pinned network hash does not
+  // cover: without a network, a fee at their floor is unverified, never the network's minimum.
+  expect(reviewed.summary.fee.source).toBe("unverified");
+  expect(feeNote(reviewed.summary.fee)).not.toMatch(/minimum/i);
   // The holder's review may come back as JSON, with amounts as strings: it still matches.
   const shown = JSON.parse(JSON.stringify(reviewed.summary, (_key, value) => typeof value === "bigint" ? value.toString() : value));
   const signed = signDraft(profile, bytes, shown, from);
 
-  // The signed bytes go back; the network side restores them and submits.
-  const restored = SignedTransaction.deserialize(signed.serialize(), net.profile);
+  // The signed bytes go back; the network side restores them, checks they are the draft it sent,
+  // and submits.
+  const restored = restoreSigned(net, built, signed.serialize());
   expect(restored.id).toBe(signed.id);
   expect(restored.verified).toBe(true);
   const { net: replayed } = await recordedNetwork();
   expect((await submitSigned(replayed, restored)).state).toBe("confirmed");
+});
+
+test("reads a draft on the connection, where its fee is the floor, and refuses one of other network rules", async () => {
+  const from = newAccount();
+  const [recipient] = recordedAddresses();
+  const built = await prepareTransfer(net, from.publicKey, [{ recipient, amount: "1" }], "");
+  // With the connected network, the draft is read on the chain this connection loaded.
+  const onConnection = reviewDraft(net, built.serialize());
+  expect(onConnection.summary.fee.source).toBe("floor");
+  expect(feeNote(onConnection.summary.fee)).toBe("The minimum fee under the connected network's rules.");
+  expect(feeNote({ ...onConnection.summary.fee, source: "explicit" })).toMatch(/^Not the network's minimum/);
+
+  // A draft built under a fee table of its builder's choosing: ten times the devnet's floor.
+  const configuration = recordedCryptoConfiguration() as { milestones: { dynamicFees?: { minFee: number } }[] };
+  const tampered = { ...configuration, milestones: configuration.milestones.map(milestone => milestone.dynamicFees ? { ...milestone, dynamicFees: { ...milestone.dynamicFees, minFee: milestone.dynamicFees.minFee * 10 } } : milestone) };
+  const chain = Chain.load(net.profile, tampered);
+  const operation = { kind: "transfer" as const, to: [{ address: Address.parse(recipient, net), amount: 100_000_000n }] };
+  const bytes = Draft.build(chain, { operation }, { sender: from.publicKey, nonce: 1n, height: net.nextHeight }).serialize();
+  // Read with the profile alone, its own floor makes the fee look like "the floor": it is not.
+  const offline = reviewDraft(net.profile, bytes);
+  expect(offline.summary.fee.source).toBe("unverified");
+  expect(offline.fee).toBeGreaterThan(built.fee);
+  // Read on the connection, it is refused, and the holder is asked to prepare it again.
+  let refusal: unknown;
+  try { reviewDraft(net, bytes); } catch (error) { refusal = error; }
+  expect(refusal).toBeInstanceOf(NetworkMismatch);
+  expect((refusal as NetworkMismatch).details["reason"]).toBe("configuration");
+  expect(errorText(refusal, "Could not review the transaction")).toBe("This transaction was prepared under other network rules than the connected network's. Prepare it again.");
+  expect(() => signDraft(net, bytes, offline.summary, from)).toThrow(NetworkMismatch);
+});
+
+test("submits a returned transaction only if it is the draft that was sent", async () => {
+  const from = newAccount();
+  const sent = await prepareVote(net, from.publicKey, []);
+  const other = await prepareVote(net, from.publicKey, [{ validator: "genesis_1", basisPoints: 10_000 }]);
+  const signedOther = signDraft(net.profile, other.serialize(), reviewDraft(net.profile, other.serialize()).summary, from);
+  expect(() => restoreSigned(net, sent, signedOther.serialize())).toThrow("The signed transaction is not the one you reviewed. Nothing was sent.");
+  expect(restoreSigned(net, other, signedOther.serialize()).id).toBe(signedOther.id);
 });
 
 test("refuses to sign bytes for another network, another review or another key", async () => {

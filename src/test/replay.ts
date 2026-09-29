@@ -122,3 +122,13 @@ export function recordedAddresses(): string[] {
 export function recordedHistories(): string[] {
   return recorded.answers.filter(answer => /^\/wallets\/[^/?]+\/transactions\?page=1&/.test(answer.target)).map(answer => answer.target.split("/")[2]);
 }
+
+/**
+ * The chain's crypto configuration as the devnet served it (`/node/configuration/crypto`'s `data`),
+ * for tests that load a chain of their own with `Chain.load`, such as one with other fees.
+ */
+export function recordedCryptoConfiguration(): Record<string, unknown> {
+  const answer = recorded.answers.find(entry => entry.method === "GET" && entry.target === "/node/configuration/crypto");
+  if (!answer) throw new Error("the recording has no crypto configuration");
+  return (JSON.parse(answer.body) as { data: Record<string, unknown> }).data;
+}
