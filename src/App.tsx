@@ -22,7 +22,7 @@ import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./W
 import { WalletGovernance } from "./GovernancePage";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, type NetworkSetting } from "./network";
 import { lockAll, releaseWallet } from "./keys";
-import { removeAllKeystores, removeKeystore, removeProfileKeystores } from "./keystores";
+import { removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
 import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
 import { ConnectionDetails, ConnectionMockPicker, ConnectionRow, mockSnapshot } from "./ConnectionStatus";
@@ -350,10 +350,20 @@ export default function App() {
     navigate("overview");
     setToast(message);
   }
-  /** Saves the first wallet of a new profile, created with its own recovery phrase (CreateWallet.tsx), and opens the profile. */
-  async function finishWalletSetup(profileId: string, wallet: WalletReference) {
-    const latest = latestState.current;
-    await persistState({ ...latest, userProfiles: latest.userProfiles.map(item => item.id === profileId ? { ...item, wallets: [...item.wallets, wallet], selectedWalletId: wallet.id } : item) });
+  /**
+   * Saves the first wallet of a new profile (CreateWallet.tsx): its keystore first, then the
+   * metadata that names it, and opens the profile. A failed metadata save removes the keystore
+   * again, so a keystore stays without its wallet only if that removal fails too.
+   */
+  async function finishWalletSetup(profileId: string, wallet: WalletReference, keystore: string) {
+    await saveKeystore(profileId, wallet.id, keystore);
+    try {
+      const latest = latestState.current;
+      await persistState({ ...latest, userProfiles: latest.userProfiles.map(item => item.id === profileId ? { ...item, wallets: [...item.wallets, wallet], selectedWalletId: wallet.id } : item) });
+    } catch (reason) {
+      await removeKeystore(profileId, wallet.id).catch(() => {});
+      throw reason;
+    }
     openNewProfile(profileId, "Wallet created");
   }
 
@@ -365,7 +375,7 @@ export default function App() {
   if (!activeProfile && walletSetup && setupProfile) return walletSetup.stage === "welcome"
     ? <WalletWelcome theme={state.theme} name={setupProfile.name} notice={walletSetup.notice} onCreate={() => setWalletSetup({ profileId: walletSetup.profileId, stage: "create" })}
         onImport={() => { openNewProfile(setupProfile.id, "Profile ready. Import your wallet."); setAction({ kind: "setup", initial: "import" }); }} onSkip={() => openNewProfile(setupProfile.id, "Profile ready. Welcome to IceRoot.")} />
-    : <CreateWalletFlow theme={state.theme} backgroundId={setupProfile.backgroundId} backgroundMotion={setupProfile.backgroundMotion} network={setupProfile.network} onFinish={wallet => finishWalletSetup(setupProfile.id, wallet)} onExit={() => setWalletSetup({ ...walletSetup, stage: "welcome" })} />;
+    : <CreateWalletFlow theme={state.theme} backgroundId={setupProfile.backgroundId} backgroundMotion={setupProfile.backgroundMotion} network={setupProfile.network} onFinish={(wallet, keystore) => finishWalletSetup(setupProfile.id, wallet, keystore)} onExit={() => setWalletSetup({ ...walletSetup, stage: "welcome" })} />;
   if (!activeProfile) return creatingProfile
     ? <Onboarding theme={state.theme} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
     : <ProfileChooser theme={state.theme} profiles={appState.userProfiles} error={storageError} onSelect={profile => profile.wallets.length ? setActiveProfileId(profile.id) : setWalletSetup({ profileId: profile.id, stage: "welcome" })} onCreate={() => setCreatingProfile(true)}
@@ -562,6 +572,6 @@ function Settings({ state, onChange, onExport, onReset, onSwitchProfile, onAppea
     <section className="panel settings-panel"><div className="panel-head"><h2>Appearance</h2></div><div className="profile-appearance-row"><Avatar avatarId={state.avatarId} name={state.profileName} /><span><strong>{state.profileName}</strong><small>{backgroundName(state.backgroundId)} background</small></span><button className="button button-secondary" onClick={onAppearance}>Customize</button></div>{state.backgroundId !== "plain" && <BackgroundMotionToggle value={state.backgroundMotion} onChange={backgroundMotion => onChange(current => ({ ...current, backgroundMotion }))} />}</section>
     <section className="panel settings-panel"><div className="panel-head"><h2>Network</h2></div><p>Devnet. Mainnet and Testnet are not yet available.</p></section>
     <section className="panel settings-panel"><div className="panel-head"><h2>Display & privacy</h2></div><div className="setting-row"><strong>Theme</strong><div className="segmented theme-choice" role="group" aria-label="Appearance"><button className={state.theme === "light" ? "selected" : ""} aria-pressed={state.theme === "light"} onClick={() => onChange(current => ({ ...current, theme: "light" }))}>Light</button><button className={state.theme === "dark" ? "selected" : ""} aria-pressed={state.theme === "dark"} onClick={() => onChange(current => ({ ...current, theme: "dark" }))}>Dark</button></div></div><div className="setting-row"><strong>Display currency</strong><select value={state.currency} onChange={event => onChange(current => ({ ...current, currency: event.target.value as "USD" | "EUR" }))} aria-label="Display currency"><option value="USD">USD</option><option value="EUR">EUR</option></select></div><div className="setting-row"><strong>Privacy mode</strong><button className={`toggle ${state.hideBalances ? "on" : ""}`} role="switch" aria-checked={state.hideBalances} aria-label="Privacy mode" onClick={() => onChange(current => ({ ...current, hideBalances: !current.hideBalances }))}><span /></button></div></section>
-    <section className="panel settings-panel"><div className="panel-head"><h2>Local data</h2></div><p className="settings-copy">Metadata is stored unencrypted on this device. Export includes all profiles, wallet references and notes. No private keys are stored.</p><div className="data-actions"><button className="button button-secondary" onClick={onExport}><Download size={16} /> Export all metadata</button><button className="button button-ghost danger-text" onClick={onReset}><Trash2 size={16} /> Clear all data</button></div></section>
+    <section className="panel settings-panel"><div className="panel-head"><h2>Local data</h2></div><p className="settings-copy">Metadata is stored unencrypted on this device. Export includes all profiles, wallet references and notes, and no keystore. A wallet with a password keeps its recovery phrase in a separate file, encrypted under that password; no key or password is stored.</p><div className="data-actions"><button className="button button-secondary" onClick={onExport}><Download size={16} /> Export all metadata</button><button className="button button-ghost danger-text" onClick={onReset}><Trash2 size={16} /> Clear all data</button></div></section>
   </div>;
 }

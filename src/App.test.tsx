@@ -181,3 +181,88 @@ test("a keystore that cannot be removed leaves the wallet and its metadata in pl
   await vi.waitFor(() => expect(stores.remove).toHaveBeenCalled());
   expect(mocks.save.mock.calls.some(([state]) => state.userProfiles[0].wallets.length === 0)).toBe(false);
 });
+
+const PASSWORD = "correct horse battery";
+const emptyState = () => ({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
+const savedWallets = () => mocks.save.mock.calls.flatMap(([state]) => state.userProfiles.flatMap((profile: { wallets: unknown[] }) => profile.wallets));
+
+/** Opens the empty profile's wallet creation and returns the words its backup step shows. */
+async function startCreate(): Promise<string[]> {
+  fireEvent.click(await screen.findByRole("button", { name: /Create a new wallet/ }));
+  const grid = await screen.findByRole("list", { name: "Recovery phrase" });
+  return within(grid).getAllByRole("listitem").map(item => item.querySelector(".phrase-word")?.textContent ?? "");
+}
+
+/** Confirms the backup, checks the words and fills in the password step. */
+async function reachPassword(words: string[]) {
+  fireEvent.click(screen.getByLabelText(/cannot recover this wallet/));
+  fireEvent.click(screen.getByRole("button", { name: /written it down/ }));
+  const bank = await screen.findByRole("group", { name: "Word bank" });
+  for (const slot of [...document.querySelectorAll(".verify-open .phrase-index")].map(item => Number(item.textContent))) fireEvent.click(within(bank).getByRole("button", { name: words[slot - 1] }));
+  fireEvent.click(screen.getByRole("button", { name: /Verify phrase/ }));
+  await screen.findByRole("heading", { name: "Set a password" });
+  fireEvent.change(screen.getByLabelText(/^Password/, { selector: "input" }), { target: { value: PASSWORD } });
+  fireEvent.change(screen.getByLabelText("Confirm password"), { target: { value: PASSWORD } });
+  fireEvent.click(screen.getByLabelText(/If I forget this password/));
+}
+
+test("a new wallet's keystore is saved before the metadata that names it, and never inside it", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue(emptyState());
+  render(<App />);
+  fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+  await reachPassword(await startCreate());
+  expect(stores.save).not.toHaveBeenCalled();
+  expect(savedWallets()).toEqual([]);
+
+  fireEvent.click(screen.getByRole("button", { name: /Create wallet/ }));
+  await screen.findByText("Wallet created", {}, { timeout: 10_000 });
+  expect(stores.save).toHaveBeenCalledOnce();
+  const [profileId, walletId, keystore] = stores.save.mock.calls[0];
+  expect(profileId).toBe("empty");
+  expect(keystore).toMatch(/^irks:/);
+  expect(savedWallets()).toContainEqual(expect.objectContaining({ id: walletId, kind: "phrase", index: 0 }));
+  expect(stores.save.mock.invocationCallOrder[0]).toBeLessThan(saveOrder(state => state.userProfiles[0].wallets.some(wallet => wallet.id === walletId)));
+  expect(mocks.save.mock.calls.some(([state]) => JSON.stringify(state).includes("irks:"))).toBe(false);
+});
+
+test("a failed metadata save removes the new keystore, and saving again completes", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue(emptyState());
+  let refused = false;
+  mocks.save.mockImplementation(async state => {
+    if (!refused && state.userProfiles[0].wallets.length > 0) { refused = true; throw new Error("The disk is full."); }
+  });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+  await reachPassword(await startCreate());
+  fireEvent.click(screen.getByRole("button", { name: /Create wallet/ }));
+
+  await screen.findByText("The disk is full.", {}, { timeout: 10_000 });
+  const [, firstId] = stores.save.mock.calls[0];
+  expect(stores.remove).toHaveBeenCalledExactlyOnceWith("empty", firstId);
+  expect(stores.remove.mock.invocationCallOrder[0]).toBeGreaterThan(stores.save.mock.invocationCallOrder[0]);
+
+  fireEvent.click(screen.getByRole("button", { name: /Save wallet/ }));
+  await screen.findByText("Wallet created");
+  expect(stores.save).toHaveBeenCalledTimes(2);
+  const [, secondId, secondKeystore] = stores.save.mock.calls[1];
+  expect(secondId).not.toBe(firstId);
+  expect(secondKeystore).toBe(stores.save.mock.calls[0][2]);
+  expect(stores.remove).toHaveBeenCalledOnce();
+});
+
+test("cancelling on the password step returns to the welcome step with nothing written", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue(emptyState());
+  render(<App />);
+  fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+  const words = await startCreate();
+  await reachPassword(words);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await screen.findByRole("heading", { name: /Welcome to IceRoot, Empty profile/ });
+
+  expect(await startCreate()).not.toEqual(words);
+  expect(stores.save).not.toHaveBeenCalled();
+  expect(savedWallets()).toEqual([]);
+});
