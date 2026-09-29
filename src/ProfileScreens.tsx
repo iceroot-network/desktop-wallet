@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { ArrowLeft, ArrowRight, Check, Plus, Settings2, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowRightLeft, Check, Coins, Plus, Send, Settings2, Trash2 } from "lucide-react";
 import { defaultNetwork, type NetworkSetting } from "./network";
 import Brand from "./Brand";
 import { Avatar, AvatarPicker, avatarName } from "./Avatar";
@@ -20,10 +20,16 @@ export function ProfileFlowScreen({ theme, backgroundId, backgroundMotion = fals
 
 export function OnboardingFrame({ theme, children }: { theme: "light" | "dark"; children: ReactNode }) {
   return <div className="onboarding-shell" data-theme={theme}>
-    <aside className="onboarding-aside"><div className="onboarding-brand"><Brand /></div><div className="onboarding-brand-card"><img src="/brand/iceroot-symbol.png" alt="IceRoot logo" /></div><IceLandscape /><div className="onboarding-art-copy"><span className="eyebrow">ROOTED IN POSSIBILITY</span><p>Your place in the network.</p></div></aside>
+    <aside className="onboarding-aside"><div className="onboarding-brand"><Brand /></div><div className="onboarding-brand-card"><img src="/brand/iceroot-symbol.png" alt="IceRoot logo" /></div><IceLandscape /><div className="onboarding-art-copy"><span className="eyebrow">POST-QUANTUM ASSET CONTINUITY</span><p>Build on ice. Root when you’re ready.</p></div></aside>
     <div className="onboarding-main"><div className="onboarding-top"><span>ICEROOT WALLET</span><span className="onboarding-version">Devnet · v0.1</span></div><div className="onboarding-inner">{children}</div></div>
   </div>;
 }
+
+const welcomePoints = [
+  { icon: Coins, title: "Launch without contracts", line: "Fixed-supply native assets, created by a protocol operation." },
+  { icon: Send, title: "Pay many in one transfer", line: "One transfer can pay up to 256 recipients." },
+  { icon: ArrowRightLeft, title: "Migrate in, move on", line: "Certified arrivals, recorded exits. The record continues." }
+];
 
 export function ProfileChooser({ theme, profiles, error, onSelect, onCreate, onRename, onRemove }: { theme: "light" | "dark"; profiles: UserProfile[]; error: string | null; onSelect: (profile: UserProfile) => void; onCreate: () => void; onRename: (id: string, name: string) => void | Promise<void>; onRemove: (id: string) => void | Promise<void> }) {
   const [action, setAction] = useState<{ kind: "rename" | "remove"; profile: UserProfile } | null>(null);
@@ -89,9 +95,10 @@ export function ProfileChooser({ theme, profiles, error, onSelect, onCreate, onR
   }
 
   return <OnboardingFrame theme={theme}><section className="onboarding-card profile-chooser">
-      <h1>{profiles.length ? "Choose a profile" : "Welcome to IceRoot"}</h1>
-      <p className="onboarding-lead">{profiles.length ? "Select a profile to open its wallets." : "Create a profile to get started."}</p>
-      {profiles.length > 0 && <div className="profile-choices">{profiles.map(profile => <div className="profile-choice" key={profile.id}><button className="profile-choice-open" onClick={() => onSelect(profile)}><Avatar avatarId={profile.avatarId} name={profile.name} className="profile-preview-avatar" /><span><strong>{profile.name}</strong><small>Devnet</small></span><ArrowRight size={17} /></button><div className="profile-choice-actions"><button className="icon-button" aria-label={`Rename ${profile.name}`} title="Rename profile" onClick={() => startAction("rename", profile)}><Settings2 size={16} /></button><button className="icon-button" aria-label={`Remove ${profile.name}`} title="Remove profile" onClick={() => startAction("remove", profile)}><Trash2 size={16} /></button></div></div>)}</div>}
+      <h1>{profiles.length ? "Welcome back" : "Welcome to IceRoot"}</h1>
+      <p className="onboarding-lead">{profiles.length ? "Choose a profile to pick up where you left off." : "Post-quantum from the first block. Finality that never rewinds. A lean ledger built to launch, preserve and move digital assets. Make yourself at home."}</p>
+      {!profiles.length && <ul className="welcome-points">{welcomePoints.map(point => <li key={point.title}><span className="welcome-point-icon" aria-hidden="true"><point.icon size={17} /></span><span><strong>{point.title}</strong><small>{point.line}</small></span></li>)}</ul>}
+      {profiles.length > 0 && <div className="profile-choices">{profiles.map(profile => <div className="profile-choice" key={profile.id}><button className="profile-choice-open" onClick={() => onSelect(profile)}><Avatar avatarId={profile.avatarId} name={profile.name} className="profile-preview-avatar" /><span><strong>{profile.name}</strong><small>Devnet · {profile.wallets.length} {profile.wallets.length === 1 ? "wallet" : "wallets"}</small></span><ArrowRight size={17} /></button><div className="profile-choice-actions"><button className="icon-button" aria-label={`Rename ${profile.name}`} title="Rename profile" onClick={() => startAction("rename", profile)}><Settings2 size={16} /></button><button className="icon-button" aria-label={`Remove ${profile.name}`} title="Remove profile" onClick={() => startAction("remove", profile)}><Trash2 size={16} /></button></div></div>)}</div>}
       <button className="button button-primary onboarding-primary" onClick={onCreate}><Plus size={16} /> Create profile</button>
       {!profiles.length && <p className="onboarding-fine">Wallet keys stay in memory for this session only.</p>}
       {error && <p className="onboarding-error" role="alert">{error}</p>}
