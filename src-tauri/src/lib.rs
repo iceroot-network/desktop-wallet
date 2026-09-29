@@ -572,13 +572,30 @@ fn profile_keystore_dir(root: &Path, profile_id: &str) -> Result<PathBuf, String
         .join(format!("p-{}", hex_name(profile_id))))
 }
 
+/// Creates `dir` and any missing parent. On Unix they are readable by their owner only: with the
+/// default mode, other local users could list which profiles keep keystores, and how many.
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(dir)
+    }
+}
+
 fn write_keystore(root: &Path, profile_id: &str, wallet_id: &str, text: &str) -> Result<(), String> {
     if !validate_keystore_text(text) {
         return Err("This is not a wallet keystore.".into());
     }
     let path = keystore_path(root, profile_id, wallet_id)?;
     let dir = path.parent().ok_or("Could not find the keystore directory.")?;
-    fs::create_dir_all(dir)
+    create_private_dir(dir)
         .map_err(|error| format!("Could not create the keystore directory: {error}"))?;
     // A temporary file in the same directory; tempfile creates it readable by its owner only on Unix.
     let mut temp = tempfile::NamedTempFile::new_in(dir)
@@ -1116,6 +1133,27 @@ mod tests {
             fs::read_dir(dir).unwrap().count(),
             1,
             "a staged file was left behind"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keystore_directories_are_readable_by_their_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("temporary directory");
+        write_keystore(root.path(), "p1", "w1", &keystore_text("Aa")).expect("write");
+        let path = keystore_path(root.path(), "p1", "w1").unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600, "keystore file");
+        assert_eq!(
+            mode(path.parent().unwrap()),
+            0o700,
+            "profile keystore directory"
+        );
+        assert_eq!(
+            mode(&root.path().join(KEYSTORE_DIR_NAME)),
+            0o700,
+            "keystore directory"
         );
     }
 
