@@ -114,7 +114,7 @@ export default function App() {
   const [appState, setAppState] = useState<AppState>(emptyState);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
   const [creatingProfile, setCreatingProfile] = useState(false);
-  const [walletSetup, setWalletSetup] = useState<{ profileId: string; stage: "welcome" | "create" } | null>(null);
+  const [walletSetup, setWalletSetup] = useState<{ profileId: string; stage: "welcome" | "create"; notice?: string } | null>(null);
   const [ready, setReady] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [persisting, setPersisting] = useState(false);
@@ -254,8 +254,13 @@ export default function App() {
     return () => { cancelled = true; };
   }, [net]);
 
-  // Step 4: release every key after LOCK_AFTER_MS without input, and when the window goes away.
-  useEffect(() => startInactivityLock(window, LOCK_AFTER_MS, () => { setAction(null); setPage("overview"); setToast("Wallet keys locked after inactivity"); }), []);
+  // Step 4: release every key after LOCK_AFTER_MS without input, and when the window goes away. A new
+  // profile's wallet creation renders outside the shell; returning it to its welcome step unmounts
+  // it, which drops the phrase, the word check and any typed password.
+  useEffect(() => startInactivityLock(window, LOCK_AFTER_MS, () => {
+    setAction(null); setPage("overview"); setToast("Wallet keys locked after inactivity");
+    setWalletSetup(current => current?.stage === "create" ? { ...current, stage: "welcome", notice: "Wallet creation stopped after five minutes without input, and its recovery phrase was discarded. Create again for a new one." } : current);
+  }), []);
 
   /** After a confirmed transaction: read again at once, never compute a balance locally. */
   async function refreshData() {
@@ -358,7 +363,7 @@ export default function App() {
   if (!ready) return <div className="boot-screen" data-theme={state.theme}><Brand /><div className="loading-state"><div className="spinner" />Opening your wallet…</div></div>;
   const setupProfile = walletSetup && appState.userProfiles.find(profile => profile.id === walletSetup.profileId);
   if (!activeProfile && walletSetup && setupProfile) return walletSetup.stage === "welcome"
-    ? <WalletWelcome theme={state.theme} name={setupProfile.name} onCreate={() => setWalletSetup({ ...walletSetup, stage: "create" })}
+    ? <WalletWelcome theme={state.theme} name={setupProfile.name} notice={walletSetup.notice} onCreate={() => setWalletSetup({ profileId: walletSetup.profileId, stage: "create" })}
         onImport={() => { openNewProfile(setupProfile.id, "Profile ready. Import your wallet."); setAction({ kind: "setup", initial: "import" }); }} onSkip={() => openNewProfile(setupProfile.id, "Profile ready. Welcome to IceRoot.")} />
     : <CreateWalletFlow theme={state.theme} backgroundId={setupProfile.backgroundId} backgroundMotion={setupProfile.backgroundMotion} network={setupProfile.network} onFinish={wallet => finishWalletSetup(setupProfile.id, wallet)} onExit={() => setWalletSetup({ ...walletSetup, stage: "welcome" })} />;
   if (!activeProfile) return creatingProfile

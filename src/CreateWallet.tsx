@@ -13,12 +13,13 @@ import type { WalletReference } from "./storage";
 import "./create-wallet.css";
 
 /** After a new profile is created: create its first wallet, import one, or skip. */
-export function WalletWelcome({ theme, name, onCreate, onImport, onSkip }: { theme: "light" | "dark"; name: string; onCreate: () => void; onImport: () => void; onSkip: () => void }) {
+export function WalletWelcome({ theme, name, notice, onCreate, onImport, onSkip }: { theme: "light" | "dark"; name: string; notice?: string; onCreate: () => void; onImport: () => void; onSkip: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
   return <OnboardingFrame theme={theme}><section className="onboarding-card wallet-welcome">
     <h1 ref={heading} tabIndex={-1}>Welcome to IceRoot, <span className="wallet-welcome-name">{name}</span></h1>
     <p className="onboarding-lead">Add a wallet to this profile.</p>
+    {notice && <p className="onboarding-note" role="status">{notice}</p>}
     <div className="setup-options wallet-welcome-options">
       <button onClick={onCreate}><span className="option-icon"><Plus size={22} /></span><strong>Create a new wallet</strong><small>A new 24-word recovery phrase that you write down</small><ArrowRight size={17} /></button>
       <button onClick={onImport}><span className="option-icon"><Download size={22} /></span><strong>Import an existing wallet</strong><small>Use a recovery phrase you already have</small><ArrowRight size={17} /></button>

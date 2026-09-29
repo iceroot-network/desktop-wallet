@@ -101,6 +101,31 @@ test("a profile without a wallet opens the welcome step, whose import leads to t
   await screen.findByLabelText(/^Recovery phrase/);
 });
 
+test("the inactivity lock stops wallet creation, says so, and saves nothing", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
+    render(<App />);
+    fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+    fireEvent.click(await screen.findByRole("button", { name: /Create a new wallet/ }));
+    await screen.findByRole("heading", { name: /Create a new wallet|Wallet|Recovery phrase/, level: 2 });
+    expect(screen.queryByRole("heading", { name: /Welcome to IceRoot, Empty profile/ })).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1000);
+    await screen.findByRole("heading", { name: /Welcome to IceRoot, Empty profile/ });
+    expect(await screen.findByText(/Wallet creation stopped after five minutes without input/)).toBeTruthy();
+    expect(mocks.save.mock.calls.some(([state]) => state.userProfiles.some((profile: { wallets: unknown[] }) => profile.wallets.length > 0))).toBe(false);
+    expect(stores.save).not.toHaveBeenCalled();
+
+    // Creating again starts over, and the notice goes with the welcome step.
+    fireEvent.click(screen.getByRole("button", { name: /Create a new wallet/ }));
+    await vi.waitFor(() => expect(screen.queryByText(/Wallet creation stopped/)).toBeNull());
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 /** The call order of the first save whose state satisfies `when`. */
 function saveOrder(when: (state: { userProfiles: { id: string; wallets: { id: string }[] }[] }) => boolean): number {
   const index = mocks.save.mock.calls.findIndex(([state]) => when(state));
