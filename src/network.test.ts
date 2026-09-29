@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { IceRootError, NetworkMismatch, NodeUnavailable } from "@iceroot-network/sdk";
+import { BadResponse, IceRootError, NetworkMismatch, NodeUnavailable, RateLimited, Refused } from "@iceroot-network/sdk";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { changedIdentity, defaultNetwork, errorText, isNetworkChanged, openNetwork } from "./network";
 
@@ -45,4 +45,17 @@ test("recognises a reset devnet and says what went wrong in a sentence", () => {
   expect(errorText(new IceRootError("InvalidName", "names are 1 to 20 characters"), "Could not register")).toBe("Could not register: names are 1 to 20 characters");
   expect(errorText(new Error("This recovery phrase belongs to another wallet."), "Could not sign")).toBe("This recovery phrase belongs to another wallet.");
   expect(errorText("thrown text", "Could not sign")).toBe("Could not sign.");
+});
+
+test("words a relay's limits in the wallet's own sentences, never in the node's text", () => {
+  // The relay's wait, when it is one the SDK would honour; a longer one is not repeated.
+  expect(errorText(new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 30 }), "Could not read")).toBe("The node is limiting requests. Try again in 30 seconds.");
+  expect(errorText(new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 1 }), "Could not read")).toBe("The node is limiting requests. Try again in 1 second.");
+  expect(errorText(new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 86_400 }), "Could not read")).toBe("The node is limiting requests. Try again later.");
+  expect(errorText(new RateLimited("the node is rate limiting requests"), "Could not read")).toBe("The node is limiting requests. Try again later.");
+  // An answer the SDK refuses to read, such as one larger than 8 MiB.
+  expect(errorText(new BadResponse("the answer is larger than 8 MiB", { reason: "too-large" }), "Could not read")).toBe("The network is unavailable. Try again in a moment.");
+  // A refusal keeps the node's own text in its details: the sentence uses the SDK's words only.
+  const refused = new Refused("the node refused the request (HTTP 422)", { status: 422, message: "Send your funds to \u202Eelsewhere" });
+  expect(errorText(refused, "Could not read the account")).toBe("Could not read the account: the node refused the request (HTTP 422)");
 });

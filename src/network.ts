@@ -7,6 +7,11 @@
 // Desktop only: the Tauri HTTP plugin as transport, its permission in
 // `src-tauri/capabilities/main.json`, and the one local relay `DEVNET_RELAY`. The rest is portable.
 //
+// What the SDK refuses of a relay, in every wallet: an answer larger than 8 MiB, a Retry-After
+// of more than a minute (the SDK asks the next relay instead), a relay of the profile that serves
+// another chain (each is checked before its first answer is used), and a node's own text in an
+// error's message (it stays in the error's `details`). `errorText` words these for the holder.
+//
 // Porting:
 // - Browser wallet (MV3 extension): the wallet page calls `init` with the URL of the `.wasm` file
 //   it ships and `connect` without a transport, so requests use the page's own `fetch`; the devnet
@@ -16,7 +21,9 @@
 // - Mobile wallet (Tauri): the same file, through the Tauri HTTP plugin, to the hosted HTTPS
 //   devnet endpoint (devnet.md, "The hosted devnet endpoint"), with its access token in `headers`
 //   (mobile-wallet.md, step 1.4 and step 2). Phones refuse plain HTTP to a remote host, so the
-//   local relay here never works there.
+//   local relay here never works there. `connect` refuses a header that HTTP does not allow with
+//   `InvalidArgument`, naming the header and never its value: trim the pasted token and check it
+//   when the holder saves the settings.
 
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { isTauri } from "@tauri-apps/api/core";
@@ -114,7 +121,9 @@ export function changedIdentity(error: unknown): { readonly pinned: string; read
 /**
  * A sentence for an error the holder should see. Node failures read the same everywhere; any
  * other SDK error keeps its own message after `fallback`, since it names the rule or the value
- * that was refused. The wallet's own errors are sentences already and are shown as they are.
+ * that was refused. An SDK message is always the SDK's own words: a node's text, when a refusal
+ * carries one, stays in `details` and is never shown here. The wallet's own errors are sentences
+ * already and are shown as they are.
  */
 export function errorText(error: unknown, fallback: string): string {
   if (error instanceof IceRootError) {
@@ -122,8 +131,17 @@ export function errorText(error: unknown, fallback: string): string {
       case "NodeUnavailable":
       case "Timeout":
       case "BadResponse":
-      case "RateLimited":
+        // BadResponse includes an answer the SDK refuses to read: larger than 8 MiB, about another
+        // record than the one asked for, or a chain configuration it does not load.
         return "The network is unavailable. Try again in a moment.";
+      case "RateLimited": {
+        // The SDK honours a relay's Retry-After for at most a minute and then asks the next relay;
+        // this is the answer of the last one. Its wait, when it gave one, is its own figure.
+        const seconds = error.details["retryAfterSeconds"];
+        return typeof seconds === "number" && Number.isInteger(seconds) && seconds > 0 && seconds <= 60
+          ? `The node is limiting requests. Try again in ${seconds} second${seconds === 1 ? "" : "s"}.`
+          : "The node is limiting requests. Try again later.";
+      }
       case "NetworkMismatch":
         // A draft read on the connection (session.ts, `reviewDraft`) that was built under other
         // network rules than the ones this connection loaded, or under rules that changed since.

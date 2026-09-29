@@ -177,6 +177,9 @@ test("reports a taken nonce as the node did, and never waits for a refused trans
   expect(isStaleNonce(result)).toBe(true);
   expect(isOfflineValidator(result)).toBe(false);
   expect(wait).not.toHaveBeenCalled();
+  // The node's code and message are shown as the node's words.
+  const lowFee = { state: "rejected", id: "ab".repeat(32), reason: "low-fee", nodeCode: "ERR_LOW_FEE", message: "fee too low" } as const;
+  expect(resultText(refusing, lowFee)).toBe(`The network refused the transaction (low-fee). The node said: ERR_LOW_FEE, "fee too low"`);
 });
 
 test("tells dropped, not yet included and failed waits apart", async () => {

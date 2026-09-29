@@ -268,7 +268,9 @@ export function resultText(net: Network, result: SendResult): string {
       return net.capabilities.has("finality") ? `Confirmed in ${block}.` : `Confirmed in ${block}. Not final: this network has no finality.`;
     }
     case "rejected":
-      return `The network refused the transaction (${result.reason}, ${result.nodeCode}): ${result.message}`;
+      // The node's code and message are its own words, which the SDK escapes and cuts to 200
+      // characters: shown as what the node said, never as the wallet's sentence.
+      return `The network refused the transaction (${result.reason}). The node said: ${result.nodeCode}, "${result.message}"`;
     case "dropped":
       return "The network dropped the transaction. It is not on chain; review it again.";
     case "not-yet":
