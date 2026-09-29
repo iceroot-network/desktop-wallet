@@ -546,6 +546,14 @@ fn hex_name(id: &str) -> String {
     id.bytes().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The operating system's reason alone. tempfile adds the file's path to its errors, and a keystore
+/// error is shown to the holder as it is, so no path goes with it.
+fn io_reason(error: &std::io::Error) -> std::io::Error {
+    error
+        .raw_os_error()
+        .map_or_else(|| std::io::Error::from(error.kind()), std::io::Error::from_raw_os_error)
+}
+
 /// `keystores/p-<profile>/w-<wallet>.irks`, both ids in hex. Both ids pass `validate_id` first, so
 /// every path stays inside the keystore directory.
 fn keystore_path(root: &Path, profile_id: &str, wallet_id: &str) -> Result<PathBuf, String> {
@@ -574,13 +582,13 @@ fn write_keystore(root: &Path, profile_id: &str, wallet_id: &str, text: &str) ->
         .map_err(|error| format!("Could not create the keystore directory: {error}"))?;
     // A temporary file in the same directory; tempfile creates it readable by its owner only on Unix.
     let mut temp = tempfile::NamedTempFile::new_in(dir)
-        .map_err(|error| format!("Could not stage the keystore: {error}"))?;
+        .map_err(|error| format!("Could not stage the keystore: {}", io_reason(&error)))?;
     temp.write_all(text.as_bytes())
         .and_then(|_| temp.as_file().sync_all())
-        .map_err(|error| format!("Could not write the keystore: {error}"))?;
+        .map_err(|error| format!("Could not write the keystore: {}", io_reason(&error)))?;
     // A wallet id has one keystore for its life: an existing file is never replaced.
     temp.persist_noclobber(&path)
-        .map_err(|error| format!("Could not save the keystore: {}", error.error))?;
+        .map_err(|error| format!("Could not save the keystore: {}", io_reason(&error.error)))?;
     Ok(())
 }
 
@@ -1118,6 +1126,19 @@ mod tests {
         assert!(read_keystore(root.path(), "p1", "w1").is_err());
         fs::write(&path, r#"{"phrase":"abandon ability able"}"#).unwrap();
         assert!(read_keystore(root.path(), "p1", "w1").is_err());
+    }
+
+    #[test]
+    fn a_keystore_error_keeps_the_reason_and_drops_the_path() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let missing = root.path().join("no-such-directory");
+        let error = tempfile::NamedTempFile::new_in(&missing).expect_err("no directory to stage in");
+        // tempfile names the path; the reason alone does not.
+        assert!(error.to_string().contains("no-such-directory"));
+        let reason = io_reason(&error).to_string();
+        assert!(!reason.contains("no-such-directory"));
+        assert_eq!(io_reason(&error).kind(), error.kind());
+        assert!(!reason.is_empty());
     }
 
     #[test]

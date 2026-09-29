@@ -21,12 +21,21 @@ export function keystoresPersist(): boolean {
   return isTauri();
 }
 
+/**
+ * A native command. Tauri rejects with the command's error text as a plain string; it goes on as
+ * an Error, whose message the screens show (network.ts, `errorText`).
+ */
+async function command<T>(...call: Parameters<typeof invoke>): Promise<T> {
+  try { return await invoke<T>(...call); }
+  catch (reason) { throw reason instanceof Error ? reason : new Error(String(reason)); }
+}
+
 const previewKeystores = new Map<string, string>();
 const previewKey = (profileId: string, walletId: string) => `${profileId}/${walletId}`;
 
 export async function saveKeystore(profileId: string, walletId: string, keystore: string): Promise<void> {
   if (!validKeystoreText(keystore)) throw new Error("This is not a wallet keystore. Nothing was saved.");
-  if (isTauri()) { await invoke("save_keystore", { profileId, walletId, keystore }); return; }
+  if (isTauri()) { await command("save_keystore", { profileId, walletId, keystore }); return; }
   if (previewKeystores.has(previewKey(profileId, walletId))) throw new Error("This wallet already has a keystore.");
   previewKeystores.set(previewKey(profileId, walletId), keystore);
 }
@@ -34,23 +43,23 @@ export async function saveKeystore(profileId: string, walletId: string, keystore
 /** The wallet's keystore text, or null when it has none. */
 export async function loadKeystore(profileId: string, walletId: string): Promise<string | null> {
   const text = isTauri()
-    ? await invoke<string | null>("load_keystore", { profileId, walletId })
+    ? await command<string | null>("load_keystore", { profileId, walletId })
     : previewKeystores.get(previewKey(profileId, walletId)) ?? null;
   if (text !== null && !validKeystoreText(text)) throw new Error("The stored keystore could not be read.");
   return text;
 }
 
 export async function removeKeystore(profileId: string, walletId: string): Promise<void> {
-  if (isTauri()) { await invoke("remove_keystore", { profileId, walletId }); return; }
+  if (isTauri()) { await command("remove_keystore", { profileId, walletId }); return; }
   previewKeystores.delete(previewKey(profileId, walletId));
 }
 
 export async function removeProfileKeystores(profileId: string): Promise<void> {
-  if (isTauri()) { await invoke("remove_profile_keystores", { profileId }); return; }
+  if (isTauri()) { await command("remove_profile_keystores", { profileId }); return; }
   for (const key of [...previewKeystores.keys()]) if (key.startsWith(`${profileId}/`)) previewKeystores.delete(key);
 }
 
 export async function removeAllKeystores(): Promise<void> {
-  if (isTauri()) { await invoke("remove_all_keystores"); return; }
+  if (isTauri()) { await command("remove_all_keystores"); return; }
   previewKeystores.clear();
 }

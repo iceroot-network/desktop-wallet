@@ -35,6 +35,17 @@ test("saves, loads and removes through the native commands with both ids", async
   ]);
 });
 
+test("a native command's refusal reaches the screens as an Error with its text", async () => {
+  bridge.native = true;
+  // Tauri rejects with the command's error text as a plain string.
+  bridge.invoke.mockRejectedValue("Could not save the keystore: Access is denied. (os error 5)");
+  for (const call of [() => saveKeystore("profile", "wallet", keystore), () => loadKeystore("profile", "wallet"), () => removeKeystore("profile", "wallet"), () => removeProfileKeystores("profile"), () => removeAllKeystores()]) {
+    const reason = await call().then(() => null, (error: unknown) => error);
+    expect(reason).toBeInstanceOf(Error);
+    expect((reason as Error).message).toBe("Could not save the keystore: Access is denied. (os error 5)");
+  }
+});
+
 test("refuses text that is not a keystore before anything is written", async () => {
   bridge.native = true;
   const phrase = "abandon ability able about above absent absorb abstract absurd abuse access accident";
