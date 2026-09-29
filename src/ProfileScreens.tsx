@@ -52,7 +52,7 @@ export function ProfileChooser({ theme, profiles, error, onSelect, onCreate, onR
       if (action.kind === "remove") await onRemove(action.profile.id);
       else await onRename(action.profile.id, draft.trim());
       setAction(null);
-    } catch (reason) { setSaveError(`Could not save the change: ${String(reason)}`); }
+    } catch (reason) { setSaveError(`Could not save the change: ${reason instanceof Error ? reason.message : String(reason)}`); }
     finally { setBusy(false); }
   }
 

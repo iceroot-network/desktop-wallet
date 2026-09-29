@@ -169,6 +169,16 @@ test("removing a profile removes its keystores before the profile list is saved"
   expect(stores.removeProfile.mock.invocationCallOrder[0]).toBeLessThan(saveOrder(state => state.userProfiles.length === 0));
 });
 
+test("a profile whose keystores cannot be removed stays, and the reason is shown as written", async () => {
+  stores.removeProfile.mockRejectedValue(new Error("Could not remove the keystore: The process cannot access the file because it is being used by another process. (os error 32)"));
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove Test profile" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Remove profile" }));
+  await screen.findByText("Could not save the change: Could not remove the keystore: The process cannot access the file because it is being used by another process. (os error 32)");
+  expect(mocks.save.mock.calls.some(([state]) => state.userProfiles.length === 0)).toBe(false);
+  expect(screen.getByText("Test profile")).toBeTruthy();
+});
+
 test("a keystore that cannot be removed leaves the wallet and its metadata in place", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   stores.remove.mockRejectedValue(new Error("The keystore file is in use."));
