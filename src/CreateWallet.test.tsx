@@ -195,3 +195,18 @@ test("a phrase that cannot be prepared shows why, and the backup cannot be confi
   fireEvent.click(screen.getByLabelText(/cannot recover this wallet/));
   expect(screen.getByRole<HTMLButtonElement>("button", { name: /written it down/ }).disabled).toBe(true);
 });
+
+test("the backup step offers no copy of the phrase, and its clipboard button only clears", async () => {
+  const writeText = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  try {
+    render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+    await backupWords();
+    // A copy would leave the new phrase in the system clipboard, readable by any other program.
+    expect(screen.queryByRole("button", { name: /copy/i })).toBeNull();
+    expect(screen.queryByText(/clears (automatically|in about)|auto-clears/i)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Clear clipboard/ }));
+    await screen.findByText(/^Clipboard cleared\./);
+    expect(writeText.mock.calls).toEqual([[""]]);
+  } finally { Reflect.deleteProperty(navigator, "clipboard"); }
+});

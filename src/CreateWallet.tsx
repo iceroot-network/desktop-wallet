@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { ArrowLeft, ArrowRight, Check, Copy, Download, Eraser, Plus, TriangleAlert } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Download, Eraser, Plus, TriangleAlert } from "lucide-react";
 import type { ProfileSource } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
 import { OnboardingFrame, ProfileFlowScreen } from "./ProfileScreens";
-import { clearClipboard, clipboardClearSeconds, copyWithAutoClear } from "./clipboard";
+import { clearClipboard } from "./clipboard";
 import { lockCount, MIN_PASSWORD_CHARS, newPhrase, passwordProblem, sealNewWallet } from "./keys";
 import { keystoresPersist } from "./keystores";
 import { afterPaint } from "./afterPaint";
@@ -93,14 +93,6 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
   }, [placements]);
 
   function changeStep(next: number) { if (!busy) { setError(""); setStep(next); } }
-  async function copyPhrase() {
-    try {
-      await copyWithAutoClear(phrase, cleared => setClipboardStatus(cleared
-        ? "Clipboard cleared automatically. Clipboard history may still keep a copy."
-        : "The clipboard couldn’t be cleared automatically. Clear it yourself."));
-      setClipboardStatus(`Copied. The clipboard clears in about ${clipboardClearSeconds} seconds.`);
-    } catch { setClipboardStatus("Clipboard unavailable. Write the words down instead."); }
-  }
   async function clearPhrase() {
     try { await clearClipboard(); setClipboardStatus("Clipboard cleared. Clipboard history may still keep a copy."); }
     catch { setClipboardStatus("The clipboard couldn’t be cleared. Clear it yourself."); }
@@ -175,8 +167,8 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
             {phraseReady
               ? <div className="phrase-grid-frame"><ol className="phrase-grid" aria-label="Recovery phrase">{words.map((word, index) => <li key={index}><span className="phrase-index">{index + 1}</span><span className="phrase-word">{word}</span></li>)}</ol></div>
               : !error && <p className="profile-flow-note" role="status">Preparing a new recovery phrase…</p>}
-            <div className="phrase-actions"><button className="button button-secondary" disabled={!phraseReady} onClick={copyPhrase}><Copy size={15} /> Copy to clipboard</button><button className="button button-ghost" onClick={clearPhrase}><Eraser size={15} /> Clear clipboard</button></div>
-            <p className="phrase-clipboard-note">Auto-clears ~{clipboardClearSeconds} s after copy, only while the wallet stays open. Clear your clipboard yourself if you paste the phrase elsewhere.</p>
+            <div className="phrase-actions"><button className="button button-ghost" onClick={clearPhrase}><Eraser size={15} /> Clear clipboard</button></div>
+            <p className="phrase-clipboard-note">The words are not offered for copying: other programs on this device can read the clipboard. If you copied them anyway, clear it. Clipboard history may still keep a copy.</p>
             <p className="phrase-clipboard-status" role="status">{clipboardStatus}</p>
           </div>
           <div className="phrase-warning"><TriangleAlert size={18} aria-hidden="true" /><p>Write these words down on paper, in order, and keep them offline. Don’t screenshot them or save them to a file or the cloud. Anyone with these words controls your funds, and IceRoot cannot recover them.</p></div>
