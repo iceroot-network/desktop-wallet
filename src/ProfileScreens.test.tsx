@@ -1,0 +1,33 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { ProfileChooser } from "./ProfileScreens";
+import { defaultNetwork } from "./network";
+import type { UserProfile, WalletReference } from "./storage";
+
+beforeEach(() => { vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+function profileWith(wallets: WalletReference[]): UserProfile {
+  return { id: "profile", name: "Savings", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: wallets[0]?.id ?? null, wallets, contacts: [] };
+}
+const phraseWallet: WalletReference = { id: "wallet", name: "Main wallet", kind: "phrase", address: "address", publicKey: "key", index: 0, createdAt: "2026-01-01" };
+const watchWallet: WalletReference = { id: "watched", name: "Watched", kind: "watch", address: "address", createdAt: "2026-01-01" };
+
+function openRemoval(profile: UserProfile) {
+  render(<ProfileChooser theme="dark" profiles={[profile]} error={null} onSelect={() => {}} onCreate={() => {}} onRename={() => {}} onRemove={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "Remove Savings" }));
+}
+
+test("removing a profile with phrase wallets says their keystores go and only their recovery phrases open them", () => {
+  openRemoval(profileWith([phraseWallet, watchWallet]));
+  const warning = screen.getByText(/stored keystores/);
+  expect(warning.textContent).toMatch(/password/);
+  expect(warning.textContent).toMatch(/only (with )?(its|their) recovery phrase/);
+});
+
+test("a profile with no phrase wallet is removed without the keystore warning", () => {
+  openRemoval(profileWith([watchWallet]));
+  expect(screen.getByRole("heading", { name: "Remove Savings?" })).toBeTruthy();
+  expect(screen.queryByText(/stored keystores/)).toBeNull();
+});
