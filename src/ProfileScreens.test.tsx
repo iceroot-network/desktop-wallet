@@ -31,3 +31,10 @@ test("a profile with no phrase wallet is removed without the keystore warning", 
   expect(screen.getByRole("heading", { name: "Remove Savings?" })).toBeTruthy();
   expect(screen.queryByText(/stored keystores/)).toBeNull();
 });
+
+test("the first-run fine print says a password wallet's phrase is kept encrypted on this device", () => {
+  render(<ProfileChooser theme="dark" profiles={[]} error={null} onSelect={() => {}} onCreate={() => {}} onRename={() => {}} onRemove={() => {}} />);
+  // Since onboarding seals the phrase in a keystore file, keys do not stay in memory only.
+  expect(screen.queryByText(/in memory for this session only/)).toBeNull();
+  expect(screen.getByText(/recovery phrase on this device, encrypted under that password/)).toBeTruthy();
+});
