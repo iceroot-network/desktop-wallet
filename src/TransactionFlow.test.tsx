@@ -3,12 +3,18 @@ import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Mnemonic, type Network } from "@iceroot-network/sdk";
 import { TransactionFlow } from "./TransactionFlow";
-import { accountFor, lockAll, openNewWallet } from "./keys";
+import { accountFor, lockAll, openNewWallet, sealNewWallet } from "./keys";
 import { prepareVote, reviewDraft, type Sender } from "./session";
 import type { WalletReference } from "./storage";
 import { recordedNetwork, type SubmitAnswer } from "./test/replay";
 
-afterEach(() => { cleanup(); lockAll(); vi.restoreAllMocks(); });
+// The wallet's stored keystore: none unless a test gives one.
+const stores = vi.hoisted(() => ({ load: vi.fn(async (_profile: string, _wallet: string): Promise<string | null> => null) }));
+vi.mock("./keystores", async original => ({ ...await original<typeof import("./keystores")>(), loadKeystore: stores.load }));
+
+afterEach(() => { cleanup(); lockAll(); vi.restoreAllMocks(); stores.load.mockReset(); stores.load.mockResolvedValue(null); });
+
+const PASSWORD = "correct horse battery";
 
 // Nothing is mocked: the replayed node accepts or refuses the submission, and the accepted
 // transaction is found in a block as the devnet answered.
@@ -20,7 +26,7 @@ async function setup(submit: SubmitAnswer = "accepted") {
   // A withdrawal: the smallest vote draft there is.
   const build = vi.fn((from: Sender) => prepareVote(net, from, []));
   const confirmed = vi.fn();
-  const view = (network: Network = net) => <TransactionFlow title="Vote" net={network} wallet={wallet} build={build} onConfirmed={confirmed} onExit={() => {}}>Withdraw the vote</TransactionFlow>;
+  const view = (network: Network = net) => <TransactionFlow title="Vote" net={network} profileId="profile" wallet={wallet} build={build} onConfirmed={confirmed} onExit={() => {}}>Withdraw the vote</TransactionFlow>;
   return { net, requests, phrase, account, wallet, build, confirmed, view };
 }
 
@@ -70,7 +76,8 @@ test("reviews with the key locked, asks for the phrase only to sign, and refuses
   expect(build).toHaveBeenCalledTimes(1);
   expect(accountFor("wallet")).toBeUndefined();
 
-  const field = screen.getByLabelText(/^Recovery phrase of Wallet/);
+  const field = await screen.findByLabelText(/^Recovery phrase of Wallet/);
+  expect(screen.queryByLabelText(/^Password of Wallet/)).toBeNull();
   fireEvent.change(field, { target: { value: Mnemonic.generate() } });
   fireEvent.click(screen.getByRole("button", { name: "Sign and submit" }));
   await screen.findByText("This recovery phrase belongs to another wallet.");
@@ -99,9 +106,76 @@ test("shows a fee read without the network as an amount, never as the network's 
   const { net, wallet } = await setup();
   // A draft that travelled as bytes and was read with the profile alone, as a sandbox page reads it.
   const build = vi.fn(async (from: Sender) => reviewDraft(net.profile, (await prepareVote(net, from, [])).serialize()));
-  render(<TransactionFlow title="Vote" net={net} wallet={wallet} build={build} onConfirmed={() => {}} onExit={() => {}}>Withdraw the vote</TransactionFlow>);
+  render(<TransactionFlow title="Vote" net={net} profileId="profile" wallet={wallet} build={build} onConfirmed={() => {}} onExit={() => {}}>Withdraw the vote</TransactionFlow>);
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   await screen.findByRole("button", { name: "Sign and submit" });
   expect(screen.getByText("Not checked against the network's rules here: this is the amount the transaction pays.")).toBeTruthy();
   expect(screen.queryByText(/minimum/i)).toBeNull();
+});
+
+test("a locked wallet with a keystore asks for its password after the review, refuses a wrong one, and signs with the right one", async () => {
+  const { net, phrase, requests, view } = await setup();
+  const { keystore } = sealNewWallet(net, phrase, PASSWORD);
+  lockAll();
+  stores.load.mockResolvedValue(keystore);
+  render(view());
+  expect(screen.queryByLabelText(/^Password of Wallet/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("list", { name: "What you sign" });
+
+  const field = await screen.findByLabelText<HTMLInputElement>(/^Password of Wallet/);
+  expect(screen.queryByLabelText(/^Recovery phrase of Wallet/)).toBeNull();
+  fireEvent.change(field, { target: { value: "not the password" } });
+  fireEvent.click(screen.getByRole("button", { name: "Sign and submit" }));
+  await screen.findByText("The password is wrong, or this wallet's stored keystore was changed.");
+  expect(submissions(requests)).toBe(0);
+  expect(field.value).toBe("");
+  expect(accountFor("wallet")).toBeUndefined();
+
+  fireEvent.change(field, { target: { value: PASSWORD } });
+  fireEvent.click(screen.getByRole("button", { name: "Sign and submit" }));
+  await screen.findByText(/^Confirmed in block/);
+  expect(accountFor("wallet")).toBeDefined();
+  expect(submissions(requests)).toBe(1);
+  expect(stores.load).toHaveBeenCalledWith("profile", "wallet");
+});
+
+test("another wallet's keystore is refused by the saved address, and nothing is submitted", async () => {
+  const { net, requests, view } = await setup();
+  const { keystore } = sealNewWallet(net, Mnemonic.generate(), PASSWORD);
+  lockAll();
+  stores.load.mockResolvedValue(keystore);
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.change(await screen.findByLabelText(/^Password of Wallet/), { target: { value: PASSWORD } });
+  fireEvent.click(screen.getByRole("button", { name: "Sign and submit" }));
+  await screen.findByText("This keystore belongs to another wallet.");
+  expect(submissions(requests)).toBe(0);
+  expect(accountFor("wallet")).toBeUndefined();
+});
+
+test("a keystore wallet still opens with its recovery phrase when the holder asks", async () => {
+  const { net, phrase, requests, view } = await setup();
+  const { keystore } = sealNewWallet(net, phrase, PASSWORD);
+  lockAll();
+  stores.load.mockResolvedValue(keystore);
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Use the recovery phrase instead" }));
+  fireEvent.change(screen.getByLabelText(/^Recovery phrase of Wallet/), { target: { value: phrase } });
+  expect(screen.queryByLabelText(/^Password of Wallet/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Sign and submit" }));
+  await screen.findByText(/^Confirmed in block/);
+  expect(submissions(requests)).toBe(1);
+});
+
+test("an unreadable keystore falls back to the recovery phrase and says why", async () => {
+  const { view } = await setup();
+  lockAll();
+  stores.load.mockRejectedValue(new Error("The stored keystore could not be read."));
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByText("The stored keystore could not be read. Its recovery phrase still opens it.");
+  expect(screen.getByLabelText(/^Recovery phrase of Wallet/)).toBeTruthy();
+  expect(screen.queryByLabelText(/^Password of Wallet/)).toBeNull();
 });

@@ -28,7 +28,7 @@ async function setup() {
   const wallet: WalletReference = { id: "wallet", name: "Wallet", kind: "phrase", address: account.address, publicKey: account.publicKey, index: 0, createdAt: "2026-01-01" };
   const data: WalletData = await loadWalletData(net, [wallet]);
   const onSelection = vi.fn(async () => {});
-  render(<WalletGovernance net={net} data={data} selectedWalletId="wallet" onSelectWallet={() => {}} selected={wallet} onChanged={async () => {}} onSelection={onSelection} />);
+  render(<WalletGovernance net={net} data={data} profileId="profile" selectedWalletId="wallet" onSelectWallet={() => {}} selected={wallet} onChanged={async () => {}} onSelection={onSelection} />);
   return { onSelection };
 }
 

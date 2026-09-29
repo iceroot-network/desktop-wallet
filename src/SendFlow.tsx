@@ -15,8 +15,8 @@ const entry = (): Entry => ({ id: crypto.randomUUID(), recipient: "", amount: ""
  * however many recipients it pays. The recipient and memo limits come from the network; the
  * addresses and amounts are checked by `prepareTransfer` when the holder asks for the review.
  */
-export function SendFlow({ selected, contacts, privateMode, net, balance, onChanged, onActivity, onExit }: {
-  selected: WalletReference | null; contacts: Contact[]; privateMode: boolean; net: Network;
+export function SendFlow({ profileId, selected, contacts, privateMode, net, balance, onChanged, onActivity, onExit }: {
+  profileId: string; selected: WalletReference | null; contacts: Contact[]; privateMode: boolean; net: Network;
   balance?: bigint; onChanged: () => Promise<void>; onActivity?: () => void; onExit: () => void;
 }) {
   const [mode, setMode] = useState<"single" | "multiple">("single");
@@ -37,6 +37,7 @@ export function SendFlow({ selected, contacts, privateMode, net, balance, onChan
   return <TransactionFlow
     title="Send a transfer"
     net={net}
+    profileId={profileId}
     wallet={selected}
     build={from => prepareTransfer(net, from, entries, memo)}
     review={draft => <div className="transfer-total"><span className="flow-symbol"><ArrowUpRight size={24} /></span><span className="eyebrow">TRANSFER AMOUNT</span><strong>{formatAmount(net, draft.summary.amount)}</strong><span>{entries.length} {entries.length === 1 ? "recipient" : "recipients"} · one transaction</span></div>}

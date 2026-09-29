@@ -444,10 +444,10 @@ export default function App() {
           {page === "wallets" && <Wallets data={data} net={net} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => setAction({ kind: "removeWallet", wallet })} onNavigate={navigate} />}
           {page === "assets" && (walletProps ? <WalletAssets {...walletProps} /> : <Assets />)}
           {page === "activity" && (walletProps ? <WalletActivity {...walletProps} /> : <ActivityPage />)}
-          {page === "send" && net && <SendFlow key={selected?.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={net} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />}
+          {page === "send" && net && <SendFlow key={selected?.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={net} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />}
           {page === "receive" && (walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} privateMode={state.hideBalances} onSetup={openSetup} onCopy={copy} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
-          {page === "governance" && walletProps && <WalletGovernance key={selected?.id} {...walletProps} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
+          {page === "governance" && walletProps && <WalletGovernance key={selected?.id} {...walletProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} mock={import.meta.env.DEV && mockConnection !== ""} />}
           {page === "settings" && <Settings state={state} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile} />}
         </>}

@@ -40,7 +40,7 @@ const RESIGNATION_TEXT: Record<Resignation, string> = {
  * call the same way; this component only holds the form and the snapshot. Names and addresses
  * from the chain are shown through `safeText`.
  */
-export function WalletGovernance(props: WalletPageProps & { selected: WalletReference | null; onChanged: () => Promise<void>; onSelection: (walletId: string, kept?: string) => Promise<void> }) {
+export function WalletGovernance(props: WalletPageProps & { profileId: string; selected: WalletReference | null; onChanged: () => Promise<void>; onSelection: (walletId: string, kept?: string) => Promise<void> }) {
   const { net, data, selected } = props;
   const [snapshot, setSnapshot] = useState<VoteSnapshot | null>(null);
   const [reading, setReading] = useState(false);
@@ -122,7 +122,7 @@ export function WalletGovernance(props: WalletPageProps & { selected: WalletRefe
     await props.onChanged();
   }
 
-  if (operation && selected) return <TransactionFlow title={OPERATION_TITLES[operation]} net={net} wallet={selected} build={build} review={review} onConfirmed={confirmed} onExit={() => { setOperation(null); read(); }}>
+  if (operation && selected) return <TransactionFlow title={OPERATION_TITLES[operation]} net={net} profileId={props.profileId} wallet={selected} build={build} review={review} onConfirmed={confirmed} onExit={() => { setOperation(null); read(); }}>
     {operation === "vote" && <>
       <fieldset className="vote-modes"><legend>How should the wallet choose?</legend>
         {MODES.map(each => <label key={each} className="choice"><input type="radio" name="vote-mode" checked={mode === each} onChange={() => { setMode(each); draw.current = 0; }} /><span><strong>{MODE_NAMES[each]}</strong> {MODE_TEXT[each]}</span></label>)}

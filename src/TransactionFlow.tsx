@@ -1,7 +1,9 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Account, Draft, Network } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
-import { accountFor, openWallet } from "./keys";
+import { accountFor, openKeystoreWallet, openWallet } from "./keys";
+import { loadKeystore } from "./keystores";
+import { afterPaint } from "./afterPaint";
 import { errorText } from "./network";
 import { feeNote, isOfflineValidator, isStaleNonce, resultText, send, senderOf, type SendResult, type Sender } from "./session";
 import { formatAmount } from "./walletData";
@@ -18,7 +20,9 @@ import type { WalletReference } from "./storage";
  *   comes from (`feeNote`, with the connection), and the total. `review` adds the caller's own
  *   explanation above it (a transfer's total, a vote's picks and their reasons); it gets the
  *   draft and `rebuild`, which builds a new draft, for "Draw again". When the wallet's key is not
- *   open, the recovery phrase is asked here. Only "Sign and submit" opens the key and signs.
+ *   open, its password is asked here if it has a keystore (keystores.ts), its recovery phrase
+ *   otherwise or on request. Only "Sign and submit" opens the key and signs; both ways check the
+ *   saved address (keys.ts).
  * - Result: confirmed, refused, dropped or not yet included. A refusal because the account sent
  *   another transaction meanwhile (nonce) builds the draft again and returns to the review.
  *
@@ -31,9 +35,11 @@ import type { WalletReference } from "./storage";
  * and signs with the account the native plugin opened from its keystore (mobile-wallet.md, steps 3
  * and 5).
  */
-export function TransactionFlow({ title, net, wallet, build, children, review, onConfirmed, onExit, resultActions }: {
+export function TransactionFlow({ title, net, profileId, wallet, build, children, review, onConfirmed, onExit, resultActions }: {
   title: string;
   net: Network;
+  /** The profile of `wallet`: a keystore is stored under both ids. */
+  profileId: string;
   /** A `phrase` wallet: the only kind that can sign. */
   wallet: WalletReference;
   /** Builds the draft for `from`, the wallet's public key or address. */
@@ -52,10 +58,29 @@ export function TransactionFlow({ title, net, wallet, build, children, review, o
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [status, setStatus] = useState("Working with the network…");
+  // The wallet's keystore while its key is locked: undefined while it is read, null when it has none.
+  const [keystore, setKeystore] = useState<string | null | undefined>(undefined);
+  const [keystoreError, setKeystoreError] = useState("");
+  // The holder chose to open a keystore wallet with its recovery phrase (a forgotten password).
+  const [usePhrase, setUsePhrase] = useState(false);
+  // The password is read once at submit and cleared at once; React state never holds it.
+  const passwordField = useRef<HTMLInputElement>(null);
   // Set at once, not at the next render as `busy` is: two quick clicks on "Sign and submit" must
   // not submit the same signed draft twice.
   const working = useRef(false);
   const locked = accountFor(wallet.id) === undefined;
+  const askPassword = locked && typeof keystore === "string" && !usePhrase;
+
+  useEffect(() => {
+    if (!locked || keystore !== undefined) return;
+    let cancelled = false;
+    loadKeystore(profileId, wallet.id).then(
+      text => { if (!cancelled) setKeystore(text); },
+      // An unreadable keystore opens nothing; the recovery phrase still opens the wallet.
+      reason => { if (!cancelled) { setKeystore(null); setKeystoreError(errorText(reason, "The wallet's keystore could not be read")); } });
+    return () => { cancelled = true; };
+  }, [locked, keystore, profileId, wallet.id]);
 
   /** Builds a draft with no key, or refuses one this wallet cannot sign. */
   async function draftFor(): Promise<Draft> {
@@ -69,7 +94,7 @@ export function TransactionFlow({ title, net, wallet, build, children, review, o
   async function step(run: () => Promise<void>) {
     if (working.current) return;
     working.current = true;
-    setBusy(true); setError(""); setNotice("");
+    setBusy(true); setError(""); setNotice(""); setStatus("Working with the network…");
     try { await run(); }
     finally { working.current = false; setBusy(false); }
   }
@@ -89,10 +114,23 @@ export function TransactionFlow({ title, net, wallet, build, children, review, o
     if (!draft) return;
     let account: Account;
     try {
-      // The key is opened only to sign. The stored address must match: a phrase of another
-      // wallet, or this phrase at another index, is refused (keys.ts).
-      account = accountFor(wallet.id) ?? openWallet(net, wallet.id, phrase, { index: wallet.index ?? 0, address: wallet.address });
-      setPhrase("");
+      // The key is opened only to sign. The stored address must match: a keystore or a phrase of
+      // another wallet, or this phrase at another index, is refused (keys.ts).
+      const place = { index: wallet.index ?? 0, address: wallet.address };
+      const open = accountFor(wallet.id);
+      if (open) account = open;
+      else if (askPassword && keystore) {
+        const password = passwordField.current?.value ?? "";
+        if (passwordField.current) passwordField.current.value = "";
+        // Argon2id blocks this thread for about a second: the status is painted first.
+        setStatus("Opening the wallet…");
+        await afterPaint();
+        account = openKeystoreWallet(net, wallet.id, keystore, password, place);
+      } else {
+        account = openWallet(net, wallet.id, phrase, place);
+        setPhrase("");
+      }
+      setStatus("Working with the network…");
     } catch (reason) {
       setError(errorText(reason, "The wallet could not be opened"));
       return;
@@ -132,8 +170,13 @@ export function TransactionFlow({ title, net, wallet, build, children, review, o
           <div><dt>Fee</dt><dd>{formatAmount(net, draft.fee)}<small>{feeNote(draft.summary, net)}</small></dd></div>
           <div><dt>Total leaving the account</dt><dd>{formatAmount(net, draft.summary.total)}</dd></div>
         </dl>
-        {locked && <label className="field"><span>Recovery phrase of {wallet.name}</span><textarea autoComplete="off" autoCapitalize="off" spellCheck={false} value={phrase} onChange={event => setPhrase(event.target.value)} /><small>Opens the wallet's key to sign, and keeps it open for this session. Never saved.</small></label>}
-        <div className="flow-actions"><button className="button button-secondary" onClick={() => { setDraft(null); setNotice(""); }}>Edit details</button><button className="button button-primary" onClick={() => void submit()}>Sign and submit</button></div>
+        {locked && keystore === undefined && <p className="flow-note" role="status">Looking for the wallet’s keystore…</p>}
+        {keystoreError && <p className="flow-note" role="alert">{keystoreError} Its recovery phrase still opens it.</p>}
+        {askPassword && <label className="field"><span>Password of {wallet.name}</span><input ref={passwordField} type="password" autoComplete="off" /><small>Opens the wallet’s key from its keystore to sign, and keeps it open for this session.</small></label>}
+        {askPassword && <button type="button" className="text-link" onClick={() => setUsePhrase(true)}>Use the recovery phrase instead</button>}
+        {locked && keystore !== undefined && !askPassword && <label className="field"><span>Recovery phrase of {wallet.name}</span><textarea autoComplete="off" autoCapitalize="off" spellCheck={false} value={phrase} onChange={event => setPhrase(event.target.value)} /><small>Opens the wallet's key to sign, and keeps it open for this session. Never saved.</small></label>}
+        {locked && typeof keystore === "string" && usePhrase && <button type="button" className="text-link" onClick={() => { setUsePhrase(false); setPhrase(""); }}>Use the password instead</button>}
+        <div className="flow-actions"><button className="button button-secondary" onClick={() => { setDraft(null); setNotice(""); }}>Edit details</button><button className="button button-primary" disabled={locked && keystore === undefined} onClick={() => void submit()}>Sign and submit</button></div>
       </div>}
       {result && <div className="flow-result" role="status">
         <h3>{resultText(net, result)}</h3>
@@ -145,7 +188,7 @@ export function TransactionFlow({ title, net, wallet, build, children, review, o
           <button className="button button-primary" onClick={onExit}>Done</button>
         </div>
       </div>}
-      {busy && <p role="status">Working with the network…</p>}
+      {busy && <p role="status">{status}</p>}
       {error && <p className="flow-error" role="alert">{error}</p>}
     </fieldset>
   </Flow>;
