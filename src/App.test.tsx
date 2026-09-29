@@ -179,17 +179,25 @@ test("a profile whose keystores cannot be removed stays, and the reason is shown
   expect(screen.getByText("Test profile")).toBeTruthy();
 });
 
-test("a keystore that cannot be removed leaves the wallet and its metadata in place", async () => {
+test("a keystore that cannot be removed leaves the wallet and its metadata in place, and says why", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  const [address] = recordedAddresses();
+  // A wallet with a keystore: one created with a password.
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Main wallet", kind: "phrase", address, publicKey: "02".padEnd(66, "0"), index: 0, createdAt: "2026-01-01" }], contacts: [] }] });
   stores.remove.mockRejectedValue(new Error("The keystore file is in use."));
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
-  fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click((await screen.findByText("Main wallet", { selector: ".wallet-card strong" })).closest("button")!);
   fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
   fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
-  await vi.waitFor(() => expect(stores.remove).toHaveBeenCalled());
+  // The removal has run its course once its failure is shown; only then can no save have followed.
+  await screen.findByText("The keystore file is in use.");
+  expect(stores.remove).toHaveBeenCalledExactlyOnceWith("profile", "wallet");
   expect(mocks.save.mock.calls.some(([state]) => state.userProfiles[0].wallets.length === 0)).toBe(false);
+  expect(screen.queryByText("Wallet removed.")).toBeNull();
+  fireEvent.click(screen.getAllByRole("button", { name: "Cancel" }).find(button => button.closest(".flow-actions"))!);
+  expect(await screen.findByText("Main wallet", { selector: ".wallet-card strong" })).toBeTruthy();
 });
 
 const PASSWORD = "correct horse battery";
