@@ -94,7 +94,12 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
     else if (target) bankButtons.current.get(target)?.focus();
   }, [placements]);
 
-  function changeStep(next: number) { if (!busy) { setError(""); setStep(next); } }
+  function changeStep(next: number) {
+    if (busy) return;
+    // Leaving the password step unmounts its inputs, so what was checked of them goes with them.
+    if (step === 2 && next !== 2) setPasswordCheck({ problem: null, matches: false });
+    setError(""); setStep(next);
+  }
   async function clearPhrase() {
     try { await clearClipboard(); setClipboardStatus("Clipboard cleared. Clipboard history may still keep a copy."); }
     catch { setClipboardStatus("The clipboard couldn’t be cleared. Clear it yourself."); }

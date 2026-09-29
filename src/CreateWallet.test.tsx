@@ -210,3 +210,24 @@ test("the backup step offers no copy of the phrase, and its clipboard button onl
     expect(writeText.mock.calls).toEqual([[""]]);
   } finally { Reflect.deleteProperty(navigator, "clipboard"); }
 });
+
+test("after Back from the password step, returning finds empty fields and Create wallet disabled", async () => {
+  const onFinish = vi.fn<Finish>(async () => {});
+  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={onFinish} onExit={() => {}} />);
+  const words = await backupWords();
+  confirmBackup();
+  verifyWords(words);
+  await screen.findByRole("heading", { name: "Set a password" });
+  fireEvent.click(screen.getByLabelText(/If I forget this password/));
+  typePasswords(PASSWORD, PASSWORD);
+  expect(createButton().disabled).toBe(false);
+
+  fireEvent.click(screen.getAllByRole("button", { name: /^Back$/ }).find(button => !button.closest("[inert]"))!);
+  fireEvent.click(await screen.findByRole("button", { name: /Verify phrase/ }));
+  await screen.findByRole("heading", { name: "Set a password" });
+  expect(screen.getByLabelText<HTMLInputElement>(/^Password/, { selector: "input" }).value).toBe("");
+  expect(createButton().disabled).toBe(true);
+  typePasswords(PASSWORD, PASSWORD);
+  expect(createButton().disabled).toBe(false);
+  expect(onFinish).not.toHaveBeenCalled();
+});
