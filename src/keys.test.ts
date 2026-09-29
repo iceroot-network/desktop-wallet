@@ -1,13 +1,21 @@
-import { afterEach, beforeAll, expect, test } from "vitest";
+import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { Keys, Mnemonic, profiles, type Network } from "@iceroot-network/sdk";
 import { encrypt, armor, inspect } from "@iceroot-network/sdk/keystore";
 import { accountFor, anyOpen, deriveAccount, legacyPhraseProblem, lockAll, openKeystoreWallet, openNewWallet, openWallet, phraseProblem, releaseWallet, sealNewWallet, watchAddress } from "./keys";
 import { MAX_KEYSTORE_CHARS } from "./keystores";
 import { RELAY, recordedNetwork } from "./test/replay";
 
+// `encrypt` as the SDK has it, unless a test makes it seal another phrase, as a faulty writer
+// would, to see what refuses that keystore.
+const writer = vi.hoisted(() => ({ phrase: null as string | null }));
+vi.mock("@iceroot-network/sdk/keystore", async original => {
+  const real = await original<typeof import("@iceroot-network/sdk/keystore")>();
+  return { ...real, encrypt: (...[phrase, password, params]: Parameters<typeof real.encrypt>) => real.encrypt(writer.phrase ?? phrase, password, params) };
+});
+
 let net: Network;
 beforeAll(async () => { ({ net } = await recordedNetwork()); });
-afterEach(lockAll);
+afterEach(() => { lockAll(); writer.phrase = null; });
 
 /** A valid 12-word phrase, as the identities made before the SDK have. */
 const TWELVE = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -152,6 +160,32 @@ test("refuses a keystore whose parameters are not the wallet's preset, before an
   const opened = Keys.fromKeystore(edited, PASSWORD, net, { index: 0, maxMemoryKib: 65536 });
   expect(opened.address).toBe(address);
   opened.release();
+});
+
+test("the header check refuses each parameter that differs from the preset before the SDK opens anything", () => {
+  const phrase = Mnemonic.generate();
+  const derived = deriveAccount(net, phrase, { index: 0 });
+  const address = derived.address;
+  derived.release();
+  const open = vi.spyOn(Keys, "fromKeystore");
+  try {
+    for (const params of [{ memoryKib: 32768, iterations: 4, parallelism: 4 }, { memoryKib: 65536, iterations: 3, parallelism: 4 }, { memoryKib: 65536, iterations: 4, parallelism: 2 }]) {
+      const keystore = armor(encrypt(phrase, PASSWORD, params));
+      expect(() => openKeystoreWallet(net, "wallet", keystore, PASSWORD, { index: 0, address })).toThrow("was not written with this wallet's settings");
+    }
+    expect(open).not.toHaveBeenCalled();
+    // Control: a keystore written with the preset reaches the SDK.
+    openKeystoreWallet(net, "wallet", armor(encrypt(phrase, PASSWORD, "web")), PASSWORD, { index: 0, address });
+    expect(open).toHaveBeenCalledOnce();
+  } finally { open.mockRestore(); }
+});
+
+test("a new keystore that does not open to the phrase's own address is never returned", () => {
+  writer.phrase = Mnemonic.generate();
+  expect(() => sealNewWallet(net, Mnemonic.generate(), PASSWORD)).toThrow("This keystore belongs to another wallet.");
+  // Control: the same writer, sealing the phrase it is given, returns the keystore.
+  writer.phrase = null;
+  expect(sealNewWallet(net, Mnemonic.generate(), PASSWORD).keystore).toMatch(/^irks:/);
 });
 
 test("refuses a short or too long password before any key derivation", () => {
