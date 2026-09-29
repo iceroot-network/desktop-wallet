@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { BadResponse, IceRootError, NetworkMismatch, NodeUnavailable, RateLimited, Refused } from "@iceroot-network/sdk";
+import { InvalidPassword, Malformed, OutOfMemory, ParamsOutOfRange, WrongPasswordOrCorrupt } from "@iceroot-network/sdk/keystore";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { changedIdentity, defaultNetwork, errorText, isNetworkChanged, openNetwork } from "./network";
 
@@ -45,6 +46,15 @@ test("recognises a reset devnet and says what went wrong in a sentence", () => {
   expect(errorText(new IceRootError("InvalidName", "names are 1 to 20 characters"), "Could not register")).toBe("Could not register: names are 1 to 20 characters");
   expect(errorText(new Error("This recovery phrase belongs to another wallet."), "Could not sign")).toBe("This recovery phrase belongs to another wallet.");
   expect(errorText("thrown text", "Could not sign")).toBe("Could not sign.");
+});
+
+test("words the keystore's refusals for the holder", () => {
+  expect(errorText(new WrongPasswordOrCorrupt(), "Could not open")).toBe("The password is wrong, or this wallet's stored keystore was changed.");
+  expect(errorText(new ParamsOutOfRange("memory above the limit", { param: "memory" }), "Could not open")).toBe("This keystore asks for more memory or work than this wallet allows, so it was not opened.");
+  expect(errorText(new OutOfMemory("no memory", { memoryKib: 65536 }), "Could not open")).toBe("This device could not spare the memory to open the keystore. Close other apps and try again.");
+  expect(errorText(new InvalidPassword("too long", { reason: "too-long", bytes: 2000, maximum: 1024 }), "Could not open")).toBe("The password is longer than 1,024 bytes.");
+  expect(errorText(new InvalidPassword("empty", { reason: "empty" }), "Could not open")).toBe("Enter the password.");
+  expect(errorText(new Malformed("not a keystore", { reason: "magic" }), "Could not open")).toBe("The stored keystore could not be read. Nothing was opened.");
 });
 
 test("words a relay's limits in the wallet's own sentences, never in the node's text", () => {

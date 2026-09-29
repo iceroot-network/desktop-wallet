@@ -147,6 +147,20 @@ export function errorText(error: unknown, fallback: string): string {
         // network rules than the ones this connection loaded, or under rules that changed since.
         if (error.details["reason"] === "configuration") return "This transaction was prepared under other network rules than the connected network's. Prepare it again.";
         return "The devnet was reset: it now has another identity.";
+      case "WrongPasswordOrCorrupt":
+        // The SDK cannot tell the two apart, by design.
+        return "The password is wrong, or this wallet's stored keystore was changed.";
+      case "ParamsOutOfRange":
+        return "This keystore asks for more memory or work than this wallet allows, so it was not opened.";
+      case "OutOfMemory":
+        return "This device could not spare the memory to open the keystore. Close other apps and try again.";
+      case "InvalidPassword":
+        return error.details["reason"] === "too-long" ? "The password is longer than 1,024 bytes." : "Enter the password.";
+      case "Malformed":
+      case "UnsupportedVersion":
+      case "UnsupportedKdf":
+      case "UnsupportedPayload":
+        return "The stored keystore could not be read. Nothing was opened.";
       default:
         return `${fallback}: ${error.message}`;
     }

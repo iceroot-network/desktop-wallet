@@ -1,6 +1,8 @@
 import { afterEach, beforeAll, expect, test } from "vitest";
 import { Keys, Mnemonic, profiles, type Network } from "@iceroot-network/sdk";
-import { accountFor, anyOpen, deriveAccount, legacyPhraseProblem, lockAll, openNewWallet, openWallet, phraseProblem, releaseWallet, watchAddress } from "./keys";
+import { encrypt, armor, inspect } from "@iceroot-network/sdk/keystore";
+import { accountFor, anyOpen, deriveAccount, legacyPhraseProblem, lockAll, openKeystoreWallet, openNewWallet, openWallet, phraseProblem, releaseWallet, sealNewWallet, watchAddress } from "./keys";
+import { MAX_KEYSTORE_CHARS } from "./keystores";
 import { RELAY, recordedNetwork } from "./test/replay";
 
 let net: Network;
@@ -96,4 +98,64 @@ test("keeps only addresses of the connected network", () => {
   expect(() => watchAddress(net, "DEMO-ADDRESS")).toThrow("not an address of the connected network");
   const typo = `${account.address.slice(0, -1)}${account.address.endsWith("x") ? "y" : "x"}`;
   expect(() => watchAddress(net, typo)).toThrow("not an address of the connected network");
+});
+
+const PASSWORD = "correct horse battery";
+
+test("seals a phrase so its password opens the same address, and the keystore holds no word of it", () => {
+  const phrase = Mnemonic.generate();
+  const derived = deriveAccount(net, phrase, { index: 0 });
+  const expected = derived.address;
+  derived.release();
+  const sealed = sealNewWallet(net, phrase, PASSWORD);
+  expect(sealed.address).toBe(expected);
+  expect(sealed.keystore.startsWith("irks:")).toBe(true);
+  expect(sealed.keystore.length).toBeLessThanOrEqual(MAX_KEYSTORE_CHARS);
+  const header = inspect(sealed.keystore);
+  expect([header.payloadKind, header.memoryKib, header.iterations, header.parallelism]).toEqual(["bip39-entropy", 65536, 4, 4]);
+  const words = phrase.split(" ");
+  for (let i = 0; i < words.length - 1; i++) expect(sealed.keystore).not.toContain(`${words[i]} ${words[i + 1]}`);
+  const account = openKeystoreWallet(net, "wallet", sealed.keystore, PASSWORD, { index: 0, address: expected });
+  expect(account.address).toBe(expected);
+  expect(accountFor("wallet")).toBe(account);
+});
+
+test("a wrong password opens nothing and holds no key", () => {
+  const phrase = Mnemonic.generate();
+  const derived = deriveAccount(net, phrase, { index: 0 });
+  const address = derived.address;
+  derived.release();
+  const keystore = armor(encrypt(phrase, PASSWORD, "web"));
+  expect(() => openKeystoreWallet(net, "wallet", keystore, "wrong password here", { index: 0, address })).toThrow(expect.objectContaining({ code: "WrongPasswordOrCorrupt" }));
+  expect(accountFor("wallet")).toBeUndefined();
+});
+
+test("another wallet's keystore is refused by the saved address", () => {
+  const saved = deriveAccount(net, Mnemonic.generate(), { index: 0 });
+  const address = saved.address;
+  saved.release();
+  const other = armor(encrypt(Mnemonic.generate(), PASSWORD, "web"));
+  expect(() => openKeystoreWallet(net, "wallet", other, PASSWORD, { index: 0, address })).toThrow("This keystore belongs to another wallet.");
+  expect(accountFor("wallet")).toBeUndefined();
+});
+
+test("refuses a keystore whose parameters are not the wallet's preset, before any work", () => {
+  const phrase = Mnemonic.generate();
+  const derived = deriveAccount(net, phrase, { index: 0 });
+  const address = derived.address;
+  derived.release();
+  // Within the format's bounds and the memory cap, but more passes than the wallet writes.
+  const edited = armor(encrypt(phrase, PASSWORD, { memoryKib: 65536, iterations: 5, parallelism: 4 }));
+  expect(() => openKeystoreWallet(net, "wallet", edited, PASSWORD, { index: 0, address })).toThrow("was not written with this wallet's settings");
+  expect(accountFor("wallet")).toBeUndefined();
+  // The SDK itself would open it: the refusal is the wallet's header check.
+  const opened = Keys.fromKeystore(edited, PASSWORD, net, { index: 0, maxMemoryKib: 65536 });
+  expect(opened.address).toBe(address);
+  opened.release();
+});
+
+test("refuses a short or too long password before any key derivation", () => {
+  const phrase = Mnemonic.generate();
+  expect(() => sealNewWallet(net, phrase, "short")).toThrow("Use at least 12 characters.");
+  expect(() => sealNewWallet(net, phrase, "é".repeat(513))).toThrow("at most 1024 bytes");
 });

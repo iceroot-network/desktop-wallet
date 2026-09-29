@@ -1,5 +1,6 @@
-// Keys: deriving an account from a recovery phrase, and, on the desktop, holding one open
-// `Account` per wallet id for the session. Nothing here is ever stored.
+// Keys: deriving an account from a recovery phrase or from the SDK keystore, and, on the desktop,
+// holding one open `Account` per wallet id for the session. Nothing here is stored: the keystore
+// text `sealNewWallet` returns is kept by keystores.ts.
 //
 // An `Account` holds a handle to a key that lives in the SDK's WebAssembly memory; the secret key
 // never crosses into JavaScript. `release()` wipes it.
@@ -10,14 +11,16 @@
 // `net.profile`, or builds one with `profiles.devnet({ relays, nethash })` without connecting.
 // A connected `Network` works too, since it carries its profile.
 //
-// Desktop only: the session map (`openWallet`, `openNewWallet`, `accountFor`, `releaseWallet`,
-// `lockAll`). The desktop wallet has no key store yet, so the holder types the recovery phrase each
-// session and only the address, its public key and its index are stored. The app releases every
-// handle when the holder locks the wallets, switches profile, closes the window, and after five
-// minutes without input (lifecycle.ts), and a single handle when its wallet is removed. Once the
-// wallet registers the SDK's native plugin, the derivation becomes
-// `net.keys.fromKeystore(stored, password, options)` over the SDK's keystore with the desktop
-// preset, and the rest of this module stays.
+// Desktop only: the session map (`openWallet`, `openKeystoreWallet`, `openNewWallet`, `accountFor`,
+// `releaseWallet`, `lockAll`) and the keystore (`sealNewWallet`). A wallet created in onboarding
+// keeps its phrase only as an SDK keystore, written through the SDK's WebAssembly entry with the
+// `web` preset (the SDK's preset for WebAssembly in a webview), and opens with its password; other
+// wallets take their recovery phrase each session. A keystore is opened only when its header holds
+// exactly the preset's parameters, so an edited file cannot make an unlock cost more. The app
+// releases every handle when the holder locks the wallets, switches profile, closes the window, and
+// after five minutes without input (lifecycle.ts), and a single handle when its wallet is removed.
+// On the SDK's native plugin the desktop preset applies; moving a keystore to it takes `reencrypt`
+// after an unlock.
 //
 // Porting:
 // - Browser wallet (MV3 extension): keys exist only in the sandbox page, for one operation:
@@ -33,6 +36,7 @@
 //   then only `watchAddress` applies.
 
 import { Address, Keys, Mnemonic, type Account, type ProfileSource } from "@iceroot-network/sdk";
+import { armor, encrypt, inspect, MAX_PASSWORD_BYTES, PRESETS } from "@iceroot-network/sdk/keystore";
 
 /**
  * How a phrase gives its key. The same phrase gives unrelated keys under the two schemes, so a
@@ -118,6 +122,71 @@ function hold(walletId: string, account: Account): Account {
   releaseWallet(walletId);
   handles.set(walletId, account);
   return account;
+}
+
+/** The preset every keystore of this wallet is written with. */
+export const KEYSTORE_PRESET = "web";
+const KEYSTORE_PARAMS = PRESETS[KEYSTORE_PRESET];
+/** The shortest password of a new keystore, in characters. The SDK sets no minimum; this is the wallet's rule. */
+export const MIN_PASSWORD_CHARS = 12;
+
+/** Why `password` cannot protect a new keystore, or null when it can. */
+export function passwordProblem(password: string): string | null {
+  if ([...password].length < MIN_PASSWORD_CHARS) return `Use at least ${MIN_PASSWORD_CHARS} characters.`;
+  if (new TextEncoder().encode(password).length > MAX_PASSWORD_BYTES) return `Use a shorter password: at most ${MAX_PASSWORD_BYTES} bytes.`;
+  return null;
+}
+
+/** A new UTF-8 copy for the SDK, which overwrites it with zeros once used. */
+function secretBytes(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+/**
+ * Refuses a keystore this wallet did not write, before any key derivation. Its header is readable
+ * and can be edited on disk: parameters within the format's bounds but above the preset would make
+ * every unlock block the page for longer before it fails, and lower ones fail anyway, since the
+ * header is authenticated with the payload.
+ */
+function checkKeystoreHeader(keystore: string): void {
+  const header = inspect(keystore);
+  if (header.payloadKind !== "bip39-entropy" || header.memoryKib !== KEYSTORE_PARAMS.memoryKib
+    || header.iterations !== KEYSTORE_PARAMS.iterations || header.parallelism !== KEYSTORE_PARAMS.parallelism) {
+    throw new Error("This keystore was not written with this wallet's settings, so it was not opened.");
+  }
+}
+
+/** The account a keystore opens to at `place`, refused unless it is the saved address. */
+function keystoreAccount(source: ProfileSource, keystore: string, password: string, place: { readonly index: number; readonly address: string }): Account {
+  checkKeystoreHeader(keystore);
+  const account = Keys.fromKeystore(keystore, secretBytes(password), source, { account: 0, index: place.index, maxMemoryKib: KEYSTORE_PARAMS.memoryKib });
+  if (account.address !== place.address) {
+    account.release();
+    throw new Error("This keystore belongs to another wallet.");
+  }
+  return account;
+}
+
+/**
+ * Seals a checked phrase under `password` for a new wallet at index 0: its public fields and the
+ * keystore text. The keystore is opened once more and must give the phrase's own address before it
+ * is returned, since after this the written-down words and the keystore are the only ways in. Two
+ * Argon2id runs block this thread.
+ */
+export function sealNewWallet(source: ProfileSource, phrase: string, password: string): { address: string; publicKey: string; keystore: string } {
+  const problem = passwordProblem(password);
+  if (problem) throw new Error(problem);
+  const derived = deriveAccount(source, phrase, { index: 0 });
+  const { address, publicKey } = derived;
+  derived.release();
+  const keystore = armor(encrypt(secretBytes(phrase.trim()), secretBytes(password), KEYSTORE_PRESET));
+  keystoreAccount(source, keystore, password, { index: 0, address }).release();
+  return { address, publicKey, keystore };
+}
+
+/** Opens the key of a saved wallet from its keystore for the session, as `openWallet` does from a phrase. Desktop only. */
+export function openKeystoreWallet(source: ProfileSource, walletId: string, keystore: string, password: string, place: { readonly index: number; readonly address: string }): Account {
+  return hold(walletId, keystoreAccount(source, keystore, password, place));
 }
 
 /**
