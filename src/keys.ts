@@ -14,9 +14,10 @@
 // `lockAll`). The desktop wallet has no key store yet, so the holder types the recovery phrase each
 // session and only the address, its public key and its index are stored. The app releases every
 // handle when the holder locks the wallets, switches profile, closes the window, and after five
-// minutes without input (lifecycle.ts), and a single handle when its wallet is removed. With the
-// native plugin, the derivation becomes `net.keys.fromKeystore(stored, password, options)` over the
-// SDK's keystore with the desktop preset, and the rest of this module stays.
+// minutes without input (lifecycle.ts), and a single handle when its wallet is removed. Once the
+// wallet registers the SDK's native plugin, the derivation becomes
+// `net.keys.fromKeystore(stored, password, options)` over the SDK's keystore with the desktop
+// preset, and the rest of this module stays.
 //
 // Porting:
 // - Browser wallet (MV3 extension): keys exist only in the sandbox page, for one operation:
@@ -25,8 +26,11 @@
 //   (keystore.md). The wallet page never holds an `Account`, so it needs no session map. Existing
 //   12-word vaults use the `legacy-passphrase` scheme (browser-wallet.md, step 5 "The identity page
 //   and the vault"); the desktop wallet never had such identities and never offers the scheme.
-// - Mobile wallet (Tauri): no create, import or signing until the native plugin and its keystore
-//   with the mobile preset (mobile-wallet.md, step 5); until then only `watchAddress` applies.
+// - Mobile wallet (Tauri): on the SDK's native plugin, the phrase is kept only as a keystore with
+//   the mobile preset, and an account opens with `net.keys.fromKeystore`, checked against the
+//   saved address as `openWallet` checks it (mobile-wallet.md, step 5 "Keys"). The create and
+//   import controls come with the app's architecture review of the plugin as its key vault; until
+//   then only `watchAddress` applies.
 
 import { Address, Keys, Mnemonic, type Account, type ProfileSource } from "@iceroot-network/sdk";
 

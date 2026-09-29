@@ -18,12 +18,12 @@
 //   origin goes into the page's `connect-src` (browser-wallet.md, step 2 "Content Security
 //   Policies", and step 6 "The live devnet wallet" for `openDevnet` with the token in `headers`).
 //   The sandbox and the service worker never connect.
-// - Mobile wallet (Tauri): the same file, through the Tauri HTTP plugin, to the hosted HTTPS
-//   devnet endpoint (devnet.md, "The hosted devnet endpoint"), with its access token in `headers`
-//   (mobile-wallet.md, step 1.4 and step 2). Phones refuse plain HTTP to a remote host, so the
-//   local relay here never works there. `connect` refuses a header that HTTP does not allow with
-//   `InvalidArgument`, naming the header and never its value: trim the pasted token and check it
-//   when the holder saves the settings.
+// - Mobile wallet (Tauri): the same file on the SDK's native plugin, `@iceroot-network/sdk/tauri`,
+//   which sends every request from Rust, so `connect` takes no transport. It connects to the hosted
+//   HTTPS devnet endpoint (devnet.md, "The hosted devnet endpoint"), with its access token in
+//   `headers` (mobile-wallet.md, step 1.4 and step 2); a phone never reaches the local relay here.
+//   `connect` refuses a header that HTTP does not allow with `InvalidArgument`, naming the header
+//   and never its value: trim the pasted token and check it when the holder saves the settings.
 
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { isTauri } from "@tauri-apps/api/core";

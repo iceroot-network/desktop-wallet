@@ -37,8 +37,9 @@
 //   and votes"). The wallet page, which is connected, may read the same bytes with `reviewDraft`
 //   and its `Network` to check the rules. The wallet page never holds a key.
 // - Mobile wallet (Tauri): the prepare functions give real fee quotes now, from the stored address
-//   or public key (mobile-wallet.md, step 3 "Quotes without keys"); signing waits for the native
-//   plugin.
+//   or public key (mobile-wallet.md, step 3 "Quotes without keys"), on the native plugin's entry.
+//   Signing is one context, as here: `send` with the account the plugin opened from the keystore
+//   (step 5), so the fee reads `floor`.
 
 import {
   Address,

@@ -6,8 +6,9 @@
 // The wallet never recasts a vote. A check only reports picks that no longer meet their criteria;
 // a new selection is the holder's to review and sign. Do not implement the modes in the app.
 //
-// Porting: the browser and mobile wallets use the same calls. A selection needs no key, so the
-// mobile wallet can offer it now and sign it once the native plugin arrives.
+// Porting: the browser and mobile wallets use the same calls (the mobile wallet from
+// `@iceroot-network/sdk/tauri/vote`, awaited). A selection needs no key, so the mobile wallet can
+// offer it before its signing controls exist.
 
 import { IceRootError, type Network, type VoteEntry } from "@iceroot-network/sdk";
 import { MAX_PICKS, MIN_PICKS, MODES, MODE_NAMES, VoteRules, VoteSnapshot, check, select, type Mode, type PickSource, type Selection, type Voter } from "@iceroot-network/sdk/vote";
