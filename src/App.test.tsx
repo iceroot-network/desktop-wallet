@@ -240,15 +240,16 @@ test("a failed metadata save removes the new keystore, and saving again complete
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   mocks.load.mockResolvedValue(emptyState());
   let refused = false;
+  // The desktop's metadata command rejects with its error text as a plain string, as Tauri does.
   mocks.save.mockImplementation(async state => {
-    if (!refused && state.userProfiles[0].wallets.length > 0) { refused = true; throw new Error("The disk is full."); }
+    if (!refused && state.userProfiles[0].wallets.length > 0) { refused = true; throw "Could not save wallet metadata: There is not enough space on the disk. (os error 112)"; }
   });
   render(<App />);
   fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
   await reachPassword(await startCreate());
   fireEvent.click(screen.getByRole("button", { name: /Create wallet/ }));
 
-  await screen.findByText("The disk is full.", {}, { timeout: 10_000 });
+  await screen.findByText("Could not save the wallet.", {}, { timeout: 10_000 });
   const [, firstId] = stores.save.mock.calls[0];
   expect(stores.remove).toHaveBeenCalledExactlyOnceWith("empty", firstId);
   expect(stores.remove.mock.invocationCallOrder[0]).toBeGreaterThan(stores.save.mock.invocationCallOrder[0]);
@@ -260,6 +261,38 @@ test("a failed metadata save removes the new keystore, and saving again complete
   expect(secondId).not.toBe(firstId);
   expect(secondKeystore).toBe(stores.save.mock.calls[0][2]);
   expect(stores.remove).toHaveBeenCalledOnce();
+});
+
+test("a keystore that cannot be saved leaves no wallet in the metadata, and saving again completes", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue(emptyState());
+  stores.save.mockRejectedValueOnce(new Error("Could not save the keystore: There is not enough space on the disk. (os error 112)"));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+  await reachPassword(await startCreate());
+  fireEvent.click(screen.getByRole("button", { name: /Create wallet/ }));
+
+  await screen.findByText("Could not save the keystore: There is not enough space on the disk. (os error 112)", {}, { timeout: 10_000 });
+  expect(savedWallets()).toEqual([]);
+  // Nothing was written, so nothing is rolled back.
+  expect(stores.remove).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /Save wallet/ }));
+  await screen.findByText("Wallet created");
+  expect(stores.save).toHaveBeenCalledTimes(2);
+  // Every later save names the one wallet whose keystore was saved.
+  expect(new Set(savedWallets().map(wallet => (wallet as { id: string }).id))).toEqual(new Set([stores.save.mock.calls[1][1]]));
+});
+
+test("clearing all data stops with everything in place when the keystores cannot be removed", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  stores.removeAll.mockRejectedValue(new Error("Could not remove the keystore: The process cannot access the file because it is being used by another process. (os error 32)"));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Clear all data/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Clear local data" }));
+  await screen.findByText("Could not remove the keystore: The process cannot access the file because it is being used by another process. (os error 32)");
+  expect(mocks.save.mock.calls.some(([state]) => state.userProfiles.length === 0)).toBe(false);
 });
 
 test("cancelling on the password step returns to the welcome step with nothing written", async () => {
