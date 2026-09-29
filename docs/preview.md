@@ -4,8 +4,8 @@ This release connects to a devnet through the IceRoot TypeScript SDK. Every figu
 
 | Feature | This release |
 | --- | --- |
-| Wallet setup | Create a wallet from a new 24-word phrase, confirmed by three of its words; import an 18, 21 or 24 word phrase at any address index; watch an address. Every address is checked against the connected network. A new profile offers to create or import its first wallet right after it is created. |
-| Keys | Held in the SDK's WebAssembly memory for the session only, and released on lock, profile switch, window close and after five minutes without input. Signing asks for the phrase when the wallet's key is not open. Only addresses, address indices and settings are stored. |
+| Wallet setup | Create a wallet from a new 24-word phrase, confirmed by three of its words and, for a new profile's first wallet, protected by a password; import an 18, 21 or 24 word phrase at any address index; watch an address. Every address is checked against the connected network. A new profile offers to create or import its first wallet right after it is created. |
+| Keys | Held in the SDK's WebAssembly memory for the session only, and released on lock, profile switch, window close and after five minutes without input. When the wallet's key is not open, signing asks for its password if it has a keystore, and for its phrase otherwise. Stored: addresses, address indices and settings in the metadata file, and each password-protected wallet's phrase, encrypted by the SDK under its password, in a keystore file of its own. The browser preview keeps keystores in memory until the page reloads. |
 | Network | A local devnet with its identity pinned on first contact. A reset devnet is refused until the holder accepts its new identity. The connection chip and its page show the link's state, the relay, the pinned identity, the block height and the last error. Mainnet and Testnet wait for their network profiles. |
 | Accounts | Balances in exact base units, paged history and the validator directory, read again on every new block and after each confirmed transaction. |
 | Transfers | One transaction and one fee for all recipients, within the network's recipient and memo limits. The review shows exactly what is signed: each effect, the memo, the fee with where it comes from, and the total. |
@@ -15,7 +15,8 @@ This release connects to a devnet through the IceRoot TypeScript SDK. Every figu
 
 ## Waiting for later releases
 
-- **Keys across restarts** wait for the wallet to move to the SDK's native plugin, which runs the SDK keystore with the desktop preset. The wallet does not design a vault of its own.
+- **The desktop keystore preset** waits for the SDK's native plugin: keystores are written today through its WebAssembly entry with the web preset. The wallet does not design a vault of its own.
+- **Passwords for other wallets.** Changing a password, and a password for wallets imported or added from the wallet page, come in later releases; those wallets ask for their phrase to sign.
 - **Message signing and website sign-in** have no screen: the desktop receives no website's requests. `src/messages.ts` signs messages only as text and a sign-in only after its checks, for the browser wallet to copy and for the devnet test.
 - **Reliability, Maximum Rewards and Support Newcomers** need an indexer's windowed production, measured payouts and declarations for their full criteria. On a young devnet they top up from Diversity, and the review says so.
 - **Names, swaps, time locks, key rotation, multisig, other assets, finality and migrations** have no screens yet. Each appears once the network offers its capability.
