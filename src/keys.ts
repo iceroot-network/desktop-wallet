@@ -16,7 +16,8 @@
 // keeps its phrase only as an SDK keystore, written through the SDK's WebAssembly entry with the
 // `web` preset (the SDK's preset for WebAssembly in a webview), and opens with its password; other
 // wallets take their recovery phrase each session. A keystore is opened only when its header holds
-// exactly the preset's parameters, so an edited file cannot make an unlock cost more. The app
+// exactly the preset's parameters or a set this wallet wrote before (`WRITTEN_PARAMS`), so an edited
+// file cannot make an unlock cost more, and a change of preset leaves earlier keystores openable. The app
 // releases every handle when the holder locks the wallets, switches profile, closes the window, and
 // after five minutes without input (lifecycle.ts), and a single handle when its wallet is removed.
 // On the SDK's native plugin the desktop preset applies; moving a keystore to it takes `reencrypt`
@@ -36,7 +37,7 @@
 //   then only `watchAddress` applies.
 
 import { Address, Keys, Mnemonic, type Account, type ProfileSource } from "@iceroot-network/sdk";
-import { armor, encrypt, inspect, MAX_PASSWORD_BYTES, PRESETS } from "@iceroot-network/sdk/keystore";
+import { armor, encrypt, inspect, MAX_PASSWORD_BYTES, PRESETS, type KeystoreParams } from "@iceroot-network/sdk/keystore";
 
 /**
  * How a phrase gives its key. The same phrase gives unrelated keys under the two schemes, so a
@@ -124,9 +125,19 @@ function hold(walletId: string, account: Account): Account {
   return account;
 }
 
-/** The preset every keystore of this wallet is written with. */
+/** The preset every new keystore of this wallet is written with. */
 export const KEYSTORE_PRESET = "web";
 const KEYSTORE_PARAMS = PRESETS[KEYSTORE_PRESET];
+/**
+ * Every parameter set this wallet has written keystores with, whatever the installed SDK's preset
+ * is now: the web preset of SDK 0.1.0. When the preset changes (a later SDK, or the desktop preset
+ * on the native plugin), the set it replaces is added here, so the keystores written with it still
+ * open; moving one to the new preset takes `reencrypt` after an unlock.
+ */
+const WRITTEN_PARAMS: readonly KeystoreParams[] = [{ memoryKib: 65536, iterations: 4, parallelism: 4 }];
+const ACCEPTED_PARAMS: readonly KeystoreParams[] = [KEYSTORE_PARAMS, ...WRITTEN_PARAMS];
+/** The most memory an accepted keystore asks for, passed to the SDK as its ceiling. */
+const MAX_MEMORY_KIB = Math.max(...ACCEPTED_PARAMS.map(params => params.memoryKib));
 /** The shortest password of a new keystore, in characters. The SDK sets no minimum; this is the wallet's rule. */
 export const MIN_PASSWORD_CHARS = 12;
 
@@ -144,14 +155,16 @@ function secretBytes(text: string): Uint8Array {
 
 /**
  * Refuses a keystore this wallet did not write, before any key derivation. Its header is readable
- * and can be edited on disk: parameters within the format's bounds but above the preset would make
- * every unlock block the page for longer before it fails, and lower ones fail anyway, since the
- * header is authenticated with the payload.
+ * and can be edited on disk: parameters within the format's bounds but above the ones the wallet
+ * writes would make every unlock block the page for longer before it fails, and an edited header
+ * fails anyway, since it is authenticated with the payload. Only the current preset and the sets
+ * in `WRITTEN_PARAMS` are accepted.
  */
 function checkKeystoreHeader(keystore: string): void {
   const header = inspect(keystore);
-  if (header.payloadKind !== "bip39-entropy" || header.memoryKib !== KEYSTORE_PARAMS.memoryKib
-    || header.iterations !== KEYSTORE_PARAMS.iterations || header.parallelism !== KEYSTORE_PARAMS.parallelism) {
+  const written = ACCEPTED_PARAMS.some(params => header.memoryKib === params.memoryKib
+    && header.iterations === params.iterations && header.parallelism === params.parallelism);
+  if (header.payloadKind !== "bip39-entropy" || !written) {
     throw new Error("This keystore was not written with this wallet's settings, so it was not opened.");
   }
 }
@@ -159,7 +172,7 @@ function checkKeystoreHeader(keystore: string): void {
 /** The account a keystore opens to at `place`, refused unless it is the saved address. */
 function keystoreAccount(source: ProfileSource, keystore: string, password: string, place: { readonly index: number; readonly address: string }): Account {
   checkKeystoreHeader(keystore);
-  const account = Keys.fromKeystore(keystore, secretBytes(password), source, { account: 0, index: place.index, maxMemoryKib: KEYSTORE_PARAMS.memoryKib });
+  const account = Keys.fromKeystore(keystore, secretBytes(password), source, { account: 0, index: place.index, maxMemoryKib: MAX_MEMORY_KIB });
   if (account.address !== place.address) {
     account.release();
     throw new Error("This keystore belongs to another wallet.");
