@@ -49,7 +49,7 @@ test("recognises a reset devnet and says what went wrong in a sentence", () => {
 });
 
 test("words the keystore's refusals for the holder", () => {
-  expect(errorText(new WrongPasswordOrCorrupt(), "Could not open")).toBe("The password is wrong, or this wallet's stored keystore was changed.");
+  expect(errorText(new WrongPasswordOrCorrupt(), "Could not open")).toBe("Wrong password.");
   expect(errorText(new ParamsOutOfRange("memory above the limit", { param: "memory" }), "Could not open")).toBe("This keystore asks for more memory or work than this wallet allows, so it was not opened.");
   expect(errorText(new OutOfMemory("no memory", { memoryKib: 65536 }), "Could not open")).toBe("This device could not spare the memory to open the keystore. Close other apps and try again.");
   expect(errorText(new InvalidPassword("too long", { reason: "too-long", bytes: 2000, maximum: 1024 }), "Could not open")).toBe("The password is longer than 1,024 bytes.");

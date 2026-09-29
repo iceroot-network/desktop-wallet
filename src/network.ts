@@ -148,8 +148,9 @@ export function errorText(error: unknown, fallback: string): string {
         if (error.details["reason"] === "configuration") return "This transaction was prepared under other network rules than the connected network's. Prepare it again.";
         return "The devnet was reset: it now has another identity.";
       case "WrongPasswordOrCorrupt":
-        // The SDK cannot tell the two apart, by design.
-        return "The password is wrong, or this wallet's stored keystore was changed.";
+        // Also a changed keystore: the SDK cannot tell the two apart, by design, and its guide says
+        // to say "Wrong password" and nothing more (desktop-wallet.md, step 3).
+        return "Wrong password.";
       case "ParamsOutOfRange":
         return "This keystore asks for more memory or work than this wallet allows, so it was not opened.";
       case "OutOfMemory":

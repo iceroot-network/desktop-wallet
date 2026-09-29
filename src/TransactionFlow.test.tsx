@@ -131,7 +131,7 @@ test("a locked wallet with a keystore asks for its password after the review, re
   expect(screen.queryByLabelText(/^Recovery phrase of Wallet/)).toBeNull();
   fireEvent.change(field, { target: { value: "not the password" } });
   fireEvent.click(screen.getByRole("button", { name: "Sign and submit" }));
-  await screen.findByText("The password is wrong, or this wallet's stored keystore was changed.");
+  await screen.findByText("Wrong password.");
   expect(submissions(requests)).toBe(0);
   expect(field.value).toBe("");
   expect(accountFor("wallet")).toBeUndefined();
