@@ -50,7 +50,7 @@ function verifyWords(words: string[]) {
 
 function typePasswords(password: string, confirmation: string) {
   fireEvent.change(screen.getByLabelText(/^Password/, { selector: "input" }), { target: { value: password } });
-  fireEvent.change(screen.getByLabelText("Confirm password"), { target: { value: confirmation } });
+  fireEvent.change(screen.getByLabelText(/^Confirm password/), { target: { value: confirmation } });
 }
 
 const createButton = () => screen.getByRole<HTMLButtonElement>("button", { name: /^(Create wallet|Securing…|Save wallet|Saving…)/ });
@@ -102,7 +102,7 @@ test("shows the phrase, checks it, then protects it with a password before anyth
   await vi.waitFor(() => expect(document.querySelector(".phrase-word")).toBeNull(), { timeout: 1_000 });
   expect(screen.queryByRole("group", { name: "Word bank" })).toBeNull();
   expect(screen.getByLabelText<HTMLInputElement>(/^Password/, { selector: "input" }).value).toBe("");
-  expect(screen.getByLabelText<HTMLInputElement>("Confirm password").value).toBe("");
+  expect(screen.getByLabelText<HTMLInputElement>(/^Confirm password/).value).toBe("");
 });
 
 test("refuses words in the wrong places, asks for no password, and saves nothing", async () => {
@@ -230,4 +230,22 @@ test("after Back from the password step, returning finds empty fields and Create
   typePasswords(PASSWORD, PASSWORD);
   expect(createButton().disabled).toBe(false);
   expect(onFinish).not.toHaveBeenCalled();
+});
+
+test("says when the two passwords do not match", async () => {
+  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+  const words = await backupWords();
+  confirmBackup();
+  verifyWords(words);
+  await screen.findByRole("heading", { name: "Set a password" });
+  fireEvent.click(screen.getByLabelText(/If I forget this password/));
+  // Nothing is said before the confirmation is typed.
+  fireEvent.change(screen.getByLabelText(/^Password/, { selector: "input" }), { target: { value: PASSWORD } });
+  expect(screen.queryByText("The passwords do not match.")).toBeNull();
+  typePasswords(PASSWORD, `${PASSWORD}!`);
+  expect(screen.getByText("The passwords do not match.")).toBeTruthy();
+  expect(createButton().disabled).toBe(true);
+  typePasswords(PASSWORD, PASSWORD);
+  expect(screen.queryByText("The passwords do not match.")).toBeNull();
+  expect(createButton().disabled).toBe(false);
 });

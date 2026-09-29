@@ -212,7 +212,7 @@ async function reachPassword(words: string[]) {
   fireEvent.click(screen.getByRole("button", { name: /Verify phrase/ }));
   await screen.findByRole("heading", { name: "Set a password" });
   fireEvent.change(screen.getByLabelText(/^Password/, { selector: "input" }), { target: { value: PASSWORD } });
-  fireEvent.change(screen.getByLabelText("Confirm password"), { target: { value: PASSWORD } });
+  fireEvent.change(screen.getByLabelText(/^Confirm password/), { target: { value: PASSWORD } });
   fireEvent.click(screen.getByLabelText(/If I forget this password/));
 }
 

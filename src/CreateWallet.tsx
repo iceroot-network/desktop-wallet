@@ -51,7 +51,7 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
   const [placements, setPlacements] = useState<Placements>({});
   const [announcement, setAnnouncement] = useState("");
   const [checked, setChecked] = useState(false);
-  const [passwordCheck, setPasswordCheck] = useState<{ problem: string | null; matches: boolean }>({ problem: null, matches: false });
+  const [passwordCheck, setPasswordCheck] = useState<{ problem: string | null; matches: boolean; mismatch: boolean }>({ problem: null, matches: false, mismatch: false });
   const [passwordAck, setPasswordAck] = useState(false);
   // What sealing gave, kept for another try after a failed save: the wallet's id, public fields and
   // the keystore text. Another try saves the same keystore under the same id, so a keystore file a
@@ -97,7 +97,7 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
   function changeStep(next: number) {
     if (busy) return;
     // Leaving the password step unmounts its inputs, so what was checked of them goes with them.
-    if (step === 2 && next !== 2) setPasswordCheck({ problem: null, matches: false });
+    if (step === 2 && next !== 2) setPasswordCheck({ problem: null, matches: false, mismatch: false });
     setError(""); setStep(next);
   }
   async function clearPhrase() {
@@ -125,14 +125,15 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
     if (!placementsCorrect(words, slots, placements)) { setError("Some words aren’t in the right place. Tap a placed word to return it to the bank."); return; }
     setChecked(true); setAnnouncement(""); changeStep(2);
   }
-  /** Checks both inputs as they are typed; state keeps only whether they pass. */
+  /** Checks both inputs as they are typed; state keeps only whether they pass, and whether a typed confirmation differs. */
   function checkPassword() {
     const password = passwordField.current?.value ?? "";
-    setPasswordCheck({ problem: password ? passwordProblem(password) : null, matches: password !== "" && password === confirmField.current?.value });
+    const confirmation = confirmField.current?.value ?? "";
+    setPasswordCheck({ problem: password ? passwordProblem(password) : null, matches: password !== "" && password === confirmation, mismatch: confirmation !== "" && password !== confirmation });
   }
   function clearPasswordFields() {
     for (const field of [passwordField.current, confirmField.current]) if (field) field.value = "";
-    setPasswordCheck({ problem: null, matches: false });
+    setPasswordCheck({ problem: null, matches: false, mismatch: false });
   }
   async function protect(event: FormEvent) {
     event.preventDefault();
@@ -206,7 +207,7 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
           <div className="create-wallet-fields">
             <label className="field"><span>Wallet name</span><input required maxLength={80} disabled={busy} value={name} onChange={event => setName(event.target.value)} /></label>
             <label className="field"><span>Password</span><input ref={passwordField} type="password" autoComplete="new-password" disabled={busy || sealed !== null} onChange={checkPassword} /><small>{passwordCheck.problem ?? `At least ${MIN_PASSWORD_CHARS} characters.`}</small></label>
-            <label className="field"><span>Confirm password</span><input ref={confirmField} type="password" autoComplete="new-password" disabled={busy || sealed !== null} onChange={checkPassword} /></label>
+            <label className="field"><span>Confirm password</span><input ref={confirmField} type="password" autoComplete="new-password" disabled={busy || sealed !== null} onChange={checkPassword} />{passwordCheck.mismatch && <small>The passwords do not match.</small>}</label>
           </div>
           <label className={`create-wallet-ack${passwordAck ? " selected" : ""}`}><input type="checkbox" checked={passwordAck} disabled={busy || sealed !== null} onChange={event => setPasswordAck(event.target.checked)} /><span>If I forget this password, only the recovery phrase can open this wallet</span></label>
           <p className="profile-flow-note">{sealed
