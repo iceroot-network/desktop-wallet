@@ -24,6 +24,16 @@ test("the HTTP plugin may reach the devnet relay and nothing else", () => {
   expect(http).toEqual([{ identifier: "http:default", allow: [{ url: `${DEVNET_RELAY}/*` }] }]);
 });
 
+test("the capability grants the window, the app and the relay's HTTP requests, and nothing of the SDK's native plugin", () => {
+  // The wallet runs the SDK's WebAssembly entry, which needs no permission of the native plugin.
+  // On the plugin (desktop-wallet.md, steps 1 and 3), a wallet grants `iceroot:default`, which
+  // leaves `keystore_decrypt` out, and adds `iceroot:allow-keystore-decrypt` only with a backup
+  // screen that shows the phrase.
+  const capability = JSON.parse(capabilityText) as { permissions: (string | { identifier: string })[] };
+  const granted = capability.permissions.map(permission => typeof permission === "string" ? permission : permission.identifier);
+  expect(granted).toEqual(["core:app:default", "core:window:default", "http:default"]);
+});
+
 test("the Rust state check accepts the same relay", () => {
   expect(rustText).toContain(`const DEVNET_RELAY: &str = "${DEVNET_RELAY}";`);
 });
