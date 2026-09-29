@@ -5,7 +5,7 @@ import type { ProfileSource } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
 import { OnboardingFrame, ProfileFlowScreen } from "./ProfileScreens";
 import { clearClipboard, clipboardClearSeconds, copyWithAutoClear } from "./clipboard";
-import { MIN_PASSWORD_CHARS, newPhrase, passwordProblem, sealNewWallet } from "./keys";
+import { lockCount, MIN_PASSWORD_CHARS, newPhrase, passwordProblem, sealNewWallet } from "./keys";
 import { keystoresPersist } from "./keystores";
 import { afterPaint } from "./afterPaint";
 import { errorText, offlineProfile, type NetworkSetting } from "./network";
@@ -143,8 +143,13 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
     if (!result) {
       const password = passwordField.current?.value ?? "";
       // Argon2id runs twice on this thread (write, then open once more): "Securing…" is painted first.
+      const locksBefore = lockCount();
       await afterPaint();
-      try { result = sealNewWallet(source, phrase, password); }
+      try {
+        // A hidden window can hold the paint past the inactivity lock, which ends wallet creation.
+        if (lockCount() !== locksBefore) throw new Error("The wallets locked before this wallet was protected. Nothing was saved.");
+        result = sealNewWallet(source, phrase, password);
+      }
       catch (reason) { setError(errorText(reason, "Could not protect the wallet")); setBusy(false); return; }
       finally { clearPasswordFields(); }
       // Sealed and opened again: the phrase, its check and the placed words are no longer needed.

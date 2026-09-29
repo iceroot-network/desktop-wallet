@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Keys } from "@iceroot-network/sdk";
 import { CreateWalletFlow } from "./CreateWallet";
-import { deriveAccount } from "./keys";
+import { deriveAccount, lockAll } from "./keys";
 import { defaultNetwork, offlineProfile } from "./network";
 import type { WalletReference } from "./storage";
 
@@ -15,7 +15,11 @@ vi.mock("./network", async original => {
 });
 
 beforeEach(() => { vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })); });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); prepare.failure = null; });
+// The paint before sealing; a test can hold it to lock the wallets meanwhile.
+const paint = vi.hoisted(() => ({ hold: null as Promise<void> | null }));
+vi.mock("./afterPaint", () => ({ afterPaint: () => paint.hold ?? Promise.resolve() }));
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); prepare.failure = null; paint.hold = null; });
 
 const PASSWORD = "correct horse battery";
 type Finish = (wallet: WalletReference, keystore: string) => Promise<void>;
@@ -160,6 +164,27 @@ test("after a failed save the sealed wallet is kept, and saving again asks for n
   expect(second.address).toBe(first.address);
   expect(secondKeystore).toBe(firstKeystore);
   expect(second.id).not.toBe(first.id);
+});
+
+test("a lock while the password waits for the paint seals nothing and saves nothing", async () => {
+  const onFinish = vi.fn<Finish>(async () => {});
+  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={onFinish} onExit={() => {}} />);
+  const words = await backupWords();
+  confirmBackup();
+  verifyWords(words);
+  await screen.findByRole("heading", { name: "Set a password" });
+  fireEvent.click(screen.getByLabelText(/If I forget this password/));
+  typePasswords(PASSWORD, PASSWORD);
+  let painted!: () => void;
+  paint.hold = new Promise(resolve => { painted = resolve; });
+  fireEvent.click(createButton());
+  await vi.waitFor(() => expect(createButton().textContent).toMatch(/^Securing/));
+
+  lockAll();
+  painted();
+  await screen.findByText("The wallets locked before this wallet was protected. Nothing was saved.");
+  expect(onFinish).not.toHaveBeenCalled();
+  expect(screen.getByLabelText<HTMLInputElement>(/^Password/, { selector: "input" }).value).toBe("");
 });
 
 test("a phrase that cannot be prepared shows why, and the backup cannot be confirmed", async () => {

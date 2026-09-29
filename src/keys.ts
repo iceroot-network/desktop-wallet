@@ -227,10 +227,18 @@ export function releaseWallet(walletId: string): void {
   handles.delete(walletId);
 }
 
+let locks = 0;
+
 /** Releases every open key. Desktop only. */
 export function lockAll(): void {
   for (const account of handles.values()) account.release();
   handles.clear();
+  locks += 1;
+}
+
+/** How many times `lockAll` ran: a step that waited compares it to tell that the wallets locked meanwhile. */
+export function lockCount(): number {
+  return locks;
 }
 
 /** Whether any key is open, for the lock button. Desktop only. */

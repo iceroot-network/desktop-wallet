@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Account, Draft, Network } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
-import { accountFor, openKeystoreWallet, openWallet } from "./keys";
+import { accountFor, lockCount, openKeystoreWallet, openWallet } from "./keys";
 import { loadKeystore } from "./keystores";
 import { afterPaint } from "./afterPaint";
 import { errorText } from "./network";
@@ -124,7 +124,10 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
         if (passwordField.current) passwordField.current.value = "";
         // Argon2id blocks this thread for about a second: the status is painted first.
         setStatus("Opening the wallet…");
+        const locksBefore = lockCount();
         await afterPaint();
+        // A hidden window can hold the paint past the inactivity lock: nothing opens after a lock.
+        if (lockCount() !== locksBefore) throw new Error("The wallets locked before the key opened. Nothing was signed.");
         account = openKeystoreWallet(net, wallet.id, keystore, password, place);
       } else {
         account = openWallet(net, wallet.id, phrase, place);

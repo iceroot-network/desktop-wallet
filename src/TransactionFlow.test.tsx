@@ -12,7 +12,11 @@ import { recordedNetwork, type SubmitAnswer } from "./test/replay";
 const stores = vi.hoisted(() => ({ load: vi.fn(async (_profile: string, _wallet: string): Promise<string | null> => null) }));
 vi.mock("./keystores", async original => ({ ...await original<typeof import("./keystores")>(), loadKeystore: stores.load }));
 
-afterEach(() => { cleanup(); lockAll(); vi.restoreAllMocks(); stores.load.mockReset(); stores.load.mockResolvedValue(null); });
+// The paint before a keystore opens; a test can hold it to lock the wallets meanwhile.
+const paint = vi.hoisted(() => ({ hold: null as Promise<void> | null }));
+vi.mock("./afterPaint", () => ({ afterPaint: () => paint.hold ?? Promise.resolve() }));
+
+afterEach(() => { cleanup(); lockAll(); vi.restoreAllMocks(); stores.load.mockReset(); stores.load.mockResolvedValue(null); paint.hold = null; });
 
 const PASSWORD = "correct horse battery";
 
@@ -167,6 +171,26 @@ test("a keystore wallet still opens with its recovery phrase when the holder ask
   fireEvent.click(screen.getByRole("button", { name: "Sign and submit" }));
   await screen.findByText(/^Confirmed in block/);
   expect(submissions(requests)).toBe(1);
+});
+
+test("a lock while the password waits for the paint opens no key and submits nothing", async () => {
+  const { net, phrase, requests, view } = await setup();
+  const { keystore } = sealNewWallet(net, phrase, PASSWORD);
+  lockAll();
+  stores.load.mockResolvedValue(keystore);
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.change(await screen.findByLabelText(/^Password of Wallet/), { target: { value: PASSWORD } });
+  let painted!: () => void;
+  paint.hold = new Promise(resolve => { painted = resolve; });
+  fireEvent.click(screen.getByRole("button", { name: "Sign and submit" }));
+  await screen.findByText("Opening the wallet…");
+
+  lockAll();
+  painted();
+  await screen.findByText("The wallets locked before the key opened. Nothing was signed.");
+  expect(accountFor("wallet")).toBeUndefined();
+  expect(submissions(requests)).toBe(0);
 });
 
 test("an unreadable keystore falls back to the recovery phrase and says why", async () => {
