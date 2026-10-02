@@ -186,12 +186,20 @@ export default function App() {
   const selected = state.profiles.find(profile => profile.id === state.selectedWalletId) ?? state.profiles[0] ?? null;
   // Only a wallet from a recovery phrase signs; a tracked address is read, never signed for.
   const canSign = state.profiles.some(profile => profile.kind === "phrase");
-  // Once a day on this device, a profile without a wallet is asked whether to add one: a moment
-  // after it opens, and never over an open flow.
+  // A profile that opens without a wallet is asked whether to add one, once a day on this device
+  // and at most once while the app runs: a moment after it opens, never over an open flow, and not
+  // once a setup flow was opened, which answers the question. Removing a profile's last wallet
+  // does not ask.
   const walletCount = state.profiles.length;
+  const openedEmpty = useRef<string | null>(null);
+  const remindedHere = useRef(false);
+  // Read at the moment the profile opens only: a later count of zero does not make it "opened empty".
+  useEffect(() => { openedEmpty.current = activeProfileId !== null && walletCount === 0 ? activeProfileId : null; }, [activeProfileId]);
   useEffect(() => {
-    if (!activeProfileId || walletCount > 0 || action || reminding || !reminderDue()) return;
-    const timer = setTimeout(() => { markReminded(); setReminding(true); }, REMIND_AFTER_MS);
+    if (walletCount > 0) openedEmpty.current = null;
+    if (action?.kind === "setup") remindedHere.current = true;
+    if (!activeProfileId || openedEmpty.current !== activeProfileId || action || reminding || remindedHere.current || !reminderDue()) return;
+    const timer = setTimeout(() => { remindedHere.current = true; markReminded(); setSidebarOpen(false); setReminding(true); }, REMIND_AFTER_MS);
     return () => clearTimeout(timer);
   }, [activeProfileId, walletCount, action, reminding]);
   // A signing page is left when the profile no longer holds a wallet that can sign.
@@ -404,6 +412,7 @@ export default function App() {
    */
   function createFirstWallet() {
     if (!activeProfile) return;
+    remindedHere.current = true;
     setAction(null);
     setWalletSetup({ profileId: activeProfile.id, stage: "create", from: "shell" });
     setActiveProfileId(null);

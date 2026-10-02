@@ -288,16 +288,24 @@ test("Activity without a wallet offers to add one or to track a wallet's transac
   expect(explained.getByText(/You can't send, sign or vote from a tracked wallet./)).toBeTruthy();
 });
 
-test("a profile without a wallet is asked once a day whether to add one", async () => {
+/** Fake timers at a fixed midday, with the daily reminder not yet shown on that day. */
+function reminderClock() {
   vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.setSystemTime(new Date(2026, 0, 15, 12, 0, 0));
+  window.localStorage.clear();
+}
+
+test("a profile without a wallet is asked once a day whether to add one", async () => {
+  reminderClock();
   try {
-    window.localStorage.clear();
     mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
     mocks.load.mockResolvedValue(emptyState());
     render(<App />);
     fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
     await vi.advanceTimersByTimeAsync(3000);
     const dialog = within(await screen.findByRole("dialog", { name: "Ready to add your first wallet?" }));
+    // The app behind the dialog takes no input.
+    expect(document.querySelector(".app-main")?.hasAttribute("inert")).toBe(true);
     expect(dialog.getByText("Your profile is set up. Add a wallet when you're ready to send, receive and vote on the IceRoot network.")).toBeTruthy();
     fireEvent.click(dialog.getByRole("button", { name: "Not now" }));
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -306,6 +314,62 @@ test("a profile without a wallet is asked once a day whether to add one", async 
     fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
     fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
     fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+    await screen.findByRole("region", { name: "You haven't added a wallet yet" });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("the reminder waits 1.5 s, and an opened flow counts as an answer", async () => {
+  reminderClock();
+  try {
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    mocks.load.mockResolvedValue(emptyState());
+    render(<App />);
+    fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+    await screen.findByRole("region", { name: "You haven't added a wallet yet" });
+    await vi.advanceTimersByTimeAsync(1400);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // Opening the import before the reminder shows: no reminder now, nor after the flow closes.
+    fireEvent.click(screen.getByRole("button", { name: "Import your wallet" }));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click((await screen.findAllByRole("button", { name: /^Cancel$/ }))[0]);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("removing a profile's last wallet does not bring the reminder", async () => {
+  reminderClock();
+  try {
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+    fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+    fireEvent.click(await screen.findByRole("button", { name: /Done/ }));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("skipping the welcome step counts as that day's reminder", async () => {
+  reminderClock();
+  try {
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [] });
+    render(<App />);
+    await createProfile("New profile");
+    fireEvent.click(await screen.findByRole("button", { name: "Skip for now, I'll add a wallet later" }));
     await screen.findByRole("region", { name: "You haven't added a wallet yet" });
     await vi.advanceTimersByTimeAsync(3000);
     expect(screen.queryByRole("dialog")).toBeNull();
