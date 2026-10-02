@@ -45,6 +45,12 @@ export const assetsCopy: NoWalletCopy = {
   track: { heading: "Track a wallet's assets", body: "Follow any wallet on the IceRoot network without importing it. Enter its address on the next step to see its balance.", note: trackingNote },
 };
 
+export const activityCopy: NoWalletCopy = {
+  heading: "Your activity will appear here",
+  body: "Create a new wallet or import one you already have to see its transactions. You can also track any wallet without importing it.",
+  track: { heading: "Track a wallet's activity", body: "Follow any wallet on the IceRoot network without importing it. Enter its address on the next step to see its transactions, updated with each new block while IceRoot is connected.", note: trackingNote },
+};
+
 export const overviewCopy: NoWalletCopy = {
   heading: "You haven't added a wallet yet",
   body: "Create a new wallet or import one you already have with its recovery phrase. Your balance and recent activity will appear here.",

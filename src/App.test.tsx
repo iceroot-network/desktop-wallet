@@ -253,6 +253,21 @@ test("Assets without a wallet explains tracking, and a tracked address lifts the
   await vi.waitFor(() => expect(screen.queryByRole("region", { name: "Your assets will appear here" })).toBeNull());
 });
 
+test("Activity without a wallet offers to add one or to track a wallet's transactions", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue(emptyState());
+  render(<App />);
+  fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Skip for now, I'll add a wallet later" }));
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Activity" }));
+  const offer = within(await screen.findByRole("region", { name: "Your activity will appear here" }));
+  expect(offer.getByText("Hello, Empty profile.")).toBeTruthy();
+  fireEvent.click(offer.getByRole("button", { name: /Track a wallet instead/ }));
+  const explained = within(await screen.findByRole("region", { name: "Track a wallet's activity" }));
+  expect(explained.getByText(/updated with each new block while IceRoot is connected./)).toBeTruthy();
+  expect(explained.getByText(/You can't send, sign or vote from a tracked wallet./)).toBeTruthy();
+});
+
 test("the inactivity lock stops wallet creation, says so, and saves nothing", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
