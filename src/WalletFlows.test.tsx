@@ -78,3 +78,14 @@ test("watches only an address of the connected network", async () => {
   await screen.findByText("Address saved.");
   expect(onSave.mock.calls[0][0]).toMatchObject({ kind: "addWallet", wallet: { kind: "watch", address } });
 });
+
+test("without a network, every setup entry opens the chooser with nothing that can be saved", () => {
+  for (const initial of ["choose", "create", "import", "watch"] as const) {
+    render(<WalletActionFlow action={{ kind: "setup", initial }} net={null} onSave={async () => {}} onExit={() => {}} />);
+    // No recovery phrase is shown that could not be saved.
+    expect(screen.queryByRole("list", { name: "Recovery phrase" })).toBeNull();
+    expect(screen.getByRole("status").textContent).toMatch(/connect/i);
+    for (const name of [/^Create a wallet/, /^Import a wallet/, /^Watch an address/]) expect(screen.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true);
+    cleanup();
+  }
+});

@@ -33,6 +33,8 @@
 .flow-result > .flow-actions { width: 100%; }
 .flow-options { gap: 14px; }
 .flow-options > button { min-height: 108px; }
+.setup-offline { display: flex; align-items: flex-start; gap: 9px; margin: 0 0 4px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-low); color: var(--text); }
+.setup-offline > svg { flex: none; margin-top: 2px; color: var(--muted); }
 .flow-form .contact-picker { max-height: 220px; overflow-y: auto; }
 .flow-form .contact-picker small { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 600px) {

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { ArrowRight, Check, Download, Eye, Plus, Trash2 } from "lucide-react";
+import { ArrowRight, Check, Download, Eye, Plus, Trash2, WifiOff } from "lucide-react";
 import type { Network } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
 import { errorText } from "./network";
@@ -42,13 +42,15 @@ function confirmPositions(words: number): number[] {
  * connected network.
  */
 export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network | null; action: WalletAction; onSave: (change: WalletChange) => Promise<void>; onExit: () => void }) {
-  const [step, setStep] = useState(action.kind === "setup" && action.initial !== "choose" ? 1 : 0);
-  const [mode, setMode] = useState<SetupStep>(action.kind === "setup" ? action.initial : "choose");
+  // Without a network nothing can be saved, so setup starts at the chooser and no phrase is made.
+  const initial: SetupStep = action.kind === "setup" && net ? action.initial : "choose";
+  const [step, setStep] = useState(action.kind === "setup" && initial !== "choose" ? 1 : 0);
+  const [mode, setMode] = useState<SetupStep>(initial);
   const [name, setName] = useState(action.kind === "contact" ? action.contact?.name ?? "" : action.kind === "renameWallet" ? action.wallet.name : "");
   const [address, setAddress] = useState(action.kind === "contact" ? action.contact?.address ?? "" : "");
   const [note, setNote] = useState(action.kind === "contact" ? action.contact?.note ?? "" : "");
   // A new phrase for "create"; the typed phrase for "import". Cleared once the wallet is saved.
-  const [phrase, setPhrase] = useState(() => action.kind === "setup" && action.initial === "create" ? newPhrase() : "");
+  const [phrase, setPhrase] = useState(() => initial === "create" ? newPhrase() : "");
   const [positions, setPositions] = useState(() => confirmPositions(24));
   const [index, setIndex] = useState(0);
   const [backedUp, setBackedUp] = useState(false);
@@ -130,9 +132,10 @@ export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network
     : "This contact and its address note will be removed from this profile.";
   return <Flow title={title} steps={steps} current={step} onStep={busy || completed ? undefined : next => { setStep(next); setError(""); }} onExit={busy ? undefined : onExit} outcome={completed ? "success" : undefined}>
     {completed ? <div className="flow-result" role="status"><span className="flow-result-icon"><Check size={32} /></span><h3>{resultTitle}</h3><p>{destructive ? `${selectedName} was removed from this profile.` : isSetup ? (mode === "watch" ? "The address is saved. It can be read, never signed for." : "The wallet is open for this session. Next time, enter its recovery phrase when you sign.") : "Your changes are saved on this device."}</p><div className="flow-actions"><button className="button button-primary" onClick={onExit}>Done <ArrowRight size={16} /></button></div></div> : isSetup && step === 0 ? <div className="setup-options flow-options">
+      {!net && <p className="flow-note setup-offline" role="status"><WifiOff size={15} /> Connect to the network to add a wallet. Its address is made for the network it is saved on.</p>}
       <button disabled={!net} onClick={() => begin("create")}><span className="option-icon"><Plus size={22} /></span><strong>Create a wallet</strong><small>Write down a new recovery phrase</small><ArrowRight size={17} /></button>
-      <button onClick={() => begin("watch")}><span className="option-icon"><Eye size={22} /></span><strong>Watch an address</strong><small>Read an address without its key</small><ArrowRight size={17} /></button>
-      <button onClick={() => begin("import")}><span className="option-icon"><Download size={22} /></span><strong>Import a wallet</strong><small>Use your recovery phrase</small><ArrowRight size={17} /></button>
+      <button disabled={!net} onClick={() => begin("watch")}><span className="option-icon"><Eye size={22} /></span><strong>Watch an address</strong><small>Read an address without its key</small><ArrowRight size={17} /></button>
+      <button disabled={!net} onClick={() => begin("import")}><span className="option-icon"><Download size={22} /></span><strong>Import a wallet</strong><small>Use your recovery phrase</small><ArrowRight size={17} /></button>
     </div> : destructive ? <div className="flow-form"><span className="flow-symbol danger-text"><Trash2 size={24} /></span><h3 className="flow-question">{action.kind === "reset" ? "Clear every profile on this device?" : `Remove ${selectedName}?`}</h3><p className="flow-intro">{action.kind === "reset" ? "This removes all profiles, wallet references, contacts, preferences and stored keystores, and releases every open key. Only their recovery phrases open those wallets again. Export a copy in Settings first if you need one." : removalNote}</p>{error && <p className="flow-error" role="alert">{error}</p>}<div className="flow-actions"><button className="button button-ghost" disabled={busy} onClick={onExit}>Cancel</button><button className="button button-danger" disabled={busy} onClick={() => save()}>{busy ? "Removing…" : title}</button></div></div> : <form className="flow-form" onSubmit={save}>
       <p className="flow-intro">{isSetup ? (mode === "watch" ? "Keep an address in your profile to follow its balance and history." : "Give your wallet a name.") : isContact ? "Keep a name and address close." : "Choose a name you’ll recognize."}</p>
       <label className="field"><span>{isContact ? "Name" : "Wallet name"}</span><input required maxLength={80} value={name} disabled={busy} onChange={event => setName(event.target.value)} placeholder={isContact ? "Contact name" : "e.g. Northern account"} /></label>
