@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { WalletActivity, WalletOverview } from "./WalletPages";
+import { WalletActivity, WalletOverview, WalletReceive } from "./WalletPages";
 import { formatAmount, loadWalletData } from "./walletData";
 import type { WalletReference } from "./storage";
 import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
@@ -45,4 +45,49 @@ test("the overview totals the wallets with a key, and the picker narrows it to o
   expect(portfolioAmount()).toBe(formatAmount(net, watched.balance));
   expect(onSelectWallet).toHaveBeenCalledWith("watched");
   expect(screen.getByRole("button", { name: "Showing Watched, choose a wallet" })).toBeTruthy();
+});
+
+test("Receive offers only wallets from a recovery phrase, never a tracked address", async () => {
+  const { net } = await recordedNetwork();
+  const [own, tracked] = recordedAddresses();
+  const refs: WalletReference[] = [
+    { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt: "2026-01-01" },
+    { id: "own", name: "Main", kind: "phrase", address: own, index: 0, createdAt: "2026-01-01" },
+  ];
+  const data = await loadWalletData(net, refs);
+  // The tracked address is the selected wallet, yet Receive shows the wallet that can sign.
+  render(<WalletReceive net={net} data={data} selectedWalletId="tracked" onSelectWallet={() => {}} heldIds={new Set(["own"])} />);
+  expect(screen.getByText(own)).toBeTruthy();
+  expect(screen.queryByText(tracked)).toBeNull();
+  expect(screen.queryByRole("option", { name: "Tracked" })).toBeNull();
+  cleanup();
+
+  // Without the set of held wallets, no address is offered at all.
+  render(<WalletReceive net={net} data={data} selectedWalletId="own" onSelectWallet={() => {}} />);
+  expect(screen.queryByText(own)).toBeNull();
+  expect(screen.getByText("Add a wallet first.")).toBeTruthy();
+});
+
+test("Receive names the wallet it shows, copies that address, and keeps its picker on it", async () => {
+  const { net } = await recordedNetwork();
+  const [first, second] = recordedAddresses();
+  const writeText = vi.fn(async (_text: string) => {});
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  try {
+    // A tracked address is selected: the card shows and copies the held wallet, under its name.
+    const withTracked: WalletReference[] = [{ id: "own", name: "Main", kind: "phrase", address: first, index: 0, createdAt: "2026-01-01" }, { id: "tracked", name: "Tracked", kind: "watch", address: second, createdAt: "2026-01-01" }];
+    const tracked = await loadWalletData(net, withTracked);
+    render(<WalletReceive net={net} data={tracked} selectedWalletId="tracked" onSelectWallet={() => {}} heldIds={new Set(["own"])} />);
+    expect(screen.getByText("Main")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Copy address" }));
+    expect(writeText).toHaveBeenCalledWith(first);
+    cleanup();
+
+    // Two held wallets: the picker's value is the wallet whose address is shown.
+    const bothHeld: WalletReference[] = [{ id: "a", name: "First", kind: "phrase", address: first, index: 0, createdAt: "2026-01-01" }, { id: "b", name: "Second", kind: "phrase", address: second, index: 1, createdAt: "2026-01-01" }];
+    const held = await loadWalletData(net, bothHeld);
+    render(<WalletReceive net={net} data={held} selectedWalletId="b" onSelectWallet={() => {}} heldIds={new Set(["a", "b"])} />);
+    expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("b");
+    expect(screen.getByText(second)).toBeTruthy();
+  } finally { vi.unstubAllGlobals(); }
 });

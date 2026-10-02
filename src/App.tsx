@@ -478,7 +478,7 @@ export default function App() {
           {page === "assets" && (walletProps ? <WalletAssets {...walletProps} /> : <Assets />)}
           {page === "activity" && (walletProps ? <WalletActivity {...walletProps} /> : <ActivityPage />)}
           {page === "send" && net && <SendFlow key={selected?.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={net} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />}
-          {page === "receive" && (walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} privateMode={state.hideBalances} onSetup={openSetup} onCopy={copy} />)}
+          {page === "receive" && (walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} onSetup={openSetup} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
           {page === "governance" && walletProps && <WalletGovernance key={selected?.id} {...walletProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} />}
@@ -569,8 +569,8 @@ function ActivityPage() {
   return <section className="simple-empty-page"><div className="activity-illustration" role="img" aria-label="An empty transaction timeline"><span /><span /><span /><i><Activity size={25} /></i></div><h2>Your story starts here.</h2><p>Connect to read account history.</p><span className="preview-badge">No activity yet</span></section>;
 }
 
-function Receive({ selected, privateMode, onSetup, onCopy }: { selected: Profile | null; privateMode: boolean; onSetup: (step?: SetupStep) => void; onCopy: (value: string, label?: string) => void }) {
-  return <section className="simple-empty-page receive-simple"><span className="simple-empty-icon"><ArrowDownLeft size={27} /></span><h2>Receive address unavailable</h2><p>Connect to verify the saved address against the network.</p>{selected?.kind === "watch" && <div className="reference-box"><span className="eyebrow">SAVED WATCH REFERENCE · UNVERIFIED</span><div><code>{privateMode ? "••••••••••••" : selected.address}</code><button className="icon-button" onClick={() => onCopy(selected.address, "Reference copied")} aria-label="Copy saved reference"><Copy size={17} /></button></div></div>}{!selected && <button className="button button-secondary" onClick={() => onSetup()}>Add wallet</button>}</section>;
+function Receive({ selected, onSetup }: { selected: Profile | null; onSetup: (step?: SetupStep) => void }) {
+  return <section className="simple-empty-page receive-simple"><span className="simple-empty-icon"><ArrowDownLeft size={27} /></span><h2>Receive address unavailable</h2><p>Connect to verify the saved address against the network.</p>{!selected && <button className="button button-secondary" onClick={() => onSetup()}>Add wallet</button>}</section>;
 }
 
 function Contacts({ contacts, privateMode, onAdd, onEdit, onDelete, onCopy }: { contacts: Contact[]; privateMode: boolean; onAdd: () => void; onEdit: (contact: Contact) => void; onDelete: (contact: Contact) => void; onCopy: (value: string, label?: string) => void }) {

@@ -8,7 +8,7 @@ import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletSco
 import "./demo-pages.css";
 
 /** What every page of a connected profile reads: the network, the wallet data and the selection. */
-/** `heldIds`: the wallets with a key; the portfolio total counts only these, never a watched address. */
+/** `heldIds`: the wallets from a recovery phrase. The portfolio total counts only these and Receive offers only these; a tracked address is neither. */
 export type WalletPageProps = { net: Network; data: WalletData; selectedWalletId: string; onSelectWallet: (id: string) => void; hideBalances?: boolean; heldIds?: ReadonlySet<string> };
 
 const walletFor = (props: WalletPageProps) => props.data.wallets.find(wallet => wallet.ref.id === props.selectedWalletId);
@@ -51,9 +51,16 @@ export function WalletAssets(props: WalletPageProps) {
 
 export function WalletReceive(props: WalletPageProps) {
   const [message, setMessage] = useState("");
-  const wallet = walletFor(props);
-  // The address was checked against the connected network when the data was read.
-  return <section className="panel receive-card"><WalletSelect {...props} /><h2>Receive {props.net.token.symbol}</h2>{wallet ? <><code>{props.hideBalances ? hidden : wallet.ref.address}</code><button className="button button-secondary" onClick={() => { void navigator.clipboard.writeText(wallet.ref.address).then(() => setMessage("Address copied"), () => setMessage("Clipboard unavailable")); }}>Copy address</button></> : <p>Add a wallet first.</p>}<p role="status">{message}</p></section>;
+  // Only a wallet from a recovery phrase (`heldIds`) is the holder's to receive into. A tracked
+  // address belongs to someone else, so it is never offered here, even while it is the selected
+  // wallet; without `heldIds` nothing is offered.
+  const own = { ...props, data: { ...props.data, wallets: props.data.wallets.filter(item => props.heldIds?.has(item.ref.id) ?? false) } };
+  const wallet = walletFor(own) ?? own.data.wallets[0];
+  // A note about a copied address never outlives the address it was about.
+  useEffect(() => setMessage(""), [wallet?.ref.id]);
+  // The address was checked against the connected network when the data was read. The wallet's
+  // name is always shown, so a fallback from a tracked selection never reads as that address.
+  return <section className="panel receive-card"><WalletSelect {...own} selectedWalletId={wallet?.ref.id ?? ""} /><h2>Receive {props.net.token.symbol}</h2>{wallet ? <><strong>{wallet.ref.name}</strong><code>{props.hideBalances ? hidden : wallet.ref.address}</code><button className="button button-secondary" onClick={() => { void navigator.clipboard.writeText(wallet.ref.address).then(() => setMessage("Address copied"), () => setMessage("Clipboard unavailable")); }}>Copy address</button></> : <p>Add a wallet first.</p>}<p role="status">{message}</p></section>;
 }
 
 const DIRECTION: Record<string, string> = { sent: "Sent", received: "Received", "to-self": "To yourself", other: "Other" };

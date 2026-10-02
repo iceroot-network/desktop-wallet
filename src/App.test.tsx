@@ -103,6 +103,19 @@ test("a wallet with a recovery phrase brings Send and Receive back, and a tracke
   await screen.findByText("Tracked cannot send");
 });
 
+test("offline, Receive shows no saved address of a tracked wallet", async () => {
+  mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
+  loadHeldProfile("tracked");
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByRole("button", { name: /^Connection status: ?Offline$/ });
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Receive" }));
+  await screen.findByText("Receive address unavailable");
+  const [, tracked] = recordedAddresses();
+  expect(screen.queryByText(tracked)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Copy saved reference" })).toBeNull();
+});
+
 test("dev mode lists the planned Accounts page in the Wallet section", async () => {
   window.localStorage.setItem("iceroot.wallet.preview.dev-mode", "1");
   try {
