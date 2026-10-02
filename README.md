@@ -37,15 +37,17 @@ What waits for later releases is in [wallet capabilities](docs/preview.md). The 
 
 ## The SDK package
 
-The wallet depends on `@iceroot-network/sdk` 0.1.0, which is not on npm yet. Its release tarball is committed in `vendor/` and `package.json` installs it with `file:vendor/iceroot-network-sdk-0.1.0.tgz`, so a clone builds with `npm ci` alone, in CI too, and `package-lock.json` pins the tarball's integrity hash. A `file:` path outside this repository would not build anywhere else.
+The wallet depends on `@iceroot-network/sdk` 0.1.0. The SDK publishes its releases on GitHub first and keeps npm clean until its first real release, so a dev-branch build of it is committed in `vendor/`, and `package.json` installs it with `file:vendor/iceroot-network-sdk-0.1.0.tgz`, so a clone builds with `npm ci` alone, in CI too, and `package-lock.json` pins the tarball's integrity hash. A `file:` path outside this repository would not build anywhere else.
 
-The tarball is the SDK's `npm pack` output, unchanged (SHA-256 `cf5f51366020b2e6f7321473b5763161eacf6880102537bdab59a654e80320a1`). It is built as the SDK's README describes, from sdk-typescript `da9b232` with sdk-rust `97a8675`, the `dev` branches with the fixes of the SDK's security review: messages signed only as text, a website's sign-in signed only through `SignIn.sign`, the `unverified` fee source of a draft read without a network, answers capped at 8 MiB and a `Retry-After` honoured for at most a minute. When 0.1.0 is published with these fixes, switch to the registry with one command and remove the folder:
+The tarball is the SDK's `npm pack` output, unchanged (SHA-256 `cf5f51366020b2e6f7321473b5763161eacf6880102537bdab59a654e80320a1`). It is built as the SDK's README describes, from sdk-typescript `da9b232` with sdk-rust `97a8675`, the `dev` branches with the fixes of the SDK's security review: messages signed only as text, a website's sign-in signed only through `SignIn.sign`, the `unverified` fee source of a draft read without a network, answers capped at 8 MiB and a `Retry-After` honoured for at most a minute. Identify this build by its SHA-256 and the lock's integrity hash, never by its version: two different builds report 0.1.0.
 
-```sh
-npm install @iceroot-network/sdk@0.1.0 && git rm -r vendor
-```
+When the SDK publishes a GitHub release with these fixes, replace this build with it:
 
-Before switching, check that the published release notes list these fixes: the wallet's code and tests rely on them, and an earlier build of 0.1.0 lacks them.
+1. Download the release tarball from the SDK's GitHub release and check it against the release's `SHA256SUMS`.
+2. Check that the release notes list these fixes: the wallet's code and tests rely on them, and an earlier build of 0.1.0 lacks them.
+3. Commit the release tarball in `vendor/` in place of this build, let `npm install` update `package-lock.json`, and record the release URL and its SHA-256 here.
+
+The SDK is public, so the install needs no token: no `.npmrc` and no `NODE_AUTH_TOKEN`.
 
 ## How the wallet uses the SDK
 
