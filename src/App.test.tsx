@@ -76,6 +76,14 @@ test("the connection chip opens the relay, the pinned identity, the height and t
   expect(fact("Last error")).toBe("None");
 });
 
+test("the sidebar groups its pages under Wallet, Operations and Network", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  const nav = await screen.findByRole("navigation", { name: "Main navigation" });
+  expect(within(nav).getAllByRole("group").map(group => group.getAttribute("aria-label"))).toEqual(["Wallet", "Operations", "Network"]);
+});
+
 test("a failed connection reads as offline, with its error on the connection page", async () => {
   mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
   render(<App />);

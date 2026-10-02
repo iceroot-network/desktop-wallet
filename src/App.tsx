@@ -63,7 +63,7 @@ const navSections: { label: string; items: NavItem[] }[] = [
     { page: "assets", label: "Assets", icon: Layers3 },
     { page: "activity", label: "Activity", icon: Activity }
   ] },
-  { label: "Transact", items: [
+  { label: "Operations", items: [
     { page: "send", label: "Send", icon: ArrowUpRight },
     { page: "receive", label: "Receive", icon: ArrowDownLeft },
     { page: "contacts", label: "Contacts", icon: Users }
