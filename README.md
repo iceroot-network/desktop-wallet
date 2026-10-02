@@ -24,7 +24,7 @@ For a browser preview, run `npm run dev` and open <http://127.0.0.1:5173>. It us
 ## Current capabilities
 
 - Profiles, contacts, appearance and hidden balances stay on this device.
-- Create a wallet from a new 24-word recovery phrase, import an 18, 21 or 24 word phrase at any address index, or watch an address. Every address is checked against the connected network. A new profile offers to create or import its first wallet right after it is created; a wallet created there is written down, checked, then protected by a password.
+- Create a wallet from a new 24-word recovery phrase, import an 18, 21 or 24 word phrase at any address index, or track an address. Every address is checked against the connected network. A new profile offers to create or import its first wallet right after it is created; a wallet created there is written down, checked, then protected by a password.
 - The connection chip at the top of the window shows the link to the devnet: live, connecting, reconnecting, stalled, offline, or untrusted when the node serves another chain than the pinned one. Its Connection page shows the relay, the pinned chain identity, the block height and the last error.
 - The sidebar groups the pages by area (Wallet, Operations, Network) and can show its labels. Dev mode, at its bottom, adds the planned features without pages, disabled, and the block height next to the connection chip.
 - Balances, paged history and the validator directory, read from the node on every new block.

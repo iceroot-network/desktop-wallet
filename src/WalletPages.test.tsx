@@ -37,7 +37,7 @@ test("the overview totals the wallets with a key, and the picker narrows it to o
   // By default: the total of the wallets with a key; a watched address is never counted.
   expect(screen.getByText("TOTAL PORTFOLIO")).toBeTruthy();
   expect(portfolioAmount()).toBe(formatAmount(net, held.balance));
-  expect(screen.getByText(/Watch-only addresses are not counted/)).toBeTruthy();
+  expect(screen.getByText(/Tracked addresses are not counted/)).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "Showing All wallets, choose a wallet" }));
   fireEvent.click(screen.getByRole("button", { name: /^Watched/ }));

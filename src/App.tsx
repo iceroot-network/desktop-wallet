@@ -101,7 +101,7 @@ const titles: Record<Page, { title: string; sub: string }> = {
 
 function uid(): string { return crypto.randomUUID(); }
 /** How each kind of wallet reference is labelled. */
-const KIND_LABEL: Record<WalletReference["kind"], string> = { phrase: "Wallet", watch: "Watch-only", workspace: "Preview entry, no key" };
+const KIND_LABEL: Record<WalletReference["kind"], string> = { phrase: "Wallet", watch: "Tracked", workspace: "Preview entry, no key" };
 function truncate(value: string, start = 10, end = 8): string {
   return value.length <= start + end + 3 ? value : `${value.slice(0, start)}…${value.slice(-end)}`;
 }

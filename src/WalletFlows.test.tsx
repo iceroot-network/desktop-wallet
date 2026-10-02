@@ -62,7 +62,7 @@ test("imports at an address index and releases the key when saving fails", async
   expected.release();
 });
 
-test("watches only an address of the connected network", async () => {
+test("tracks only an address of the connected network", async () => {
   const { net } = await recordedNetwork();
   const onSave = vi.fn(async (_change: WalletChange) => {});
   render(<WalletActionFlow action={{ kind: "setup", initial: "watch" }} net={net} onSave={onSave} onExit={() => {}} />);
@@ -81,7 +81,7 @@ test("watches only an address of the connected network", async () => {
 
 test("without a network, the chooser says why and its options wait for the connection", async () => {
   const { net } = await recordedNetwork();
-  const options = [/^Create a wallet/, /^Import a wallet/, /^Watch an address/];
+  const options = [/^Create a wallet/, /^Import a wallet/, /^Track an address/];
   const flow = (current: typeof net | null) => <WalletActionFlow action={{ kind: "setup", initial: "choose" }} net={current} onSave={async () => {}} onExit={() => {}} />;
   const { rerender } = render(flow(null));
   expect(screen.getByRole("status").textContent).toMatch(/connect/i);
