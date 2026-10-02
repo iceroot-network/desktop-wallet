@@ -288,14 +288,20 @@ export function isOfflineValidator(result: SendResult): boolean {
 }
 
 /**
- * The Result step's sentence. "Confirmed in block N", and "final" only on a network with
- * finality: today's devnet has none, so no number of confirmations makes a transaction final.
+ * What follows every inclusion in a block. Only the node's report that a transaction is final may
+ * drop it; `send` waits for inclusion only and reads no such report. On a network without
+ * finality nothing ever becomes final.
  */
-export function resultText(net: Network, result: SendResult): string {
+export function notFinalText(net: Pick<Network, "capabilities">): string {
+  return net.capabilities.has("finality") ? "Not final yet." : "Not final: this network has no finality.";
+}
+
+/** The Result step's sentence. An inclusion in a block is never called final (`notFinalText`). */
+export function resultText(net: Pick<Network, "capabilities">, result: SendResult): string {
   switch (result.state) {
     case "confirmed": {
       const block = result.height === undefined ? "a block" : `block ${result.height}`;
-      return net.capabilities.has("finality") ? `Confirmed in ${block}.` : `Confirmed in ${block}. Not final: this network has no finality.`;
+      return `Confirmed in ${block}. ${notFinalText(net)}`;
     }
     case "rejected":
       // The node's code and message are its own words, which the SDK escapes and cuts to 200

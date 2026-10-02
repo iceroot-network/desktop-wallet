@@ -213,6 +213,15 @@ test("reports a taken nonce as the node did, and never waits for a refused trans
   expect(resultText(refusing, lowFee)).toBe(`The network refused the transaction (low-fee). The node said: ERR_LOW_FEE, "fee too low"`);
 });
 
+test("never calls an inclusion in a block final, even on a network that offers finality", () => {
+  // A profile that lists finality: SDK 0.1.0 reports no transaction final, so the inclusion keeps
+  // its qualifier there too.
+  const withFinality: Pick<Network, "capabilities"> = { capabilities: { has: capability => capability === "finality", list: () => ["finality"] } };
+  const confirmed = { state: "confirmed", id: "ab".repeat(32), height: 7n } as const;
+  expect(resultText(withFinality, confirmed)).toBe("Confirmed in block 7. Not final yet.");
+  expect(resultText(net, confirmed)).toBe("Confirmed in block 7. Not final: this network has no finality.");
+});
+
 test("tells dropped, not yet included and failed waits apart", async () => {
   // Waits the replay cannot give quickly (a transaction missing for three blocks, a minute
   // without a block) are answered here in the form the SDK returns them.
