@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
 import "./no-wallet.css";
@@ -33,6 +33,39 @@ export function NoWalletOverlay({ name, copy, onCreate, onImport, onTrack, child
         <div className="no-wallet-actions"><button type="button" className="button button-primary" onClick={onCreate}>Create a wallet</button><button type="button" className="button button-secondary" onClick={onImport}>Import your wallet</button></div>
         {track && <button type="button" className="text-link no-wallet-track" onClick={() => setTracking(true)}>Track a wallet instead <ArrowRight size={14} /></button>}
       </>}
+    </section>
+  </div>;
+}
+
+const reminderKey = "iceroot.wallet.preview.wallet-reminder";
+
+/** Today on this device, as YYYY-MM-DD in local time. */
+function today(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+/** Whether the reminder to add a wallet has not been shown on this device today. */
+export function reminderDue(): boolean {
+  try { return window.localStorage.getItem(reminderKey) !== today(); } catch { return false; }
+}
+
+/** Counts the reminder as shown today, as skipping the welcome step does. */
+export function markReminded() {
+  try { window.localStorage.setItem(reminderKey, today()); } catch { return; }
+}
+
+/** Asks a profile without a wallet whether to add one. Escape, like "Not now", closes it. */
+export function WalletReminder({ onCreate, onImport, onDismiss }: { onCreate: () => void; onImport: () => void; onDismiss: () => void }) {
+  const create = useRef<HTMLButtonElement>(null);
+  useEffect(() => { create.current?.focus(); }, []);
+  return <div className="modal-backdrop">
+    <section className="modal wallet-reminder" role="dialog" aria-modal="true" aria-labelledby="wallet-reminder-heading" onKeyDown={event => { if (event.key === "Escape") onDismiss(); }}>
+      <div className="modal-body">
+        <h2 id="wallet-reminder-heading">Ready to add your first wallet?</h2>
+        <p className="modal-intro">Your profile is set up. Add a wallet when you're ready to send, receive and vote on the IceRoot network.</p>
+        <div className="no-wallet-actions"><button ref={create} type="button" className="button button-primary" onClick={onCreate}>Create a wallet</button><button type="button" className="button button-secondary" onClick={onImport}>Import your wallet</button><button type="button" className="button button-ghost" onClick={onDismiss}>Not now</button></div>
+      </div>
     </section>
   </div>;
 }

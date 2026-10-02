@@ -8,6 +8,9 @@
 .no-wallet-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
 .no-wallet-actions > .button-ghost { margin-right: auto; }
 .no-wallet-track { margin-top: 16px; }
+.modal.wallet-reminder { max-width: 480px; }
+.wallet-reminder h2 { margin: 0 0 10px; font-size: 22px; font-weight: 500; letter-spacing: -.03em; }
+.wallet-reminder .no-wallet-actions > .button-ghost { margin: 0 0 0 auto; }
 @media (max-width: 600px) {
   .no-wallet-card { padding: 24px 20px 20px; }
   .no-wallet-actions > .button { flex: 1 1 100%; justify-content: center; }

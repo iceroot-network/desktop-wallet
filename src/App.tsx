@@ -25,7 +25,7 @@ import { lockAll, releaseWallet } from "./keys";
 import { removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
 import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
-import { NoWalletOverlay, activityCopy, assetsCopy, overviewCopy, type NoWalletCopy } from "./NoWallet";
+import { NoWalletOverlay, WalletReminder, activityCopy, assetsCopy, markReminded, overviewCopy, reminderDue, type NoWalletCopy } from "./NoWallet";
 import { ConnectionDetails, ConnectionRow, ConnectionStatesGuide } from "./ConnectionStatus";
 import { HeadingNetworkButton, NetworkOptions, networkName } from "./NetworkMenu";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
@@ -51,6 +51,8 @@ type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" 
 
 /** Keys are released after this long without a pointer or key press. */
 const LOCK_AFTER_MS = 5 * 60 * 1000;
+/** How long a profile without a wallet is open before the daily reminder to add one shows. */
+const REMIND_AFTER_MS = 1500;
 
 
 // An item without a page is a planned feature: it appears only in dev mode, with a disabled look.
@@ -140,6 +142,7 @@ export default function App() {
   const [sidebarLabels, setSidebarLabels] = useState(() => readPreference(sidebarLabelsKey));
   const [devMode, setDevMode] = useState(() => readPreference(devModeKey));
   const [navHint, setNavHint] = useState<{ label: string; top: number; left: number } | null>(null);
+  const [reminding, setReminding] = useState(false);
   const navHintTarget = useRef<HTMLElement | null>(null);
   const latestState = useRef(appState);
   latestState.current = appState;
@@ -183,6 +186,14 @@ export default function App() {
   const selected = state.profiles.find(profile => profile.id === state.selectedWalletId) ?? state.profiles[0] ?? null;
   // Only a wallet from a recovery phrase signs; a tracked address is read, never signed for.
   const canSign = state.profiles.some(profile => profile.kind === "phrase");
+  // Once a day on this device, a profile without a wallet is asked whether to add one: a moment
+  // after it opens, and never over an open flow.
+  const walletCount = state.profiles.length;
+  useEffect(() => {
+    if (!activeProfileId || walletCount > 0 || action || reminding || !reminderDue()) return;
+    const timer = setTimeout(() => { markReminded(); setReminding(true); }, REMIND_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, [activeProfileId, walletCount, action, reminding]);
   // A signing page is left when the profile no longer holds a wallet that can sign.
   useEffect(() => { if (!canSign && (page === "send" || page === "receive")) setPage("overview"); }, [canSign, page]);
   // The link to the chain, as the lifecycle below reports it (connection.ts): the chip and the
@@ -399,14 +410,14 @@ export default function App() {
   }
   function returnToProfile(profileId: string) { setWalletSetup(null); setActiveProfileId(profileId); navigate("overview"); }
 
-  function switchProfile() { lockAll(); setNet(null); setData(null); setAction(null); setWalletMenu(false); setNetworkMenu(false); setActiveProfileId(null); navigate("overview"); }
+  function switchProfile() { setReminding(false); lockAll(); setNet(null); setData(null); setAction(null); setWalletMenu(false); setNetworkMenu(false); setActiveProfileId(null); navigate("overview"); }
 
   if (loadFailed) return <div className="load-failure" data-theme={state.theme}><Brand /><div className="load-failure-card"><LockKeyhole size={28} /><span className="eyebrow">LOCAL DATA ERROR</span><h1>Wallet data could not be opened.</h1><p>{storageError}</p><p>Your existing local file has been left untouched. The wallet is locked until the read error is resolved.</p><button className="button button-primary" onClick={() => window.location.reload()}>Try again</button></div></div>;
   if (!ready) return <div className="boot-screen" data-theme={state.theme}><Brand /><div className="loading-state"><div className="spinner" />Opening your wallet…</div></div>;
   const setupProfile = walletSetup && appState.userProfiles.find(profile => profile.id === walletSetup.profileId);
   if (!activeProfile && walletSetup && setupProfile) return walletSetup.stage === "welcome"
     ? <WalletWelcome theme={state.theme} name={setupProfile.name} notice={walletSetup.notice} onCreate={() => setWalletSetup({ profileId: walletSetup.profileId, stage: "create", from: walletSetup.from })}
-        onImport={() => { openNewProfile(setupProfile.id, "Profile ready. Import your wallet."); setAction({ kind: "setup", initial: "import" }); }} onSkip={() => openNewProfile(setupProfile.id, "Profile ready. Welcome to IceRoot.")} />
+        onImport={() => { openNewProfile(setupProfile.id, "Profile ready. Import your wallet."); setAction({ kind: "setup", initial: "import" }); }} onSkip={() => { markReminded(); openNewProfile(setupProfile.id, "Profile ready. Welcome to IceRoot."); }} />
     : <CreateWalletFlow theme={state.theme} backgroundId={setupProfile.backgroundId} backgroundMotion={setupProfile.backgroundMotion} network={setupProfile.network} onFinish={(wallet, keystore) => finishWalletSetup(setupProfile.id, wallet, keystore)} onExit={() => walletSetup.from === "shell" ? returnToProfile(setupProfile.id) : setWalletSetup({ ...walletSetup, stage: "welcome" })} />;
   if (!activeProfile) return creatingProfile
     ? <Onboarding theme={state.theme} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
@@ -439,7 +450,7 @@ export default function App() {
     setNavHint(current => current && { ...current, top: rect.top + rect.height / 2, left: rect.right + 13 });
   }
   const hint = { onHint: showNavHint, onHintEnd: () => setNavHint(null) };
-  const sidebar = <aside id="wallet-navigation" className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}${labelsShown ? " is-expanded" : ""}`} inert={persisting || (compactWindow && !sidebarOpen)} aria-hidden={compactWindow && !sidebarOpen ? true : undefined}>
+  const sidebar = <aside id="wallet-navigation" className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}${labelsShown ? " is-expanded" : ""}`} inert={persisting || (reminding && withoutWallets) || (compactWindow && !sidebarOpen)} aria-hidden={compactWindow && !sidebarOpen ? true : undefined}>
     <div className="sidebar-top"><Brand compact={!labelsShown} /><button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button></div>
     <button className="network-select" type="button" onClick={() => setNetworkMenu(!networkMenu)} aria-expanded={networkMenu} aria-label={`${networkName(activeProfile?.network.kind ?? "devnet")}, choose network`} title="Choose network">
       <span className="network-avatar"><Globe2 size={18} /></span><span><strong>IceRoot</strong><small>Devnet</small></span><ChevronDown size={15} />
@@ -476,7 +487,7 @@ export default function App() {
     {sidebar}
     {navHint && <span className="nav-hint" style={{ top: navHint.top, left: navHint.left }} aria-hidden="true">{navHint.label}</span>}
     {sidebarOpen && <button className="mobile-scrim" onClick={() => setSidebarOpen(false)} aria-label="Close menu" />}
-    <div className="app-main">
+    <div className="app-main" inert={reminding && withoutWallets}>
       <header className="topbar" inert={persisting}>
         <div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu" aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button><ConnectionRow snapshot={connection} showBlock={devMode} onOpen={() => navigate("connection")} /><div className="breadcrumb"><span>{state.profileName}</span><ChevronRight size={13} /><span>{titles[page].title}</span></div></div>
         <div className="topbar-actions">
@@ -509,6 +520,7 @@ export default function App() {
       </div>
     </div>
     {toast && <div className="toast" role="status"><Check size={16} />{toast}</div>}
+    {reminding && withoutWallets && <WalletReminder onCreate={() => { setReminding(false); createFirstWallet(); }} onImport={() => { setReminding(false); openSetup("import"); }} onDismiss={() => setReminding(false)} />}
 
   </div>;
 }

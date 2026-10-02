@@ -5,6 +5,7 @@ import { NodeUnavailable, type Network } from "@iceroot-network/sdk";
 import App from "./App";
 import { defaultNetwork } from "./network";
 import { formatAmount } from "./walletData";
+import { markReminded } from "./NoWallet";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
 
 // The app opens its network with openNetwork and keeps its state with storage.ts; both are
@@ -18,6 +19,8 @@ vi.mock("./keystores", async original => ({ ...await original<typeof import("./k
 
 let net: Network;
 beforeEach(async () => {
+  // The daily reminder to add a wallet counts as shown, so only its own test sees it.
+  markReminded();
   ({ net } = await recordedNetwork());
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   const [address] = recordedAddresses();
@@ -283,6 +286,32 @@ test("Activity without a wallet offers to add one or to track a wallet's transac
   const explained = within(await screen.findByRole("region", { name: "Track a wallet's activity" }));
   expect(explained.getByText(/updated with each new block while IceRoot is connected./)).toBeTruthy();
   expect(explained.getByText(/You can't send, sign or vote from a tracked wallet./)).toBeTruthy();
+});
+
+test("a profile without a wallet is asked once a day whether to add one", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    window.localStorage.clear();
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    mocks.load.mockResolvedValue(emptyState());
+    render(<App />);
+    fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+    await vi.advanceTimersByTimeAsync(3000);
+    const dialog = within(await screen.findByRole("dialog", { name: "Ready to add your first wallet?" }));
+    expect(dialog.getByText("Your profile is set up. Add a wallet when you're ready to send, receive and vote on the IceRoot network.")).toBeTruthy();
+    fireEvent.click(dialog.getByRole("button", { name: "Not now" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Shown today: opening the profile again does not ask again.
+    fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+    fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
+    fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+    await screen.findByRole("region", { name: "You haven't added a wallet yet" });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("the inactivity lock stops wallet creation, says so, and saves nothing", async () => {
