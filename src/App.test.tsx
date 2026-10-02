@@ -399,7 +399,7 @@ test("skipping the welcome step counts as that day's reminder", async () => {
   }
 });
 
-test("the inactivity lock stops wallet creation, says so, and saves nothing", async () => {
+test("the inactivity lock stops a creation opened from a profile's pages and returns there, saying so", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
@@ -411,9 +411,35 @@ test("the inactivity lock stops wallet creation, says so, and saves nothing", as
     expect(screen.queryByRole("heading", { name: /Welcome to IceRoot, Empty profile/ })).toBeNull();
 
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1000);
-    await screen.findByRole("heading", { name: /Welcome to IceRoot, Empty profile/ });
-    expect(await screen.findByText(/Wallet creation stopped after five minutes without input/)).toBeTruthy();
+    const offer = within(await screen.findByRole("region", { name: "You haven't added a wallet yet" }));
+    expect(offer.getByText(/Wallet creation stopped after five minutes without input/)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: /Welcome to IceRoot/ })).toBeNull();
     expect(mocks.save.mock.calls.some(([state]) => state.userProfiles.some((profile: { wallets: unknown[] }) => profile.wallets.length > 0))).toBe(false);
+    expect(stores.save).not.toHaveBeenCalled();
+
+    // Creating again starts over, and the notice goes.
+    fireEvent.click(offer.getByRole("button", { name: "Create a wallet" }));
+    await screen.findByRole("list", { name: "Recovery phrase" });
+    fireEvent.click(screen.getAllByRole("button", { name: /^Back$/ }).find(button => !button.closest("[inert]"))!);
+    await screen.findByRole("region", { name: "You haven't added a wallet yet" });
+    expect(screen.queryByText(/Wallet creation stopped/)).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("the inactivity lock stops a new profile's first wallet creation on its welcome step", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [] });
+    render(<App />);
+    await createProfile("New profile");
+    fireEvent.click(await screen.findByRole("button", { name: /Create a new wallet/ }));
+    await screen.findByRole("list", { name: "Recovery phrase" });
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1000);
+    await screen.findByRole("heading", { name: /Welcome to IceRoot, New profile/ });
+    expect(await screen.findByText(/Wallet creation stopped after five minutes without input/)).toBeTruthy();
     expect(stores.save).not.toHaveBeenCalled();
 
     // Creating again starts over, and the notice goes with the welcome step.

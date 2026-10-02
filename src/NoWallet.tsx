@@ -15,7 +15,7 @@ export type NoWalletCopy = {
  * card that offers to create or import a wallet and, on pages that read one, to track a wallet
  * instead. What sits behind the blur is the real page, never sample data.
  */
-export function NoWalletOverlay({ name, copy, onCreate, onImport, onTrack, children }: { name: string; copy: NoWalletCopy; onCreate: () => void; onImport: () => void; onTrack?: () => void; children: ReactNode }) {
+export function NoWalletOverlay({ name, copy, notice, onCreate, onImport, onTrack, children }: { name: string; copy: NoWalletCopy; notice?: string; onCreate: () => void; onImport: () => void; onTrack?: () => void; children: ReactNode }) {
   const [tracking, setTracking] = useState(false);
   const track = onTrack && copy.track;
   return <div className="no-wallet">
@@ -30,6 +30,7 @@ export function NoWalletOverlay({ name, copy, onCreate, onImport, onTrack, child
         <p className="no-wallet-greeting">Hello, {name}.</p>
         <h2 id="no-wallet-heading" tabIndex={-1}>{copy.heading}</h2>
         <p>{copy.body}</p>
+        {notice && <p className="no-wallet-note" role="status">{notice}</p>}
         <div className="no-wallet-actions"><button type="button" className="button button-primary" onClick={onCreate}>Create a wallet</button><button type="button" className="button button-secondary" onClick={onImport}>Import your wallet</button></div>
         {track && <button type="button" className="text-link no-wallet-track" onClick={() => setTracking(true)}>Track a wallet instead <ArrowRight size={14} /></button>}
       </>}

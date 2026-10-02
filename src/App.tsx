@@ -51,6 +51,7 @@ type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" 
 
 /** Keys are released after this long without a pointer or key press. */
 const LOCK_AFTER_MS = 5 * 60 * 1000;
+const CREATION_STOPPED = "Wallet creation stopped after five minutes without input, and its recovery phrase was discarded. Create again for a new one.";
 /** How long a profile without a wallet is open before the daily reminder to add one shows. */
 const REMIND_AFTER_MS = 1500;
 
@@ -143,6 +144,8 @@ export default function App() {
   const [devMode, setDevMode] = useState(() => readPreference(devModeKey));
   const [navHint, setNavHint] = useState<{ label: string; top: number; left: number } | null>(null);
   const [reminding, setReminding] = useState(false);
+  // Why the last creation opened from a profile's pages stopped, shown on the page's offer.
+  const [creationNotice, setCreationNotice] = useState("");
   const navHintTarget = useRef<HTMLElement | null>(null);
   const latestState = useRef(appState);
   latestState.current = appState;
@@ -276,12 +279,17 @@ export default function App() {
     return () => { cancelled = true; };
   }, [net]);
 
-  // Step 4: release every key after LOCK_AFTER_MS without input, and when the window goes away. A new
-  // profile's wallet creation renders outside the shell; returning it to its welcome step unmounts
-  // it, which drops the phrase, the word check and any typed password.
+  // Step 4: release every key after LOCK_AFTER_MS without input, and when the window goes away. A
+  // profile's first wallet creation renders outside the shell. Leaving it unmounts it, which drops
+  // the phrase, the word check and any typed password: one opened from a profile's pages returns
+  // there, with the reason on the page's offer; a new profile's returns to its welcome step.
+  const walletSetupNow = useRef(walletSetup);
+  walletSetupNow.current = walletSetup;
   useEffect(() => startInactivityLock(window, LOCK_AFTER_MS, () => {
     setAction(null); setPage("overview"); setToast("Wallet keys locked after inactivity");
-    setWalletSetup(current => current?.stage === "create" ? { ...current, stage: "welcome", notice: "Wallet creation stopped after five minutes without input, and its recovery phrase was discarded. Create again for a new one." } : current);
+    const setup = walletSetupNow.current;
+    if (setup?.stage === "create" && setup.from === "shell") { setWalletSetup(null); setActiveProfileId(setup.profileId); setCreationNotice(CREATION_STOPPED); }
+    else setWalletSetup(current => current?.stage === "create" ? { ...current, stage: "welcome", notice: CREATION_STOPPED } : current);
   }), []);
 
   /** After a confirmed transaction: read again at once, never compute a balance locally. */
@@ -413,13 +421,14 @@ export default function App() {
   function createFirstWallet() {
     if (!activeProfile) return;
     remindedHere.current = true;
+    setCreationNotice("");
     setAction(null);
     setWalletSetup({ profileId: activeProfile.id, stage: "create", from: "shell" });
     setActiveProfileId(null);
   }
   function returnToProfile(profileId: string) { setWalletSetup(null); setActiveProfileId(profileId); navigate("overview"); }
 
-  function switchProfile() { setReminding(false); lockAll(); setNet(null); setData(null); setAction(null); setWalletMenu(false); setNetworkMenu(false); setActiveProfileId(null); navigate("overview"); }
+  function switchProfile() { setReminding(false); setCreationNotice(""); lockAll(); setNet(null); setData(null); setAction(null); setWalletMenu(false); setNetworkMenu(false); setActiveProfileId(null); navigate("overview"); }
 
   if (loadFailed) return <div className="load-failure" data-theme={state.theme}><Brand /><div className="load-failure-card"><LockKeyhole size={28} /><span className="eyebrow">LOCAL DATA ERROR</span><h1>Wallet data could not be opened.</h1><p>{storageError}</p><p>Your existing local file has been left untouched. The wallet is locked until the read error is resolved.</p><button className="button button-primary" onClick={() => window.location.reload()}>Try again</button></div></div>;
   if (!ready) return <div className="boot-screen" data-theme={state.theme}><Brand /><div className="loading-state"><div className="spinner" />Opening your wallet…</div></div>;
@@ -440,7 +449,7 @@ export default function App() {
   const withoutWallets = state.profiles.length === 0;
   // Pages that read a wallet also offer to track one, through the setup flow's address step.
   const noWallet = (content: ReactNode, copy: NoWalletCopy) => withoutWallets
-    ? <NoWalletOverlay name={state.profileName} copy={copy} onCreate={createFirstWallet} onImport={() => openSetup("import")} onTrack={copy.track && (() => openSetup("watch"))}>{content}</NoWalletOverlay>
+    ? <NoWalletOverlay name={state.profileName} copy={copy} notice={creationNotice} onCreate={createFirstWallet} onImport={() => openSetup("import")} onTrack={copy.track && (() => openSetup("watch"))}>{content}</NoWalletOverlay>
     : content;
   // Hints are fixed to the viewport, so the scrolling nav cannot clip them.
   function showNavHint(target: HTMLElement, label: string) {
