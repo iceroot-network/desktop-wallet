@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { ArrowLeft, ArrowRight, Check, Download, Eraser, Plus, TriangleAlert } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Eraser, KeyRound, TriangleAlert, WalletMinimal } from "lucide-react";
 import type { ProfileSource } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
 import { OnboardingFrame, ProfileFlowScreen } from "./ProfileScreens";
@@ -23,8 +23,8 @@ export function WalletWelcome({ theme, name, notice, onCreate, onImport, onSkip 
     <p className="onboarding-lead">Add a wallet to this profile.</p>
     {notice && <p className="onboarding-note" role="status">{notice}</p>}
     <div className="setup-options wallet-welcome-options">
-      <button onClick={onCreate}><span className="option-icon"><Plus size={22} /></span><strong>Create a new wallet</strong><small>A new 24-word recovery phrase that you write down, then a password</small><ArrowRight size={17} /></button>
-      <button onClick={onImport}><span className="option-icon"><Download size={22} /></span><strong>Import an existing wallet</strong><small>Use a recovery phrase you already have</small><ArrowRight size={17} /></button>
+      <button onClick={onCreate}><span className="option-icon"><WalletMinimal size={21} /></span><strong>Create a new wallet</strong><small>A new 24-word recovery phrase that you write down, then a password</small><ArrowRight size={17} /></button>
+      <button onClick={onImport}><span className="option-icon"><KeyRound size={21} /></span><strong>Import an existing wallet</strong><small>Use a recovery phrase you already have</small><ArrowRight size={17} /></button>
     </div>
     <button className="text-link wallet-welcome-skip" onClick={onSkip}>Skip for now <ArrowRight size={14} /></button>
     <p className="onboarding-fine">Devnet tokens have no value. A new wallet keeps its recovery phrase only encrypted under its password.</p>

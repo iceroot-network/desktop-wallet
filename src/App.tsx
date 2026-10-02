@@ -3,9 +3,9 @@ import type { FormEvent } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check,
   ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download,
-  Gauge, Globe2, HandCoins, Layers3, LayoutDashboard, ListTree, LockKeyhole, Menu, Network as NetworkIcon,
+  Gauge, Globe2, HandCoins, KeyRound, Layers3, LayoutDashboard, ListTree, LockKeyhole, Menu, Network as NetworkIcon,
   PanelLeftClose, PanelLeftOpen, Plus, Search, Settings2, ShieldCheck, Signature, TimerReset, Trash2,
-  Users, Vote, Wallet2, X
+  Users, Vote, Wallet2, WalletMinimal, X
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { AssetIllustration, IceLandscape } from "./Illustrations";
@@ -521,7 +521,7 @@ function NavButton({ item, active, onClick, onHint, onHintEnd }: { item: NavItem
 
 function DashboardRail({ state, selected, onSetup, onSelect }: { state: WalletView; selected: Profile | null; onSetup: (step?: SetupStep) => void; onNavigate: (page: Page) => void; onSelect: (id: string) => void }) {
   return <aside className="context-rail" aria-label="Wallet shortcuts">
-    <div className="rail-actions"><button onClick={() => onSetup("create")}><span><Plus size={20} /></span>Create wallet</button><button onClick={() => onSetup("import")}><span><Download size={19} /></span>Import wallet</button></div>
+    <div className="rail-actions"><button onClick={() => onSetup("create")}><span><WalletMinimal size={19} /></span>Create wallet</button><button onClick={() => onSetup("import")}><span><KeyRound size={19} /></span>Import wallet</button></div>
     <div className="rail-section-head"><span className="eyebrow">MY WALLETS</span><span>{state.profiles.length}</span></div>
     {state.profiles.length ? <div className="rail-wallets">{state.profiles.map(profile => <button key={profile.id} onClick={() => onSelect(profile.id)} className={selected?.id === profile.id ? "active" : ""}><span className="rail-wallet-avatar">{initials(profile.name)}</span><span><strong>{profile.name}</strong><small>{KIND_LABEL[profile.kind]}</small></span><ChevronRight size={15} /></button>)}</div> : <div className="rail-empty"><span className="rail-empty-icon"><Wallet2 size={23} /></span><strong>No wallets yet</strong></div>}
   </aside>;
