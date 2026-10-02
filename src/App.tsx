@@ -88,7 +88,7 @@ function writePreference(key: string, value: boolean) {
   try { window.localStorage.setItem(key, value ? "1" : "0"); } catch { return; }
 }
 const titles: Record<Page, { title: string; sub: string }> = {
-  overview: { title: "Overview", sub: "A little clarity for everything you hold." },
+  overview: { title: "Overview", sub: "Balances, recent activity and network status across your wallets." },
   wallets: { title: "Wallets", sub: "View your wallets and saved address references." },
   assets: { title: "Assets", sub: "Every asset. Its whole story." },
   activity: { title: "Activity", sub: "Your transactions, in order." },
