@@ -116,6 +116,19 @@ test("dev mode lists the planned Accounts page in the Wallet section", async () 
   } finally { window.localStorage.clear(); }
 });
 
+test("even in dev mode the sidebar has no Security section and no risk legend", async () => {
+  window.localStorage.setItem("iceroot.wallet.preview.dev-mode", "1");
+  try {
+    loadHeldProfile();
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    const nav = await screen.findByRole("navigation", { name: "Main navigation" });
+    expect(within(nav).getAllByRole("group").map(group => group.getAttribute("aria-label"))).toEqual(["Wallet", "Operations", "Network"]);
+    expect(screen.queryByText(/risk legend/i)).toBeNull();
+  } finally { window.localStorage.clear(); }
+});
+
 test("dev mode lists the planned Staking page under Operations, not Network", async () => {
   window.localStorage.setItem("iceroot.wallet.preview.dev-mode", "1");
   try {

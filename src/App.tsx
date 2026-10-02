@@ -3,8 +3,8 @@ import type { FormEvent } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check,
   ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download,
-  Gauge, Globe2, HandCoins, KeyRound, Layers3, LayoutDashboard, LockKeyhole, Menu, Network as NetworkIcon,
-  PanelLeftClose, PanelLeftOpen, Plus, Rows3, Search, Settings2, ShieldCheck, Signature, TimerReset, Trash2,
+  Globe2, HandCoins, KeyRound, Layers3, LayoutDashboard, LockKeyhole, Menu, Network as NetworkIcon,
+  PanelLeftClose, PanelLeftOpen, Plus, Rows3, Search, Settings2, ShieldCheck, Signature, Trash2,
   Users, Vote, Wallet2, WalletMinimal, X
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -73,10 +73,6 @@ const navSections: { label: string; items: NavItem[] }[] = [
   { label: "Network", items: [
     { page: "governance", label: "Governance", icon: Vote },
     { label: "Peers", icon: NetworkIcon }
-  ] },
-  { label: "Security", items: [
-    { label: "Auto-lock", icon: TimerReset },
-    { label: "Risk legend", icon: Gauge }
   ] }
 ];
 const notificationsItem: NavItem = { label: "Notifications", icon: Bell };
