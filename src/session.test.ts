@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { Address, Chain, Draft, Mnemonic, NetworkMismatch, Timeout, profiles, type Account, type Network, type TxWaitResult } from "@iceroot-network/sdk";
 import { errorText } from "./network";
-import { feeNote, isOfflineValidator, isStaleNonce, memoBytes, prepareTransfer, prepareVote, restoreSigned, resultText, reviewDraft, send, senderOf, signDraft, submitSigned, transferLimits } from "./session";
+import { feeNote, isOfflineValidator, isStaleNonce, memoBytes, offlineText, prepareTransfer, prepareVote, restoreSigned, resultText, reviewDraft, send, senderOf, signDraft, submitSigned, transferLimits } from "./session";
 import { RELAY, recordedCryptoConfiguration, recordedNetwork, recordedAddresses } from "./test/replay";
 
 let net: Network;
@@ -220,6 +220,16 @@ test("never calls an inclusion in a block final, even on a network that offers f
   const confirmed = { state: "confirmed", id: "ab".repeat(32), height: 7n } as const;
   expect(resultText(withFinality, confirmed)).toBe("Confirmed in block 7. Not final yet.");
   expect(resultText(net, confirmed)).toBe("Confirmed in block 7. Not final: this network has no finality.");
+});
+
+test("reads a refusal with ERR_OFFLINE as a validator not seen running, and words it only for votes and revokes", () => {
+  const offline = { state: "rejected", id: "ab".repeat(32), reason: "other", nodeCode: "ERR_OFFLINE", message: "validator is offline" } as const;
+  expect(isOfflineValidator(offline)).toBe(true);
+  expect(offlineText({ kind: "vote", entries: [] })).toMatch(/^A validator named in this vote/);
+  expect(offlineText({ kind: "resign-validator", resignation: "revoke" })).toMatch(/refused the revoke/);
+  // No other operation gets this refusal, so no sentence is made up for one.
+  expect(offlineText({ kind: "resign-validator", resignation: "temporary" })).toBeNull();
+  expect(offlineText({ kind: "transfer", to: [] })).toBeNull();
 });
 
 test("tells dropped, not yet included and failed waits apart", async () => {
