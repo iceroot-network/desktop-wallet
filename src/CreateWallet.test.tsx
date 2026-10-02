@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Keys } from "@iceroot-network/sdk";
-import { CreateWalletFlow } from "./CreateWallet";
+import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
 import { deriveAccount, lockAll } from "./keys";
 import { defaultNetwork, offlineProfile } from "./network";
 import type { WalletReference } from "./storage";
@@ -54,6 +54,13 @@ function typePasswords(password: string, confirmation: string) {
 }
 
 const createButton = () => screen.getByRole<HTMLButtonElement>("button", { name: /^(Create wallet|Securing…|Save wallet|Saving…)/ });
+
+test("the welcome step lets the holder add a wallet later", () => {
+  const onSkip = vi.fn();
+  render(<WalletWelcome theme="dark" name="Test" onCreate={() => {}} onImport={() => {}} onSkip={onSkip} />);
+  fireEvent.click(screen.getByRole("button", { name: "Skip for now, I'll add a wallet later" }));
+  expect(onSkip).toHaveBeenCalledOnce();
+});
 
 test("shows the phrase, checks it, then protects it with a password before anything is saved", async () => {
   const onFinish = vi.fn<Finish>(async () => {});

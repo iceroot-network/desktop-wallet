@@ -26,7 +26,7 @@ export function WalletWelcome({ theme, name, notice, onCreate, onImport, onSkip 
       <button onClick={onCreate}><span className="option-icon"><WalletMinimal size={21} /></span><strong>Create a new wallet</strong><small>A new 24-word recovery phrase that you write down, then a password</small><ArrowRight size={17} /></button>
       <button onClick={onImport}><span className="option-icon"><KeyRound size={21} /></span><strong>Import an existing wallet</strong><small>Use a recovery phrase you already have</small><ArrowRight size={17} /></button>
     </div>
-    <button className="text-link wallet-welcome-skip" onClick={onSkip}>Skip for now <ArrowRight size={14} /></button>
+    <button className="text-link wallet-welcome-skip" onClick={onSkip}>Skip for now, I'll add a wallet later <ArrowRight size={14} /></button>
   </section></OnboardingFrame>;
 }
 
