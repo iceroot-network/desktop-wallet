@@ -196,3 +196,20 @@ test("keeps the saved file's address until the download has started", async () =
   expect(revokeObjectURL).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:record"), { timeout: 3000 });
 });
+
+test("copies the record's exact bytes", async () => {
+  const { view, message } = await setup();
+  const writeText = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  render(view());
+  paste(message);
+  fireEvent.click(screen.getByRole("button", { name: "Check the message" }));
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Sign the link" }));
+  const shown = await screen.findByLabelText("Signed record");
+
+  fireEvent.click(screen.getByRole("button", { name: "Copy the record" }));
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(shown.textContent);
+  expect(Link.toJson(Link.fromJson(writeText.mock.calls[0][0]))).toBe(writeText.mock.calls[0][0]);
+  await screen.findByText("Record copied");
+});
