@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
 import "./no-wallet.css";
@@ -18,22 +18,31 @@ export type NoWalletCopy = {
 export function NoWalletOverlay({ name, copy, notice, onCreate, onImport, onTrack, children }: { name: string; copy: NoWalletCopy; notice?: string; onCreate: () => void; onImport: () => void; onTrack?: () => void; children: ReactNode }) {
   const [tracking, setTracking] = useState(false);
   const track = onTrack && copy.track;
+  // A step change moves the focus with it: to the tracking step's heading, and back to the button
+  // that opened it. The first render leaves the focus where it is.
+  const heading = useRef<HTMLHeadingElement>(null);
+  const trackButton = useRef<HTMLButtonElement>(null);
+  const changed = useRef(false);
+  useEffect(() => {
+    if (!changed.current) { changed.current = true; return; }
+    (tracking ? heading.current : trackButton.current)?.focus();
+  }, [tracking]);
   return <div className="no-wallet">
     <div className="no-wallet-behind" inert aria-hidden="true">{children}</div>
     <section className="no-wallet-card" aria-labelledby="no-wallet-heading">
-      {tracking && track ? <>
-        <h2 id="no-wallet-heading">{track.heading}</h2>
+      {tracking && track ? <Fragment key="track">
+        <h2 id="no-wallet-heading" ref={heading} tabIndex={-1}>{track.heading}</h2>
         <p>{track.body}</p>
         <p className="no-wallet-note">{track.note}</p>
         <div className="no-wallet-actions"><button type="button" className="button button-ghost" onClick={() => setTracking(false)}>Back</button><button type="button" className="button button-primary" onClick={onTrack}>Continue <ArrowRight size={16} /></button></div>
-      </> : <>
+      </Fragment> : <Fragment key="offer">
         <p className="no-wallet-greeting">Hello, {name}.</p>
         <h2 id="no-wallet-heading" tabIndex={-1}>{copy.heading}</h2>
         <p>{copy.body}</p>
         {notice && <p className="no-wallet-note" role="status">{notice}</p>}
         <div className="no-wallet-actions"><button type="button" className="button button-primary" onClick={onCreate}>Create a wallet</button><button type="button" className="button button-secondary" onClick={onImport}>Import your wallet</button></div>
-        {track && <button type="button" className="text-link no-wallet-track" onClick={() => setTracking(true)}>Track a wallet instead <ArrowRight size={14} /></button>}
-      </>}
+        {track && <button ref={trackButton} type="button" className="text-link no-wallet-track" onClick={() => setTracking(true)}>Track a wallet instead <ArrowRight size={14} /></button>}
+      </Fragment>}
     </section>
   </div>;
 }
