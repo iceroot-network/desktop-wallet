@@ -51,7 +51,7 @@ The SDK is public, so the install needs no token: no `.npmrc` and no `NODE_AUTH_
 
 ## How the wallet uses the SDK
 
-Eight modules hold every SDK call; the screens only call them. None of them imports React.
+Eight modules hold every SDK call; the screens only call them, except the governance page, which checks the network's capabilities itself with `net.capabilities.has`. None of the modules imports React.
 
 | Module | Role | SDK calls |
 |---|---|---|
