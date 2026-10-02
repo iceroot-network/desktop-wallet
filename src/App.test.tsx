@@ -226,6 +226,33 @@ test("a profile without a wallet shows its overview behind an offer to add one",
   await screen.findByLabelText(/^Recovery phrase/);
 });
 
+test("Assets without a wallet explains tracking, and a tracked address lifts the offer", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue(emptyState());
+  render(<App />);
+  fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Skip for now, I'll add a wallet later" }));
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Assets" }));
+  const offer = within(await screen.findByRole("region", { name: "Your assets will appear here" }));
+  expect(offer.getByText("Hello, Empty profile.")).toBeTruthy();
+
+  // Tracking is explained before any address is asked for, and Back returns to the offer.
+  fireEvent.click(offer.getByRole("button", { name: /Track a wallet instead/ }));
+  const explained = within(await screen.findByRole("region", { name: "Track a wallet's assets" }));
+  expect(explained.getByText(/Only its recovery phrase can authorize its transactions./)).toBeTruthy();
+  fireEvent.click(explained.getByRole("button", { name: "Back" }));
+  fireEvent.click(within(await screen.findByRole("region", { name: "Your assets will appear here" })).getByRole("button", { name: /Track a wallet instead/ }));
+  fireEvent.click(within(await screen.findByRole("region", { name: "Track a wallet's assets" })).getByRole("button", { name: /Continue/ }));
+
+  const [address] = recordedAddresses();
+  fireEvent.change(await screen.findByLabelText(/^Wallet name/), { target: { value: "Followed" } });
+  fireEvent.change(screen.getByLabelText(/^Address(?! index)/), { target: { value: address } });
+  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /Done/ }));
+  await vi.waitFor(() => expect(screen.queryByRole("region", { name: "Your assets will appear here" })).toBeNull());
+});
+
 test("the inactivity lock stops wallet creation, says so, and saves nothing", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {

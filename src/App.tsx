@@ -25,7 +25,7 @@ import { lockAll, releaseWallet } from "./keys";
 import { removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
 import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
-import { NoWalletOverlay, overviewCopy, type NoWalletCopy } from "./NoWallet";
+import { NoWalletOverlay, assetsCopy, overviewCopy, type NoWalletCopy } from "./NoWallet";
 import { ConnectionDetails, ConnectionRow, ConnectionStatesGuide } from "./ConnectionStatus";
 import { HeadingNetworkButton, NetworkOptions, networkName } from "./NetworkMenu";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
@@ -418,8 +418,9 @@ export default function App() {
   const labelsShown = sidebarLabels && !compactWindow;
   // A profile without any wallet sees its pages behind a card that offers to add one.
   const withoutWallets = state.profiles.length === 0;
+  // Pages that read a wallet also offer to track one, through the setup flow's address step.
   const noWallet = (content: ReactNode, copy: NoWalletCopy) => withoutWallets
-    ? <NoWalletOverlay name={state.profileName} copy={copy} onCreate={createFirstWallet} onImport={() => openSetup("import")}>{content}</NoWalletOverlay>
+    ? <NoWalletOverlay name={state.profileName} copy={copy} onCreate={createFirstWallet} onImport={() => openSetup("import")} onTrack={copy.track && (() => openSetup("watch"))}>{content}</NoWalletOverlay>
     : content;
   // Hints are fixed to the viewport, so the scrolling nav cannot clip them.
   function showNavHint(target: HTMLElement, label: string) {
@@ -494,7 +495,7 @@ export default function App() {
         {action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
           {page === "overview" && noWallet(walletProps ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} />, overviewCopy)}
           {page === "wallets" && <Wallets data={data} net={net} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => setAction({ kind: "removeWallet", wallet })} onNavigate={navigate} />}
-          {page === "assets" && (walletProps ? <WalletAssets {...walletProps} /> : <Assets />)}
+          {page === "assets" && noWallet(walletProps ? <WalletAssets {...walletProps} /> : <Assets />, assetsCopy)}
           {page === "activity" && (walletProps ? <WalletActivity {...walletProps} /> : <ActivityPage />)}
           {page === "send" && net && <SendFlow key={selected?.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={net} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />}
           {page === "receive" && (walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} onSetup={openSetup} />)}

@@ -37,6 +37,14 @@ export function NoWalletOverlay({ name, copy, onCreate, onImport, onTrack, child
   </div>;
 }
 
+const trackingNote = "Tracking is view-only and shows public data read from the IceRoot network. You can't send, sign or vote from a tracked wallet. Only its recovery phrase can authorize its transactions.";
+
+export const assetsCopy: NoWalletCopy = {
+  heading: "Your assets will appear here",
+  body: "Create a new wallet or import one you already have to see its assets. You can also track any wallet without importing it.",
+  track: { heading: "Track a wallet's assets", body: "Follow any wallet on the IceRoot network without importing it. Enter its address on the next step to see its balance.", note: trackingNote },
+};
+
 export const overviewCopy: NoWalletCopy = {
   heading: "You haven't added a wallet yet",
   body: "Create a new wallet or import one you already have with its recovery phrase. Your balance and recent activity will appear here.",
