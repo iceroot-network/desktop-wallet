@@ -129,6 +129,17 @@ test("dev mode lists the planned Staking page under Operations, not Network", as
   } finally { window.localStorage.clear(); }
 });
 
+test("Settings explains the connection states in its Security panel", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  const security = within(await screen.findByRole("region", { name: "Security" }));
+  expect(security.getByText("Connection states")).toBeTruthy();
+  expect(security.getByText("What each connection status in the top bar means.")).toBeTruthy();
+  for (const label of ["Live", "Offline"]) expect(security.getByText(label)).toBeTruthy();
+});
+
 test("a failed connection reads as offline, with its error on the connection page", async () => {
   mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
   render(<App />);

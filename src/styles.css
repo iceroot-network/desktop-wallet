@@ -474,6 +474,10 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent-border); 
 .toggle.on { background: var(--accent-strong); }
 .toggle.on > span { transform: translateX(15px); }
 .settings-copy { color: var(--muted); margin: 0 24px 22px; font-size: 12px; line-height: 1.6; }
+.settings-guide { padding: 0 24px; }
+.settings-guide > strong { display: block; margin-bottom: 4px; font-size: 13px; font-weight: 600; }
+.settings-guide > .settings-copy { margin: 0 0 14px; }
+.settings-guide .connection-guide { padding: 0; }
 .data-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 24px; }
 .data-actions .button { min-height: 36px; font-size: 11px; padding: 0 12px; }
 .danger-text { color: var(--red); border-color: transparent; }

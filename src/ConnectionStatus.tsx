@@ -64,10 +64,15 @@ export function ConnectionDetails({ snapshot, network }: { snapshot: ConnectionS
     </section>
     <section className="panel connection-guide-panel" aria-labelledby="connection-guide">
       <div className="panel-head"><h2 id="connection-guide">What the states mean</h2></div>
-      <ul className="connection-guide">{connectionOrder.map(state => <li key={state}>
-        <span className="connection-mark" data-tone={connectionStates[state].tone}><ConnectionIcon state={state} size={17} still /></span>
-        <span><strong>{connectionStates[state].label}</strong><small>{connectionStates[state].meaning}</small></span>
-      </li>)}</ul>
+      <ConnectionStatesGuide />
     </section>
   </div>;
+}
+
+/** Every connection state with its mark and what it means: the Connection page and Settings show it. */
+export function ConnectionStatesGuide() {
+  return <ul className="connection-guide">{connectionOrder.map(state => <li key={state}>
+    <span className="connection-mark" data-tone={connectionStates[state].tone}><ConnectionIcon state={state} size={17} still /></span>
+    <span><strong>{connectionStates[state].label}</strong><small>{connectionStates[state].meaning}</small></span>
+  </li>)}</ul>;
 }
