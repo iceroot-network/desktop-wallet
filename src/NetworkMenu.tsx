@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Check, ChevronDown, Globe2 } from "lucide-react";
 import type { NetworkSetting } from "./network";
+import { useDismiss } from "./useDismiss";
 
 /**
  * The networks the menu lists, in order. A profile can only be on the devnet today: the SDK has no
@@ -34,14 +35,8 @@ export function NetworkOptions({ current, onClose }: { current: NetworkSetting["
 export function HeadingNetworkButton({ current }: { current: NetworkSetting["kind"] }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const away = (event: PointerEvent) => { if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false); };
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
-    document.addEventListener("pointerdown", away);
-    document.addEventListener("keydown", escape);
-    return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", escape); };
-  }, [open]);
+  const close = useCallback(() => setOpen(false), []);
+  useDismiss(open, close, root);
   const name = networkName(current);
   return <div className="heading-network" ref={root}>
     <button type="button" className="heading-network-button" aria-expanded={open} aria-label={`${name}, choose network`} onClick={() => setOpen(!open)}>

@@ -27,6 +27,7 @@ import { ProfileChooser, Onboarding } from "./ProfileScreens";
 import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
 import { ConnectionDetails, ConnectionRow } from "./ConnectionStatus";
 import { HeadingNetworkButton, NetworkOptions, networkName } from "./NetworkMenu";
+import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
 import { createConnection } from "./connection";
 import { SendFlow } from "./SendFlow";
 import { WalletActionFlow } from "./WalletFlows";
@@ -397,7 +398,7 @@ export default function App() {
         onRename={(id, name) => persistState({ ...appState, userProfiles: appState.userProfiles.map(profile => profile.id === id ? { ...profile, name } : profile) })}
         onRemove={async id => { await removeProfileKeystores(id); await persistState({ ...appState, userProfiles: appState.userProfiles.filter(profile => profile.id !== id) }); }} />;
 
-  const walletProps = net && data ? { net, data, selectedWalletId: selected?.id ?? "", onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })), hideBalances: state.hideBalances } : null;
+  const walletProps = net && data ? { net, data, selectedWalletId: selected?.id ?? "", onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })), hideBalances: state.hideBalances, heldIds: new Set(state.profiles.filter(profile => profile.kind === "phrase").map(profile => profile.id)) } : null;
   const labelsShown = sidebarLabels && !compactWindow;
   // Hints are fixed to the viewport, so the scrolling nav cannot clip them.
   function showNavHint(target: HTMLElement, label: string) {
@@ -470,7 +471,7 @@ export default function App() {
           onPin={served => { updateState(current => ({ ...current, network: { kind: "devnet", relay: current.network.relay, nethash: served } })); setRetry(value => value + 1); }} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
         {action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
-          {page === "overview" && (walletProps ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} />)}
+          {page === "overview" && (walletProps ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} />)}
           {page === "wallets" && <Wallets data={data} net={net} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => setAction({ kind: "removeWallet", wallet })} onNavigate={navigate} />}
           {page === "assets" && (walletProps ? <WalletAssets {...walletProps} /> : <Assets />)}
           {page === "activity" && (walletProps ? <WalletActivity {...walletProps} /> : <ActivityPage />)}
@@ -525,12 +526,15 @@ function DashboardRail({ state, selected, onSetup, onSelect }: { state: WalletVi
   </aside>;
 }
 
-function Overview({ state, onNavigate }: { state: WalletView; onNavigate: (page: Page) => void }) {
+function Overview({ state, onNavigate, onSelect }: { state: WalletView; onNavigate: (page: Page) => void; onSelect: (id: string) => void }) {
+  const [scope, setScope] = useState<WalletScope>("all");
+  const wallets = state.profiles.map(profile => ({ id: profile.id, name: profile.name, detail: KIND_LABEL[profile.kind] }));
+  const scoped = wallets.some(wallet => wallet.id === scopedWalletId(scope));
+  const pick = (next: WalletScope) => { setScope(next); const id = scopedWalletId(next); if (id) onSelect(id); };
   return <div className="dashboard-view">
     <section className="portfolio-hero">
-      <div className="portfolio-copy"><span className="eyebrow">TOTAL PORTFOLIO</span><h2>{state.hideBalances ? "••••" : "-"}<span>{state.currency}</span></h2><span className="connection-note"><span />Network connection unavailable</span><div className="portfolio-actions"><button className="button button-primary" onClick={() => onNavigate("send")}><ArrowUpRight size={17} />Send</button><button className="button button-secondary" onClick={() => onNavigate("receive")}><ArrowDownLeft size={17} />Receive</button></div></div>
+      <div className="portfolio-copy">{wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={pick} />}<span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span><h2>{state.hideBalances ? "••••" : "-"}<span>{state.currency}</span></h2><span className="connection-note"><span />Network connection unavailable</span><div className="portfolio-actions"><button className="button button-primary" onClick={() => onNavigate("send")}><ArrowUpRight size={17} />Send</button><button className="button button-secondary" onClick={() => onNavigate("receive")}><ArrowDownLeft size={17} />Receive</button></div></div>
       <IceLandscape />
-      <div className="portfolio-footer"><span className="preview-badge">Wallet</span></div>
     </section>
     <div className="overview-summary"><button onClick={() => onNavigate("wallets")}><span className="summary-icon"><Wallet2 size={19} /></span><span><strong>{state.profiles.length} {state.profiles.length === 1 ? "wallet" : "wallets"}</strong><small>In this profile</small></span><ArrowRight size={16} /></button><button onClick={() => onNavigate("contacts")}><span className="summary-icon"><Users size={19} /></span><span><strong>{state.contacts.length} {state.contacts.length === 1 ? "contact" : "contacts"}</strong><small>In your address book</small></span><ArrowRight size={16} /></button></div>
     <section className="dashboard-transactions"><div className="dashboard-section-head"><h2>Recent activity</h2><button className="text-link" onClick={() => onNavigate("activity")}>View all <ArrowRight size={15} /></button></div><div className="dashboard-table-empty"><span className="empty-activity-icon"><Activity size={22} /></span><div><strong>A fresh start</strong><p>Connect to read network transactions.</p></div></div></section>

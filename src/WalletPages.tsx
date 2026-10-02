@@ -4,10 +4,12 @@ import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
 import { notFinalText } from "./session";
 import { formatAmount, historyOf, safeText, type WalletData } from "./walletData";
+import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
 import "./demo-pages.css";
 
 /** What every page of a connected profile reads: the network, the wallet data and the selection. */
-export type WalletPageProps = { net: Network; data: WalletData; selectedWalletId: string; onSelectWallet: (id: string) => void; hideBalances?: boolean };
+/** `heldIds`: the wallets with a key; the portfolio total counts only these, never a watched address. */
+export type WalletPageProps = { net: Network; data: WalletData; selectedWalletId: string; onSelectWallet: (id: string) => void; hideBalances?: boolean; heldIds?: ReadonlySet<string> };
 
 const walletFor = (props: WalletPageProps) => props.data.wallets.find(wallet => wallet.ref.id === props.selectedWalletId);
 const hidden = "••••";
@@ -24,10 +26,17 @@ function Unreadable({ data }: { data: WalletData }) {
 }
 
 export function WalletOverview(props: WalletPageProps & { onSend: () => void; onReceive: () => void; onActivity: () => void; onGovernance: () => void }) {
-  const wallet = walletFor(props);
+  const [scope, setScope] = useState<WalletScope>("all");
+  const held = props.heldIds;
+  const wallets = props.data.wallets.map(wallet => ({ id: wallet.ref.id, name: wallet.ref.name, detail: held && !held.has(wallet.ref.id) ? "Watch-only" : "Wallet" }));
+  const scoped = props.data.wallets.find(wallet => wallet.ref.id === scopedWalletId(scope));
+  const counted = props.data.wallets.filter(wallet => !held || held.has(wallet.ref.id));
+  const total = counted.reduce((sum, wallet) => sum + wallet.balance, 0n);
+  const amount = props.hideBalances ? hidden : scoped ? formatAmount(props.net, scoped.balance) : props.data.wallets.length ? formatAmount(props.net, total) : "No wallets yet";
+  const pick = (next: WalletScope) => { setScope(next); const id = scopedWalletId(next); if (id) props.onSelectWallet(id); };
   return <div className="dashboard-view">
     <Unreadable data={props.data} />
-    <section className="portfolio-hero"><div className="portfolio-copy"><span className="eyebrow">WALLET BALANCE</span><WalletSelect {...props} /><h2>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</h2><span className="connection-note">Read at block {String(props.data.height)}</span><div className="portfolio-actions"><button className="button button-primary" onClick={props.onSend}>Send</button><button className="button button-secondary" onClick={props.onReceive}>Receive</button></div></div><IceLandscape /><div className="portfolio-footer"><span>{wallet?.ref.name ?? "Add your first wallet"}</span></div></section>
+    <section className="portfolio-hero"><div className="portfolio-copy">{wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={pick} />}<span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span><h2>{amount}</h2><span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Watch-only addresses are not counted." : ""}</span><div className="portfolio-actions"><button className="button button-primary" onClick={props.onSend}>Send</button><button className="button button-secondary" onClick={props.onReceive}>Receive</button></div></div><IceLandscape /></section>
     <div className="overview-summary"><button onClick={props.onActivity}>View activity</button><button onClick={props.onGovernance}>Validators and your vote</button></div>
     <WalletAssets {...props} />
     <WalletActivity {...props} compact />
