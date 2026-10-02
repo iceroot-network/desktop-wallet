@@ -70,7 +70,7 @@ Time-locked entries use slot times, eight seconds per slot from genesis, so miss
 
 ### Voting and validators
 
-- The network has 53 validator seats. Seats go to the validators with the most vote weight.
+- The network has 53 validator seats. Seats go to the validators with the most vote weight, but the set is checked only every 24 rounds, one seat per change, so between changes a validator's seat and its rank by vote weight can differ. A seated validator below rank 53 is paid by its rank among the seated 53.
 - Any account except a validator account votes with its ROOT balance. Vote weight is the voter's liquid ROOT balance: nothing is locked or bonded, and only ROOT carries vote weight. Every change to the voter's ROOT balance updates its vote weight. ROOT held in a hash time-locked transfer or a time-locked entry carries no vote weight.
 - At each round's snapshot, an account whose liquid ROOT balance exceeds 5% of ROOT's supply carries no vote weight for that round. Its vote stays recorded and counts again from the first snapshot at which its balance no longer exceeds that threshold.
 - A vote names at most 53 validators and splits the voter's weight among them in integer basis points that sum to 10,000, with at most 500 basis points (5%) for any one validator, so a vote that names validators names at least 20. An empty vote withdraws the current vote. Its contents are at most 1,280 bytes and are ordered bytewise. A vote identical to the current one, or an empty vote from an account that votes for no one, is rejected.
