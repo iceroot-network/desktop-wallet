@@ -27,7 +27,6 @@ export function WalletWelcome({ theme, name, notice, onCreate, onImport, onSkip 
       <button onClick={onImport}><span className="option-icon"><KeyRound size={21} /></span><strong>Import an existing wallet</strong><small>Use a recovery phrase you already have</small><ArrowRight size={17} /></button>
     </div>
     <button className="text-link wallet-welcome-skip" onClick={onSkip}>Skip for now <ArrowRight size={14} /></button>
-    <p className="onboarding-fine">Devnet tokens have no value. A new wallet keeps its recovery phrase only encrypted under its password.</p>
   </section></OnboardingFrame>;
 }
 
