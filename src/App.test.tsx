@@ -202,6 +202,30 @@ test("a profile without a wallet opens the welcome step, whose import leads to t
   await screen.findByLabelText(/^Recovery phrase/);
 });
 
+test("a profile without a wallet shows its overview behind an offer to add one", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue(emptyState());
+  render(<App />);
+  fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Skip for now, I'll add a wallet later" }));
+  const card = within(await screen.findByRole("region", { name: "You haven't added a wallet yet" }));
+  expect(card.getByText("Hello, Empty profile.")).toBeTruthy();
+  // The offer is made once: the shortcut rail drops its own Create and Import.
+  expect(within(screen.getByRole("complementary", { name: "Wallet shortcuts" })).queryByRole("button", { name: "Create wallet" })).toBeNull();
+
+  // Create opens the password-protected creation, and leaving it returns to the profile.
+  fireEvent.click(card.getByRole("button", { name: "Create a wallet" }));
+  await screen.findByRole("list", { name: "Recovery phrase" });
+  fireEvent.click(screen.getAllByRole("button", { name: /^Back$/ }).find(button => !button.closest("[inert]"))!);
+  await screen.findByRole("region", { name: "You haven't added a wallet yet" });
+  expect(screen.queryByRole("heading", { name: /Welcome to IceRoot/ })).toBeNull();
+
+  // Import opens the import step once the network is up.
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  fireEvent.click(within(screen.getByRole("region", { name: "You haven't added a wallet yet" })).getByRole("button", { name: "Import your wallet" }));
+  await screen.findByLabelText(/^Recovery phrase/);
+});
+
 test("the inactivity lock stops wallet creation, says so, and saves nothing", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {

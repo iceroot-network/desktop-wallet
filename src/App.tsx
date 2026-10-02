@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check,
   ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download,
@@ -25,6 +25,7 @@ import { lockAll, releaseWallet } from "./keys";
 import { removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
 import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
+import { NoWalletOverlay, overviewCopy, type NoWalletCopy } from "./NoWallet";
 import { ConnectionDetails, ConnectionRow, ConnectionStatesGuide } from "./ConnectionStatus";
 import { HeadingNetworkButton, NetworkOptions, networkName } from "./NetworkMenu";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
@@ -113,7 +114,8 @@ export default function App() {
   const [appState, setAppState] = useState<AppState>(emptyState);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
   const [creatingProfile, setCreatingProfile] = useState(false);
-  const [walletSetup, setWalletSetup] = useState<{ profileId: string; stage: "welcome" | "create"; notice?: string } | null>(null);
+  // `from: "shell"`: the creation was opened from a profile's pages, and leaving it returns there.
+  const [walletSetup, setWalletSetup] = useState<{ profileId: string; stage: "welcome" | "create"; notice?: string; from?: "shell" } | null>(null);
   const [ready, setReady] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [persisting, setPersisting] = useState(false);
@@ -385,15 +387,27 @@ export default function App() {
     openNewProfile(profileId, "Wallet created");
   }
 
+  /**
+   * Opens the password-protected creation of a profile's first wallet (CreateWallet.tsx) from the
+   * profile's pages. It renders outside the shell; leaving it returns to the profile.
+   */
+  function createFirstWallet() {
+    if (!activeProfile) return;
+    setAction(null);
+    setWalletSetup({ profileId: activeProfile.id, stage: "create", from: "shell" });
+    setActiveProfileId(null);
+  }
+  function returnToProfile(profileId: string) { setWalletSetup(null); setActiveProfileId(profileId); navigate("overview"); }
+
   function switchProfile() { lockAll(); setNet(null); setData(null); setAction(null); setWalletMenu(false); setNetworkMenu(false); setActiveProfileId(null); navigate("overview"); }
 
   if (loadFailed) return <div className="load-failure" data-theme={state.theme}><Brand /><div className="load-failure-card"><LockKeyhole size={28} /><span className="eyebrow">LOCAL DATA ERROR</span><h1>Wallet data could not be opened.</h1><p>{storageError}</p><p>Your existing local file has been left untouched. The wallet is locked until the read error is resolved.</p><button className="button button-primary" onClick={() => window.location.reload()}>Try again</button></div></div>;
   if (!ready) return <div className="boot-screen" data-theme={state.theme}><Brand /><div className="loading-state"><div className="spinner" />Opening your wallet…</div></div>;
   const setupProfile = walletSetup && appState.userProfiles.find(profile => profile.id === walletSetup.profileId);
   if (!activeProfile && walletSetup && setupProfile) return walletSetup.stage === "welcome"
-    ? <WalletWelcome theme={state.theme} name={setupProfile.name} notice={walletSetup.notice} onCreate={() => setWalletSetup({ profileId: walletSetup.profileId, stage: "create" })}
+    ? <WalletWelcome theme={state.theme} name={setupProfile.name} notice={walletSetup.notice} onCreate={() => setWalletSetup({ profileId: walletSetup.profileId, stage: "create", from: walletSetup.from })}
         onImport={() => { openNewProfile(setupProfile.id, "Profile ready. Import your wallet."); setAction({ kind: "setup", initial: "import" }); }} onSkip={() => openNewProfile(setupProfile.id, "Profile ready. Welcome to IceRoot.")} />
-    : <CreateWalletFlow theme={state.theme} backgroundId={setupProfile.backgroundId} backgroundMotion={setupProfile.backgroundMotion} network={setupProfile.network} onFinish={(wallet, keystore) => finishWalletSetup(setupProfile.id, wallet, keystore)} onExit={() => setWalletSetup({ ...walletSetup, stage: "welcome" })} />;
+    : <CreateWalletFlow theme={state.theme} backgroundId={setupProfile.backgroundId} backgroundMotion={setupProfile.backgroundMotion} network={setupProfile.network} onFinish={(wallet, keystore) => finishWalletSetup(setupProfile.id, wallet, keystore)} onExit={() => walletSetup.from === "shell" ? returnToProfile(setupProfile.id) : setWalletSetup({ ...walletSetup, stage: "welcome" })} />;
   if (!activeProfile) return creatingProfile
     ? <Onboarding theme={state.theme} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
     : <ProfileChooser theme={state.theme} profiles={appState.userProfiles} error={storageError} onSelect={profile => profile.wallets.length ? setActiveProfileId(profile.id) : setWalletSetup({ profileId: profile.id, stage: "welcome" })} onCreate={() => setCreatingProfile(true)}
@@ -402,6 +416,11 @@ export default function App() {
 
   const walletProps = net && data ? { net, data, selectedWalletId: selected?.id ?? "", onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })), hideBalances: state.hideBalances, heldIds: new Set(state.profiles.filter(profile => profile.kind === "phrase").map(profile => profile.id)) } : null;
   const labelsShown = sidebarLabels && !compactWindow;
+  // A profile without any wallet sees its pages behind a card that offers to add one.
+  const withoutWallets = state.profiles.length === 0;
+  const noWallet = (content: ReactNode, copy: NoWalletCopy) => withoutWallets
+    ? <NoWalletOverlay name={state.profileName} copy={copy} onCreate={createFirstWallet} onImport={() => openSetup("import")}>{content}</NoWalletOverlay>
+    : content;
   // Hints are fixed to the viewport, so the scrolling nav cannot clip them.
   function showNavHint(target: HTMLElement, label: string) {
     if (labelsShown) return;
@@ -473,7 +492,7 @@ export default function App() {
           onPin={served => { updateState(current => ({ ...current, network: { kind: "devnet", relay: current.network.relay, nethash: served } })); setRetry(value => value + 1); }} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
         {action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
-          {page === "overview" && (walletProps ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} />)}
+          {page === "overview" && noWallet(walletProps ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} />, overviewCopy)}
           {page === "wallets" && <Wallets data={data} net={net} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => setAction({ kind: "removeWallet", wallet })} onNavigate={navigate} />}
           {page === "assets" && (walletProps ? <WalletAssets {...walletProps} /> : <Assets />)}
           {page === "activity" && (walletProps ? <WalletActivity {...walletProps} /> : <ActivityPage />)}
@@ -485,7 +504,7 @@ export default function App() {
           {page === "settings" && <Settings state={state} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile} />}
         </>}
       </div></main>
-      {page === "overview" && !action && <DashboardRail state={state} selected={selected} onSetup={openSetup} onNavigate={navigate} onSelect={id => { updateState(current => ({ ...current, selectedWalletId: id })); navigate("wallets"); }} />}
+      {page === "overview" && !action && <DashboardRail state={state} selected={selected} showActions={!withoutWallets} onSetup={openSetup} onNavigate={navigate} onSelect={id => { updateState(current => ({ ...current, selectedWalletId: id })); navigate("wallets"); }} />}
       </div>
     </div>
     {toast && <div className="toast" role="status"><Check size={16} />{toast}</div>}
@@ -520,9 +539,10 @@ function NavButton({ item, active, onClick, onHint, onHintEnd }: { item: NavItem
   </button>;
 }
 
-function DashboardRail({ state, selected, onSetup, onSelect }: { state: WalletView; selected: Profile | null; onSetup: (step?: SetupStep) => void; onNavigate: (page: Page) => void; onSelect: (id: string) => void }) {
+/** `showActions`: off while the page itself offers to add a wallet, so the offer is made once. */
+function DashboardRail({ state, selected, showActions, onSetup, onSelect }: { state: WalletView; selected: Profile | null; showActions: boolean; onSetup: (step?: SetupStep) => void; onNavigate: (page: Page) => void; onSelect: (id: string) => void }) {
   return <aside className="context-rail" aria-label="Wallet shortcuts">
-    <div className="rail-actions"><button onClick={() => onSetup("create")}><span><WalletMinimal size={19} /></span>Create wallet</button><button onClick={() => onSetup("import")}><span><KeyRound size={19} /></span>Import wallet</button></div>
+    {showActions && <div className="rail-actions"><button onClick={() => onSetup("create")}><span><WalletMinimal size={19} /></span>Create wallet</button><button onClick={() => onSetup("import")}><span><KeyRound size={19} /></span>Import wallet</button></div>}
     <div className="rail-section-head"><span className="eyebrow">MY WALLETS</span><span>{state.profiles.length}</span></div>
     {state.profiles.length ? <div className="rail-wallets">{state.profiles.map(profile => <button key={profile.id} onClick={() => onSelect(profile.id)} className={selected?.id === profile.id ? "active" : ""}><span className="rail-wallet-avatar">{initials(profile.name)}</span><span><strong>{profile.name}</strong><small>{KIND_LABEL[profile.kind]}</small></span><ChevronRight size={15} /></button>)}</div> : <div className="rail-empty"><span className="rail-empty-icon"><Wallet2 size={23} /></span><strong>No wallets yet</strong></div>}
   </aside>;

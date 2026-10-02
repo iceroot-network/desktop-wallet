@@ -1,0 +1,14 @@
+.no-wallet { position: relative; min-height: 460px; }
+.no-wallet-behind { filter: blur(7px); opacity: .5; pointer-events: none; user-select: none; }
+.no-wallet-card { position: absolute; z-index: 5; top: clamp(20px, 7vh, 88px); left: 50%; transform: translateX(-50%); width: min(470px, calc(100% - 32px)); padding: 30px 30px 26px; border: 1px solid var(--border); border-radius: 20px; background: var(--surface-high); box-shadow: 0 24px 60px #00000038; }
+.no-wallet-card h2 { margin: 0 0 10px; font-size: 22px; font-weight: 500; letter-spacing: -.03em; }
+.no-wallet-card > p { margin: 0 0 12px; color: var(--muted); font-size: 13.5px; line-height: 1.65; }
+.no-wallet-card > .no-wallet-greeting { margin-bottom: 6px; color: var(--accent); font-size: 13px; font-weight: 600; }
+.no-wallet-card > .no-wallet-note { padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-low); color: var(--text); font-size: 12.5px; }
+.no-wallet-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+.no-wallet-actions > .button-ghost { margin-right: auto; }
+.no-wallet-track { margin-top: 16px; }
+@media (max-width: 600px) {
+  .no-wallet-card { padding: 24px 20px 20px; }
+  .no-wallet-actions > .button { flex: 1 1 100%; justify-content: center; }
+}
