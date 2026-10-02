@@ -27,15 +27,12 @@
 .connection-block { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font: 500 11px/1.4 var(--mono); white-space: nowrap; }
 .dev-tag { padding: 2px 5px; border: 1px solid var(--ir-color-accent-border); border-radius: var(--ir-radius-small); background: var(--ir-color-accent-soft); color: var(--ir-color-accent-text); font: 500 10px/1 var(--mono); }
 
-.connection-mock { display: inline-flex; align-items: center; gap: 6px; color: var(--ir-color-warning); font: 500 10px/1 var(--mono); }
-.connection-mock select { height: 28px; padding: 0 8px; border-radius: 8px; font-size: 11px; }
 
 .connection-page { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: 20px; align-items: start; }
 .connection-summary { padding: 28px 26px 12px; }
 .connection-art { display: grid; place-items: center; width: 64px; height: 64px; margin-bottom: 22px; border: 1px solid var(--border); border-radius: var(--ir-radius-card); background: var(--surface-low); color: var(--connection-icon); }
 .connection-art .connection-dot { width: 16px; height: 16px; }
 .connection-summary h2 { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--connection-tone); font-size: 24px; font-weight: 500; letter-spacing: -.03em; }
-.connection-mock-tag { color: var(--ir-color-warning); font: 500 11px/1 var(--mono); letter-spacing: 0; }
 .connection-meaning { margin: 9px 0 0; color: var(--text); font-size: 14px; line-height: 1.55; }
 .connection-action { margin: 5px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
 .connection-facts { margin: 22px 0 0; padding: 0; }

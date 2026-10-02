@@ -25,8 +25,8 @@ import { lockAll, releaseWallet } from "./keys";
 import { removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
 import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
-import { ConnectionDetails, ConnectionMockPicker, ConnectionRow, mockSnapshot } from "./ConnectionStatus";
-import { createConnection, type ConnectionState } from "./connection";
+import { ConnectionDetails, ConnectionRow } from "./ConnectionStatus";
+import { createConnection } from "./connection";
 import { SendFlow } from "./SendFlow";
 import { WalletActionFlow } from "./WalletFlows";
 import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
@@ -136,7 +136,6 @@ export default function App() {
   const [compactWindow, setCompactWindow] = useState(() => window.matchMedia("(max-width: 800px)").matches);
   const [walletMenu, setWalletMenu] = useState(false);
   const [networkMenu, setNetworkMenu] = useState(false);
-  const [mockConnection, setMockConnection] = useState<ConnectionState | "">("");
   const [sidebarLabels, setSidebarLabels] = useState(() => readPreference(sidebarLabelsKey));
   const [devMode, setDevMode] = useState(() => readPreference(devModeKey));
   const [navHint, setNavHint] = useState<{ label: string; top: number; left: number } | null>(null);
@@ -184,8 +183,7 @@ export default function App() {
   // The link to the chain, as the lifecycle below reports it (connection.ts): the chip and the
   // Connection page read it.
   const [connectionStore] = useState(() => createConnection());
-  const liveConnection = useSyncExternalStore(connectionStore.subscribe, connectionStore.getSnapshot);
-  const connection = import.meta.env.DEV && mockConnection ? mockSnapshot(mockConnection, liveConnection) : liveConnection;
+  const connection = useSyncExternalStore(connectionStore.subscribe, connectionStore.getSnapshot);
   const networkLabel = "Devnet";
   function updateState(updater: (current: WalletView) => WalletView) {
     if (persisting) return;
@@ -456,7 +454,7 @@ export default function App() {
     {sidebarOpen && <button className="mobile-scrim" onClick={() => setSidebarOpen(false)} aria-label="Close menu" />}
     <div className="app-main">
       <header className="topbar" inert={persisting}>
-        <div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu" aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button><ConnectionRow snapshot={connection} showBlock={devMode} onOpen={() => navigate("connection")} />{import.meta.env.DEV && <ConnectionMockPicker value={mockConnection} onChange={setMockConnection} />}<div className="breadcrumb"><span>{state.profileName}</span><ChevronRight size={13} /><span>{titles[page].title}</span></div></div>
+        <div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu" aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button><ConnectionRow snapshot={connection} showBlock={devMode} onOpen={() => navigate("connection")} /><div className="breadcrumb"><span>{state.profileName}</span><ChevronRight size={13} /><span>{titles[page].title}</span></div></div>
         <div className="topbar-actions">
           <button className="icon-button top-help" onClick={() => navigate("settings")} title="About the wallet" aria-label="About the wallet"><CircleHelp size={18} /></button>
           <button className="account-pill" onClick={() => { setWalletMenu(!walletMenu); }} aria-expanded={walletMenu} aria-label="Open profile and wallets"><Avatar avatarId={state.avatarId} name={state.profileName} /><strong>{state.profileName}</strong><ChevronDown size={14} /></button>
@@ -479,7 +477,7 @@ export default function App() {
           {page === "receive" && (walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} privateMode={state.hideBalances} onSetup={openSetup} onCopy={copy} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
           {page === "governance" && walletProps && <WalletGovernance key={selected?.id} {...walletProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
-          {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} mock={import.meta.env.DEV && mockConnection !== ""} />}
+          {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} />}
           {page === "settings" && <Settings state={state} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile} />}
         </>}
       </div></main>
