@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { Account, Draft, Network } from "@iceroot-network/sdk";
+import type { Account, Draft, Network, OperationSummary } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
 import { accountFor, lockCount, openKeystoreWallet, openWallet } from "./keys";
 import { loadKeystore } from "./keystores";
 import { afterPaint } from "./afterPaint";
 import { errorText } from "./network";
-import { feeNote, isOfflineValidator, isStaleNonce, resultText, send, senderOf, type SendResult, type Sender } from "./session";
+import { feeNote, isOfflineValidator, isStaleNonce, offlineText, resultText, send, senderOf, type SendResult, type Sender } from "./session";
 import { formatAmount } from "./walletData";
 import type { WalletReference } from "./storage";
 
@@ -54,6 +54,8 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
 }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [result, setResult] = useState<SendResult | null>(null);
+  // The operation of the transaction that was sent: its draft is gone once the result shows.
+  const [sent, setSent] = useState<OperationSummary | null>(null);
   const [phrase, setPhrase] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -147,6 +149,7 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
         setNotice("The account sent another transaction since this was prepared. This is a new draft: review it again.");
         return;
       }
+      setSent(draft.summary.operation);
       setDraft(null);
       setResult(outcome);
       if (outcome.state === "confirmed") await onConfirmed(outcome, draft);
@@ -184,7 +187,7 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
       {result && <div className="flow-result" role="status">
         <h3>{resultText(net, result)}</h3>
         <code>{result.id}</code>
-        {isOfflineValidator(result) && <p>A validator named in this vote stopped running since the validators were read. Read them again and make a new selection.</p>}
+        {isOfflineValidator(result) && sent && offlineText(sent) && <p>{offlineText(sent)}</p>}
         <div className="flow-actions">
           {(result.state === "rejected" || result.state === "dropped") && <button className="button button-secondary" onClick={() => setResult(null)}>Back to details</button>}
           {result.state === "confirmed" && resultActions}

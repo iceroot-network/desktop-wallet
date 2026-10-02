@@ -31,25 +31,27 @@ For a browser preview, run `npm run dev` and open <http://127.0.0.1:5173>. It us
 - Transfers to one or more recipients with one memo, votes, and validator registration, resignation and revoke, each through a review screen that shows exactly what is signed and the network's fee.
 - Votes in the four modes of the SDK's vote library (Diversity, Reliability, Maximum Rewards, Support Newcomers) or by hand, with every pick's reasons. The last selection is checked when the wallet opens and on the governance page; the wallet reports picks that no longer meet their criteria and never changes a vote by itself.
 
-Keys are held for the session only, and opened only to sign: drafts are built and reviewed from the wallet's public key. Locking, switching profiles, closing the window or five minutes without input releases them; signing again asks for the wallet's password when it has a keystore, and for its recovery phrase otherwise. A wallet created with a password keeps its recovery phrase only in a keystore file of its own, encrypted by the SDK under that password with the keystore's web preset, under `keystores/` in the app's local data directory. On Windows that directory is under `%LOCALAPPDATA%`, so keystores do not roam with the user profile; on macOS and Linux it is the same directory as `app-state.json`. The browser preview keeps keystores in memory until the page reloads. The metadata file and exports hold wallet names, addresses, public keys, address indices, the last vote selection, contacts and preferences, never a phrase, key, password or keystore. Back up a new phrase before using the wallet: a password cannot be reset, and the phrase is the only other way to open the wallet.
+Keys are held in memory for the session only, and opened to add a wallet or to sign: drafts are built and reviewed from the wallet's public key. Locking, switching profiles, closing the window or five minutes without input releases them; signing again asks for the wallet's password when it has a keystore, and for its recovery phrase otherwise. A wallet created with a password keeps its recovery phrase only in a keystore file of its own, encrypted by the SDK under that password with the keystore's web preset, under `keystores/` in the app's local data directory. On Windows that directory is under `%LOCALAPPDATA%`, so keystores do not roam with the user profile; on macOS and Linux it is the same directory as `app-state.json`. The browser preview keeps keystores in memory until the page reloads. The metadata file and exports hold wallet names, addresses, public keys, address indices, the last vote selection, contacts and preferences, never a phrase, key, password or keystore. Back up a new phrase before using the wallet: a password cannot be reset, and the phrase is the only other way to open the wallet.
 
 What waits for later releases is in [wallet capabilities](docs/preview.md). The [protocol reference](docs/protocol.md) describes the future IceRoot rules; the wallet reads the connected network's actual rules, token precision and fees.
 
 ## The SDK package
 
-The wallet depends on `@iceroot-network/sdk` 0.1.0, which is not on npm yet. Its release tarball is committed in `vendor/` and `package.json` installs it with `file:vendor/iceroot-network-sdk-0.1.0.tgz`, so a clone builds with `npm ci` alone, in CI too, and `package-lock.json` pins the tarball's integrity hash. A `file:` path outside this repository would not build anywhere else.
+The wallet depends on `@iceroot-network/sdk` 0.1.0. The SDK publishes its releases on GitHub first and keeps npm clean until its first real release, so a dev-branch build of it is committed in `vendor/`, and `package.json` installs it with `file:vendor/iceroot-network-sdk-0.1.0.tgz`, so a clone builds with `npm ci` alone, in CI too, and `package-lock.json` pins the tarball's integrity hash. A `file:` path outside this repository would not build anywhere else.
 
-The tarball is the SDK's `npm pack` output, unchanged (SHA-256 `ae9f1406f17618c368c0f9789cfb70103d88d5e5e3d80686693ea7d8d96cefdb`). It is built as the SDK's README describes, from sdk-typescript `c12575f` with sdk-rust `1fab25d`, with the fixes of the SDK's security review: messages signed only as text, a website's sign-in signed only through `SignIn.sign`, the `unverified` fee source of a draft read without a network or across a change of the fee table, answers capped at 8 MiB and a `Retry-After` honoured for at most a minute; and with the account-link functions (`Link`), whose text plain message signing refuses. When 0.1.0 is published with these fixes, switch to the registry with one command and remove the folder:
+The tarball is the SDK's `npm pack` output, unchanged (SHA-256 `ae9f1406f17618c368c0f9789cfb70103d88d5e5e3d80686693ea7d8d96cefdb`). It is built as the SDK's README describes, from sdk-typescript `c12575f` with sdk-rust `1fab25d`, the `dev` branches with the fixes of the SDK's security review: messages signed only as text, a website's sign-in signed only through `SignIn.sign`, the `unverified` fee source of a draft read without a network or across a change of the fee table, answers capped at 8 MiB and a `Retry-After` honoured for at most a minute; and with the account-link functions (`Link`), whose text plain message signing refuses. Identify this build by its SHA-256 and the lock's integrity hash, never by its version: two different builds report 0.1.0.
 
-```sh
-npm install @iceroot-network/sdk@0.1.0 && git rm -r vendor
-```
+When the SDK publishes a GitHub release with these fixes, replace this build with it:
 
-Before switching, check that the published release notes list these fixes: the wallet's code and tests rely on them, and an earlier build of 0.1.0 lacks them.
+1. Download the release tarball from the SDK's GitHub release and check it against the release's `SHA256SUMS`.
+2. Check that the release notes list these fixes: the wallet's code and tests rely on them, and an earlier build of 0.1.0 lacks them.
+3. Commit the release tarball in `vendor/` in place of this build, let `npm install` update `package-lock.json`, and record the release URL and its SHA-256 here.
+
+The SDK is public, so the install needs no token: no `.npmrc` and no `NODE_AUTH_TOKEN`.
 
 ## How the wallet uses the SDK
 
-Nine modules hold every SDK call; the screens only call them. None of them imports React.
+Nine modules hold every SDK call; the screens only call them, except the governance page, which checks the network's capabilities itself with `net.capabilities.has`. None of the modules imports React.
 
 | Module | Role | SDK calls |
 |---|---|---|

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Network, TxRecord } from "@iceroot-network/sdk";
 import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
+import { notFinalText } from "./session";
 import { formatAmount, historyOf, safeText, type WalletData } from "./walletData";
 import "./demo-pages.css";
 
@@ -73,7 +74,7 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
     {!error && !records && wallet && <p role="status">Reading the history…</p>}
     {records?.length === 0 && <p>No transactions {page === 1 ? "yet" : "on this page"}.</p>}
     {shown?.map(record => <details className="demo-detail" key={record.id}>
-      <summary>{record.details.kind} · {DIRECTION[record.direction ?? "other"]} · {record.block ? `confirmed in block ${record.block.height}` : "pending"}</summary>
+      <summary>{record.details.kind} · {DIRECTION[record.direction ?? "other"]} · {record.block ? `confirmed in block ${record.block.height} · ${notFinalText(props.net)}` : "pending"}</summary>
       <dl className="demo-facts">
         <div><dt>Transaction</dt><dd><code>{record.id}</code></dd></div>
         <div><dt>Sender</dt><dd><code>{safeText(record.sender)}</code></dd></div>

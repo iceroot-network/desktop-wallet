@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { Address, Chain, Draft, Mnemonic, NetworkMismatch, Timeout, profiles, type Account, type Network, type TxWaitResult } from "@iceroot-network/sdk";
 import { errorText } from "./network";
-import { feeNote, isOfflineValidator, isStaleNonce, memoBytes, prepareTransfer, prepareVote, restoreSigned, resultText, reviewDraft, send, senderOf, signDraft, submitSigned, transferLimits } from "./session";
+import { feeNote, isOfflineValidator, isStaleNonce, memoBytes, offlineText, prepareTransfer, prepareVote, restoreSigned, resultText, reviewDraft, send, senderOf, signDraft, submitSigned, transferLimits } from "./session";
 import { RELAY, recordedCryptoConfiguration, recordedNetwork, recordedAddresses } from "./test/replay";
 
 let net: Network;
@@ -212,6 +212,25 @@ test("reports a taken nonce as the node did, and never waits for a refused trans
   // The node's code and message are shown as the node's words.
   const lowFee = { state: "rejected", id: "ab".repeat(32), reason: "low-fee", nodeCode: "ERR_LOW_FEE", message: "fee too low" } as const;
   expect(resultText(refusing, lowFee)).toBe(`The network refused the transaction (low-fee). The node said: ERR_LOW_FEE, "fee too low"`);
+});
+
+test("never calls an inclusion in a block final, even on a network that offers finality", () => {
+  // A profile that lists finality: SDK 0.1.0 reports no transaction final, so the inclusion keeps
+  // its qualifier there too.
+  const withFinality: Pick<Network, "capabilities"> = { capabilities: { has: capability => capability === "finality", list: () => ["finality"] } };
+  const confirmed = { state: "confirmed", id: "ab".repeat(32), height: 7n } as const;
+  expect(resultText(withFinality, confirmed)).toBe("Confirmed in block 7. Not final yet.");
+  expect(resultText(net, confirmed)).toBe("Confirmed in block 7. Not final: this network has no finality.");
+});
+
+test("reads a refusal with ERR_OFFLINE as a validator not seen running, and words it only for votes and revokes", () => {
+  const offline = { state: "rejected", id: "ab".repeat(32), reason: "other", nodeCode: "ERR_OFFLINE", message: "validator is offline" } as const;
+  expect(isOfflineValidator(offline)).toBe(true);
+  expect(offlineText({ kind: "vote", entries: [] })).toMatch(/^A validator named in this vote/);
+  expect(offlineText({ kind: "resign-validator", resignation: "revoke" })).toMatch(/refused the revoke/);
+  // No other operation gets this refusal, so no sentence is made up for one.
+  expect(offlineText({ kind: "resign-validator", resignation: "temporary" })).toBeNull();
+  expect(offlineText({ kind: "transfer", to: [] })).toBeNull();
 });
 
 test("tells dropped, not yet included and failed waits apart", async () => {
