@@ -21,7 +21,7 @@ This release connects to a devnet through the IceRoot TypeScript SDK. Every figu
 - **Reliability, Maximum Rewards and Support Newcomers** need an indexer's windowed production, measured payouts and declarations for their full criteria. On a young devnet they top up from Diversity, and the review says so.
 - **Names, swaps, time locks, key rotation, multisig, other assets, finality and migrations** have no screens yet. Each appears once the network offers its capability.
 - **Second keys.** The wallet does not register one, and it refuses to sign for an account that has one.
-- **Planned sidebar features** (HD accounts, Multisig, Staking, Peers, Auto-lock, Risk legend and Notifications) show only in Dev mode, disabled, until they have pages.
+- **Planned sidebar features** (Accounts, Multisig, Staking, Peers, Auto-lock, Risk legend and Notifications) show only in Dev mode, disabled, until they have pages.
 - **Stalled** means that no new block arrived for three block times while the node still answers. The protocol's own stall, on missing finality, waits for a devnet with finality.
 
 The native HTTP permission reaches only the local devnet relay, `http://127.0.0.1:6003/api`. Another relay, such as a hosted devnet endpoint, is added to the permission in `src-tauri/capabilities/main.json` and to the accepted network settings in `src/network.ts`, `src/storage.ts` and `src-tauri/src/lib.rs`. The WebAssembly content security policy needs a check on the oldest supported macOS WebKit before a native release.

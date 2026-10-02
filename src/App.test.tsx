@@ -84,6 +84,25 @@ test("the sidebar groups its pages under Wallet, Operations and Network", async 
   expect(within(nav).getAllByRole("group").map(group => group.getAttribute("aria-label"))).toEqual(["Wallet", "Operations", "Network"]);
 });
 
+/** Loads one profile holding a recovery-phrase wallet and a tracked address. */
+function loadHeldProfile() {
+  const [held, tracked] = recordedAddresses();
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "held", wallets: [{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt: "2026-01-01" }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt: "2026-01-01" }], contacts: [] }] });
+}
+
+test("dev mode lists the planned Accounts page in the Wallet section", async () => {
+  window.localStorage.setItem("iceroot.wallet.preview.dev-mode", "1");
+  try {
+    loadHeldProfile();
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    const wallet = within(await screen.findByRole("group", { name: "Wallet" }));
+    expect(wallet.getByRole("button", { name: "Accounts" }).getAttribute("aria-disabled")).toBe("true");
+    expect(wallet.queryByRole("button", { name: "HD accounts" })).toBeNull();
+  } finally { window.localStorage.clear(); }
+});
+
 test("a failed connection reads as offline, with its error on the connection page", async () => {
   mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
   render(<App />);

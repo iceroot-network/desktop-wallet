@@ -3,8 +3,8 @@ import type { FormEvent } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check,
   ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download,
-  Gauge, Globe2, HandCoins, KeyRound, Layers3, LayoutDashboard, ListTree, LockKeyhole, Menu, Network as NetworkIcon,
-  PanelLeftClose, PanelLeftOpen, Plus, Search, Settings2, ShieldCheck, Signature, TimerReset, Trash2,
+  Gauge, Globe2, HandCoins, KeyRound, Layers3, LayoutDashboard, LockKeyhole, Menu, Network as NetworkIcon,
+  PanelLeftClose, PanelLeftOpen, Plus, Rows3, Search, Settings2, ShieldCheck, Signature, TimerReset, Trash2,
   Users, Vote, Wallet2, WalletMinimal, X
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -58,7 +58,7 @@ const navSections: { label: string; items: NavItem[] }[] = [
   { label: "Wallet", items: [
     { page: "overview", label: "Overview", icon: LayoutDashboard },
     { page: "wallets", label: "Wallets", icon: Wallet2 },
-    { label: "HD accounts", icon: ListTree },
+    { label: "Accounts", icon: Rows3 },
     { label: "Multisig", icon: Signature },
     { page: "assets", label: "Assets", icon: Layers3 },
     { page: "activity", label: "Activity", icon: Activity }
