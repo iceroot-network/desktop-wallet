@@ -53,21 +53,22 @@ const LOCK_AFTER_MS = 5 * 60 * 1000;
 
 
 // An item without a page is a planned feature: it appears only in dev mode, with a disabled look.
-type NavItem = { label: string; icon: LucideIcon; page?: Page };
+// An item that `needsKey` appears only once the profile holds a wallet that can sign.
+type NavItem = { label: string; icon: LucideIcon; page?: Page; needsKey?: boolean };
 const navSections: { label: string; items: NavItem[] }[] = [
   { label: "Wallet", items: [
     { page: "overview", label: "Overview", icon: LayoutDashboard },
     { page: "wallets", label: "Wallets", icon: Wallet2 },
-    { label: "Accounts", icon: Rows3 },
+    { label: "Accounts", icon: Rows3, needsKey: true },
     { label: "Multisig", icon: Signature },
     { page: "assets", label: "Assets", icon: Layers3 },
     { page: "activity", label: "Activity", icon: Activity }
   ] },
   { label: "Operations", items: [
-    { page: "send", label: "Send", icon: ArrowUpRight },
-    { page: "receive", label: "Receive", icon: ArrowDownLeft },
+    { page: "send", label: "Send", icon: ArrowUpRight, needsKey: true },
+    { page: "receive", label: "Receive", icon: ArrowDownLeft, needsKey: true },
     { page: "contacts", label: "Contacts", icon: Users },
-    { label: "Staking", icon: HandCoins }
+    { label: "Staking", icon: HandCoins, needsKey: true }
   ] },
   { label: "Network", items: [
     { page: "governance", label: "Governance", icon: Vote },
@@ -182,6 +183,10 @@ export default function App() {
   const activeProfile = appState.userProfiles.find(profile => profile.id === activeProfileId) ?? null;
   const state = viewFor(activeProfile, appState.theme);
   const selected = state.profiles.find(profile => profile.id === state.selectedWalletId) ?? state.profiles[0] ?? null;
+  // Only a wallet from a recovery phrase signs; a tracked address is read, never signed for.
+  const canSign = state.profiles.some(profile => profile.kind === "phrase");
+  // A signing page is left when the profile no longer holds a wallet that can sign.
+  useEffect(() => { if (!canSign && (page === "send" || page === "receive")) setPage("overview"); }, [canSign, page]);
   // The link to the chain, as the lifecycle below reports it (connection.ts): the chip and the
   // Connection page read it.
   const [connectionStore] = useState(() => createConnection());
@@ -426,7 +431,7 @@ export default function App() {
     {networkMenu && <NetworkOptions current={activeProfile?.network.kind ?? "devnet"} onClose={() => setNetworkMenu(false)} />}
     <nav aria-label="Main navigation" onScroll={followNavHint}>
       {navSections.map(section => {
-        const items = section.items.filter(item => item.page || devMode);
+        const items = section.items.filter(item => (item.page || devMode) && (canSign || !item.needsKey));
         return items.length > 0 && <div key={section.label} className="nav-section" role="group" aria-label={section.label}>
           <span className="nav-label" aria-hidden="true">{section.label}</span>
           {items.map(item => <NavButton key={item.label} item={item} active={page === item.page} onClick={() => item.page && navigate(item.page)} {...hint} />)}
@@ -534,7 +539,7 @@ function Overview({ state, onNavigate, onSelect }: { state: WalletView; onNaviga
   const pick = (next: WalletScope) => { setScope(next); const id = scopedWalletId(next); if (id) onSelect(id); };
   return <div className="dashboard-view">
     <section className="portfolio-hero">
-      <div className="portfolio-copy">{wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={pick} />}<span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span><h2>{state.hideBalances ? "••••" : "-"}<span>{state.currency}</span></h2><span className="connection-note"><span />Network connection unavailable</span><div className="portfolio-actions"><button className="button button-primary" onClick={() => onNavigate("send")}><ArrowUpRight size={17} />Send</button><button className="button button-secondary" onClick={() => onNavigate("receive")}><ArrowDownLeft size={17} />Receive</button></div></div>
+      <div className="portfolio-copy">{wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={pick} />}<span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span><h2>{state.hideBalances ? "••••" : "-"}<span>{state.currency}</span></h2><span className="connection-note"><span />Network connection unavailable</span>{state.profiles.some(profile => profile.kind === "phrase") && <div className="portfolio-actions"><button className="button button-primary" onClick={() => onNavigate("send")}><ArrowUpRight size={17} />Send</button><button className="button button-secondary" onClick={() => onNavigate("receive")}><ArrowDownLeft size={17} />Receive</button></div>}</div>
       <IceLandscape />
     </section>
     <div className="overview-summary"><button onClick={() => onNavigate("wallets")}><span className="summary-icon"><Wallet2 size={19} /></span><span><strong>{state.profiles.length} {state.profiles.length === 1 ? "wallet" : "wallets"}</strong><small>In this profile</small></span><ArrowRight size={16} /></button><button onClick={() => onNavigate("contacts")}><span className="summary-icon"><Users size={19} /></span><span><strong>{state.contacts.length} {state.contacts.length === 1 ? "contact" : "contacts"}</strong><small>In your address book</small></span><ArrowRight size={16} /></button></div>
@@ -554,7 +559,7 @@ function Wallets({ data, net, state, selected, onSetup, onSelect, onCopy, onRena
     return wallets.length ? formatAmount(net, wallets.reduce((total, wallet) => total + wallet.balance, 0n)) : "No wallet balance";
   };
   const pageProps = net && data ? { net, data, selectedWalletId: selected?.id ?? "", onSelectWallet: onSelect, hideBalances: state.hideBalances } : null;
-  if (view === "detail" && selected) return <div className="wallet-detail-shell"><div className="wallet-detail-band"><button className="wallet-back" onClick={() => setView("list")}><ArrowLeft size={15} /> My wallets</button><div className="wallet-detail-band-main"><span className="wallet-avatar large">{initials(selected.name)}</span><div><span className="eyebrow">{KIND_LABEL[selected.kind].toUpperCase()}</span><h2>{selected.name}</h2><div className="wallet-band-address">{selected.address ? <><code>{state.hideBalances ? "••••••••••••" : truncate(selected.address, 18, 13)}</code><button className="icon-button" onClick={() => onCopy(selected.address, "Address reference copied")} aria-label="Copy address reference"><Copy size={15} /></button></> : <span>No address generated</span>}</div><strong>{displayBalance(selected.id)}</strong></div><div className="wallet-band-actions"><span className="wallet-band-status"><span className="tiny-dot" /> Devnet</span><button onClick={() => onNavigate("receive")}><ArrowDownLeft size={16} /> Receive</button><button onClick={() => onNavigate("send")}><ArrowUpRight size={16} /> Send</button><button onClick={() => onRename(selected)} title="Rename wallet" aria-label="Rename wallet"><Settings2 size={17} /></button><button onClick={() => onDelete(selected)} title="Remove wallet" aria-label="Remove wallet"><Trash2 size={17} /></button></div></div></div>
+  if (view === "detail" && selected) return <div className="wallet-detail-shell"><div className="wallet-detail-band"><button className="wallet-back" onClick={() => setView("list")}><ArrowLeft size={15} /> My wallets</button><div className="wallet-detail-band-main"><span className="wallet-avatar large">{initials(selected.name)}</span><div><span className="eyebrow">{KIND_LABEL[selected.kind].toUpperCase()}</span><h2>{selected.name}</h2><div className="wallet-band-address">{selected.address ? <><code>{state.hideBalances ? "••••••••••••" : truncate(selected.address, 18, 13)}</code><button className="icon-button" onClick={() => onCopy(selected.address, "Address reference copied")} aria-label="Copy address reference"><Copy size={15} /></button></> : <span>No address generated</span>}</div><strong>{displayBalance(selected.id)}</strong></div><div className="wallet-band-actions"><span className="wallet-band-status"><span className="tiny-dot" /> Devnet</span>{state.profiles.some(profile => profile.kind === "phrase") && <><button onClick={() => onNavigate("receive")}><ArrowDownLeft size={16} /> Receive</button><button onClick={() => onNavigate("send")}><ArrowUpRight size={16} /> Send</button></>}<button onClick={() => onRename(selected)} title="Rename wallet" aria-label="Rename wallet"><Settings2 size={17} /></button><button onClick={() => onDelete(selected)} title="Remove wallet" aria-label="Remove wallet"><Trash2 size={17} /></button></div></div></div>
     <div className="wallet-detail-body"><div className="wallet-detail-primary"><nav className="wallet-tabs" aria-label="Wallet sections">{(["activity", "governance", "assets"] as const).map(item => <button key={item} aria-pressed={tab === item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><div className="wallet-tab-content" key={tab}>{tab === "activity" ? (pageProps ? <WalletActivity {...pageProps} /> : <p>Connect to read history.</p>) : tab === "governance" ? <div className="wallet-tab-empty"><Vote size={23} /><strong>Governance</strong><p>Review votes and validator actions.</p><button className="text-link" onClick={() => onNavigate("governance")}>View governance <ArrowRight size={14} /></button></div> : pageProps ? <WalletAssets {...pageProps} /> : <p>Connect to read balances.</p>}</div><div className="wallet-detail-meta"><div><span>TYPE</span><strong>{KIND_LABEL[selected.kind]}</strong></div><div><span>CREATED</span><strong>{new Date(selected.createdAt).toLocaleDateString()}</strong></div><div><span>NETWORK</span><strong>Devnet</strong></div></div></div><aside className="wallet-detail-side" aria-label="Your wallets">{state.profiles.map(profile => <button key={profile.id} className={selected.id === profile.id ? "active" : ""} onClick={() => onSelect(profile.id)}><span className="wallet-avatar">{initials(profile.name)}</span><strong>{profile.name}</strong></button>)}<button className="wallet-side-add" onClick={() => onSetup()}><Plus size={18} /> Add wallet</button></aside></div>
   </div>;
   return <div className="wallet-index-view"><section className="wallet-greeting"><span className="profile-preview-avatar">{initials(state.profileName)}</span><div><h2>Hello, {state.profileName}.</h2><p>Total balance <strong>{displayBalance()}</strong></p></div><div className="wallet-greeting-actions"><button onClick={() => onSetup("create")}><span><Plus size={19} /></span>Create wallet</button><button onClick={() => onSetup("import")}><span><Download size={18} /></span>Import wallet</button></div></section><section className="wallet-index-card"><div className="wallet-index-heading"><h2>My wallets</h2><span>{state.profiles.length}</span></div>{state.profiles.length ? <div className="wallet-card-grid">{state.profiles.map(profile => <button key={profile.id} className="wallet-card" onClick={() => { onSelect(profile.id); setView("detail"); setTab("activity"); }}><span className="wallet-avatar large">{initials(profile.name)}</span><span className="wallet-card-copy"><strong>{profile.name}</strong><small>{KIND_LABEL[profile.kind]}</small><em>{displayBalance(profile.id)}</em></span><ChevronRight size={18} /></button>)}</div> : <div className="wallet-card-empty"><span className="wallet-avatar large"><Wallet2 size={22} /></span><div><strong>No wallets yet</strong><p>Create a wallet or import a recovery phrase with the buttons above.</p></div></div>}</section></div>;

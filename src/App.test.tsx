@@ -40,9 +40,11 @@ test("opens a profile, pins the devnet identity and shows the balance the node r
   // First contact: the node's identity is kept with the profile.
   expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ userProfiles: [expect.objectContaining({ network: { ...defaultNetwork, nethash: net.chain.nethash } })] }));
 
-  // A watch-only wallet can be read but never signs.
-  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Send" }));
-  await screen.findByText("Watched cannot send");
+  // A tracked address alone signs nothing: Send and Receive stay out of the navigation.
+  const main = within(screen.getByRole("navigation", { name: "Main navigation" }));
+  expect(main.queryByRole("button", { name: "Send" })).toBeNull();
+  expect(main.queryByRole("button", { name: "Receive" })).toBeNull();
+  expect(main.getByRole("button", { name: "Contacts" })).toBeTruthy();
 });
 
 test("a node that does not answer shows an error and a retry, never a balance", async () => {
@@ -85,10 +87,21 @@ test("the sidebar groups its pages under Wallet, Operations and Network", async 
 });
 
 /** Loads one profile holding a recovery-phrase wallet and a tracked address. */
-function loadHeldProfile() {
+function loadHeldProfile(selectedWalletId = "held") {
   const [held, tracked] = recordedAddresses();
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "held", wallets: [{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt: "2026-01-01" }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt: "2026-01-01" }], contacts: [] }] });
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId, wallets: [{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt: "2026-01-01" }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt: "2026-01-01" }], contacts: [] }] });
 }
+
+test("a wallet with a recovery phrase brings Send and Receive back, and a tracked one still cannot send", async () => {
+  loadHeldProfile("tracked");
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  const main = within(await screen.findByRole("navigation", { name: "Main navigation" }));
+  expect(main.getByRole("button", { name: "Receive" })).toBeTruthy();
+  fireEvent.click(main.getByRole("button", { name: "Send" }));
+  await screen.findByText("Tracked cannot send");
+});
 
 test("dev mode lists the planned Accounts page in the Wallet section", async () => {
   window.localStorage.setItem("iceroot.wallet.preview.dev-mode", "1");
