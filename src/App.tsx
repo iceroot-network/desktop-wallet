@@ -26,6 +26,7 @@ import { removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystor
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
 import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
 import { ConnectionDetails, ConnectionRow } from "./ConnectionStatus";
+import { HeadingNetworkButton, NetworkOptions, networkName } from "./NetworkMenu";
 import { createConnection } from "./connection";
 import { SendFlow } from "./SendFlow";
 import { WalletActionFlow } from "./WalletFlows";
@@ -417,10 +418,10 @@ export default function App() {
   const hint = { onHint: showNavHint, onHintEnd: () => setNavHint(null) };
   const sidebar = <aside id="wallet-navigation" className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}${labelsShown ? " is-expanded" : ""}`} inert={persisting || (compactWindow && !sidebarOpen)} aria-hidden={compactWindow && !sidebarOpen ? true : undefined}>
     <div className="sidebar-top"><Brand compact={!labelsShown} /><button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button></div>
-    <button className="network-select" type="button" onClick={() => setNetworkMenu(!networkMenu)} aria-expanded={networkMenu} aria-label="IceRoot Devnet, choose network" title="Choose network">
+    <button className="network-select" type="button" onClick={() => setNetworkMenu(!networkMenu)} aria-expanded={networkMenu} aria-label={`${networkName(activeProfile?.network.kind ?? "devnet")}, choose network`} title="Choose network">
       <span className="network-avatar"><Globe2 size={18} /></span><span><strong>IceRoot</strong><small>Devnet</small></span><ChevronDown size={15} />
     </button>
-    {networkMenu && <div className="network-options"><strong>Devnet</strong><p>Mainnet and Testnet are not yet available.</p></div>}
+    {networkMenu && <NetworkOptions current={activeProfile?.network.kind ?? "devnet"} onClose={() => setNetworkMenu(false)} />}
     <nav aria-label="Main navigation" onScroll={followNavHint}>
       {navSections.map(section => {
         const items = section.items.filter(item => item.page || devMode);
@@ -463,7 +464,7 @@ export default function App() {
       </header>
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
       <main className="content" data-page={page}><div key={page} className="page-frame">
-        {!action && page !== "send" && <div className="page-heading"><div><h1>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}</div>}
+        {!action && page !== "send" && <div className="page-heading"><div><h1>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile?.network.kind ?? "devnet"} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}</div>}
         {voteWarnings.length > 0 && <div className="error-banner" role="note"><div>{voteWarnings.map((warning, index) => <p key={index}>{warning.text}</p>)}<p>Your vote has not changed.</p><button onClick={() => navigate("governance")}>Review a new selection</button></div></div>}
         {networkError && <IdentityBanner error={networkError} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => setConfirmingIdentity(true)} onKeep={() => setConfirmingIdentity(false)}
           onPin={served => { updateState(current => ({ ...current, network: { kind: "devnet", relay: current.network.relay, nethash: served } })); setRetry(value => value + 1); }} />}
@@ -529,7 +530,7 @@ function Overview({ state, onNavigate }: { state: WalletView; onNavigate: (page:
     <section className="portfolio-hero">
       <div className="portfolio-copy"><span className="eyebrow">TOTAL PORTFOLIO</span><h2>{state.hideBalances ? "••••" : "-"}<span>{state.currency}</span></h2><span className="connection-note"><span />Network connection unavailable</span><div className="portfolio-actions"><button className="button button-primary" onClick={() => onNavigate("send")}><ArrowUpRight size={17} />Send</button><button className="button button-secondary" onClick={() => onNavigate("receive")}><ArrowDownLeft size={17} />Receive</button></div></div>
       <IceLandscape />
-      <div className="portfolio-footer"><span>IceRoot Devnet</span><span className="preview-badge">Wallet</span></div>
+      <div className="portfolio-footer"><span className="preview-badge">Wallet</span></div>
     </section>
     <div className="overview-summary"><button onClick={() => onNavigate("wallets")}><span className="summary-icon"><Wallet2 size={19} /></span><span><strong>{state.profiles.length} {state.profiles.length === 1 ? "wallet" : "wallets"}</strong><small>In this profile</small></span><ArrowRight size={16} /></button><button onClick={() => onNavigate("contacts")}><span className="summary-icon"><Users size={19} /></span><span><strong>{state.contacts.length} {state.contacts.length === 1 ? "contact" : "contacts"}</strong><small>In your address book</small></span><ArrowRight size={16} /></button></div>
     <section className="dashboard-transactions"><div className="dashboard-section-head"><h2>Recent activity</h2><button className="text-link" onClick={() => onNavigate("activity")}>View all <ArrowRight size={15} /></button></div><div className="dashboard-table-empty"><span className="empty-activity-icon"><Activity size={22} /></span><div><strong>A fresh start</strong><p>Connect to read network transactions.</p></div></div></section>

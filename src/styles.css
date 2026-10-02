@@ -146,6 +146,16 @@ h1, h2, h3, p { overflow-wrap: break-word; }
 .network-options small { color: var(--muted); font-size: 11px; margin-top: 3px; }
 .network-options button > span:nth-child(2) { flex: 1; }
 .network-options button > svg { color: var(--accent); }
+.network-options button:disabled { cursor: default; opacity: .55; }
+.network-options button:disabled:hover { background: transparent; }
+.network-option-icon { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: 9px; color: var(--accent); background: var(--accent-soft); }
+.heading-network { position: relative; flex: none; align-self: flex-start; }
+.heading-network-button { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 12px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface); color: var(--text); font-size: 12.5px; font-weight: 500; cursor: pointer; }
+.heading-network-button:hover { border-color: var(--accent-border); background: var(--accent-soft); }
+.heading-network-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.heading-network-button > svg { color: var(--accent); }
+.heading-network-button > svg:last-child { color: var(--muted); }
+.heading-network .network-options { left: auto; right: 0; top: calc(100% + 8px); z-index: 30; }
 .network-option-dot { height: 9px; width: 9px; border: 1px solid var(--faint); border-radius: 50%; flex-shrink: 0; }
 .selected .network-option-dot { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
 .app-main { min-width: 0; display: flex; flex-direction: column; flex: 1; }
