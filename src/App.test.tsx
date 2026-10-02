@@ -322,6 +322,27 @@ test("a profile without a wallet is asked once a day whether to add one", async 
   }
 });
 
+test("Escape closes the reminder wherever focus is, and focus returns to the page", async () => {
+  reminderClock();
+  try {
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    mocks.load.mockResolvedValue(emptyState());
+    render(<App />);
+    fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+    await vi.advanceTimersByTimeAsync(1600);
+    await screen.findByRole("dialog", { name: "Ready to add your first wallet?" });
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Create a wallet"));
+    // Focus left the dialog, as a click on its text does.
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.closest(".no-wallet-card")).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("the reminder waits 1.5 s, and an opened flow counts as an answer", async () => {
   reminderClock();
   try {

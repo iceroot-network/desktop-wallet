@@ -28,7 +28,7 @@ export function NoWalletOverlay({ name, copy, onCreate, onImport, onTrack, child
         <div className="no-wallet-actions"><button type="button" className="button button-ghost" onClick={() => setTracking(false)}>Back</button><button type="button" className="button button-primary" onClick={onTrack}>Continue <ArrowRight size={16} /></button></div>
       </> : <>
         <p className="no-wallet-greeting">Hello, {name}.</p>
-        <h2 id="no-wallet-heading">{copy.heading}</h2>
+        <h2 id="no-wallet-heading" tabIndex={-1}>{copy.heading}</h2>
         <p>{copy.body}</p>
         <div className="no-wallet-actions"><button type="button" className="button button-primary" onClick={onCreate}>Create a wallet</button><button type="button" className="button button-secondary" onClick={onImport}>Import your wallet</button></div>
         {track && <button type="button" className="text-link no-wallet-track" onClick={() => setTracking(true)}>Track a wallet instead <ArrowRight size={14} /></button>}
@@ -55,12 +55,28 @@ export function markReminded() {
   try { window.localStorage.setItem(reminderKey, today()); } catch { return; }
 }
 
-/** Asks a profile without a wallet whether to add one. Escape, like "Not now", closes it. */
+/**
+ * Asks a profile without a wallet whether to add one. Escape, like "Not now", closes it wherever
+ * focus is, since the app behind it is inert. Focus starts on Create and, when the dialog closes,
+ * returns to where it was, or to the page's offer when that place is gone.
+ */
 export function WalletReminder({ onCreate, onImport, onDismiss }: { onCreate: () => void; onImport: () => void; onDismiss: () => void }) {
   const create = useRef<HTMLButtonElement>(null);
-  useEffect(() => { create.current?.focus(); }, []);
+  useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    create.current?.focus();
+    return () => {
+      const back = previous?.isConnected && !previous.closest("[inert]") ? previous : document.getElementById("no-wallet-heading");
+      back?.focus();
+    };
+  }, []);
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") onDismiss(); };
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  }, [onDismiss]);
   return <div className="modal-backdrop">
-    <section className="modal wallet-reminder" role="dialog" aria-modal="true" aria-labelledby="wallet-reminder-heading" onKeyDown={event => { if (event.key === "Escape") onDismiss(); }}>
+    <section className="modal wallet-reminder" role="dialog" aria-modal="true" aria-labelledby="wallet-reminder-heading">
       <div className="modal-body">
         <h2 id="wallet-reminder-heading">Ready to add your first wallet?</h2>
         <p className="modal-intro">Your profile is set up. Add a wallet when you're ready to send, receive and vote on the IceRoot network.</p>
