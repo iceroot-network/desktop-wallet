@@ -66,10 +66,10 @@ const navSections: { label: string; items: NavItem[] }[] = [
   { label: "Operations", items: [
     { page: "send", label: "Send", icon: ArrowUpRight },
     { page: "receive", label: "Receive", icon: ArrowDownLeft },
-    { page: "contacts", label: "Contacts", icon: Users }
+    { page: "contacts", label: "Contacts", icon: Users },
+    { label: "Staking", icon: HandCoins }
   ] },
   { label: "Network", items: [
-    { label: "Staking", icon: HandCoins },
     { page: "governance", label: "Governance", icon: Vote },
     { label: "Peers", icon: NetworkIcon }
   ] },
