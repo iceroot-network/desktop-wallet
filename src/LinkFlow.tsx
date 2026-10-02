@@ -124,7 +124,8 @@ export function LinkFlow(props: WalletPageProps & { profileId: string; selected:
     const url = URL.createObjectURL(new Blob([signed.json], { type: "application/json" }));
     const anchor = document.createElement("a");
     anchor.href = url; anchor.download = recordFileName(signed.fields); anchor.click();
-    URL.revokeObjectURL(url);
+    // Released a moment later, as the metadata export does: a webview may read the address after click returns.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     setNotice("Record saved");
   }
 

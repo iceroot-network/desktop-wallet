@@ -178,3 +178,21 @@ test("a refusal at signing time clears the confirmation: the next review asks ag
   expect((screen.getByRole("checkbox", { name: /sign this link/ }) as HTMLInputElement).checked).toBe(false);
   expect((screen.getByRole("button", { name: "Sign the link" }) as HTMLButtonElement).disabled).toBe(true);
 });
+
+test("keeps the saved file's address until the download has started", async () => {
+  const { view, message } = await setup();
+  const revokeObjectURL = vi.fn();
+  Object.assign(URL, { createObjectURL: vi.fn(() => "blob:record"), revokeObjectURL });
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  render(view());
+  paste(message);
+  fireEvent.click(screen.getByRole("button", { name: "Check the message" }));
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Sign the link" }));
+  await screen.findByLabelText("Signed record");
+
+  // Revoked at once, the address can be gone before the webview reads it (WebKit), and no file is saved.
+  fireEvent.click(screen.getByRole("button", { name: "Save the record" }));
+  expect(revokeObjectURL).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:record"), { timeout: 3000 });
+});
