@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Mnemonic, type Network } from "@iceroot-network/sdk";
 import { TransactionFlow } from "./TransactionFlow";
 import { accountFor, lockAll, openNewWallet, sealNewWallet } from "./keys";
-import { prepareVote, reviewDraft, type Sender } from "./session";
+import { prepareResignation, prepareVote, reviewDraft, type Sender } from "./session";
 import type { WalletReference } from "./storage";
 import { recordedNetwork, type SubmitAnswer } from "./test/replay";
 
@@ -202,4 +202,23 @@ test("an unreadable keystore falls back to the recovery phrase and says why", as
   await screen.findByText("The stored keystore could not be read. Its recovery phrase still opens it.");
   expect(screen.getByLabelText(/^Recovery phrase of Wallet/)).toBeTruthy();
   expect(screen.queryByLabelText(/^Password of Wallet/)).toBeNull();
+});
+
+test("a refusal for a validator not seen running is worded for the operation that was sent", async () => {
+  const cases = [
+    { operation: "vote", sentence: /^A validator named in this vote stopped running/ },
+    { operation: "revoke", sentence: /^The network has not seen this validator running/ },
+  ] as const;
+  for (const { operation, sentence } of cases) {
+    cleanup();
+    const { net, wallet } = await setup();
+    // The node's refusal of a vote or a revoke for a validator it has not attested online.
+    vi.spyOn(net, "submit").mockImplementation(async signed => ({ id: signed.id, status: "rejected", reason: "other", nodeCode: "ERR_OFFLINE", message: "validator is offline" }));
+    const build = (from: Sender) => operation === "vote" ? prepareVote(net, from, []) : prepareResignation(net, from, "revoke");
+    render(<TransactionFlow title="Operation" net={net} profileId="profile" wallet={wallet} build={build} onConfirmed={() => {}} onExit={() => {}}>Operation</TransactionFlow>);
+    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
+    await screen.findByText(sentence);
+    expect(screen.getAllByText(/stopped running|not seen this validator running/)).toHaveLength(1);
+  }
 });

@@ -53,6 +53,7 @@ import {
   type Account,
   type DraftSummary,
   type Network,
+  type OperationSummary,
   type ProfileSource,
   type RejectionReason,
   type Resignation,
@@ -285,6 +286,16 @@ export function isStaleNonce(result: SendResult): boolean {
 /** Whether the node refused a vote naming a validator whose node it has not seen running. */
 export function isOfflineValidator(result: SendResult): boolean {
   return result.state === "rejected" && result.nodeCode === "ERR_OFFLINE";
+}
+
+/**
+ * What that refusal means for the operation that was sent. A node takes votes and resignation
+ * revokes only for validators it has attested online; no other operation gets this refusal.
+ */
+export function offlineText(operation: OperationSummary): string | null {
+  if (operation.kind === "vote") return "A validator named in this vote stopped running since the validators were read. Read them again and make a new selection.";
+  if (operation.kind === "resign-validator" && operation.resignation === "revoke") return "The network has not seen this validator running, so it refused the revoke. Run the validator's node until the network attests it online, then send the revoke again.";
+  return null;
 }
 
 /**
