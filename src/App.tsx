@@ -3,7 +3,7 @@ import type { FormEvent } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check,
   ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download,
-  Gauge, Globe2, HandCoins, Layers3, LayoutDashboard, ListTree, LockKeyhole, Menu, Network as NetworkIcon,
+  Gauge, Globe2, HandCoins, Layers3, LayoutDashboard, Link2, ListTree, LockKeyhole, Menu, Network as NetworkIcon,
   PanelLeftClose, PanelLeftOpen, Plus, Search, Settings2, ShieldCheck, Signature, TimerReset, Trash2,
   Users, Vote, Wallet2, X
 } from "lucide-react";
@@ -28,6 +28,7 @@ import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
 import { ConnectionDetails, ConnectionMockPicker, ConnectionRow, mockSnapshot } from "./ConnectionStatus";
 import { createConnection, type ConnectionState } from "./connection";
 import { SendFlow } from "./SendFlow";
+import { LinkFlow } from "./LinkFlow";
 import { WalletActionFlow } from "./WalletFlows";
 import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
 
@@ -44,7 +45,7 @@ function viewFor(profile: UserProfile | null, theme: AppState["theme"]): WalletV
       selectedWalletId: null, profiles: [], contacts: [] };
 }
 
-type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "settings" | "connection";
+type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "settings" | "connection" | "link";
 
 /** Keys are released after this long without a pointer or key press. */
 const LOCK_AFTER_MS = 5 * 60 * 1000;
@@ -72,6 +73,7 @@ const navSections: { label: string; items: NavItem[] }[] = [
     { label: "Peers", icon: NetworkIcon }
   ] },
   { label: "Security", items: [
+    { page: "link", label: "Account link", icon: Link2 },
     { label: "Auto-lock", icon: TimerReset },
     { label: "Risk legend", icon: Gauge }
   ] }
@@ -97,7 +99,8 @@ const titles: Record<Page, { title: string; sub: string }> = {
   contacts: { title: "Contacts", sub: "Familiar names for the people you transact with." },
   governance: { title: "Governance", sub: "Your voice in the network." },
   settings: { title: "Settings", sub: "Preferences, privacy, and local data." },
-  connection: { title: "Connection", sub: "How this wallet reaches the IceRoot network." }
+  connection: { title: "Connection", sub: "How this wallet reaches the IceRoot network." },
+  link: { title: "Account link", sub: "Sign a link message from the portal's link wizard." }
 };
 
 function uid(): string { return crypto.randomUUID(); }
@@ -465,7 +468,7 @@ export default function App() {
       </header>
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
       <main className="content" data-page={page}><div key={page} className="page-frame">
-        {!action && page !== "send" && <div className="page-heading"><div><h1>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}</div>}
+        {!action && page !== "send" && page !== "link" && <div className="page-heading"><div><h1>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}</div>}
         {voteWarnings.length > 0 && <div className="error-banner" role="note"><div>{voteWarnings.map((warning, index) => <p key={index}>{warning.text}</p>)}<p>Your vote has not changed.</p><button onClick={() => navigate("governance")}>Review a new selection</button></div></div>}
         {networkError && <IdentityBanner error={networkError} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => setConfirmingIdentity(true)} onKeep={() => setConfirmingIdentity(false)}
           onPin={served => { updateState(current => ({ ...current, network: { kind: "devnet", relay: current.network.relay, nethash: served } })); setRetry(value => value + 1); }} />}
@@ -479,6 +482,7 @@ export default function App() {
           {page === "receive" && (walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} privateMode={state.hideBalances} onSetup={openSetup} onCopy={copy} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
           {page === "governance" && walletProps && <WalletGovernance key={selected?.id} {...walletProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
+          {page === "link" && walletProps && <LinkFlow key={selected?.id} {...walletProps} profileId={activeProfile.id} selected={selected} onExit={() => navigate("overview")} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} mock={import.meta.env.DEV && mockConnection !== ""} />}
           {page === "settings" && <Settings state={state} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile} />}
         </>}
