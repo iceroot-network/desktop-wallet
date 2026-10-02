@@ -222,7 +222,9 @@ fn validate_avatar_id(id: &str) -> bool {
     };
     number.len() == 2
         && number.bytes().all(|byte| byte.is_ascii_digit())
-        && number.parse::<u8>().is_ok_and(|value| (1..=24).contains(&value))
+        && number
+            .parse::<u8>()
+            .is_ok_and(|value| (1..=24).contains(&value))
 }
 
 fn default_background() -> Option<String> {
@@ -230,7 +232,21 @@ fn default_background() -> Option<String> {
 }
 
 fn validate_background_id(id: &str) -> bool {
-    matches!(id, "roots" | "glacier" | "contours" | "stars" | "crystal" | "plain" | "aurora" | "icefall" | "frost" | "tides" | "orbit" | "halo")
+    matches!(
+        id,
+        "roots"
+            | "glacier"
+            | "contours"
+            | "stars"
+            | "crystal"
+            | "plain"
+            | "aurora"
+            | "icefall"
+            | "frost"
+            | "tides"
+            | "orbit"
+            | "halo"
+    )
 }
 
 fn validate_text(value: &str, max_chars: usize, allow_empty: bool, multiline: bool) -> bool {
@@ -365,8 +381,14 @@ fn validate_state(state: &AppState) -> Result<(), String> {
         }
         if !validate_text(&profile.name, 80, false, false)
             || !validate_text(&profile.created_at, 64, false, false)
-            || profile.avatar_id.as_deref().is_some_and(|id| !validate_avatar_id(id))
-            || profile.background_id.as_deref().is_some_and(|id| !validate_background_id(id))
+            || profile
+                .avatar_id
+                .as_deref()
+                .is_some_and(|id| !validate_avatar_id(id))
+            || profile
+                .background_id
+                .as_deref()
+                .is_some_and(|id| !validate_background_id(id))
         {
             return Err("A user profile has invalid metadata.".into());
         }
@@ -549,9 +571,10 @@ fn hex_name(id: &str) -> String {
 /// The operating system's reason alone. tempfile adds the file's path to its errors, and a keystore
 /// error is shown to the holder as it is, so no path goes with it.
 fn io_reason(error: &std::io::Error) -> std::io::Error {
-    error
-        .raw_os_error()
-        .map_or_else(|| std::io::Error::from(error.kind()), std::io::Error::from_raw_os_error)
+    error.raw_os_error().map_or_else(
+        || std::io::Error::from(error.kind()),
+        std::io::Error::from_raw_os_error,
+    )
 }
 
 /// `keystores/p-<profile>/w-<wallet>.irks`, both ids in hex. Both ids pass `validate_id` first, so
@@ -589,12 +612,19 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-fn write_keystore(root: &Path, profile_id: &str, wallet_id: &str, text: &str) -> Result<(), String> {
+fn write_keystore(
+    root: &Path,
+    profile_id: &str,
+    wallet_id: &str,
+    text: &str,
+) -> Result<(), String> {
     if !validate_keystore_text(text) {
         return Err("This is not a wallet keystore.".into());
     }
     let path = keystore_path(root, profile_id, wallet_id)?;
-    let dir = path.parent().ok_or("Could not find the keystore directory.")?;
+    let dir = path
+        .parent()
+        .ok_or("Could not find the keystore directory.")?;
     create_private_dir(dir)
         .map_err(|error| format!("Could not create the keystore directory: {error}"))?;
     // A temporary file in the same directory; tempfile creates it readable by its owner only on Unix.
@@ -630,7 +660,8 @@ fn read_keystore(root: &Path, profile_id: &str, wallet_id: &str) -> Result<Optio
     file.take(MAX_KEYSTORE_CHARS as u64 + 1)
         .read_to_end(&mut data)
         .map_err(|error| format!("Could not read the keystore: {error}"))?;
-    let text = String::from_utf8(data).map_err(|_| "The stored keystore could not be read.".to_string())?;
+    let text = String::from_utf8(data)
+        .map_err(|_| "The stored keystore could not be read.".to_string())?;
     if !validate_keystore_text(&text) {
         return Err("The stored keystore could not be read.".into());
     }
@@ -667,7 +698,9 @@ fn keystore_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 fn keystore_guard(lock: &PersistenceLock) -> Result<std::sync::MutexGuard<'_, ()>, String> {
-    lock.0.lock().map_err(|_| "Wallet metadata is busy.".to_string())
+    lock.0
+        .lock()
+        .map_err(|_| "Wallet metadata is busy.".to_string())
 }
 
 #[tauri::command]
@@ -809,12 +842,21 @@ mod tests {
         };
         let loaded = decode_state(&serde_json::to_vec(&state).unwrap()).unwrap();
         let wallet = &loaded.user_profiles[0].wallets[0];
-        assert_eq!(loaded.user_profiles[0].network, state.user_profiles[0].network);
+        assert_eq!(
+            loaded.user_profiles[0].network,
+            state.user_profiles[0].network
+        );
         assert!(matches!(wallet.kind, WalletKind::Phrase));
         assert_eq!(wallet.index, Some(1));
         assert_eq!(wallet.address, "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn");
-        assert_eq!(wallet.public_key, state.user_profiles[0].wallets[0].public_key);
-        assert_eq!(wallet.selection, state.user_profiles[0].wallets[0].selection);
+        assert_eq!(
+            wallet.public_key,
+            state.user_profiles[0].wallets[0].public_key
+        );
+        assert_eq!(
+            wallet.selection,
+            state.user_profiles[0].wallets[0].selection
+        );
     }
 
     #[test]
@@ -1023,7 +1065,8 @@ mod tests {
     fn old_v2_profiles_gain_default_appearance_without_changing_the_file() {
         let old = r#"{"version":2,"theme":"dark","userProfiles":[{"id":"p1","name":"Operator","createdAt":"2026-09-25T00:00:00.000Z","network":"testnet","currency":"EUR","hideBalances":true,"selectedWalletId":"w1","wallets":[{"id":"w1","name":"Watch","kind":"watch","address":"tice1reference","createdAt":"2026-09-20T00:00:00.000Z"}],"contacts":[{"id":"c1","name":"Alex","address":"tice1friend","note":"Keep me"}]}]}"#;
         let mut file = tempfile::NamedTempFile::new().expect("temporary file");
-        file.write_all(old.as_bytes()).expect("write old v2 fixture");
+        file.write_all(old.as_bytes())
+            .expect("write old v2 fixture");
         let state = read_state(file.path()).expect("old v2 should load");
         let profile = &state.user_profiles[0];
         assert_eq!(profile.avatar_id, None);
@@ -1056,43 +1099,90 @@ mod tests {
         assert!(!decoded.user_profiles[0].background_motion);
         assert!(decoded.user_profiles[1].background_motion);
 
-        for value in [serde_json::json!(null), serde_json::json!(0), serde_json::json!(1), serde_json::json!("true"), serde_json::json!("false"), serde_json::json!([]), serde_json::json!({})] {
+        for value in [
+            serde_json::json!(null),
+            serde_json::json!(0),
+            serde_json::json!(1),
+            serde_json::json!("true"),
+            serde_json::json!("false"),
+            serde_json::json!([]),
+            serde_json::json!({}),
+        ] {
             let mut invalid = serde_json::to_value(&state).expect("encode profile");
             invalid["userProfiles"][0]["backgroundMotion"] = value.clone();
-            assert!(decode_state(&serde_json::to_vec(&invalid).unwrap()).is_err(), "accepted {value}");
+            assert!(
+                decode_state(&serde_json::to_vec(&invalid).unwrap()).is_err(),
+                "accepted {value}"
+            );
         }
     }
 
     #[test]
     fn every_avatar_and_background_round_trips() {
         for index in 1..=24 {
-            for background in ["roots", "glacier", "contours", "stars", "crystal", "plain", "aurora", "icefall", "frost", "tides", "orbit", "halo"] {
+            for background in [
+                "roots", "glacier", "contours", "stars", "crystal", "plain", "aurora", "icefall",
+                "frost", "tides", "orbit", "halo",
+            ] {
                 let mut profile = user_profile("p1");
                 profile.avatar_id = Some(format!("avatar-{index:02}"));
                 profile.background_id = Some(background.into());
-                let state = AppState { user_profiles: vec![profile], ..AppState::default() };
+                let state = AppState {
+                    user_profiles: vec![profile],
+                    ..AppState::default()
+                };
                 let encoded = serde_json::to_vec(&state).expect("encode appearance");
                 let decoded = decode_state(&encoded).expect("valid appearance should load");
-                assert_eq!(decoded.user_profiles[0].avatar_id, Some(format!("avatar-{index:02}")));
-                assert_eq!(decoded.user_profiles[0].background_id.as_deref(), Some(background));
+                assert_eq!(
+                    decoded.user_profiles[0].avatar_id,
+                    Some(format!("avatar-{index:02}"))
+                );
+                assert_eq!(
+                    decoded.user_profiles[0].background_id.as_deref(),
+                    Some(background)
+                );
             }
         }
     }
 
     #[test]
     fn appearance_rejects_invalid_ids_and_accepts_explicit_nulls() {
-        for avatar in ["avatar-00", "avatar-25", "avatar-1", "avatar-+1", "../avatar-01", "https://example.com/photo.png", "", "avatar-01.png"] {
+        for avatar in [
+            "avatar-00",
+            "avatar-25",
+            "avatar-1",
+            "avatar-+1",
+            "../avatar-01",
+            "https://example.com/photo.png",
+            "",
+            "avatar-01.png",
+        ] {
             let mut profile = user_profile("p1");
             profile.avatar_id = Some(avatar.into());
-            assert!(validate_state(&AppState { user_profiles: vec![profile], ..AppState::default() }).is_err(), "accepted {avatar}");
+            assert!(
+                validate_state(&AppState {
+                    user_profiles: vec![profile],
+                    ..AppState::default()
+                })
+                .is_err(),
+                "accepted {avatar}"
+            );
         }
         let mut profile = user_profile("p1");
         profile.background_id = Some("unknown".into());
-        assert!(validate_state(&AppState { user_profiles: vec![profile.clone()], ..AppState::default() }).is_err());
+        assert!(validate_state(&AppState {
+            user_profiles: vec![profile.clone()],
+            ..AppState::default()
+        })
+        .is_err());
         profile.background_id = None;
         profile.avatar_id = None;
-        let state = AppState { user_profiles: vec![profile], ..AppState::default() };
-        let decoded = decode_state(&serde_json::to_vec(&state).unwrap()).expect("nullable appearance");
+        let state = AppState {
+            user_profiles: vec![profile],
+            ..AppState::default()
+        };
+        let decoded =
+            decode_state(&serde_json::to_vec(&state).unwrap()).expect("nullable appearance");
         assert!(decoded.user_profiles[0].avatar_id.is_none());
         assert!(decoded.user_profiles[0].background_id.is_none());
     }
@@ -1107,10 +1197,19 @@ mod tests {
         let root = tempfile::tempdir().expect("temporary directory");
         let first = keystore_text("Ab-_09");
         write_keystore(root.path(), "p1", "w1", &first).expect("first write");
-        assert_eq!(read_keystore(root.path(), "p1", "w1").expect("read"), Some(first.clone()));
+        assert_eq!(
+            read_keystore(root.path(), "p1", "w1").expect("read"),
+            Some(first.clone())
+        );
         assert!(write_keystore(root.path(), "p1", "w1", &keystore_text("Zz")).is_err());
-        assert_eq!(read_keystore(root.path(), "p1", "w1").expect("read again"), Some(first));
-        assert_eq!(read_keystore(root.path(), "p1", "w2").expect("missing"), None);
+        assert_eq!(
+            read_keystore(root.path(), "p1", "w1").expect("read again"),
+            Some(first)
+        );
+        assert_eq!(
+            read_keystore(root.path(), "p1", "w2").expect("missing"),
+            None
+        );
     }
 
     #[test]
@@ -1161,10 +1260,25 @@ mod tests {
     fn keystore_text_must_be_the_sdk_text_form() {
         let root = tempfile::tempdir().expect("temporary directory");
         let long = format!("irks:{}", "a".repeat(MAX_KEYSTORE_CHARS));
-        for text in ["", "irks:", "IRKS:abc", "irks:abc=", "irks:a b", "irks:é", "abandon ability able", long.as_str()] {
-            assert!(write_keystore(root.path(), "p1", "w1", text).is_err(), "accepted {text:?}");
+        for text in [
+            "",
+            "irks:",
+            "IRKS:abc",
+            "irks:abc=",
+            "irks:a b",
+            "irks:é",
+            "abandon ability able",
+            long.as_str(),
+        ] {
+            assert!(
+                write_keystore(root.path(), "p1", "w1", text).is_err(),
+                "accepted {text:?}"
+            );
         }
-        assert!(!root.path().join(KEYSTORE_DIR_NAME).exists(), "a refused keystore created files");
+        assert!(
+            !root.path().join(KEYSTORE_DIR_NAME).exists(),
+            "a refused keystore created files"
+        );
     }
 
     #[test]
@@ -1172,11 +1286,22 @@ mod tests {
         let root = Path::new("root");
         let too_long = "a".repeat(81);
         for id in ["../p", "a/b", "a\\b", "", "a.b", too_long.as_str()] {
-            assert!(keystore_path(root, id, "w1").is_err(), "accepted profile {id:?}");
-            assert!(keystore_path(root, "p1", id).is_err(), "accepted wallet {id:?}");
+            assert!(
+                keystore_path(root, id, "w1").is_err(),
+                "accepted profile {id:?}"
+            );
+            assert!(
+                keystore_path(root, "p1", id).is_err(),
+                "accepted wallet {id:?}"
+            );
         }
         let path = keystore_path(root, "CON", "w1").expect("valid ids");
-        assert_eq!(path, root.join(KEYSTORE_DIR_NAME).join("p-434f4e").join("w-7731.irks"));
+        assert_eq!(
+            path,
+            root.join(KEYSTORE_DIR_NAME)
+                .join("p-434f4e")
+                .join("w-7731.irks")
+        );
     }
 
     #[test]
@@ -1184,8 +1309,14 @@ mod tests {
         let root = tempfile::tempdir().expect("temporary directory");
         write_keystore(root.path(), "p1", "Wallet", &keystore_text("Aa")).expect("upper");
         write_keystore(root.path(), "p1", "wallet", &keystore_text("Bb")).expect("lower");
-        assert_eq!(read_keystore(root.path(), "p1", "Wallet").unwrap(), Some(keystore_text("Aa")));
-        assert_eq!(read_keystore(root.path(), "p1", "wallet").unwrap(), Some(keystore_text("Bb")));
+        assert_eq!(
+            read_keystore(root.path(), "p1", "Wallet").unwrap(),
+            Some(keystore_text("Aa"))
+        );
+        assert_eq!(
+            read_keystore(root.path(), "p1", "wallet").unwrap(),
+            Some(keystore_text("Bb"))
+        );
     }
 
     #[test]
@@ -1203,7 +1334,8 @@ mod tests {
     fn a_keystore_error_keeps_the_reason_and_drops_the_path() {
         let root = tempfile::tempdir().expect("temporary directory");
         let missing = root.path().join("no-such-directory");
-        let error = tempfile::NamedTempFile::new_in(&missing).expect_err("no directory to stage in");
+        let error =
+            tempfile::NamedTempFile::new_in(&missing).expect_err("no directory to stage in");
         // tempfile names the path; the reason alone does not.
         assert!(error.to_string().contains("no-such-directory"));
         let reason = io_reason(&error).to_string();
@@ -1219,7 +1351,10 @@ mod tests {
         write_keystore(root.path(), "p2", "w1", &keystore_text("Bb")).unwrap();
         delete_profile_keystores(root.path(), "p1").expect("remove p1");
         assert_eq!(read_keystore(root.path(), "p1", "w1").unwrap(), None);
-        assert_eq!(read_keystore(root.path(), "p2", "w1").unwrap(), Some(keystore_text("Bb")));
+        assert_eq!(
+            read_keystore(root.path(), "p2", "w1").unwrap(),
+            Some(keystore_text("Bb"))
+        );
         delete_profile_keystores(root.path(), "p1").expect("removing again is fine");
         delete_keystore(root.path(), "p2", "w1").expect("remove one");
         assert_eq!(read_keystore(root.path(), "p2", "w1").unwrap(), None);
