@@ -410,7 +410,7 @@ export default function App() {
     : <CreateWalletFlow theme={state.theme} backgroundId={setupProfile.backgroundId} backgroundMotion={setupProfile.backgroundMotion} network={setupProfile.network} onFinish={(wallet, keystore) => finishWalletSetup(setupProfile.id, wallet, keystore)} onExit={() => walletSetup.from === "shell" ? returnToProfile(setupProfile.id) : setWalletSetup({ ...walletSetup, stage: "welcome" })} />;
   if (!activeProfile) return creatingProfile
     ? <Onboarding theme={state.theme} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
-    : <ProfileChooser theme={state.theme} profiles={appState.userProfiles} error={storageError} onSelect={profile => profile.wallets.length ? setActiveProfileId(profile.id) : setWalletSetup({ profileId: profile.id, stage: "welcome" })} onCreate={() => setCreatingProfile(true)}
+    : <ProfileChooser theme={state.theme} profiles={appState.userProfiles} error={storageError} onSelect={profile => setActiveProfileId(profile.id)} onCreate={() => setCreatingProfile(true)}
         onRename={(id, name) => persistState({ ...appState, userProfiles: appState.userProfiles.map(profile => profile.id === id ? { ...profile, name } : profile) })}
         onRemove={async id => { await removeProfileKeystores(id); await persistState({ ...appState, userProfiles: appState.userProfiles.filter(profile => profile.id !== id) }); }} />;
 

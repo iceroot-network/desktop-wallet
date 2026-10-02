@@ -190,12 +190,32 @@ test("offline, Create wallet opens the chooser rather than a phrase that cannot 
   expect(screen.getByRole<HTMLButtonElement>("button", { name: /^Create a wallet/ }).disabled).toBe(true);
 });
 
-test("a profile without a wallet opens the welcome step, whose import leads to the wallet import", async () => {
+test("a profile without a wallet opens in the wallet, not on its welcome step", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
+  mocks.load.mockResolvedValue(emptyState());
   render(<App />);
   fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
-  await screen.findByRole("heading", { name: /Welcome to IceRoot, Empty profile/ });
+  await screen.findByRole("region", { name: "You haven't added a wallet yet" });
+  expect(screen.queryByRole("heading", { name: /Welcome to IceRoot/ })).toBeNull();
+});
+
+/** Creates a profile through onboarding, which ends on its welcome step. */
+async function createProfile(name: string) {
+  const live = (label: RegExp) => screen.getAllByRole("button", { name: label }).find(button => !button.closest("[inert]"))!;
+  fireEvent.click(await screen.findByRole("button", { name: /Create profile/ }));
+  fireEvent.change(await screen.findByLabelText(/^Profile name/), { target: { value: name } });
+  for (const label of [/^Continue/, /^Continue/, /^Review/, /^Create profile/]) {
+    const button = await vi.waitFor(() => { const found = live(label); expect(found).toBeTruthy(); return found; });
+    fireEvent.click(button);
+  }
+}
+
+test("a new profile opens its welcome step, whose import leads to the wallet import", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [] });
+  render(<App />);
+  await createProfile("New profile");
+  await screen.findByRole("heading", { name: /Welcome to IceRoot, New profile/ });
   expect(screen.getByRole("button", { name: /Import an existing wallet/ })).toHaveProperty("disabled", false);
 
   fireEvent.click(screen.getByRole("button", { name: /Import an existing wallet/ }));
@@ -207,7 +227,6 @@ test("a profile without a wallet shows its overview behind an offer to add one",
   mocks.load.mockResolvedValue(emptyState());
   render(<App />);
   fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
-  fireEvent.click(await screen.findByRole("button", { name: "Skip for now, I'll add a wallet later" }));
   const card = within(await screen.findByRole("region", { name: "You haven't added a wallet yet" }));
   expect(card.getByText("Hello, Empty profile.")).toBeTruthy();
   // The offer is made once: the shortcut rail drops its own Create and Import.
@@ -231,7 +250,6 @@ test("Assets without a wallet explains tracking, and a tracked address lifts the
   mocks.load.mockResolvedValue(emptyState());
   render(<App />);
   fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
-  fireEvent.click(await screen.findByRole("button", { name: "Skip for now, I'll add a wallet later" }));
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Assets" }));
   const offer = within(await screen.findByRole("region", { name: "Your assets will appear here" }));
@@ -258,7 +276,6 @@ test("Activity without a wallet offers to add one or to track a wallet's transac
   mocks.load.mockResolvedValue(emptyState());
   render(<App />);
   fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
-  fireEvent.click(await screen.findByRole("button", { name: "Skip for now, I'll add a wallet later" }));
   fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Activity" }));
   const offer = within(await screen.findByRole("region", { name: "Your activity will appear here" }));
   expect(offer.getByText("Hello, Empty profile.")).toBeTruthy();
@@ -275,7 +292,7 @@ test("the inactivity lock stops wallet creation, says so, and saves nothing", as
     mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
     render(<App />);
     fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
-    fireEvent.click(await screen.findByRole("button", { name: /Create a new wallet/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Create a wallet" }));
     await screen.findByRole("heading", { name: /Create a new wallet|Wallet|Recovery phrase/, level: 2 });
     expect(screen.queryByRole("heading", { name: /Welcome to IceRoot, Empty profile/ })).toBeNull();
 
@@ -392,9 +409,9 @@ const PASSWORD = "correct horse battery";
 const emptyState = () => ({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
 const savedWallets = () => mocks.save.mock.calls.flatMap(([state]) => state.userProfiles.flatMap((profile: { wallets: unknown[] }) => profile.wallets));
 
-/** Opens the empty profile's wallet creation and returns the words its backup step shows. */
+/** Opens the empty profile's wallet creation from its overview and returns the words its backup step shows. */
 async function startCreate(): Promise<string[]> {
-  fireEvent.click(await screen.findByRole("button", { name: /Create a new wallet/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Create a wallet" }));
   const grid = await screen.findByRole("list", { name: "Recovery phrase" });
   return within(grid).getAllByRole("listitem").map(item => item.querySelector(".phrase-word")?.textContent ?? "");
 }
@@ -516,7 +533,7 @@ test("clearing all data stops with everything in place when the keystores cannot
   expect(mocks.save.mock.calls.some(([state]) => state.userProfiles.length === 0)).toBe(false);
 });
 
-test("cancelling on the password step returns to the welcome step with nothing written", async () => {
+test("cancelling on the password step returns to the profile with nothing written", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   mocks.load.mockResolvedValue(emptyState());
   render(<App />);
@@ -524,7 +541,7 @@ test("cancelling on the password step returns to the welcome step with nothing w
   const words = await startCreate();
   await reachPassword(words);
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  await screen.findByRole("heading", { name: /Welcome to IceRoot, Empty profile/ });
+  await screen.findByRole("region", { name: "You haven't added a wallet yet" });
 
   expect(await startCreate()).not.toEqual(words);
   expect(stores.save).not.toHaveBeenCalled();
