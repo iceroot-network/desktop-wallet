@@ -157,3 +157,24 @@ test("signs a revocation, and checks the message again when the holder signs", a
   expect(screen.queryByRole("list", { name: "What you sign" })).toBeNull();
   vi.useRealTimers();
 });
+
+test("a refusal at signing time clears the confirmation: the next review asks again", async () => {
+  const { view, message } = await setup();
+  const now = Date.now();
+  render(view());
+  paste(message);
+  fireEvent.click(screen.getByRole("button", { name: "Check the message" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /sign this link/ }));
+
+  // The clock moves back past the issue time: refused at signing, back at the message.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now - 3_600_000);
+  fireEvent.click(screen.getByRole("button", { name: "Sign the link" }));
+  await screen.findByText(/^Do not sign: the issue time is ahead of this computer's clock/);
+  vi.useRealTimers();
+
+  // Checked again once the clock is right: the holder confirms this review anew.
+  fireEvent.click(screen.getByRole("button", { name: "Check the message" }));
+  expect((screen.getByRole("checkbox", { name: /sign this link/ }) as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByRole("button", { name: "Sign the link" }) as HTMLButtonElement).disabled).toBe(true);
+});

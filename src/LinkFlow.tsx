@@ -73,7 +73,8 @@ export function LinkFlow(props: WalletPageProps & { profileId: string; selected:
 
   function runCheck() {
     if (!wallet) return;
-    setError("");
+    // Each review is confirmed on its own: a confirmation never carries over to the next one.
+    setError(""); setConfirmed(false);
     setCheck(checkLink(net, message, wallet));
   }
 
@@ -83,7 +84,7 @@ export function LinkFlow(props: WalletPageProps & { profileId: string; selected:
     try {
       // The clock and the selection may have moved since the review: check again first.
       const again = checkLink(net, message, wallet);
-      if (!again.ok) { setCheck(again); return; }
+      if (!again.ok) { setCheck(again); setConfirmed(false); return; }
       let account: Account;
       try {
         const place = { index: wallet.index ?? 0, address: wallet.address };
