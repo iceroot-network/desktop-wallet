@@ -287,7 +287,8 @@ export default function App() {
   function toggleSidebarLabels() { setNavHint(null); setSidebarLabels(!sidebarLabels); writePreference(sidebarLabelsKey, !sidebarLabels); }
   function toggleDevMode() { setDevMode(!devMode); writePreference(devModeKey, !devMode); }
   function navigate(next: Page) { setNavHint(null); setBackgroundPreview(null); setAction(null); setPage(next); setSidebarOpen(false); setWalletMenu(false); setNetworkMenu(false); }
-  function openSetup(initial: SetupStep = "choose") { setWalletMenu(false); setAction({ kind: "setup", initial }); }
+  // Offline, setup opens at its chooser, which says why its options wait for the network.
+  function openSetup(initial: SetupStep = "choose") { setWalletMenu(false); setAction({ kind: "setup", initial: net ? initial : "choose" }); }
   function openContact(contact?: Contact) { if (!net) { setToast("Connect to the devnet first"); return; } setAction({ kind: "contact", contact }); }
   async function persistState(next: AppState) {
     setPersisting(true);

@@ -42,15 +42,13 @@ function confirmPositions(words: number): number[] {
  * connected network.
  */
 export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network | null; action: WalletAction; onSave: (change: WalletChange) => Promise<void>; onExit: () => void }) {
-  // Without a network nothing can be saved, so setup starts at the chooser and no phrase is made.
-  const initial: SetupStep = action.kind === "setup" && net ? action.initial : "choose";
-  const [step, setStep] = useState(action.kind === "setup" && initial !== "choose" ? 1 : 0);
-  const [mode, setMode] = useState<SetupStep>(initial);
+  const [step, setStep] = useState(action.kind === "setup" && action.initial !== "choose" ? 1 : 0);
+  const [mode, setMode] = useState<SetupStep>(action.kind === "setup" ? action.initial : "choose");
   const [name, setName] = useState(action.kind === "contact" ? action.contact?.name ?? "" : action.kind === "renameWallet" ? action.wallet.name : "");
   const [address, setAddress] = useState(action.kind === "contact" ? action.contact?.address ?? "" : "");
   const [note, setNote] = useState(action.kind === "contact" ? action.contact?.note ?? "" : "");
   // A new phrase for "create"; the typed phrase for "import". Cleared once the wallet is saved.
-  const [phrase, setPhrase] = useState(() => initial === "create" ? newPhrase() : "");
+  const [phrase, setPhrase] = useState(() => action.kind === "setup" && action.initial === "create" ? newPhrase() : "");
   const [positions, setPositions] = useState(() => confirmPositions(24));
   const [index, setIndex] = useState(0);
   const [backedUp, setBackedUp] = useState(false);

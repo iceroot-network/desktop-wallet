@@ -89,6 +89,17 @@ test("a failed connection reads as offline, with its error on the connection pag
   expect(fact("Last error")).toContain("The network is unavailable. Try again in a moment.");
 });
 
+test("offline, Create wallet opens the chooser rather than a phrase that cannot be saved", async () => {
+  mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByRole("button", { name: /^Connection status: ?Offline$/ });
+  fireEvent.click(screen.getByRole("button", { name: "Create wallet" }));
+  expect((await screen.findByText(/Connect to the network to add a wallet/)).closest("[role=status]")).toBeTruthy();
+  expect(screen.queryByRole("list", { name: "Recovery phrase" })).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /^Create a wallet/ }).disabled).toBe(true);
+});
+
 test("a profile without a wallet opens the welcome step, whose import leads to the wallet import", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });

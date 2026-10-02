@@ -79,13 +79,20 @@ test("watches only an address of the connected network", async () => {
   expect(onSave.mock.calls[0][0]).toMatchObject({ kind: "addWallet", wallet: { kind: "watch", address } });
 });
 
-test("without a network, every setup entry opens the chooser with nothing that can be saved", () => {
-  for (const initial of ["choose", "create", "import", "watch"] as const) {
-    render(<WalletActionFlow action={{ kind: "setup", initial }} net={null} onSave={async () => {}} onExit={() => {}} />);
-    // No recovery phrase is shown that could not be saved.
-    expect(screen.queryByRole("list", { name: "Recovery phrase" })).toBeNull();
-    expect(screen.getByRole("status").textContent).toMatch(/connect/i);
-    for (const name of [/^Create a wallet/, /^Import a wallet/, /^Watch an address/]) expect(screen.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true);
-    cleanup();
-  }
+test("without a network, the chooser says why and its options wait for the connection", async () => {
+  const { net } = await recordedNetwork();
+  const options = [/^Create a wallet/, /^Import a wallet/, /^Watch an address/];
+  const flow = (current: typeof net | null) => <WalletActionFlow action={{ kind: "setup", initial: "choose" }} net={current} onSave={async () => {}} onExit={() => {}} />;
+  const { rerender } = render(flow(null));
+  expect(screen.getByRole("status").textContent).toMatch(/connect/i);
+  for (const name of options) expect(screen.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true);
+
+  rerender(flow(net));
+  expect(screen.queryByRole("status")).toBeNull();
+  for (const name of options) expect(screen.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(false);
+});
+
+test("a step opened while the network connects stays open", () => {
+  render(<WalletActionFlow action={{ kind: "setup", initial: "import" }} net={null} onSave={async () => {}} onExit={() => {}} />);
+  expect(screen.getByLabelText(/^Recovery phrase/)).toBeTruthy();
 });
