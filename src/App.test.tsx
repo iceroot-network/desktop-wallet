@@ -119,6 +119,40 @@ test("offline, Receive shows no saved address of a tracked wallet", async () => 
   expect(screen.queryByRole("button", { name: "Copy saved reference" })).toBeNull();
 });
 
+test("a tracked address alone shows Send and Receive nowhere: overview, wallet band, offline overview", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  await screen.findByText("TOTAL PORTFOLIO");
+  expect(screen.queryAllByRole("button", { name: /^(Send|Receive)$/ })).toEqual([]);
+
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
+  await screen.findByRole("button", { name: "Remove wallet" });
+  expect(screen.queryAllByRole("button", { name: /^(Send|Receive)$/ })).toEqual([]);
+  cleanup();
+
+  mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByRole("button", { name: /^Connection status: ?Offline$/ });
+  await screen.findByText("TOTAL PORTFOLIO");
+  expect(screen.queryAllByRole("button", { name: /^(Send|Receive)$/ })).toEqual([]);
+});
+
+test("even in dev mode, a tracked address alone shows neither Accounts nor Staking", async () => {
+  window.localStorage.setItem("iceroot.wallet.preview.dev-mode", "1");
+  try {
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    const nav = within(await screen.findByRole("navigation", { name: "Main navigation" }));
+    expect(nav.getByRole("button", { name: "Multisig" })).toBeTruthy();
+    for (const name of ["Accounts", "Staking"]) expect(nav.queryByRole("button", { name })).toBeNull();
+  } finally { window.localStorage.clear(); markReminded(); }
+});
+
 test("dev mode lists the planned Accounts page in the Wallet section", async () => {
   window.localStorage.setItem("iceroot.wallet.preview.dev-mode", "1");
   try {
