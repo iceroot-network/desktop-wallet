@@ -83,6 +83,23 @@ test("Receive names the wallet it shows, copies that address, and keeps its pick
     expect(writeText).toHaveBeenCalledWith(first);
     cleanup();
 
+    // A tracked selection beside two held wallets: the card falls back to the first held wallet, and
+    // the picker, the name, the address and the copy all agree on it. The recording holds two
+    // addresses, so the tracked entry is a read wallet given the second one under another id.
+    const pair: WalletReference[] = [{ id: "a", name: "First", kind: "phrase", address: first, index: 0, createdAt: "2026-01-01" }, { id: "b", name: "Second", kind: "phrase", address: second, index: 1, createdAt: "2026-01-01" }];
+    const read = await loadWalletData(net, pair);
+    const [readFirst, readSecond] = read.wallets;
+    const mixed = { ...read, wallets: [{ ...readSecond, ref: { id: "tracked", name: "Tracked", address: second } }, readFirst, readSecond] };
+    render(<WalletReceive net={net} data={mixed} selectedWalletId="tracked" onSelectWallet={() => {}} heldIds={new Set(["a", "b"])} />);
+    expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("a");
+    expect(screen.getByText("First", { selector: "strong" })).toBeTruthy();
+    expect(screen.getByText(first)).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "Tracked" })).toBeNull();
+    writeText.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Copy address" }));
+    expect(writeText).toHaveBeenCalledWith(first);
+    cleanup();
+
     // Two held wallets: the picker's value is the wallet whose address is shown.
     const bothHeld: WalletReference[] = [{ id: "a", name: "First", kind: "phrase", address: first, index: 0, createdAt: "2026-01-01" }, { id: "b", name: "Second", kind: "phrase", address: second, index: 1, createdAt: "2026-01-01" }];
     const held = await loadWalletData(net, bothHeld);
