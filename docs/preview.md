@@ -25,6 +25,6 @@ This release connects to a devnet through the IceRoot TypeScript SDK. Every figu
 - **Planned sidebar features** show only in Dev mode, disabled, until they have pages: Accounts (more addresses from one recovery phrase), Multisig, Staking, Peers and Notifications. Accounts and Staking, like Send and Receive, also need a wallet from a recovery phrase.
 - **Stalled** means that no new block arrived for three block times while the node still answers. The protocol's own stall, on missing finality, waits for a devnet with finality.
 
-The native HTTP permission reaches only the local devnet relay, `http://127.0.0.1:6003/api`. Another relay, such as a hosted devnet endpoint, is added to the permission in `src-tauri/capabilities/main.json` and to the accepted network settings in `src/network.ts`, `src/storage.ts` and `src-tauri/src/lib.rs`. The WebAssembly content security policy needs a check on the oldest supported macOS WebKit before a native release.
+The native HTTP permission reaches only the local devnet relay, `http://127.0.0.1:6003/api`. Another relay, such as a hosted devnet endpoint, is added to the permission in `src-tauri/capabilities/main.json` and to the accepted network settings in `src/network.ts`, `src/storage.ts` and `src-tauri/src/lib.rs`. The native opener permission opens only the address `https://iceroot.com/`, in the default browser. The WebAssembly content security policy needs a check on the oldest supported macOS WebKit before a native release.
 
 [Back to the desktop wallet](../README.md)
