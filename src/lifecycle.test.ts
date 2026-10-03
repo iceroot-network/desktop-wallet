@@ -9,13 +9,14 @@ import { loadWalletData, type WalletData } from "./walletData";
 import { RELAY, blockEvent, recordedAddresses, recordedNetwork, replayTransport, switchableNetwork } from "./test/replay";
 
 // `openNetwork` connects through the page's fetch; here it connects to the recorded devnet, after
-// throwing each of `failures` in turn. `calls` counts the connects.
+// throwing each of `failures` in turn. A promise among them is awaited first, so a connect can be
+// held open and fail later with what the promise rejects with. `calls` counts the connects.
 const opened = vi.hoisted(() => ({ net: undefined as unknown, failures: [] as unknown[], calls: 0 }));
 vi.mock("./network", async original => ({
   ...await original<typeof import("./network")>(),
   openNetwork: async () => {
     opened.calls += 1;
-    if (opened.failures.length > 0) throw opened.failures.shift();
+    if (opened.failures.length > 0) throw await opened.failures.shift();
     return { net: opened.net, nethash: (opened.net as Network).chain.nethash };
   },
 }));
@@ -117,6 +118,18 @@ test("reports and pins nothing, and connects no more, once stopped", async () =>
   expect(opened.calls).toBe(2);
   expect(pin).not.toHaveBeenCalled();
   expect(onConnected).not.toHaveBeenCalled();
+
+  // Stopped while a connect runs that then fails: nothing is reported, and no connect follows.
+  let fail!: (error: unknown) => void;
+  opened.failures.push(new Promise((_resolve, reject) => { fail = reject; }));
+  const stopFailing = keepConnecting(defaultNetwork, pin, { onConnected, onFailed });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(opened.calls).toBe(3);
+  stopFailing();
+  fail(new NodeUnavailable("no relay answered"));
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(opened.calls).toBe(3);
+  expect(onFailed).toHaveBeenCalledTimes(1);
 });
 
 test("waits 2 s, doubling up to 30 s, at least as long as a rate-limited relay asked, and never retries another chain", () => {
