@@ -231,6 +231,16 @@ test("a connect that fails for another reason keeps its own sentence and says th
   } finally { vi.useRealTimers(); }
 });
 
+test.each(["Is the disk full?", "The disk is full!"])("a failure's sentence that ends with its own mark gets no period before the wallet keeps trying: %s", async sentence => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  // An Error's message is the failure's sentence as it is (network.ts, `errorText`).
+  mocks.save.mockRejectedValueOnce(new Error(sentence));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  const banner = (await screen.findByText(`${sentence} The wallet keeps trying.`)).closest<HTMLElement>("[role=alert]")!;
+  expect(within(banner).queryByRole("button")).toBeNull();
+});
+
 test("a live connection whose node comes back serving another chain is dropped, every key released, and the holder asked", async () => {
   const { net: live, node, served } = await switchableNetwork();
   // The block watch, driven here with the events the SDK reports; `unwatch` ends each one.
