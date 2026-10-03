@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Onboarding } from "./ProfileScreens";
 // The website capability as text, through Vite's `?raw` import, to check each link lies in its scope.
 import websiteText from "../src-tauri/capabilities/website.json?raw";
@@ -116,6 +116,34 @@ test("when the browser cannot be opened, the line is followed by the address to 
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toBe(`Could not open your browser. Visit ${WEBSITE} to read it.`);
   expect(terms.closest("p")!.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test("a later open that reaches the browser takes the failure away", async () => {
+  bridge.native = true;
+  bridge.openUrl.mockRejectedValueOnce(new Error("not allowed"));
+  renderFirstStep();
+  const [terms, privacy] = consentLinks();
+  fireEvent.click(terms);
+  await screen.findByRole("alert");
+  fireEvent.click(privacy);
+  await act(async () => {});
+  expect(bridge.openUrl).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("each failed open is shown as a new alert", async () => {
+  bridge.native = true;
+  bridge.openUrl.mockRejectedValue(new Error("not allowed"));
+  renderFirstStep();
+  const [terms, privacy] = consentLinks();
+  fireEvent.click(terms);
+  const first = await screen.findByRole("alert");
+  // The new attempt takes the earlier failure away at once, so its own failure is announced again.
+  fireEvent.click(privacy);
+  expect(screen.queryByRole("alert")).toBeNull();
+  const second = await screen.findByRole("alert");
+  expect(second).not.toBe(first);
+  expect(second.textContent).toBe(`Could not open your browser. Visit ${WEBSITE} to read it.`);
 });
 
 test("the links are underlined in the accent text colour, keep it on hover and show a focus ring", () => {

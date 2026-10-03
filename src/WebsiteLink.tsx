@@ -17,12 +17,15 @@ export const PRIVACY_NOTICE_URL = "https://iceroot.com/";
  * one. The link's context menu and dragging are off there too, since the webview's own menu or a
  * drop of the link inside the page could load it in the wallet window. In the browser preview the
  * link's own `target="_blank"` opens a tab. A hidden suffix tells screen readers where it opens.
+ * `onOpen` runs as a click hands the address over, before its outcome is known, so an earlier
+ * failure can be taken away; `onError` runs with the address when that open fails.
  */
-export function WebsiteLink({ href, onError, children }: { href: string; onError: (url: string) => void; children: ReactNode }) {
+export function WebsiteLink({ href, onOpen, onError, children }: { href: string; onOpen: () => void; onError: (url: string) => void; children: ReactNode }) {
   const desktop = isTauri();
   function open(event: MouseEvent<HTMLAnchorElement>) {
     if (!desktop) return;
     event.preventDefault();
+    onOpen();
     openUrl(href).catch(() => onError(href));
   }
   return <a href={href} target="_blank" rel="noopener noreferrer" draggable={desktop ? false : undefined}

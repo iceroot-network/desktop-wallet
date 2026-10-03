@@ -117,6 +117,7 @@ export function Onboarding({ theme, onFinish, onBack }: { theme: "light" | "dark
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const showOpenError = (url: string) => setError(`Could not open your browser. Visit ${url} to read it.`);
+  const clearOpenError = () => setError("");
 
   function changeStep(next: number) { if (!busy) { setError(""); setStep(next); } }
   function advance(event: FormEvent) { event.preventDefault(); if (profileName.trim()) changeStep(1); }
@@ -140,7 +141,7 @@ export function Onboarding({ theme, onFinish, onBack }: { theme: "light" | "dark
           <p className="profile-flow-lead">Your profile name stays on this device.</p>
           <label className="field"><span>Profile name</span><input required maxLength={80} value={profileName} onChange={event => setProfileName(event.target.value)} placeholder="e.g. Alex" autoComplete="off" /></label>
           <div className="profile-flow-actions"><button className="button button-ghost" type="button" onClick={onBack}><ArrowLeft size={16} /> Profiles</button><button className="button button-primary" type="submit" disabled={!profileName.trim()}>Continue <ArrowRight size={16} /></button></div>
-          <p className="profile-consent">By continuing, you agree to IceRoot's <WebsiteLink href={TERMS_OF_USE_URL} onError={showOpenError}>Terms of Use</WebsiteLink> and <WebsiteLink href={PRIVACY_NOTICE_URL} onError={showOpenError}>Privacy Notice</WebsiteLink>.</p>
+          <p className="profile-consent">By continuing, you agree to IceRoot's <WebsiteLink href={TERMS_OF_USE_URL} onOpen={clearOpenError} onError={showOpenError}>Terms of Use</WebsiteLink> and <WebsiteLink href={PRIVACY_NOTICE_URL} onOpen={clearOpenError} onError={showOpenError}>Privacy Notice</WebsiteLink>.</p>
           {error && <p className="onboarding-error" role="alert">{error}</p>}
         </form>}
         {step === 1 && <>
