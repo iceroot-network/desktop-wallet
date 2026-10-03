@@ -649,6 +649,14 @@ export default function App() {
 }
 
 /**
+ * `text` with a final period when it ends with none of ".", "!" or "?", as many SDK failures
+ * worded "<fallback>: <message>" do (network.ts, `errorText`), so a sentence can follow it.
+ */
+function endSentence(text: string): string {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
+/**
  * A connection error, or a devnet whose chain identity changed. While the wallet recovers by itself
  * (`recovery`: a failed connect is followed by another, and a failed read on a live connection by
  * an identity check and a read), the banner offers no Retry: "node" says the wallet is not
@@ -659,14 +667,6 @@ export default function App() {
  * no value; on a network with real funds a changed identity means a wrong or hostile relay, never a
  * reset.
  */
-/**
- * `text` with a final period when it ends with none of ".", "!" or "?", as many SDK failures
- * worded "<fallback>: <message>" do (network.ts, `errorText`), so a sentence can follow it.
- */
-function endSentence(text: string): string {
-  return /[.!?]$/.test(text) ? text : `${text}.`;
-}
-
 function IdentityBanner({ error, recovery, change, confirming, onRetry, onReview, onKeep, onPin }: { error: string; recovery: "node" | "other" | null; change: { pinned: string; served: string } | null; confirming: boolean; onRetry: () => void; onReview: () => void; onKeep: () => void; onPin: (served: string) => void }) {
   if (!change && recovery === "node") return <div className="error-banner" role="alert"><div>
     <p><strong>Not connected</strong></p>
