@@ -89,26 +89,35 @@ test("a node that does not answer shows Not connected without a Retry, never a b
 test("the banner and the Offline chip stay as they are while the wallet tries again, and each wait is longer", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
-    mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
+    // The second connect waits as long as the node leaves it waiting; the others fail at once.
+    let failSecond!: (error: unknown) => void;
+    mocks.open.mockRejectedValueOnce(new NodeUnavailable("no relay answered"))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { failSecond = reject; }))
+      .mockRejectedValue(new NodeUnavailable("no relay answered"));
     render(<App />);
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
     const banner = (await screen.findByText(NOT_CONNECTED)).closest<HTMLElement>("[role=alert]")!;
     const text = banner.textContent;
-    // 2 s after the first failure, the second connect.
-    await vi.advanceTimersByTimeAsync(2_500);
+    // The same element with the same text, and the Offline chip: nothing new for a screen reader
+    // to announce, and no flicker.
+    const unchanged = () => {
+      expect(screen.getByText(NOT_CONNECTED).closest("[role=alert]")).toBe(banner);
+      expect(banner.textContent).toBe(text);
+      expect(screen.getByRole("button", { name: /^Connection status: ?Offline$/ })).toBeTruthy();
+    };
+    // 2 s after the first failure, the second connect, checked while it runs and once it fails.
+    // Inside act, every update the timers cause is rendered before the checks.
+    await act(() => vi.advanceTimersByTimeAsync(2_500));
     expect(mocks.open).toHaveBeenCalledTimes(2);
-    // The same element with the same text: nothing new for a screen reader to announce.
-    expect(screen.getByText(NOT_CONNECTED).closest("[role=alert]")).toBe(banner);
-    expect(banner.textContent).toBe(text);
-    expect(screen.getByRole("button", { name: /^Connection status: ?Offline$/ })).toBeTruthy();
+    unchanged();
+    await act(async () => failSecond(new NodeUnavailable("no relay answered")));
+    unchanged();
     // 4 s after the second failure, the third.
-    await vi.advanceTimersByTimeAsync(2_000);
+    await act(() => vi.advanceTimersByTimeAsync(3_500));
     expect(mocks.open).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(2_000);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
     expect(mocks.open).toHaveBeenCalledTimes(3);
-    expect(screen.getByText(NOT_CONNECTED).closest("[role=alert]")).toBe(banner);
-    expect(banner.textContent).toBe(text);
-    expect(screen.getByRole("button", { name: /^Connection status: ?Offline$/ })).toBeTruthy();
+    unchanged();
   } finally { vi.useRealTimers(); }
 });
 
