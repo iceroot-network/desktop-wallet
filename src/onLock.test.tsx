@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
-import { askedOnLock, useOnLock, type OnLock } from "./onLock";
+import { askedOnLock, subscribeOnLock, useOnLock, type OnLock } from "./onLock";
 
 afterEach(cleanup);
 
@@ -22,4 +22,18 @@ test("a flow asks the lock while it is mounted, and a step that ends after it un
   result.current("keep");
   expect(askedOnLock("close")).toBe(false);
   expect(askedOnLock("keep")).toBe(false);
+});
+
+test("a listener hears each change of what a flow asks, and nothing once it stopped", () => {
+  const heard: boolean[] = [];
+  const stop = subscribeOnLock(() => heard.push(askedOnLock("keep")));
+  const { result, unmount } = renderHook(() => useOnLock("close"));
+  result.current("keep");
+  // Asking again what is already asked is no change.
+  result.current("keep");
+  unmount();
+  expect(heard).toEqual([false, true, false]);
+  stop();
+  renderHook(() => useOnLock("keep"));
+  expect(heard).toHaveLength(3);
 });

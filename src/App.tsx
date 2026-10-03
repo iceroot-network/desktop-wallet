@@ -31,7 +31,7 @@ import { ConnectionDetails, ConnectionRow, ConnectionStatesGuide } from "./Conne
 import { HeadingNetworkButton, NetworkOptions, networkName } from "./NetworkMenu";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
 import { createConnection } from "./connection";
-import { askedOnLock } from "./onLock";
+import { askedOnLock, subscribeOnLock } from "./onLock";
 import { SendFlow } from "./SendFlow";
 import { LinkFlow } from "./LinkFlow";
 import { WalletActionFlow } from "./WalletFlows";
@@ -110,6 +110,8 @@ const titles: Record<Page, { title: string; sub: string }> = {
 };
 
 function uid(): string { return crypto.randomUUID(); }
+/** Whether an open flow submitted a transaction or signed a record (onLock.ts). */
+const flowKeptNow = () => askedOnLock("keep");
 /** How each kind of wallet reference is labelled. */
 const KIND_LABEL: Record<WalletReference["kind"], string> = { phrase: "Wallet", watch: "Tracked", workspace: "Preview entry, no key" };
 function initials(value: string): string {
@@ -145,6 +147,10 @@ export default function App() {
   // succeeds (lifecycle.ts, `identityChecked`): the node may have come back serving another chain,
   // so nothing reads from or signs through the connection meanwhile (`checkedNet`).
   const [identityPending, setIdentityPending] = useState(false);
+  // Whether the open flow submitted a transaction or signed a record, and the last connection whose
+  // identity was checked, with its data: such a flow keeps them while the gate is closed (`flowNet`).
+  const flowKept = useSyncExternalStore(subscribeOnLock, flowKeptNow);
+  const lastChecked = useRef<{ net: Network; data: WalletData | null } | null>(null);
   const [voteWarnings, setVoteWarnings] = useState<{ walletId: string; text: string }[]>([]);
   const [retry, setRetry] = useState(0);
   const [backgroundPreview, setBackgroundPreview] = useState<{ backgroundId: string; backgroundMotion: boolean } | null>(null);
@@ -532,7 +538,16 @@ export default function App() {
   // The connection as the pages that read from it or sign through it get it: none while a failed
   // read waits for its identity check, so they close and return once the check passes.
   const checkedNet = identityPending ? null : net;
-  const walletProps = checkedNet && data ? { net: checkedNet, data, selectedWalletId: selected?.id ?? "", onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })), hideBalances: state.hideBalances, heldIds: new Set(state.profiles.filter(profile => profile.kind === "phrase").map(profile => profile.id)) } : null;
+  if (checkedNet) lastChecked.current = { net: checkedNet, data };
+  const pageProps = (pageNet: Network, pageData: WalletData) => ({ net: pageNet, data: pageData, selectedWalletId: selected?.id ?? "", onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })), hideBalances: state.hideBalances, heldIds: new Set(state.profiles.filter(profile => profile.kind === "phrase").map(profile => profile.id)) });
+  const walletProps = checkedNet && data ? pageProps(checkedNet, data) : null;
+  // Except a flow that submitted a transaction or signed a record: it keeps its screen, on the last
+  // checked connection and data, also once a check found another chain and the connection was
+  // dropped. Nothing is signed or built through that connection meanwhile, and an outcome read
+  // meanwhile shows only once a check passes (TransactionFlow.tsx). Leaving it closes it.
+  const kept = flowKept ? lastChecked.current : null;
+  const flowNet = checkedNet ?? kept?.net ?? null;
+  const flowProps = walletProps ?? (kept?.data ? pageProps(kept.net, kept.data) : null);
   const labelsShown = sidebarLabels && !compactWindow;
   // A profile without any wallet sees its pages behind a card that offers to add one.
   const withoutWallets = state.profiles.length === 0;
@@ -615,11 +630,11 @@ export default function App() {
           {page === "wallets" && <Wallets data={data} net={checkedNet} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => setAction({ kind: "removeWallet", wallet })} onNavigate={navigate} />}
           {page === "assets" && noWallet(walletProps ? <WalletAssets {...walletProps} /> : <Assets />, assetsCopy)}
           {page === "activity" && noWallet(walletProps ? <WalletActivity {...walletProps} /> : <ActivityPage />, activityCopy)}
-          {page === "send" && checkedNet && <SendFlow key={selected?.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={checkedNet} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />}
+          {page === "send" && flowNet && <SendFlow key={selected?.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />}
           {page === "receive" && (walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} onSetup={openSetup} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
-          {page === "governance" && walletProps && <WalletGovernance key={selected?.id} {...walletProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
-          {page === "link" && walletProps && <LinkFlow key={selected?.id} {...walletProps} profileId={activeProfile.id} selected={selected} onExit={() => navigate("overview")} />}
+          {page === "governance" && flowProps && <WalletGovernance key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
+          {page === "link" && flowProps && <LinkFlow key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onExit={() => navigate("overview")} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} />}
           {page === "settings" && <Settings state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile} />}
         </>}

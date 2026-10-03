@@ -362,7 +362,7 @@ test("a devnet reset at a lower height is caught without a new block: the connec
   } finally { lockAll(); vi.useRealTimers(); }
 });
 
-test("a read after a confirmed transfer that fails clears without a new block once the node is back, and Send returns", async () => {
+test("a read after a confirmed transfer that fails keeps the result on screen, and clears without a new block once the node is back", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     const phrase = Mnemonic.generate();
@@ -382,12 +382,135 @@ test("a read after a confirmed transfer that fails clears without a new block on
     fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
     await screen.findByText(NOT_CONNECTED);
     expect(screen.queryByRole("button", { name: "Review transaction" })).toBeNull();
+    // The result stays on screen while the identity check waits.
+    expect(screen.getByText(/^Confirmed in block \d+\./)).toBeTruthy();
 
     node.state = "up";
     await act(() => vi.advanceTimersByTimeAsync(2_500));
+    await vi.waitFor(() => expect(screen.queryByText(NOT_CONNECTED)).toBeNull());
+    expect(screen.getByText(/^Confirmed in block \d+\./)).toBeTruthy();
+    // Once the holder leaves the result, Send opens again.
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Send" }));
     await screen.findByRole("button", { name: "Review transaction" });
-    expect(screen.queryByText(NOT_CONNECTED)).toBeNull();
   } finally { lockAll(); vi.useRealTimers(); }
+});
+
+/**
+ * Opens the profile of `loadSender` on a node that can go down or be reset, with the block watch
+ * driven by the test, and submits a transfer. Its wait for a block goes on once the test calls
+ * `include`, and `found` tells whether that wait found it.
+ */
+async function submitOnSwitchableNode() {
+  const phrase = Mnemonic.generate();
+  loadSender(phrase);
+  const switchable = await switchableNetwork();
+  const { net: live } = switchable;
+  let handler: ((event: WatchEvent) => void) | undefined;
+  vi.spyOn(live, "watch").mockImplementation((_filter, next) => { handler = next; return () => {}; });
+  let include!: () => void;
+  const included = new Promise<void>(resolve => { include = resolve; });
+  let found = false;
+  const wait = live.transactions.wait.bind(live.transactions);
+  const waiting = vi.spyOn(live.transactions, "wait").mockImplementation(async (id, options) => { await included; const outcome = await wait(id, options); found = true; return outcome; });
+  mocks.open.mockResolvedValue({ net: live, nethash: live.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  await vi.waitFor(() => expect(handler).toBeDefined());
+  openNewWallet(live, "sender", phrase, { index: 0 });
+  await reviewTransfer();
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
+  await vi.waitFor(() => expect(waiting).toHaveBeenCalled());
+  // The Details step's pane, which showed its own status, folds away.
+  await act(() => new Promise(resolve => setTimeout(resolve, 500)));
+  return { ...switchable, include, found: () => found, report: (event: WatchEvent) => act(() => handler!(event)) };
+}
+
+test("a failed read while a submitted transfer waits for its block keeps the wait on screen, and the result shows once the identity check passes", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const { net: live, node, report, include, found } = await submitOnSwitchableNode();
+    node.state = "down";
+    report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
+    await screen.findByText(NOT_CONNECTED);
+    expect(screen.getByText("Working with the network…")).toBeTruthy();
+
+    // The node answers again, and the transfer is found in its block while every identity check
+    // still fails.
+    const checks = vi.spyOn(live.node, "configuration").mockRejectedValue(new NodeUnavailable("no relay answered"));
+    node.state = "up";
+    include();
+    await vi.waitFor(() => expect(found()).toBe(true));
+    await act(async () => {});
+    expect(screen.queryByText(/^Confirmed in block/)).toBeNull();
+    expect(screen.getByText("Working with the network…")).toBeTruthy();
+
+    // The next check passes: it comes at most 30 s after the last one.
+    checks.mockRestore();
+    await act(() => vi.advanceTimersByTimeAsync(31_000));
+    await screen.findByText(/^Confirmed in block \d+\./);
+    await vi.waitFor(() => expect(screen.queryByText(NOT_CONNECTED)).toBeNull());
+  } finally { lockAll(); vi.useRealTimers(); }
+});
+
+test("a submitted transfer whose identity check finds another chain shows no result, says to check the history, and builds nothing more", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const { net: live, node, report, include, found, requests } = await submitOnSwitchableNode();
+    node.state = "down";
+    report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
+    await screen.findByText(NOT_CONNECTED);
+    const checks = vi.spyOn(live.node, "configuration").mockRejectedValue(new NodeUnavailable("no relay answered"));
+    node.state = "up";
+    include();
+    await vi.waitFor(() => expect(found()).toBe(true));
+
+    // The node serves a reset devnet by the time a check gets an answer.
+    node.state = "reset";
+    checks.mockRestore();
+    await act(() => vi.advanceTimersByTimeAsync(31_000));
+    await screen.findByText("The devnet identity changed: the node now serves another chain.");
+    expect(await screen.findByText("The devnet was reset: it now has another identity. Check the history before sending it again.")).toBeTruthy();
+    expect(screen.queryByText(/^Confirmed in block/)).toBeNull();
+    expect(anyOpen()).toBe(false);
+
+    // Leaving that screen closes Send, and nothing is built through the dropped connection.
+    const before = requests.length;
+    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+    await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+    expect(requests.length).toBe(before);
+    expect(screen.queryByText("Send a transfer")).toBeNull();
+  } finally { lockAll(); vi.useRealTimers(); }
+});
+
+test("a signed link record stays on screen while a failed read waits for its identity check", async () => {
+  const phrase = Mnemonic.generate();
+  const { publicKey } = loadSender(phrase);
+  const message = Link.build({ githubId: 9999999001, publicKey, issuedAt: new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000) }, net);
+  const { net: live, node } = await switchableNetwork();
+  let handler: ((event: WatchEvent) => void) | undefined;
+  vi.spyOn(live, "watch").mockImplementation((_filter, next) => { handler = next; return () => {}; });
+  mocks.open.mockResolvedValue({ net: live, nethash: live.chain.nethash });
+  try {
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+    await vi.waitFor(() => expect(handler).toBeDefined());
+    openNewWallet(live, "sender", phrase, { index: 0 });
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Account link" }));
+    fireEvent.change(await screen.findByLabelText("Link message"), { target: { value: message } });
+    fireEvent.click(screen.getByRole("button", { name: "Check the message" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /I read every line, and I want to sign this link\./ }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign the link" }));
+    const record = (await screen.findByLabelText("Signed record")).textContent;
+
+    node.state = "down";
+    const failure = await live.refresh().catch((error: unknown) => error);
+    act(() => handler!({ type: "error", error: failure }));
+    await screen.findByText(NOT_CONNECTED);
+    expect(screen.getByLabelText("Signed record").textContent).toBe(record);
+  } finally { lockAll(); }
 });
 
 /** The value of one fact on the Connection page. */

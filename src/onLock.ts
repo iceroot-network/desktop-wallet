@@ -1,6 +1,7 @@
 // What the open flows ask of the inactivity lock (lifecycle.ts, step 4) beyond the keys it releases.
 // Desktop only: App.tsx reads it when the lock runs. The lock releases every key whatever a flow
-// asks; a flow asks only what happens to its screen.
+// asks; a flow asks only what happens to its screen. App.tsx also follows "keep"
+// (`subscribeOnLock`): such a screen stays while a failed read waits for its identity check.
 
 import { useLayoutEffect, useRef } from "react";
 
@@ -16,11 +17,18 @@ import { useLayoutEffect, useRef } from "react";
 export type OnLock = "close" | "keep";
 
 const asked = new Map<object, OnLock>();
+const listeners = new Set<() => void>();
 
 /** Whether an open flow asks the lock for `onLock` now. */
 export function askedOnLock(onLock: OnLock): boolean {
   for (const value of asked.values()) if (value === onLock) return true;
   return false;
+}
+
+/** Calls `listener` after every change of what the open flows ask; returns the function that stops it. */
+export function subscribeOnLock(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
 }
 
 /**
@@ -35,7 +43,11 @@ export function useOnLock(onLock: OnLock | null): (now: OnLock | null) => void {
   const owner = useRef({}).current;
   // True from the layout effect until its cleanup.
   const mounted = useRef(false);
-  const set = (now: OnLock | null) => { if (now && mounted.current) asked.set(owner, now); else asked.delete(owner); };
+  const set = (now: OnLock | null) => {
+    const before = asked.get(owner);
+    if (now && mounted.current) asked.set(owner, now); else asked.delete(owner);
+    if (asked.get(owner) !== before) for (const listener of listeners) listener();
+  };
   useLayoutEffect(() => {
     mounted.current = true;
     set(onLock);

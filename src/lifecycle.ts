@@ -9,8 +9,9 @@
 //   2. `followWallets`: read the wallets now, after every new block and on `refresh`, delivering
 //      only the newest read (`newestOnly`), so a slow answer for an earlier block never replaces a
 //      newer one. After a failed read or poll, `readWallets` checks the chain identity again
-//      before an answer is used, and `identityChecked` is false until it did. `followWallets`
-//      makes that check by itself, without waiting for a block, and reads again once it passes.
+//      before an answer is used, and `identityChecked` is false until it did; `identitySettled`
+//      waits for it. `followWallets` makes that check by itself, without waiting for a block, and
+//      reads again once it passes.
 //   3. `checkKeptSelections`: once per connection, report the picks of each kept vote selection
 //      that no longer meet their criteria. Nothing is recast.
 //   4. `startInactivityLock`: release every key after a period without input, and when the page
@@ -24,7 +25,7 @@
 
 import { IceRootError, type Network } from "@iceroot-network/sdk";
 import { anyOpen, lockAll } from "./keys";
-import { errorText, openNetwork, type NetworkSetting } from "./network";
+import { errorText, isNetworkChanged, openNetwork, type NetworkSetting } from "./network";
 import { loadWalletData, safeText, type WalletData, type WalletRef } from "./walletData";
 import { readKeptSelection, readSnapshot, stalePicks } from "./voteModes";
 import type { VoteSnapshot } from "@iceroot-network/sdk/vote";
@@ -118,13 +119,35 @@ export function newestOnly() {
   };
 }
 
-/** Per connection: its failed reads and polls so far, and how many of them an identity check covers. */
-const readFailures = new WeakMap<Network, { failed: number; checked: number }>();
+/**
+ * Per connection: its failed reads and polls so far, how many of them an identity check covers,
+ * the refusal of a node found serving another chain, and the waits of `identitySettled`.
+ */
+type ReadFailures = {
+  failed: number;
+  checked: number;
+  changed?: { readonly error: unknown };
+  readonly waiting: { readonly pass: () => void; readonly refuse: (error: unknown) => void }[];
+};
+const readFailures = new WeakMap<Network, ReadFailures>();
 
-function failuresOf(net: Network): { failed: number; checked: number } {
+function failuresOf(net: Network): ReadFailures {
   let failures = readFailures.get(net);
-  if (!failures) { failures = { failed: 0, checked: 0 }; readFailures.set(net, failures); }
+  if (!failures) { failures = { failed: 0, checked: 0, waiting: [] }; readFailures.set(net, failures); }
   return failures;
+}
+
+/** Counts a failed read or poll of `net`; one that found another chain refuses as a check does. */
+function countFailure(net: Network, error: unknown): void {
+  const failures = failuresOf(net);
+  failures.failed += 1;
+  if (isNetworkChanged(error)) refuseAll(failures, error);
+}
+
+/** Ends every wait of `identitySettled` on a connection whose node serves another chain, and every later one. */
+function refuseAll(failures: ReadFailures, error: unknown): void {
+  failures.changed = { error };
+  for (const wait of failures.waiting.splice(0)) wait.refuse(error);
 }
 
 /**
@@ -135,6 +158,20 @@ function failuresOf(net: Network): { failed: number; checked: number } {
 export function identityChecked(net: Network): boolean {
   const failures = failuresOf(net);
   return failures.checked >= failures.failed;
+}
+
+/**
+ * Settles once `identityChecked(net)` holds: at once when it does, otherwise when a check covers
+ * every failed read and poll so far. Refuses with the node's error once a check or a read finds
+ * that the node serves another chain (network.ts, `isNetworkChanged`), and at once after that. An
+ * outcome read through `net` while it is unchecked, such as a submitted transaction's, is shown
+ * only once this settles, and never after a refusal.
+ */
+export function identitySettled(net: Network): Promise<void> {
+  const failures = failuresOf(net);
+  if (failures.changed) return Promise.reject(failures.changed.error);
+  if (failures.checked >= failures.failed) return Promise.resolve();
+  return new Promise((pass, refuse) => { failures.waiting.push({ pass, refuse }); });
 }
 
 /**
@@ -150,7 +187,7 @@ export async function readWallets(net: Network, refs: readonly WalletRef[]): Pro
   try {
     data = await loadWalletData(net, refs);
   } catch (error) {
-    failuresOf(net).failed += 1;
+    countFailure(net, error);
     throw error;
   }
   await checkIdentity(net);
@@ -160,15 +197,22 @@ export async function readWallets(net: Network, refs: readonly WalletRef[]): Pro
 /**
  * Reads the node's configuration again (`net.node.configuration()`) until a read covers every
  * failed read and poll of `net` so far; it refuses a node that now serves another chain with
- * `NetworkMismatch`. Asks nothing when no read or poll failed since the last check.
+ * `NetworkMismatch`. Asks nothing when no read or poll failed since the last check. Ends the waits
+ * of `identitySettled` once it passes or finds another chain.
  */
 async function checkIdentity(net: Network): Promise<void> {
   const failures = failuresOf(net);
   while (failures.checked < failures.failed) {
     const covered = failures.failed;
-    await net.node.configuration();
+    try {
+      await net.node.configuration();
+    } catch (error) {
+      if (isNetworkChanged(error)) refuseAll(failures, error);
+      throw error;
+    }
     failures.checked = covered;
   }
+  if (!failures.changed) for (const wait of failures.waiting.splice(0)) wait.pass();
 }
 
 /** Wallets followed by `followWallets`. */
@@ -242,7 +286,7 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
   const unwatch = net.watch({}, (event) => {
     if (event.type === "block") void reload();
     if (event.type === "error") {
-      failuresOf(net).failed += 1;
+      countFailure(net, event.error);
       failed(event.error, "Could not read the network");
     }
   });

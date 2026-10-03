@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Mnemonic, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
+import { Mnemonic, NodeUnavailable, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
 import { WalletGovernance } from "./GovernancePage";
 import { lockAll, openNewWallet } from "./keys";
+import { readWallets } from "./lifecycle";
 import { loadWalletData, type WalletData } from "./walletData";
 import type { WalletReference } from "./storage";
 import { recordedNetwork } from "./test/replay";
@@ -67,4 +68,25 @@ test("keeps the selection of the confirmed vote", async () => {
   const [walletId, kept] = onSelection.mock.calls[0] as unknown as [string, string];
   expect(walletId).toBe("wallet");
   expect((JSON.parse(kept) as { entries: { validator: string }[] }).entries.map(entry => entry.validator)).toEqual(shown);
+});
+
+test("a vote's result left while a failed read waits for the identity check reads the validators no more", async () => {
+  await setup();
+  fireEvent.click(await screen.findByRole("button", { name: "Choose a vote" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByText("Diversity: 20 validators");
+  fireEvent.click(screen.getByRole("button", { name: "Sign and submit" }));
+  await screen.findByText(/^Confirmed in block/);
+  // A read fails: the connection's identity is unchecked until a read checks it again.
+  const refresh = vi.spyOn(net, "refresh").mockRejectedValueOnce(new NodeUnavailable("no relay answered"));
+  try {
+    await expect(readWallets(net, [])).rejects.toBeInstanceOf(NodeUnavailable);
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await screen.findByRole("button", { name: "Read validators again" });
+    expect(snapshot.read).toHaveBeenCalledTimes(1);
+  } finally {
+    refresh.mockRestore();
+    // Checked again, for the tests that follow.
+    await readWallets(net, []);
+  }
 });

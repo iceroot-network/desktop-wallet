@@ -5,7 +5,7 @@ import { MODES, MODE_NAMES, MODE_TEXT, keepSelection, pickRange, planVote, readK
 import { formatShare, mayVote, voteLimits, voterFor } from "./vote";
 import { prepareRegistration, prepareResignation, prepareVote, type Sender } from "./session";
 import { errorText } from "./network";
-import { newestOnly } from "./lifecycle";
+import { identityChecked, newestOnly } from "./lifecycle";
 import { formatAmount, safeText, uptime } from "./walletData";
 import { TransactionFlow } from "./TransactionFlow";
 import { WalletSelect, type WalletPageProps } from "./WalletPages";
@@ -75,6 +75,9 @@ export function WalletGovernance(props: WalletPageProps & { profileId: string; s
   const manualChoices = useMemo(() => [...(snapshot?.records ?? [])].sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || a.name.localeCompare(b.name)), [snapshot]);
 
   function read() {
+    // Nothing is read through a connection whose chain identity a failed read left unchecked, as
+    // when a submitted vote's screen is left before the check (App.tsx): the page then closes.
+    if (!identityChecked(net)) return;
     setReading(true); setSnapshotError("");
     reads.current.run(() => readSnapshot(net),
       fresh => { setSnapshot(fresh); setReading(false); },

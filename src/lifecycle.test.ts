@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { Mnemonic, NetworkMismatch, NodeUnavailable, RateLimited, Timeout, connect, profiles, type Network, type ValidatorInfo, type WatchEvent } from "@iceroot-network/sdk";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
-import { checkKeptSelections, connectProfile, followWallets, identityChecked, keepConnecting, keptSelectionWarnings, newestOnly, reconnectDelay, retriesConnect, startInactivityLock } from "./lifecycle";
+import { checkKeptSelections, connectProfile, followWallets, identityChecked, identitySettled, keepConnecting, keptSelectionWarnings, newestOnly, reconnectDelay, retriesConnect, startInactivityLock } from "./lifecycle";
 import { anyOpen, lockAll, lockCount, openNewWallet } from "./keys";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
 import { changedIdentity, defaultNetwork } from "./network";
@@ -435,6 +435,44 @@ test("a read that fails after a newer one answered is reported, and the identity
   await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(3));
   expect(configuration).toHaveBeenCalledTimes(1);
   expect(identityChecked(followed)).toBe(true);
+  stop();
+});
+
+test("an outcome waits from a failed poll until a check passes, and is refused once a check finds another chain", async () => {
+  vi.useFakeTimers();
+  const { net: followed, node, served, report, stop } = await followSwitchable();
+  await expect(identitySettled(followed)).resolves.toBeUndefined();
+
+  node.state = "down";
+  report({ type: "error", error: new NodeUnavailable("no relay answered") });
+  const settled = vi.fn();
+  void identitySettled(followed).then(() => settled("passed"), () => settled("refused"));
+  // The first check meets the node still away: the outcome keeps waiting.
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(settled).not.toHaveBeenCalled();
+  node.state = "up";
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(settled).toHaveBeenCalledExactlyOnceWith("passed");
+
+  node.state = "down";
+  report({ type: "error", error: new NodeUnavailable("no relay answered") });
+  const refused = identitySettled(followed).catch((error: unknown) => error);
+  node.state = "reset";
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(changedIdentity(await refused)).toEqual({ pinned: followed.chain.nethash, served });
+  // An outcome read later on this connection is refused at once.
+  expect(changedIdentity(await identitySettled(followed).catch((error: unknown) => error))).toEqual({ pinned: followed.chain.nethash, served });
+  stop();
+});
+
+test("a poll that reports another chain refuses an outcome waiting for the check, and every later one", async () => {
+  const { net: followed, report, stop } = await followSwitchable();
+  report({ type: "error", error: new NodeUnavailable("no relay answered") });
+  const waiting = identitySettled(followed).catch((error: unknown) => error);
+  const refusal = anotherChain("00".repeat(32));
+  report({ type: "error", error: refusal });
+  expect(await waiting).toBe(refusal);
+  expect(await identitySettled(followed).catch((error: unknown) => error)).toBe(refusal);
   stop();
 });
 
