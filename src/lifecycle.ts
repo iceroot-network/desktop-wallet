@@ -7,7 +7,9 @@
 //      approves the new identity (network.ts, `changedIdentity`). `keepConnecting` connects
 //      again by itself after any other failure, waiting longer each time.
 //   2. `followWallets`: read the wallets now and after every new block, delivering only the newest
-//      read (`newestOnly`), so a slow answer for an earlier block never replaces a newer one.
+//      read (`newestOnly`), so a slow answer for an earlier block never replaces a newer one. After
+//      a failed read or poll, `readWallets` checks the chain identity again before an answer is
+//      used.
 //   3. `checkKeptSelections`: once per connection, report the picks of each kept vote selection
 //      that no longer meet their criteria. Nothing is recast.
 //   4. `startInactivityLock`: release every key after a period without input, and when the page
@@ -114,21 +116,59 @@ export function newestOnly() {
   };
 }
 
+/** Per connection: its failed reads and polls so far, and how many of them an identity check covers. */
+const readFailures = new WeakMap<Network, { failed: number; checked: number }>();
+
+function failuresOf(net: Network): { failed: number; checked: number } {
+  let failures = readFailures.get(net);
+  if (!failures) { failures = { failed: 0, checked: 0 }; readFailures.set(net, failures); }
+  return failures;
+}
+
 /**
- * Step 2. Reads the wallets of `refs` now and after every new block, until the returned function
- * is called. `net.watch` polls the node's height once per block time and reports a block only when
- * the height moved; a failed poll is an error event and the watch goes on. On an error the
- * handler gets a sentence and the error itself, which tells a node that did not answer from any
- * other failure (network.ts, `isNodeFailure`), and the pages must stop showing the last data: it
- * is no longer current.
+ * Step 2's read: the wallets of `refs` (walletData.ts, `loadWalletData`). The SDK checks a relay's
+ * chain identity only before its first answer, so a devnet reset behind the same relay would be
+ * read as the pinned chain. After a failed read or poll of `net`, including one during this read,
+ * its answer is therefore returned only once `net.node.configuration()` has read the node's
+ * configuration again, which refuses a node that now serves another chain with `NetworkMismatch`
+ * (network.ts, `changedIdentity`). Reads with no failure before them ask nothing more.
+ */
+export async function readWallets(net: Network, refs: readonly WalletRef[]): Promise<WalletData> {
+  const failures = failuresOf(net);
+  let data: WalletData;
+  try {
+    data = await loadWalletData(net, refs);
+  } catch (error) {
+    failures.failed += 1;
+    throw error;
+  }
+  while (failures.checked < failures.failed) {
+    const covered = failures.failed;
+    await net.node.configuration();
+    failures.checked = covered;
+  }
+  return data;
+}
+
+/**
+ * Step 2. Reads the wallets of `refs` with `readWallets` now and after every new block, until the
+ * returned function is called. `net.watch` polls the node's height once per block time and reports
+ * a block only when the height moved; a failed poll is an error event and the watch goes on. On an
+ * error the handler gets a sentence and the error itself, which tells a node that did not answer
+ * from any other failure (network.ts, `isNodeFailure`) and from a node that now serves another
+ * chain (network.ts, `isNetworkChanged`), and the pages must stop showing the last data: it is no
+ * longer current.
  */
 export function followWallets(net: Network, refs: readonly WalletRef[], handlers: { readonly onData: (data: WalletData) => void; readonly onError: (message: string, error: unknown) => void }): () => void {
   const reads = newestOnly();
-  const reload = () => reads.run(() => loadWalletData(net, refs), handlers.onData, (error) => handlers.onError(errorText(error, "Could not read the wallets"), error));
+  const reload = () => reads.run(() => readWallets(net, refs), handlers.onData, (error) => handlers.onError(errorText(error, "Could not read the wallets"), error));
   reload();
   const stop = net.watch({}, (event) => {
     if (event.type === "block") reload();
-    if (event.type === "error") handlers.onError(errorText(event.error, "Could not read the network"), event.error);
+    if (event.type === "error") {
+      failuresOf(net).failed += 1;
+      handlers.onError(errorText(event.error, "Could not read the network"), event.error);
+    }
   });
   return () => { reads.stop(); stop(); };
 }

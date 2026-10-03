@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { NetworkMismatch, NodeUnavailable, Refused, type Network } from "@iceroot-network/sdk";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { Mnemonic, NetworkMismatch, NodeUnavailable, Refused, type Network, type WatchEvent } from "@iceroot-network/sdk";
 import App from "./App";
+import { anyOpen, openNewWallet } from "./keys";
 import { defaultNetwork } from "./network";
 import { formatAmount } from "./walletData";
 import { markReminded } from "./NoWallet";
-import { recordedAddresses, recordedNetwork } from "./test/replay";
+import { blockEvent, recordedAddresses, recordedNetwork, switchableNetwork } from "./test/replay";
 
 // The app opens its network with openNetwork and keeps its state with storage.ts; both are
 // replaced here: the network by the recorded devnet, the state file by a stub.
@@ -215,6 +216,38 @@ test("a connect that fails for another reason keeps its own sentence, without a 
     expect(mocks.open).toHaveBeenCalledTimes(2);
     expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ userProfiles: [expect.objectContaining({ network: { ...defaultNetwork, nethash: net.chain.nethash } })] }));
   } finally { vi.useRealTimers(); }
+});
+
+test("a live connection whose node comes back serving another chain is dropped, every key released, and the holder asked", async () => {
+  const { net: live, node, served } = await switchableNetwork();
+  // The block watch, driven here with the events the SDK reports; `unwatch` ends each one.
+  let report: ((event: WatchEvent) => void) | undefined;
+  const unwatch = vi.fn();
+  vi.spyOn(live, "watch").mockImplementation((_filter, handler) => { report = handler; return unwatch; });
+  mocks.open.mockResolvedValue({ net: live, nethash: live.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  await vi.waitFor(() => expect(report).toBeDefined());
+  // A key held open, as a signing flow holds one.
+  openNewWallet(live, "held", Mnemonic.generate(), { index: 0 });
+
+  node.state = "down";
+  const failure = await live.refresh().catch((error: unknown) => error);
+  act(() => report!({ type: "error", error: failure }));
+  await screen.findByText(NOT_CONNECTED);
+  expect(anyOpen()).toBe(true);
+
+  node.state = "reset";
+  act(() => report!(blockEvent()));
+  const banner = (await screen.findByText("The devnet identity changed: the node now serves another chain.")).closest<HTMLElement>("[role=alert]")!;
+  expect(screen.getByRole("button", { name: /^Connection status: ?Untrusted RPC$/ })).toBeTruthy();
+  expect(anyOpen()).toBe(false);
+  // The connection is dropped: its watch ends.
+  expect(unwatch).toHaveBeenCalled();
+  fireEvent.click(within(banner).getByRole("button", { name: "Review the new identity" }));
+  expect(screen.getByText(live.chain.nethash)).toBeTruthy();
+  expect(screen.getByText(served)).toBeTruthy();
 });
 
 /** The value of one fact on the Connection page. */

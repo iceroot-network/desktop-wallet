@@ -16,8 +16,8 @@ import { Avatar } from "./Avatar";
 import { BackgroundMotionToggle, WalletBackdrop, backgroundName } from "./Background";
 import { AppearanceFlow } from "./AppearanceFlow";
 import type { Network } from "@iceroot-network/sdk";
-import { loadWalletData, formatAmount, type WalletData } from "./walletData";
-import { checkKeptSelections, followWallets, keepConnecting, startInactivityLock } from "./lifecycle";
+import { formatAmount, type WalletData } from "./walletData";
+import { checkKeptSelections, followWallets, keepConnecting, readWallets, startInactivityLock } from "./lifecycle";
 import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
 import { WalletGovernance } from "./GovernancePage";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, isNodeFailure, type NetworkSetting } from "./network";
@@ -285,10 +285,19 @@ export default function App() {
   /**
    * A failed read on a live connection. The watch goes on after a failed read or poll and reads
    * again on the next block, so the link is reconnecting and the banner offers no Retry: a Retry
-   * runs step 1 again, which drops the connection and releases every key.
+   * runs step 1 again, which drops the connection and releases every key. A node that came back
+   * serving another chain (lifecycle.ts, `readWallets`) is handled as a connect that finds one: the
+   * connection is dropped, every key released, and the holder approves the new identity or keeps
+   * the old one.
    */
   function readFailed(message: string, error: unknown) {
-    setData(null); setNetworkError(message); setRecovery(isNodeFailure(error) ? "node" : "other");
+    setData(null); setNetworkError(message);
+    if (isNetworkChanged(error)) {
+      lockAll(); setNet(null); setIdentityChange(changedIdentity(error)); setRecovery(null);
+      connectionStore.failed("untrusted-rpc", message);
+      return;
+    }
+    setRecovery(isNodeFailure(error) ? "node" : "other");
     connectionStore.failed("reconnecting", message);
   }
 
@@ -320,7 +329,7 @@ export default function App() {
   async function refreshData() {
     if (!net || !activeProfile) return;
     try {
-      const fresh = await loadWalletData(net, activeProfile.wallets.filter(wallet => wallet.kind !== "workspace"));
+      const fresh = await readWallets(net, activeProfile.wallets.filter(wallet => wallet.kind !== "workspace"));
       setData(fresh); setNetworkError(""); connectionStore.answered(fresh.height);
     } catch (error) {
       readFailed(errorText(error, "Could not read the wallets"), error);

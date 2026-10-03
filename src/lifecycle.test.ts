@@ -1,12 +1,12 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { Mnemonic, NetworkMismatch, NodeUnavailable, RateLimited, Timeout, connect, profiles, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
+import { Mnemonic, NetworkMismatch, NodeUnavailable, RateLimited, Timeout, connect, profiles, type Network, type ValidatorInfo, type WatchEvent } from "@iceroot-network/sdk";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
 import { checkKeptSelections, connectProfile, followWallets, keepConnecting, keptSelectionWarnings, newestOnly, reconnectDelay, retriesConnect, startInactivityLock } from "./lifecycle";
 import { anyOpen, lockAll, openNewWallet } from "./keys";
 import { changedIdentity, defaultNetwork } from "./network";
 import { choose, keepSelection } from "./voteModes";
 import { loadWalletData, type WalletData } from "./walletData";
-import { RELAY, recordedAddresses, recordedNetwork, replayTransport } from "./test/replay";
+import { RELAY, blockEvent, recordedAddresses, recordedNetwork, replayTransport, switchableNetwork } from "./test/replay";
 
 // `openNetwork` connects through the page's fetch; here it connects to the recorded devnet, after
 // throwing each of `failures` in turn. `calls` counts the connects.
@@ -173,6 +173,43 @@ test("reports a failed read with its sentence and the error itself", async () =>
   stop();
   expect(errors[0]).toEqual(["The network is unavailable. Try again in a moment.", expect.any(NodeUnavailable)]);
   expect(onData).not.toHaveBeenCalled();
+});
+
+test("after a failed read or poll, uses the next answer only from a node that still serves the pinned chain", async () => {
+  const { net: followed, node, served, requests } = await switchableNetwork();
+  // The block watch, driven here with the events the SDK reports.
+  let report: ((event: WatchEvent) => void) | undefined;
+  vi.spyOn(followed, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  const configurationReads = () => requests.filter(request => request === "GET /node/configuration").length;
+  const [address] = recordedAddresses();
+  const onData = vi.fn();
+  const onError = vi.fn();
+  const stop = followWallets(followed, [{ id: "w", name: "W", address }], { onData, onError });
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
+  // Nothing failed yet: a new block is read without asking the node for its configuration again.
+  const atConnect = configurationReads();
+  report!(blockEvent());
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(2));
+  expect(configurationReads()).toBe(atConnect);
+
+  // A poll fails, and the node comes back serving another chain: its answer is refused.
+  node.state = "down";
+  report!({ type: "error", error: await followed.refresh().catch((error: unknown) => error) });
+  expect(onError).toHaveBeenLastCalledWith("The network is unavailable. Try again in a moment.", expect.any(NodeUnavailable));
+  node.state = "reset";
+  report!(blockEvent());
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+  const [message, refusal] = onError.mock.calls[1];
+  expect(message).toBe("The devnet was reset: it now has another identity.");
+  expect(changedIdentity(refusal)).toEqual({ pinned: followed.chain.nethash, served });
+  expect(onData).toHaveBeenCalledTimes(2);
+
+  // Back on the pinned chain: the answer is used once the identity is checked again.
+  node.state = "up";
+  report!(blockEvent());
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(3));
+  expect(configurationReads()).toBe(atConnect + 2);
+  stop();
 });
 
 test("reports the picks of a kept selection that no longer meet their criteria, and nothing else", async () => {
