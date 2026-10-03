@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { NodeUnavailable, type Network } from "@iceroot-network/sdk";
+import { NetworkMismatch, NodeUnavailable, Refused, type Network } from "@iceroot-network/sdk";
 import App from "./App";
 import { defaultNetwork } from "./network";
 import { formatAmount } from "./walletData";
@@ -50,16 +50,171 @@ test("opens a profile, pins the devnet identity and shows the balance the node r
   expect(main.getByRole("button", { name: "Contacts" })).toBeTruthy();
 });
 
-test("a node that does not answer shows an error and a retry, never a balance", async () => {
-  mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  await screen.findByText("The network is unavailable. Try again in a moment.");
-  expect(screen.queryByRole("button", { name: /^Connection status: ?Live$/ })).toBeNull();
+/** The connection banner's text while the wallet waits for the node. */
+const NOT_CONNECTED = "The wallet couldn't connect to the IceRoot network. Check that the IceRoot node is running and your network connection is active. The wallet reconnects automatically when it responds.";
 
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await screen.findByText("The network is unavailable. Try again in a moment.");
-  expect(mocks.open).toHaveBeenCalledTimes(2);
+/** Loads the test profile with `nethash` pinned, as after its first connection. */
+function loadPinnedProfile(nethash: string) {
+  const [address] = recordedAddresses();
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: { ...defaultNetwork, nethash }, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" }], contacts: [] }] });
+}
+
+/** A node serving another chain than the pinned one, as `connect` refuses it. */
+function anotherChain(pinned: string): NetworkMismatch {
+  return new NetworkMismatch(`another network: network hash ${net.chain.nethash}, expected ${pinned}`, { reason: "nethash", expected: pinned, actual: net.chain.nethash });
+}
+
+test("a node that does not answer shows Not connected without a Retry, never a balance, and the wallet connects by itself once it answers", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    mocks.open.mockRejectedValueOnce(new NodeUnavailable("no relay answered")).mockResolvedValue({ net, nethash: net.chain.nethash });
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    const banner = (await screen.findByText(NOT_CONNECTED)).closest<HTMLElement>("[role=alert]")!;
+    expect(within(banner).getByText("Not connected")).toBeTruthy();
+    expect(within(banner).queryByRole("button")).toBeNull();
+    // The shared sentence stays the Connection page's last error, not the banner's text.
+    expect(within(banner).queryByText(/Try again in a moment/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connection status: ?Live$/ })).toBeNull();
+    expect(mocks.open).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(2_500);
+    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+    expect(mocks.open).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("Not connected")).toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+
+test("the banner and the Offline chip stay as they are while the wallet tries again, and each wait is longer", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    const banner = (await screen.findByText(NOT_CONNECTED)).closest<HTMLElement>("[role=alert]")!;
+    const text = banner.textContent;
+    // 2 s after the first failure, the second connect.
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(mocks.open).toHaveBeenCalledTimes(2);
+    // The same element with the same text: nothing new for a screen reader to announce.
+    expect(screen.getByText(NOT_CONNECTED).closest("[role=alert]")).toBe(banner);
+    expect(banner.textContent).toBe(text);
+    expect(screen.getByRole("button", { name: /^Connection status: ?Offline$/ })).toBeTruthy();
+    // 4 s after the second failure, the third.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(mocks.open).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(mocks.open).toHaveBeenCalledTimes(3);
+    expect(screen.getByText(NOT_CONNECTED).closest("[role=alert]")).toBe(banner);
+    expect(banner.textContent).toBe(text);
+    expect(screen.getByRole("button", { name: /^Connection status: ?Offline$/ })).toBeTruthy();
+  } finally { vi.useRealTimers(); }
+});
+
+test("a node that serves another chain is never asked again by itself, so its approval step stays", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const pinned = "00".repeat(32);
+    loadPinnedProfile(pinned);
+    mocks.open.mockRejectedValue(anotherChain(pinned));
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    fireEvent.click(await screen.findByRole("button", { name: "Review the new identity" }));
+    await screen.findByRole("button", { name: "Pin the new identity" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(mocks.open).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Pin the new identity" })).toBeTruthy();
+    expect(screen.getByText(pinned)).toBeTruthy();
+    expect(screen.getByText(net.chain.nethash)).toBeTruthy();
+  } finally { vi.useRealTimers(); }
+});
+
+test("a node that comes back serving another chain asks the holder, and the wallet stops trying", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const pinned = "00".repeat(32);
+    loadPinnedProfile(pinned);
+    mocks.open.mockRejectedValueOnce(new NodeUnavailable("no relay answered")).mockRejectedValue(anotherChain(pinned));
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    await screen.findByText(NOT_CONNECTED);
+    await vi.advanceTimersByTimeAsync(2_500);
+    const banner = (await screen.findByText("The devnet identity changed: the node now serves another chain.")).closest<HTMLElement>("[role=alert]")!;
+    expect(within(banner).getByRole("button", { name: "Review the new identity" })).toBeTruthy();
+    expect(screen.queryByText(NOT_CONNECTED)).toBeNull();
+    expect(screen.getByRole("button", { name: /^Connection status: ?Untrusted RPC$/ })).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(mocks.open).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
+test("switching profile or closing the window stops the attempts", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    await screen.findByText(NOT_CONNECTED);
+    fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+    fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
+    await screen.findByText("Test profile");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(mocks.open).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByText("Test profile").closest("button")!);
+    await screen.findByText(NOT_CONNECTED);
+    expect(mocks.open).toHaveBeenCalledTimes(2);
+    cleanup();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(mocks.open).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
+test("a failed read on a live connection shows Not connected without a Retry", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  // The wallet read and every poll of the block watch read the node's status, so all of them fail.
+  const refresh = vi.spyOn(net, "refresh").mockRejectedValue(new NodeUnavailable("no relay answered"));
+  try {
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    const banner = (await screen.findByText(NOT_CONNECTED)).closest<HTMLElement>("[role=alert]")!;
+    expect(within(banner).getByText("Not connected")).toBeTruthy();
+    expect(within(banner).queryByRole("button")).toBeNull();
+    await screen.findByRole("button", { name: /^Connection status: ?Reconnecting$/ });
+    expect(mocks.open).toHaveBeenCalledTimes(1);
+  } finally { refresh.mockRestore(); }
+});
+
+test("a failed read on a live connection that is not the node's keeps its own sentence, without a Retry", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  const refresh = vi.spyOn(net, "refresh").mockRejectedValue(new Refused("the node refused the request (HTTP 422)", { status: 422 }));
+  try {
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    const banner = (await screen.findByText(/^Could not read the (wallets|network): the node refused the request \(HTTP 422\)$/)).closest<HTMLElement>("[role=alert]")!;
+    expect(within(banner).queryByRole("button")).toBeNull();
+    expect(screen.queryByText("Not connected")).toBeNull();
+    expect(mocks.open).toHaveBeenCalledTimes(1);
+  } finally { refresh.mockRestore(); }
+});
+
+test("a connect that fails for another reason keeps its own sentence, without a Retry, and is tried again", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    // The first contact's pin cannot be saved: the desktop's metadata command rejects with its
+    // error text as a plain string, as Tauri does.
+    mocks.save.mockRejectedValueOnce("Wallet metadata is too large.");
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    const banner = (await screen.findByText("Could not connect to the devnet.")).closest<HTMLElement>("[role=alert]")!;
+    expect(within(banner).queryByRole("button")).toBeNull();
+    expect(screen.queryByText("Not connected")).toBeNull();
+    await vi.advanceTimersByTimeAsync(2_500);
+    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+    expect(mocks.open).toHaveBeenCalledTimes(2);
+    expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ userProfiles: [expect.objectContaining({ network: { ...defaultNetwork, nethash: net.chain.nethash } })] }));
+  } finally { vi.useRealTimers(); }
 });
 
 /** The value of one fact on the Connection page. */

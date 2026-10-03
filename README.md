@@ -17,7 +17,7 @@ npm ci
 npm run tauri dev
 ```
 
-The wallet connects to a devnet node at `http://127.0.0.1:6003/api`. Start one with the devnet tooling of your environment (see the SDK's devnet page) before you open a profile; without it the wallet shows the connection error and a retry.
+The wallet connects to a devnet node at `http://127.0.0.1:6003/api`. Start one with the devnet tooling of your environment (see the SDK's devnet page) before you open a profile; until it answers, the wallet shows Not connected and keeps trying on its own.
 
 For a browser preview, run `npm run dev` and open <http://127.0.0.1:5173>. It uses the browser's `fetch`, so the devnet must answer CORS requests, which a local one does. `npm run build` checks and builds the frontend. `npm run tauri build` builds the native app; its default bundle targets are the macOS app and disk image, and the release workflow selects the Windows and Linux bundles explicitly.
 

@@ -2,8 +2,9 @@
 //
 // `createConnection` is the live source. App.tsx reports each step of the SDK lifecycle
 // (lifecycle.ts) to it: `connecting` when a profile opens or the holder retries, `connected` once
-// `connectProfile` returns, `failed` when it throws (untrusted when the node serves another chain
-// than the pinned one, offline otherwise), `answered` with the height of each read of
+// `keepConnecting` connects, `failed` after each failed connect (untrusted when the node serves
+// another chain than the pinned one, offline otherwise; a connect the wallet makes again by itself
+// does not report `connecting`), `answered` with the height of each read of
 // `followWallets`, and `failed` with "reconnecting" on its errors, since the watch goes on. The
 // chip and the page read it through `subscribe` and `getSnapshot`.
 //

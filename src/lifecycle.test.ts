@@ -161,6 +161,20 @@ test("follows the wallets until stopped", async () => {
   expect(received[0].wallets[0].ref.address).toBe(address);
 });
 
+test("reports a failed read with its sentence and the error itself", async () => {
+  const { net: failing } = await recordedNetwork();
+  // The wallet read and every poll of the block watch read the node's status.
+  vi.spyOn(failing, "refresh").mockRejectedValue(new NodeUnavailable("no relay answered"));
+  const [address] = recordedAddresses();
+  const onData = vi.fn();
+  const errors: [string, unknown][] = [];
+  const stop = followWallets(failing, [{ id: "w", name: "W", address }], { onData, onError: (message, error) => errors.push([message, error]) });
+  await vi.waitFor(() => expect(errors.length).toBeGreaterThan(0));
+  stop();
+  expect(errors[0]).toEqual(["The network is unavailable. Try again in a moment.", expect.any(NodeUnavailable)]);
+  expect(onData).not.toHaveBeenCalled();
+});
+
 test("reports the picks of a kept selection that no longer meet their criteria, and nothing else", async () => {
   const validators: ValidatorInfo[] = [...(await loadWalletData(net, [])).validators];
   const snapshotOf = (list: readonly ValidatorInfo[]) => VoteSnapshot.fromValidators(net.chain, net.height, list);

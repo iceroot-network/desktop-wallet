@@ -17,10 +17,10 @@ import { BackgroundMotionToggle, WalletBackdrop, backgroundName } from "./Backgr
 import { AppearanceFlow } from "./AppearanceFlow";
 import type { Network } from "@iceroot-network/sdk";
 import { loadWalletData, formatAmount, type WalletData } from "./walletData";
-import { checkKeptSelections, connectProfile, followWallets, startInactivityLock } from "./lifecycle";
+import { checkKeptSelections, followWallets, keepConnecting, startInactivityLock } from "./lifecycle";
 import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
 import { WalletGovernance } from "./GovernancePage";
-import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, type NetworkSetting } from "./network";
+import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, isNodeFailure, type NetworkSetting } from "./network";
 import { lockAll, releaseWallet } from "./keys";
 import { removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
@@ -131,6 +131,12 @@ export default function App() {
   // at the second step of approving the new one.
   const [identityChange, setIdentityChange] = useState<{ pinned: string; served: string } | null>(null);
   const [confirmingIdentity, setConfirmingIdentity] = useState(false);
+  // How the banner words `networkError` while the wallet recovers by itself, without a Retry: "node"
+  // when the node did not answer, which reads as not connected, and "other" for any other failure,
+  // whose own sentence it shows. A failed connect is followed by another (lifecycle.ts,
+  // `keepConnecting`), and a failed read on a live connection by the block watch's next read. Null
+  // when nothing follows by itself.
+  const [recovery, setRecovery] = useState<"node" | "other" | null>(null);
   const [voteWarnings, setVoteWarnings] = useState<{ walletId: string; text: string }[]>([]);
   const [retry, setRetry] = useState(0);
   const [backgroundPreview, setBackgroundPreview] = useState<{ backgroundId: string; backgroundMotion: boolean } | null>(null);
@@ -226,32 +232,42 @@ export default function App() {
     });
     setStorageError(null);
   }
-  // The SDK's lifecycle for an open profile (lifecycle.ts): connect once, read on every new block,
-  // check the kept vote selections once, and release every key on lock, profile switch, close and
-  // inactivity. Each effect only subscribes to a step and turns its results into state.
+  // The SDK's lifecycle for an open profile (lifecycle.ts): connect, and again by itself after a
+  // failure, read on every new block, check the kept vote selections once per connection, and
+  // release every key on lock, profile switch, close and inactivity. Each effect only subscribes to
+  // a step and turns its results into state.
 
-  // Step 1, when a profile opens (or on "Retry"): connect, pinning the node's identity on first
-  // contact. A reset devnet fails with NetworkMismatch until the holder approves the new identity:
-  // the link reads as untrusted, since the node serves another chain than the pinned one.
+  // Step 1, when a profile opens (or on the holder's Retry, or once the holder pins a new
+  // identity): connect, pinning the node's identity on first contact, and connect again by itself
+  // after a failure, waiting longer each time. Only the first connect reports `connecting`: later
+  // ones leave the chip offline and the banner as it is, so neither changes while the node stays
+  // away. A reset devnet fails with NetworkMismatch until the holder approves the new identity: the
+  // link reads as untrusted, since the node serves another chain than the pinned one, and no
+  // connect follows by itself.
   useEffect(() => {
-    let cancelled = false;
-    setNet(null); setData(null); setNetworkError(""); setIdentityChange(null); setConfirmingIdentity(false);
+    let stop = () => {};
+    setNet(null); setData(null); setNetworkError(""); setIdentityChange(null); setConfirmingIdentity(false); setRecovery(null);
     lockAll();
     if (activeProfile) {
       connectionStore.connecting(activeProfile.network.relay, activeProfile.network.nethash ?? null);
-      void connectProfile(activeProfile.network, async nethash => {
-        if (cancelled) return;
+      // Once `stop` is called, nothing more is pinned or reported, and no connect follows.
+      stop = keepConnecting(activeProfile.network, async nethash => {
         // Built from the newest state once earlier saves are done, so a change saved meanwhile stays.
         await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === activeProfile.id ? { ...profile, network: { ...profile.network, nethash } } : profile) }));
-      }).then(connected => { if (!cancelled) { setNet(connected); connectionStore.connected(connected.chain.nethash, connected.height, connected.configuration.blockTime); } })
-        .catch(error => {
-          if (cancelled) return;
+      }, {
+        onConnected: connected => {
+          setNet(connected); setNetworkError(""); setRecovery(null);
+          connectionStore.connected(connected.chain.nethash, connected.height, connected.configuration.blockTime);
+        },
+        onFailed: (error, retrying) => {
           const message = errorText(error, "Could not connect to the devnet");
           setNetworkError(message); setIdentityChange(changedIdentity(error));
+          setRecovery(retrying ? (isNodeFailure(error) ? "node" : "other") : null);
           connectionStore.failed(isNetworkChanged(error) ? "untrusted-rpc" : "offline", message);
-        });
+        },
+      });
     } else connectionStore.closed();
-    return () => { cancelled = true; lockAll(); };
+    return () => { stop(); lockAll(); };
   }, [activeProfileId, retry]);
   useEffect(() => () => connectionStore.closed(), []);
 
@@ -263,10 +279,18 @@ export default function App() {
     if (!net || !walletRefs) return;
     return followWallets(net, walletRefs.filter(wallet => wallet.kind !== "workspace"), {
       onData: fresh => { setData(fresh); setNetworkError(""); connectionStore.answered(fresh.height); },
-      // The watch goes on after a failed read or poll, so the link is reconnecting.
-      onError: message => { setData(null); setNetworkError(message); connectionStore.failed("reconnecting", message); },
+      onError: readFailed,
     });
   }, [net, walletRefs]);
+  /**
+   * A failed read on a live connection. The watch goes on after a failed read or poll and reads
+   * again on the next block, so the link is reconnecting and the banner offers no Retry: a Retry
+   * runs step 1 again, which drops the connection and releases every key.
+   */
+  function readFailed(message: string, error: unknown) {
+    setData(null); setNetworkError(message); setRecovery(isNodeFailure(error) ? "node" : "other");
+    connectionStore.failed("reconnecting", message);
+  }
 
   // Step 3, once per connection: report the picks of each kept vote selection that no longer meet
   // their criteria. The vote itself is never changed here.
@@ -299,8 +323,7 @@ export default function App() {
       const fresh = await loadWalletData(net, activeProfile.wallets.filter(wallet => wallet.kind !== "workspace"));
       setData(fresh); setNetworkError(""); connectionStore.answered(fresh.height);
     } catch (error) {
-      const message = errorText(error, "Could not read the wallets");
-      setData(null); setNetworkError(message); connectionStore.failed("reconnecting", message);
+      readFailed(errorText(error, "Could not read the wallets"), error);
     }
   }
   /** Keeps (or clears) a wallet's vote selection. Reads the latest state: it runs after a wait for a block. */
@@ -527,7 +550,7 @@ export default function App() {
       <main className="content" data-page={page}><div key={page} className="page-frame">
         {!action && page !== "send" && page !== "link" && <div className="page-heading"><div><h1>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile?.network.kind ?? "devnet"} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}</div>}
         {voteWarnings.length > 0 && <div className="error-banner" role="note"><div>{voteWarnings.map((warning, index) => <p key={index}>{warning.text}</p>)}<p>Your vote has not changed.</p><button onClick={() => navigate("governance")}>Review a new selection</button></div></div>}
-        {networkError && <IdentityBanner error={networkError} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => setConfirmingIdentity(true)} onKeep={() => setConfirmingIdentity(false)}
+        {networkError && <IdentityBanner error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => setConfirmingIdentity(true)} onKeep={() => setConfirmingIdentity(false)}
           onPin={served => { updateState(current => ({ ...current, network: { kind: "devnet", relay: current.network.relay, nethash: served } })); setRetry(value => value + 1); }} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
         {action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
@@ -554,13 +577,21 @@ export default function App() {
 }
 
 /**
- * A connection error, or a devnet whose chain identity changed. Approving a new identity takes two
+ * A connection error, or a devnet whose chain identity changed. While the wallet recovers by itself
+ * (`recovery`: a failed connect is followed by another, and a failed read on a live connection by
+ * the block watch's next read), the banner offers no Retry: "node" says the wallet is not
+ * connected, "other" shows the failure's own sentence. Approving a new identity takes two
  * steps and names both identities (rules.md, rule 14), and the wallet pins exactly the identity the
  * holder approved, so a node that changes again meanwhile is refused again. The approval exists
  * only because a devnet is reset routinely and its tokens have no value; on a network with real
  * funds a changed identity means a wrong or hostile relay, never a reset.
  */
-function IdentityBanner({ error, change, confirming, onRetry, onReview, onKeep, onPin }: { error: string; change: { pinned: string; served: string } | null; confirming: boolean; onRetry: () => void; onReview: () => void; onKeep: () => void; onPin: (served: string) => void }) {
+function IdentityBanner({ error, recovery, change, confirming, onRetry, onReview, onKeep, onPin }: { error: string; recovery: "node" | "other" | null; change: { pinned: string; served: string } | null; confirming: boolean; onRetry: () => void; onReview: () => void; onKeep: () => void; onPin: (served: string) => void }) {
+  if (!change && recovery === "node") return <div className="error-banner" role="alert"><div>
+    <p><strong>Not connected</strong></p>
+    <p>The wallet couldn't connect to the IceRoot network. Check that the IceRoot node is running and your network connection is active. The wallet reconnects automatically when it responds.</p>
+  </div></div>;
+  if (!change && recovery === "other") return <div className="error-banner" role="alert">{error}</div>;
   if (!change) return <div className="error-banner" role="alert">{error}<button onClick={onRetry}>Retry</button></div>;
   if (!confirming) return <div className="error-banner" role="alert">The devnet identity changed: the node now serves another chain.<button onClick={onRetry}>Retry</button><button onClick={onReview}>Review the new identity</button></div>;
   return <div className="error-banner" role="alert"><div>

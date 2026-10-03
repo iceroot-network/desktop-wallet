@@ -118,15 +118,17 @@ export function newestOnly() {
  * Step 2. Reads the wallets of `refs` now and after every new block, until the returned function
  * is called. `net.watch` polls the node's height once per block time and reports a block only when
  * the height moved; a failed poll is an error event and the watch goes on. On an error the
- * handler gets a sentence and the pages must stop showing the last data: it is no longer current.
+ * handler gets a sentence and the error itself, which tells a node that did not answer from any
+ * other failure (network.ts, `isNodeFailure`), and the pages must stop showing the last data: it
+ * is no longer current.
  */
-export function followWallets(net: Network, refs: readonly WalletRef[], handlers: { readonly onData: (data: WalletData) => void; readonly onError: (message: string) => void }): () => void {
+export function followWallets(net: Network, refs: readonly WalletRef[], handlers: { readonly onData: (data: WalletData) => void; readonly onError: (message: string, error: unknown) => void }): () => void {
   const reads = newestOnly();
-  const reload = () => reads.run(() => loadWalletData(net, refs), handlers.onData, (error) => handlers.onError(errorText(error, "Could not read the wallets")));
+  const reload = () => reads.run(() => loadWalletData(net, refs), handlers.onData, (error) => handlers.onError(errorText(error, "Could not read the wallets"), error));
   reload();
   const stop = net.watch({}, (event) => {
     if (event.type === "block") reload();
-    if (event.type === "error") handlers.onError(errorText(event.error, "Could not read the network"));
+    if (event.type === "error") handlers.onError(errorText(event.error, "Could not read the network"), event.error);
   });
   return () => { reads.stop(); stop(); };
 }

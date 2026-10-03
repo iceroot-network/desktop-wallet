@@ -1,8 +1,8 @@
 // What the pages show, read from the network: the profile's wallets with their balances and
 // votes, the validator directory, and a wallet's history. Replaces the sample data of the preview.
 //
-// A node failure throws: the pages show an error and a retry, never sample or cached data as if it
-// were current. Amounts stay `bigint` base units until `formatAmount` turns them into text.
+// A node failure throws: the pages show an error, never sample or cached data as if it were
+// current. Amounts stay `bigint` base units until `formatAmount` turns them into text.
 //
 // Porting: the same calls serve the browser wallet's page (`wallet.js`, browser-wallet.md, step 6)
 // and the mobile wallet's domain layer (mobile-wallet.md, step 2). Only where the list of wallets

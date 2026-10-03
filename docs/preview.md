@@ -1,6 +1,6 @@
 # Wallet capabilities
 
-This release connects to a devnet through the IceRoot TypeScript SDK. Every figure on its screens comes from the node: node failures show an error and a retry, and no sample data stands in for them.
+This release connects to a devnet through the IceRoot TypeScript SDK. Every figure on its screens comes from the node: when the node does not answer, the wallet says so and connects again by itself, and no sample data stands in for its figures.
 
 | Feature | This release |
 | --- | --- |
