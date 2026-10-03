@@ -78,6 +78,25 @@ test("asks the inactivity lock to keep its screen from the submission until the 
   expect(askedOnLock("keep")).toBe(false);
 });
 
+test("a flow closed while its submission waits asks the inactivity lock nothing once the node answers", async () => {
+  const { net, build, view } = await setup("nonce");
+  const submit = net.submit.bind(net);
+  let answer!: () => void;
+  const held = new Promise<void>(resolve => { answer = resolve; });
+  const submitting = vi.spyOn(net, "submit").mockImplementation(async signed => { await held; return submit(signed); });
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
+  await vi.waitFor(() => expect(submitting).toHaveBeenCalled());
+
+  // The holder leaves the flow while the node has not answered yet; its answer is a taken nonce.
+  cleanup();
+  answer();
+  await vi.waitFor(() => expect(build).toHaveBeenCalledTimes(2));
+  expect(askedOnLock("close")).toBe(false);
+  expect(askedOnLock("keep")).toBe(false);
+});
+
 test("a taken nonce builds the draft again and asks for a new review", async () => {
   const { requests, build, confirmed, view } = await setup("nonce");
   render(view());

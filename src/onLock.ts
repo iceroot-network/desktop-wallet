@@ -27,14 +27,19 @@ export function askedOnLock(onLock: OnLock): boolean {
  * Asks the lock for `onLock` while the calling component is mounted, or for nothing with null. It
  * is set in a layout effect, so the lock never runs between a render and what it asks. The returned
  * function sets it at once, for a step the next render would come too late for, such as a
- * transaction going to the network.
+ * transaction going to the network. It asks nothing once the component unmounted: a step that ends
+ * after its flow closed, such as a submission the node answers later, would otherwise leave a
+ * request that no cleanup removes.
  */
 export function useOnLock(onLock: OnLock | null): (now: OnLock | null) => void {
   const owner = useRef({}).current;
-  const set = (now: OnLock | null) => { if (now) asked.set(owner, now); else asked.delete(owner); };
+  // True from the layout effect until its cleanup.
+  const mounted = useRef(false);
+  const set = (now: OnLock | null) => { if (now && mounted.current) asked.set(owner, now); else asked.delete(owner); };
   useLayoutEffect(() => {
+    mounted.current = true;
     set(onLock);
-    return () => set(null);
+    return () => { mounted.current = false; set(null); };
   }, [onLock]);
   return set;
 }
