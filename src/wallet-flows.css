@@ -36,7 +36,7 @@
 .setup-offline { display: flex; align-items: flex-start; gap: 9px; margin: 0 0 4px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-low); color: var(--text); }
 .setup-offline > svg { flex: none; margin-top: 2px; color: var(--muted); }
 .flow-form .contact-picker { max-height: 220px; overflow-y: auto; }
-.flow-form .contact-picker small { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-form .contact-picker small { max-width: 340px; overflow-wrap: anywhere; }
 @media (max-width: 600px) {
   .flow-recipient { grid-template-columns: 1fr; }
   .flow-result h3 { font-size: 23px; }
