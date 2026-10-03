@@ -468,6 +468,9 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent-border); 
 .setting-row strong { font-size: 12px; font-weight: 500; }
 .setting-row:first-of-type { border-top: 0; padding-top: 0; }
 .setting-row select { padding: 9px 12px; font-size: 12px; min-width: 95px; }
+.setting-label { display: grid; gap: 6px; min-width: 0; }
+.setting-label small { color: var(--muted); font-size: 10px; line-height: 1.5; }
+.setting-label + select { flex: none; }
 .theme-choice button { font-size: 11px; padding: 7px 12px; }
 .toggle { position: relative; flex: none; width: 36px; height: 21px; border: 0; border-radius: 20px; background: var(--faint); padding: 3px; }
 .toggle > span { display: block; width: 15px; height: 15px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0002; transition: transform .2s; }
@@ -478,6 +481,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent-border); 
 .settings-guide > strong { display: block; margin-bottom: 4px; font-size: 13px; font-weight: 600; }
 .settings-guide > .settings-copy { margin: 0 0 14px; }
 .settings-guide .connection-guide { padding: 0; }
+.setting-row + .settings-guide { margin: 0 24px; padding: 18px 0 0; border-top: 1px solid var(--line); }
 .data-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 24px; }
 .data-actions .button { min-height: 36px; font-size: 11px; padding: 0 12px; }
 .danger-text { color: var(--red); border-color: transparent; }
@@ -616,7 +620,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent-border); 
   .settings-panel .panel-head, .profile-edit { padding-left: 20px; padding-right: 20px; }
   .settings-network-options { padding: 0 20px; gap: 7px; }
   .settings-network-options button { padding: 12px 9px; gap: 6px; }
-  .setting-row, .data-actions { margin-left: 20px; margin-right: 20px; }
+  .setting-row, .setting-row + .settings-guide, .data-actions { margin-left: 20px; margin-right: 20px; }
   .onboarding-shell { grid-template-columns: minmax(260px, .75fr) minmax(0, 1fr); padding: 22px; gap: 18px; }
   .onboarding-inner { padding: 25px 32px 50px; }
   .onboarding-top { padding: 29px 30px; }

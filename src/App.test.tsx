@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Mnemonic, NetworkMismatch, NodeUnavailable, Refused, type Network, type WatchEvent } from "@iceroot-network/sdk";
 import App from "./App";
-import { anyOpen, openNewWallet } from "./keys";
+import { LOCK_MINUTES, lockMs } from "./autoLock";
+import { anyOpen, lockAll, openNewWallet } from "./keys";
 import { defaultNetwork } from "./network";
 import { formatAmount } from "./walletData";
 import { markReminded } from "./NoWallet";
@@ -426,6 +428,131 @@ test("Settings explains the connection states in its Security panel", async () =
   expect(security.getByText("Connection states")).toBeTruthy();
   expect(security.getByText("What each connection status in the top bar means.")).toBeTruthy();
   for (const label of ["Live", "Offline"]) expect(security.getByText(label)).toBeTruthy();
+});
+
+const LOCK_KEY = "iceroot.wallet.preview.lock-minutes";
+const LOCK_LABEL = "Lock wallet keys after";
+const LOCKED_TOAST = "Wallet keys locked after inactivity";
+
+/**
+ * Opens the test profile while its connect never answers, so no network timer runs across long
+ * fake waits, opens one key and starts the period with a press. A click in these tests dispatches
+ * no pointerdown, so only this press starts it.
+ */
+async function idleWithOpenKey(strict = false) {
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  render(strict ? <StrictMode><App /></StrictMode> : <App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByRole("button", { name: "Settings" });
+  openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  window.dispatchEvent(new Event("pointerdown"));
+}
+
+/** The auto-lock choice in Settings > Security. */
+async function lockChoice(): Promise<HTMLSelectElement> {
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  return within(await screen.findByRole("region", { name: "Security" })).getByLabelText<HTMLSelectElement>(LOCK_LABEL);
+}
+
+test.each([...LOCK_MINUTES])("a stored %i-minute auto-lock releases the keys then, and not before", async minutes => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  window.localStorage.setItem(LOCK_KEY, String(minutes));
+  try {
+    await idleWithOpenKey();
+    await vi.advanceTimersByTimeAsync(lockMs(minutes) - 1000);
+    expect(anyOpen()).toBe(true);
+    expect(screen.queryByText(LOCKED_TOAST)).toBeNull();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(anyOpen()).toBe(false);
+    expect(await screen.findByText(LOCKED_TOAST)).toBeTruthy();
+  } finally { lockAll(); window.localStorage.clear(); markReminded(); vi.useRealTimers(); }
+});
+
+test("an auto-lock period stored that is not offered gives five minutes, and Settings shows five", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  window.localStorage.setItem(LOCK_KEY, "60");
+  try {
+    await idleWithOpenKey();
+    await vi.advanceTimersByTimeAsync(lockMs(5) - 1000);
+    expect(anyOpen()).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(anyOpen()).toBe(false);
+    expect((await lockChoice()).value).toBe("5");
+  } finally { lockAll(); window.localStorage.clear(); markReminded(); vi.useRealTimers(); }
+});
+
+test("an auto-lock period that cannot be read gives five minutes", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const read = Storage.prototype.getItem;
+  const blocked = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key: string) {
+    if (key === LOCK_KEY) throw new DOMException("The operation is insecure.", "SecurityError");
+    return read.call(this, key);
+  });
+  try {
+    await idleWithOpenKey();
+    await vi.advanceTimersByTimeAsync(lockMs(5) - 1000);
+    expect(anyOpen()).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(anyOpen()).toBe(false);
+  } finally { blocked.mockRestore(); lockAll(); window.localStorage.clear(); markReminded(); vi.useRealTimers(); }
+});
+
+test("a period chosen in Settings counts from the choice, releases no key then, and is kept", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  window.localStorage.setItem(LOCK_KEY, "30");
+  try {
+    await idleWithOpenKey();
+    const choice = await lockChoice();
+    expect(choice.value).toBe("30");
+    expect([...choice.options].map(option => option.text)).toEqual(["1 minute", "5 minutes", "15 minutes", "30 minutes"]);
+    expect(document.getElementById(choice.getAttribute("aria-describedby")!)?.textContent).toBe("After this long without a click or key press, open wallet keys are released and any signing or wallet creation stops. Addresses and balances stay visible. Applies to every profile on this device.");
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    fireEvent.change(choice, { target: { value: "1" } });
+    expect(anyOpen()).toBe(true);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(window.localStorage.getItem(LOCK_KEY)).toBe("1");
+    await vi.advanceTimersByTimeAsync(lockMs(1) - 1000);
+    expect(anyOpen()).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(anyOpen()).toBe(false);
+    expect(await screen.findByText(LOCKED_TOAST)).toBeTruthy();
+  } finally { lockAll(); window.localStorage.clear(); markReminded(); vi.useRealTimers(); }
+});
+
+test("under StrictMode, a period chosen in Settings restarts the lock that runs", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  window.localStorage.setItem(LOCK_KEY, "30");
+  try {
+    await idleWithOpenKey(true);
+    fireEvent.change(await lockChoice(), { target: { value: "1" } });
+    expect(anyOpen()).toBe(true);
+    await vi.advanceTimersByTimeAsync(lockMs(1) - 1000);
+    expect(anyOpen()).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(anyOpen()).toBe(false);
+  } finally { lockAll(); window.localStorage.clear(); markReminded(); vi.useRealTimers(); }
+});
+
+test("a period this device cannot store holds for the session, and the holder is told", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const write = Storage.prototype.setItem;
+  const refused = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+    if (key === LOCK_KEY) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    write.call(this, key, value);
+  });
+  try {
+    await idleWithOpenKey();
+    const choice = await lockChoice();
+    fireEvent.change(choice, { target: { value: "1" } });
+    expect(screen.getByRole("status").textContent).toBe("Auto-lock changed for this session only: this device could not save it");
+    expect(choice.value).toBe("1");
+    expect(window.localStorage.getItem(LOCK_KEY)).toBeNull();
+    expect(anyOpen()).toBe(true);
+    await vi.advanceTimersByTimeAsync(lockMs(1) - 1000);
+    expect(anyOpen()).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(anyOpen()).toBe(false);
+  } finally { refused.mockRestore(); lockAll(); window.localStorage.clear(); markReminded(); vi.useRealTimers(); }
 });
 
 test("a failed connection reads as offline, with its error on the connection page", async () => {
@@ -1029,4 +1156,20 @@ test("cancelling on the password step returns to the profile with nothing writte
   expect(await startCreate()).not.toEqual(words);
   expect(stores.save).not.toHaveBeenCalled();
   expect(savedWallets()).toEqual([]);
+});
+
+test("a creation the inactivity lock stops names the period chosen on this device", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  window.localStorage.setItem(LOCK_KEY, "1");
+  try {
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    mocks.load.mockResolvedValue(emptyState());
+    render(<App />);
+    fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+    await startCreate();
+    await vi.advanceTimersByTimeAsync(lockMs(1) + 1000);
+    const offer = within(await screen.findByRole("region", { name: "You haven't added a wallet yet" }));
+    expect(offer.getByText("Wallet creation stopped after one minute without input, and its recovery phrase was discarded. Create again for a new one.")).toBeTruthy();
+    expect(stores.save).not.toHaveBeenCalled();
+  } finally { window.localStorage.clear(); markReminded(); vi.useRealTimers(); }
 });

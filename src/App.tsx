@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent, ReactNode } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check,
@@ -17,7 +17,8 @@ import { BackgroundMotionToggle, WalletBackdrop, backgroundName } from "./Backgr
 import { AppearanceFlow } from "./AppearanceFlow";
 import type { Network } from "@iceroot-network/sdk";
 import { formatAmount, type WalletData } from "./walletData";
-import { checkKeptSelections, followWallets, keepConnecting, readWallets, startInactivityLock } from "./lifecycle";
+import { checkKeptSelections, followWallets, keepConnecting, readWallets, startInactivityLock, type InactivityLock } from "./lifecycle";
+import { LOCK_MINUTES, LOCK_PERIOD_WORDS, lockMs, parseLockMinutes, readLockMinutes, writeLockMinutes, type LockMinutes } from "./autoLock";
 import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
 import { WalletGovernance } from "./GovernancePage";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, isNodeFailure, type NetworkSetting } from "./network";
@@ -50,9 +51,10 @@ function viewFor(profile: UserProfile | null, theme: AppState["theme"]): WalletV
 
 type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "settings" | "connection" | "link";
 
-/** Keys are released after this long without a pointer or key press. */
-const LOCK_AFTER_MS = 5 * 60 * 1000;
-const CREATION_STOPPED = "Wallet creation stopped after five minutes without input, and its recovery phrase was discarded. Create again for a new one.";
+/** Why the inactivity lock ended a wallet creation, after `minutes` without input. */
+function creationStopped(minutes: LockMinutes): string {
+  return `Wallet creation stopped after ${LOCK_PERIOD_WORDS[minutes]} without input, and its recovery phrase was discarded. Create again for a new one.`;
+}
 /** How long a profile without a wallet is open before the daily reminder to add one shows. */
 const REMIND_AFTER_MS = 1500;
 
@@ -148,6 +150,12 @@ export default function App() {
   const [networkMenu, setNetworkMenu] = useState(false);
   const [sidebarLabels, setSidebarLabels] = useState(() => readPreference(sidebarLabelsKey));
   const [devMode, setDevMode] = useState(() => readPreference(devModeKey));
+  // The auto-lock period of this device (autoLock.ts). The lock below reads it through the ref when
+  // it fires, and a choice in Settings restarts it.
+  const [lockMinutes, setLockMinutes] = useState(readLockMinutes);
+  const lockMinutesNow = useRef(lockMinutes);
+  lockMinutesNow.current = lockMinutes;
+  const inactivityLock = useRef<InactivityLock | null>(null);
   const [navHint, setNavHint] = useState<{ label: string; top: number; left: number } | null>(null);
   const [reminding, setReminding] = useState(false);
   // Why the last creation opened from a profile's pages stopped, shown on the page's offer.
@@ -312,20 +320,22 @@ export default function App() {
     return () => { cancelled = true; };
   }, [net]);
 
-  // Step 4: release every key after LOCK_AFTER_MS without input, and when the window goes away. A
-  // profile's first wallet creation renders outside the shell. Leaving it unmounts it, which drops
-  // the phrase, the word check and any typed password: one opened from a profile's pages returns
-  // there, with the reason on the page's offer; a new profile's returns to its welcome step.
+  // Step 4: release every key after the auto-lock period without input, and when the window goes
+  // away. A profile's first wallet creation renders outside the shell. Leaving it unmounts it, which
+  // drops the phrase, the word check and any typed password: one opened from a profile's pages
+  // returns there, with the reason on the page's offer; a new profile's returns to its welcome step.
   const walletSetupNow = useRef(walletSetup);
   walletSetupNow.current = walletSetup;
   useEffect(() => {
-    const lock = startInactivityLock(window, LOCK_AFTER_MS, () => {
+    const lock = startInactivityLock(window, lockMs(lockMinutesNow.current), () => {
+      const stopped = creationStopped(lockMinutesNow.current);
       setAction(null); setPage("overview"); setToast("Wallet keys locked after inactivity");
       const setup = walletSetupNow.current;
-      if (setup?.stage === "create" && setup.from === "shell") { setWalletSetup(null); setActiveProfileId(setup.profileId); setCreationNotice(CREATION_STOPPED); }
-      else setWalletSetup(current => current?.stage === "create" ? { ...current, stage: "welcome", notice: CREATION_STOPPED } : current);
+      if (setup?.stage === "create" && setup.from === "shell") { setWalletSetup(null); setActiveProfileId(setup.profileId); setCreationNotice(stopped); }
+      else setWalletSetup(current => current?.stage === "create" ? { ...current, stage: "welcome", notice: stopped } : current);
     });
-    return lock.stop;
+    inactivityLock.current = lock;
+    return () => { inactivityLock.current = null; lock.stop(); };
   }, []);
 
   /** After a confirmed transaction: read again at once, never compute a balance locally. */
@@ -349,6 +359,16 @@ export default function App() {
   }
   function toggleSidebarLabels() { setNavHint(null); setSidebarLabels(!sidebarLabels); writePreference(sidebarLabelsKey, !sidebarLabels); }
   function toggleDevMode() { setDevMode(!devMode); writePreference(devModeKey, !devMode); }
+  /**
+   * A new auto-lock period counts from this choice and releases no key. It holds for the session
+   * even when this device cannot store it, and the holder is told so.
+   */
+  function chooseLockMinutes(minutes: LockMinutes) {
+    lockMinutesNow.current = minutes;
+    setLockMinutes(minutes);
+    inactivityLock.current?.restart(lockMs(minutes));
+    if (!writeLockMinutes(minutes)) setToast("Auto-lock changed for this session only: this device could not save it");
+  }
   function navigate(next: Page) { setNavHint(null); setBackgroundPreview(null); setAction(null); setPage(next); setSidebarOpen(false); setWalletMenu(false); setNetworkMenu(false); }
   // Offline, setup opens at its chooser, which says why its options wait for the network.
   function openSetup(initial: SetupStep = "choose") { setWalletMenu(false); setAction({ kind: "setup", initial: net ? initial : "choose" }); }
@@ -578,7 +598,7 @@ export default function App() {
           {page === "governance" && walletProps && <WalletGovernance key={selected?.id} {...walletProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
           {page === "link" && walletProps && <LinkFlow key={selected?.id} {...walletProps} profileId={activeProfile.id} selected={selected} onExit={() => navigate("overview")} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} />}
-          {page === "settings" && <Settings state={state} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile} />}
+          {page === "settings" && <Settings state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile} />}
         </>}
       </div></main>
       {page === "overview" && !action && <DashboardRail state={state} selected={selected} showActions={!withoutWallets} onSetup={openSetup} onNavigate={navigate} onSelect={id => { updateState(current => ({ ...current, selectedWalletId: id })); navigate("wallets"); }} />}
@@ -685,8 +705,12 @@ function Contacts({ contacts, privateMode, onAdd, onEdit, onDelete, onCopy }: { 
   return <section className="contact-index"><div className="contact-index-head"><h2>Address book <span className="count-badge">{contacts.length}</span></h2><span className="eyebrow">SAVED ON THIS DEVICE</span></div>{contacts.length > 0 && <label className="search-field contact-search"><Search size={16} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search contacts" aria-label="Search contacts" /></label>}{matches.length ? <div className="contact-card-grid">{matches.map(contact => <article className="contact-card" key={contact.id}><span className="contact-avatar">{initials(contact.name)}</span><div className="contact-card-main"><strong>{contact.name}</strong><code title={privateMode ? "Hidden in privacy mode" : undefined}>{privateMode ? "••••••••••••" : contact.address}</code>{contact.note && <small>{contact.note}</small>}</div><div className="contact-card-actions"><button className="icon-button" onClick={() => onCopy(contact.address, "Address reference copied")} title="Copy reference" aria-label={`Copy ${contact.name} address reference`}><Copy size={15} /></button><button className="icon-button" onClick={() => onEdit(contact)} title="Edit contact" aria-label={`Edit ${contact.name}`}><Settings2 size={15} /></button><button className="icon-button" onClick={() => onDelete(contact)} title="Remove contact" aria-label={`Remove ${contact.name}`}><Trash2 size={15} /></button></div></article>)}</div> : <div className="contact-empty-card"><span className="contact-empty-mark"><Users size={23} /></span><div><strong>{query ? "No matching contacts" : "Create a contact"}</strong><p>{query ? "Try another name or address reference." : "Save names and address references for future transfers."}</p>{!query && <button className="text-link" onClick={onAdd}>Add your first contact <ArrowRight size={14} /></button>}</div></div>}</section>;
 }
 
-function Settings({ state, onChange, onExport, onReset, onSwitchProfile, onAppearance }: { state: WalletView; onAppearance: () => void; onChange: (updater: (current: WalletView) => WalletView) => void; onExport: () => void; onReset: () => void; onSwitchProfile: () => void }) {
+/** The auto-lock periods as Settings offers them. */
+const LOCK_CHOICES: Readonly<Record<LockMinutes, string>> = { 1: "1 minute", 5: "5 minutes", 15: "15 minutes", 30: "30 minutes" };
+
+function Settings({ state, lockMinutes, onLockMinutes, onChange, onExport, onReset, onSwitchProfile, onAppearance }: { state: WalletView; lockMinutes: LockMinutes; onLockMinutes: (minutes: LockMinutes) => void; onAppearance: () => void; onChange: (updater: (current: WalletView) => WalletView) => void; onExport: () => void; onReset: () => void; onSwitchProfile: () => void }) {
   const [profileDraft, setProfileDraft] = useState(state.profileName ?? "");
+  const lockId = useId();
   useEffect(() => setProfileDraft(state.profileName ?? ""), [state.profileName]);
   function saveProfile(event: FormEvent) {
     event.preventDefault();
@@ -699,7 +723,12 @@ function Settings({ state, onChange, onExport, onReset, onSwitchProfile, onAppea
     <section className="panel settings-panel"><div className="panel-head"><h2>Appearance</h2></div><div className="profile-appearance-row"><Avatar avatarId={state.avatarId} name={state.profileName} /><span><strong>{state.profileName}</strong><small>{backgroundName(state.backgroundId)} background</small></span><button className="button button-secondary" onClick={onAppearance}>Customize</button></div>{state.backgroundId !== "plain" && <BackgroundMotionToggle value={state.backgroundMotion} onChange={backgroundMotion => onChange(current => ({ ...current, backgroundMotion }))} />}</section>
     <section className="panel settings-panel"><div className="panel-head"><h2>Network</h2></div><p>Devnet. Mainnet and Testnet are not yet available.</p></section>
     <section className="panel settings-panel"><div className="panel-head"><h2>Display & privacy</h2></div><div className="setting-row"><strong>Theme</strong><div className="segmented theme-choice" role="group" aria-label="Appearance"><button className={state.theme === "light" ? "selected" : ""} aria-pressed={state.theme === "light"} onClick={() => onChange(current => ({ ...current, theme: "light" }))}>Light</button><button className={state.theme === "dark" ? "selected" : ""} aria-pressed={state.theme === "dark"} onClick={() => onChange(current => ({ ...current, theme: "dark" }))}>Dark</button></div></div><div className="setting-row"><strong>Display currency</strong><select value={state.currency} onChange={event => onChange(current => ({ ...current, currency: event.target.value as "USD" | "EUR" }))} aria-label="Display currency"><option value="USD">USD</option><option value="EUR">EUR</option></select></div><div className="setting-row"><strong>Privacy mode</strong><button className={`toggle ${state.hideBalances ? "on" : ""}`} role="switch" aria-checked={state.hideBalances} aria-label="Privacy mode" onClick={() => onChange(current => ({ ...current, hideBalances: !current.hideBalances }))}><span /></button></div></section>
-    <section className="panel settings-panel" aria-labelledby="settings-security"><div className="panel-head"><h2 id="settings-security">Security</h2></div><div className="settings-guide"><strong>Connection states</strong><p className="settings-copy">What each connection status in the top bar means.</p><ConnectionStatesGuide /></div></section>
+    <section className="panel settings-panel" aria-labelledby="settings-security"><div className="panel-head"><h2 id="settings-security">Security</h2></div>
+      <div className="setting-row"><span className="setting-label"><strong id={`${lockId}-label`}>Lock wallet keys after</strong><small id={`${lockId}-hint`}>After this long without a click or key press, open wallet keys are released and any signing or wallet creation stops. Addresses and balances stay visible. Applies to every profile on this device.</small></span>
+        <select value={lockMinutes} aria-labelledby={`${lockId}-label`} aria-describedby={`${lockId}-hint`} onChange={event => { const minutes = parseLockMinutes(event.target.value); if (minutes) onLockMinutes(minutes); }}>
+          {LOCK_MINUTES.map(minutes => <option key={minutes} value={minutes}>{LOCK_CHOICES[minutes]}</option>)}
+        </select></div>
+      <div className="settings-guide"><strong>Connection states</strong><p className="settings-copy">What each connection status in the top bar means.</p><ConnectionStatesGuide /></div></section>
     <section className="panel settings-panel"><div className="panel-head"><h2>Local data</h2></div><p className="settings-copy">Metadata is stored unencrypted on this device. Export includes all profiles, wallet references and notes, and no keystore. A wallet with a password keeps its recovery phrase in a separate file, encrypted under that password; no key or password is stored.</p><div className="data-actions"><button className="button button-secondary" onClick={onExport}><Download size={16} /> Export all metadata</button><button className="button button-ghost danger-text" onClick={onReset}><Trash2 size={16} /> Clear all data</button></div></section>
   </div>;
 }
