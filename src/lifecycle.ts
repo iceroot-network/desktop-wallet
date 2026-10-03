@@ -4,7 +4,8 @@
 //
 //   1. `connectProfile`: connect, and on first contact pin the node's chain identity before
 //      anything is read. A later reset devnet fails with `NetworkMismatch` until the holder
-//      approves the new identity (network.ts, `changedIdentity`).
+//      approves the new identity (network.ts, `changedIdentity`). `keepConnecting` connects
+//      again by itself after any other failure, waiting longer each time.
 //   2. `followWallets`: read the wallets now and after every new block, delivering only the newest
 //      read (`newestOnly`), so a slow answer for an earlier block never replaces a newer one.
 //   3. `checkKeptSelections`: once per connection, report the picks of each kept vote selection
@@ -18,7 +19,7 @@
 // (browser-wallet.md, step 5); the mobile wallet releases the native plugin's keys after each
 // signing and when the app goes to the background or locks (mobile-wallet.md, step 5).
 
-import type { Network } from "@iceroot-network/sdk";
+import { IceRootError, type Network } from "@iceroot-network/sdk";
 import { lockAll } from "./keys";
 import { errorText, openNetwork, type NetworkSetting } from "./network";
 import { loadWalletData, safeText, type WalletData, type WalletRef } from "./walletData";
@@ -34,6 +35,63 @@ export async function connectProfile(setting: NetworkSetting, pin: (nethash: str
   const { net, nethash } = await openNetwork(setting, options);
   if (setting.nethash === undefined) await pin(nethash);
   return net;
+}
+
+/** The wait before the first connect that follows a failure, and the longest wait between two. */
+export const RECONNECT_FIRST_MS = 2_000;
+export const RECONNECT_MAX_MS = 30_000;
+
+/**
+ * Whether `keepConnecting` connects again after `error`: after anything but a `NetworkMismatch`,
+ * whatever its reason. A node that serves another chain than the pinned one waits for the holder:
+ * asked again by itself, it could show other identities while the holder reviews the new one
+ * (network.ts, `changedIdentity`), and a relay of another chain would be read unattended.
+ */
+export function retriesConnect(error: unknown): boolean {
+  return !(error instanceof IceRootError && error.code === "NetworkMismatch");
+}
+
+/**
+ * The wait before the next connect after `failures` failed ones in a row: RECONNECT_FIRST_MS,
+ * doubling up to RECONNECT_MAX_MS, and never shorter than the wait of a rate-limited relay that
+ * asked for 1 to 60 seconds, the waits the SDK honours (network.ts, `errorText`).
+ */
+export function reconnectDelay(failures: number, error: unknown): number {
+  const backoff = Math.min(RECONNECT_MAX_MS, RECONNECT_FIRST_MS * 2 ** Math.max(0, failures - 1));
+  const asked = error instanceof IceRootError && error.code === "RateLimited" ? error.details["retryAfterSeconds"] : undefined;
+  return typeof asked === "number" && Number.isInteger(asked) && asked > 0 && asked <= 60 ? Math.max(backoff, asked * 1000) : backoff;
+}
+
+/**
+ * Step 1, kept up: `connectProfile` until it returns. After a failure that `retriesConnect`
+ * accepts it connects again after `reconnectDelay`; after any other it stops. One connect runs at
+ * a time. Once the returned function is called, nothing more is pinned or reported and no connect
+ * follows. A failed connect pins nothing: `connectProfile` pins only an identity a node served.
+ */
+export function keepConnecting(
+  setting: NetworkSetting,
+  pin: (nethash: string) => Promise<void>,
+  handlers: { readonly onConnected: (net: Network) => void; readonly onFailed: (error: unknown, retrying: boolean) => void },
+  options: { readonly headers?: Readonly<Record<string, string>> } = {},
+): () => void {
+  let stopped = false;
+  let failures = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const pinWhileRunning = (nethash: string) => (stopped ? Promise.resolve() : pin(nethash));
+  const attempt = () => {
+    connectProfile(setting, pinWhileRunning, options).then(
+      (net) => { if (!stopped) handlers.onConnected(net); },
+      (error: unknown) => {
+        if (stopped) return;
+        failures += 1;
+        const retrying = retriesConnect(error);
+        handlers.onFailed(error, retrying);
+        if (retrying) timer = setTimeout(attempt, reconnectDelay(failures, error));
+      },
+    );
+  };
+  attempt();
+  return () => { stopped = true; clearTimeout(timer); };
 }
 
 /**

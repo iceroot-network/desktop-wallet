@@ -1,23 +1,33 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { Mnemonic, connect, profiles, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
+import { Mnemonic, NetworkMismatch, NodeUnavailable, RateLimited, Timeout, connect, profiles, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
-import { checkKeptSelections, connectProfile, followWallets, keptSelectionWarnings, newestOnly, startInactivityLock } from "./lifecycle";
+import { checkKeptSelections, connectProfile, followWallets, keepConnecting, keptSelectionWarnings, newestOnly, reconnectDelay, retriesConnect, startInactivityLock } from "./lifecycle";
 import { anyOpen, lockAll, openNewWallet } from "./keys";
 import { changedIdentity, defaultNetwork } from "./network";
 import { choose, keepSelection } from "./voteModes";
 import { loadWalletData, type WalletData } from "./walletData";
 import { RELAY, recordedAddresses, recordedNetwork, replayTransport } from "./test/replay";
 
-// `openNetwork` connects through the page's fetch; here it connects to the recorded devnet.
-const opened = vi.hoisted(() => ({ net: undefined as unknown }));
+// `openNetwork` connects through the page's fetch; here it connects to the recorded devnet, after
+// throwing each of `failures` in turn. `calls` counts the connects.
+const opened = vi.hoisted(() => ({ net: undefined as unknown, failures: [] as unknown[], calls: 0 }));
 vi.mock("./network", async original => ({
   ...await original<typeof import("./network")>(),
-  openNetwork: async () => ({ net: opened.net, nethash: (opened.net as Network).chain.nethash }),
+  openNetwork: async () => {
+    opened.calls += 1;
+    if (opened.failures.length > 0) throw opened.failures.shift();
+    return { net: opened.net, nethash: (opened.net as Network).chain.nethash };
+  },
 }));
 
 let net: Network;
 beforeAll(async () => { ({ net } = await recordedNetwork()); opened.net = net; });
-afterEach(() => { lockAll(); vi.useRealTimers(); });
+afterEach(() => { lockAll(); vi.useRealTimers(); opened.failures = []; opened.calls = 0; });
+
+/** A node serving another chain than the pinned one, as `connect` refuses it. */
+function anotherChain(pinned: string): NetworkMismatch {
+  return new NetworkMismatch(`another network: network hash ${net.chain.nethash}, expected ${pinned}`, { reason: "nethash", expected: pinned, actual: net.chain.nethash });
+}
 
 test("pins the chain identity on first contact, before the network is handed out", async () => {
   const pin = vi.fn(async (_nethash: string) => {});
@@ -32,6 +42,97 @@ test("names both identities when the node serves another chain than the pinned o
   const pinned = "00".repeat(32);
   const error = await connect(profiles.devnet({ relays: [RELAY], nethash: pinned }), { transport: replayTransport().transport, rateLimit: false }).catch((reason: unknown) => reason);
   expect(changedIdentity(error)).toEqual({ pinned, served: net.chain.nethash });
+});
+
+test("connects again by itself while the node does not answer, waiting longer each time, and pins once it answers", async () => {
+  vi.useFakeTimers();
+  opened.failures.push(new NodeUnavailable("no relay answered"), new Timeout("the request ran out of time"));
+  const pin = vi.fn(async (_nethash: string) => {});
+  const onConnected = vi.fn();
+  const onFailed = vi.fn();
+  const stop = keepConnecting(defaultNetwork, pin, { onConnected, onFailed });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(opened.calls).toBe(1);
+  expect(onFailed).toHaveBeenLastCalledWith(expect.any(NodeUnavailable), true);
+  await vi.advanceTimersByTimeAsync(1_999);
+  expect(opened.calls).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(opened.calls).toBe(2);
+  expect(onFailed).toHaveBeenLastCalledWith(expect.any(Timeout), true);
+  await vi.advanceTimersByTimeAsync(3_999);
+  expect(opened.calls).toBe(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(opened.calls).toBe(3);
+  expect(onConnected).toHaveBeenCalledExactlyOnceWith(net);
+  // The failed connects pinned nothing; the one that connected pinned the node's identity once.
+  expect(pin).toHaveBeenCalledExactlyOnceWith(net.chain.nethash);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(opened.calls).toBe(3);
+  expect(onFailed).toHaveBeenCalledTimes(2);
+  stop();
+});
+
+test("never connects again by itself after a node that serves another chain", async () => {
+  vi.useFakeTimers();
+  const pinned = "00".repeat(32);
+  opened.failures.push(anotherChain(pinned));
+  const onFailed = vi.fn();
+  const stop = keepConnecting({ ...defaultNetwork, nethash: pinned }, async () => {}, { onConnected: () => {}, onFailed });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(opened.calls).toBe(1);
+  expect(onFailed).toHaveBeenCalledExactlyOnceWith(expect.any(NetworkMismatch), false);
+  stop();
+});
+
+test("stops once a node that did not answer comes back serving another chain", async () => {
+  vi.useFakeTimers();
+  const pinned = "00".repeat(32);
+  opened.failures.push(new NodeUnavailable("no relay answered"), anotherChain(pinned));
+  const onFailed = vi.fn();
+  const stop = keepConnecting({ ...defaultNetwork, nethash: pinned }, async () => {}, { onConnected: () => {}, onFailed });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(opened.calls).toBe(2);
+  expect(onFailed.mock.calls).toEqual([[expect.any(NodeUnavailable), true], [expect.any(NetworkMismatch), false]]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(opened.calls).toBe(2);
+  stop();
+});
+
+test("reports and pins nothing, and connects no more, once stopped", async () => {
+  vi.useFakeTimers();
+  const pin = vi.fn(async (_nethash: string) => {});
+  const onConnected = vi.fn();
+  const onFailed = vi.fn();
+  opened.failures.push(new NodeUnavailable("no relay answered"));
+  const stop = keepConnecting(defaultNetwork, pin, { onConnected, onFailed });
+  await vi.advanceTimersByTimeAsync(0);
+  stop();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(opened.calls).toBe(1);
+  expect(onFailed).toHaveBeenCalledTimes(1);
+
+  // Stopped while a connect runs: the node answers, and nothing is pinned or reported.
+  keepConnecting(defaultNetwork, pin, { onConnected, onFailed })();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(opened.calls).toBe(2);
+  expect(pin).not.toHaveBeenCalled();
+  expect(onConnected).not.toHaveBeenCalled();
+});
+
+test("waits 2 s, doubling up to 30 s, at least as long as a rate-limited relay asked, and never retries another chain", () => {
+  const down = new NodeUnavailable("no relay answered");
+  expect([1, 2, 3, 4, 5, 6].map(failures => reconnectDelay(failures, down))).toEqual([2_000, 4_000, 8_000, 16_000, 30_000, 30_000]);
+  expect(reconnectDelay(1, new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 20 }))).toBe(20_000);
+  expect(reconnectDelay(5, new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 20 }))).toBe(30_000);
+  expect(reconnectDelay(1, new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 60 }))).toBe(60_000);
+  // A wait the SDK would not honour is not taken over.
+  expect(reconnectDelay(1, new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 86_400 }))).toBe(2_000);
+  expect(reconnectDelay(1, new RateLimited("the node is rate limiting requests"))).toBe(2_000);
+  expect(retriesConnect(down)).toBe(true);
+  // The app's own save command rejects with its error text as a plain string.
+  expect(retriesConnect("Wallet metadata is too large.")).toBe(true);
+  expect(retriesConnect(anotherChain("00".repeat(32)))).toBe(false);
+  expect(retriesConnect(new NetworkMismatch("another profile", { reason: "profile", expected: "devnet", actual: "testnet" }))).toBe(false);
 });
 
 test("delivers only the newest read, and nothing after stop", async () => {
