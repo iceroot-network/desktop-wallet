@@ -1189,3 +1189,47 @@ test("a creation the inactivity lock stops names the period chosen on this devic
     expect(stores.save).not.toHaveBeenCalled();
   } finally { window.localStorage.clear(); markReminded(); vi.useRealTimers(); }
 });
+
+const STOPPED_AFTER_ONE_MINUTE = "Wallet creation stopped after one minute without input, and its recovery phrase was discarded. Create again for a new one.";
+
+/**
+ * Opens the empty profile with no period stored, so the app starts on five minutes, and then
+ * chooses one minute in Settings. A notice that names the period read when the app opened says five.
+ */
+async function chooseOneMinuteAfterOpening() {
+  window.localStorage.removeItem(LOCK_KEY);
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue(emptyState());
+  render(<App />);
+  fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+  await screen.findByRole("region", { name: "You haven't added a wallet yet" });
+  const choice = await lockChoice();
+  expect(choice.value).toBe("5");
+  fireEvent.change(choice, { target: { value: "1" } });
+}
+
+test("a creation from a profile's pages that the lock stops names the period chosen after the app opened", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    await chooseOneMinuteAfterOpening();
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Overview" }));
+    await startCreate();
+    await vi.advanceTimersByTimeAsync(lockMs(1) + 1000);
+    const offer = within(await screen.findByRole("region", { name: "You haven't added a wallet yet" }));
+    expect(offer.getByText(STOPPED_AFTER_ONE_MINUTE)).toBeTruthy();
+  } finally { window.localStorage.clear(); markReminded(); vi.useRealTimers(); }
+});
+
+test("a new profile's first wallet creation that the lock stops names the period chosen after the app opened", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    await chooseOneMinuteAfterOpening();
+    fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
+    await createProfile("New profile");
+    fireEvent.click(await screen.findByRole("button", { name: /Create a new wallet/ }));
+    await screen.findByRole("list", { name: "Recovery phrase" });
+    await vi.advanceTimersByTimeAsync(lockMs(1) + 1000);
+    await screen.findByRole("heading", { name: /Welcome to IceRoot, New profile/ });
+    expect(screen.getByText(STOPPED_AFTER_ONE_MINUTE)).toBeTruthy();
+  } finally { window.localStorage.clear(); markReminded(); vi.useRealTimers(); }
+});
