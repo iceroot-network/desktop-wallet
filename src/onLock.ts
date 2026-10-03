@@ -5,11 +5,15 @@
 import { useLayoutEffect, useRef } from "react";
 
 /**
- * "keep": a transaction that was submitted and waits for its result or shows it, or a record that
- * was signed. The lock leaves the screen as it is, so the outcome is never lost; signing again from
- * there asks for the key, as after any lock.
+ * - "close": a flow that holds a recovery phrase or a password, or one that signs and has not
+ *   submitted yet. The lock closes it, which drops what it holds, and says so.
+ * - "keep": a transaction that was submitted and waits for its result or shows it, or a record that
+ *   was signed. The lock leaves the screen as it is, so the outcome is never lost; signing again
+ *   from there asks for the key, as after any lock.
+ *
+ * A screen that asks nothing holds no secret: with no key open, the lock leaves it as it is.
  */
-export type OnLock = "keep";
+export type OnLock = "close" | "keep";
 
 const asked = new Map<object, OnLock>();
 

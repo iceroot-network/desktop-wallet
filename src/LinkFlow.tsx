@@ -23,7 +23,8 @@ import type { WalletReference } from "./storage";
  *   recovery phrase otherwise, both checked against the saved address. The message is checked
  *   again at that moment, then signed with `signLink` (`Link.sign`).
  * - Record: the signed record's JSON, exactly the bytes the SDK wrote, to copy or save as a file
- *   and give to the link wizard. The inactivity lock leaves it on screen (onLock.ts).
+ *   and give to the link wizard. The inactivity lock leaves it on screen, and closes the flow at
+ *   the steps before it (onLock.ts).
  *
  * Nothing here reaches a website: there is no request path, and the screen makes no network
  * request of its own.
@@ -49,8 +50,9 @@ export function LinkFlow(props: WalletPageProps & { profileId: string; selected:
   // The password is read once at "Sign" and cleared at once; React state never holds it.
   const passwordField = useRef<HTMLInputElement>(null);
   const working = useRef(false);
-  // Once signed, the inactivity lock leaves the record on screen (onLock.ts).
-  const keepNow = useOnLock(signed ? "keep" : null);
+  // Until the link is signed the inactivity lock closes the flow, then leaves the record on screen
+  // (onLock.ts).
+  const askNow = useOnLock(signed ? "keep" : "close");
   const reviewing = check?.ok === true && !signed;
   const locked = wallet ? accountFor(wallet.id) === undefined : true;
   const askPassword = locked && typeof keystore === "string" && !usePhrase;
@@ -112,7 +114,7 @@ export function LinkFlow(props: WalletPageProps & { profileId: string; selected:
       try {
         const record = signLink(net, account, message, wallet);
         // Asked at once: a lock before the next render finds the record signed.
-        keepNow("keep");
+        askNow("keep");
         setSigned(record);
       } catch (reason) { setError(signProblem(net, reason, message)); }
     } finally {

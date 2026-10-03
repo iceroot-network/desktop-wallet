@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { Mnemonic } from "@iceroot-network/sdk";
 import { WalletActionFlow, type WalletChange } from "./WalletFlows";
 import { accountFor, lockAll } from "./keys";
+import { askedOnLock } from "./onLock";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
 
 afterEach(() => { cleanup(); lockAll(); });
@@ -95,4 +96,29 @@ test("without a network, the chooser says why and its options wait for the conne
 test("a step opened while the network connects stays open", () => {
   render(<WalletActionFlow action={{ kind: "setup", initial: "import" }} net={null} onSave={async () => {}} onExit={() => {}} />);
   expect(screen.getByLabelText(/^Recovery phrase/)).toBeTruthy();
+});
+
+test("asks the inactivity lock to close it while it holds a recovery phrase, and nothing otherwise", async () => {
+  const { net } = await recordedNetwork();
+  render(<WalletActionFlow action={{ kind: "setup", initial: "create" }} net={net} onSave={async () => {}} onExit={() => {}} />);
+  expect(askedOnLock("close")).toBe(true);
+  cleanup();
+  expect(askedOnLock("close")).toBe(false);
+
+  // An import until its wallet is saved: the phrase is then cleared.
+  render(<WalletActionFlow action={{ kind: "setup", initial: "import" }} net={net} onSave={async () => {}} onExit={() => {}} />);
+  expect(askedOnLock("close")).toBe(true);
+  fireEvent.change(screen.getByLabelText(/^Wallet name/), { target: { value: "Imported" } });
+  fireEvent.change(screen.getByLabelText(/^Recovery phrase/), { target: { value: Mnemonic.generate() } });
+  fireEvent.click(screen.getByRole("button", { name: /Save wallet/ }));
+  await screen.findByText("Wallet ready.");
+  expect(askedOnLock("close")).toBe(false);
+  cleanup();
+
+  // Tracking an address and saving a contact hold no secret.
+  render(<WalletActionFlow action={{ kind: "setup", initial: "watch" }} net={net} onSave={async () => {}} onExit={() => {}} />);
+  expect(askedOnLock("close")).toBe(false);
+  cleanup();
+  render(<WalletActionFlow action={{ kind: "contact" }} net={net} onSave={async () => {}} onExit={() => {}} />);
+  expect(askedOnLock("close")).toBe(false);
 });

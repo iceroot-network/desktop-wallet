@@ -27,7 +27,8 @@ import type { WalletReference } from "./storage";
  * - Result: confirmed, refused, dropped or not yet included. A refusal because the account sent
  *   another transaction meanwhile (nonce) builds the draft again and returns to the review. The
  *   inactivity lock leaves a submitted transaction's wait and outcome on screen (onLock.ts); it
- *   releases the key all the same, so signing again asks for it.
+ *   releases the key all the same, so signing again asks for it. Before the submission the lock
+ *   closes the flow.
  *
  * Porting: in the browser wallet the Details step is the wallet page, which builds the draft and
  * serializes it; the Review step and "Sign and submit" are the identity page's approval screen,
@@ -75,9 +76,10 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
   // not submit the same signed draft twice.
   const working = useRef(false);
   // From the moment the signed transaction goes to the network until the holder leaves its
-  // outcome: the inactivity lock then leaves this screen as it is (onLock.ts).
+  // outcome: the inactivity lock then leaves this screen as it is, and closes it at any other step,
+  // since it signs (onLock.ts).
   const [submitted, setSubmitted] = useState(false);
-  const keepNow = useOnLock(submitted ? "keep" : null);
+  const askNow = useOnLock(submitted ? "keep" : "close");
   const locked = accountFor(wallet.id) === undefined;
   const askPassword = locked && typeof keystore === "string" && !usePhrase;
 
@@ -150,12 +152,12 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
     try {
       // Asked at once: `send` signs and submits before it first waits, so a lock from now on finds
       // the transaction submitted.
-      keepNow("keep"); setSubmitted(true);
+      askNow("keep"); setSubmitted(true);
       const outcome = await send(net, draft, account);
       if (isStaleNonce(outcome)) {
         // The account sent another transaction since this draft was built: its nonce is taken.
         // Build again and let the holder review the new draft; never sign it unreviewed.
-        keepNow(null); setSubmitted(false);
+        askNow("close"); setSubmitted(false);
         setDraft(await draftFor());
         setNotice("The account sent another transaction since this was prepared. This is a new draft: review it again.");
         return;

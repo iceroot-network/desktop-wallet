@@ -330,20 +330,28 @@ export default function App() {
   }, [net]);
 
   // Step 4: release every key after the auto-lock period without input, and when the window goes
-  // away. A profile's first wallet creation renders outside the shell. Leaving it unmounts it, which
-  // drops the phrase, the word check and any typed password: one opened from a profile's pages
-  // returns there, with the reason on the page's offer; a new profile's returns to its welcome step.
-  // A transaction submitted before the lock keeps its wait and outcome on screen, and a signed link
-  // its record (onLock.ts): its key is released all the same, and signing again asks for it.
+  // away. The lock always closes a flow that holds a recovery phrase or a password, or that signs
+  // and has not submitted yet (onLock.ts, "close"), and goes to Overview saying so only when it
+  // closed one or a key was open: with no key open, a page or flow that holds no secret stays as it
+  // is, without a notice. A transaction submitted before the lock keeps its wait and outcome on
+  // screen, and a signed link its record ("keep"): the key is released all the same, and signing
+  // again asks for it. A profile's first wallet creation renders outside the shell. Leaving it
+  // unmounts it, which drops the phrase, the word check and any typed password: one opened from a
+  // profile's pages returns there, with the reason on the page's offer; a new profile's returns to
+  // its welcome step.
   const walletSetupNow = useRef(walletSetup);
   walletSetupNow.current = walletSetup;
   useEffect(() => {
-    const lock = startInactivityLock(window, lockMs(lockMinutesNow.current), () => {
-      const stopped = creationStopped(lockMinutesNow.current);
-      if (!askedOnLock("keep")) { setAction(null); setPage("overview"); }
-      setToast("Wallet keys locked after inactivity");
+    const lock = startInactivityLock(window, lockMs(lockMinutesNow.current), keysWereOpen => {
       const setup = walletSetupNow.current;
-      if (setup?.stage === "create" && setup.from === "shell") { setWalletSetup(null); setActiveProfileId(setup.profileId); setCreationNotice(stopped); }
+      const creating = setup?.stage === "create";
+      const closing = creating || askedOnLock("close");
+      if (!closing && !keysWereOpen) return;
+      if (closing || !askedOnLock("keep")) { setAction(null); setPage("overview"); }
+      setToast("Wallet keys locked after inactivity");
+      if (!creating) return;
+      const stopped = creationStopped(lockMinutesNow.current);
+      if (setup.from === "shell") { setWalletSetup(null); setActiveProfileId(setup.profileId); setCreationNotice(stopped); }
       else setWalletSetup(current => current?.stage === "create" ? { ...current, stage: "welcome", notice: stopped } : current);
     });
     inactivityLock.current = lock;

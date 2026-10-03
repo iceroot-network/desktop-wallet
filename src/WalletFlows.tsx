@@ -5,6 +5,7 @@ import type { Network } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
 import { errorText } from "./network";
 import { newPhrase, openNewWallet, phraseProblem, releaseWallet, watchAddress } from "./keys";
+import { useOnLock } from "./onLock";
 import type { Contact, WalletReference } from "./storage";
 import "./wallet-flows.css";
 
@@ -61,6 +62,9 @@ export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network
   const destructive = !isSetup && !isContact && !isRename;
   const finalStep = isSetup ? 2 : 1;
   const completed = step === finalStep;
+  // Creating or importing holds a recovery phrase until the wallet is saved: the inactivity lock
+  // closes the flow, which drops it (onLock.ts).
+  useOnLock(isSetup && !completed && (mode === "create" || mode === "import") ? "close" : null);
   const title = isSetup ? "Add a wallet" : isContact ? (action.contact ? "Edit contact" : "Add contact") : isRename ? "Rename wallet" : action.kind === "removeWallet" ? "Remove wallet" : action.kind === "removeContact" ? "Remove contact" : "Clear local data";
   const selectedName = action.kind === "removeWallet" ? action.wallet.name : action.kind === "removeContact" ? action.contact.name : "All profiles";
   const resultTitle = isSetup ? (mode === "watch" ? "Address saved." : "Wallet ready.") : isContact ? "Contact saved." : isRename ? "Wallet renamed." : action.kind === "removeWallet" ? "Wallet removed." : "Contact removed.";

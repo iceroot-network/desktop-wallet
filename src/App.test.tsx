@@ -749,6 +749,96 @@ test("a lock after a link was signed releases the key and leaves the signed reco
   } finally { lockAll(); vi.useRealTimers(); }
 });
 
+/** Starts the five-minute period with a press and lets it run out. */
+async function idleUntilLocked() {
+  window.dispatchEvent(new Event("pointerdown"));
+  await act(() => vi.advanceTimersByTimeAsync(lockMs(5) + 1000));
+}
+
+test("with no key open, the lock leaves read-only pages where they are and says nothing", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    // The connect never answers, so no network timer runs across the long waits.
+    mocks.open.mockReturnValue(new Promise(() => {}));
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    const nav = within(await screen.findByRole("navigation", { name: "Main navigation" }));
+    for (const name of ["Wallets", "Activity", "Contacts", "Governance", "Settings"]) {
+      fireEvent.click(name === "Settings" ? screen.getByRole("button", { name }) : nav.getByRole("button", { name }));
+      await screen.findByRole("heading", { name, level: 1 });
+      await idleUntilLocked();
+      expect(screen.getByRole("heading", { name, level: 1 })).toBeTruthy();
+      expect(screen.queryByText(LOCKED_TOAST)).toBeNull();
+    }
+    expect(within(screen.getByRole("region", { name: "Security" })).getByLabelText(LOCK_LABEL)).toBeTruthy();
+  } finally { lockAll(); vi.useRealTimers(); }
+});
+
+test("with a key open, the lock goes from a read-only page to Overview and says so", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    await idleWithOpenKey();
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    await screen.findByRole("heading", { name: "Settings", level: 1 });
+    await idleUntilLocked();
+    expect(anyOpen()).toBe(false);
+    expect(await screen.findByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
+    expect(screen.getByText(LOCKED_TOAST)).toBeTruthy();
+  } finally { lockAll(); vi.useRealTimers(); }
+});
+
+test("with no key open, the lock leaves a flow that holds no secret as it is", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Contacts" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add contact" }));
+    fireEvent.change(await screen.findByPlaceholderText("Contact name"), { target: { value: "Friend" } });
+    await idleUntilLocked();
+    expect(screen.getByPlaceholderText<HTMLInputElement>("Contact name").value).toBe("Friend");
+    expect(screen.queryByText(LOCKED_TOAST)).toBeNull();
+  } finally { lockAll(); vi.useRealTimers(); }
+});
+
+test("the lock closes an import and drops the typed phrase, and says so", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+    const rail = () => within(screen.getByRole("complementary", { name: "Wallet shortcuts" }));
+    fireEvent.click(rail().getByRole("button", { name: "Import wallet" }));
+    fireEvent.change(await screen.findByLabelText(/^Recovery phrase/), { target: { value: Mnemonic.generate() } });
+    await idleUntilLocked();
+    expect(screen.queryByLabelText(/^Recovery phrase/)).toBeNull();
+    expect(screen.getByText(LOCKED_TOAST)).toBeTruthy();
+    // The import opens again empty.
+    fireEvent.click(rail().getByRole("button", { name: "Import wallet" }));
+    expect((await screen.findByLabelText<HTMLTextAreaElement>(/^Recovery phrase/)).value).toBe("");
+  } finally { lockAll(); vi.useRealTimers(); }
+});
+
+test("with no key open, the lock still closes Send before anything was submitted, and says so", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    loadHeldProfile();
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Send" }));
+    await screen.findByRole("button", { name: "Review transaction" });
+    await idleUntilLocked();
+    expect(screen.queryByRole("button", { name: "Review transaction" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
+    expect(screen.getByText(LOCKED_TOAST)).toBeTruthy();
+  } finally { lockAll(); vi.useRealTimers(); }
+});
+
 test("a failed connection reads as offline, with its error on the connection page", async () => {
   mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
   render(<App />);

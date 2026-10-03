@@ -440,6 +440,23 @@ test("releases every key after the inactivity period, or at once when the page g
   expect(anyOpen()).toBe(false);
 });
 
+test("tells the screens whether a key was open when the period ran out", () => {
+  vi.useFakeTimers();
+  const page = new EventTarget();
+  const onLocked = vi.fn();
+  const lock = startInactivityLock(page, 1_000, onLocked);
+  openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  vi.advanceTimersByTime(1_000);
+  expect(onLocked).toHaveBeenLastCalledWith(true);
+  expect(anyOpen()).toBe(false);
+  // Nothing open the next time.
+  page.dispatchEvent(new Event("pointerdown"));
+  vi.advanceTimersByTime(1_000);
+  expect(onLocked).toHaveBeenLastCalledWith(false);
+  expect(onLocked).toHaveBeenCalledTimes(2);
+  lock.stop();
+});
+
 test.each([...LOCK_MINUTES])("with a %i-minute period, releases every key at that time and not before", minutes => {
   vi.useFakeTimers();
   const onLocked = vi.fn();

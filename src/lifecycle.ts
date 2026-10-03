@@ -23,7 +23,7 @@
 // signing and when the app goes to the background or locks (mobile-wallet.md, step 5).
 
 import { IceRootError, type Network } from "@iceroot-network/sdk";
-import { lockAll } from "./keys";
+import { anyOpen, lockAll } from "./keys";
 import { errorText, openNetwork, type NetworkSetting } from "./network";
 import { loadWalletData, safeText, type WalletData, type WalletRef } from "./walletData";
 import { readKeptSelection, readSnapshot, stalePicks } from "./voteModes";
@@ -267,17 +267,22 @@ export type InactivityLock = {
 
 /**
  * Step 4. Desktop only. Releases every key after `afterMs` without a pointer or key press on
- * `target` (the window), calling `onLocked` so the screens can leave any signing flow, and at once
- * when the page goes away (`pagehide`). A period set with `restart` counts from that call, so a
- * shorter period never waits out the rest of the longer one it replaces.
+ * `target` (the window), calling `onLocked` with whether any key was open before, so the screens
+ * can close what holds a secret and say so, and at once when the page goes away (`pagehide`). A
+ * period set with `restart` counts from that call, so a shorter period never waits out the rest of
+ * the longer one it replaces.
  */
-export function startInactivityLock(target: EventTarget, afterMs: number, onLocked: () => void): InactivityLock {
+export function startInactivityLock(target: EventTarget, afterMs: number, onLocked: (keysWereOpen: boolean) => void): InactivityLock {
   let period = afterMs;
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const reset = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => { lockAll(); onLocked(); }, period);
+    timer = setTimeout(() => {
+      const keysWereOpen = anyOpen();
+      lockAll();
+      onLocked(keysWereOpen);
+    }, period);
   };
   reset();
   target.addEventListener("pointerdown", reset);

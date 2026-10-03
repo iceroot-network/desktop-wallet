@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { Link, Mnemonic } from "@iceroot-network/sdk";
 import { LinkFlow } from "./LinkFlow";
 import { lockAll, openNewWallet } from "./keys";
+import { askedOnLock } from "./onLock";
 import type { WalletReference } from "./storage";
 import type { WalletData } from "./walletData";
 import { recordedNetwork } from "./test/replay";
@@ -212,4 +213,20 @@ test("copies the record's exact bytes", async () => {
   expect(writeText).toHaveBeenCalledExactlyOnceWith(shown.textContent);
   expect(Link.toJson(Link.fromJson(writeText.mock.calls[0][0]))).toBe(writeText.mock.calls[0][0]);
   await screen.findByText("Record copied");
+});
+
+test("asks the inactivity lock to close it until the link is signed, and then to keep the record", async () => {
+  const { view, message } = await setup();
+  render(view());
+  expect(askedOnLock("close")).toBe(true);
+  paste(message);
+  fireEvent.click(screen.getByRole("button", { name: "Check the message" }));
+  expect(askedOnLock("close")).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox", { name: /I read every line, and I want to sign this link\./ }));
+  fireEvent.click(screen.getByRole("button", { name: "Sign the link" }));
+  await screen.findByLabelText("Signed record");
+  expect(askedOnLock("close")).toBe(false);
+  expect(askedOnLock("keep")).toBe(true);
+  cleanup();
+  expect(askedOnLock("keep")).toBe(false);
 });
