@@ -127,6 +127,8 @@ test("a tracked address alone shows Send and Receive nowhere: overview, wallet b
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   await screen.findByText("TOTAL PORTFOLIO");
   expect(screen.queryAllByRole("button", { name: /^(Send|Receive)$/ })).toEqual([]);
+  // Account link signs too, so it is not offered either.
+  expect(within(screen.getByRole("navigation", { name: "Main navigation" })).queryByRole("button", { name: "Account link" })).toBeNull();
 
   fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
   fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
