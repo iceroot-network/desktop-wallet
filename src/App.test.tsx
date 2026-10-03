@@ -3,11 +3,12 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Link, Mnemonic, NetworkMismatch, NodeUnavailable, Refused, type Network, type WatchEvent } from "@iceroot-network/sdk";
+import { VoteSnapshot } from "@iceroot-network/sdk/vote";
 import App from "./App";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
 import { anyOpen, lockAll, openNewWallet } from "./keys";
 import { defaultNetwork } from "./network";
-import { formatAmount } from "./walletData";
+import { formatAmount, loadWalletData } from "./walletData";
 import { markReminded } from "./NoWallet";
 import { blockEvent, recordedAddresses, recordedNetwork, switchableNetwork } from "./test/replay";
 
@@ -19,6 +20,10 @@ vi.mock("./storage", async original => ({ ...await original<typeof import("./sto
 // Keystore files are replaced too, so each test can see which were written or removed, and when.
 const stores = vi.hoisted(() => ({ save: vi.fn(), load: vi.fn(), remove: vi.fn(), removeProfile: vi.fn(), removeAll: vi.fn() }));
 vi.mock("./keystores", async original => ({ ...await original<typeof import("./keystores")>(), saveKeystore: stores.save, loadKeystore: stores.load, removeKeystore: stores.remove, removeProfileKeystores: stores.removeProfile, removeAllKeystores: stores.removeAll }));
+// `readSnapshot` (VoteSnapshot.fromNode) looks up each validator's first block, which the
+// recording does not hold. It reads the node as it is, unless a test gives the snapshot instead.
+const votes = vi.hoisted(() => ({ readSnapshot: vi.fn() }));
+vi.mock("./voteModes", async original => ({ ...await original<typeof import("./voteModes")>(), readSnapshot: votes.readSnapshot }));
 
 let net: Network;
 beforeEach(async () => {
@@ -31,6 +36,7 @@ beforeEach(async () => {
   mocks.save.mockResolvedValue(undefined);
   for (const store of Object.values(stores)) store.mockResolvedValue(undefined);
   stores.load.mockResolvedValue(null);
+  votes.readSnapshot.mockImplementation((await vi.importActual<typeof import("./voteModes")>("./voteModes")).readSnapshot);
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
@@ -539,6 +545,42 @@ test("a signed link record stays on screen while a failed read waits for its ide
     act(() => handler!({ type: "error", error: failure }));
     await screen.findByText(NOT_CONNECTED);
     expect(screen.getByLabelText("Signed record").textContent).toBe(record);
+  } finally { lockAll(); }
+});
+
+test("a confirmed vote's result stays on screen while a failed read waits for its identity check, and leaving it closes Governance", async () => {
+  const phrase = Mnemonic.generate();
+  loadSender(phrase);
+  const { net: live, node } = await switchableNetwork();
+  votes.readSnapshot.mockResolvedValue(VoteSnapshot.fromValidators(live.chain, live.height, [...(await loadWalletData(live, [])).validators]));
+  let handler: ((event: WatchEvent) => void) | undefined;
+  vi.spyOn(live, "watch").mockImplementation((_filter, next) => { handler = next; return () => {}; });
+  mocks.open.mockResolvedValue({ net: live, nethash: live.chain.nethash });
+  try {
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+    await vi.waitFor(() => expect(handler).toBeDefined());
+    openNewWallet(live, "sender", phrase, { index: 0 });
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Governance" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose a vote" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+    await screen.findByText("Diversity: 20 validators");
+    fireEvent.click(screen.getByRole("button", { name: "Sign and submit" }));
+    await screen.findByText(/^Confirmed in block \d+\./);
+    const reads = votes.readSnapshot.mock.calls.length;
+
+    node.state = "down";
+    const failure = await live.refresh().catch((error: unknown) => error);
+    act(() => handler!({ type: "error", error: failure }));
+    await screen.findByText(NOT_CONNECTED);
+    expect(screen.getByText(/^Confirmed in block \d+\./)).toBeTruthy();
+
+    // Leaving the result closes the page, which reads nothing through the unchecked connection.
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByText(/^Confirmed in block/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Read validators again" })).toBeNull();
+    expect(votes.readSnapshot).toHaveBeenCalledTimes(reads);
   } finally { lockAll(); }
 });
 
