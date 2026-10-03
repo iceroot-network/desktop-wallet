@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Mnemonic, type Network } from "@iceroot-network/sdk";
 import { TransactionFlow } from "./TransactionFlow";
 import { accountFor, lockAll, openNewWallet, sealNewWallet } from "./keys";
+import { askedOnLock } from "./onLock";
 import { prepareResignation, prepareVote, reviewDraft, type Sender } from "./session";
 import type { WalletReference } from "./storage";
 import { recordedNetwork, type SubmitAnswer } from "./test/replay";
@@ -54,6 +55,27 @@ test("builds from the public key, shows the draft for review before anything is 
   await screen.findByText(/^Confirmed in block \d+\. Not final: this network has no finality\.$/);
   expect(submissions(requests)).toBe(1);
   expect(confirmed).toHaveBeenCalledTimes(1);
+});
+
+test("asks the inactivity lock to keep its screen from the submission until the outcome is left", async () => {
+  const { view } = await setup();
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const sign = await screen.findByRole("button", { name: "Sign and submit" });
+  expect(askedOnLock("keep")).toBe(false);
+  fireEvent.click(sign);
+  await screen.findByText(/^Confirmed in block/);
+  expect(askedOnLock("keep")).toBe(true);
+  cleanup();
+  expect(askedOnLock("keep")).toBe(false);
+
+  // A taken nonce sent nothing: the new review is not kept.
+  const nonce = await setup("nonce");
+  render(nonce.view());
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
+  await screen.findByText(/This is a new draft: review it again/);
+  expect(askedOnLock("keep")).toBe(false);
 });
 
 test("a taken nonce builds the draft again and asks for a new review", async () => {

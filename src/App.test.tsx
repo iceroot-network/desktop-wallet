@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Mnemonic, NetworkMismatch, NodeUnavailable, Refused, type Network, type WatchEvent } from "@iceroot-network/sdk";
+import { Link, Mnemonic, NetworkMismatch, NodeUnavailable, Refused, type Network, type WatchEvent } from "@iceroot-network/sdk";
 import App from "./App";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
 import { anyOpen, lockAll, openNewWallet } from "./keys";
@@ -670,6 +670,83 @@ test("a period this device cannot store holds for the session, and the holder is
     await vi.advanceTimersByTimeAsync(2000);
     expect(anyOpen()).toBe(false);
   } finally { refused.mockRestore(); lockAll(); window.localStorage.clear(); markReminded(); vi.useRealTimers(); }
+});
+
+/**
+ * Loads a profile whose one wallet is the account of `phrase`, kept with its public key as a
+ * created or imported wallet is, and returns that account's public fields. The key itself is
+ * released when the profile opens; `openSender` opens it again.
+ */
+function loadSender(phrase: string): { address: string; publicKey: string } {
+  const { address, publicKey } = openNewWallet(net, "sender", phrase, { index: 0 });
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "sender", wallets: [{ id: "sender", name: "Sender", kind: "phrase", address, publicKey, index: 0, createdAt: "2026-01-01" }], contacts: [] }] });
+  return { address, publicKey };
+}
+const openSender = (phrase: string) => openNewWallet(net, "sender", phrase, { index: 0 });
+
+/** Fills Send's details with a transfer of 1 to a recorded address and asks for the review. */
+async function reviewTransfer() {
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Send" }));
+  fireEvent.change(await screen.findByLabelText("Recipient address"), { target: { value: recordedAddresses()[0] } });
+  fireEvent.change(screen.getByLabelText(/^Amount in /), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+}
+
+test("a lock while a submitted transfer waits for its block releases the key, keeps its screen, and the result shows", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const phrase = Mnemonic.generate();
+    loadSender(phrase);
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    // The transfer is found in a block once the test lets the wait go on.
+    let include!: () => void;
+    const included = new Promise<void>(resolve => { include = resolve; });
+    const wait = net.transactions.wait.bind(net.transactions);
+    const waiting = vi.spyOn(net.transactions, "wait").mockImplementation(async (id, options) => { await included; return wait(id, options); });
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+    openSender(phrase);
+    await reviewTransfer();
+    fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
+    await vi.waitFor(() => expect(waiting).toHaveBeenCalled());
+
+    // The lock runs while the transfer waits for its block.
+    await act(() => vi.advanceTimersByTimeAsync(lockMs(5) + 1000));
+    expect(anyOpen()).toBe(false);
+    expect(screen.getByText("Working with the network…")).toBeTruthy();
+    include();
+    await screen.findByText(/^Confirmed in block \d+\./);
+
+    // Signing again asks for the key.
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await reviewTransfer();
+    expect(await screen.findByLabelText(/^Recovery phrase of Sender/)).toBeTruthy();
+  } finally { lockAll(); vi.useRealTimers(); }
+});
+
+test("a lock after a link was signed releases the key and leaves the signed record on screen", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const phrase = Mnemonic.generate();
+    const { publicKey } = loadSender(phrase);
+    const message = Link.build({ githubId: 9999999001, publicKey, issuedAt: new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000) }, net);
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+    openSender(phrase);
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Account link" }));
+    fireEvent.change(await screen.findByLabelText("Link message"), { target: { value: message } });
+    fireEvent.click(screen.getByRole("button", { name: "Check the message" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /I read every line, and I want to sign this link\./ }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign the link" }));
+    const record = (await screen.findByLabelText("Signed record")).textContent;
+
+    await act(() => vi.advanceTimersByTimeAsync(lockMs(5) + 1000));
+    expect(anyOpen()).toBe(false);
+    expect(screen.getByLabelText("Signed record").textContent).toBe(record);
+  } finally { lockAll(); vi.useRealTimers(); }
 });
 
 test("a failed connection reads as offline, with its error on the connection page", async () => {

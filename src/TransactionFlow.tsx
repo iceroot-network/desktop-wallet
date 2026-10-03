@@ -5,6 +5,7 @@ import { accountFor, lockCount, openKeystoreWallet, openWallet } from "./keys";
 import { loadKeystore } from "./keystores";
 import { afterPaint } from "./afterPaint";
 import { errorText } from "./network";
+import { useOnLock } from "./onLock";
 import { feeNote, isOfflineValidator, isStaleNonce, offlineText, resultText, send, senderOf, type SendResult, type Sender } from "./session";
 import { formatAmount } from "./walletData";
 import type { WalletReference } from "./storage";
@@ -24,7 +25,9 @@ import type { WalletReference } from "./storage";
  *   otherwise or on request. Only "Sign and submit" opens the key and signs; both ways check the
  *   saved address (keys.ts).
  * - Result: confirmed, refused, dropped or not yet included. A refusal because the account sent
- *   another transaction meanwhile (nonce) builds the draft again and returns to the review.
+ *   another transaction meanwhile (nonce) builds the draft again and returns to the review. The
+ *   inactivity lock leaves a submitted transaction's wait and outcome on screen (onLock.ts); it
+ *   releases the key all the same, so signing again asks for it.
  *
  * Porting: in the browser wallet the Details step is the wallet page, which builds the draft and
  * serializes it; the Review step and "Sign and submit" are the identity page's approval screen,
@@ -71,6 +74,10 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
   // Set at once, not at the next render as `busy` is: two quick clicks on "Sign and submit" must
   // not submit the same signed draft twice.
   const working = useRef(false);
+  // From the moment the signed transaction goes to the network until the holder leaves its
+  // outcome: the inactivity lock then leaves this screen as it is (onLock.ts).
+  const [submitted, setSubmitted] = useState(false);
+  const keepNow = useOnLock(submitted ? "keep" : null);
   const locked = accountFor(wallet.id) === undefined;
   const askPassword = locked && typeof keystore === "string" && !usePhrase;
 
@@ -102,7 +109,7 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
   }
 
   const prepare = () => step(async () => {
-    setResult(null);
+    setResult(null); setSubmitted(false);
     try { setDraft(await draftFor()); }
     catch (reason) { setError(errorText(reason, "The transaction could not be prepared")); }
   });
@@ -141,10 +148,14 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
       return;
     }
     try {
+      // Asked at once: `send` signs and submits before it first waits, so a lock from now on finds
+      // the transaction submitted.
+      keepNow("keep"); setSubmitted(true);
       const outcome = await send(net, draft, account);
       if (isStaleNonce(outcome)) {
         // The account sent another transaction since this draft was built: its nonce is taken.
         // Build again and let the holder review the new draft; never sign it unreviewed.
+        keepNow(null); setSubmitted(false);
         setDraft(await draftFor());
         setNotice("The account sent another transaction since this was prepared. This is a new draft: review it again.");
         return;
@@ -189,7 +200,7 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
         <code>{result.id}</code>
         {isOfflineValidator(result) && sent && offlineText(sent) && <p>{offlineText(sent)}</p>}
         <div className="flow-actions">
-          {(result.state === "rejected" || result.state === "dropped") && <button className="button button-secondary" onClick={() => setResult(null)}>Back to details</button>}
+          {(result.state === "rejected" || result.state === "dropped") && <button className="button button-secondary" onClick={() => { setResult(null); setSubmitted(false); }}>Back to details</button>}
           {result.state === "confirmed" && resultActions}
           <button className="button button-primary" onClick={onExit}>Done</button>
         </div>

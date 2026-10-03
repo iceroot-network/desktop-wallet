@@ -31,6 +31,7 @@ import { ConnectionDetails, ConnectionRow, ConnectionStatesGuide } from "./Conne
 import { HeadingNetworkButton, NetworkOptions, networkName } from "./NetworkMenu";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
 import { createConnection } from "./connection";
+import { askedOnLock } from "./onLock";
 import { SendFlow } from "./SendFlow";
 import { LinkFlow } from "./LinkFlow";
 import { WalletActionFlow } from "./WalletFlows";
@@ -332,12 +333,15 @@ export default function App() {
   // away. A profile's first wallet creation renders outside the shell. Leaving it unmounts it, which
   // drops the phrase, the word check and any typed password: one opened from a profile's pages
   // returns there, with the reason on the page's offer; a new profile's returns to its welcome step.
+  // A transaction submitted before the lock keeps its wait and outcome on screen, and a signed link
+  // its record (onLock.ts): its key is released all the same, and signing again asks for it.
   const walletSetupNow = useRef(walletSetup);
   walletSetupNow.current = walletSetup;
   useEffect(() => {
     const lock = startInactivityLock(window, lockMs(lockMinutesNow.current), () => {
       const stopped = creationStopped(lockMinutesNow.current);
-      setAction(null); setPage("overview"); setToast("Wallet keys locked after inactivity");
+      if (!askedOnLock("keep")) { setAction(null); setPage("overview"); }
+      setToast("Wallet keys locked after inactivity");
       const setup = walletSetupNow.current;
       if (setup?.stage === "create" && setup.from === "shell") { setWalletSetup(null); setActiveProfileId(setup.profileId); setCreationNotice(stopped); }
       else setWalletSetup(current => current?.stage === "create" ? { ...current, stage: "welcome", notice: stopped } : current);
