@@ -161,13 +161,14 @@ test("calls a fee the minimum only under the fee rules of the connection's next 
   // Without the connection, nothing says which rules are the network's.
   expect(feeNote(built.summary)).not.toMatch(/minimum/i);
 
-  // A builder may choose a height after the milestone. Read on the connection, its fee is the floor
-  // of that height, twice the next block's minimum: it is shown as an amount.
+  // A builder may choose a height after the milestone. Its fee is the floor of that height, twice
+  // the next block's minimum. Read on the connection, the SDK calls it `unverified`, since a change
+  // of the fee table lies between that height and the next block: it is shown as an amount.
   const operation = { kind: "transfer" as const, to: [{ address: Address.parse(recipient, changing), amount: 100_000_000n }] };
   const later = reviewDraft(changing, Draft.build(changing.chain, { operation }, { sender: from.publicKey, nonce: 1n, height: change + 2 }).serialize());
-  expect(later.summary.fee.source).toBe("floor");
+  expect(later.summary.fee.source).toBe("unverified");
   expect(later.fee).toBe(built.fee * 2n);
-  expect(feeNote(later.summary, changing)).toBe("The network's fee rules differ between the height this transaction was prepared for and the next block: this is the amount the transaction pays.");
+  expect(feeNote(later.summary, changing)).toBe("Not checked against the network's rules here: this is the amount the transaction pays.");
 
   // An exact fee equal to the floor reads `explicit`: never called the minimum, nor denied to be it.
   const exact = Draft.build(changing.chain, { operation, fee: built.fee }, { sender: from.publicKey, nonce: 1n, height: changing.nextHeight });

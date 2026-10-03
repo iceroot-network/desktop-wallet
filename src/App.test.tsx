@@ -213,7 +213,7 @@ test("dev mode lists the planned Staking page under Operations, not Network", as
     render(<App />);
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
     const operations = within(await screen.findByRole("group", { name: "Operations" }));
-    expect(operations.getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Send", "Receive", "Contacts", "Staking"]);
+    expect(operations.getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Send", "Receive", "Contacts", "Staking", "Account link"]);
     expect(within(screen.getByRole("group", { name: "Network" })).queryByRole("button", { name: "Staking" })).toBeNull();
   } finally { window.localStorage.clear(); }
 });
