@@ -203,7 +203,8 @@ test("a failed read on a live connection that is not the node's keeps its own se
   try {
     render(<App />);
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-    const banner = (await screen.findByText(/^Could not read the (wallets|network): the node refused the request \(HTTP 422\) The wallet keeps trying\.$/)).closest<HTMLElement>("[role=alert]")!;
+    // The failure's sentence has no final period, so the banner adds one before its own.
+    const banner = (await screen.findByText(/^Could not read the (wallets|network): the node refused the request \(HTTP 422\)\. The wallet keeps trying\.$/)).closest<HTMLElement>("[role=alert]")!;
     expect(within(banner).queryByRole("button")).toBeNull();
     expect(screen.queryByText("Not connected")).toBeNull();
     expect(mocks.open).toHaveBeenCalledTimes(1);
@@ -219,6 +220,7 @@ test("a connect that fails for another reason keeps its own sentence and says th
     mocks.save.mockRejectedValueOnce("Wallet metadata is too large.");
     render(<App />);
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    // The failure's sentence ends with a period already: none is added.
     const banner = (await screen.findByText("Could not connect to the devnet. The wallet keeps trying.")).closest<HTMLElement>("[role=alert]")!;
     expect(within(banner).queryByRole("button")).toBeNull();
     expect(screen.queryByText("Not connected")).toBeNull();
