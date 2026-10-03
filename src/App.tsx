@@ -614,18 +614,19 @@ export default function App() {
  * A connection error, or a devnet whose chain identity changed. While the wallet recovers by itself
  * (`recovery`: a failed connect is followed by another, and a failed read on a live connection by
  * the block watch's next read), the banner offers no Retry: "node" says the wallet is not
- * connected, "other" shows the failure's own sentence. Approving a new identity takes two
- * steps and names both identities (rules.md, rule 14), and the wallet pins exactly the identity the
- * holder approved, so a node that changes again meanwhile is refused again. The approval exists
- * only because a devnet is reset routinely and its tokens have no value; on a network with real
- * funds a changed identity means a wrong or hostile relay, never a reset.
+ * connected, "other" shows the failure's own sentence and then that the wallet keeps trying.
+ * Approving a new identity takes two steps and names both identities (rules.md, rule 14), and the
+ * wallet pins exactly the identity the holder approved, so a node that changes again meanwhile is
+ * refused again. The approval exists only because a devnet is reset routinely and its tokens have
+ * no value; on a network with real funds a changed identity means a wrong or hostile relay, never a
+ * reset.
  */
 function IdentityBanner({ error, recovery, change, confirming, onRetry, onReview, onKeep, onPin }: { error: string; recovery: "node" | "other" | null; change: { pinned: string; served: string } | null; confirming: boolean; onRetry: () => void; onReview: () => void; onKeep: () => void; onPin: (served: string) => void }) {
   if (!change && recovery === "node") return <div className="error-banner" role="alert"><div>
     <p><strong>Not connected</strong></p>
     <p>The wallet couldn't connect to the IceRoot network. Check that the IceRoot node is running and your network connection is active. The wallet reconnects automatically when it responds.</p>
   </div></div>;
-  if (!change && recovery === "other") return <div className="error-banner" role="alert">{error}</div>;
+  if (!change && recovery === "other") return <div className="error-banner" role="alert">{`${error} The wallet keeps trying.`}</div>;
   if (!change) return <div className="error-banner" role="alert">{error}<button onClick={onRetry}>Retry</button></div>;
   if (!confirming) return <div className="error-banner" role="alert">The devnet identity changed: the node now serves another chain.<button onClick={onRetry}>Retry</button><button onClick={onReview}>Review the new identity</button></div>;
   return <div className="error-banner" role="alert"><div>

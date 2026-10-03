@@ -197,20 +197,20 @@ test("a failed read on a live connection shows Not connected without a Retry", a
   } finally { refresh.mockRestore(); }
 });
 
-test("a failed read on a live connection that is not the node's keeps its own sentence, without a Retry", async () => {
+test("a failed read on a live connection that is not the node's keeps its own sentence and says the wallet keeps trying, without a Retry", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   const refresh = vi.spyOn(net, "refresh").mockRejectedValue(new Refused("the node refused the request (HTTP 422)", { status: 422 }));
   try {
     render(<App />);
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-    const banner = (await screen.findByText(/^Could not read the (wallets|network): the node refused the request \(HTTP 422\)$/)).closest<HTMLElement>("[role=alert]")!;
+    const banner = (await screen.findByText(/^Could not read the (wallets|network): the node refused the request \(HTTP 422\) The wallet keeps trying\.$/)).closest<HTMLElement>("[role=alert]")!;
     expect(within(banner).queryByRole("button")).toBeNull();
     expect(screen.queryByText("Not connected")).toBeNull();
     expect(mocks.open).toHaveBeenCalledTimes(1);
   } finally { refresh.mockRestore(); }
 });
 
-test("a connect that fails for another reason keeps its own sentence, without a Retry, and is tried again", async () => {
+test("a connect that fails for another reason keeps its own sentence and says the wallet keeps trying, without a Retry, and is tried again", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
@@ -219,7 +219,7 @@ test("a connect that fails for another reason keeps its own sentence, without a 
     mocks.save.mockRejectedValueOnce("Wallet metadata is too large.");
     render(<App />);
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-    const banner = (await screen.findByText("Could not connect to the devnet.")).closest<HTMLElement>("[role=alert]")!;
+    const banner = (await screen.findByText("Could not connect to the devnet. The wallet keeps trying.")).closest<HTMLElement>("[role=alert]")!;
     expect(within(banner).queryByRole("button")).toBeNull();
     expect(screen.queryByText("Not connected")).toBeNull();
     await vi.advanceTimersByTimeAsync(2_500);
