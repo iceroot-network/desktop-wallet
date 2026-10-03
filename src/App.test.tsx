@@ -104,6 +104,7 @@ test("a wallet with a recovery phrase brings Send and Receive back, and a tracke
   expect(main.getByRole("button", { name: "Receive" })).toBeTruthy();
   fireEvent.click(main.getByRole("button", { name: "Send" }));
   await screen.findByText("Tracked cannot send");
+  expect(screen.getByText("This wallet tracks an address without its key. To send from it, remove it and import its recovery phrase as a wallet.")).toBeTruthy();
 });
 
 test("offline, Receive shows no saved address of a tracked wallet", async () => {

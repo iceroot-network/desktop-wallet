@@ -28,7 +28,7 @@ export function SendFlow({ profileId, selected, contacts, privateMode, net, bala
   const symbol = net.token.symbol;
 
   if (!selected) return <section className="simple-empty-page"><span className="simple-empty-icon"><Wallet2 size={27} /></span><h2>No wallet yet</h2><p>Create or import a wallet to send.</p></section>;
-  if (selected.kind !== "phrase") return <section className="simple-empty-page"><span className="simple-empty-icon"><Wallet2 size={27} /></span><h2>{selected.name} cannot send</h2><p>{selected.kind === "watch" ? "This wallet tracks an address without its key. Import its recovery phrase as a wallet to send from it." : "This entry comes from the earlier preview and has no key. Remove it, then create or import a wallet."}</p></section>;
+  if (selected.kind !== "phrase") return <section className="simple-empty-page"><span className="simple-empty-icon"><Wallet2 size={27} /></span><h2>{selected.name} cannot send</h2><p>{selected.kind === "watch" ? "This wallet tracks an address without its key. To send from it, remove it and import its recovery phrase as a wallet." : "This entry comes from the earlier preview and has no key. Remove it, then create or import a wallet."}</p></section>;
 
   const entries = mode === "single" ? [single] : rows;
   const memoTooLong = memoBytes(memo.trim()) > maxMemoBytes;
