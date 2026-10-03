@@ -168,6 +168,17 @@ test("the wallet band shows the full address, never a shortened one", async () =
   expect(document.querySelector(".wallet-band-address code")?.textContent).toBe(address);
 });
 
+test("a contact card shows the contact's full address", async () => {
+  const [address] = recordedAddresses();
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [{ id: "contact", name: "Friend", address, note: "" }] }] });
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Contacts" }));
+  await screen.findByText("Friend");
+  expect(document.querySelector(".contact-card-main code")?.textContent).toBe(address);
+});
+
 test("dev mode lists the planned Accounts page in the Wallet section", async () => {
   window.localStorage.setItem("iceroot.wallet.preview.dev-mode", "1");
   try {
