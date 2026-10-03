@@ -6,11 +6,11 @@
 //      anything is read. A later reset devnet fails with `NetworkMismatch` until the holder
 //      approves the new identity (network.ts, `changedIdentity`). `keepConnecting` connects
 //      again by itself after any other failure, waiting longer each time.
-//   2. `followWallets`: read the wallets now and after every new block, delivering only the newest
-//      read (`newestOnly`), so a slow answer for an earlier block never replaces a newer one. After
-//      a failed read or poll, `readWallets` checks the chain identity again before an answer is
-//      used, and `identityChecked` is false until it did. `followWallets` makes that check by
-//      itself, without waiting for a block, and reads again once it passes.
+//   2. `followWallets`: read the wallets now, after every new block and on `refresh`, delivering
+//      only the newest read (`newestOnly`), so a slow answer for an earlier block never replaces a
+//      newer one. After a failed read or poll, `readWallets` checks the chain identity again
+//      before an answer is used, and `identityChecked` is false until it did. `followWallets`
+//      makes that check by itself, without waiting for a block, and reads again once it passes.
 //   3. `checkKeptSelections`: once per connection, report the picks of each kept vote selection
 //      that no longer meet their criteria. Nothing is recast.
 //   4. `startInactivityLock`: release every key after a period without input, and when the page
@@ -100,15 +100,16 @@ export function keepConnecting(
 /**
  * A guard for repeated reads of the same thing: only the newest read's answer is delivered, and
  * nothing after `stop`. Without it, a read started at block 10 that answers after the read of
- * block 11 would show older balances as current.
+ * block 11 would show older balances as current. `run` settles once its read was delivered or
+ * dropped.
  */
 export function newestOnly() {
   let newest = 0;
   let stopped = false;
   return {
-    run<T>(read: () => Promise<T>, onValue: (value: T) => void, onError: (error: unknown) => void): void {
+    run<T>(read: () => Promise<T>, onValue: (value: T) => void, onError: (error: unknown) => void): Promise<void> {
       const ticket = ++newest;
-      read().then(
+      return read().then(
         (value) => { if (!stopped && ticket === newest) onValue(value); },
         (error: unknown) => { if (!stopped && ticket === newest) onError(error); },
       );
@@ -170,14 +171,26 @@ async function checkIdentity(net: Network): Promise<void> {
   }
 }
 
+/** Wallets followed by `followWallets`. */
+export type FollowedWallets = {
+  /**
+   * Reads the wallets now, as after a new block, such as after a confirmed transaction. Settles
+   * once that read was delivered or dropped; a failure goes to the handler as any other.
+   */
+  readonly refresh: () => Promise<void>;
+  /** Nothing more is read, checked or delivered. */
+  readonly stop: () => void;
+};
+
 /**
- * Step 2. Reads the wallets of `refs` with `readWallets` now and after every new block, until the
- * returned function is called. `net.watch` polls the node's height once per block time and reports
- * a block only when the height moved; a failed poll is an error event and the watch goes on. On an
+ * Step 2. Reads the wallets of `refs` with `readWallets` now, after every new block and on
+ * `refresh`, until `stop`. `net.watch` polls the node's height once per block time and reports a
+ * block only when the height moved; a failed poll is an error event and the watch goes on. On an
  * error the handler gets a sentence and the error itself, which tells a node that did not answer
  * from any other failure (network.ts, `isNodeFailure`) and from a node that now serves another
  * chain (network.ts, `isNetworkChanged`), and the pages must stop showing the last data: it is no
- * longer current.
+ * longer current. A failed read is reported even when a newer read started since: the failure
+ * leaves the identity unchecked (`identityChecked`) whatever the newer read answered.
  *
  * A node that comes back at the height it had, or a devnet reset that starts again lower, reports
  * no block for a while. So after a failed read or poll the chain identity is checked again by
@@ -187,7 +200,7 @@ async function checkIdentity(net: Network): Promise<void> {
  * nothing more is asked of it, since the holder decides (`retriesConnect`). With no failed read or
  * poll, nothing more is asked.
  */
-export function followWallets(net: Network, refs: readonly WalletRef[], handlers: { readonly onData: (data: WalletData) => void; readonly onError: (message: string, error: unknown) => void }): () => void {
+export function followWallets(net: Network, refs: readonly WalletRef[], handlers: { readonly onData: (data: WalletData) => void; readonly onError: (message: string, error: unknown) => void }): FollowedWallets {
   const reads = newestOnly();
   let stopped = false;
   // Failures that led to a check since the last answer, for the wait before the next check.
@@ -219,16 +232,21 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
       (error: unknown) => { checking = false; if (!stopped) failed(error, "Could not read the network"); },
     );
   };
-  const reload = () => reads.run(() => readWallets(net, refs), answered, (error) => failed(error, "Could not read the wallets"));
-  reload();
+  // A failure is reported as the read fails, not through `reads`, which drops a superseded read's.
+  const read = () => readWallets(net, refs).catch((error: unknown) => {
+    if (!stopped) failed(error, "Could not read the wallets");
+    throw error;
+  });
+  const reload = () => reads.run(read, answered, () => {});
+  void reload();
   const unwatch = net.watch({}, (event) => {
-    if (event.type === "block") reload();
+    if (event.type === "block") void reload();
     if (event.type === "error") {
       failuresOf(net).failed += 1;
       failed(event.error, "Could not read the network");
     }
   });
-  return () => { stopped = true; clearTimeout(next); reads.stop(); unwatch(); };
+  return { refresh: reload, stop: () => { stopped = true; clearTimeout(next); reads.stop(); unwatch(); } };
 }
 
 /** A wallet whose kept vote selection is checked: its id and name, and the text storage.ts keeps. */

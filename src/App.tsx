@@ -17,7 +17,7 @@ import { BackgroundMotionToggle, WalletBackdrop, backgroundName } from "./Backgr
 import { AppearanceFlow } from "./AppearanceFlow";
 import type { Network } from "@iceroot-network/sdk";
 import { formatAmount, type WalletData } from "./walletData";
-import { checkKeptSelections, followWallets, identityChecked, keepConnecting, readWallets, startInactivityLock, type InactivityLock } from "./lifecycle";
+import { checkKeptSelections, followWallets, identityChecked, keepConnecting, startInactivityLock, type FollowedWallets, type InactivityLock } from "./lifecycle";
 import { LOCK_MINUTES, LOCK_PERIOD_WORDS, lockMs, parseLockMinutes, readLockMinutes, writeLockMinutes, type LockMinutes } from "./autoLock";
 import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
 import { WalletGovernance } from "./GovernancePage";
@@ -285,16 +285,19 @@ export default function App() {
   }, [activeProfileId, retry]);
   useEffect(() => () => connectionStore.closed(), []);
 
-  // Step 2: read the wallets now and after every new block. Only wallets with an address are
-  // read: a preview entry has none. An error clears the data: old balances are never shown as
-  // current.
+  // Step 2: read the wallets now, after every new block and after a confirmed transaction
+  // (`refreshData`). Only wallets with an address are read: a preview entry has none. An error
+  // clears the data: old balances are never shown as current.
   const walletRefs = activeProfile?.wallets;
+  const following = useRef<FollowedWallets | null>(null);
   useEffect(() => {
     if (!net || !walletRefs) return;
-    return followWallets(net, walletRefs.filter(wallet => wallet.kind !== "workspace"), {
+    const follow = followWallets(net, walletRefs.filter(wallet => wallet.kind !== "workspace"), {
       onData: fresh => { setData(fresh); setNetworkError(""); setIdentityPending(!identityChecked(net)); connectionStore.answered(fresh.height); },
       onError: readFailed,
     });
+    following.current = follow;
+    return () => { following.current = null; follow.stop(); };
   }, [net, walletRefs]);
   /**
    * A failed read on a live connection. The watch goes on after a failed read or poll, and the
@@ -358,15 +361,12 @@ export default function App() {
     return () => { inactivityLock.current = null; lock.stop(); };
   }, []);
 
-  /** After a confirmed transaction: read again at once, never compute a balance locally. */
+  /**
+   * After a confirmed transaction: read again at once, never compute a balance locally. The read is
+   * step 2's own, so a failure is followed by its identity check as any other is.
+   */
   async function refreshData() {
-    if (!net || !activeProfile) return;
-    try {
-      const fresh = await readWallets(net, activeProfile.wallets.filter(wallet => wallet.kind !== "workspace"));
-      setData(fresh); setNetworkError(""); setIdentityPending(!identityChecked(net)); connectionStore.answered(fresh.height);
-    } catch (error) {
-      readFailed(errorText(error, "Could not read the wallets"), error);
-    }
+    await following.current?.refresh();
   }
   /** Keeps (or clears) a wallet's vote selection, in the newest state: it runs after a wait for a block. */
   async function saveSelection(walletId: string, selection?: string) {

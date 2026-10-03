@@ -362,6 +362,34 @@ test("a devnet reset at a lower height is caught without a new block: the connec
   } finally { lockAll(); vi.useRealTimers(); }
 });
 
+test("a read after a confirmed transfer that fails clears without a new block once the node is back, and Send returns", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const phrase = Mnemonic.generate();
+    loadSender(phrase);
+    const { net: live, node } = await switchableNetwork();
+    // The watch reports nothing: the node comes back at the height it had.
+    vi.spyOn(live, "watch").mockImplementation(() => () => {});
+    // The node goes away once the transfer is found in its block, so the read that follows fails.
+    const wait = live.transactions.wait.bind(live.transactions);
+    vi.spyOn(live.transactions, "wait").mockImplementation(async (id, options) => { const found = await wait(id, options); node.state = "down"; return found; });
+    mocks.open.mockResolvedValue({ net: live, nethash: live.chain.nethash });
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+    openNewWallet(live, "sender", phrase, { index: 0 });
+    await reviewTransfer();
+    fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
+    await screen.findByText(NOT_CONNECTED);
+    expect(screen.queryByRole("button", { name: "Review transaction" })).toBeNull();
+
+    node.state = "up";
+    await act(() => vi.advanceTimersByTimeAsync(2_500));
+    await screen.findByRole("button", { name: "Review transaction" });
+    expect(screen.queryByText(NOT_CONNECTED)).toBeNull();
+  } finally { lockAll(); vi.useRealTimers(); }
+});
+
 /** The value of one fact on the Connection page. */
 function fact(label: string): string {
   return screen.getByText(label, { selector: "dt" }).closest("div")?.querySelector("dd")?.textContent ?? "";

@@ -169,7 +169,7 @@ test("delivers only the newest read, and nothing after stop", async () => {
 test("follows the wallets until stopped", async () => {
   const [address] = recordedAddresses();
   const received: WalletData[] = [];
-  const stop = followWallets(net, [{ id: "w", name: "W", address }], { onData: data => received.push(data), onError: message => { throw new Error(message); } });
+  const { stop } = followWallets(net, [{ id: "w", name: "W", address }], { onData: data => received.push(data), onError: message => { throw new Error(message); } });
   await vi.waitFor(() => expect(received).toHaveLength(1));
   stop();
   expect(received[0].wallets[0].ref.address).toBe(address);
@@ -182,7 +182,7 @@ test("reports a failed read with its sentence and the error itself", async () =>
   const [address] = recordedAddresses();
   const onData = vi.fn();
   const errors: [string, unknown][] = [];
-  const stop = followWallets(failing, [{ id: "w", name: "W", address }], { onData, onError: (message, error) => errors.push([message, error]) });
+  const { stop } = followWallets(failing, [{ id: "w", name: "W", address }], { onData, onError: (message, error) => errors.push([message, error]) });
   await vi.waitFor(() => expect(errors.length).toBeGreaterThan(0));
   stop();
   expect(errors[0]).toEqual(["The network is unavailable. Try again in a moment.", expect.any(NodeUnavailable)]);
@@ -198,7 +198,7 @@ test("after a failed poll, uses the next answer only from a node that still serv
   const [address] = recordedAddresses();
   const onData = vi.fn();
   const onError = vi.fn();
-  const stop = followWallets(followed, [{ id: "w", name: "W", address }], { onData, onError });
+  const { stop } = followWallets(followed, [{ id: "w", name: "W", address }], { onData, onError });
   await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
   // Nothing failed yet: a new block is read without asking the node for its configuration again.
   const atConnect = configurationReads();
@@ -233,7 +233,7 @@ test("after a failed read, with no failed poll, uses the next answer only from a
   const [address] = recordedAddresses();
   const onData = vi.fn();
   const onError = vi.fn();
-  const stop = followWallets(followed, [{ id: "w", name: "W", address }], { onData, onError });
+  const { stop } = followWallets(followed, [{ id: "w", name: "W", address }], { onData, onError });
   await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
 
   // The node restarts between two polls: the read a block starts fails, and the watch reports nothing.
@@ -259,7 +259,7 @@ test("the identity counts as unchecked from a failed poll until a read checks it
   const [address] = recordedAddresses();
   const onData = vi.fn();
   const onError = vi.fn();
-  const stop = followWallets(followed, [{ id: "w", name: "W", address }], { onData, onError });
+  const { stop } = followWallets(followed, [{ id: "w", name: "W", address }], { onData, onError });
   await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
   expect(identityChecked(followed)).toBe(true);
 
@@ -290,10 +290,27 @@ async function followSwitchable() {
   const [address] = recordedAddresses();
   const onData = vi.fn();
   const onError = vi.fn();
-  const stop = followWallets(switchable.net, [{ id: "w", name: "W", address }], { onData, onError });
+  const { refresh, stop } = followWallets(switchable.net, [{ id: "w", name: "W", address }], { onData, onError });
   await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
-  return { ...switchable, report: (event: WatchEvent) => report!(event), configuration, onData, onError, stop };
+  return { ...switchable, report: (event: WatchEvent) => report!(event), configuration, onData, onError, refresh, stop };
 }
+
+test("a refresh reads at once, and one that fails is followed by an identity check without waiting for a block", async () => {
+  vi.useFakeTimers();
+  const { node, configuration, onData, onError, refresh, stop } = await followSwitchable();
+  await refresh();
+  expect(onData).toHaveBeenCalledTimes(2);
+  expect(configuration).not.toHaveBeenCalled();
+
+  node.state = "down";
+  await refresh();
+  expect(onError).toHaveBeenLastCalledWith("The network is unavailable. Try again in a moment.", expect.any(NodeUnavailable));
+  node.state = "up";
+  await vi.advanceTimersByTimeAsync(2_000);
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(3));
+  expect(configuration).toHaveBeenCalledTimes(1);
+  stop();
+});
 
 test("after a failed poll, reads a node back at the same height again without waiting for a block", async () => {
   vi.useFakeTimers();
@@ -371,7 +388,7 @@ test("a poll that fails while a read runs makes that read's answer wait for the 
   const [address] = recordedAddresses();
   const onData = vi.fn();
   const onError = vi.fn();
-  const stop = followWallets(followed, [{ id: "w", name: "W", address }], { onData, onError });
+  const { stop } = followWallets(followed, [{ id: "w", name: "W", address }], { onData, onError });
   await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
 
   // The read a block starts is held at its first request.
@@ -391,6 +408,33 @@ test("a poll that fails while a read runs makes that read's answer wait for the 
   expect(message).toBe("The devnet was reset: it now has another identity.");
   expect(changedIdentity(refusal)).toEqual({ pinned: followed.chain.nethash, served });
   expect(onData).toHaveBeenCalledTimes(1);
+  stop();
+});
+
+test("a read that fails after a newer one answered is reported, and the identity is checked again without waiting for a block", async () => {
+  vi.useFakeTimers();
+  const { net: followed, node, report, configuration, onData, onError, stop } = await followSwitchable();
+  // The read one block starts is held at its first request, and the next block's read answers.
+  const refresh = followed.refresh.bind(followed);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const reading = vi.spyOn(followed, "refresh").mockImplementationOnce(async () => { await held; return refresh(); });
+  report(blockEvent());
+  await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(1));
+  report(blockEvent());
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(2));
+
+  // The node goes away before the held read goes on, so it fails after the newer read answered.
+  node.state = "down";
+  release();
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+  expect(onError).toHaveBeenLastCalledWith("The network is unavailable. Try again in a moment.", expect.any(NodeUnavailable));
+  expect(identityChecked(followed)).toBe(false);
+  node.state = "up";
+  await vi.advanceTimersByTimeAsync(2_000);
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(3));
+  expect(configuration).toHaveBeenCalledTimes(1);
+  expect(identityChecked(followed)).toBe(true);
   stop();
 });
 
