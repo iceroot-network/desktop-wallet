@@ -439,22 +439,35 @@ async function submitOnSwitchableNode() {
   return { ...switchable, include, found: () => found, report: (event: WatchEvent) => act(() => handler!(event)) };
 }
 
+/**
+ * Makes every identity check of `live` fail as a node that does not answer would, from the moment
+ * the test calls `failChecks`: a check made before then waits for it.
+ */
+function failingChecks(live: Network) {
+  let failChecks!: () => void;
+  const failing = new Promise<void>(resolve => { failChecks = resolve; });
+  const checks = vi.spyOn(live.node, "configuration").mockImplementation(async () => { await failing; throw new NodeUnavailable("no relay answered"); });
+  return { checks, failChecks };
+}
+
 test("a failed read while a submitted transfer waits for its block keeps the wait on screen, and the result shows once the identity check passes", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     const { net: live, node, report, include, found } = await submitOnSwitchableNode();
+    const { checks, failChecks } = failingChecks(live);
     node.state = "down";
     report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
     await screen.findByText(NOT_CONNECTED);
     expect(screen.getByText("Working with the network…")).toBeTruthy();
 
-    // The node answers again, and the transfer is found in its block while every identity check
-    // still fails.
-    const checks = vi.spyOn(live.node, "configuration").mockRejectedValue(new NodeUnavailable("no relay answered"));
+    // The node answers again, and the transfer is found in its block. The first identity check,
+    // 2 s after the failed poll, fails only after that.
     node.state = "up";
     include();
     await vi.waitFor(() => expect(found()).toBe(true));
-    await act(async () => {});
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(checks).toHaveBeenCalledTimes(1);
+    await act(async () => failChecks());
     expect(screen.queryByText(/^Confirmed in block/)).toBeNull();
     expect(screen.getByText("Working with the network…")).toBeTruthy();
 
@@ -470,13 +483,17 @@ test("a submitted transfer whose identity check finds another chain shows no res
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     const { net: live, node, report, include, found, requests } = await submitOnSwitchableNode();
+    const { checks, failChecks } = failingChecks(live);
     node.state = "down";
     report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
     await screen.findByText(NOT_CONNECTED);
-    const checks = vi.spyOn(live.node, "configuration").mockRejectedValue(new NodeUnavailable("no relay answered"));
     node.state = "up";
     include();
     await vi.waitFor(() => expect(found()).toBe(true));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(checks).toHaveBeenCalledTimes(1);
+    await act(async () => failChecks());
+    expect(screen.queryByText(/^Confirmed in block/)).toBeNull();
 
     // The node serves a reset devnet by the time a check gets an answer.
     node.state = "reset";
