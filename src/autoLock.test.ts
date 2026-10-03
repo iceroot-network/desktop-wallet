@@ -14,7 +14,14 @@ test("reads each offered period exactly as stored", () => {
 
 test("anything else stored gives five minutes", () => {
   expect(DEFAULT_LOCK_MINUTES).toBe(5);
-  for (const value of [null, "", "0", "2", "60", "-1", "5.0", " 5", "05", "1e1", "Infinity", "NaN", "never", "true"]) {
+  for (const value of [null, "", "0", "2", "60", "-1", "1e1", "Infinity", "NaN", "never", "true"]) {
+    storeWith(value);
+    expect(readLockMinutes()).toBe(5);
+  }
+  // Near-misses of the periods other than the default: a parse looser than an exact match (a number
+  // conversion, parseInt, trimming) reads some of them as 1, 15 or 30 minutes, which is not the
+  // default, so it fails here.
+  for (const value of ["01", "1.0", " 1", "+1", "15 ", "015", "3e1", "0x1E", "30.0"]) {
     storeWith(value);
     expect(readLockMinutes()).toBe(5);
   }
@@ -42,6 +49,7 @@ test("parses only the offered periods, counts them in milliseconds, and names ea
   expect(parseLockMinutes("30")).toBe(30);
   expect(parseLockMinutes("31")).toBeNull();
   expect(parseLockMinutes(null)).toBeNull();
+  for (const text of ["05", "5.0", " 5", "1.0", "3e1", "0x1E"]) expect(parseLockMinutes(text)).toBeNull();
   expect(LOCK_MINUTES.map(lockMs)).toEqual([60_000, 300_000, 900_000, 1_800_000]);
   expect(LOCK_PERIOD_WORDS).toEqual({ 1: "one minute", 5: "five minutes", 15: "fifteen minutes", 30: "thirty minutes" });
 });
