@@ -379,3 +379,33 @@ test("a new period counts from the moment it is set, and setting it releases not
   vi.advanceTimersByTime(lockMs(30));
   expect(onLocked).toHaveBeenCalledTimes(2);
 });
+
+test("after a new period is set, each press starts that period again, not the one the lock began with", () => {
+  vi.useFakeTimers();
+  const page = new EventTarget();
+  const onLocked = vi.fn();
+  const lock = startInactivityLock(page, lockMs(5), onLocked);
+  openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+
+  // Shorter: a pointer press after the change counts one minute from the press.
+  lock.restart(lockMs(1));
+  vi.advanceTimersByTime(30_000);
+  page.dispatchEvent(new Event("pointerdown"));
+  vi.advanceTimersByTime(lockMs(1) - 1);
+  expect(anyOpen()).toBe(true);
+  vi.advanceTimersByTime(1);
+  expect(anyOpen()).toBe(false);
+  expect(onLocked).toHaveBeenCalledTimes(1);
+
+  // Longer: a key press after the change waits the whole fifteen minutes from the press.
+  openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  lock.restart(lockMs(15));
+  vi.advanceTimersByTime(lockMs(1));
+  page.dispatchEvent(new Event("keydown"));
+  vi.advanceTimersByTime(lockMs(15) - 1);
+  expect(anyOpen()).toBe(true);
+  vi.advanceTimersByTime(1);
+  expect(anyOpen()).toBe(false);
+  expect(onLocked).toHaveBeenCalledTimes(2);
+  lock.stop();
+});

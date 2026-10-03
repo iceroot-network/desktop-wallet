@@ -519,6 +519,22 @@ test("a period chosen in Settings counts from the choice, releases no key then, 
   } finally { lockAll(); window.localStorage.clear(); markReminded(); vi.useRealTimers(); }
 });
 
+test("a press after a period chosen in Settings starts that period again, not the stored one", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  window.localStorage.setItem(LOCK_KEY, "30");
+  try {
+    await idleWithOpenKey();
+    fireEvent.change(await lockChoice(), { target: { value: "1" } });
+    await vi.advanceTimersByTimeAsync(30_000);
+    window.dispatchEvent(new Event("pointerdown"));
+    await vi.advanceTimersByTimeAsync(lockMs(1) - 1000);
+    expect(anyOpen()).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(anyOpen()).toBe(false);
+    expect(await screen.findByText(LOCKED_TOAST)).toBeTruthy();
+  } finally { lockAll(); window.localStorage.clear(); markReminded(); vi.useRealTimers(); }
+});
+
 test("under StrictMode, a period chosen in Settings restarts the lock that runs", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   window.localStorage.setItem(LOCK_KEY, "30");
