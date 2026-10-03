@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { Mnemonic, type Network } from "@iceroot-network/sdk";
+import { Mnemonic, NodeUnavailable, type Network } from "@iceroot-network/sdk";
 import { TransactionFlow } from "./TransactionFlow";
 import { accountFor, lockAll, openNewWallet, sealNewWallet } from "./keys";
+import { identityChecked, readWallets } from "./lifecycle";
 import { askedOnLock } from "./onLock";
 import { prepareResignation, prepareVote, reviewDraft, type Sender } from "./session";
 import type { WalletReference } from "./storage";
@@ -231,6 +232,50 @@ test("a lock while the password waits for the paint opens no key and submits not
   painted();
   await screen.findByText("The wallets locked before the key opened. Nothing was signed.");
   expect(accountFor("wallet")).toBeUndefined();
+  expect(submissions(requests)).toBe(0);
+});
+
+/**
+ * Reviews with the key locked behind a keystore, types its password and clicks "Sign and submit"
+ * while the paint before the key opens is held; `painted` lets it go on.
+ */
+async function signAtHeldPaint() {
+  const context = await setup();
+  const { keystore } = sealNewWallet(context.net, context.phrase, PASSWORD);
+  lockAll();
+  stores.load.mockResolvedValue(keystore);
+  const submitting = vi.spyOn(context.net, "submit");
+  render(context.view());
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.change(await screen.findByLabelText(/^Password of Wallet/), { target: { value: PASSWORD } });
+  let painted!: () => void;
+  paint.hold = new Promise(resolve => { painted = resolve; });
+  fireEvent.click(screen.getByRole("button", { name: "Sign and submit" }));
+  await screen.findByText("Opening the wallet…");
+  return { ...context, submitting, painted };
+}
+
+/** Lets a step that went on finish what it runs without waiting for the network. */
+const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+
+test("a flow closed while the password waits for the paint opens no key and signs nothing", async () => {
+  const { requests, submitting, painted } = await signAtHeldPaint();
+  cleanup();
+  painted();
+  await settle();
+  expect(accountFor("wallet")).toBeUndefined();
+  expect(submitting).not.toHaveBeenCalled();
+  expect(submissions(requests)).toBe(0);
+});
+
+test("a failed read while the password waits for the paint leaves nothing signed through the unchecked connection", async () => {
+  const { net, requests, submitting, painted } = await signAtHeldPaint();
+  vi.spyOn(net, "refresh").mockRejectedValueOnce(new NodeUnavailable("no relay answered"));
+  await expect(readWallets(net, [])).rejects.toThrow(NodeUnavailable);
+  expect(identityChecked(net)).toBe(false);
+  painted();
+  await settle();
+  expect(submitting).not.toHaveBeenCalled();
   expect(submissions(requests)).toBe(0);
 });
 

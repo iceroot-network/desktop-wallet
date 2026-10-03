@@ -4,6 +4,7 @@ import { Flow } from "./Flow";
 import { accountFor, lockCount, openKeystoreWallet, openWallet } from "./keys";
 import { loadKeystore } from "./keystores";
 import { afterPaint } from "./afterPaint";
+import { identityChecked } from "./lifecycle";
 import { errorText } from "./network";
 import { useOnLock } from "./onLock";
 import { feeNote, isOfflineValidator, isStaleNonce, offlineText, resultText, send, senderOf, type SendResult, type Sender } from "./session";
@@ -75,6 +76,12 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
   // Set at once, not at the next render as `busy` is: two quick clicks on "Sign and submit" must
   // not submit the same signed draft twice.
   const working = useRef(false);
+  // True from the first effect until unmount: a step that waited while the flow closed stops.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   // From the moment the signed transaction goes to the network until the holder leaves its
   // outcome: the inactivity lock then leaves this screen as it is, and closes it at any other step,
   // since it signs (onLock.ts).
@@ -139,6 +146,9 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
         await afterPaint();
         // A hidden window can hold the paint past the inactivity lock: nothing opens after a lock.
         if (lockCount() !== locksBefore) throw new Error("The wallets locked before the key opened. Nothing was signed.");
+        // Nor once the flow closed meanwhile, as its page does while a failed read waits for its
+        // identity check (App.tsx): nobody would see the outcome.
+        if (!mounted.current) return;
         account = openKeystoreWallet(net, wallet.id, keystore, password, place);
       } else {
         account = openWallet(net, wallet.id, phrase, place);
@@ -149,6 +159,9 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
       setError(errorText(reason, "The wallet could not be opened"));
       return;
     }
+    // Nothing is signed through a connection whose chain identity a failed read left unchecked
+    // (lifecycle.ts, `identityChecked`): the page that holds this flow closes until a check passes.
+    if (!identityChecked(net)) return;
     try {
       // Asked at once: `send` signs and submits before it first waits, so a lock from now on finds
       // the transaction submitted.
