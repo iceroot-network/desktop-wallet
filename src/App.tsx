@@ -149,10 +149,11 @@ export default function App() {
   const [identityPending, setIdentityPending] = useState(false);
   // Whether the open flow submitted a transaction or signed a record, the last connection whose
   // identity was checked, and the last data read through a checked connection, with that
-  // connection: such a flow keeps them while the gate is closed (`flowNet`, `flowProps`).
+  // connection, each with the identity the profile pinned then: such a flow keeps them while the
+  // gate is closed (`flowNet`, `flowProps`).
   const flowKept = useSyncExternalStore(subscribeOnLock, flowKeptNow);
-  const lastCheckedNet = useRef<Network | null>(null);
-  const lastRead = useRef<{ net: Network; data: WalletData } | null>(null);
+  const lastCheckedNet = useRef<{ net: Network; pinned: string | undefined } | null>(null);
+  const lastRead = useRef<{ net: Network; data: WalletData; pinned: string | undefined } | null>(null);
   // Whether the last render kept such a flow's screen (`keep`).
   const keptBefore = useRef(false);
   const [voteWarnings, setVoteWarnings] = useState<{ walletId: string; text: string }[]>([]);
@@ -542,9 +543,10 @@ export default function App() {
   // The connection as the pages that read from it or sign through it get it: none while a failed
   // read waits for its identity check, so they close and return once the check passes.
   const checkedNet = identityPending ? null : net;
+  const pinned = activeProfile.network.nethash;
   // Apart, since a new connection is checked before its first read answers.
-  if (checkedNet) lastCheckedNet.current = checkedNet;
-  if (checkedNet && data) lastRead.current = { net: checkedNet, data };
+  if (checkedNet) lastCheckedNet.current = { net: checkedNet, pinned };
+  if (checkedNet && data) lastRead.current = { net: checkedNet, data, pinned };
   const pageProps = (pageNet: Network, pageData: WalletData) => ({ net: pageNet, data: pageData, selectedWalletId: selected?.id ?? "", onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })), hideBalances: state.hideBalances, heldIds: new Set(state.profiles.filter(profile => profile.kind === "phrase").map(profile => profile.id)) });
   const walletProps = checkedNet && data ? pageProps(checkedNet, data) : null;
   // Except a flow that submitted a transaction or signed a record: it keeps its screen, on the last
@@ -557,8 +559,13 @@ export default function App() {
   const checkPassed = identityPending && net !== null && identityChecked(net);
   const keep = flowKept || (keptBefore.current && checkPassed);
   keptBefore.current = keep;
-  const flowNet = checkedNet ?? (keep ? lastCheckedNet.current : null);
-  const flowProps = walletProps ?? (keep && lastRead.current ? pageProps(lastRead.current.net, lastRead.current.data) : null);
+  // A screen is kept only on the identity pinned when its connection was checked. The holder pins
+  // another only from the banner of a dropped connection, so such a screen closes before a
+  // connection to the new chain exists, and the page opens fresh once one is checked.
+  const keptNet = keep && lastCheckedNet.current && lastCheckedNet.current.pinned === pinned ? lastCheckedNet.current.net : null;
+  const keptRead = keep && lastRead.current && lastRead.current.pinned === pinned ? lastRead.current : null;
+  const flowNet = checkedNet ?? keptNet;
+  const flowProps = walletProps ?? (keptRead ? pageProps(keptRead.net, keptRead.data) : null);
   const labelsShown = sidebarLabels && !compactWindow;
   // A profile without any wallet sees its pages behind a card that offers to add one.
   const withoutWallets = state.profiles.length === 0;

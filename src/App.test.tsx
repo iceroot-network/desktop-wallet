@@ -545,6 +545,31 @@ test("a submitted transfer whose identity check finds other network rules shows 
   } finally { lockAll(); vi.useRealTimers(); }
 });
 
+test("a kept transfer screen closes once the holder pins a new identity, and Send opens fresh at its first step", async () => {
+  try {
+    const { net: live, served, report, include, found } = await submitOnSwitchableNode();
+    // The connect after the pin opens a new connection.
+    const { net: next } = await recordedNetwork();
+    mocks.open.mockResolvedValue({ net: next, nethash: next.chain.nethash });
+    // A poll finds the node serving another chain while the transfer waits for its block, as the
+    // SDK's relay check refuses it.
+    report({ type: "error", error: new NetworkMismatch(`another network: network hash ${served}, expected ${live.chain.nethash}`, { reason: "nethash", expected: live.chain.nethash, actual: served }) });
+    await screen.findByText("The devnet identity changed: the node now serves another chain.");
+    include();
+    await vi.waitFor(() => expect(found()).toBe(true));
+    const unknown = "The devnet was reset: it now has another identity. Check the history before sending it again.";
+    await screen.findByText(unknown);
+
+    fireEvent.click(screen.getByRole("button", { name: "Review the new identity" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pin the new identity" }));
+    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+    // Nothing of the old chain's transfer is left: Send is at its first step, with empty details.
+    expect((await screen.findByLabelText<HTMLInputElement>("Recipient address")).value).toBe("");
+    expect(screen.queryByText(unknown)).toBeNull();
+    expect(screen.getByRole("button", { name: "Review transaction" })).toBeTruthy();
+  } finally { lockAll(); }
+});
+
 test("a submission refused for its nonce once the identity check passed shows the new draft and says why, before the next read answers", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
@@ -627,14 +652,15 @@ test("a signed link record stays on screen while a failed read waits for its ide
   } finally { lockAll(); }
 });
 
-test("a signed link record stays on screen once the holder pins a new identity, also before the new connection's first read", async () => {
+test("a signed link record stays on screen through a Retry that finds the pinned identity again, also before the new connection's first read", async () => {
   const phrase = Mnemonic.generate();
   const { publicKey } = loadSender(phrase);
   const message = Link.build({ githubId: 9999999001, publicKey, issuedAt: new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000) }, net);
   const { net: live, node } = await switchableNetwork();
   let handler: ((event: WatchEvent) => void) | undefined;
   vi.spyOn(live, "watch").mockImplementation((_filter, next) => { handler = next; return () => {}; });
-  // The connect after the pin opens a new connection, whose first read the test holds.
+  // The connect after the Retry opens a new connection to the pinned chain, whose first read the
+  // test holds.
   const { net: pinned, requests } = await recordedNetwork();
   const firstRead = pinned.refresh.bind(pinned);
   let answer!: () => void;
@@ -654,6 +680,54 @@ test("a signed link record stays on screen once the holder pins a new identity, 
     fireEvent.click(screen.getByRole("button", { name: "Sign the link" }));
     const record = (await screen.findByLabelText("Signed record")).textContent;
 
+    // A read finds another chain, and the holder retries without pinning it.
+    node.state = "down";
+    const failure = await live.refresh().catch((error: unknown) => error);
+    act(() => handler!({ type: "error", error: failure }));
+    await screen.findByText(NOT_CONNECTED);
+    node.state = "reset";
+    act(() => handler!(blockEvent()));
+    const banner = (await screen.findByText("The devnet identity changed: the node now serves another chain.")).closest<HTMLElement>("[role=alert]")!;
+    fireEvent.click(within(banner).getByRole("button", { name: "Retry" }));
+    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+    expect(screen.getByLabelText("Signed record").textContent).toBe(record);
+
+    // Once that read answers, the record stays, now on the new connection.
+    const before = requests.length;
+    act(() => answer());
+    await vi.waitFor(() => expect(requests.length).toBeGreaterThan(before));
+    await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+    expect(screen.getByLabelText("Signed record").textContent).toBe(record);
+  } finally { lockAll(); }
+});
+
+test("a signed link record closes once the holder pins a new identity, and Account link opens fresh", async () => {
+  const phrase = Mnemonic.generate();
+  const { publicKey } = loadSender(phrase);
+  const message = Link.build({ githubId: 9999999001, publicKey, issuedAt: new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000) }, net);
+  const { net: live, node } = await switchableNetwork();
+  let handler: ((event: WatchEvent) => void) | undefined;
+  vi.spyOn(live, "watch").mockImplementation((_filter, next) => { handler = next; return () => {}; });
+  // The connect after the pin opens a new connection, whose first read the test holds.
+  const { net: next } = await recordedNetwork();
+  const firstRead = next.refresh.bind(next);
+  let answer!: () => void;
+  const answered = new Promise<void>(resolve => { answer = resolve; });
+  vi.spyOn(next, "refresh").mockImplementationOnce(async () => { await answered; return firstRead(); });
+  mocks.open.mockResolvedValueOnce({ net: live, nethash: live.chain.nethash }).mockResolvedValue({ net: next, nethash: next.chain.nethash });
+  try {
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+    await vi.waitFor(() => expect(handler).toBeDefined());
+    openNewWallet(live, "sender", phrase, { index: 0 });
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Account link" }));
+    fireEvent.change(await screen.findByLabelText("Link message"), { target: { value: message } });
+    fireEvent.click(screen.getByRole("button", { name: "Check the message" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /I read every line, and I want to sign this link\./ }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign the link" }));
+    await screen.findByLabelText("Signed record");
+
     // A read finds another chain, and the holder pins its identity.
     node.state = "down";
     const failure = await live.refresh().catch((error: unknown) => error);
@@ -664,14 +738,13 @@ test("a signed link record stays on screen once the holder pins a new identity, 
     fireEvent.click(await screen.findByRole("button", { name: "Review the new identity" }));
     fireEvent.click(screen.getByRole("button", { name: "Pin the new identity" }));
     await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-    expect(screen.getByLabelText("Signed record").textContent).toBe(record);
+    // The record is gone before the new connection's first read answers.
+    expect(screen.queryByLabelText("Signed record")).toBeNull();
 
-    // Once that read answers, the record stays, now on the new connection.
-    const before = requests.length;
+    // Once that read answers, Account link opens at its first step, with no message.
     act(() => answer());
-    await vi.waitFor(() => expect(requests.length).toBeGreaterThan(before));
-    await act(() => new Promise(resolve => setTimeout(resolve, 50)));
-    expect(screen.getByLabelText("Signed record").textContent).toBe(record);
+    expect((await screen.findByLabelText<HTMLTextAreaElement>("Link message")).value).toBe("");
+    expect(screen.queryByLabelText("Signed record")).toBeNull();
   } finally { lockAll(); }
 });
 
