@@ -133,11 +133,12 @@ export type NodeState = "up" | "down" | "reset";
 /**
  * A network connected through the replay whose node can change under it: "down" fails every
  * request as `fetch` does when nothing listens on the relay's port, and "reset" answers as a devnet
- * reset behind the same relay, whose node configuration names the chain `served`.
+ * reset behind the same relay, whose node configuration names the chain `served`. Otherwise it
+ * differs from the recording as `options` say, as the node of `recordedNetwork` does.
  */
-export async function switchableNetwork(): Promise<{ net: Network; node: { state: NodeState }; served: string; requests: string[] }> {
+export async function switchableNetwork(options: ReplayOptions = {}): Promise<{ net: Network; node: { state: NodeState }; served: string; requests: string[] }> {
   await init();
-  const { transport, requests } = replayTransport();
+  const { transport, requests } = replayTransport(options);
   const node: { state: NodeState } = { state: "up" };
   const served = "ab".repeat(32);
   const switchable: Transport = async (input, init) => {

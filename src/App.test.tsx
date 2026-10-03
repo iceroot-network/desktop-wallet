@@ -519,6 +519,59 @@ test("a submitted transfer whose identity check finds another chain shows no res
   } finally { lockAll(); vi.useRealTimers(); }
 });
 
+test("a submission refused for its nonce once the identity check passed shows the new draft and says why, before the next read answers", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const phrase = Mnemonic.generate();
+    loadSender(phrase);
+    const { net: live, node } = await switchableNetwork({ submit: "nonce" });
+    let handler: ((event: WatchEvent) => void) | undefined;
+    vi.spyOn(live, "watch").mockImplementation((_filter, next) => { handler = next; return () => {}; });
+    // The submission reaches the node once the test lets it.
+    const submit = live.submit.bind(live);
+    let reach!: () => void;
+    const reached = new Promise<void>(resolve => { reach = resolve; });
+    const submitting = vi.spyOn(live, "submit").mockImplementation(async signed => { await reached; return submit(signed); });
+    mocks.open.mockResolvedValue({ net: live, nethash: live.chain.nethash });
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+    await vi.waitFor(() => expect(handler).toBeDefined());
+    openNewWallet(live, "sender", phrase, { index: 0 });
+    await reviewTransfer();
+    fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
+    await vi.waitFor(() => expect(submitting).toHaveBeenCalled());
+
+    // A poll fails while the submission is on its way.
+    node.state = "down";
+    const failure = await live.refresh().catch((error: unknown) => error);
+    act(() => handler!({ type: "error", error: failure }));
+    await screen.findByText(NOT_CONNECTED);
+    // The node answers again and refuses the transaction's nonce. The wallet read that follows the
+    // identity check waits until the test lets it answer.
+    const read = live.refresh.bind(live);
+    let answer!: () => void;
+    const answered = new Promise<void>(resolve => { answer = resolve; });
+    vi.spyOn(live, "refresh").mockImplementation(async () => { await answered; return read(); });
+    node.state = "up";
+    reach();
+    await act(() => submitting.mock.results[0]!.value);
+    expect(screen.getByRole("heading", { name: "Send a transfer" })).toBeTruthy();
+
+    // The check passes 2 s after the failed poll. Send stays open while that read waits.
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(screen.getByRole("heading", { name: "Send a transfer" })).toBeTruthy();
+    const notice = "The account sent another transaction since this was prepared. This is a new draft: review it again.";
+    await screen.findByText(notice);
+    expect(screen.getByRole("button", { name: "Sign and submit" })).toBeTruthy();
+    expect(screen.getByText(NOT_CONNECTED)).toBeTruthy();
+
+    answer();
+    await vi.waitFor(() => expect(screen.queryByText(NOT_CONNECTED)).toBeNull());
+    expect(screen.getByText(notice)).toBeTruthy();
+  } finally { lockAll(); vi.useRealTimers(); }
+});
+
 test("a signed link record stays on screen while a failed read waits for its identity check", async () => {
   const phrase = Mnemonic.generate();
   const { publicKey } = loadSender(phrase);

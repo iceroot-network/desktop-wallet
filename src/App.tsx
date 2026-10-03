@@ -153,6 +153,8 @@ export default function App() {
   const flowKept = useSyncExternalStore(subscribeOnLock, flowKeptNow);
   const lastCheckedNet = useRef<Network | null>(null);
   const lastRead = useRef<{ net: Network; data: WalletData } | null>(null);
+  // Whether the last render kept such a flow's screen (`keep`).
+  const keptBefore = useRef(false);
   const [voteWarnings, setVoteWarnings] = useState<{ walletId: string; text: string }[]>([]);
   const [retry, setRetry] = useState(0);
   const [backgroundPreview, setBackgroundPreview] = useState<{ backgroundId: string; backgroundMotion: boolean } | null>(null);
@@ -549,9 +551,14 @@ export default function App() {
   // checked connection and the last data read through a checked one, also once a check found
   // another chain and the connection was dropped, and until a new connection's first read answers.
   // Nothing is signed or built through an unchecked connection meanwhile, and an outcome read
-  // meanwhile shows only once a check passes (TransactionFlow.tsx). Leaving it closes it.
-  const flowNet = checkedNet ?? (flowKept ? lastCheckedNet.current : null);
-  const flowProps = walletProps ?? (flowKept && lastRead.current ? pageProps(lastRead.current.net, lastRead.current.data) : null);
+  // meanwhile shows only once a check passes (TransactionFlow.tsx). Leaving it closes it, unless
+  // the check passed already (`checkPassed`): a screen kept then stays until the read that follows
+  // answers and opens the gate, so a submission refused for its nonce shows its new draft.
+  const checkPassed = identityPending && net !== null && identityChecked(net);
+  const keep = flowKept || (keptBefore.current && checkPassed);
+  keptBefore.current = keep;
+  const flowNet = checkedNet ?? (keep ? lastCheckedNet.current : null);
+  const flowProps = walletProps ?? (keep && lastRead.current ? pageProps(lastRead.current.net, lastRead.current.data) : null);
   const labelsShown = sidebarLabels && !compactWindow;
   // A profile without any wallet sees its pages behind a card that offers to add one.
   const withoutWallets = state.profiles.length === 0;
