@@ -147,10 +147,12 @@ export default function App() {
   // succeeds (lifecycle.ts, `identityChecked`): the node may have come back serving another chain,
   // so nothing reads from or signs through the connection meanwhile (`checkedNet`).
   const [identityPending, setIdentityPending] = useState(false);
-  // Whether the open flow submitted a transaction or signed a record, and the last connection whose
-  // identity was checked, with its data: such a flow keeps them while the gate is closed (`flowNet`).
+  // Whether the open flow submitted a transaction or signed a record, the last connection whose
+  // identity was checked, and the last data read through a checked connection, with that
+  // connection: such a flow keeps them while the gate is closed (`flowNet`, `flowProps`).
   const flowKept = useSyncExternalStore(subscribeOnLock, flowKeptNow);
-  const lastChecked = useRef<{ net: Network; data: WalletData | null } | null>(null);
+  const lastCheckedNet = useRef<Network | null>(null);
+  const lastRead = useRef<{ net: Network; data: WalletData } | null>(null);
   const [voteWarnings, setVoteWarnings] = useState<{ walletId: string; text: string }[]>([]);
   const [retry, setRetry] = useState(0);
   const [backgroundPreview, setBackgroundPreview] = useState<{ backgroundId: string; backgroundMotion: boolean } | null>(null);
@@ -538,16 +540,18 @@ export default function App() {
   // The connection as the pages that read from it or sign through it get it: none while a failed
   // read waits for its identity check, so they close and return once the check passes.
   const checkedNet = identityPending ? null : net;
-  if (checkedNet) lastChecked.current = { net: checkedNet, data };
+  // Apart, since a new connection is checked before its first read answers.
+  if (checkedNet) lastCheckedNet.current = checkedNet;
+  if (checkedNet && data) lastRead.current = { net: checkedNet, data };
   const pageProps = (pageNet: Network, pageData: WalletData) => ({ net: pageNet, data: pageData, selectedWalletId: selected?.id ?? "", onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })), hideBalances: state.hideBalances, heldIds: new Set(state.profiles.filter(profile => profile.kind === "phrase").map(profile => profile.id)) });
   const walletProps = checkedNet && data ? pageProps(checkedNet, data) : null;
   // Except a flow that submitted a transaction or signed a record: it keeps its screen, on the last
-  // checked connection and data, also once a check found another chain and the connection was
-  // dropped. Nothing is signed or built through that connection meanwhile, and an outcome read
+  // checked connection and the last data read through a checked one, also once a check found
+  // another chain and the connection was dropped, and until a new connection's first read answers.
+  // Nothing is signed or built through an unchecked connection meanwhile, and an outcome read
   // meanwhile shows only once a check passes (TransactionFlow.tsx). Leaving it closes it.
-  const kept = flowKept ? lastChecked.current : null;
-  const flowNet = checkedNet ?? kept?.net ?? null;
-  const flowProps = walletProps ?? (kept?.data ? pageProps(kept.net, kept.data) : null);
+  const flowNet = checkedNet ?? (flowKept ? lastCheckedNet.current : null);
+  const flowProps = walletProps ?? (flowKept && lastRead.current ? pageProps(lastRead.current.net, lastRead.current.data) : null);
   const labelsShown = sidebarLabels && !compactWindow;
   // A profile without any wallet sees its pages behind a card that offers to add one.
   const withoutWallets = state.profiles.length === 0;
