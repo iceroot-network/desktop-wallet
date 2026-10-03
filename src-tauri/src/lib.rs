@@ -1,4 +1,4 @@
-//! The desktop wallet's native side: the profile metadata file and the HTTP plugin.
+//! The desktop wallet's native side: the profile metadata file and the HTTP and opener plugins.
 //!
 //! Desktop only. `app-state.json` in the app data directory holds profiles, wallet references
 //! (addresses, public keys and address indices), contacts, preferences and each profile's network
@@ -762,6 +762,14 @@ pub fn run() {
         // Node requests of the SDK (`src/network.ts`), limited to the URLs that
         // `capabilities/main.json` allows. Desktop only: the browser wallet uses the page's fetch.
         .plugin(tauri_plugin_http::init())
+        // Pages of the IceRoot website, handed to the default browser and limited to the URLs that
+        // `capabilities/website.json` allows. Without the plugin's click script: a link opens only
+        // when the page calls `openUrl` for it.
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .manage(PersistenceLock(Mutex::new(())))
         .invoke_handler(tauri::generate_handler![
             load_app_state,
