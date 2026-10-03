@@ -335,15 +335,13 @@ export default function App() {
       readFailed(errorText(error, "Could not read the wallets"), error);
     }
   }
-  /** Keeps (or clears) a wallet's vote selection. Reads the latest state: it runs after a wait for a block. */
+  /** Keeps (or clears) a wallet's vote selection, in the newest state: it runs after a wait for a block. */
   async function saveSelection(walletId: string, selection?: string) {
-    const latest = latestState.current;
-    const profiles = latest.userProfiles.map(profile => profile.id === activeProfileId ? { ...profile, wallets: profile.wallets.map(wallet => {
+    await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === activeProfileId ? { ...profile, wallets: profile.wallets.map(wallet => {
       if (wallet.id !== walletId) return wallet;
       const { selection: _previous, ...rest } = wallet;
       return selection ? { ...rest, selection } : rest;
-    }) } : profile);
-    await persistState({ ...latest, userProfiles: profiles });
+    }) } : profile) }));
     setVoteWarnings(current => current.filter(warning => warning.walletId !== walletId));
   }
   function toggleSidebarLabels() { setNavHint(null); setSidebarLabels(!sidebarLabels); writePreference(sidebarLabelsKey, !sidebarLabels); }
@@ -355,7 +353,9 @@ export default function App() {
   /**
    * Saves a state after every save queued before it, then shows it. Given a function, it builds
    * that state from the newest one once those saves are done, so a change saved meanwhile is kept
-   * rather than undone.
+   * rather than undone. Every change to a profile is given as a function: a save built from the
+   * state of an earlier render would drop what was saved since, such as the identity a connect
+   * pins on first contact.
    */
   async function persistState(next: AppState | ((latest: AppState) => AppState)) {
     setPersisting(true);
@@ -380,14 +380,18 @@ export default function App() {
       await removeAllKeystores();
       await persistState(emptyState); setAction(null); setActiveProfileId(null); navigate("overview"); return;
     }
-    let next = activeProfile;
-    if (change.kind === "addWallet" && change.wallet.address && next.wallets.some(wallet => wallet.address === change.wallet.address)) throw new Error("This address is already a wallet of this profile.");
-    if (change.kind === "addWallet") next = { ...next, wallets: [...next.wallets, change.wallet], selectedWalletId: change.wallet.id };
-    if (change.kind === "saveContact") next = { ...next, contacts: next.contacts.some(contact => contact.id === change.contact.id) ? next.contacts.map(contact => contact.id === change.contact.id ? change.contact : contact) : [...next.contacts, change.contact] };
-    if (change.kind === "renameWallet") next = { ...next, wallets: next.wallets.map(wallet => wallet.id === change.id ? { ...wallet, name: change.name } : wallet) };
-    if (change.kind === "removeWallet") next = { ...next, wallets: next.wallets.filter(wallet => wallet.id !== change.id), selectedWalletId: next.selectedWalletId === change.id ? next.wallets.find(wallet => wallet.id !== change.id)?.id ?? null : next.selectedWalletId };
-    if (change.kind === "removeContact") next = { ...next, contacts: next.contacts.filter(contact => contact.id !== change.id) };
-    const saved = { ...appState, userProfiles: appState.userProfiles.map(profile => profile.id === next.id ? next : profile) };
+    if (change.kind === "addWallet" && change.wallet.address && activeProfile.wallets.some(wallet => wallet.address === change.wallet.address)) throw new Error("This address is already a wallet of this profile.");
+    const profileId = activeProfile.id;
+    /** The change, applied to the profile as the newest state holds it. */
+    const changed = (next: UserProfile): UserProfile => {
+      if (change.kind === "addWallet") next = { ...next, wallets: [...next.wallets, change.wallet], selectedWalletId: change.wallet.id };
+      if (change.kind === "saveContact") next = { ...next, contacts: next.contacts.some(contact => contact.id === change.contact.id) ? next.contacts.map(contact => contact.id === change.contact.id ? change.contact : contact) : [...next.contacts, change.contact] };
+      if (change.kind === "renameWallet") next = { ...next, wallets: next.wallets.map(wallet => wallet.id === change.id ? { ...wallet, name: change.name } : wallet) };
+      if (change.kind === "removeWallet") next = { ...next, wallets: next.wallets.filter(wallet => wallet.id !== change.id), selectedWalletId: next.selectedWalletId === change.id ? next.wallets.find(wallet => wallet.id !== change.id)?.id ?? null : next.selectedWalletId };
+      if (change.kind === "removeContact") next = { ...next, contacts: next.contacts.filter(contact => contact.id !== change.id) };
+      return next;
+    };
+    const saved = (latest: AppState): AppState => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === profileId ? changed(profile) : profile) });
     if (change.kind === "removeWallet") {
       releaseWallet(change.id);
       await removeKeystore(activeProfile.id, change.id);
@@ -405,8 +409,8 @@ export default function App() {
   }
   async function saveAppearance(avatarId: string | null, backgroundId: string, backgroundMotion: boolean) {
     if (!activeProfile) return;
-    const next = { ...activeProfile, avatarId, backgroundId, backgroundMotion };
-    await persistState({ ...appState, userProfiles: appState.userProfiles.map(profile => profile.id === next.id ? next : profile) });
+    const profileId = activeProfile.id;
+    await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === profileId ? { ...profile, avatarId, backgroundId, backgroundMotion } : profile) }));
   }
   async function copy(value: string, label = "Copied") {
     try { await navigator.clipboard.writeText(value); setToast(label); }
@@ -423,8 +427,7 @@ export default function App() {
   async function finishOnboarding(profileName: string, network: NetworkSetting, avatarId: string, backgroundId: string, backgroundMotion: boolean) {
     const profile: UserProfile = { id: uid(), name: profileName.trim(), avatarId, backgroundId, backgroundMotion, createdAt: new Date().toISOString(),
       network, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] };
-    const next: AppState = { ...appState, userProfiles: [...appState.userProfiles, profile] };
-    await persistState(next);
+    await persistState(latest => ({ ...latest, userProfiles: [...latest.userProfiles, profile] }));
     setWalletSetup({ profileId: profile.id, stage: "welcome" });
     setCreatingProfile(false);
     setStorageError(null);
@@ -445,8 +448,7 @@ export default function App() {
   async function finishWalletSetup(profileId: string, wallet: WalletReference, keystore: string) {
     await saveKeystore(profileId, wallet.id, keystore);
     try {
-      const latest = latestState.current;
-      await persistState({ ...latest, userProfiles: latest.userProfiles.map(item => item.id === profileId ? { ...item, wallets: [...item.wallets, wallet], selectedWalletId: wallet.id } : item) });
+      await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(item => item.id === profileId ? { ...item, wallets: [...item.wallets, wallet], selectedWalletId: wallet.id } : item) }));
     } catch (reason) {
       const removal = await removeKeystore(profileId, wallet.id).then(() => null, (error: unknown) => error);
       if (removal !== null) throw new Error(`${errorText(reason, "Could not save the wallet")} Its keystore could not be removed: the recovery phrase, encrypted under your password, stays on this device until you save the wallet or remove this profile.`);
@@ -481,8 +483,8 @@ export default function App() {
   if (!activeProfile) return creatingProfile
     ? <Onboarding theme={state.theme} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
     : <ProfileChooser theme={state.theme} profiles={appState.userProfiles} error={storageError} onSelect={profile => setActiveProfileId(profile.id)} onCreate={() => setCreatingProfile(true)}
-        onRename={(id, name) => persistState({ ...appState, userProfiles: appState.userProfiles.map(profile => profile.id === id ? { ...profile, name } : profile) })}
-        onRemove={async id => { await removeProfileKeystores(id); await persistState({ ...appState, userProfiles: appState.userProfiles.filter(profile => profile.id !== id) }); }} />;
+        onRename={(id, name) => persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === id ? { ...profile, name } : profile) }))}
+        onRemove={async id => { await removeProfileKeystores(id); await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.filter(profile => profile.id !== id) })); }} />;
 
   const walletProps = net && data ? { net, data, selectedWalletId: selected?.id ?? "", onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })), hideBalances: state.hideBalances, heldIds: new Set(state.profiles.filter(profile => profile.kind === "phrase").map(profile => profile.id)) } : null;
   const labelsShown = sidebarLabels && !compactWindow;

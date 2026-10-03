@@ -748,6 +748,63 @@ test("an identity pinned while another change is being saved is stored with that
   expect(later.filter(profile => profile.wallets.length > 0)).toEqual([]);
 });
 
+/** The profiles of every save from the first one that holds `nethash` on. */
+function savesFromPin(nethash: string): { network: { nethash?: string }; wallets: { name: string }[] }[] {
+  const pin = mocks.save.mock.calls.findIndex(([state]) => state.userProfiles[0].network.nethash === nethash);
+  expect(pin).toBeGreaterThanOrEqual(0);
+  return mocks.save.mock.calls.slice(pin).map(([state]) => state.userProfiles[0]);
+}
+
+test("a change saved while the identity pinned on first contact is still being saved keeps that identity", async () => {
+  // The node answers once the rename is open, and the save of its identity waits.
+  let answer!: () => void;
+  mocks.open.mockReturnValue(new Promise(resolve => { answer = () => resolve({ net, nethash: net.chain.nethash }); }));
+  let finishPin: (() => void) | undefined;
+  mocks.save.mockImplementation(state => !finishPin && state.userProfiles[0].network.nethash ? new Promise<void>(resolve => { finishPin = resolve; }) : Promise.resolve());
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Rename wallet" }));
+  fireEvent.change(await screen.findByLabelText(/^Wallet name/), { target: { value: "Renamed" } });
+
+  // The rename is saved while the pin's save still runs.
+  answer();
+  await vi.waitFor(() => expect(finishPin).toBeDefined());
+  fireEvent.click(screen.getByRole("button", { name: /Save name/ }));
+  finishPin!();
+  await screen.findByText("Wallet renamed.");
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  const later = savesFromPin(net.chain.nethash);
+  expect(later).toContainEqual(expect.objectContaining({ wallets: [expect.objectContaining({ name: "Renamed" })] }));
+  // No save after the pin drops the identity.
+  expect(later.filter(profile => profile.network.nethash !== net.chain.nethash)).toEqual([]);
+});
+
+test("a wallet removal whose keystore is removed while the identity is pinned keeps that identity", async () => {
+  // The node answers while the wallet's keystore is being removed.
+  let answer!: () => void;
+  mocks.open.mockReturnValue(new Promise(resolve => { answer = () => resolve({ net, nethash: net.chain.nethash }); }));
+  let finishKeystore: (() => void) | undefined;
+  stores.remove.mockImplementation(() => new Promise<void>(resolve => { finishKeystore = resolve; }));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
+  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+  await vi.waitFor(() => expect(finishKeystore).toBeDefined());
+
+  // The identity is pinned and saved before the removal's own save.
+  answer();
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  finishKeystore!();
+  await screen.findByText("Wallet removed.");
+  const later = savesFromPin(net.chain.nethash);
+  expect(later).toContainEqual(expect.objectContaining({ wallets: [] }));
+  expect(later.filter(profile => profile.network.nethash !== net.chain.nethash)).toEqual([]);
+});
+
 test("clearing all data removes every keystore before the empty state is saved", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
