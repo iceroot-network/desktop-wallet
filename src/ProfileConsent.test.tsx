@@ -156,6 +156,7 @@ test("the links are underlined in the accent text colour, keep it on hover and s
   // A thicker underline marks hover; a lighter colour would fall below 4.5:1 on the light screen.
   expect(declared(link, "text-decoration-thickness", ":hover")).toContain("2px");
   expect(declared(link, "opacity", ":hover")).toEqual([]);
+  expect(declared(link, "color", ":hover").every(value => value === "var(--ir-color-accent-text)")).toBe(true);
   expect(declared(link, "outline", ":focus-visible").join(" ")).toMatch(/^2px solid /);
   expect(declared(hint, "position")).toContain("absolute");
   expect(declared(hint, "clip-path")).toContain("inset(50%)");
