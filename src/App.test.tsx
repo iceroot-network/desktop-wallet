@@ -519,11 +519,12 @@ test("a submitted transfer whose identity check finds another chain shows no res
   } finally { lockAll(); vi.useRealTimers(); }
 });
 
-test("a submitted transfer whose identity check finds other network rules shows no result, says to check the history, and builds nothing more", async () => {
+test("a submitted transfer whose identity check is refused with a NetworkMismatch that names no other chain shows no result, says to check the history, and builds nothing more", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     const { net: live, node, report, include, found, requests } = await submitOnSwitchableNode();
-    // Every identity check finds the pinned chain under other rules than the connection loaded.
+    // Every identity check is refused with a NetworkMismatch that isNetworkChanged does not count
+    // as another chain.
     const checks = vi.spyOn(live.node, "configuration").mockRejectedValue(new NetworkMismatch("the node serves another network configuration", { reason: "configuration" }));
     node.state = "down";
     report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });

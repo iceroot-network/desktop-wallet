@@ -31,8 +31,8 @@ import type { WalletReference } from "./storage";
  *   releases the key all the same, so signing again asks for it. Before the submission the lock
  *   closes the flow. So does a failed read until the chain identity is checked again (App.tsx),
  *   while a submitted transaction keeps its screen: an outcome read meanwhile waits for that check
- *   (lifecycle.ts, `identitySettled`), and one from a node that now serves another chain, or the
- *   pinned one under other rules, is never shown; the flow says it cannot know the outcome.
+ *   (lifecycle.ts, `identitySettled`), and one whose check is refused with `NetworkMismatch`,
+ *   whatever its reason, is never shown; the flow says it cannot know the outcome.
  *
  * Porting: in the browser wallet the Details step is the wallet page, which builds the draft and
  * serializes it; the Review step and "Sign and submit" are the identity page's approval screen,
@@ -174,8 +174,8 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
       askNow("keep"); setSubmitted(true);
       const outcome = await send(net, draft, account);
       // An outcome read while a failed read leaves the chain identity unchecked waits for a check
-      // that passes. One that finds another chain, or the pinned one under other rules, throws
-      // here: the outcome is then unknown.
+      // that passes. One whose check is refused with `NetworkMismatch`, whatever its reason,
+      // throws here: the outcome is then unknown.
       await identitySettled(net);
       if (isStaleNonce(outcome)) {
         // The account sent another transaction since this draft was built: its nonce is taken.

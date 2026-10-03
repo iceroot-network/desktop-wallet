@@ -479,13 +479,14 @@ test("a poll that reports another chain refuses an outcome waiting for the check
   stop();
 });
 
-test("a check that finds the pinned chain under other rules refuses an outcome waiting for it, and every later one", async () => {
+test("a check refused with a NetworkMismatch that names no other chain refuses an outcome waiting for it, and every later one", async () => {
   vi.useFakeTimers();
   const { net: followed, report, configuration, stop } = await followSwitchable();
   report({ type: "error", error: new NodeUnavailable("no relay answered") });
   const settled = vi.fn();
   void identitySettled(followed).then(() => settled("passed"), (error: unknown) => settled(error));
-  // The node answers for the pinned chain, under other rules than the connection loaded.
+  // A NetworkMismatch that isNetworkChanged does not count as another chain: the check refuses on
+  // the error code alone.
   const otherRules = new NetworkMismatch("the node serves another network configuration", { reason: "configuration" });
   configuration.mockRejectedValueOnce(otherRules);
   await vi.advanceTimersByTimeAsync(2_000);
