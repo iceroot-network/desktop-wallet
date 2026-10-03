@@ -17,7 +17,7 @@ import { BackgroundMotionToggle, WalletBackdrop, backgroundName } from "./Backgr
 import { AppearanceFlow } from "./AppearanceFlow";
 import type { Network } from "@iceroot-network/sdk";
 import { formatAmount, type WalletData } from "./walletData";
-import { checkKeptSelections, followWallets, keepConnecting, readWallets, startInactivityLock, type InactivityLock } from "./lifecycle";
+import { checkKeptSelections, followWallets, identityChecked, keepConnecting, readWallets, startInactivityLock, type InactivityLock } from "./lifecycle";
 import { LOCK_MINUTES, LOCK_PERIOD_WORDS, lockMs, parseLockMinutes, readLockMinutes, writeLockMinutes, type LockMinutes } from "./autoLock";
 import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
 import { WalletGovernance } from "./GovernancePage";
@@ -139,6 +139,10 @@ export default function App() {
   // `keepConnecting`), and a failed read on a live connection by the block watch's next read. Null
   // when nothing follows by itself.
   const [recovery, setRecovery] = useState<"node" | "other" | null>(null);
+  // From a failed read on a live connection until a read checked against the pinned identity
+  // succeeds (lifecycle.ts, `identityChecked`): the node may have come back serving another chain,
+  // so nothing reads from or signs through the connection meanwhile (`checkedNet`).
+  const [identityPending, setIdentityPending] = useState(false);
   const [voteWarnings, setVoteWarnings] = useState<{ walletId: string; text: string }[]>([]);
   const [retry, setRetry] = useState(0);
   const [backgroundPreview, setBackgroundPreview] = useState<{ backgroundId: string; backgroundMotion: boolean } | null>(null);
@@ -254,7 +258,7 @@ export default function App() {
   // connect follows by itself.
   useEffect(() => {
     let stop = () => {};
-    setNet(null); setData(null); setNetworkError(""); setIdentityChange(null); setConfirmingIdentity(false); setRecovery(null);
+    setNet(null); setData(null); setNetworkError(""); setIdentityChange(null); setConfirmingIdentity(false); setRecovery(null); setIdentityPending(false);
     lockAll();
     if (activeProfile) {
       connectionStore.connecting(activeProfile.network.relay, activeProfile.network.nethash ?? null);
@@ -264,7 +268,7 @@ export default function App() {
         await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === activeProfile.id ? { ...profile, network: { ...profile.network, nethash } } : profile) }));
       }, {
         onConnected: connected => {
-          setNet(connected); setNetworkError(""); setRecovery(null);
+          setNet(connected); setNetworkError(""); setRecovery(null); setIdentityPending(!identityChecked(connected));
           connectionStore.connected(connected.chain.nethash, connected.height, connected.configuration.blockTime);
         },
         onFailed: (error, retrying) => {
@@ -286,7 +290,7 @@ export default function App() {
   useEffect(() => {
     if (!net || !walletRefs) return;
     return followWallets(net, walletRefs.filter(wallet => wallet.kind !== "workspace"), {
-      onData: fresh => { setData(fresh); setNetworkError(""); connectionStore.answered(fresh.height); },
+      onData: fresh => { setData(fresh); setNetworkError(""); setIdentityPending(!identityChecked(net)); connectionStore.answered(fresh.height); },
       onError: readFailed,
     });
   }, [net, walletRefs]);
@@ -296,7 +300,8 @@ export default function App() {
    * runs step 1 again, which drops the connection and releases every key. A node that came back
    * serving another chain (lifecycle.ts, `readWallets`) is handled as a connect that finds one: the
    * connection is dropped, every key released, and the holder approves the new identity or keeps
-   * the old one.
+   * the old one. Any other failure leaves the identity unchecked (`identityPending`) until a read
+   * checked against it succeeds.
    */
   function readFailed(message: string, error: unknown) {
     setData(null); setNetworkError(message);
@@ -305,6 +310,7 @@ export default function App() {
       connectionStore.failed("untrusted-rpc", message);
       return;
     }
+    setIdentityPending(true);
     setRecovery(isNodeFailure(error) ? "node" : "other");
     connectionStore.failed("reconnecting", message);
   }
@@ -343,7 +349,7 @@ export default function App() {
     if (!net || !activeProfile) return;
     try {
       const fresh = await readWallets(net, activeProfile.wallets.filter(wallet => wallet.kind !== "workspace"));
-      setData(fresh); setNetworkError(""); connectionStore.answered(fresh.height);
+      setData(fresh); setNetworkError(""); setIdentityPending(!identityChecked(net)); connectionStore.answered(fresh.height);
     } catch (error) {
       readFailed(errorText(error, "Could not read the wallets"), error);
     }
@@ -509,7 +515,10 @@ export default function App() {
         onRename={(id, name) => persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === id ? { ...profile, name } : profile) }))}
         onRemove={async id => { await removeProfileKeystores(id); await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.filter(profile => profile.id !== id) })); }} />;
 
-  const walletProps = net && data ? { net, data, selectedWalletId: selected?.id ?? "", onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })), hideBalances: state.hideBalances, heldIds: new Set(state.profiles.filter(profile => profile.kind === "phrase").map(profile => profile.id)) } : null;
+  // The connection as the pages that read from it or sign through it get it: none while a failed
+  // read waits for its identity check, so they close and return once the check passes.
+  const checkedNet = identityPending ? null : net;
+  const walletProps = checkedNet && data ? { net: checkedNet, data, selectedWalletId: selected?.id ?? "", onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })), hideBalances: state.hideBalances, heldIds: new Set(state.profiles.filter(profile => profile.kind === "phrase").map(profile => profile.id)) } : null;
   const labelsShown = sidebarLabels && !compactWindow;
   // A profile without any wallet sees its pages behind a card that offers to add one.
   const withoutWallets = state.profiles.length === 0;
@@ -589,10 +598,10 @@ export default function App() {
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
         {action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
           {page === "overview" && noWallet(walletProps ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} />, overviewCopy)}
-          {page === "wallets" && <Wallets data={data} net={net} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => setAction({ kind: "removeWallet", wallet })} onNavigate={navigate} />}
+          {page === "wallets" && <Wallets data={data} net={checkedNet} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => setAction({ kind: "removeWallet", wallet })} onNavigate={navigate} />}
           {page === "assets" && noWallet(walletProps ? <WalletAssets {...walletProps} /> : <Assets />, assetsCopy)}
           {page === "activity" && noWallet(walletProps ? <WalletActivity {...walletProps} /> : <ActivityPage />, activityCopy)}
-          {page === "send" && net && <SendFlow key={selected?.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={net} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />}
+          {page === "send" && checkedNet && <SendFlow key={selected?.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={checkedNet} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />}
           {page === "receive" && (walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} onSetup={openSetup} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
           {page === "governance" && walletProps && <WalletGovernance key={selected?.id} {...walletProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}

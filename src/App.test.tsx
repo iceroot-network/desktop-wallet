@@ -261,6 +261,73 @@ test("a live connection whose node comes back serving another chain is dropped, 
   expect(screen.getByText(served)).toBeTruthy();
 });
 
+/**
+ * Opens the profile with a recovery-phrase wallet on a node that can go down or be reset, with the
+ * block watch driven by the test, and opens Send at its details step.
+ */
+async function sendOnSwitchableNode() {
+  const switchable = await switchableNetwork();
+  let handler: ((event: WatchEvent) => void) | undefined;
+  vi.spyOn(switchable.net, "watch").mockImplementation((_filter, next) => { handler = next; return () => {}; });
+  loadHeldProfile();
+  mocks.open.mockResolvedValue({ net: switchable.net, nethash: switchable.net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  await vi.waitFor(() => expect(handler).toBeDefined());
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Send" }));
+  await screen.findByRole("button", { name: "Review transaction" });
+  const configurationReads = () => switchable.requests.filter(request => request === "GET /node/configuration").length;
+  return { ...switchable, configurationReads, report: (event: WatchEvent) => act(() => handler!(event)) };
+}
+
+test("after a failed read, Send is not offered until a read checked against the pinned identity succeeds", async () => {
+  const { net: live, node, report, configurationReads } = await sendOnSwitchableNode();
+  const checks = configurationReads();
+  node.state = "down";
+  report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
+  await screen.findByText(NOT_CONNECTED);
+  expect(screen.queryByRole("button", { name: "Review transaction" })).toBeNull();
+  expect(screen.queryByText("Send a transfer")).toBeNull();
+
+  node.state = "up";
+  report(blockEvent());
+  await screen.findByRole("button", { name: "Review transaction" });
+  // It returned once the node's configuration was read again and named the pinned chain.
+  expect(configurationReads()).toBe(checks + 1);
+  expect(screen.queryByText(NOT_CONNECTED)).toBeNull();
+});
+
+test("after a failed read, Send never returns once the node serves another chain", async () => {
+  const { net: live, node, report } = await sendOnSwitchableNode();
+  node.state = "down";
+  report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
+  await screen.findByText(NOT_CONNECTED);
+  node.state = "reset";
+  report(blockEvent());
+  await screen.findByText("The devnet identity changed: the node now serves another chain.");
+  node.state = "up";
+  report(blockEvent());
+  await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+  expect(screen.queryByRole("button", { name: "Review transaction" })).toBeNull();
+  expect(screen.queryByText("Send a transfer")).toBeNull();
+});
+
+test("without a failed read, a new block leaves Send open as it is and checks nothing", async () => {
+  const { report, requests, configurationReads } = await sendOnSwitchableNode();
+  const recipient = screen.getByLabelText<HTMLInputElement>("Recipient address");
+  fireEvent.change(recipient, { target: { value: "typed before the block" } });
+  const checks = configurationReads();
+  const before = requests.length;
+  report(blockEvent());
+  await vi.waitFor(() => expect(requests.length).toBeGreaterThan(before));
+  await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+  // The same field with what was typed: Send was never closed meanwhile.
+  expect(screen.getByLabelText<HTMLInputElement>("Recipient address")).toBe(recipient);
+  expect(recipient.value).toBe("typed before the block");
+  expect(configurationReads()).toBe(checks);
+});
+
 /** The value of one fact on the Connection page. */
 function fact(label: string): string {
   return screen.getByText(label, { selector: "dt" }).closest("div")?.querySelector("dd")?.textContent ?? "";

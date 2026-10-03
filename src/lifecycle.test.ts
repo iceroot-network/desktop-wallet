@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { Mnemonic, NetworkMismatch, NodeUnavailable, RateLimited, Timeout, connect, profiles, type Network, type ValidatorInfo, type WatchEvent } from "@iceroot-network/sdk";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
-import { checkKeptSelections, connectProfile, followWallets, keepConnecting, keptSelectionWarnings, newestOnly, reconnectDelay, retriesConnect, startInactivityLock } from "./lifecycle";
+import { checkKeptSelections, connectProfile, followWallets, identityChecked, keepConnecting, keptSelectionWarnings, newestOnly, reconnectDelay, retriesConnect, startInactivityLock } from "./lifecycle";
 import { anyOpen, lockAll, lockCount, openNewWallet } from "./keys";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
 import { changedIdentity, defaultNetwork } from "./network";
@@ -249,6 +249,32 @@ test("after a failed read, with no failed poll, uses the next answer only from a
   expect(message).toBe("The devnet was reset: it now has another identity.");
   expect(changedIdentity(refusal)).toEqual({ pinned: followed.chain.nethash, served });
   expect(onData).toHaveBeenCalledTimes(1);
+  stop();
+});
+
+test("the identity counts as unchecked from a failed poll until a read checks it again", async () => {
+  const { net: followed, node } = await switchableNetwork();
+  let report: ((event: WatchEvent) => void) | undefined;
+  vi.spyOn(followed, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  const [address] = recordedAddresses();
+  const onData = vi.fn();
+  const onError = vi.fn();
+  const stop = followWallets(followed, [{ id: "w", name: "W", address }], { onData, onError });
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
+  expect(identityChecked(followed)).toBe(true);
+
+  node.state = "down";
+  report!({ type: "error", error: new NodeUnavailable("no relay answered") });
+  expect(identityChecked(followed)).toBe(false);
+  // A read that fails again leaves it unchecked.
+  report!(blockEvent());
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+  expect(identityChecked(followed)).toBe(false);
+
+  node.state = "up";
+  report!(blockEvent());
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(2));
+  expect(identityChecked(followed)).toBe(true);
   stop();
 });
 

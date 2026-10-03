@@ -9,7 +9,7 @@
 //   2. `followWallets`: read the wallets now and after every new block, delivering only the newest
 //      read (`newestOnly`), so a slow answer for an earlier block never replaces a newer one. After
 //      a failed read or poll, `readWallets` checks the chain identity again before an answer is
-//      used.
+//      used, and `identityChecked` is false until it did.
 //   3. `checkKeptSelections`: once per connection, report the picks of each kept vote selection
 //      that no longer meet their criteria. Nothing is recast.
 //   4. `startInactivityLock`: release every key after a period without input, and when the page
@@ -123,6 +123,16 @@ function failuresOf(net: Network): { failed: number; checked: number } {
   let failures = readFailures.get(net);
   if (!failures) { failures = { failed: 0, checked: 0 }; readFailures.set(net, failures); }
   return failures;
+}
+
+/**
+ * Whether an identity check covers every failed read and poll of `net` so far (`readWallets`).
+ * False from a failure until the node's configuration was read again, and while that read fails:
+ * until then nothing should be read from or signed through `net`.
+ */
+export function identityChecked(net: Network): boolean {
+  const failures = failuresOf(net);
+  return failures.checked >= failures.failed;
 }
 
 /**
