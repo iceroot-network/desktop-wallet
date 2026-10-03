@@ -318,12 +318,15 @@ export default function App() {
   // there, with the reason on the page's offer; a new profile's returns to its welcome step.
   const walletSetupNow = useRef(walletSetup);
   walletSetupNow.current = walletSetup;
-  useEffect(() => startInactivityLock(window, LOCK_AFTER_MS, () => {
-    setAction(null); setPage("overview"); setToast("Wallet keys locked after inactivity");
-    const setup = walletSetupNow.current;
-    if (setup?.stage === "create" && setup.from === "shell") { setWalletSetup(null); setActiveProfileId(setup.profileId); setCreationNotice(CREATION_STOPPED); }
-    else setWalletSetup(current => current?.stage === "create" ? { ...current, stage: "welcome", notice: CREATION_STOPPED } : current);
-  }), []);
+  useEffect(() => {
+    const lock = startInactivityLock(window, LOCK_AFTER_MS, () => {
+      setAction(null); setPage("overview"); setToast("Wallet keys locked after inactivity");
+      const setup = walletSetupNow.current;
+      if (setup?.stage === "create" && setup.from === "shell") { setWalletSetup(null); setActiveProfileId(setup.profileId); setCreationNotice(CREATION_STOPPED); }
+      else setWalletSetup(current => current?.stage === "create" ? { ...current, stage: "welcome", notice: CREATION_STOPPED } : current);
+    });
+    return lock.stop;
+  }, []);
 
   /** After a confirmed transaction: read again at once, never compute a balance locally. */
   async function refreshData() {

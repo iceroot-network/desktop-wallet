@@ -196,27 +196,44 @@ export async function checkKeptSelections(net: Network, wallets: readonly KeptWa
   return keptSelectionWarnings(wallets, await readSnapshot(net));
 }
 
+/** A running inactivity lock (`startInactivityLock`). */
+export type InactivityLock = {
+  /**
+   * Sets a new period and starts it from now. Releases no key and leaves `lockCount` as it is, so a
+   * step that is waiting for a key goes on.
+   */
+  readonly restart: (afterMs: number) => void;
+  /** Stops the timer and the listeners, and releases every key. A later `restart` does nothing. */
+  readonly stop: () => void;
+};
+
 /**
  * Step 4. Desktop only. Releases every key after `afterMs` without a pointer or key press on
  * `target` (the window), calling `onLocked` so the screens can leave any signing flow, and at once
- * when the page goes away (`pagehide`). Returns a function that stops the timer and releases every
- * key too.
+ * when the page goes away (`pagehide`). A period set with `restart` counts from that call, so a
+ * shorter period never waits out the rest of the longer one it replaces.
  */
-export function startInactivityLock(target: EventTarget, afterMs: number, onLocked: () => void): () => void {
+export function startInactivityLock(target: EventTarget, afterMs: number, onLocked: () => void): InactivityLock {
+  let period = afterMs;
+  let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const reset = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => { lockAll(); onLocked(); }, afterMs);
+    timer = setTimeout(() => { lockAll(); onLocked(); }, period);
   };
   reset();
   target.addEventListener("pointerdown", reset);
   target.addEventListener("keydown", reset);
   target.addEventListener("pagehide", lockAll);
-  return () => {
-    clearTimeout(timer);
-    target.removeEventListener("pointerdown", reset);
-    target.removeEventListener("keydown", reset);
-    target.removeEventListener("pagehide", lockAll);
-    lockAll();
+  return {
+    restart: next => { if (stopped) return; period = next; reset(); },
+    stop: () => {
+      stopped = true;
+      clearTimeout(timer);
+      target.removeEventListener("pointerdown", reset);
+      target.removeEventListener("keydown", reset);
+      target.removeEventListener("pagehide", lockAll);
+      lockAll();
+    },
   };
 }

@@ -2,7 +2,8 @@ import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { Mnemonic, NetworkMismatch, NodeUnavailable, RateLimited, Timeout, connect, profiles, type Network, type ValidatorInfo, type WatchEvent } from "@iceroot-network/sdk";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
 import { checkKeptSelections, connectProfile, followWallets, keepConnecting, keptSelectionWarnings, newestOnly, reconnectDelay, retriesConnect, startInactivityLock } from "./lifecycle";
-import { anyOpen, lockAll, openNewWallet } from "./keys";
+import { anyOpen, lockAll, lockCount, openNewWallet } from "./keys";
+import { LOCK_MINUTES, lockMs } from "./autoLock";
 import { changedIdentity, defaultNetwork } from "./network";
 import { choose, keepSelection } from "./voteModes";
 import { loadWalletData, type WalletData } from "./walletData";
@@ -306,7 +307,7 @@ test("releases every key after the inactivity period, or at once when the page g
   vi.useFakeTimers();
   const page = new EventTarget();
   const onLocked = vi.fn();
-  const stop = startInactivityLock(page, 1_000, onLocked);
+  const lock = startInactivityLock(page, 1_000, onLocked);
   openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
 
   vi.advanceTimersByTime(900);
@@ -323,6 +324,58 @@ test("releases every key after the inactivity period, or at once when the page g
   expect(anyOpen()).toBe(false);
 
   openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
-  stop();
+  lock.stop();
   expect(anyOpen()).toBe(false);
+});
+
+test.each([...LOCK_MINUTES])("with a %i-minute period, releases every key at that time and not before", minutes => {
+  vi.useFakeTimers();
+  const onLocked = vi.fn();
+  const lock = startInactivityLock(new EventTarget(), lockMs(minutes), onLocked);
+  openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  vi.advanceTimersByTime(lockMs(minutes) - 1);
+  expect(anyOpen()).toBe(true);
+  expect(onLocked).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(anyOpen()).toBe(false);
+  expect(onLocked).toHaveBeenCalledTimes(1);
+  lock.stop();
+});
+
+test("a new period counts from the moment it is set, and setting it releases nothing", () => {
+  vi.useFakeTimers();
+  const page = new EventTarget();
+  const onLocked = vi.fn();
+  const lock = startInactivityLock(page, lockMs(30), onLocked);
+  openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  vi.advanceTimersByTime(10 * 60_000);
+  // Shorter: the remaining twenty minutes of the old period no longer apply.
+  const beforeShorter = lockCount();
+  lock.restart(lockMs(1));
+  expect(anyOpen()).toBe(true);
+  expect(lockCount()).toBe(beforeShorter);
+  vi.advanceTimersByTime(lockMs(1) - 1);
+  expect(anyOpen()).toBe(true);
+  vi.advanceTimersByTime(1);
+  expect(anyOpen()).toBe(false);
+  expect(onLocked).toHaveBeenCalledTimes(1);
+
+  // Longer: counted from the change, not from the last input.
+  openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  page.dispatchEvent(new Event("pointerdown"));
+  vi.advanceTimersByTime(lockMs(1) - 1_000);
+  const beforeLonger = lockCount();
+  lock.restart(lockMs(15));
+  expect(lockCount()).toBe(beforeLonger);
+  vi.advanceTimersByTime(lockMs(15) - 1);
+  expect(anyOpen()).toBe(true);
+  vi.advanceTimersByTime(1);
+  expect(anyOpen()).toBe(false);
+  expect(onLocked).toHaveBeenCalledTimes(2);
+
+  // Once stopped, a restart arms nothing.
+  lock.stop();
+  lock.restart(lockMs(1));
+  vi.advanceTimersByTime(lockMs(30));
+  expect(onLocked).toHaveBeenCalledTimes(2);
 });
