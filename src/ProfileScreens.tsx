@@ -8,6 +8,7 @@ import { BackgroundMotionToggle, BackgroundPicker, WalletBackdrop, backgroundNam
 import { Flow } from "./Flow";
 import { IceLandscape } from "./Illustrations";
 import type { UserProfile } from "./storage";
+import { PRIVACY_NOTICE_URL, TERMS_OF_USE_URL, WebsiteLink } from "./WebsiteLink";
 import "./profile-flows.css";
 
 export function ProfileFlowScreen({ theme, backgroundId, backgroundMotion = false, children }: { theme: "light" | "dark"; backgroundId?: string | null; backgroundMotion?: boolean; children: ReactNode }) {
@@ -115,6 +116,7 @@ export function Onboarding({ theme, onFinish, onBack }: { theme: "light" | "dark
   const network = defaultNetwork;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const showOpenError = (url: string) => setError(`Could not open your browser. Visit ${url} to read it.`);
 
   function changeStep(next: number) { if (!busy) { setError(""); setStep(next); } }
   function advance(event: FormEvent) { event.preventDefault(); if (profileName.trim()) changeStep(1); }
@@ -138,6 +140,8 @@ export function Onboarding({ theme, onFinish, onBack }: { theme: "light" | "dark
           <p className="profile-flow-lead">Your profile name stays on this device.</p>
           <label className="field"><span>Profile name</span><input required maxLength={80} value={profileName} onChange={event => setProfileName(event.target.value)} placeholder="e.g. Alex" autoComplete="off" /></label>
           <div className="profile-flow-actions"><button className="button button-ghost" type="button" onClick={onBack}><ArrowLeft size={16} /> Profiles</button><button className="button button-primary" type="submit" disabled={!profileName.trim()}>Continue <ArrowRight size={16} /></button></div>
+          <p className="profile-consent">By continuing, you agree to IceRoot's <WebsiteLink href={TERMS_OF_USE_URL} onError={showOpenError}>Terms of Use</WebsiteLink> and <WebsiteLink href={PRIVACY_NOTICE_URL} onError={showOpenError}>Privacy Notice</WebsiteLink>.</p>
+          {error && <p className="onboarding-error" role="alert">{error}</p>}
         </form>}
         {step === 1 && <>
           <div className="profile-appearance-intro"><Avatar avatarId={avatarId} name={profileName} className="profile-selected-avatar" /><div><h2>Make it yours.</h2><p className="profile-flow-lead">Choose a face and a place for your profile.</p></div></div>

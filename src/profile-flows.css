@@ -9,6 +9,10 @@
 .profile-flow-note { margin: 22px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .profile-flow-actions { display: flex; justify-content: space-between; align-items: center; gap: 14px; margin-top: 36px; }
 .profile-flow-actions .button { min-height: 44px; }
+.profile-consent { margin: 18px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; text-align: right; }
+.profile-consent a { border-radius: 3px; color: var(--ir-color-accent-text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.profile-consent a:hover { text-decoration-thickness: 2px; }
+.profile-consent a:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
 .profile-flow-review { margin: 28px 0 0; padding: 0; }
 .profile-flow-review > div { display: flex; justify-content: space-between; align-items: baseline; gap: 24px; padding: 18px 0; border-bottom: 1px solid var(--border); }
 .profile-flow-review > div:first-child { padding-top: 0; }
@@ -51,6 +55,7 @@
   .profile-flow-content h2 { font-size: 27px; }
   .profile-flow-lead { margin-bottom: 25px; }
   .profile-flow-actions { margin-top: 28px; flex-wrap: wrap; }
+  .profile-consent { text-align: left; }
   .profile-flow-review > div { gap: 15px; }
   .profile-appearance-intro { gap: 14px; }
   .profile-appearance-intro .profile-selected-avatar { width: 64px; height: 64px; border-radius: var(--ir-radius-card); }
