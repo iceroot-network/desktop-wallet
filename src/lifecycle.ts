@@ -9,7 +9,8 @@
 //   2. `followWallets`: read the wallets now and after every new block, delivering only the newest
 //      read (`newestOnly`), so a slow answer for an earlier block never replaces a newer one. After
 //      a failed read or poll, `readWallets` checks the chain identity again before an answer is
-//      used, and `identityChecked` is false until it did.
+//      used, and `identityChecked` is false until it did. `followWallets` makes that check by
+//      itself, without waiting for a block, and reads again once it passes.
 //   3. `checkKeptSelections`: once per connection, report the picks of each kept vote selection
 //      that no longer meet their criteria. Nothing is recast.
 //   4. `startInactivityLock`: release every key after a period without input, and when the page
@@ -144,20 +145,29 @@ export function identityChecked(net: Network): boolean {
  * (network.ts, `changedIdentity`). Reads with no failure before them ask nothing more.
  */
 export async function readWallets(net: Network, refs: readonly WalletRef[]): Promise<WalletData> {
-  const failures = failuresOf(net);
   let data: WalletData;
   try {
     data = await loadWalletData(net, refs);
   } catch (error) {
-    failures.failed += 1;
+    failuresOf(net).failed += 1;
     throw error;
   }
+  await checkIdentity(net);
+  return data;
+}
+
+/**
+ * Reads the node's configuration again (`net.node.configuration()`) until a read covers every
+ * failed read and poll of `net` so far; it refuses a node that now serves another chain with
+ * `NetworkMismatch`. Asks nothing when no read or poll failed since the last check.
+ */
+async function checkIdentity(net: Network): Promise<void> {
+  const failures = failuresOf(net);
   while (failures.checked < failures.failed) {
     const covered = failures.failed;
     await net.node.configuration();
     failures.checked = covered;
   }
-  return data;
 }
 
 /**
@@ -168,19 +178,57 @@ export async function readWallets(net: Network, refs: readonly WalletRef[]): Pro
  * from any other failure (network.ts, `isNodeFailure`) and from a node that now serves another
  * chain (network.ts, `isNetworkChanged`), and the pages must stop showing the last data: it is no
  * longer current.
+ *
+ * A node that comes back at the height it had, or a devnet reset that starts again lower, reports
+ * no block for a while. So after a failed read or poll the chain identity is checked again by
+ * itself (`checkIdentity`), without waiting for a block: after `reconnectDelay`, one check at a
+ * time, each wait longer while they fail and never shorter than a rate-limited relay asked. Once a
+ * check passes the wallets are read at once; a node that serves another chain is reported, and
+ * nothing more is asked of it, since the holder decides (`retriesConnect`). With no failed read or
+ * poll, nothing more is asked.
  */
 export function followWallets(net: Network, refs: readonly WalletRef[], handlers: { readonly onData: (data: WalletData) => void; readonly onError: (message: string, error: unknown) => void }): () => void {
   const reads = newestOnly();
-  const reload = () => reads.run(() => readWallets(net, refs), handlers.onData, (error) => handlers.onError(errorText(error, "Could not read the wallets"), error));
+  let stopped = false;
+  // Failures that led to a check since the last answer, for the wait before the next check.
+  let failures = 0;
+  let next: ReturnType<typeof setTimeout> | undefined;
+  let checking = false;
+  const answered = (data: WalletData) => {
+    failures = 0;
+    clearTimeout(next);
+    next = undefined;
+    handlers.onData(data);
+  };
+  const failed = (error: unknown, fallback: string) => {
+    handlers.onError(errorText(error, fallback), error);
+    if (!retriesConnect(error)) {
+      clearTimeout(next);
+      next = undefined;
+      return;
+    }
+    if (stopped || checking || next !== undefined) return;
+    failures += 1;
+    next = setTimeout(check, reconnectDelay(failures, error));
+  };
+  const check = () => {
+    next = undefined;
+    checking = true;
+    checkIdentity(net).then(
+      () => { checking = false; if (!stopped) reload(); },
+      (error: unknown) => { checking = false; if (!stopped) failed(error, "Could not read the network"); },
+    );
+  };
+  const reload = () => reads.run(() => readWallets(net, refs), answered, (error) => failed(error, "Could not read the wallets"));
   reload();
-  const stop = net.watch({}, (event) => {
+  const unwatch = net.watch({}, (event) => {
     if (event.type === "block") reload();
     if (event.type === "error") {
       failuresOf(net).failed += 1;
-      handlers.onError(errorText(event.error, "Could not read the network"), event.error);
+      failed(event.error, "Could not read the network");
     }
   });
-  return () => { reads.stop(); stop(); };
+  return () => { stopped = true; clearTimeout(next); reads.stop(); unwatch(); };
 }
 
 /** A wallet whose kept vote selection is checked: its id and name, and the text storage.ts keeps. */

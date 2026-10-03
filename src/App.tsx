@@ -136,8 +136,9 @@ export default function App() {
   // How the banner words `networkError` while the wallet recovers by itself, without a Retry: "node"
   // when the node did not answer, which reads as not connected, and "other" for any other failure,
   // whose own sentence it shows. A failed connect is followed by another (lifecycle.ts,
-  // `keepConnecting`), and a failed read on a live connection by the block watch's next read. Null
-  // when nothing follows by itself.
+  // `keepConnecting`), and a failed read on a live connection by a check of the chain identity and
+  // a read once it passes, without waiting for a block (lifecycle.ts, `followWallets`). Null when
+  // nothing follows by itself.
   const [recovery, setRecovery] = useState<"node" | "other" | null>(null);
   // From a failed read on a live connection until a read checked against the pinned identity
   // succeeds (lifecycle.ts, `identityChecked`): the node may have come back serving another chain,
@@ -295,13 +296,14 @@ export default function App() {
     });
   }, [net, walletRefs]);
   /**
-   * A failed read on a live connection. The watch goes on after a failed read or poll and reads
-   * again on the next block, so the link is reconnecting and the banner offers no Retry: a Retry
-   * runs step 1 again, which drops the connection and releases every key. A node that came back
-   * serving another chain (lifecycle.ts, `readWallets`) is handled as a connect that finds one: the
-   * connection is dropped, every key released, and the holder approves the new identity or keeps
-   * the old one. Any other failure leaves the identity unchecked (`identityPending`) until a read
-   * checked against it succeeds.
+   * A failed read on a live connection. The watch goes on after a failed read or poll, and the
+   * wallet checks the chain identity again and reads once it passes, by itself and without waiting
+   * for a block (lifecycle.ts, `followWallets`), so the link is reconnecting and the banner offers
+   * no Retry: a Retry runs step 1 again, which drops the connection and releases every key. A node
+   * that came back serving another chain (lifecycle.ts, `readWallets`) is handled as a connect that
+   * finds one: the connection is dropped, every key released, and the holder approves the new
+   * identity or keeps the old one. Any other failure leaves the identity unchecked
+   * (`identityPending`) until a read checked against it succeeds.
    */
   function readFailed(message: string, error: unknown) {
     setData(null); setNetworkError(message);
@@ -622,7 +624,7 @@ export default function App() {
 /**
  * A connection error, or a devnet whose chain identity changed. While the wallet recovers by itself
  * (`recovery`: a failed connect is followed by another, and a failed read on a live connection by
- * the block watch's next read), the banner offers no Retry: "node" says the wallet is not
+ * an identity check and a read), the banner offers no Retry: "node" says the wallet is not
  * connected, "other" shows the failure's own sentence and then that the wallet keeps trying.
  * Approving a new identity takes two steps and names both identities (rules.md, rule 14), and the
  * wallet pins exactly the identity the holder approved, so a node that changes again meanwhile is

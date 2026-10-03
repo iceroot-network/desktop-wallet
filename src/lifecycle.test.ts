@@ -278,6 +278,92 @@ test("the identity counts as unchecked from a failed poll until a read checks it
   stop();
 });
 
+/**
+ * Follows one wallet on a node that can go down or be reset, with the block watch driven by the
+ * test, once its first read answered. `configuration` counts the identity checks, failed ones too.
+ */
+async function followSwitchable() {
+  const switchable = await switchableNetwork();
+  let report: ((event: WatchEvent) => void) | undefined;
+  vi.spyOn(switchable.net, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  const configuration = vi.spyOn(switchable.net.node, "configuration");
+  const [address] = recordedAddresses();
+  const onData = vi.fn();
+  const onError = vi.fn();
+  const stop = followWallets(switchable.net, [{ id: "w", name: "W", address }], { onData, onError });
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
+  return { ...switchable, report: (event: WatchEvent) => report!(event), configuration, onData, onError, stop };
+}
+
+test("after a failed poll, reads a node back at the same height again without waiting for a block", async () => {
+  vi.useFakeTimers();
+  const { node, report, configuration, onData, stop } = await followSwitchable();
+  // Nothing failed: nothing more is asked, however long the height stays.
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(configuration).not.toHaveBeenCalled();
+
+  node.state = "down";
+  report({ type: "error", error: new NodeUnavailable("no relay answered") });
+  node.state = "up";
+  // The node is back at the same height, so the watch reports no block.
+  await vi.advanceTimersByTimeAsync(1_999);
+  expect(configuration).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(2));
+  expect(configuration).toHaveBeenCalledTimes(1);
+  // Once it answered, nothing more is asked.
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(configuration).toHaveBeenCalledTimes(1);
+  expect(onData).toHaveBeenCalledTimes(2);
+  stop();
+});
+
+test("after a failed poll, refuses a devnet reset at a lower height without waiting for a block, and then waits for the holder", async () => {
+  vi.useFakeTimers();
+  const { net: followed, node, served, report, configuration, onData, onError, stop } = await followSwitchable();
+  node.state = "down";
+  report({ type: "error", error: new NodeUnavailable("no relay answered") });
+  // The reset chain starts again below the last height the watch saw, so it reports no block.
+  node.state = "reset";
+  await vi.advanceTimersByTimeAsync(2_000);
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+  const [message, refusal] = onError.mock.calls[1];
+  expect(message).toBe("The devnet was reset: it now has another identity.");
+  expect(changedIdentity(refusal)).toEqual({ pinned: followed.chain.nethash, served });
+  expect(onData).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(configuration).toHaveBeenCalledTimes(1);
+  stop();
+});
+
+test("while the node stays away, checks again after the reconnect waits, and never sooner than a rate-limited relay asked", async () => {
+  vi.useFakeTimers();
+  const { node, report, configuration, onError, stop } = await followSwitchable();
+  node.state = "down";
+  report({ type: "error", error: new NodeUnavailable("no relay answered") });
+  // Polls that fail meanwhile neither add a check nor bring the next one forward.
+  report({ type: "error", error: new NodeUnavailable("no relay answered") });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(configuration).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(3_999);
+  expect(configuration).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(configuration).toHaveBeenCalledTimes(2);
+  // The third check meets a relay that asks for 20 s: the fourth waits that long, not 16 s.
+  configuration.mockRejectedValueOnce(new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 20 }));
+  await vi.advanceTimersByTimeAsync(8_000);
+  expect(configuration).toHaveBeenCalledTimes(3);
+  expect(onError).toHaveBeenLastCalledWith("The node is limiting requests. Try again in 20 seconds.", expect.any(RateLimited));
+  await vi.advanceTimersByTimeAsync(19_999);
+  expect(configuration).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(configuration).toHaveBeenCalledTimes(4);
+  // Stopped: no check follows.
+  stop();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(configuration).toHaveBeenCalledTimes(4);
+});
+
 test("a poll that fails while a read runs makes that read's answer wait for the identity check", async () => {
   const { net: followed, node, served } = await switchableNetwork();
   let report: ((event: WatchEvent) => void) | undefined;

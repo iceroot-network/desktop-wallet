@@ -328,6 +328,40 @@ test("without a failed read, a new block leaves Send open as it is and checks no
   expect(configurationReads()).toBe(checks);
 });
 
+test("a node back at the same height clears Not connected without a new block, and Send returns", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const { net: live, node, report } = await sendOnSwitchableNode();
+    node.state = "down";
+    report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
+    await screen.findByText(NOT_CONNECTED);
+    // Back at the same height: the watch reports no block.
+    node.state = "up";
+    await act(() => vi.advanceTimersByTimeAsync(2_500));
+    await screen.findByRole("button", { name: "Review transaction" });
+    expect(screen.queryByText(NOT_CONNECTED)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Connection status: ?Reconnecting$/ })).toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+
+test("a devnet reset at a lower height is caught without a new block: the connection is dropped and every key released", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const { net: live, node, report } = await sendOnSwitchableNode();
+    openNewWallet(live, "held", Mnemonic.generate(), { index: 0 });
+    node.state = "down";
+    report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
+    await screen.findByText(NOT_CONNECTED);
+    // The reset chain starts again below the last height the watch saw: no block is reported.
+    node.state = "reset";
+    await act(() => vi.advanceTimersByTimeAsync(2_500));
+    await screen.findByText("The devnet identity changed: the node now serves another chain.");
+    expect(screen.getByRole("button", { name: /^Connection status: ?Untrusted RPC$/ })).toBeTruthy();
+    expect(anyOpen()).toBe(false);
+    expect(screen.queryByRole("button", { name: "Review transaction" })).toBeNull();
+  } finally { lockAll(); vi.useRealTimers(); }
+});
+
 /** The value of one fact on the Connection page. */
 function fact(label: string): string {
   return screen.getByText(label, { selector: "dt" }).closest("div")?.querySelector("dd")?.textContent ?? "";
