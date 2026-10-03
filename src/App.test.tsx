@@ -154,6 +154,20 @@ test("even in dev mode, a tracked address alone shows neither Accounts nor Staki
   } finally { window.localStorage.clear(); markReminded(); }
 });
 
+test("the wallet band shows the full address, never a shortened one", async () => {
+  // A saved reference may hold an address longer than this network's, kept from another network.
+  const [recorded] = recordedAddresses();
+  const address = recorded + recorded.slice(0, 12);
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" }], contacts: [] }] });
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
+  await screen.findByRole("button", { name: "Copy address reference" });
+  expect(document.querySelector(".wallet-band-address code")?.textContent).toBe(address);
+});
+
 test("dev mode lists the planned Accounts page in the Wallet section", async () => {
   window.localStorage.setItem("iceroot.wallet.preview.dev-mode", "1");
   try {
