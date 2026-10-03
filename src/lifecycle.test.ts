@@ -466,12 +466,15 @@ test("an outcome waits from a failed poll until a check passes, and is refused o
 });
 
 test("a poll that reports another chain refuses an outcome waiting for the check, and every later one", async () => {
-  const { net: followed, report, stop } = await followSwitchable();
+  const { net: followed, served, report, stop } = await followSwitchable();
   report({ type: "error", error: new NodeUnavailable("no relay answered") });
   const waiting = identitySettled(followed).catch((error: unknown) => error);
-  const refusal = anotherChain("00".repeat(32));
+  // As the SDK's relay check refuses this connection: it expects the connection's own chain and
+  // names the one the node serves.
+  const refusal = new NetworkMismatch(`another network: network hash ${served}, expected ${followed.chain.nethash}`, { reason: "nethash", expected: followed.chain.nethash, actual: served });
   report({ type: "error", error: refusal });
   expect(await waiting).toBe(refusal);
+  expect(changedIdentity(refusal)).toEqual({ pinned: followed.chain.nethash, served });
   expect(await identitySettled(followed).catch((error: unknown) => error)).toBe(refusal);
   stop();
 });
