@@ -519,6 +519,32 @@ test("a submitted transfer whose identity check finds another chain shows no res
   } finally { lockAll(); vi.useRealTimers(); }
 });
 
+test("a submitted transfer whose identity check finds other network rules shows no result, says to check the history, and builds nothing more", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const { net: live, node, report, include, found, requests } = await submitOnSwitchableNode();
+    // Every identity check finds the pinned chain under other rules than the connection loaded.
+    const checks = vi.spyOn(live.node, "configuration").mockRejectedValue(new NetworkMismatch("the node serves another network configuration", { reason: "configuration" }));
+    node.state = "down";
+    report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
+    await screen.findByText(NOT_CONNECTED);
+    node.state = "up";
+    include();
+    await vi.waitFor(() => expect(found()).toBe(true));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(checks).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText("This transaction was prepared under other network rules than the connected network's. Prepare it again. Check the history before sending it again.")).toBeTruthy();
+    expect(screen.queryByText(/^Confirmed in block/)).toBeNull();
+
+    // Leaving that screen closes Send, and nothing is built through the unchecked connection.
+    const before = requests.length;
+    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+    await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+    expect(requests.length).toBe(before);
+    expect(screen.queryByText("Send a transfer")).toBeNull();
+  } finally { lockAll(); vi.useRealTimers(); }
+});
+
 test("a submission refused for its nonce once the identity check passed shows the new draft and says why, before the next read answers", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {

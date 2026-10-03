@@ -121,7 +121,8 @@ export function newestOnly() {
 
 /**
  * Per connection: its failed reads and polls so far, how many of them an identity check covers,
- * the refusal of a node found serving another chain, and the waits of `identitySettled`.
+ * the refusal of a node found serving another chain or the pinned one under other rules, and the
+ * waits of `identitySettled`.
  */
 type ReadFailures = {
   failed: number;
@@ -144,7 +145,10 @@ function countFailure(net: Network, error: unknown): void {
   if (isNetworkChanged(error)) refuseAll(failures, error);
 }
 
-/** Ends every wait of `identitySettled` on a connection whose node serves another chain, and every later one. */
+/**
+ * Ends every wait of `identitySettled` on a connection whose node serves another chain, or the
+ * pinned one under other rules, and every later one.
+ */
 function refuseAll(failures: ReadFailures, error: unknown): void {
   failures.changed = { error };
   for (const wait of failures.waiting.splice(0)) wait.refuse(error);
@@ -163,9 +167,10 @@ export function identityChecked(net: Network): boolean {
 /**
  * Settles once `identityChecked(net)` holds: at once when it does, otherwise when a check covers
  * every failed read and poll so far. Refuses with the node's error once a check or a read finds
- * that the node serves another chain (network.ts, `isNetworkChanged`), and at once after that. An
- * outcome read through `net` while it is unchecked, such as a submitted transaction's, is shown
- * only once this settles, and never after a refusal.
+ * that the node serves another chain (network.ts, `isNetworkChanged`), or a check finds it serving
+ * the pinned chain under other rules than `net` loaded (`NetworkMismatch` with reason
+ * `configuration`), and at once after that. An outcome read through `net` while it is unchecked,
+ * such as a submitted transaction's, is shown only once this settles, and never after a refusal.
  */
 export function identitySettled(net: Network): Promise<void> {
   const failures = failuresOf(net);
@@ -198,7 +203,7 @@ export async function readWallets(net: Network, refs: readonly WalletRef[]): Pro
  * Reads the node's configuration again (`net.node.configuration()`) until a read covers every
  * failed read and poll of `net` so far; it refuses a node that now serves another chain with
  * `NetworkMismatch`. Asks nothing when no read or poll failed since the last check. Ends the waits
- * of `identitySettled` once it passes or finds another chain.
+ * of `identitySettled` once it passes or fails with `NetworkMismatch`, whatever its reason.
  */
 async function checkIdentity(net: Network): Promise<void> {
   const failures = failuresOf(net);
@@ -207,7 +212,9 @@ async function checkIdentity(net: Network): Promise<void> {
     try {
       await net.node.configuration();
     } catch (error) {
-      if (isNetworkChanged(error)) refuseAll(failures, error);
+      // Another chain, or the pinned one under other rules than `net` loaded: either way an
+      // outcome read through `net` meanwhile is unknown.
+      if (error instanceof IceRootError && error.code === "NetworkMismatch") refuseAll(failures, error);
       throw error;
     }
     failures.checked = covered;

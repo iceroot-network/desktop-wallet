@@ -479,6 +479,22 @@ test("a poll that reports another chain refuses an outcome waiting for the check
   stop();
 });
 
+test("a check that finds the pinned chain under other rules refuses an outcome waiting for it, and every later one", async () => {
+  vi.useFakeTimers();
+  const { net: followed, report, configuration, stop } = await followSwitchable();
+  report({ type: "error", error: new NodeUnavailable("no relay answered") });
+  const settled = vi.fn();
+  void identitySettled(followed).then(() => settled("passed"), (error: unknown) => settled(error));
+  // The node answers for the pinned chain, under other rules than the connection loaded.
+  const otherRules = new NetworkMismatch("the node serves another network configuration", { reason: "configuration" });
+  configuration.mockRejectedValueOnce(otherRules);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(configuration).toHaveBeenCalledTimes(1);
+  expect(settled).toHaveBeenCalledExactlyOnceWith(otherRules);
+  expect(await identitySettled(followed).catch((error: unknown) => error)).toBe(otherRules);
+  stop();
+});
+
 test("reports the picks of a kept selection that no longer meet their criteria, and nothing else", async () => {
   const validators: ValidatorInfo[] = [...(await loadWalletData(net, [])).validators];
   const snapshotOf = (list: readonly ValidatorInfo[]) => VoteSnapshot.fromValidators(net.chain, net.height, list);
