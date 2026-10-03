@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Link, Mnemonic } from "@iceroot-network/sdk";
 import { LinkFlow } from "./LinkFlow";
-import { lockAll, openNewWallet } from "./keys";
+import { lockAll, openNewWallet, sealNewWallet } from "./keys";
 import { askedOnLock } from "./onLock";
 import type { WalletReference } from "./storage";
 import type { WalletData } from "./walletData";
@@ -14,7 +14,20 @@ const stores = vi.hoisted(() => ({ load: vi.fn(async (_profile: string, _wallet:
 vi.mock("./keystores", async original => ({ ...await original<typeof import("./keystores")>(), loadKeystore: stores.load }));
 vi.mock("./afterPaint", () => ({ afterPaint: () => Promise.resolve() }));
 
-afterEach(() => { cleanup(); lockAll(); vi.restoreAllMocks(); stores.load.mockReset(); stores.load.mockResolvedValue(null); });
+// Whether the inactivity lock was asked to keep the record once each signing step ran to its end,
+// read before React renders what the step set; `signLink` itself is the real one.
+const signing = vi.hoisted(() => ({ keepAsked: [] as boolean[] }));
+vi.mock("./link", async original => {
+  const link = await original<typeof import("./link")>();
+  const { askedOnLock } = await import("./onLock");
+  return { ...link, signLink: (...args: Parameters<typeof link.signLink>) => {
+    const record = link.signLink(...args);
+    queueMicrotask(() => signing.keepAsked.push(askedOnLock("keep")));
+    return record;
+  } };
+});
+
+afterEach(() => { cleanup(); lockAll(); vi.restoreAllMocks(); stores.load.mockReset(); stores.load.mockResolvedValue(null); signing.keepAsked = []; });
 
 const GITHUB_ID = 9999999001;
 
@@ -229,4 +242,21 @@ test("asks the inactivity lock to close it until the link is signed, and then to
   expect(askedOnLock("keep")).toBe(true);
   cleanup();
   expect(askedOnLock("keep")).toBe(false);
+});
+
+test("a link signed with a key opened from a keystore asks the lock to keep the record before it renders", async () => {
+  const { net, phrase, view, message } = await setup();
+  const { keystore } = sealNewWallet(net, phrase, "correct horse battery");
+  lockAll();
+  stores.load.mockResolvedValue(keystore);
+  render(view());
+  paste(message);
+  fireEvent.click(screen.getByRole("button", { name: "Check the message" }));
+  fireEvent.change(await screen.findByLabelText(/^Password of Wallet/), { target: { value: "correct horse battery" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /I read every line, and I want to sign this link\./ }));
+  fireEvent.click(screen.getByRole("button", { name: "Sign the link" }));
+  await screen.findByLabelText("Signed record");
+  // The key opened after the paint, so React rendered the record only after the step ended: the
+  // lock was asked before that render.
+  expect(signing.keepAsked).toEqual([true]);
 });

@@ -18,7 +18,16 @@ vi.mock("./keystores", async original => ({ ...await original<typeof import("./k
 const paint = vi.hoisted(() => ({ hold: null as Promise<void> | null }));
 vi.mock("./afterPaint", () => ({ afterPaint: () => paint.hold ?? Promise.resolve() }));
 
-afterEach(() => { cleanup(); lockAll(); vi.restoreAllMocks(); stores.load.mockReset(); stores.load.mockResolvedValue(null); paint.hold = null; });
+// Whether the inactivity lock was asked to keep the screen at the moment each signed transaction
+// went to the network; `send` itself is the real one.
+const sending = vi.hoisted(() => ({ keepAsked: [] as boolean[] }));
+vi.mock("./session", async original => {
+  const session = await original<typeof import("./session")>();
+  const { askedOnLock } = await import("./onLock");
+  return { ...session, send: (...args: Parameters<typeof session.send>) => { sending.keepAsked.push(askedOnLock("keep")); return session.send(...args); } };
+});
+
+afterEach(() => { cleanup(); lockAll(); vi.restoreAllMocks(); stores.load.mockReset(); stores.load.mockResolvedValue(null); paint.hold = null; sending.keepAsked = []; });
 
 const PASSWORD = "correct horse battery";
 
@@ -77,6 +86,31 @@ test("asks the inactivity lock to keep its screen from the submission until the 
   fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
   await screen.findByText(/This is a new draft: review it again/);
   expect(askedOnLock("keep")).toBe(false);
+});
+
+test("asks the inactivity lock to close it again once the holder leaves a refused or failed submission", async () => {
+  const { net, view } = await setup();
+  const submitting = vi.spyOn(net, "submit").mockImplementationOnce(async signed => ({ id: signed.id, status: "rejected", reason: "other", nodeCode: "ERR_REFUSED", message: "refused" }));
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
+  const back = await screen.findByRole("button", { name: "Back to details" });
+  expect(askedOnLock("keep")).toBe(true);
+  fireEvent.click(back);
+  expect(askedOnLock("close")).toBe(true);
+  expect(askedOnLock("keep")).toBe(false);
+
+  // A submission that failed may have reached the network: its screen is kept until the holder
+  // prepares the transaction again.
+  submitting.mockRejectedValueOnce(new NodeUnavailable("no relay answered"));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
+  await screen.findByText(/Check the history before sending it again\.$/);
+  expect(askedOnLock("keep")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  expect(askedOnLock("close")).toBe(true);
+  expect(askedOnLock("keep")).toBe(false);
+  await screen.findByRole("button", { name: "Sign and submit" });
 });
 
 test("a flow closed while its submission waits asks the inactivity lock nothing once the node answers", async () => {
@@ -257,6 +291,15 @@ async function signAtHeldPaint() {
 
 /** Lets a step that went on finish what it runs without waiting for the network. */
 const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+
+test("a key opened from a keystore after the paint asks the lock to keep the screen before the transaction goes to the network", async () => {
+  const { painted } = await signAtHeldPaint();
+  expect(askedOnLock("keep")).toBe(false);
+  painted();
+  await screen.findByText(/^Confirmed in block/);
+  // Asked as `send` was called, before any render: a lock between the two finds it submitted.
+  expect(sending.keepAsked).toEqual([true]);
+});
 
 test("a flow closed while the password waits for the paint opens no key and signs nothing", async () => {
   const { requests, submitting, painted } = await signAtHeldPaint();
