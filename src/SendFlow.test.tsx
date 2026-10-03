@@ -28,12 +28,10 @@ test("the recipient picker shows each contact's full address, never cut off", as
   // The send flow's stylesheet is loaded in tests (vite.config.ts), so its rules can be read.
   const loaded = Array.from(document.styleSheets).flatMap(sheet => Array.from(sheet.cssRules)).some(rule => rule instanceof CSSStyleRule && rule.selectorText.includes(".contact-picker"));
   expect(loaded).toBe(true);
-  {
-    render(<SendFlow profileId="profile" selected={{ id: "wallet", name: "Main", kind: "phrase", address: own, index: 0, createdAt: "2026-01-01" }} contacts={[{ id: "contact", name: "Friend", address: friend, note: "" }]} privateMode={false} net={net} onChanged={async () => {}} onExit={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "Choose from contacts" }));
-    const shown = screen.getByText(friend);
-    expect(shown.textContent).toBe(friend);
-    expect(declared(shown, "text-overflow")).not.toContain("ellipsis");
-    expect(declared(shown, "white-space")).not.toContain("nowrap");
-  }
+  render(<SendFlow profileId="profile" selected={{ id: "wallet", name: "Main", kind: "phrase", address: own, index: 0, createdAt: "2026-01-01" }} contacts={[{ id: "contact", name: "Friend", address: friend, note: "" }]} privateMode={false} net={net} onChanged={async () => {}} onExit={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "Choose from contacts" }));
+  const shown = screen.getByText(friend);
+  expect(shown.textContent).toBe(friend);
+  expect(declared(shown, "text-overflow")).not.toContain("ellipsis");
+  expect(declared(shown, "white-space")).not.toContain("nowrap");
 });
