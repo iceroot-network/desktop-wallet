@@ -175,7 +175,7 @@ test("reports a failed read with its sentence and the error itself", async () =>
   expect(onData).not.toHaveBeenCalled();
 });
 
-test("after a failed read or poll, uses the next answer only from a node that still serves the pinned chain", async () => {
+test("after a failed poll, uses the next answer only from a node that still serves the pinned chain", async () => {
   const { net: followed, node, served, requests } = await switchableNetwork();
   // The block watch, driven here with the events the SDK reports.
   let report: ((event: WatchEvent) => void) | undefined;
@@ -209,6 +209,62 @@ test("after a failed read or poll, uses the next answer only from a node that st
   report!(blockEvent());
   await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(3));
   expect(configurationReads()).toBe(atConnect + 2);
+  stop();
+});
+
+test("after a failed read, with no failed poll, uses the next answer only from a node that still serves the pinned chain", async () => {
+  const { net: followed, node, served } = await switchableNetwork();
+  let report: ((event: WatchEvent) => void) | undefined;
+  vi.spyOn(followed, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  const [address] = recordedAddresses();
+  const onData = vi.fn();
+  const onError = vi.fn();
+  const stop = followWallets(followed, [{ id: "w", name: "W", address }], { onData, onError });
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
+
+  // The node restarts between two polls: the read a block starts fails, and the watch reports nothing.
+  node.state = "down";
+  report!(blockEvent());
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+  expect(onError).toHaveBeenLastCalledWith("The network is unavailable. Try again in a moment.", expect.any(NodeUnavailable));
+  // It comes back as a reset devnet: the next read's answer is refused.
+  node.state = "reset";
+  report!(blockEvent());
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+  const [message, refusal] = onError.mock.calls[1];
+  expect(message).toBe("The devnet was reset: it now has another identity.");
+  expect(changedIdentity(refusal)).toEqual({ pinned: followed.chain.nethash, served });
+  expect(onData).toHaveBeenCalledTimes(1);
+  stop();
+});
+
+test("a poll that fails while a read runs makes that read's answer wait for the identity check", async () => {
+  const { net: followed, node, served } = await switchableNetwork();
+  let report: ((event: WatchEvent) => void) | undefined;
+  vi.spyOn(followed, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  const [address] = recordedAddresses();
+  const onData = vi.fn();
+  const onError = vi.fn();
+  const stop = followWallets(followed, [{ id: "w", name: "W", address }], { onData, onError });
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
+
+  // The read a block starts is held at its first request.
+  const refresh = followed.refresh.bind(followed);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const reading = vi.spyOn(followed, "refresh").mockImplementationOnce(async () => { await held; return refresh(); });
+  report!(blockEvent());
+  await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(1));
+  // A poll fails meanwhile, and the node comes back as a reset devnet before the read goes on.
+  report!({ type: "error", error: new NodeUnavailable("no relay answered") });
+  expect(onError).toHaveBeenCalledTimes(1);
+  node.state = "reset";
+  release();
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+  const [message, refusal] = onError.mock.calls[1];
+  expect(message).toBe("The devnet was reset: it now has another identity.");
+  expect(changedIdentity(refusal)).toEqual({ pinned: followed.chain.nethash, served });
+  expect(onData).toHaveBeenCalledTimes(1);
   stop();
 });
 
