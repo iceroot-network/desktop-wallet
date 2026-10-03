@@ -241,8 +241,8 @@ export default function App() {
       connectionStore.connecting(activeProfile.network.relay, activeProfile.network.nethash ?? null);
       void connectProfile(activeProfile.network, async nethash => {
         if (cancelled) return;
-        const latest = latestState.current;
-        await persistState({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === activeProfile.id ? { ...profile, network: { ...profile.network, nethash } } : profile) });
+        // Built from the newest state once earlier saves are done, so a change saved meanwhile stays.
+        await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === activeProfile.id ? { ...profile, network: { ...profile.network, nethash } } : profile) }));
       }).then(connected => { if (!cancelled) { setNet(connected); connectionStore.connected(connected.chain.nethash, connected.height, connected.configuration.blockTime); } })
         .catch(error => {
           if (cancelled) return;
@@ -320,14 +320,23 @@ export default function App() {
   // Offline, setup opens at its chooser, which says why its options wait for the network.
   function openSetup(initial: SetupStep = "choose") { setWalletMenu(false); setAction({ kind: "setup", initial: net ? initial : "choose" }); }
   function openContact(contact?: Contact) { if (!net) { setToast("Connect to the devnet first"); return; } setAction({ kind: "contact", contact }); }
-  async function persistState(next: AppState) {
+  /**
+   * Saves a state after every save queued before it, then shows it. Given a function, it builds
+   * that state from the newest one once those saves are done, so a change saved meanwhile is kept
+   * rather than undone.
+   */
+  async function persistState(next: AppState | ((latest: AppState) => AppState)) {
     setPersisting(true);
     try {
-      await saveQueue.current.catch(() => {});
-      const saving = saveAppState(next);
+      const saving = saveQueue.current.catch(() => {}).then(async () => {
+        const state = typeof next === "function" ? next(latestState.current) : next;
+        await saveAppState(state);
+        // The newest state at once, before the next render, for a save queued behind this one.
+        latestState.current = state;
+        setAppState(state); setStorageError(null);
+      });
       saveQueue.current = saving;
       await saving;
-      setAppState(next); setStorageError(null);
     } finally { setPersisting(false); }
   }
   async function applyWalletChange(change: WalletChange) {

@@ -533,6 +533,33 @@ test("removing a wallet removes its keystore before the metadata that names it",
   expect(stores.remove.mock.invocationCallOrder[0]).toBeLessThan(saveOrder(state => state.userProfiles[0].wallets.length === 0));
 });
 
+test("an identity pinned while another change is being saved is stored with that change, never over it", async () => {
+  // The node answers only once the removal of a wallet is being saved, and that save waits.
+  let answer!: () => void;
+  mocks.open.mockReturnValue(new Promise(resolve => { answer = () => resolve({ net, nethash: net.chain.nethash }); }));
+  let finishRemoval: (() => void) | undefined;
+  mocks.save.mockImplementation(state => !finishRemoval && state.userProfiles[0].wallets.length === 0 ? new Promise<void>(resolve => { finishRemoval = resolve; }) : Promise.resolve());
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
+  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+  await vi.waitFor(() => expect(finishRemoval).toBeDefined());
+  const removal = mocks.save.mock.calls.length - 1;
+
+  // First contact: the node's identity is pinned while the removal is still being saved.
+  answer();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  finishRemoval!();
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  await screen.findByText("Wallet removed.");
+  const later = mocks.save.mock.calls.slice(removal + 1).map(([state]) => state.userProfiles[0]);
+  expect(later).toContainEqual(expect.objectContaining({ network: { ...defaultNetwork, nethash: net.chain.nethash } }));
+  // No save after the removal brings the removed wallet back.
+  expect(later.filter(profile => profile.wallets.length > 0)).toEqual([]);
+});
+
 test("clearing all data removes every keystore before the empty state is saved", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
