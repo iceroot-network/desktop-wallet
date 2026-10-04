@@ -1070,6 +1070,8 @@ test("an address added on Accounts passes over the wallets of its phrase that an
 
   // One still stands alone. Its next index, 2, and index 3 are wallets of its phrase already.
   const one = within(await screen.findByRole("region", { name: "One's recovery phrase" }));
+  expect(Array.from(one.getAllByText(/^Address index \d+$/), term => term.textContent)).toEqual(["Address index 1"]);
+  expect(one.getByText("Saved before addresses were grouped by phrase. Adding its next address groups it.")).toBeTruthy();
   fireEvent.click(one.getByRole("button", { name: /Add the next address/ }));
   enterPhrase(phrase);
   await screen.findByRole("button", { name: /Save address/ });
