@@ -1268,15 +1268,25 @@ test("a kept selection with a pick that no longer meets its criteria opens Votin
   await screen.findByRole("heading", { name: "Voting", level: 1 });
 });
 
-test("removing a wallet takes its kept-selection warnings off the banner, and leaves another wallet's", async () => {
+/**
+ * Loads a profile with the phrase wallets Main and Savings, each with a kept vote selection whose
+ * first pick resigned since. Returns the validators as they are now, which the check also reads.
+ */
+async function loadTwoStaleSelections(): Promise<VoteSnapshot> {
   const [main, savings] = recordedAddresses();
   const validators = [...(await loadWalletData(net, [])).validators];
   const snapshot = VoteSnapshot.fromValidators(net.chain, net.height, validators);
   const [mainKept, savingsKept] = [main, savings].map(address => choose(net, snapshot, address, "diversity", 20, 0));
   const gone = new Set([mainKept.entries[0].validator, savingsKept.entries[0].validator]);
-  votes.readSnapshot.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, validators.map(validator => gone.has(validator.name) ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator)));
+  const later = VoteSnapshot.fromValidators(net.chain, net.height, validators.map(validator => gone.has(validator.name) ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator));
+  votes.readSnapshot.mockResolvedValue(later);
   mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "main",
     wallets: [{ id: "main", name: "Main", kind: "phrase", address: main, index: 0, createdAt: "2026-01-01", selection: keepSelection(mainKept) }, { id: "savings", name: "Savings", kind: "phrase", address: savings, index: 0, createdAt: "2026-01-01", selection: keepSelection(savingsKept) }], contacts: [] }] });
+  return later;
+}
+
+test("removing a wallet takes its kept-selection warnings off the banner, and leaves another wallet's", async () => {
+  await loadTwoStaleSelections();
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
@@ -1294,6 +1304,30 @@ test("removing a wallet takes its kept-selection warnings off the banner, and le
   expect(banner().queryAllByText(/^Main: /)).toEqual([]);
   expect(banner().getAllByText(/^Savings: /).length).toBeGreaterThan(0);
   expect(banner().getByRole("button", { name: "Review a new selection" })).toBeTruthy();
+  expect(mocks.open).toHaveBeenCalledTimes(1);
+});
+
+test("a removed wallet's kept-selection warnings stay off the banner when the check answers after it left", async () => {
+  const later = await loadTwoStaleSelections();
+  let answer!: (snapshot: VoteSnapshot) => void;
+  votes.readSnapshot.mockImplementation(() => new Promise<VoteSnapshot>(resolve => { answer = resolve; }));
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  // The check started with both wallets, and has not answered when Main is removed.
+  await vi.waitFor(() => expect(votes.readSnapshot).toHaveBeenCalledTimes(1));
+
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
+  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+  await screen.findByText("Wallet removed.");
+  expect(screen.queryByText("Your vote has not changed.")).toBeNull();
+
+  await act(async () => answer(later));
+  const banner = within((await screen.findByText("Your vote has not changed.")).closest<HTMLElement>("[role=note]")!);
+  expect(banner.queryAllByText(/^Main: /)).toEqual([]);
+  expect(banner.getAllByText(/^Savings: /).length).toBeGreaterThan(0);
   expect(mocks.open).toHaveBeenCalledTimes(1);
 });
 
