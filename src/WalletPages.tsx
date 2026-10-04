@@ -3,8 +3,10 @@ import type { Network, TxRecord } from "@iceroot-network/sdk";
 import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
 import { notFinalText } from "./session";
-import { formatAmount, historyOf, safeText, type WalletData } from "./walletData";
+import { formatShare } from "./vote";
+import { formatAmount, historyOf, safeText, type WalletData, type WalletView } from "./walletData";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
+import type { WalletReference } from "./storage";
 import "./demo-pages.css";
 
 /** What every page of a connected profile reads: the network, the wallet data and the selection. */
@@ -17,6 +19,17 @@ const hidden = "••••";
 export function WalletSelect(props: WalletPageProps) {
   if (props.data.wallets.length < 2) return null;
   return <label className="demo-wallet-select">Wallet<select value={props.selectedWalletId} onChange={event => props.onSelectWallet(event.target.value)}>{props.data.wallets.map(wallet => <option key={wallet.ref.id} value={wallet.ref.id}>{wallet.ref.name}</option>)}</select></label>;
+}
+
+/**
+ * The selected wallet's current vote as the node reported it in the last read: each validator by
+ * name, through `safeText`, with its share. Read-only; Voting and Governance both show it.
+ */
+export function CurrentVote({ view, selected }: { view: WalletView | undefined; selected: WalletReference | null }) {
+  if (!view) return <p>{selected?.kind === "workspace" ? "This preview entry has no address." : "Select a wallet that can be read on this network."}</p>;
+  return view.info.vote.length
+    ? <ul className="vote-current">{view.info.vote.map(entry => <li key={entry.validator}><strong>{safeText(entry.validator)}</strong><span>{formatShare(entry.basisPoints)}</span></li>)}</ul>
+    : <p>This wallet does not vote.</p>;
 }
 
 /** Wallets the network cannot read, with the reason: never shown with a balance. */

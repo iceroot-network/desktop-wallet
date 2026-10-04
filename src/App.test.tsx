@@ -1195,6 +1195,25 @@ test("Governance lists the validators and offers no vote or validator action", a
   for (const name of [/^Choose a vote$/, /^Register as a validator$/, /^Resign for/, /^Revoke the resignation$/]) expect(screen.queryByRole("button", { name })).toBeNull();
 });
 
+test("Governance shows the selected wallet's vote, and offers Voting only to a profile that can sign", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("group", { name: "Network" })).getByRole("button", { name: "Governance" }));
+  // The tracked address alone: its vote, and no way to Voting.
+  const tracked = within((await screen.findByRole("heading", { name: "Your vote" })).closest("section")!);
+  expect(tracked.getAllByRole("listitem").length).toBeGreaterThan(0);
+  expect(screen.queryByRole("button", { name: "Open Voting" })).toBeNull();
+  cleanup();
+
+  loadHeldProfile();
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("group", { name: "Network" })).getByRole("button", { name: "Governance" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Open Voting" }));
+  await screen.findByRole("heading", { name: "Voting", level: 1 });
+});
+
 test("Settings explains the connection states in its Security panel", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);

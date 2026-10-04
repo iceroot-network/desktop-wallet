@@ -2,13 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Draft, Resignation } from "@iceroot-network/sdk";
 import type { Selection, VoteSnapshot } from "@iceroot-network/sdk/vote";
 import { MODES, MODE_NAMES, MODE_TEXT, keepSelection, pickRange, planVote, readKeptSelection, readSnapshot, reviewLines, stalePicks, type Mode } from "./voteModes";
-import { formatShare, mayVote, voteLimits, voterFor } from "./vote";
+import { mayVote, voteLimits, voterFor } from "./vote";
 import { prepareRegistration, prepareResignation, prepareVote, type Sender } from "./session";
 import { errorText } from "./network";
 import { identityChecked, newestOnly } from "./lifecycle";
 import { safeText } from "./walletData";
 import { TransactionFlow } from "./TransactionFlow";
-import { WalletSelect, type WalletPageProps } from "./WalletPages";
+import { CurrentVote, WalletSelect, type WalletPageProps } from "./WalletPages";
 import type { WalletReference } from "./storage";
 
 type Operation = "vote" | "register" | Resignation;
@@ -143,9 +143,7 @@ export function WalletVoting(props: WalletPageProps & { profileId: string; selec
     <section className="panel">
       <div className="panel-head"><h2>Your vote</h2><WalletSelect {...props} /></div>
       <div className="panel-body">
-      {!view ? <p>{selected?.kind === "workspace" ? "This preview entry has no address." : "Select a wallet that can be read on this network."}</p>
-        : view.info.vote.length ? <ul className="vote-current">{view.info.vote.map(entry => <li key={entry.validator}><strong>{safeText(entry.validator)}</strong><span>{formatShare(entry.basisPoints)}</span></li>)}</ul>
-        : <p>This wallet does not vote.</p>}
+      <CurrentVote view={view} selected={selected} />
       {kept && <div className="vote-check" aria-label="Check of your kept selection">
         <p>Last selection: {MODE_NAMES[kept.mode]}, {kept.entries.length} validators, at height {kept.height}.</p>
         {flagged && (flagged.length ? <><ul className="vote-flagged">{flagged.map(line => <li key={line}>{safeText(line)}</li>)}</ul><p>Your vote stays as it is until you sign a new one.</p></> : <p>Every pick still meets its criteria.</p>)}
