@@ -111,9 +111,10 @@ function openFreeAddress(net: Network, id: string, phrase: string, group: Phrase
  * releases it too, and then nothing is saved and the phrase is asked again. Once saved, the wallet
  * is open for the session, as after an import. Only public fields are saved; the wallets saved
  * without a first address that the phrase gives are named in `linked`, in the same change, so
- * they take the one the phrase gave only when the new wallet is saved.
+ * they take the one the phrase gave only when the new wallet is saved. The review shows the full
+ * address being saved, in privacy mode too: what is shown is what is saved.
  */
-export function AddAddressFlow({ group, wallets, net, hideBalances, onSave, onExit }: { group: PhraseGroup; wallets: readonly WalletReference[]; net: Network | null; hideBalances: boolean; onSave: (change: WalletChange) => Promise<void>; onExit: () => void }) {
+export function AddAddressFlow({ group, wallets, net, onSave, onExit }: { group: PhraseGroup; wallets: readonly WalletReference[]; net: Network | null; onSave: (change: WalletChange) => Promise<void>; onExit: () => void }) {
   const reference = group.wallets[0];
   const index = group.nextIndex;
   const [phrase, setPhrase] = useState("");
@@ -190,7 +191,7 @@ export function AddAddressFlow({ group, wallets, net, hideBalances, onSave, onEx
       <p className="flow-intro">{`This is address ${opened.index} of the same phrase. Name it, then save it to this profile.`}</p>
       <dl className="flow-facts">
         <div><dt>Address index</dt><dd>{opened.index}</dd></div>
-        <div><dt>Address</dt><dd><code>{hideBalances ? HIDDEN_ADDRESS : opened.address}</code></dd></div>
+        <div><dt>Address</dt><dd><code>{opened.address}</code></dd></div>
       </dl>
       <label className="field"><span>Wallet name</span><input required maxLength={MAX_NAME_CHARS} value={nameOf(opened)} disabled={busy} onChange={event => setName(event.target.value)} /></label>
       {error && <p className="flow-error" role="alert">{error}</p>}

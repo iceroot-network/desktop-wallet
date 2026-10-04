@@ -50,10 +50,10 @@ function trackedAt(phrase: string, index: number, id: string): WalletReference {
 const wordsOf = (phrase: string) => phrase.split(" ").slice(0, 2).join(" ");
 
 /** Renders the flow for `group`, in a profile that holds `wallets` (the group's own by default). */
-function renderFlow(group: PhraseGroup, options: { onSave?: (change: WalletChange) => Promise<void>; hideBalances?: boolean; net?: Network | null; wallets?: readonly WalletReference[] } = {}) {
+function renderFlow(group: PhraseGroup, options: { onSave?: (change: WalletChange) => Promise<void>; net?: Network | null; wallets?: readonly WalletReference[] } = {}) {
   const onSave = vi.fn(options.onSave ?? (async (_change: WalletChange) => {}));
   const onExit = vi.fn();
-  const flow = (current: Network | null) => <AddAddressFlow group={group} wallets={options.wallets ?? group.wallets} net={current} hideBalances={options.hideBalances ?? false} onSave={onSave} onExit={onExit} />;
+  const flow = (current: Network | null) => <AddAddressFlow group={group} wallets={options.wallets ?? group.wallets} net={current} onSave={onSave} onExit={onExit} />;
   const view = render(flow(options.net === undefined ? net : options.net));
   return { onSave, onExit, rerender: (current: Network | null) => view.rerender(flow(current)), unmount: view.unmount };
 }
@@ -335,20 +335,6 @@ test("asks the inactivity lock to close it until the address is saved", async ()
   fireEvent.click(await screen.findByRole("button", { name: /Save address/ }));
   await screen.findByText("Wallet ready.");
   expect(askedOnLock("close")).toBe(false);
-});
-
-test("in privacy mode the review hides the new address, as the wallet band does", async () => {
-  const { phrase, group } = savedWallet(0);
-  const imported = net.keys.fromPhrase(phrase, { account: 0, index: 1 });
-  const { onSave } = renderFlow(group, { hideBalances: true });
-  check(phrase);
-  await screen.findByRole("button", { name: /Save address/ });
-  expect(screen.queryByText(imported.address)).toBeNull();
-  expect(screen.getByText(HIDDEN)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
-  await screen.findByText("Wallet ready.");
-  expect(savedChange(onSave).wallet.address).toBe(imported.address);
-  imported.release();
 });
 
 /** A profile's wallets: a phrase at index 0 and 2, a tracked address, and an index-3 wallet saved without a first address. */

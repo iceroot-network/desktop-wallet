@@ -943,9 +943,9 @@ function keyOf(phrase: string, index: number): { address: string; publicKey: str
   return { address, publicKey };
 }
 
-/** Loads one profile holding `wallets`, with Main selected. */
-function loadProfileWallets(wallets: object[]) {
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "main", wallets, contacts: [] }] });
+/** Loads one profile holding `wallets`, with Main selected, in privacy mode when `hideBalances` is true. */
+function loadProfileWallets(wallets: object[], hideBalances = false) {
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances, selectedWalletId: "main", wallets, contacts: [] }] });
 }
 
 /** Loads one profile whose only wallet is Main, a recovery-phrase wallet at `index` of `phrase` saved without a first address. */
@@ -1052,6 +1052,26 @@ test("an address added on Accounts passes over the addresses the profile holds, 
   const linked = within(await screen.findByRole("region", { name: "Main's recovery phrase" }));
   expect(Array.from(linked.getAllByText(/^Address index \d+$/), term => term.textContent)).toEqual(["Address index 0", "Address index 1", "Address index 3"]);
   expect(screen.queryByRole("region", { name: "One's recovery phrase" })).toBeNull();
+});
+
+test("in privacy mode the page hides its addresses, and the add flow's review shows the full address it saves", async () => {
+  const phrase = Mnemonic.generate();
+  const main = keyOf(phrase, 0);
+  loadProfileWallets([{ id: "main", name: "Main", kind: "phrase", ...main, index: 0, createdAt: "2026-01-01" }], true);
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  const group = await openAccounts();
+  expect(group.queryByText(main.address)).toBeNull();
+  expect(group.getByText("••••••••••••")).toBeTruthy();
+  fireEvent.click(group.getByRole("button", { name: /Add the next address/ }));
+  enterPhrase(phrase);
+  await screen.findByRole("button", { name: /Save address/ });
+  // What is shown is what is saved.
+  const next = keyOf(phrase, 1).address;
+  const shown = screen.getByText("Address", { selector: "dt" }).nextElementSibling;
+  expect(shown?.textContent).toBe(next);
+  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
+  await screen.findByText("Wallet ready.");
+  expect(mocks.save.mock.calls.at(-1)![0].userProfiles[0].wallets[1]).toMatchObject({ address: next, index: 1 });
 });
 
 test("even in dev mode the sidebar has no Security section and no risk legend", async () => {
