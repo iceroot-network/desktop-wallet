@@ -337,6 +337,37 @@ test("a lock that reconnects leaves the review for the phrase, and a check witho
   expect(anyOpen()).toBe(false);
 });
 
+test("a lock that reconnects while saving keeps the save on screen until it is done, and then shows its outcome", async () => {
+  const { phrase, group } = savedWallet(0);
+  /** Checks the phrase and saves; then, as the banner's Retry does while the save is pending, releases every key and drops the connection. */
+  async function lockWhileSaving(onSave: () => Promise<void>) {
+    const { rerender } = renderFlow(group, { onSave });
+    check(phrase);
+    fireEvent.click(await screen.findByRole("button", { name: /Save address/ }));
+    lockAll();
+    rerender(null);
+    // The save's outcome is not known yet: nothing says nothing was saved, and nothing leaves the flow.
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Saving/ }).disabled).toBe(true);
+    expect(screen.getAllByRole<HTMLButtonElement>("button").filter(button => !button.disabled).map(button => button.textContent)).toEqual([]);
+  }
+
+  let finish!: () => void;
+  await lockWhileSaving(() => new Promise<void>(resolve => { finish = resolve; }));
+  await act(async () => finish());
+  await screen.findByText("Wallet ready.");
+  expect(screen.getByText(SAVED_LOCKED)).toBeTruthy();
+  expect(screen.queryByText(LOCKED)).toBeNull();
+  cleanup();
+
+  let fail!: (reason: Error) => void;
+  await lockWhileSaving(() => new Promise<void>((_resolve, reject) => { fail = reject; }));
+  await act(async () => fail(new Error("The disk is full.")));
+  expectPhraseStep();
+  expect(screen.getByRole("alert").textContent).toBe("The disk is full.");
+  expect(anyOpen()).toBe(false);
+});
+
 test("asks the inactivity lock to close it until the address is saved", async () => {
   const { phrase, group } = savedWallet(0);
   renderFlow(group);

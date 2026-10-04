@@ -110,8 +110,9 @@ function openFreeAddress(net: Network, id: string, phrase: string, group: Phrase
  * as a wallet saved without a first address is passed over for the one after it
  * (`openFreeAddress`). The key the check opened is held under the new wallet's id while the
  * address is reviewed, and released on Back, on exit, on unmount and when saving fails. A lock
- * releases it too, and then nothing is saved and the phrase is asked again. Once saved, the wallet
- * is open for the session, as after an import. Only public fields are saved; the wallets saved
+ * releases it too: before Save, nothing is saved and the phrase is asked again; during the save,
+ * the save is left to finish and its outcome shows. Once saved, the wallet is open for the
+ * session, as after an import. Only public fields are saved; the wallets saved
  * without a first address that the phrase gives are named in `linked`, in the same change, so
  * they take the one the phrase gave only when the new wallet is saved. The review shows the full
  * address being saved, in privacy mode too: what is shown is what is saved.
@@ -181,9 +182,11 @@ export function AddAddressFlow({ group, wallets, net, onSave, onExit }: { group:
     } finally { setBusy(false); }
   }
 
-  // The review shows only while the key the check opened is open; the result says it is open only
-  // while it is, and otherwise that its phrase is asked to sign.
-  const reviewing = !done && stillOpen(opened);
+  // The review shows while the key the check opened is open, and while its save is in flight, with
+  // every control disabled: a lock during the save leaves it to finish, and only its outcome says
+  // whether the wallet was saved. The result says the key is open only while it is, and otherwise
+  // that its phrase is asked to sign.
+  const reviewing = !done && opened !== null && (busy || stillOpen(opened));
   const step = done ? 2 : reviewing ? 1 : 0;
   const problem = phrase.trim() ? phraseProblem(phrase) : null;
   // A lock that released the key the check opened, before it was saved, leaves the review for the
