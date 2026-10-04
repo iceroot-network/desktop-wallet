@@ -1,12 +1,13 @@
 //! The desktop wallet's native side: the profile metadata file and the HTTP and opener plugins.
 //!
 //! Desktop only. `app-state.json` in the app data directory holds profiles, wallet references
-//! (addresses, public keys and address indices), contacts, preferences and each profile's network
-//! setting, validated field by field in both directions, so a stray field such as a phrase is
-//! refused. A wallet with a password has its SDK keystore (the `irks:` text of the SDK's `armor`:
-//! the phrase encrypted by the SDK under that password) in a file of its own under `keystores/` in
-//! the app's local data directory. `save_keystore` checks both ids and the text form and never
-//! replaces a file. No phrase, password or key is written by these commands.
+//! (addresses, public keys, address indices and, on a phrase wallet above index 0, the first
+//! address of its phrase), contacts, preferences and each profile's network setting, validated
+//! field by field in both directions, so a stray field such as a phrase is refused. A wallet with
+//! a password has its SDK keystore (the `irks:` text of the SDK's `armor`: the phrase encrypted by
+//! the SDK under that password) in a file of its own under `keystores/` in the app's local data
+//! directory. `save_keystore` checks both ids and the text form and never replaces a file. No
+//! phrase, password or key is written by these commands.
 //!
 //! Elsewhere: the browser wallet keeps the same kind of metadata in its extension storage and its
 //! identity metadata next to the encrypted vault (browser-wallet.md, step 5); the mobile wallet in
@@ -130,6 +131,11 @@ struct WalletReference {
     /// from it with no key open (`senderOf` in `src/session.ts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     public_key: Option<String>,
+    /// `Phrase` wallets above index 0: the address at index 0 of the same phrase, at account 0.
+    /// Wallets with the same first address come from one phrase; a wallet at index 0 is its own
+    /// first address and keeps none. Public, like the address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_address: Option<String>,
     /// `Phrase` wallets: the last vote selection signed, as `src/voteModes.ts` keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selection: Option<String>,
@@ -316,8 +322,10 @@ fn validate_references(
         {
             return Err("A wallet reference has invalid metadata.".into());
         }
-        let signing_fields =
-            wallet.index.is_some() || wallet.public_key.is_some() || wallet.selection.is_some();
+        let signing_fields = wallet.index.is_some()
+            || wallet.public_key.is_some()
+            || wallet.first_address.is_some()
+            || wallet.selection.is_some();
         match wallet.kind {
             WalletKind::Phrase => {
                 if !validate_address(&wallet.address)
@@ -326,6 +334,12 @@ fn validate_references(
                         .public_key
                         .as_ref()
                         .is_some_and(|key| !validate_public_key(key))
+                    // A first address belongs to a wallet above index 0 and is never its own.
+                    || wallet.first_address.as_ref().is_some_and(|first| {
+                        !wallet.index.is_some_and(|index| index > 0)
+                            || !validate_address(first)
+                            || *first == wallet.address
+                    })
                     || wallet
                         .selection
                         .as_ref()
@@ -797,6 +811,7 @@ mod tests {
             created_at: "2026-09-25T00:00:00.000Z".into(),
             index: None,
             public_key: None,
+            first_address: None,
             selection: None,
         }
     }
@@ -810,6 +825,7 @@ mod tests {
             created_at: "2026-09-25T00:00:00.000Z".into(),
             index: Some(1),
             public_key: Some(format!("02{}", "ab".repeat(32))),
+            first_address: None,
             selection: Some(r#"{"mode":"diversity","height":"80","entries":[]}"#.into()),
         }
     }
@@ -843,13 +859,17 @@ mod tests {
     fn devnet_settings_and_signing_references_round_trip() {
         let mut profile = user_profile("p1");
         profile.network = devnet(Some(&"ab".repeat(32)));
-        profile.wallets.push(phrase_wallet("w1"));
+        profile.wallets.push(WalletReference {
+            first_address: Some("dFirstAddress".into()),
+            ..phrase_wallet("w1")
+        });
         let state = AppState {
             user_profiles: vec![profile],
             ..AppState::default()
         };
         let loaded = decode_state(&serde_json::to_vec(&state).unwrap()).unwrap();
         let wallet = &loaded.user_profiles[0].wallets[0];
+        assert_eq!(wallet.first_address.as_deref(), Some("dFirstAddress"));
         assert_eq!(
             loaded.user_profiles[0].network,
             state.user_profiles[0].network
@@ -947,6 +967,42 @@ mod tests {
             // A preview entry has no address.
             WalletReference {
                 address: "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn".into(),
+                ..workspace("w1")
+            },
+            // A first address belongs to a wallet above index 0: index 0 is its own.
+            WalletReference {
+                index: Some(0),
+                first_address: Some("dFirstAddress".into()),
+                ..phrase_wallet("w1")
+            },
+            // A wallet saved without an index counts as index 0.
+            WalletReference {
+                index: None,
+                first_address: Some("dFirstAddress".into()),
+                ..phrase_wallet("w1")
+            },
+            // It is never the wallet's own address.
+            WalletReference {
+                first_address: Some("dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn".into()),
+                ..phrase_wallet("w1")
+            },
+            // It is an address.
+            WalletReference {
+                first_address: Some("d First".into()),
+                ..phrase_wallet("w1")
+            },
+            // A tracked address has none.
+            WalletReference {
+                kind: WalletKind::Watch,
+                index: None,
+                public_key: None,
+                selection: None,
+                first_address: Some("dFirstAddress".into()),
+                ..phrase_wallet("w1")
+            },
+            // Nor has a preview entry.
+            WalletReference {
+                first_address: Some("dFirstAddress".into()),
                 ..workspace("w1")
             },
         ];

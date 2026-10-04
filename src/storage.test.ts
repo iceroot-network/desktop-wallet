@@ -63,6 +63,32 @@ test("keeps each wallet kind to its own fields", async () => {
   expect(saved).toBeNull();
 });
 
+test("keeps a first address only on a phrase wallet above index 0, never its own", async () => {
+  const next: WalletReference = { id: "w", name: "Next", kind: "phrase", address: "dAddress", index: 1, firstAddress: "dFirst", createdAt: "2026-01-01" };
+  await saveAppState(profileWith([next]));
+  expect((await loadAppState()).userProfiles[0].wallets[0]).toEqual(next);
+  saved = null;
+  const cases: WalletReference[] = [
+    // A wallet at index 0 is its own first address.
+    { ...next, index: 0 },
+    // A wallet saved without an index counts as index 0.
+    { id: "w", name: "No index", kind: "phrase", address: "dAddress", firstAddress: "dFirst", createdAt: "2026-01-01" },
+    { ...next, firstAddress: "dAddress" },
+    { ...next, firstAddress: "d First" },
+    { ...next, firstAddress: "" },
+    Object.assign({ ...next }, { firstAddress: 5 }),
+    { id: "w", name: "Tracked", kind: "watch", address: "dAddress", firstAddress: "dFirst", createdAt: "2026-01-01" },
+    { id: "w", name: "Preview", kind: "workspace", address: "", firstAddress: "dFirst", createdAt: "2026-01-01" },
+  ];
+  for (const wallet of cases) await expect(saveAppState(profileWith([wallet]))).rejects.toThrow("Invalid wallet reference");
+  expect(saved).toBeNull();
+  // A file holding one is refused as it is read, and left as it is.
+  saved = JSON.stringify(profileWith([{ ...next, index: 0 }]));
+  const original = saved;
+  await expect(loadAppState()).rejects.toThrow("Invalid wallet reference");
+  expect(saved).toBe(original);
+});
+
 test("loads the preview's network preference and entries without changing the stored file", async () => {
   const old = profileWith([{ id: "entry", name: "Preview entry", kind: "workspace", address: "", createdAt: "2026-01-01" }]);
   Object.assign(old.userProfiles[0], { network: "testnet", avatarId: "avatar-02", contacts: [{ id: "contact", name: "Contact", address: "reference", note: "Keep" }] });
