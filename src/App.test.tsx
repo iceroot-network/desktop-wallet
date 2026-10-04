@@ -1240,23 +1240,25 @@ test("the overview's Validators and your vote opens Validators", async () => {
   await screen.findByRole("heading", { name: "Validators", level: 1 });
 });
 
-test("a wallet's Governance tab opens Voting for a wallet from a recovery phrase, and Validators for a tracked one", async () => {
+test("a wallet's Voting tab opens Voting for a wallet from a recovery phrase, and its Validators tab Validators for a tracked one", async () => {
   loadHeldProfile();
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  const openTab = async (wallet: string) => {
+  const openTab = async (wallet: string, tab: string) => {
     fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
     fireEvent.click((await screen.findByText(wallet, { selector: ".wallet-card strong" })).closest("button")!);
-    fireEvent.click(within(await screen.findByRole("navigation", { name: "Wallet sections" })).getByRole("button", { name: "Governance" }));
+    const tabs = within(await screen.findByRole("navigation", { name: "Wallet sections" }));
+    expect(tabs.getAllByRole("button").map(button => button.textContent)).toEqual(["Activity", tab, "Assets"]);
+    fireEvent.click(tabs.getByRole("button", { name: tab }));
   };
 
-  await openTab("Main");
+  await openTab("Main", "Voting");
   expect(screen.getByText("Review your vote and your validator actions.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Open Voting" }));
   await screen.findByRole("heading", { name: "Voting", level: 1 });
 
-  await openTab("Tracked");
+  await openTab("Tracked", "Validators");
   expect(screen.getByText("Review this wallet's vote. A tracked wallet cannot vote.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Open Voting" })).toBeNull();
   expect(screen.getByText("Validators", { selector: ".wallet-tab-empty strong" })).toBeTruthy();
