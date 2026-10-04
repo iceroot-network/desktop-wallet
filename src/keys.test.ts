@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { Keys, Mnemonic, profiles, type Network } from "@iceroot-network/sdk";
 import { encrypt, armor, inspect } from "@iceroot-network/sdk/keystore";
-import { accountFor, anyOpen, deriveAccount, legacyPhraseProblem, lockAll, openKeystoreWallet, openNewWallet, openWallet, phraseProblem, releaseWallet, sealNewWallet, watchAddress } from "./keys";
+import { accountFor, anyOpen, deriveAccount, legacyPhraseProblem, lockAll, openKeystoreWallet, openNewWallet, openNextAddress, openWallet, phraseFirstAddress, phraseProblem, releaseWallet, sealNewWallet, watchAddress } from "./keys";
 import { MAX_KEYSTORE_CHARS } from "./keystores";
 import { RELAY, recordedNetwork } from "./test/replay";
 
@@ -56,6 +56,64 @@ test("reopens an address by its index, whatever the phrase's case and spacing", 
   lockAll();
   const retyped = `  ${phrase.toUpperCase().split(" ").join("   ")}\n`;
   expect(openWallet(net, "next", retyped, { index: 1, address }).address).toBe(address);
+});
+
+test("the next address of a saved wallet is the import's address at that index", () => {
+  const phrase = Mnemonic.generate();
+  const saved = openNewWallet(net, "saved", phrase, { index: 0 });
+  const imported = openNewWallet(net, "imported", phrase, { index: 1 });
+  const next = openNextAddress(net, "next", phrase, { index: 0, address: saved.address, firstAddress: saved.address }, 1);
+  expect([next.account.address, next.account.publicKey]).toEqual([imported.address, imported.publicKey]);
+  expect(next.firstAddress).toBe(saved.address);
+  expect(accountFor("next")).toBe(next.account);
+  // From a saved wallet above index 0, the first address still comes from the phrase, with or
+  // without one kept on that wallet.
+  const atFour = openNewWallet(net, "atFour", phrase, { index: 4 });
+  const later = openNextAddress(net, "later", phrase, { index: 1, address: imported.address, firstAddress: saved.address }, 4);
+  expect([later.account.address, later.account.publicKey]).toEqual([atFour.address, atFour.publicKey]);
+  expect(later.firstAddress).toBe(saved.address);
+  const unlinked = openNextAddress(net, "unlinked", phrase, { index: 4, address: atFour.address }, 5);
+  expect(unlinked.firstAddress).toBe(saved.address);
+  expect(phraseFirstAddress(net, phrase)).toBe(saved.address);
+  // Each new wallet holds its own key; the others stay as they were.
+  expect([accountFor("later"), accountFor("unlinked"), accountFor("saved")]).toEqual([later.account, unlinked.account, saved]);
+});
+
+test("a phrase that does not open the saved wallet derives nothing at the next index", () => {
+  const phrase = Mnemonic.generate();
+  const saved = deriveAccount(net, phrase, { index: 0 });
+  const address = saved.address;
+  saved.release();
+  const derive = vi.spyOn(Keys, "fromPhrase");
+  try {
+    expect(() => openNextAddress(net, "next", Mnemonic.generate(), { index: 0, address }, 1)).toThrow("This recovery phrase belongs to another wallet.");
+    // The right phrase checked at another index is refused too.
+    expect(() => openNextAddress(net, "next", phrase, { index: 2, address }, 3)).toThrow("This recovery phrase belongs to another wallet.");
+    // Only the proofs ran.
+    expect(derive.mock.calls.map(([, , options]) => options?.index)).toEqual([0, 2]);
+  } finally { derive.mockRestore(); }
+  expect(accountFor("next")).toBeUndefined();
+  expect(anyOpen()).toBe(false);
+});
+
+test("a saved wallet whose kept first address its phrase does not give opens nothing at the next index", () => {
+  const phrase = Mnemonic.generate();
+  const atTwo = deriveAccount(net, phrase, { index: 2 });
+  const address = atTwo.address;
+  atTwo.release();
+  // Edited metadata: the wallet at index 2 keeps another phrase's first address.
+  const other = phraseFirstAddress(net, Mnemonic.generate());
+  const derive = vi.spyOn(Keys, "fromPhrase");
+  try {
+    expect(() => openNextAddress(net, "next", phrase, { index: 2, address, firstAddress: other }, 3)).toThrow("The wallet could not be opened.");
+    // The proof and the first address ran; nothing was derived at index 3.
+    expect(derive.mock.calls.map(([, , options]) => options?.index)).toEqual([2, 0]);
+  } finally { derive.mockRestore(); }
+  expect(accountFor("next")).toBeUndefined();
+  expect(anyOpen()).toBe(false);
+  // Control: with the phrase's own first address, the same wallet opens its next address.
+  const opened = openNextAddress(net, "next", phrase, { index: 2, address, firstAddress: phraseFirstAddress(net, phrase) }, 3);
+  expect(accountFor("next")).toBe(opened.account);
 });
 
 test("derives from a profile alone, as a sandbox page with no network does", () => {
