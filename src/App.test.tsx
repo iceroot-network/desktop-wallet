@@ -1181,6 +1181,8 @@ test("a wallet from a recovery phrase brings Voting into Operations, without dev
     expect(operations().getByRole("button", { name: "Voting" }).getAttribute("aria-disabled")).toBeNull();
     // Dev mode adds the planned features, and Staking is not one of them any more.
     fireEvent.click(screen.getByRole("switch", { name: "Dev mode" }));
+    expect(screen.getByRole("switch", { name: "Dev mode" }).getAttribute("aria-checked")).toBe("true");
+    expect(within(screen.getByRole("group", { name: "Wallet" })).getByRole("button", { name: "Multisig" }).getAttribute("aria-disabled")).toBe("true");
     expect(operations().getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Send", "Receive", "Contacts", "Voting", "Account link"]);
     expect(screen.queryByRole("button", { name: "Staking" })).toBeNull();
   } finally { window.localStorage.clear(); markReminded(); }
