@@ -904,7 +904,7 @@ test("a contact card shows the contact's full address", async () => {
   expect(document.querySelector(".contact-card-main code")?.textContent).toBe(address);
 });
 
-test("dev mode lists the planned Accounts page in the Wallet section", async () => {
+test("dev mode lists the planned Multisig page in the Wallet section, disabled", async () => {
   window.localStorage.setItem("iceroot.wallet.preview.dev-mode", "1");
   try {
     loadHeldProfile();
@@ -912,9 +912,103 @@ test("dev mode lists the planned Accounts page in the Wallet section", async () 
     render(<App />);
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
     const wallet = within(await screen.findByRole("group", { name: "Wallet" }));
-    expect(wallet.getByRole("button", { name: "Accounts" }).getAttribute("aria-disabled")).toBe("true");
-    expect(wallet.queryByRole("button", { name: "HD accounts" })).toBeNull();
+    expect(wallet.getByRole("button", { name: "Multisig" }).getAttribute("aria-disabled")).toBe("true");
   } finally { window.localStorage.clear(); }
+});
+
+test("outside dev mode the Wallet section opens Accounts, which lists phrase wallets and no tracked address", async () => {
+  loadHeldProfile();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  const wallet = within(await screen.findByRole("group", { name: "Wallet" }));
+  const item = wallet.getByRole("button", { name: "Accounts" });
+  expect(item.getAttribute("aria-disabled")).toBeNull();
+  expect(wallet.queryByRole("button", { name: "HD accounts" })).toBeNull();
+  fireEvent.click(item);
+  expect(await screen.findByRole("heading", { name: "Accounts", level: 1 })).toBeTruthy();
+  expect(screen.getByText("The addresses your recovery phrases hold, and the next one to add.")).toBeTruthy();
+  const [held, tracked] = recordedAddresses();
+  const group = within(screen.getByRole("region", { name: "Main's recovery phrase" }));
+  expect(group.getByText("Address index 0")).toBeTruthy();
+  expect(group.getByText(held)).toBeTruthy();
+  expect(screen.queryByText(tracked)).toBeNull();
+});
+
+/** The address and public key of `phrase` at `index`, at account 0. */
+function keyOf(phrase: string, index: number): { address: string; publicKey: string } {
+  const account = net.keys.fromPhrase(phrase, { account: 0, index });
+  const { address, publicKey } = account;
+  account.release();
+  return { address, publicKey };
+}
+
+/** Loads one profile whose only wallet is Main, a recovery-phrase wallet at `index` of `phrase` saved without a first address. */
+function loadPhraseProfile(phrase: string, index: number) {
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "main", wallets: [{ id: "main", name: "Main", kind: "phrase", ...keyOf(phrase, index), index, createdAt: "2026-01-01" }], contacts: [] }] });
+}
+
+/**
+ * Opens the profile's Accounts page and returns Main's phrase group once its add button is enabled,
+ * which it is once the network is connected. Nothing here depends on what the wallet read.
+ */
+async function openAccounts() {
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Accounts" }));
+  const group = within(await screen.findByRole("region", { name: "Main's recovery phrase" }));
+  const add = group.getByRole<HTMLButtonElement>("button", { name: /Add the next address/ });
+  await vi.waitFor(() => expect(add.disabled).toBe(false));
+  return group;
+}
+
+/** Opens the add flow of Main's phrase from Accounts, enters `phrase` and checks it. */
+async function checkNextAddress(phrase: string) {
+  const group = await openAccounts();
+  fireEvent.click(group.getByRole("button", { name: /Add the next address/ }));
+  enterPhrase(phrase);
+}
+function enterPhrase(phrase: string) {
+  fireEvent.change(screen.getByLabelText(/^Recovery phrase/, { selector: "textarea" }), { target: { value: phrase } });
+  fireEvent.click(screen.getByRole("button", { name: /Check the phrase/ }));
+}
+/** Every wallet in every state saved so far, by its index. */
+const savedIndices = () => mocks.save.mock.calls.flatMap(([state]) => state.userProfiles.flatMap((profile: { wallets: { index?: number }[] }) => profile.wallets.map(wallet => wallet.index)));
+const OPEN_NOTE = "The wallet is open for this session. Next time, enter its recovery phrase when you sign.";
+
+test("an address added on Accounts is saved with its first address, and links the wallet it was checked against", async () => {
+  const phrase = Mnemonic.generate();
+  // Saved at index 2 before wallets kept their phrase's first address.
+  loadPhraseProfile(phrase, 2);
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  const group = await openAccounts();
+  expect(group.getByText("Saved before addresses were grouped by phrase. Adding its next address groups it.")).toBeTruthy();
+  fireEvent.click(group.getByRole("button", { name: /Add the next address/ }));
+
+  // A phrase of another wallet: nothing at index 3 is saved.
+  enterPhrase(Mnemonic.generate());
+  await screen.findByText("This recovery phrase belongs to another wallet.");
+  expect(savedIndices()).not.toContain(3);
+
+  enterPhrase(phrase);
+  fireEvent.click(await screen.findByRole("button", { name: /Save address/ }));
+  await screen.findByText("Wallet ready.");
+  const firstAddress = keyOf(phrase, 0).address;
+  const state = mocks.save.mock.calls.at(-1)![0];
+  const [main, next] = state.userProfiles[0].wallets;
+  expect(main).toMatchObject({ id: "main", index: 2, firstAddress });
+  expect(next).toMatchObject({ name: "Main 3", kind: "phrase", ...keyOf(phrase, 3), index: 3, firstAddress });
+  expect(state.userProfiles[0].selectedWalletId).toBe(next.id);
+  // The state passes the metadata file's own checks, and no save holds the phrase.
+  const storage = await vi.importActual<typeof import("./storage")>("./storage");
+  try { await storage.saveAppState(state); } finally { window.localStorage.clear(); }
+  expect(JSON.stringify(mocks.save.mock.calls)).not.toContain(phrase.split(" ").slice(0, 2).join(" "));
+
+  // Back on the page, both wallets are one phrase.
+  fireEvent.click(screen.getByRole("button", { name: /Done/ }));
+  const linked = within(await screen.findByRole("region", { name: "Main's recovery phrase" }));
+  expect(Array.from(linked.getAllByText(/^Address index \d+$/), term => term.textContent)).toEqual(["Address index 2", "Address index 3"]);
+  expect(linked.queryByText("Saved before addresses were grouped by phrase. Adding its next address groups it.")).toBeNull();
 });
 
 test("even in dev mode the sidebar has no Security section and no risk legend", async () => {
@@ -1260,6 +1354,68 @@ test("with no key open, the lock still closes Send before anything was submitted
     expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
     expect(screen.getByText(LOCKED_TOAST)).toBeTruthy();
   } finally { lockAll(); vi.useRealTimers(); }
+});
+
+test("the inactivity lock closes the add flow on its review, releases its key and saves nothing", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const phrase = Mnemonic.generate();
+    loadPhraseProfile(phrase, 0);
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    await checkNextAddress(phrase);
+    await screen.findByRole("button", { name: /Save address/ });
+    expect(anyOpen()).toBe(true);
+    await idleUntilLocked();
+    expect(anyOpen()).toBe(false);
+    expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
+    expect(screen.getByText(LOCKED_TOAST)).toBeTruthy();
+    expect(savedIndices()).not.toContain(1);
+  } finally { lockAll(); vi.useRealTimers(); }
+});
+
+test("a lock as the page goes away leaves the add flow nothing to save: its review asks for the phrase again", async () => {
+  const phrase = Mnemonic.generate();
+  loadPhraseProfile(phrase, 0);
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  await checkNextAddress(phrase);
+  await screen.findByRole("button", { name: /Save address/ });
+  window.dispatchEvent(new Event("pagehide"));
+  expect(anyOpen()).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
+  expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
+  expect(screen.getByLabelText(/^Recovery phrase/, { selector: "textarea" })).toBeTruthy();
+  expect(screen.queryByText(OPEN_NOTE)).toBeNull();
+  expect(savedIndices()).not.toContain(1);
+});
+
+test("a node that comes back serving another chain releases the add flow's key, and its review gives way to the phrase", async () => {
+  const { net: live, node } = await switchableNetwork();
+  let report: ((event: WatchEvent) => void) | undefined;
+  vi.spyOn(live, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  const phrase = Mnemonic.generate();
+  loadPhraseProfile(phrase, 0);
+  mocks.open.mockResolvedValue({ net: live, nethash: live.chain.nethash });
+  await checkNextAddress(phrase);
+  await screen.findByRole("button", { name: /Save address/ });
+  await vi.waitFor(() => expect(report).toBeDefined());
+  expect(anyOpen()).toBe(true);
+
+  node.state = "down";
+  const failure = await live.refresh().catch((error: unknown) => error);
+  act(() => report!({ type: "error", error: failure }));
+  node.state = "reset";
+  act(() => report!(blockEvent()));
+  const banner = (await screen.findByText("The devnet identity changed: the node now serves another chain.")).closest<HTMLElement>("[role=alert]")!;
+  expect(anyOpen()).toBe(false);
+  expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
+  expect(screen.getByLabelText(/^Recovery phrase/, { selector: "textarea" })).toBeTruthy();
+  // Retry connects again, which releases every key once more: the flow stays at its phrase.
+  fireEvent.click(within(banner).getByRole("button", { name: "Retry" }));
+  await screen.findByRole("button", { name: /Check the phrase/ });
+  expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
+  expect(screen.queryByText(OPEN_NOTE)).toBeNull();
+  expect(savedIndices()).not.toContain(1);
 });
 
 test("a failed connection reads as offline, with its error on the connection page", async () => {

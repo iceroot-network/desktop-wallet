@@ -36,6 +36,8 @@ import { SendFlow } from "./SendFlow";
 import { LinkFlow } from "./LinkFlow";
 import { WalletActionFlow } from "./WalletFlows";
 import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
+import { AccountsPage, AddAddressFlow } from "./AccountsPage";
+import type { PhraseGroup } from "./accounts";
 
 type Profile = WalletReference;
 type WalletView = {
@@ -50,7 +52,7 @@ function viewFor(profile: UserProfile | null, theme: AppState["theme"]): WalletV
       selectedWalletId: null, profiles: [], contacts: [] };
 }
 
-type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "settings" | "connection" | "link";
+type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "settings" | "connection" | "link" | "accounts";
 
 /** Why the inactivity lock ended a wallet creation, after `minutes` without input. */
 function creationStopped(minutes: LockMinutes): string {
@@ -67,7 +69,7 @@ const navSections: { label: string; items: NavItem[] }[] = [
   { label: "Wallet", items: [
     { page: "overview", label: "Overview", icon: LayoutDashboard },
     { page: "wallets", label: "Wallets", icon: Wallet2 },
-    { label: "Accounts", icon: Rows3, needsKey: true },
+    { page: "accounts", label: "Accounts", icon: Rows3, needsKey: true },
     { label: "Multisig", icon: Signature },
     { page: "assets", label: "Assets", icon: Layers3 },
     { page: "activity", label: "Activity", icon: Activity }
@@ -106,7 +108,8 @@ const titles: Record<Page, { title: string; sub: string }> = {
   governance: { title: "Governance", sub: "Your voice in the network." },
   settings: { title: "Settings", sub: "Preferences, privacy, and local data." },
   connection: { title: "Connection", sub: "How this wallet reaches the IceRoot network." },
-  link: { title: "Account link", sub: "Sign a link message from the portal's link wizard." }
+  link: { title: "Account link", sub: "Sign a link message from the portal's link wizard." },
+  accounts: { title: "Accounts", sub: "The addresses your recovery phrases hold, and the next one to add." }
 };
 
 function uid(): string { return crypto.randomUUID(); }
@@ -159,7 +162,7 @@ export default function App() {
   const [voteWarnings, setVoteWarnings] = useState<{ walletId: string; text: string }[]>([]);
   const [retry, setRetry] = useState(0);
   const [backgroundPreview, setBackgroundPreview] = useState<{ backgroundId: string; backgroundMotion: boolean } | null>(null);
-  const [action, setAction] = useState<WalletAction | { kind: "appearance" } | null>(null);
+  const [action, setAction] = useState<WalletAction | { kind: "appearance" } | { kind: "addAddress"; group: PhraseGroup } | null>(null);
   const [toast, setToast] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [compactWindow, setCompactWindow] = useState(() => window.matchMedia("(max-width: 800px)").matches);
@@ -236,8 +239,9 @@ export default function App() {
     const timer = setTimeout(() => { remindedHere.current = true; markReminded(); setSidebarOpen(false); setReminding(true); }, REMIND_AFTER_MS);
     return () => clearTimeout(timer);
   }, [activeProfileId, walletCount, action, reminding]);
-  // A signing page is left when the profile no longer holds a wallet that can sign.
-  useEffect(() => { if (!canSign && (page === "send" || page === "receive" || page === "link")) setPage("overview"); }, [canSign, page]);
+  // A signing page is left when the profile no longer holds a wallet that can sign, and so is
+  // Accounts, which lists only such wallets.
+  useEffect(() => { if (!canSign && (page === "send" || page === "receive" || page === "link" || page === "accounts")) setPage("overview"); }, [canSign, page]);
   // The link to the chain, as the lifecycle below reports it (connection.ts): the chip and the
   // Connection page read it.
   const [connectionStore] = useState(() => createConnection());
@@ -439,6 +443,11 @@ export default function App() {
     /** The change, applied to the profile as the newest state holds it. */
     const changed = (next: UserProfile): UserProfile => {
       if (change.kind === "addWallet") next = { ...next, wallets: [...next.wallets, change.wallet], selectedWalletId: change.wallet.id };
+      // A wallet above index 0 saved without a first address, whose phrase was just checked against
+      // it, takes the first address that phrase gave (AccountsPage.tsx, `linked`).
+      const first = change.kind === "addWallet" ? change.wallet.firstAddress : undefined;
+      if (change.kind === "addWallet" && change.linked && first) next = { ...next, wallets: next.wallets.map(wallet => wallet.id === change.linked && wallet.kind === "phrase" && (wallet.index ?? 0) > 0
+        && wallet.firstAddress === undefined && wallet.address !== first ? { ...wallet, firstAddress: first } : wallet) };
       if (change.kind === "saveContact") next = { ...next, contacts: next.contacts.some(contact => contact.id === change.contact.id) ? next.contacts.map(contact => contact.id === change.contact.id ? change.contact : contact) : [...next.contacts, change.contact] };
       if (change.kind === "renameWallet") next = { ...next, wallets: next.wallets.map(wallet => wallet.id === change.id ? { ...wallet, name: change.name } : wallet) };
       if (change.kind === "removeWallet") next = { ...next, wallets: next.wallets.filter(wallet => wallet.id !== change.id), selectedWalletId: next.selectedWalletId === change.id ? next.wallets.find(wallet => wallet.id !== change.id)?.id ?? null : next.selectedWalletId };
@@ -643,7 +652,7 @@ export default function App() {
         {networkError && <IdentityBanner error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => setConfirmingIdentity(true)} onKeep={() => setConfirmingIdentity(false)}
           onPin={served => { updateState(current => ({ ...current, network: { kind: "devnet", relay: current.network.relay, nethash: served } })); setRetry(value => value + 1); }} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
-        {action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
+        {action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} /> : action?.kind === "addAddress" ? <AddAddressFlow key={`addAddress-${action.group.wallets[0].id}`} group={action.group} net={net} hideBalances={state.hideBalances} onSave={applyWalletChange} onExit={() => setAction(null)} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
           {page === "overview" && noWallet(walletProps ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} />, overviewCopy)}
           {page === "wallets" && <Wallets data={data} net={checkedNet} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => setAction({ kind: "removeWallet", wallet })} onNavigate={navigate} />}
           {page === "assets" && noWallet(walletProps ? <WalletAssets {...walletProps} /> : <Assets />, assetsCopy)}
@@ -653,6 +662,7 @@ export default function App() {
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
           {page === "governance" && flowProps && <WalletGovernance key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
           {page === "link" && flowProps && <LinkFlow key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onExit={() => navigate("overview")} />}
+          {page === "accounts" && <AccountsPage wallets={state.profiles} hideBalances={state.hideBalances} net={net} onAdd={group => setAction({ kind: "addAddress", group })} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} />}
           {page === "settings" && <Settings state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile} />}
         </>}
