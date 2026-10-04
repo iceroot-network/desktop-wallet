@@ -29,19 +29,27 @@ function unlinked(wallet: WalletReference): boolean {
   return wallet.kind === "phrase" && indexOf(wallet) > 0 && wallet.firstAddress === undefined;
 }
 
+/** A phrase wallet above index 0 grouped under `firstAddress`: a wallet of that phrase already. */
+function groupedUnder(wallet: WalletReference, firstAddress: string): boolean {
+  return indexOf(wallet) > 0 && firstAddressOf(wallet) === firstAddress;
+}
+
 /**
  * Whether adding a phrase's next address passes over `address`, an address of that phrase, because
  * the profile's `wallets` hold it already; then the ids of the wallets it links, otherwise null.
- * It is passed over only when every wallet holding it is one of:
+ * `firstAddress` is the phrase's first address, as the checked phrase gave it. The address is
+ * passed over only when every wallet holding it is one of:
  * - a phrase wallet above index 0 saved without a first address: it has this address, so it is
  *   this phrase's, and it takes the phrase's first address when the new wallet is saved;
+ * - a phrase wallet above index 0 grouped under `firstAddress`: it is in this phrase's group
+ *   already, so nothing is linked and it is left as it is;
  * - a tracked address, which is left as it is.
  * An address no wallet holds is the one to add; one any other wallet holds is not passed over, and
  * the save refuses it as an address the profile already holds.
  */
-export function passOver(wallets: readonly WalletReference[], address: string): string[] | null {
+export function passOver(wallets: readonly WalletReference[], address: string, firstAddress: string): string[] | null {
   const holders = wallets.filter(wallet => wallet.address === address);
-  if (!holders.length || !holders.every(wallet => wallet.kind === "watch" || unlinked(wallet))) return null;
+  if (!holders.length || !holders.every(wallet => wallet.kind === "watch" || unlinked(wallet) || groupedUnder(wallet, firstAddress))) return null;
   return holders.filter(unlinked).map(wallet => wallet.id);
 }
 

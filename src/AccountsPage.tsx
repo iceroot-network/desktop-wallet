@@ -78,11 +78,12 @@ function stillOpen(opened: Opened | null): opened is Opened {
 /**
  * Opens, as the key of `id`, the first address of the group's phrase from `index` on that the
  * profile's `wallets` do not hold. The phrase must first give the group's saved addresses (keys.ts,
- * `openNextAddress`). Each address the profile holds as a tracked address or as a wallet saved
- * without a first address is passed over (accounts.ts, `passOver`), and the next index opens under
- * the same id, which releases the key before it. The wallets to link are the group's own wallet
- * when it has no first address, and those passed over. Throws the last-index note when the last
- * index is passed over too; the caller then releases `id`.
+ * `openNextAddress`). Each address the profile holds as a tracked address, as a wallet saved
+ * without a first address, or as a wallet grouped under the first address the phrase gave is
+ * passed over (accounts.ts, `passOver`), and the next index opens under the same id, which
+ * releases the key before it. The wallets to link are the group's own wallet when it has no first
+ * address, and those passed over that were saved without one. Throws the last-index note when the
+ * last index is passed over too; the caller then releases `id`.
  */
 function openFreeAddress(net: Network, id: string, phrase: string, group: PhraseGroup, wallets: readonly WalletReference[], index: number): Omit<Opened, "locks"> {
   const reference = group.wallets[0];
@@ -92,7 +93,7 @@ function openFreeAddress(net: Network, id: string, phrase: string, group: Phrase
   let at = index;
   // Each pass needs a wallet holding the address, and each index has its own address: the loop
   // ends within one pass per wallet of the profile.
-  for (let passed = passOver(wallets, account.address); passed; passed = passOver(wallets, account.address)) {
+  for (let passed = passOver(wallets, account.address, proven.firstAddress); passed; passed = passOver(wallets, account.address, proven.firstAddress)) {
     linked.push(...passed);
     if (at === MAX_INDEX) throw new Error(LAST_INDEX_NOTE);
     at += 1;
@@ -106,13 +107,13 @@ function openFreeAddress(net: Network, id: string, phrase: string, group: Phrase
  *
  * The phrase must give the group's lowest-index saved address, and the group's first address when
  * it is known, before the next key is derived (keys.ts, `openNextAddress`); it is cleared as soon
- * as it has, before the review shows. An address the profile already holds as a tracked address or
- * as a wallet saved without a first address is passed over for the one after it
- * (`openFreeAddress`). The key the check opened is held under the new wallet's id while the
- * address is reviewed, and released on Back, on exit, on unmount and when saving fails. A lock
- * releases it too: before Save, nothing is saved and the phrase is asked again; during the save,
- * the save is left to finish and its outcome shows. Once saved, the wallet is open for the
- * session, as after an import. Only public fields are saved; the wallets saved
+ * as it has, before the review shows. An address the profile already holds as a tracked address, as
+ * a wallet saved without a first address, or as a wallet grouped under the phrase's first address is
+ * passed over for the one after it (`openFreeAddress`). The key the check opened is held under the
+ * new wallet's id while the address is reviewed, and released on Back, on exit, on unmount and when
+ * saving fails. A lock releases it too: before Save, nothing is saved and the phrase is asked
+ * again; during the save, the save is left to finish and its outcome shows. Once saved, the wallet
+ * is open for the session, as after an import. Only public fields are saved; the wallets saved
  * without a first address that the phrase gives are named in `linked`, in the same change, so
  * they take the one the phrase gave only when the new wallet is saved. The review shows the full
  * address being saved, in privacy mode too: what is shown is what is saved.

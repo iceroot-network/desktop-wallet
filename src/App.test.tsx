@@ -1056,6 +1056,46 @@ test("an address added on Accounts passes over the addresses the profile holds, 
   for (const name of ["One", "Three"]) expect(screen.queryByRole("region", { name: `${name}'s recovery phrase` })).toBeNull();
 });
 
+test("an address added on Accounts passes over the wallets of its phrase that an earlier add grouped", async () => {
+  const phrase = Mnemonic.generate();
+  const createdAt = "2026-01-01";
+  // Indices 1 and 2 were saved before wallets kept their phrase's first address.
+  loadProfileWallets([{ id: "one", name: "One", kind: "phrase", ...keyOf(phrase, 1), index: 1, createdAt }, { id: "main", name: "Main", kind: "phrase", ...keyOf(phrase, 2), index: 2, createdAt }]);
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  // The wallet at index 2 is added to first: it is linked, and index 3 is saved with it.
+  await checkNextAddress(phrase);
+  fireEvent.click(await screen.findByRole("button", { name: /Save address/ }));
+  await screen.findByText("Wallet ready.");
+  fireEvent.click(screen.getByRole("button", { name: /Done/ }));
+
+  // One still stands alone. Its next index, 2, and index 3 are wallets of its phrase already.
+  const one = within(await screen.findByRole("region", { name: "One's recovery phrase" }));
+  fireEvent.click(one.getByRole("button", { name: /Add the next address/ }));
+  enterPhrase(phrase);
+  await screen.findByRole("button", { name: /Save address/ });
+  const next = keyOf(phrase, 4);
+  expect(screen.getByText("Address", { selector: "dt" }).nextElementSibling?.textContent).toBe(next.address);
+  expect(screen.getByText("This is address 4 of the same phrase. Name it, then save it to this profile.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
+  await screen.findByText("Wallet ready.");
+  const firstAddress = keyOf(phrase, 0).address;
+  const state = mocks.save.mock.calls.at(-1)![0];
+  const [savedOne, main, three, four] = state.userProfiles[0].wallets;
+  expect(savedOne).toMatchObject({ id: "one", index: 1, firstAddress });
+  expect(main).toMatchObject({ id: "main", index: 2, firstAddress });
+  expect(three).toMatchObject({ name: "Main 3", ...keyOf(phrase, 3), index: 3, firstAddress });
+  expect(four).toMatchObject({ name: "One 4", kind: "phrase", ...next, index: 4, firstAddress });
+  expect(state.userProfiles[0].wallets).toHaveLength(4);
+  const storage = await vi.importActual<typeof import("./storage")>("./storage");
+  try { await storage.saveAppState(state); } finally { window.localStorage.clear(); }
+
+  // Back on the page, one phrase holds indices 1 to 4.
+  fireEvent.click(screen.getByRole("button", { name: /Done/ }));
+  const linked = within(await screen.findByRole("region", { name: "One's recovery phrase" }));
+  expect(Array.from(linked.getAllByText(/^Address index \d+$/), term => term.textContent)).toEqual(["Address index 1", "Address index 2", "Address index 3", "Address index 4"]);
+  expect(screen.queryByRole("region", { name: "Main's recovery phrase" })).toBeNull();
+});
+
 test("in privacy mode the page hides its addresses, and the add flow's review shows the full address it saves", async () => {
   const phrase = Mnemonic.generate();
   const main = keyOf(phrase, 0);

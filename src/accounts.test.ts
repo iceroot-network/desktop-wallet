@@ -35,16 +35,21 @@ test("a profile without a phrase wallet has no group", () => {
   expect(phraseGroups([tracked])).toEqual([]);
 });
 
-test("the next address passes over a tracked address and a wallet saved without a first address, and links only that wallet", () => {
+test("the next address passes over a tracked address, a wallet saved without a first address and a wallet grouped under the phrase's first address, and links only the one saved without it", () => {
   const wallets = [at("first", 0, "dFirst"), at("old", 2, "dOld"), tracked, at("grouped", 3, "dGrouped", "dFirst"), at("bare", undefined, "dBare")];
-  expect(passOver(wallets, "dFree")).toBeNull();
-  expect(passOver(wallets, "dOld")).toEqual(["old"]);
-  expect(passOver(wallets, "dTracked")).toEqual([]);
-  // Any other wallet is never passed over: the save refuses an address the profile holds.
-  expect(passOver(wallets, "dGrouped")).toBeNull();
-  expect(passOver(wallets, "dFirst")).toBeNull();
-  expect(passOver(wallets, "dBare")).toBeNull();
+  expect(passOver(wallets, "dFree", "dFirst")).toBeNull();
+  expect(passOver(wallets, "dOld", "dFirst")).toEqual(["old"]);
+  expect(passOver(wallets, "dTracked", "dFirst")).toEqual([]);
+  // A wallet grouped under the first address the phrase gave is of this phrase already: passed over, and not linked.
+  expect(passOver(wallets, "dGrouped", "dFirst")).toEqual([]);
+  // Any other wallet is never passed over: the save refuses an address the profile holds. That is a
+  // wallet grouped under another first address, and a wallet at index 0, whatever first address is given.
+  expect(passOver(wallets, "dGrouped", "dOther")).toBeNull();
+  expect(passOver(wallets, "dFirst", "dOther")).toBeNull();
+  expect(passOver(wallets, "dFirst", "dFirst")).toBeNull();
+  expect(passOver(wallets, "dBare", "dBare")).toBeNull();
   // Two wallets with one address are passed over only when each of them can be.
-  expect(passOver([...wallets, { ...tracked, id: "twin", address: "dOld" }], "dOld")).toEqual(["old"]);
-  expect(passOver([...wallets, at("twin", 4, "dOld", "dFirst")], "dOld")).toBeNull();
+  expect(passOver([...wallets, { ...tracked, id: "twin", address: "dOld" }], "dOld", "dFirst")).toEqual(["old"]);
+  expect(passOver([...wallets, at("twin", 4, "dOld", "dFirst")], "dOld", "dFirst")).toEqual(["old"]);
+  expect(passOver([...wallets, at("twin", 4, "dOld", "dOther")], "dOld", "dFirst")).toBeNull();
 });

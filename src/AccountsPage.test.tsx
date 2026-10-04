@@ -213,6 +213,29 @@ test("a run of held addresses is passed over up to the first free index, linking
   imported.release();
 });
 
+test("wallets grouped under the phrase's first address at the next indices are passed over and not linked", async () => {
+  const { phrase, wallet, group } = savedWallet(1, false);
+  const firstAddress = phraseFirstAddress(net, phrase);
+  // Indices 2 and 3 were added from another wallet of this phrase: they are grouped apart from Main.
+  const wallets = [wallet, { ...unlinkedAt(phrase, 2, "two"), firstAddress }, { ...unlinkedAt(phrase, 3, "three"), firstAddress }];
+  expect(group.nextIndex).toBe(2);
+  const imported = net.keys.fromPhrase(phrase, { account: 0, index: 4 });
+  const { onSave } = renderFlow(group, { wallets });
+  check(phrase);
+  await screen.findByText(imported.address);
+  expect(screen.getByText("This is address 4 of the same phrase. Name it, then save it to this profile.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
+  await screen.findByText("Wallet ready.");
+  const change = savedChange(onSave);
+  expect(change.wallet).toMatchObject({ name: "Main 4", address: imported.address, publicKey: imported.publicKey, index: 4, firstAddress });
+  expect(Object.keys(change.wallet).sort()).toEqual(["address", "createdAt", "firstAddress", "id", "index", "kind", "name", "publicKey"]);
+  // Only the wallet the phrase was checked against is linked: the wallets passed over keep what they have.
+  expect(change.linked).toEqual(["main"]);
+  expect(accountFor(change.wallet.id)?.address).toBe(imported.address);
+  for (const id of ["two", "three"]) expect(accountFor(id)).toBeUndefined();
+  imported.release();
+});
+
 test("leaving before Save saves and links nothing, and keeps no key open", async () => {
   const { phrase, wallet } = savedWallet(0);
   const wallets = [wallet, unlinkedAt(phrase, 1, "sibling")];
