@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check,
   ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download,
-  Globe2, HandCoins, KeyRound, Layers3, LayoutDashboard, Link2, LockKeyhole, Menu, Network as NetworkIcon,
+  Globe2, KeyRound, Layers3, LayoutDashboard, Link2, ListChecks, LockKeyhole, Menu, Network as NetworkIcon,
   PanelLeftClose, PanelLeftOpen, Plus, Rows3, Search, Settings2, ShieldCheck, Signature, Trash2,
   Users, Vote, Wallet2, WalletMinimal, X
 } from "lucide-react";
@@ -21,6 +21,7 @@ import { checkKeptSelections, followWallets, identityChecked, keepConnecting, st
 import { LOCK_MINUTES, LOCK_PERIOD_WORDS, lockMs, parseLockMinutes, readLockMinutes, writeLockMinutes, type LockMinutes } from "./autoLock";
 import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
 import { WalletGovernance } from "./GovernancePage";
+import { WalletVoting } from "./VotingPage";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, isNodeFailure, type NetworkSetting } from "./network";
 import { lockAll, releaseWallet } from "./keys";
 import { removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
@@ -52,7 +53,7 @@ function viewFor(profile: UserProfile | null, theme: AppState["theme"]): WalletV
       selectedWalletId: null, profiles: [], contacts: [] };
 }
 
-type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "settings" | "connection" | "link" | "accounts";
+type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "voting" | "settings" | "connection" | "link" | "accounts";
 
 /** Why the inactivity lock ended a wallet creation, after `minutes` without input. */
 function creationStopped(minutes: LockMinutes): string {
@@ -78,7 +79,7 @@ const navSections: { label: string; items: NavItem[] }[] = [
     { page: "send", label: "Send", icon: ArrowUpRight, needsKey: true },
     { page: "receive", label: "Receive", icon: ArrowDownLeft, needsKey: true },
     { page: "contacts", label: "Contacts", icon: Users },
-    { label: "Staking", icon: HandCoins, needsKey: true },
+    { page: "voting", label: "Voting", icon: ListChecks, needsKey: true },
     { page: "link", label: "Account link", icon: Link2, needsKey: true }
   ] },
   { label: "Network", items: [
@@ -105,7 +106,8 @@ const titles: Record<Page, { title: string; sub: string }> = {
   send: { title: "Send", sub: "Prepare a transfer and review every detail." },
   receive: { title: "Receive", sub: "A place for your next transfer." },
   contacts: { title: "Contacts", sub: "Familiar names for the people you transact with." },
-  governance: { title: "Governance", sub: "Your voice in the network." },
+  governance: { title: "Governance", sub: "Validators and recent governance events on the network." },
+  voting: { title: "Voting", sub: "Your vote and validator actions, reviewed before you sign." },
   settings: { title: "Settings", sub: "Preferences, privacy, and local data." },
   connection: { title: "Connection", sub: "How this wallet reaches the IceRoot network." },
   link: { title: "Account link", sub: "Sign a link message from the portal's link wizard." },
@@ -241,7 +243,7 @@ export default function App() {
   }, [activeProfileId, walletCount, action, reminding]);
   // A signing page is left when the profile no longer holds a wallet that can sign, and so is
   // Accounts, which lists only such wallets.
-  useEffect(() => { if (!canSign && (page === "send" || page === "receive" || page === "link" || page === "accounts")) setPage("overview"); }, [canSign, page]);
+  useEffect(() => { if (!canSign && (page === "send" || page === "receive" || page === "voting" || page === "link" || page === "accounts")) setPage("overview"); }, [canSign, page]);
   // The link to the chain, as the lifecycle below reports it (connection.ts): the chip and the
   // Connection page read it.
   const [connectionStore] = useState(() => createConnection());
@@ -661,7 +663,8 @@ export default function App() {
           {page === "send" && flowNet && <SendFlow key={selected?.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />}
           {page === "receive" && (walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} onSetup={openSetup} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
-          {page === "governance" && flowProps && <WalletGovernance key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
+          {page === "governance" && walletProps && <WalletGovernance {...walletProps} />}
+          {page === "voting" && flowProps && <WalletVoting key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
           {page === "link" && flowProps && <LinkFlow key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onExit={() => navigate("overview")} />}
           {page === "accounts" && <AccountsPage wallets={state.profiles} hideBalances={state.hideBalances} net={net} onAdd={group => setAction({ kind: "addAddress", group })} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} />}

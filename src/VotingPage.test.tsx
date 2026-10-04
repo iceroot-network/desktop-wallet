@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Mnemonic, NodeUnavailable, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
+import { Mnemonic, NodeUnavailable, type Draft, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
-import { WalletGovernance } from "./GovernancePage";
+import { WalletVoting } from "./VotingPage";
 import { lockAll, openNewWallet } from "./keys";
 import { readWallets } from "./lifecycle";
 import { loadWalletData, type WalletData } from "./walletData";
@@ -14,6 +14,16 @@ import { recordedNetwork } from "./test/replay";
 // recording does not hold; the snapshot of the recorded validator list stands in for it.
 const snapshot = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock("./voteModes", async original => ({ ...await original<typeof import("./voteModes")>(), readSnapshot: snapshot.read }));
+// Each registration draft the page builds, unchanged, so a test can compare the review with it.
+const registrations = vi.hoisted(() => ({ built: [] as Draft[] }));
+vi.mock("./session", async original => {
+  const session = await original<typeof import("./session")>();
+  return { ...session, prepareRegistration: async (...args: Parameters<typeof session.prepareRegistration>) => {
+    const draft = await session.prepareRegistration(...args);
+    registrations.built.push(draft);
+    return draft;
+  } };
+});
 
 let net: Network;
 let validators: ValidatorInfo[];
@@ -29,8 +39,9 @@ async function setup() {
   const wallet: WalletReference = { id: "wallet", name: "Wallet", kind: "phrase", address: account.address, publicKey: account.publicKey, index: 0, createdAt: "2026-01-01" };
   const data: WalletData = await loadWalletData(net, [wallet]);
   const onSelection = vi.fn(async () => {});
-  render(<WalletGovernance net={net} data={data} profileId="profile" selectedWalletId="wallet" onSelectWallet={() => {}} selected={wallet} onChanged={async () => {}} onSelection={onSelection} />);
-  return { onSelection };
+  registrations.built.length = 0;
+  render(<WalletVoting net={net} data={data} profileId="profile" selectedWalletId="wallet" onSelectWallet={() => {}} selected={wallet} onChanged={async () => {}} onSelection={onSelection} />);
+  return { onSelection, address: account.address };
 }
 
 /** The validators of the picks on the review screen, in order. */
@@ -89,4 +100,18 @@ test("a vote's result left while a failed read waits for the identity check read
     // Checked again, for the tests that follow.
     await readWallets(net, []);
   }
+});
+
+test("a wallet that does not vote is offered registration, and its review shows exactly the draft it signs, from the wallet's full address", async () => {
+  const { address } = await setup();
+  fireEvent.click(await screen.findByRole("button", { name: "Register as a validator" }));
+  fireEvent.change(screen.getByLabelText(/^Validator name/), { target: { value: "newcomer" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const signed = await screen.findByRole("list", { name: "What you sign" });
+
+  expect(registrations.built).toHaveLength(1);
+  const [draft] = registrations.built;
+  expect(within(signed).getAllByRole("listitem").map(item => item.textContent)).toEqual([...draft.summary.lines]);
+  expect(draft.summary.from).toBe(address);
+  expect(screen.getByText("From", { selector: "dt" }).closest("div")?.querySelector("dd code")?.textContent).toBe(address);
 });

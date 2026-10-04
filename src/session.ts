@@ -1,4 +1,4 @@
-// Transactions in three steps, which the send and governance screens show as Details, Review and
+// Transactions in three steps, which the send and voting screens show as Details, Review and
 // Result:
 //
 //   1. Details: `prepareTransfer`, `prepareVote`, `prepareRegistration` or `prepareResignation`

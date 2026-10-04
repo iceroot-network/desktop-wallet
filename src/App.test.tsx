@@ -749,7 +749,7 @@ test("a signed link record closes once the holder pins a new identity, and Accou
   } finally { lockAll(); }
 });
 
-test("a confirmed vote's result stays on screen while a failed read waits for its identity check, and leaving it closes Governance", async () => {
+test("a confirmed vote's result stays on screen while a failed read waits for its identity check, and leaving it closes Voting", async () => {
   const phrase = Mnemonic.generate();
   loadSender(phrase);
   const { net: live, node } = await switchableNetwork();
@@ -763,7 +763,7 @@ test("a confirmed vote's result stays on screen while a failed read waits for it
     await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
     await vi.waitFor(() => expect(handler).toBeDefined());
     openNewWallet(live, "sender", phrase, { index: 0 });
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Governance" }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Voting" }));
     fireEvent.click(await screen.findByRole("button", { name: "Choose a vote" }));
     fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
     await screen.findByText("Diversity: 20 validators");
@@ -867,7 +867,7 @@ test("a tracked address alone shows Send and Receive nowhere: overview, wallet b
   expect(screen.queryAllByRole("button", { name: /^(Send|Receive)$/ })).toEqual([]);
 });
 
-test("even in dev mode, a tracked address alone shows neither Accounts nor Staking", async () => {
+test("even in dev mode, a tracked address alone shows neither Accounts nor Voting", async () => {
   window.localStorage.setItem("iceroot.wallet.preview.dev-mode", "1");
   try {
     mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
@@ -875,7 +875,7 @@ test("even in dev mode, a tracked address alone shows neither Accounts nor Staki
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
     const nav = within(await screen.findByRole("navigation", { name: "Main navigation" }));
     expect(nav.getByRole("button", { name: "Multisig" })).toBeTruthy();
-    for (const name of ["Accounts", "Staking"]) expect(nav.queryByRole("button", { name })).toBeNull();
+    for (const name of ["Accounts", "Voting", "Staking"]) expect(nav.queryByRole("button", { name })).toBeNull();
   } finally { window.localStorage.clear(); markReminded(); }
 });
 
@@ -1168,17 +1168,31 @@ test("even in dev mode the sidebar has no Security section and no risk legend", 
   } finally { window.localStorage.clear(); }
 });
 
-test("dev mode lists the planned Staking page under Operations, not Network", async () => {
-  window.localStorage.setItem("iceroot.wallet.preview.dev-mode", "1");
+test("a wallet from a recovery phrase brings Voting into Operations, without dev mode", async () => {
   try {
     loadHeldProfile();
     mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
     render(<App />);
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-    const operations = within(await screen.findByRole("group", { name: "Operations" }));
-    expect(operations.getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Send", "Receive", "Contacts", "Staking", "Account link"]);
-    expect(within(screen.getByRole("group", { name: "Network" })).queryByRole("button", { name: "Staking" })).toBeNull();
-  } finally { window.localStorage.clear(); }
+    const operations = () => within(screen.getByRole("group", { name: "Operations" }));
+    await screen.findByRole("group", { name: "Operations" });
+    expect(operations().getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Send", "Receive", "Contacts", "Voting", "Account link"]);
+    expect(operations().getByRole("button", { name: "Voting" }).getAttribute("aria-disabled")).toBeNull();
+    // Dev mode adds the planned features, and Staking is not one of them any more.
+    fireEvent.click(screen.getByRole("switch", { name: "Dev mode" }));
+    expect(operations().getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Send", "Receive", "Contacts", "Voting", "Account link"]);
+    expect(screen.queryByRole("button", { name: "Staking" })).toBeNull();
+  } finally { window.localStorage.clear(); markReminded(); }
+});
+
+test("Governance lists the validators and offers no vote or validator action", async () => {
+  loadHeldProfile();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("group", { name: "Network" })).getByRole("button", { name: "Governance" }));
+  await screen.findByRole("heading", { name: "Validators" });
+  for (const name of [/^Choose a vote$/, /^Register as a validator$/, /^Resign for/, /^Revoke the resignation$/]) expect(screen.queryByRole("button", { name })).toBeNull();
 });
 
 test("Settings explains the connection states in its Security panel", async () => {
