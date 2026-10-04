@@ -805,12 +805,13 @@ test("the connection chip opens the relay, the pinned identity, the height and t
   expect(fact("Last error")).toBe("None");
 });
 
-test("the sidebar groups its pages under Wallet, Operations and Network", async () => {
+test("outside dev mode the sidebar groups its pages under Wallet, Operations and Governance", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   const nav = await screen.findByRole("navigation", { name: "Main navigation" });
-  expect(within(nav).getAllByRole("group").map(group => group.getAttribute("aria-label"))).toEqual(["Wallet", "Operations", "Network"]);
+  // Network holds only the planned Peers, so it shows in dev mode alone.
+  expect(within(nav).getAllByRole("group").map(group => group.getAttribute("aria-label"))).toEqual(["Wallet", "Operations", "Governance"]);
 });
 
 /** Loads one profile holding a recovery-phrase wallet and a tracked address. */
@@ -1164,26 +1165,35 @@ test("even in dev mode the sidebar has no Security section and no risk legend", 
     render(<App />);
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
     const nav = await screen.findByRole("navigation", { name: "Main navigation" });
-    expect(within(nav).getAllByRole("group").map(group => group.getAttribute("aria-label"))).toEqual(["Wallet", "Operations", "Network"]);
+    expect(within(nav).getAllByRole("group").map(group => group.getAttribute("aria-label"))).toEqual(["Wallet", "Operations", "Governance", "Network"]);
     expect(screen.queryByText(/risk legend/i)).toBeNull();
   } finally { window.localStorage.clear(); }
 });
 
-test("a wallet from a recovery phrase brings Voting into Operations, without dev mode", async () => {
+test("a wallet from a recovery phrase brings Voting into the Governance group, without dev mode", async () => {
   try {
     loadHeldProfile();
     mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
     render(<App />);
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-    const operations = () => within(screen.getByRole("group", { name: "Operations" }));
-    await screen.findByRole("group", { name: "Operations" });
-    expect(operations().getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Send", "Receive", "Contacts", "Voting", "Account link"]);
-    expect(operations().getByRole("button", { name: "Voting" }).getAttribute("aria-disabled")).toBeNull();
+    const group = (name: string) => within(screen.getByRole("group", { name }));
+    const items = (name: string) => group(name).getAllByRole("button").map(button => button.getAttribute("aria-label"));
+    await screen.findByRole("group", { name: "Governance" });
+    expect(items("Operations")).toEqual(["Send", "Receive", "Contacts", "Account link"]);
+    expect(items("Governance")).toEqual(["Voting", "Governance"]);
+    expect(group("Governance").getByRole("button", { name: "Voting" }).getAttribute("aria-disabled")).toBeNull();
+    // The group's name is a label, like the other groups' names: no button and no focus stop.
+    for (const name of ["Operations", "Governance"]) {
+      const label = group(name).getByText(name, { selector: ".nav-label" });
+      expect([label.tagName, label.getAttribute("aria-hidden"), label.tabIndex, label.closest("button")]).toEqual(["SPAN", "true", -1, null]);
+    }
     // Dev mode adds the planned features, and Staking is not one of them any more.
     fireEvent.click(screen.getByRole("switch", { name: "Dev mode" }));
     expect(screen.getByRole("switch", { name: "Dev mode" }).getAttribute("aria-checked")).toBe("true");
-    expect(within(screen.getByRole("group", { name: "Wallet" })).getByRole("button", { name: "Multisig" }).getAttribute("aria-disabled")).toBe("true");
-    expect(operations().getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Send", "Receive", "Contacts", "Voting", "Account link"]);
+    expect(group("Wallet").getByRole("button", { name: "Multisig" }).getAttribute("aria-disabled")).toBe("true");
+    expect(items("Operations")).toEqual(["Send", "Receive", "Contacts", "Account link"]);
+    expect(items("Governance")).toEqual(["Voting", "Governance"]);
+    expect(items("Network")).toEqual(["Peers"]);
     expect(screen.queryByRole("button", { name: "Staking" })).toBeNull();
   } finally { window.localStorage.clear(); markReminded(); }
 });
@@ -1193,7 +1203,7 @@ test("Governance lists the validators and offers no vote or validator action", a
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  fireEvent.click(within(await screen.findByRole("group", { name: "Network" })).getByRole("button", { name: "Governance" }));
+  fireEvent.click(within(await screen.findByRole("group", { name: "Governance" })).getByRole("button", { name: "Governance" }));
   await screen.findByRole("heading", { name: "Validators" });
   for (const name of [/^Choose a vote$/, /^Register as a validator$/, /^Resign for/, /^Revoke the resignation$/]) expect(screen.queryByRole("button", { name })).toBeNull();
 });
@@ -1202,7 +1212,7 @@ test("Governance shows the selected wallet's vote, and offers Voting only to a p
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  fireEvent.click(within(await screen.findByRole("group", { name: "Network" })).getByRole("button", { name: "Governance" }));
+  fireEvent.click(within(await screen.findByRole("group", { name: "Governance" })).getByRole("button", { name: "Governance" }));
   // The tracked address alone: its vote, and no way to Voting.
   const tracked = within((await screen.findByRole("heading", { name: "Your vote" })).closest("section")!);
   expect(tracked.getAllByRole("listitem").length).toBeGreaterThan(0);
@@ -1212,7 +1222,7 @@ test("Governance shows the selected wallet's vote, and offers Voting only to a p
   loadHeldProfile();
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  fireEvent.click(within(await screen.findByRole("group", { name: "Network" })).getByRole("button", { name: "Governance" }));
+  fireEvent.click(within(await screen.findByRole("group", { name: "Governance" })).getByRole("button", { name: "Governance" }));
   fireEvent.click(await screen.findByRole("button", { name: "Open Voting" }));
   await screen.findByRole("heading", { name: "Voting", level: 1 });
 });

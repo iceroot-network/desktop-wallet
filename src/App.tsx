@@ -79,11 +79,13 @@ const navSections: { label: string; items: NavItem[] }[] = [
     { page: "send", label: "Send", icon: ArrowUpRight, needsKey: true },
     { page: "receive", label: "Receive", icon: ArrowDownLeft, needsKey: true },
     { page: "contacts", label: "Contacts", icon: Users },
-    { page: "voting", label: "Voting", icon: ListChecks, needsKey: true },
     { page: "link", label: "Account link", icon: Link2, needsKey: true }
   ] },
+  { label: "Governance", items: [
+    { page: "voting", label: "Voting", icon: ListChecks, needsKey: true },
+    { page: "governance", label: "Governance", icon: Vote }
+  ] },
   { label: "Network", items: [
-    { page: "governance", label: "Governance", icon: Vote },
     { label: "Peers", icon: NetworkIcon }
   ] }
 ];
