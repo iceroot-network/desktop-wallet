@@ -15,6 +15,7 @@ beforeAll(async () => { ({ net } = await recordedNetwork()); });
 afterEach(() => { cleanup(); lockAll(); });
 
 const OPEN_NOTE = "The wallet is open for this session. Next time, enter its recovery phrase when you sign.";
+const LOCKED = "The wallets locked before this address was saved. Nothing was saved; enter the phrase again.";
 const HIDDEN = "••••••••••••";
 
 /**
@@ -298,7 +299,12 @@ test("a lock after the check saves nothing, and a lock while saving never says t
   fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
   expect(onSave).not.toHaveBeenCalled();
   expectPhraseStep();
+  expect(screen.getByRole("alert").textContent).toBe(LOCKED);
   expect(anyOpen()).toBe(false);
+  // The phrase checked again opens the review, and the note is gone.
+  check(phrase);
+  await screen.findByRole("button", { name: /Save address/ });
+  expect(screen.queryByRole("alert")).toBeNull();
   cleanup();
 
   let finish!: () => void;
@@ -321,6 +327,7 @@ test("a lock that reconnects leaves the review for the phrase, and a check witho
   lockAll();
   rerender(null);
   expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
+  expect(screen.getByRole("alert").textContent).toBe(LOCKED);
   check(phrase);
   expect(await screen.findByText("Connect to the network first.")).toBeTruthy();
   expect(onSave).not.toHaveBeenCalled();

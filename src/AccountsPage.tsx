@@ -17,6 +17,7 @@ const HIDDEN_ADDRESS = "••••••••••••";
 /** The longest wallet name the metadata file accepts, in characters (storage.ts). */
 const MAX_NAME_CHARS = 80;
 const LAST_INDEX_NOTE = "This phrase has no next address: index 2147483647 is the last one.";
+const LOCKED_NOTE = "The wallets locked before this address was saved. Nothing was saved; enter the phrase again.";
 
 /**
  * The profile's recovery-phrase wallets by phrase and address index, with their full addresses,
@@ -165,7 +166,7 @@ export function AddAddressFlow({ group, wallets, net, onSave, onExit }: { group:
     if (busy || !opened || !nameOf(opened).trim()) return;
     setError("");
     // A lock since the check released the key: nothing is saved, and the phrase is asked again.
-    if (!stillOpen(opened)) { back(); return; }
+    if (!stillOpen(opened)) { back(); setError(LOCKED_NOTE); return; }
     setBusy(true);
     try {
       await onSave({ kind: "addWallet", wallet: { id: opened.id, name: nameOf(opened).trim(), kind: "phrase", address: opened.address, publicKey: opened.publicKey, index: opened.index, firstAddress: opened.firstAddress, createdAt: new Date().toISOString() },
@@ -185,6 +186,9 @@ export function AddAddressFlow({ group, wallets, net, onSave, onExit }: { group:
   const reviewing = !done && stillOpen(opened);
   const step = done ? 2 : reviewing ? 1 : 0;
   const problem = phrase.trim() ? phraseProblem(phrase) : null;
+  // A lock that released the key the check opened, before it was saved, leaves the review for the
+  // phrase, and says why: as the Save it ends (`save`), or by itself, as a reconnect does.
+  const phraseError = error || (!done && opened !== null && !reviewing ? LOCKED_NOTE : "");
   return <Flow title="Add the next address" steps={[{ id: "phrase", title: "Recovery phrase" }, { id: "review", title: "Review" }, { id: "result", title: "Result" }]} current={step}
     onStep={busy || done ? undefined : next => { if (next === 0) back(); }} onExit={busy ? undefined : exit} exitLabel={done ? "Close" : "Cancel"} outcome={done ? "success" : undefined}>
     {done ? <div className="flow-result" role="status"><span className="flow-result-icon"><Check size={32} /></span><h3>Wallet ready.</h3>{stillOpen(opened) && <p>The wallet is open for this session. Next time, enter its recovery phrase when you sign.</p>}<div className="flow-actions"><button className="button button-primary" onClick={onExit}>Done <ArrowRight size={16} /></button></div></div>
@@ -201,7 +205,7 @@ export function AddAddressFlow({ group, wallets, net, onSave, onExit }: { group:
     : <form className="flow-form" onSubmit={check}>
       <p className="flow-intro">{`Enter the recovery phrase of ${reference.name}. It must give ${reference.name}'s address before address ${index} is made, and it is not kept.`}</p>
       <label className="field"><span>Recovery phrase</span><textarea autoComplete="off" autoCapitalize="off" spellCheck={false} value={phrase} onChange={event => setPhrase(event.target.value)} /><small>{problem ?? "18, 21 or 24 words. Held for this session only, never saved."}</small></label>
-      {error && <p className="flow-error" role="alert">{error}</p>}
+      {phraseError && <p className="flow-error" role="alert">{phraseError}</p>}
       <div className="flow-actions"><button type="button" className="button button-ghost" onClick={exit}>Cancel</button><button type="submit" className="button button-primary">Check the phrase<ArrowRight size={16} /></button></div>
     </form>}
   </Flow>;
