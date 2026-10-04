@@ -1,0 +1,298 @@
+// @vitest-environment jsdom
+import { afterEach, beforeAll, expect, test, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { Mnemonic, type Network } from "@iceroot-network/sdk";
+import { AccountsPage, AddAddressFlow } from "./AccountsPage";
+import { phraseGroups, type PhraseGroup } from "./accounts";
+import { accountFor, anyOpen, deriveAccount, lockAll, phraseFirstAddress } from "./keys";
+import { askedOnLock } from "./onLock";
+import { MAX_INDEX, type WalletReference } from "./storage";
+import type { WalletChange } from "./WalletFlows";
+import { recordedNetwork } from "./test/replay";
+
+let net: Network;
+beforeAll(async () => { ({ net } = await recordedNetwork()); });
+afterEach(() => { cleanup(); lockAll(); });
+
+const OPEN_NOTE = "The wallet is open for this session. Next time, enter its recovery phrase when you sign.";
+const HIDDEN = "••••••••••••";
+
+/**
+ * A saved wallet named Main at `index` of a new phrase, as the import saves it: above index 0 with
+ * the phrase's first address, unless `linked` is false (a wallet saved before that address was kept).
+ */
+function savedWallet(index: number, linked = true): { phrase: string; wallet: WalletReference; group: PhraseGroup } {
+  const phrase = Mnemonic.generate();
+  const derived = deriveAccount(net, phrase, { index });
+  const wallet: WalletReference = { id: "main", name: "Main", kind: "phrase", address: derived.address, publicKey: derived.publicKey, index, createdAt: "2026-01-01",
+    ...(index > 0 && linked ? { firstAddress: phraseFirstAddress(net, phrase) } : {}) };
+  derived.release();
+  return { phrase, wallet, group: phraseGroups([wallet])[0] };
+}
+
+/** Two words of `phrase` in order: text that holds them holds the phrase. */
+const wordsOf = (phrase: string) => phrase.split(" ").slice(0, 2).join(" ");
+
+function renderFlow(group: PhraseGroup, options: { onSave?: (change: WalletChange) => Promise<void>; hideBalances?: boolean; net?: Network | null } = {}) {
+  const onSave = vi.fn(options.onSave ?? (async (_change: WalletChange) => {}));
+  const onExit = vi.fn();
+  const flow = (current: Network | null) => <AddAddressFlow group={group} net={current} hideBalances={options.hideBalances ?? false} onSave={onSave} onExit={onExit} />;
+  const view = render(flow(options.net === undefined ? net : options.net));
+  return { onSave, onExit, rerender: (current: Network | null) => view.rerender(flow(current)), unmount: view.unmount };
+}
+
+/** The phrase field. The step's title labels its section too, so the field is asked for by its element. */
+const phraseField = () => screen.getByLabelText<HTMLTextAreaElement>(/^Recovery phrase/, { selector: "textarea" });
+
+/** Enters `phrase` on the first step and checks it. */
+function check(phrase: string) {
+  fireEvent.change(phraseField(), { target: { value: phrase } });
+  fireEvent.click(screen.getByRole("button", { name: /Check the phrase/ }));
+}
+
+/** The first change the flow asked to save. */
+function savedChange(onSave: ReturnType<typeof vi.fn>): WalletChange & { kind: "addWallet" } {
+  const change = onSave.mock.calls[0][0] as WalletChange;
+  if (change.kind !== "addWallet") throw new Error(`expected addWallet, got ${change.kind}`);
+  return change;
+}
+
+/**
+ * The values that the loaded stylesheet rules matching `element` declare for `property`. jsdom
+ * computes no cascade for it, so the rules are read directly (wallet-flows.css loads in tests).
+ */
+function declared(element: Element, property: string): string[] {
+  const values: string[] = [];
+  const visit = (rules: CSSRuleList) => {
+    for (const rule of Array.from(rules)) {
+      if (rule instanceof CSSStyleRule) { if (element.matches(rule.selectorText)) values.push(rule.style.getPropertyValue(property)); }
+      else if ("cssRules" in rule) visit((rule as CSSGroupingRule).cssRules);
+    }
+  };
+  for (const sheet of Array.from(document.styleSheets)) visit(sheet.cssRules);
+  return values.filter(Boolean);
+}
+
+test("nothing is saved or opened before the phrase gives the saved address", async () => {
+  const { group } = savedWallet(0);
+  const { onSave } = renderFlow(group);
+  check(Mnemonic.generate());
+  await screen.findByText("This recovery phrase belongs to another wallet.");
+  expect(onSave).not.toHaveBeenCalled();
+  expect(anyOpen()).toBe(false);
+  expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
+});
+
+test("the saved address is the import's address at the next index, with the phrase's first address", async () => {
+  const { phrase, wallet, group } = savedWallet(0);
+  const imported = net.keys.fromPhrase(phrase, { account: 0, index: 1 });
+  const { onSave } = renderFlow(group);
+  expect(screen.getByText("Enter the recovery phrase of Main. It must give Main's address before address 1 is made, and it is not kept.")).toBeTruthy();
+  fireEvent.change(phraseField(), { target: { value: phrase } });
+  // Control: while typed, the phrase is in the field and the page's text, so the checks below can fail.
+  expect(Array.from(document.querySelectorAll("textarea")).map(field => field.value)).toContain(phrase);
+  expect(document.body.textContent).toContain(wordsOf(phrase));
+  fireEvent.click(screen.getByRole("button", { name: /Check the phrase/ }));
+
+  // Shown for review, with nothing saved yet, and the phrase is gone from every field and the page.
+  await screen.findByText(imported.address);
+  expect(screen.getByText("This is address 1 of the same phrase. Name it, then save it to this profile.")).toBeTruthy();
+  expect(onSave).not.toHaveBeenCalled();
+  // The step folding away still shows its field, emptied before the review showed.
+  expect(Array.from(document.querySelectorAll("textarea")).map(field => field.value)).toEqual([""]);
+  expect(document.body.textContent).not.toContain(wordsOf(phrase));
+  expect(screen.getByLabelText<HTMLInputElement>("Wallet name").value).toBe("Main 1");
+
+  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
+  await screen.findByText("Wallet ready.");
+  const change = savedChange(onSave);
+  expect(change.wallet).toMatchObject({ kind: "phrase", name: "Main 1", address: imported.address, publicKey: imported.publicKey, index: 1, firstAddress: wallet.address });
+  // Only public fields, no phrase, and nothing to link: the group is known by its first address.
+  expect(Object.keys(change.wallet).sort()).toEqual(["address", "createdAt", "firstAddress", "id", "index", "kind", "name", "publicKey"]);
+  expect(Object.keys(change).sort()).toEqual(["kind", "wallet"]);
+  expect(JSON.stringify(change)).not.toContain(wordsOf(phrase));
+  // Open for the session, as after an import.
+  expect(accountFor(change.wallet.id)?.address).toBe(imported.address);
+  expect(screen.getByText(OPEN_NOTE)).toBeTruthy();
+  imported.release();
+});
+
+test("from a wallet above index 0 saved without a first address, the new address is saved with it and links that wallet", async () => {
+  const { phrase, group } = savedWallet(2, false);
+  expect(group.firstAddress).toBeNull();
+  const { onSave } = renderFlow(group);
+  check(phrase);
+  fireEvent.click(await screen.findByRole("button", { name: /Save address/ }));
+  await screen.findByText("Wallet ready.");
+  const change = savedChange(onSave);
+  expect(change.wallet).toMatchObject({ name: "Main 3", index: 3, firstAddress: phraseFirstAddress(net, phrase) });
+  expect(change.linked).toBe("main");
+});
+
+test("a group whose kept first address the phrase does not give saves and opens nothing", async () => {
+  const { phrase, wallet } = savedWallet(2, false);
+  // Edited metadata: the wallet keeps another phrase's first address.
+  const group = phraseGroups([{ ...wallet, firstAddress: phraseFirstAddress(net, Mnemonic.generate()) }])[0];
+  const { onSave } = renderFlow(group);
+  check(phrase);
+  await screen.findByText("The wallet could not be opened.");
+  expect(onSave).not.toHaveBeenCalled();
+  expect(anyOpen()).toBe(false);
+  expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
+});
+
+test("Back releases the key the check opened, and the phrase field is empty", async () => {
+  const { phrase, group } = savedWallet(0);
+  renderFlow(group);
+  check(phrase);
+  await screen.findByRole("button", { name: /Save address/ });
+  expect(anyOpen()).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  expect(anyOpen()).toBe(false);
+  expect(phraseField().value).toBe("");
+});
+
+test("a failed save keeps no open key and returns to the phrase", async () => {
+  const { phrase, group } = savedWallet(0);
+  const { onSave } = renderFlow(group, { onSave: async () => { throw new Error("The disk is full."); } });
+  check(phrase);
+  fireEvent.click(await screen.findByRole("button", { name: /Save address/ }));
+  await screen.findByText("The disk is full.");
+  expect(accountFor(savedChange(onSave).wallet.id)).toBeUndefined();
+  expect(anyOpen()).toBe(false);
+  expect(phraseField()).toBeTruthy();
+});
+
+test("leaving the flow, or its unmount, releases the key the check opened", async () => {
+  const { phrase, group } = savedWallet(0);
+  const { onExit } = renderFlow(group);
+  check(phrase);
+  await screen.findByRole("button", { name: /Save address/ });
+  fireEvent.click(screen.getByRole("button", { name: /Cancel/ }));
+  expect(onExit).toHaveBeenCalledOnce();
+  expect(anyOpen()).toBe(false);
+  cleanup();
+
+  const { unmount } = renderFlow(group);
+  check(phrase);
+  await screen.findByRole("button", { name: /Save address/ });
+  expect(anyOpen()).toBe(true);
+  unmount();
+  expect(anyOpen()).toBe(false);
+});
+
+test("a lock after the check saves nothing, and a lock while saving never says the key is open", async () => {
+  const { phrase, group } = savedWallet(0);
+  const { onSave } = renderFlow(group);
+  check(phrase);
+  await screen.findByRole("button", { name: /Save address/ });
+  // As the page going away does: every key is released, and the flow is not told.
+  lockAll();
+  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
+  expect(onSave).not.toHaveBeenCalled();
+  expect(phraseField()).toBeTruthy();
+  expect(anyOpen()).toBe(false);
+  cleanup();
+
+  let finish!: () => void;
+  const waiting = renderFlow(group, { onSave: () => new Promise<void>(resolve => { finish = resolve; }) });
+  check(phrase);
+  fireEvent.click(await screen.findByRole("button", { name: /Save address/ }));
+  expect(waiting.onSave).toHaveBeenCalledOnce();
+  lockAll();
+  await act(async () => finish());
+  await screen.findByText("Wallet ready.");
+  expect(screen.queryByText(OPEN_NOTE)).toBeNull();
+});
+
+test("a lock that reconnects leaves the review for the phrase, and a check without a network says to connect", async () => {
+  const { phrase, group } = savedWallet(0);
+  const { onSave, rerender } = renderFlow(group);
+  check(phrase);
+  await screen.findByRole("button", { name: /Save address/ });
+  // As the banner's Retry does: every key is released and the connection dropped.
+  lockAll();
+  rerender(null);
+  expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
+  check(phrase);
+  expect(await screen.findByText("Connect to the network first.")).toBeTruthy();
+  expect(onSave).not.toHaveBeenCalled();
+  expect(anyOpen()).toBe(false);
+});
+
+test("asks the inactivity lock to close it until the address is saved", async () => {
+  const { phrase, group } = savedWallet(0);
+  renderFlow(group);
+  expect(askedOnLock("close")).toBe(true);
+  check(phrase);
+  fireEvent.click(await screen.findByRole("button", { name: /Save address/ }));
+  await screen.findByText("Wallet ready.");
+  expect(askedOnLock("close")).toBe(false);
+});
+
+test("in privacy mode the review hides the new address, as the wallet band does", async () => {
+  const { phrase, group } = savedWallet(0);
+  const imported = net.keys.fromPhrase(phrase, { account: 0, index: 1 });
+  const { onSave } = renderFlow(group, { hideBalances: true });
+  check(phrase);
+  await screen.findByRole("button", { name: /Save address/ });
+  expect(screen.queryByText(imported.address)).toBeNull();
+  expect(screen.getByText(HIDDEN)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
+  await screen.findByText("Wallet ready.");
+  expect(savedChange(onSave).wallet.address).toBe(imported.address);
+  imported.release();
+});
+
+/** A profile's wallets: a phrase at index 0 and 2, a tracked address, and an index-3 wallet saved without a first address. */
+const profileWallets: WalletReference[] = [
+  { id: "second", name: "Second", kind: "phrase", address: "dSecondAddress", index: 2, firstAddress: "dMainAddress", createdAt: "2026-01-01" },
+  { id: "tracked", name: "Tracked", kind: "watch", address: "dTrackedAddress", createdAt: "2026-01-01" },
+  { id: "main", name: "Main", kind: "phrase", address: "dMainAddress", index: 0, createdAt: "2026-01-01" },
+  { id: "old", name: "Old", kind: "phrase", address: "dOldAddress", index: 3, createdAt: "2026-01-01" },
+];
+
+test("the page lists each phrase's wallets by address index, with name and full address on lines of their own, and no tracked address", () => {
+  const onAdd = vi.fn();
+  const { rerender } = render(<AccountsPage wallets={profileWallets} hideBalances={false} net={net} onAdd={onAdd} />);
+  const main = within(screen.getByRole("region", { name: "Main's recovery phrase" }));
+  expect(Array.from(main.getAllByText(/^Address index \d+$/), term => term.textContent)).toEqual(["Address index 0", "Address index 2"]);
+  for (const text of ["Main", "dMainAddress", "Second", "dSecondAddress"]) expect(declared(main.getByText(text), "display")).toContain("block");
+  expect(main.queryByText("This phrase has one address here so far.")).toBeNull();
+  fireEvent.click(main.getByRole("button", { name: /Add the next address/ }));
+  const offered = onAdd.mock.calls[0][0] as PhraseGroup;
+  expect([offered.wallets.map(wallet => wallet.id), offered.nextIndex]).toEqual([["main", "second"], 3]);
+
+  const old = within(screen.getByRole("region", { name: "Old's recovery phrase" }));
+  expect(old.getByText("Address index 3")).toBeTruthy();
+  expect(old.getByText("Saved before addresses were grouped by phrase. Adding its next address groups it.")).toBeTruthy();
+  expect(old.getByText("This phrase has one address here so far.")).toBeTruthy();
+  expect(screen.getByText("An address index numbers the addresses of one recovery phrase: 0 is its first address, 1 the next one. Each address is its own account, with its own balance.")).toBeTruthy();
+  expect(screen.queryByText("dTrackedAddress")).toBeNull();
+  expect(screen.queryByText("Tracked")).toBeNull();
+
+  // Privacy mode hides every address, as the wallet band does.
+  rerender(<AccountsPage wallets={profileWallets} hideBalances={true} net={net} onAdd={onAdd} />);
+  for (const address of ["dMainAddress", "dSecondAddress", "dOldAddress"]) expect(screen.queryByText(address)).toBeNull();
+  expect(screen.getAllByText(HIDDEN)).toHaveLength(3);
+});
+
+test("offline, the page says why its add buttons wait for the network", () => {
+  render(<AccountsPage wallets={profileWallets} hideBalances={false} net={null} onAdd={() => {}} />);
+  expect(screen.getByRole("status").textContent?.trim()).toBe("Connect to the network to add a wallet. Its address is made for the network it is saved on.");
+  const buttons = screen.getAllByRole<HTMLButtonElement>("button", { name: /Add the next address/ });
+  expect(buttons).toHaveLength(2);
+  for (const button of buttons) expect(button.disabled).toBe(true);
+});
+
+test("a phrase at the last index offers no next address and says so", () => {
+  render(<AccountsPage wallets={[{ id: "last", name: "Last", kind: "phrase", address: "dLastAddress", index: MAX_INDEX, firstAddress: "dFirstAddress", createdAt: "2026-01-01" }]} hideBalances={false} net={net} onAdd={() => {}} />);
+  const last = within(screen.getByRole("region", { name: "Last's recovery phrase" }));
+  expect(last.queryByRole("button", { name: /Add the next address/ })).toBeNull();
+  expect(last.getByText("This phrase has no next address: index 2147483647 is the last one.")).toBeTruthy();
+});
+
+test("with no phrase wallet the page renders nothing", () => {
+  const { container } = render(<AccountsPage wallets={profileWallets.filter(wallet => wallet.kind === "watch")} hideBalances={false} net={net} onAdd={() => {}} />);
+  expect(container.innerHTML).toBe("");
+});

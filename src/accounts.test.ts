@@ -1,0 +1,36 @@
+import { expect, test } from "vitest";
+import { firstAddressOf, phraseGroups } from "./accounts";
+import { MAX_INDEX, type WalletReference } from "./storage";
+
+const at = (id: string, index: number | undefined, address: string, firstAddress?: string): WalletReference =>
+  ({ id, name: id, kind: "phrase", address, createdAt: "2026-01-01", ...(index === undefined ? {} : { index }), ...(firstAddress ? { firstAddress } : {}) });
+const tracked: WalletReference = { id: "tracked", name: "Tracked", kind: "watch", address: "dTracked", createdAt: "2026-01-01" };
+
+test("groups phrase wallets by first address, lowest index first, without tracked addresses", () => {
+  const groups = phraseGroups([at("third", 3, "dThird", "dFirst"), tracked, at("first", 0, "dFirst"), at("other", undefined, "dOther"), at("fifth", 5, "dFifth", "dFirst")]);
+  expect(groups.map(group => [group.firstAddress, group.wallets.map(wallet => wallet.id), group.nextIndex])).toEqual([["dFirst", ["first", "third", "fifth"], 6], ["dOther", ["other"], 1]]);
+});
+
+test("a wallet saved without an index is at index 0, as signing reads it, and is its own first address", () => {
+  expect(firstAddressOf(at("bare", undefined, "dBare"))).toBe("dBare");
+  expect(firstAddressOf(at("next", 1, "dNext", "dBare"))).toBe("dBare");
+  expect(firstAddressOf(tracked)).toBeNull();
+});
+
+test("a wallet above index 0 saved without a first address stands alone", () => {
+  expect(phraseGroups([at("a", 2, "dA"), at("b", 5, "dB")]).map(group => [group.firstAddress, group.wallets.map(wallet => wallet.id), group.nextIndex])).toEqual([[null, ["a"], 3], [null, ["b"], 6]]);
+});
+
+test("the wallets of one phrase are grouped without the one at index 0, and the next index follows the highest", () => {
+  // Imports at 0 and 5: indices 1 to 4 are not offered; the next address is 6.
+  expect(phraseGroups([at("five", 5, "dFive", "dGone")]).map(group => [group.firstAddress, group.nextIndex])).toEqual([["dGone", 6]]);
+});
+
+test("a phrase at the last index has no next address", () => {
+  expect(phraseGroups([at("last", MAX_INDEX, "dLast", "dFirst")])[0].nextIndex).toBeNull();
+  expect(phraseGroups([at("before", MAX_INDEX - 1, "dBefore", "dFirst")])[0].nextIndex).toBe(MAX_INDEX);
+});
+
+test("a profile without a phrase wallet has no group", () => {
+  expect(phraseGroups([tracked])).toEqual([]);
+});

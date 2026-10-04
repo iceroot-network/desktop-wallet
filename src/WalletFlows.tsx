@@ -17,7 +17,11 @@ export type WalletAction =
   | { kind: "removeContact"; contact: Contact }
   | { kind: "reset" };
 export type WalletChange =
-  | { kind: "addWallet"; wallet: WalletReference }
+  /**
+   * `linked`: a wallet above index 0 saved without a first address, whose phrase was just checked
+   * against it: it takes the new wallet's first address (AccountsPage.tsx).
+   */
+  | { kind: "addWallet"; wallet: WalletReference; linked?: string }
   | { kind: "saveContact"; contact: Contact }
   | { kind: "renameWallet"; id: string; name: string }
   | { kind: "removeWallet" | "removeContact"; id: string }

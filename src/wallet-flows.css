@@ -66,6 +66,20 @@
 .flow-facts dd { min-width: 0; margin: 0; text-align: right; overflow-wrap: anywhere; }
 .flow-facts dd small { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
 
+/* The Accounts page: recovery-phrase wallets by phrase. Each wallet's name and full address sit on
+   lines of their own beside its address index. */
+.accounts-page { display: grid; gap: 18px; }
+.accounts-group > .panel-head { flex-wrap: wrap; }
+.accounts-group > .flow-facts, .accounts-group > .flow-note { margin-inline: 26px; }
+.accounts-group > .flow-facts { margin-top: 0; margin-bottom: 14px; }
+.accounts-group > :last-child { margin-bottom: 22px; }
+.accounts-facts dd > strong, .accounts-facts dd > code { display: block; }
+.accounts-facts dd > code { margin-top: 4px; }
+.accounts-explainer { margin: 0; }
+@media (max-width: 600px) {
+  .accounts-group > .flow-facts, .accounts-group > .flow-note { margin-inline: 18px; }
+}
+
 /* Recovery phrase, shown once to be written down. */
 .phrase-words { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px 16px; margin: 0; padding-left: 28px; }
 .phrase-words li { font-size: 13px; }
