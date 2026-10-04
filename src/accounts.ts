@@ -24,6 +24,27 @@ export function firstAddressOf(wallet: WalletReference): string | null {
   return indexOf(wallet) === 0 ? wallet.address : wallet.firstAddress ?? null;
 }
 
+/** A phrase wallet above index 0 saved without a first address: nothing public tells its phrase. */
+function unlinked(wallet: WalletReference): boolean {
+  return wallet.kind === "phrase" && indexOf(wallet) > 0 && wallet.firstAddress === undefined;
+}
+
+/**
+ * Whether adding a phrase's next address passes over `address`, an address of that phrase, because
+ * the profile's `wallets` hold it already; then the ids of the wallets it links, otherwise null.
+ * It is passed over only when every wallet holding it is one of:
+ * - a phrase wallet above index 0 saved without a first address: it has this address, so it is
+ *   this phrase's, and it takes the phrase's first address when the new wallet is saved;
+ * - a tracked address, which is left as it is.
+ * An address no wallet holds is the one to add; one any other wallet holds is not passed over, and
+ * the save refuses it as an address the profile already holds.
+ */
+export function passOver(wallets: readonly WalletReference[], address: string): string[] | null {
+  const holders = wallets.filter(wallet => wallet.address === address);
+  if (!holders.length || !holders.every(wallet => wallet.kind === "watch" || unlinked(wallet))) return null;
+  return holders.filter(unlinked).map(wallet => wallet.id);
+}
+
 /**
  * The profile's phrase wallets by phrase, in the order each phrase first appears. A tracked
  * address has no phrase and is left out; a wallet above index 0 saved without a first address

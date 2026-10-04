@@ -5,10 +5,10 @@ import { ArrowRight, Check, Plus, WifiOff } from "lucide-react";
 import type { Network } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
 import { errorText } from "./network";
-import { accountFor, lockCount, openNextAddress, phraseProblem, releaseWallet } from "./keys";
+import { accountFor, lockCount, openNewWallet, openNextAddress, phraseProblem, releaseWallet } from "./keys";
 import { useOnLock } from "./onLock";
-import { indexOf, phraseGroups, type PhraseGroup } from "./accounts";
-import type { WalletReference } from "./storage";
+import { indexOf, passOver, phraseGroups, type PhraseGroup } from "./accounts";
+import { MAX_INDEX, type WalletReference } from "./storage";
 import type { WalletChange } from "./WalletFlows";
 import "./wallet-flows.css";
 
@@ -16,6 +16,7 @@ import "./wallet-flows.css";
 const HIDDEN_ADDRESS = "••••••••••••";
 /** The longest wallet name the metadata file accepts, in characters (storage.ts). */
 const MAX_NAME_CHARS = 80;
+const LAST_INDEX_NOTE = "This phrase has no next address: index 2147483647 is the last one.";
 
 /**
  * The profile's recovery-phrase wallets by phrase and address index, with their full addresses,
@@ -51,7 +52,7 @@ function PhraseGroupPanel({ group, hideBalances, canAdd, onAdd }: { group: Phras
     </div>)}</dl>
     {group.firstAddress === null && <p className="flow-note">Saved before addresses were grouped by phrase. Adding its next address groups it.</p>}
     {group.wallets.length === 1 && <p className="flow-note">This phrase has one address here so far.</p>}
-    {group.nextIndex === null && <p className="flow-note">This phrase has no next address: index 2147483647 is the last one.</p>}
+    {group.nextIndex === null && <p className="flow-note">{LAST_INDEX_NOTE}</p>}
   </section>;
 }
 
@@ -61,8 +62,11 @@ function defaultName(name: string, index: number): string {
   return `${[...name].slice(0, MAX_NAME_CHARS - suffix.length).join("")}${suffix}`;
 }
 
-/** The key the check opened: the new wallet's id and public fields, and the lock count when it opened. */
-type Opened = { readonly id: string; readonly address: string; readonly publicKey: string; readonly firstAddress: string; readonly locks: number };
+/**
+ * The key the check opened: the new wallet's id, address index and public fields, the wallets it
+ * links when saved, and the lock count when it opened.
+ */
+type Opened = { readonly id: string; readonly index: number; readonly address: string; readonly publicKey: string; readonly firstAddress: string; readonly linked: readonly string[]; readonly locks: number };
 
 /** Whether the key the check opened is still open: no lock released it since (keys.ts, `lockCount`). */
 function stillOpen(opened: Opened | null): opened is Opened {
@@ -70,22 +74,52 @@ function stillOpen(opened: Opened | null): opened is Opened {
 }
 
 /**
+ * Opens, as the key of `id`, the first address of the group's phrase from `index` on that the
+ * profile's `wallets` do not hold. The phrase must first give the group's saved addresses (keys.ts,
+ * `openNextAddress`). Each address the profile holds as a tracked address or as a wallet saved
+ * without a first address is passed over (accounts.ts, `passOver`), and the next index opens under
+ * the same id, which releases the key before it. The wallets to link are the group's own wallet
+ * when it has no first address, and those passed over. Throws the last-index note when the last
+ * index is passed over too; the caller then releases `id`.
+ */
+function openFreeAddress(net: Network, id: string, phrase: string, group: PhraseGroup, wallets: readonly WalletReference[], index: number): Omit<Opened, "locks"> {
+  const reference = group.wallets[0];
+  const linked = group.firstAddress === null ? [reference.id] : [];
+  const proven = openNextAddress(net, id, phrase, { index: indexOf(reference), address: reference.address, firstAddress: group.firstAddress }, index);
+  let account = proven.account;
+  let at = index;
+  // Each pass needs a wallet holding the address, and each index has its own address: the loop
+  // ends within one pass per wallet of the profile.
+  for (let passed = passOver(wallets, account.address); passed; passed = passOver(wallets, account.address)) {
+    linked.push(...passed);
+    if (at === MAX_INDEX) throw new Error(LAST_INDEX_NOTE);
+    at += 1;
+    account = openNewWallet(net, id, phrase, { index: at });
+  }
+  return { id, index: at, address: account.address, publicKey: account.publicKey, firstAddress: proven.firstAddress, linked };
+}
+
+/**
  * The next address of one phrase: Recovery phrase, Review, Result.
  *
  * The phrase must give the group's lowest-index saved address, and the group's first address when
  * it is known, before the next key is derived (keys.ts, `openNextAddress`); it is cleared as soon
- * as it has, before the review shows. The key the check opened is held under the new wallet's id
- * while the address is reviewed, and released on Back, on exit, on unmount and when saving fails.
- * A lock releases it too, and then nothing is saved and the phrase is asked again. Once saved, the
- * wallet is open for the session, as after an import. Only public fields are saved; a reference
- * wallet saved without a first address is named in `linked`, so it takes the one the phrase gave.
+ * as it has, before the review shows. An address the profile already holds as a tracked address or
+ * as a wallet saved without a first address is passed over for the one after it
+ * (`openFreeAddress`). The key the check opened is held under the new wallet's id while the
+ * address is reviewed, and released on Back, on exit, on unmount and when saving fails. A lock
+ * releases it too, and then nothing is saved and the phrase is asked again. Once saved, the wallet
+ * is open for the session, as after an import. Only public fields are saved; the wallets saved
+ * without a first address that the phrase gives are named in `linked`, in the same change, so
+ * they take the one the phrase gave only when the new wallet is saved.
  */
-export function AddAddressFlow({ group, net, hideBalances, onSave, onExit }: { group: PhraseGroup; net: Network | null; hideBalances: boolean; onSave: (change: WalletChange) => Promise<void>; onExit: () => void }) {
+export function AddAddressFlow({ group, wallets, net, hideBalances, onSave, onExit }: { group: PhraseGroup; wallets: readonly WalletReference[]; net: Network | null; hideBalances: boolean; onSave: (change: WalletChange) => Promise<void>; onExit: () => void }) {
   const reference = group.wallets[0];
   const index = group.nextIndex;
   const [phrase, setPhrase] = useState("");
   const [opened, setOpened] = useState<Opened | null>(null);
-  const [name, setName] = useState(() => index === null ? "" : defaultName(reference.name, index));
+  // The name typed for the new wallet; until one is, its reference wallet's name and its index.
+  const [name, setName] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -107,9 +141,10 @@ export function AddAddressFlow({ group, net, hideBalances, onSave, onExit }: { g
     const id = crypto.randomUUID();
     let next: Opened;
     try {
-      const { account, firstAddress } = openNextAddress(net, id, phrase, { index: indexOf(reference), address: reference.address, firstAddress: group.firstAddress }, index);
-      next = { id, address: account.address, publicKey: account.publicKey, firstAddress, locks: lockCount() };
+      next = { ...openFreeAddress(net, id, phrase, group, wallets, index), locks: lockCount() };
     } catch (reason) {
+      // A key the check opened before it failed is not kept.
+      releaseWallet(id);
       setError(errorText(reason, "The wallet could not be opened"));
       return;
     }
@@ -121,16 +156,18 @@ export function AddAddressFlow({ group, net, hideBalances, onSave, onExit }: { g
   }
   function back() { release(); setOpened(null); setError(""); }
   function exit() { release(); onExit(); }
+  /** The name the new wallet is saved with: the one typed, or its reference wallet's name and its index. */
+  const nameOf = (key: Opened) => name ?? defaultName(reference.name, key.index);
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (busy || !opened || index === null || !name.trim()) return;
+    if (busy || !opened || !nameOf(opened).trim()) return;
     setError("");
     // A lock since the check released the key: nothing is saved, and the phrase is asked again.
     if (!stillOpen(opened)) { back(); return; }
     setBusy(true);
     try {
-      await onSave({ kind: "addWallet", wallet: { id: opened.id, name: name.trim(), kind: "phrase", address: opened.address, publicKey: opened.publicKey, index, firstAddress: opened.firstAddress, createdAt: new Date().toISOString() },
-        ...(group.firstAddress === null ? { linked: reference.id } : {}) });
+      await onSave({ kind: "addWallet", wallet: { id: opened.id, name: nameOf(opened).trim(), kind: "phrase", address: opened.address, publicKey: opened.publicKey, index: opened.index, firstAddress: opened.firstAddress, createdAt: new Date().toISOString() },
+        ...(opened.linked.length ? { linked: opened.linked } : {}) });
       // Saved: the key is the wallet's now, open for the session.
       pending.current = null;
       setDone(true);
@@ -150,14 +187,14 @@ export function AddAddressFlow({ group, net, hideBalances, onSave, onExit }: { g
     onStep={busy || done ? undefined : next => { if (next === 0) back(); }} onExit={busy ? undefined : exit} exitLabel={done ? "Close" : "Cancel"} outcome={done ? "success" : undefined}>
     {done ? <div className="flow-result" role="status"><span className="flow-result-icon"><Check size={32} /></span><h3>Wallet ready.</h3>{stillOpen(opened) && <p>The wallet is open for this session. Next time, enter its recovery phrase when you sign.</p>}<div className="flow-actions"><button className="button button-primary" onClick={onExit}>Done <ArrowRight size={16} /></button></div></div>
     : reviewing && opened ? <form className="flow-form" onSubmit={save}>
-      <p className="flow-intro">{`This is address ${index} of the same phrase. Name it, then save it to this profile.`}</p>
+      <p className="flow-intro">{`This is address ${opened.index} of the same phrase. Name it, then save it to this profile.`}</p>
       <dl className="flow-facts">
-        <div><dt>Address index</dt><dd>{index}</dd></div>
+        <div><dt>Address index</dt><dd>{opened.index}</dd></div>
         <div><dt>Address</dt><dd><code>{hideBalances ? HIDDEN_ADDRESS : opened.address}</code></dd></div>
       </dl>
-      <label className="field"><span>Wallet name</span><input required maxLength={MAX_NAME_CHARS} value={name} disabled={busy} onChange={event => setName(event.target.value)} /></label>
+      <label className="field"><span>Wallet name</span><input required maxLength={MAX_NAME_CHARS} value={nameOf(opened)} disabled={busy} onChange={event => setName(event.target.value)} /></label>
       {error && <p className="flow-error" role="alert">{error}</p>}
-      <div className="flow-actions"><button type="button" className="button button-ghost" disabled={busy} onClick={back}>Back</button><button type="submit" className="button button-primary" disabled={busy || !name.trim()}>{busy ? "Saving…" : "Save address"}<ArrowRight size={16} /></button></div>
+      <div className="flow-actions"><button type="button" className="button button-ghost" disabled={busy} onClick={back}>Back</button><button type="submit" className="button button-primary" disabled={busy || !nameOf(opened).trim()}>{busy ? "Saving…" : "Save address"}<ArrowRight size={16} /></button></div>
     </form>
     : <form className="flow-form" onSubmit={check}>
       <p className="flow-intro">{`Enter the recovery phrase of ${reference.name}. It must give ${reference.name}'s address before address ${index} is made, and it is not kept.`}</p>

@@ -18,10 +18,11 @@ export type WalletAction =
   | { kind: "reset" };
 export type WalletChange =
   /**
-   * `linked`: a wallet above index 0 saved without a first address, whose phrase was just checked
-   * against it: it takes the new wallet's first address (AccountsPage.tsx).
+   * `linked`: wallets above index 0 saved without a first address that the phrase just checked
+   * gives: the wallet it was checked against, and any whose address it passed over. Each takes the
+   * new wallet's first address (AccountsPage.tsx).
    */
-  | { kind: "addWallet"; wallet: WalletReference; linked?: string }
+  | { kind: "addWallet"; wallet: WalletReference; linked?: readonly string[] }
   | { kind: "saveContact"; contact: Contact }
   | { kind: "renameWallet"; id: string; name: string }
   | { kind: "removeWallet" | "removeContact"; id: string }

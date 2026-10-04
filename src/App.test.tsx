@@ -943,9 +943,14 @@ function keyOf(phrase: string, index: number): { address: string; publicKey: str
   return { address, publicKey };
 }
 
+/** Loads one profile holding `wallets`, with Main selected. */
+function loadProfileWallets(wallets: object[]) {
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "main", wallets, contacts: [] }] });
+}
+
 /** Loads one profile whose only wallet is Main, a recovery-phrase wallet at `index` of `phrase` saved without a first address. */
 function loadPhraseProfile(phrase: string, index: number) {
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "main", wallets: [{ id: "main", name: "Main", kind: "phrase", ...keyOf(phrase, index), index, createdAt: "2026-01-01" }], contacts: [] }] });
+  loadProfileWallets([{ id: "main", name: "Main", kind: "phrase", ...keyOf(phrase, index), index, createdAt: "2026-01-01" }]);
 }
 
 /**
@@ -1009,6 +1014,44 @@ test("an address added on Accounts is saved with its first address, and links th
   const linked = within(await screen.findByRole("region", { name: "Main's recovery phrase" }));
   expect(Array.from(linked.getAllByText(/^Address index \d+$/), term => term.textContent)).toEqual(["Address index 2", "Address index 3"]);
   expect(linked.queryByText("Saved before addresses were grouped by phrase. Adding its next address groups it.")).toBeNull();
+});
+
+test("an address added on Accounts passes over the addresses the profile holds, and links their wallets only when it is saved", async () => {
+  const phrase = Mnemonic.generate();
+  const createdAt = "2026-01-01";
+  // Index 1 was saved before wallets kept their phrase's first address; index 2 is tracked.
+  const tracked = { id: "tracked", name: "Tracked", kind: "watch", address: keyOf(phrase, 2).address, createdAt };
+  loadProfileWallets([{ id: "main", name: "Main", kind: "phrase", ...keyOf(phrase, 0), index: 0, createdAt }, { id: "one", name: "One", kind: "phrase", ...keyOf(phrase, 1), index: 1, createdAt }, tracked]);
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  await checkNextAddress(phrase);
+  await screen.findByRole("button", { name: /Save address/ });
+  expect(screen.getByText(keyOf(phrase, 3).address)).toBeTruthy();
+
+  // Leaving before Save saves nothing: no new wallet, and One keeps no first address.
+  fireEvent.click(screen.getByRole("button", { name: /Cancel/ }));
+  const savedWallets = () => mocks.save.mock.calls.flatMap(([state]) => state.userProfiles.flatMap((profile: { wallets: { index?: number; firstAddress?: string }[] }) => profile.wallets));
+  expect(savedWallets().filter(wallet => wallet.index === 3 || wallet.firstAddress !== undefined)).toEqual([]);
+
+  const group = within(await screen.findByRole("region", { name: "Main's recovery phrase" }));
+  fireEvent.click(group.getByRole("button", { name: /Add the next address/ }));
+  enterPhrase(phrase);
+  fireEvent.click(await screen.findByRole("button", { name: /Save address/ }));
+  await screen.findByText("Wallet ready.");
+  const firstAddress = keyOf(phrase, 0).address;
+  const state = mocks.save.mock.calls.at(-1)![0];
+  const [main, one, kept, next] = state.userProfiles[0].wallets;
+  expect(main).not.toHaveProperty("firstAddress");
+  expect(one).toMatchObject({ id: "one", index: 1, firstAddress });
+  expect(kept).toEqual(tracked);
+  expect(next).toMatchObject({ name: "Main 3", kind: "phrase", ...keyOf(phrase, 3), index: 3, firstAddress });
+  const storage = await vi.importActual<typeof import("./storage")>("./storage");
+  try { await storage.saveAppState(state); } finally { window.localStorage.clear(); }
+
+  // Back on the page, one phrase holds indices 0, 1 and 3, and the tracked address is not listed.
+  fireEvent.click(screen.getByRole("button", { name: /Done/ }));
+  const linked = within(await screen.findByRole("region", { name: "Main's recovery phrase" }));
+  expect(Array.from(linked.getAllByText(/^Address index \d+$/), term => term.textContent)).toEqual(["Address index 0", "Address index 1", "Address index 3"]);
+  expect(screen.queryByRole("region", { name: "One's recovery phrase" })).toBeNull();
 });
 
 test("even in dev mode the sidebar has no Security section and no risk legend", async () => {

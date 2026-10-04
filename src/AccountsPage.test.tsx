@@ -30,13 +30,30 @@ function savedWallet(index: number, linked = true): { phrase: string; wallet: Wa
   return { phrase, wallet, group: phraseGroups([wallet])[0] };
 }
 
+/** A wallet at `index` of `phrase` saved without a first address, as wallets were before they kept one. */
+function unlinkedAt(phrase: string, index: number, id: string): WalletReference {
+  const derived = deriveAccount(net, phrase, { index });
+  const wallet: WalletReference = { id, name: id, kind: "phrase", address: derived.address, publicKey: derived.publicKey, index, createdAt: "2026-01-01" };
+  derived.release();
+  return wallet;
+}
+
+/** A tracked address: the address at `index` of `phrase`, without its key. */
+function trackedAt(phrase: string, index: number, id: string): WalletReference {
+  const derived = deriveAccount(net, phrase, { index });
+  const wallet: WalletReference = { id, name: id, kind: "watch", address: derived.address, createdAt: "2026-01-01" };
+  derived.release();
+  return wallet;
+}
+
 /** Two words of `phrase` in order: text that holds them holds the phrase. */
 const wordsOf = (phrase: string) => phrase.split(" ").slice(0, 2).join(" ");
 
-function renderFlow(group: PhraseGroup, options: { onSave?: (change: WalletChange) => Promise<void>; hideBalances?: boolean; net?: Network | null } = {}) {
+/** Renders the flow for `group`, in a profile that holds `wallets` (the group's own by default). */
+function renderFlow(group: PhraseGroup, options: { onSave?: (change: WalletChange) => Promise<void>; hideBalances?: boolean; net?: Network | null; wallets?: readonly WalletReference[] } = {}) {
   const onSave = vi.fn(options.onSave ?? (async (_change: WalletChange) => {}));
   const onExit = vi.fn();
-  const flow = (current: Network | null) => <AddAddressFlow group={group} net={current} hideBalances={options.hideBalances ?? false} onSave={onSave} onExit={onExit} />;
+  const flow = (current: Network | null) => <AddAddressFlow group={group} wallets={options.wallets ?? group.wallets} net={current} hideBalances={options.hideBalances ?? false} onSave={onSave} onExit={onExit} />;
   const view = render(flow(options.net === undefined ? net : options.net));
   return { onSave, onExit, rerender: (current: Network | null) => view.rerender(flow(current)), unmount: view.unmount };
 }
@@ -136,7 +153,87 @@ test("from a wallet above index 0 saved without a first address, the new address
   await screen.findByText("Wallet ready.");
   const change = savedChange(onSave);
   expect(change.wallet).toMatchObject({ name: "Main 3", index: 3, firstAddress: phraseFirstAddress(net, phrase) });
-  expect(change.linked).toBe("main");
+  expect(change.linked).toEqual(["main"]);
+});
+
+test("a wallet saved without a first address at the next index is linked, and the review offers the index after it", async () => {
+  const { phrase, wallet } = savedWallet(0);
+  const wallets = [wallet, unlinkedAt(phrase, 1, "sibling")];
+  const imported = net.keys.fromPhrase(phrase, { account: 0, index: 2 });
+  const { onSave } = renderFlow(phraseGroups(wallets)[0], { wallets });
+  check(phrase);
+  await screen.findByText(imported.address);
+  expect(screen.getByText("This is address 2 of the same phrase. Name it, then save it to this profile.")).toBeTruthy();
+  expect(screen.getByLabelText<HTMLInputElement>("Wallet name").value).toBe("Main 2");
+  expect(onSave).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
+  await screen.findByText("Wallet ready.");
+  // The link is saved with the new wallet, in the same change, and opens no key of its own.
+  const change = savedChange(onSave);
+  expect(change.wallet).toMatchObject({ name: "Main 2", address: imported.address, publicKey: imported.publicKey, index: 2, firstAddress: wallet.address });
+  expect(change.linked).toEqual(["sibling"]);
+  expect(accountFor(change.wallet.id)?.address).toBe(imported.address);
+  expect(accountFor("sibling")).toBeUndefined();
+  imported.release();
+});
+
+test("a tracked address at the next index is passed over and left as it is", async () => {
+  const { phrase, wallet } = savedWallet(0);
+  const wallets = [wallet, trackedAt(phrase, 1, "tracked")];
+  const imported = net.keys.fromPhrase(phrase, { account: 0, index: 2 });
+  const { onSave } = renderFlow(phraseGroups(wallets)[0], { wallets });
+  check(phrase);
+  await screen.findByText(imported.address);
+  expect(screen.getByText("This is address 2 of the same phrase. Name it, then save it to this profile.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
+  await screen.findByText("Wallet ready.");
+  const change = savedChange(onSave);
+  expect(change.wallet).toMatchObject({ address: imported.address, index: 2 });
+  // The change holds the new wallet alone: the tracked address is not touched.
+  expect(Object.keys(change).sort()).toEqual(["kind", "wallet"]);
+  imported.release();
+});
+
+test("a run of held addresses is passed over up to the first free index, linking each wallet saved without a first address", async () => {
+  const { phrase, wallet } = savedWallet(0);
+  const wallets = [wallet, unlinkedAt(phrase, 1, "one"), trackedAt(phrase, 2, "two"), unlinkedAt(phrase, 3, "three")];
+  const imported = net.keys.fromPhrase(phrase, { account: 0, index: 4 });
+  const { onSave } = renderFlow(phraseGroups(wallets)[0], { wallets });
+  check(phrase);
+  await screen.findByText(imported.address);
+  expect(screen.getByText("This is address 4 of the same phrase. Name it, then save it to this profile.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
+  await screen.findByText("Wallet ready.");
+  const change = savedChange(onSave);
+  expect(change.wallet).toMatchObject({ address: imported.address, index: 4, firstAddress: wallet.address });
+  expect(change.linked).toEqual(["one", "three"]);
+  imported.release();
+});
+
+test("leaving before Save saves and links nothing, and keeps no key open", async () => {
+  const { phrase, wallet } = savedWallet(0);
+  const wallets = [wallet, unlinkedAt(phrase, 1, "sibling")];
+  const { onSave, onExit } = renderFlow(phraseGroups(wallets)[0], { wallets });
+  check(phrase);
+  await screen.findByRole("button", { name: /Save address/ });
+  expect(anyOpen()).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: /Cancel/ }));
+  expect(onExit).toHaveBeenCalledOnce();
+  expect(onSave).not.toHaveBeenCalled();
+  expect(anyOpen()).toBe(false);
+});
+
+test("when every index up to the last is held, nothing opens and the flow says the phrase has no next address", async () => {
+  const { phrase, wallet } = savedWallet(MAX_INDEX - 1);
+  const wallets = [wallet, trackedAt(phrase, MAX_INDEX, "tracked")];
+  const group = phraseGroups(wallets)[0];
+  expect(group.nextIndex).toBe(MAX_INDEX);
+  const { onSave } = renderFlow(group, { wallets });
+  check(phrase);
+  await screen.findByText("This phrase has no next address: index 2147483647 is the last one.");
+  expect(onSave).not.toHaveBeenCalled();
+  expect(anyOpen()).toBe(false);
+  expectPhraseStep();
 });
 
 test("a group whose kept first address the phrase does not give saves and opens nothing", async () => {

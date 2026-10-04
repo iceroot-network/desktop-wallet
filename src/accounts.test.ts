@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { firstAddressOf, phraseGroups } from "./accounts";
+import { firstAddressOf, passOver, phraseGroups } from "./accounts";
 import { MAX_INDEX, type WalletReference } from "./storage";
 
 const at = (id: string, index: number | undefined, address: string, firstAddress?: string): WalletReference =>
@@ -33,4 +33,18 @@ test("a phrase at the last index has no next address", () => {
 
 test("a profile without a phrase wallet has no group", () => {
   expect(phraseGroups([tracked])).toEqual([]);
+});
+
+test("the next address passes over a tracked address and a wallet saved without a first address, and links only that wallet", () => {
+  const wallets = [at("first", 0, "dFirst"), at("old", 2, "dOld"), tracked, at("grouped", 3, "dGrouped", "dFirst"), at("bare", undefined, "dBare")];
+  expect(passOver(wallets, "dFree")).toBeNull();
+  expect(passOver(wallets, "dOld")).toEqual(["old"]);
+  expect(passOver(wallets, "dTracked")).toEqual([]);
+  // Any other wallet is never passed over: the save refuses an address the profile holds.
+  expect(passOver(wallets, "dGrouped")).toBeNull();
+  expect(passOver(wallets, "dFirst")).toBeNull();
+  expect(passOver(wallets, "dBare")).toBeNull();
+  // Two wallets with one address are passed over only when each of them can be.
+  expect(passOver([...wallets, { ...tracked, id: "twin", address: "dOld" }], "dOld")).toEqual(["old"]);
+  expect(passOver([...wallets, at("twin", 4, "dOld", "dFirst")], "dOld")).toBeNull();
 });
