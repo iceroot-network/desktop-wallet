@@ -1096,6 +1096,43 @@ test("an address added on Accounts passes over the wallets of its phrase that an
   expect(screen.queryByRole("region", { name: "Main's recovery phrase" })).toBeNull();
 });
 
+const HELD = "This address is already a wallet of this profile.";
+
+/**
+ * Loads Main, at index 0 of a new phrase, with Holder, a phrase wallet whose edited metadata gives
+ * it the address at index 1 of that phrase at `place`; then adds Main's next address and saves it.
+ * The review must offer the held address: it is not passed over.
+ */
+async function saveHeldAddress(place: { index: number; firstAddress?: string }) {
+  const phrase = Mnemonic.generate();
+  const held = keyOf(phrase, 1);
+  loadProfileWallets([{ id: "main", name: "Main", kind: "phrase", ...keyOf(phrase, 0), index: 0, createdAt: "2026-01-01" }, { id: "holder", name: "Holder", kind: "phrase", ...held, ...place, createdAt: "2026-01-01" }]);
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  await checkNextAddress(phrase);
+  await screen.findByRole("button", { name: /Save address/ });
+  expect(screen.getByText("Address", { selector: "dt" }).nextElementSibling?.textContent).toBe(held.address);
+  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
+}
+
+/** Expects the save refused as an address the profile holds: nothing saved at index 1, no key open, the phrase asked again. */
+async function expectHeldRefused() {
+  expect((await screen.findByText(HELD)).getAttribute("role")).toBe("alert");
+  expect(savedIndices()).not.toContain(1);
+  expect(anyOpen()).toBe(false);
+  expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /Check the phrase/ })).toBeTruthy();
+}
+
+test("an address added on Accounts that a wallet grouped under another first address holds is not passed over, and the save refuses it", async () => {
+  await saveHeldAddress({ index: 2, firstAddress: keyOf(Mnemonic.generate(), 0).address });
+  await expectHeldRefused();
+});
+
+test("an address added on Accounts that a wallet at index 0 holds is not passed over, and the save refuses it", async () => {
+  await saveHeldAddress({ index: 0 });
+  await expectHeldRefused();
+});
+
 test("in privacy mode the page hides its addresses, and the add flow's review shows the full address it saves", async () => {
   const phrase = Mnemonic.generate();
   const main = keyOf(phrase, 0);
