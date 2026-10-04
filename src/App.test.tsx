@@ -1384,7 +1384,7 @@ test("a lock as the page goes away leaves the add flow nothing to save: its revi
   expect(anyOpen()).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
   expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
-  expect(screen.getByLabelText(/^Recovery phrase/, { selector: "textarea" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Check the phrase/ })).toBeTruthy();
   expect(screen.queryByText(OPEN_NOTE)).toBeNull();
   expect(savedIndices()).not.toContain(1);
 });
@@ -1409,7 +1409,7 @@ test("a node that comes back serving another chain releases the add flow's key, 
   const banner = (await screen.findByText("The devnet identity changed: the node now serves another chain.")).closest<HTMLElement>("[role=alert]")!;
   expect(anyOpen()).toBe(false);
   expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
-  expect(screen.getByLabelText(/^Recovery phrase/, { selector: "textarea" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Check the phrase/ })).toBeTruthy();
   // Retry connects again, which releases every key once more: the flow stays at its phrase.
   fireEvent.click(within(banner).getByRole("button", { name: "Retry" }));
   await screen.findByRole("button", { name: /Check the phrase/ });

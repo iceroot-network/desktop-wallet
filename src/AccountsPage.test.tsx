@@ -44,6 +44,16 @@ function renderFlow(group: PhraseGroup, options: { onSave?: (change: WalletChang
 /** The phrase field. The step's title labels its section too, so the field is asked for by its element. */
 const phraseField = () => screen.getByLabelText<HTMLTextAreaElement>(/^Recovery phrase/, { selector: "textarea" });
 
+/**
+ * Expects the phrase step, and not the review. A step that folds away keeps its fields in the page
+ * for a moment, hidden from assistive technology, so the phrase field alone cannot tell the steps
+ * apart: the steps' buttons are asked for by role, which leaves the hidden step out.
+ */
+function expectPhraseStep() {
+  expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /Check the phrase/ })).toBeTruthy();
+}
+
 /** Enters `phrase` on the first step and checks it. */
 function check(phrase: string) {
   fireEvent.change(phraseField(), { target: { value: phrase } });
@@ -160,7 +170,7 @@ test("a failed save keeps no open key and returns to the phrase", async () => {
   await screen.findByText("The disk is full.");
   expect(accountFor(savedChange(onSave).wallet.id)).toBeUndefined();
   expect(anyOpen()).toBe(false);
-  expect(phraseField()).toBeTruthy();
+  expectPhraseStep();
 });
 
 test("leaving the flow, or its unmount, releases the key the check opened", async () => {
@@ -190,7 +200,7 @@ test("a lock after the check saves nothing, and a lock while saving never says t
   lockAll();
   fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
   expect(onSave).not.toHaveBeenCalled();
-  expect(phraseField()).toBeTruthy();
+  expectPhraseStep();
   expect(anyOpen()).toBe(false);
   cleanup();
 
