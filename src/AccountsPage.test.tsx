@@ -359,7 +359,7 @@ test("the page lists each phrase's wallets by address index, with name and full 
   const old = within(screen.getByRole("region", { name: "Old's recovery phrase" }));
   expect(old.getByText("Address index 3")).toBeTruthy();
   expect(old.getByText("Saved before addresses were grouped by phrase. Adding its next address groups it.")).toBeTruthy();
-  expect(old.getByText("This phrase has one address here so far.")).toBeTruthy();
+  expect(old.queryByText("This phrase has one address here so far.")).toBeNull();
   expect(screen.getByText("An address index numbers the addresses of one recovery phrase: 0 is its first address, 1 the next one. Each address is its own account, with its own balance.")).toBeTruthy();
   expect(screen.queryByText("dTrackedAddress")).toBeNull();
   expect(screen.queryByText("Tracked")).toBeNull();
@@ -368,6 +368,13 @@ test("the page lists each phrase's wallets by address index, with name and full 
   rerender(<AccountsPage wallets={profileWallets} hideBalances={true} net={net} onAdd={onAdd} />);
   for (const address of ["dMainAddress", "dSecondAddress", "dOldAddress"]) expect(screen.queryByText(address)).toBeNull();
   expect(screen.getAllByText(HIDDEN)).toHaveLength(3);
+});
+
+test("a wallet saved without a first address shows only its own note, and a phrase known by its first address with one address says so", () => {
+  render(<AccountsPage wallets={[{ id: "solo", name: "Solo", kind: "phrase", address: "dSoloAddress", index: 0, createdAt: "2026-01-01" }, { id: "old", name: "Old", kind: "phrase", address: "dOldAddress", index: 3, createdAt: "2026-01-01" }]} hideBalances={false} net={net} onAdd={() => {}} />);
+  const notes = (name: string) => Array.from(screen.getByRole("region", { name: `${name}'s recovery phrase` }).querySelectorAll("p"), note => note.textContent);
+  expect(notes("Old")).toEqual(["Saved before addresses were grouped by phrase. Adding its next address groups it."]);
+  expect(notes("Solo")).toEqual(["This phrase has one address here so far."]);
 });
 
 test("offline, the page says why its add buttons wait for the network", () => {

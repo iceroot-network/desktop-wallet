@@ -51,7 +51,8 @@ function PhraseGroupPanel({ group, hideBalances, canAdd, onAdd }: { group: Phras
       <dd><strong>{wallet.name}</strong><code>{hideBalances ? HIDDEN_ADDRESS : wallet.address}</code></dd>
     </div>)}</dl>
     {group.firstAddress === null && <p className="flow-note">Saved before addresses were grouped by phrase. Adding its next address groups it.</p>}
-    {group.wallets.length === 1 && <p className="flow-note">This phrase has one address here so far.</p>}
+    {/* A wallet saved without a first address may share its phrase with others not grouped with it. */}
+    {group.wallets.length === 1 && group.firstAddress !== null && <p className="flow-note">This phrase has one address here so far.</p>}
     {group.nextIndex === null && <p className="flow-note">{LAST_INDEX_NOTE}</p>}
   </section>;
 }
