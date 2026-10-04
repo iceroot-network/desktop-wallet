@@ -49,6 +49,7 @@ test("imports at an address index and releases the key when saving fails", async
   const { net } = await recordedNetwork();
   const phrase = Mnemonic.generate();
   const expected = net.keys.fromPhrase(phrase, { account: 0, index: 2 });
+  const first = net.keys.fromPhrase(phrase, { account: 0, index: 0 });
   const onSave = vi.fn(async () => { throw new Error("The disk is full."); });
   render(<WalletActionFlow action={{ kind: "setup", initial: "import" }} net={net} onSave={onSave} onExit={() => {}} />);
   fireEvent.change(screen.getByLabelText(/^Wallet name/), { target: { value: "Imported" } });
@@ -57,10 +58,14 @@ test("imports at an address index and releases the key when saving fails", async
   fireEvent.click(screen.getByRole("button", { name: /Save wallet/ }));
   await screen.findByText("The disk is full.");
   const saved = (onSave.mock.calls[0] as unknown as [WalletChange])[0];
-  expect(saved).toMatchObject({ kind: "addWallet", wallet: { kind: "phrase", address: expected.address, publicKey: expected.publicKey, index: 2 } });
-  if (saved.kind === "addWallet") expect(accountFor(saved.wallet.id)).toBeUndefined();
+  // Above index 0 the phrase's first address is kept too, so it joins the other wallets of its phrase.
+  expect(saved).toMatchObject({ kind: "addWallet", wallet: { kind: "phrase", address: expected.address, publicKey: expected.publicKey, index: 2, firstAddress: first.address } });
+  if (saved.kind === "addWallet") {
+    expect(Object.keys(saved.wallet).sort()).toEqual(["address", "createdAt", "firstAddress", "id", "index", "kind", "name", "publicKey"]);
+    expect(accountFor(saved.wallet.id)).toBeUndefined();
+  }
   expect(screen.getByLabelText(/^Recovery phrase/)).toBeTruthy();
-  expected.release();
+  expected.release(); first.release();
 });
 
 test("tracks only an address of the connected network", async () => {

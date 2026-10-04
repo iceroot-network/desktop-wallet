@@ -4,7 +4,7 @@ import { ArrowRight, Check, KeyRound, ScanEye, Trash2, WalletMinimal, WifiOff } 
 import type { Network } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
 import { errorText } from "./network";
-import { newPhrase, openNewWallet, phraseProblem, releaseWallet, watchAddress } from "./keys";
+import { newPhrase, openNewWallet, phraseFirstAddress, phraseProblem, releaseWallet, watchAddress } from "./keys";
 import { useOnLock } from "./onLock";
 import type { Contact, WalletReference } from "./storage";
 import "./wallet-flows.css";
@@ -38,8 +38,8 @@ function confirmPositions(words: number): number[] {
  * Adding a wallet (create, import or watch), contacts, renames and removals.
  *
  * Create and import derive the key with keys.ts, keep it open for the session, and save only the
- * address, its public key and its index: the phrase lives in this component's state until the
- * wallet is saved and is never written anywhere. Every address typed here is checked against the
+ * address, its public key, its index and, above index 0, the phrase's first address: the phrase
+ * lives in this component's state until the wallet is saved and is never written anywhere. Every address typed here is checked against the
  * connected network.
  */
 export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network | null; action: WalletAction; onSave: (change: WalletChange) => Promise<void>; onExit: () => void }) {
@@ -93,8 +93,11 @@ export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network
     }
     // The first open of a new wallet: its address is saved now, and every later open checks
     // against it (keys.ts, `openWallet`). The public key lets drafts be built with no key open.
+    // Above index 0 the phrase's first address is kept too, computed from the phrase, so wallets of
+    // one phrase are known as such (storage.ts, `firstAddress`).
+    const firstAddress = index > 0 ? phraseFirstAddress(connected, phrase) : undefined;
     const account = openNewWallet(connected, id, phrase, { index });
-    return { ...base, kind: "phrase", address: account.address, publicKey: account.publicKey, index };
+    return { ...base, kind: "phrase", address: account.address, publicKey: account.publicKey, index, ...(firstAddress ? { firstAddress } : {}) };
   }
 
   async function save(event?: FormEvent) {
