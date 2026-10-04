@@ -1,7 +1,8 @@
 // End to end on a local devnet, through the wallet's own modules: create a wallet, fund it from a
 // devnet genesis account, send one transfer to two recipients through two contexts (the draft read
 // without a network, as a sandbox page reads it, and on the connection), refuse a draft whose nonce
-// was taken meanwhile, sign in to a website, vote in Diversity mode and check the kept selection.
+// was taken meanwhile, sign in to a website, vote in Diversity mode, read the newest governance
+// events and check the kept selection.
 //
 //   npm run test:devnet
 //
@@ -113,6 +114,16 @@ describe.skipIf(!relay || !funderPassphrase)("the wallet on a local devnet", () 
     expect(voted.state).toBe("confirmed");
     const afterVote = await loadWalletData(net, refs);
     expect(sameVote(afterVote.wallets[0].info.vote, selection.vote)).toBe(true);
+
+    // The newest governance events, a page of each source: votes, validator registrations,
+    // resignations and revokes, and missed slots. A recording keeps these answers in the node's
+    // shape; the vote just sent is listed with its sender's full address.
+    const page = { page: 1, limit: 25 };
+    const votes = await net.transactions.list({ kind: "vote", ...page });
+    expect(votes.items.find(record => record.id === voted.id)?.sender).toBe(wallet.address);
+    await net.transactions.list({ kind: "register-validator", ...page });
+    await net.transactions.list({ kind: "resign-validator", ...page });
+    await net.blocks.missed(page);
 
     // The kept selection, checked against a fresh snapshot, still meets its criteria.
     const kept = readKeptSelection(keepSelection(selection));
