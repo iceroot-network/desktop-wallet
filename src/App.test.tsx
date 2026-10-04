@@ -10,6 +10,7 @@ import { anyOpen, lockAll, openNewWallet } from "./keys";
 import { defaultNetwork } from "./network";
 import { formatAmount, loadWalletData } from "./walletData";
 import { markReminded } from "./NoWallet";
+import { choose, keepSelection } from "./voteModes";
 import { blockEvent, recordedAddresses, recordedNetwork, switchableNetwork } from "./test/replay";
 
 // The app opens its network with openNetwork and keeps its state with storage.ts; both are
@@ -1211,6 +1212,49 @@ test("Governance shows the selected wallet's vote, and offers Voting only to a p
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   fireEvent.click(within(await screen.findByRole("group", { name: "Network" })).getByRole("button", { name: "Governance" }));
   fireEvent.click(await screen.findByRole("button", { name: "Open Voting" }));
+  await screen.findByRole("heading", { name: "Voting", level: 1 });
+});
+
+test("a wallet's Governance tab opens Voting for a wallet from a recovery phrase, and Governance for a tracked one", async () => {
+  loadHeldProfile();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  const openTab = async (wallet: string) => {
+    fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+    fireEvent.click((await screen.findByText(wallet, { selector: ".wallet-card strong" })).closest("button")!);
+    fireEvent.click(within(await screen.findByRole("navigation", { name: "Wallet sections" })).getByRole("button", { name: "Governance" }));
+  };
+
+  await openTab("Main");
+  expect(screen.getByText("Review your vote and your validator actions.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Open Voting" }));
+  await screen.findByRole("heading", { name: "Voting", level: 1 });
+
+  await openTab("Tracked");
+  expect(screen.getByText("Review this wallet's vote. A tracked wallet cannot vote.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Open Voting" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "View governance" }));
+  await screen.findByRole("heading", { name: "Governance", level: 1 });
+});
+
+test("a kept selection with a pick that no longer meets its criteria opens Voting to review a new one", async () => {
+  const [held, tracked] = recordedAddresses();
+  const validators = [...(await loadWalletData(net, [])).validators];
+  const selection = choose(net, VoteSnapshot.fromValidators(net.chain, net.height, validators), held, "diversity", 20, 0);
+  // One pick has resigned since the selection was kept.
+  const gone = selection.entries[0].validator;
+  const later = validators.map(validator => validator.name === gone ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator);
+  votes.readSnapshot.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, later));
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "held",
+    wallets: [{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt: "2026-01-01", selection: keepSelection(selection) }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt: "2026-01-01" }], contacts: [] }] });
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+
+  const banner = within((await screen.findByText("Your vote has not changed.")).closest<HTMLElement>("[role=note]")!);
+  expect(banner.getByText(new RegExp(`^Main: ${gone}: `))).toBeTruthy();
+  fireEvent.click(banner.getByRole("button", { name: "Review a new selection" }));
   await screen.findByRole("heading", { name: "Voting", level: 1 });
 });
 
