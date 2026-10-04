@@ -1180,7 +1180,7 @@ test("a wallet from a recovery phrase brings Voting into the Governance group, w
     const items = (name: string) => group(name).getAllByRole("button").map(button => button.getAttribute("aria-label"));
     await screen.findByRole("group", { name: "Governance" });
     expect(items("Operations")).toEqual(["Send", "Receive", "Contacts", "Account link"]);
-    expect(items("Governance")).toEqual(["Voting", "Governance"]);
+    expect(items("Governance")).toEqual(["Voting", "Validators"]);
     expect(group("Governance").getByRole("button", { name: "Voting" }).getAttribute("aria-disabled")).toBeNull();
     // The group's name is a label, like the other groups' names: no button and no focus stop.
     for (const name of ["Operations", "Governance"]) {
@@ -1192,27 +1192,32 @@ test("a wallet from a recovery phrase brings Voting into the Governance group, w
     expect(screen.getByRole("switch", { name: "Dev mode" }).getAttribute("aria-checked")).toBe("true");
     expect(group("Wallet").getByRole("button", { name: "Multisig" }).getAttribute("aria-disabled")).toBe("true");
     expect(items("Operations")).toEqual(["Send", "Receive", "Contacts", "Account link"]);
-    expect(items("Governance")).toEqual(["Voting", "Governance"]);
+    expect(items("Governance")).toEqual(["Voting", "Validators"]);
     expect(items("Network")).toEqual(["Peers"]);
     expect(screen.queryByRole("button", { name: "Staking" })).toBeNull();
   } finally { window.localStorage.clear(); markReminded(); }
 });
 
-test("Governance lists the validators and offers no vote or validator action", async () => {
+test("Validators lists the validators and offers no vote or validator action", async () => {
   loadHeldProfile();
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  fireEvent.click(within(await screen.findByRole("group", { name: "Governance" })).getByRole("button", { name: "Governance" }));
-  await screen.findByRole("heading", { name: "Validators" });
+  fireEvent.click(within(await screen.findByRole("group", { name: "Governance" })).getByRole("button", { name: "Validators" }));
+  await screen.findByRole("heading", { name: "Validators", level: 2 });
+  expect(screen.getByRole("heading", { name: "Validators", level: 1 })).toBeTruthy();
+  expect(screen.getByText("Follow the validators and their recent events on the network.")).toBeTruthy();
+  expect(document.querySelector(".breadcrumb")?.lastElementChild?.textContent).toBe("Validators");
+  // No button names the page Governance any more; only the sidebar group keeps that word.
+  expect(screen.queryByRole("button", { name: "Governance" })).toBeNull();
   for (const name of [/^Choose a vote$/, /^Register as a validator$/, /^Resign for/, /^Revoke the resignation$/]) expect(screen.queryByRole("button", { name })).toBeNull();
 });
 
-test("Governance shows the selected wallet's vote, and offers Voting only to a profile that can sign", async () => {
+test("Validators shows the selected wallet's vote, and offers Voting only to a profile that can sign", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  fireEvent.click(within(await screen.findByRole("group", { name: "Governance" })).getByRole("button", { name: "Governance" }));
+  fireEvent.click(within(await screen.findByRole("group", { name: "Governance" })).getByRole("button", { name: "Validators" }));
   // The tracked address alone: its vote, and no way to Voting.
   const tracked = within((await screen.findByRole("heading", { name: "Your vote" })).closest("section")!);
   expect(tracked.getAllByRole("listitem").length).toBeGreaterThan(0);
@@ -1222,12 +1227,20 @@ test("Governance shows the selected wallet's vote, and offers Voting only to a p
   loadHeldProfile();
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  fireEvent.click(within(await screen.findByRole("group", { name: "Governance" })).getByRole("button", { name: "Governance" }));
+  fireEvent.click(within(await screen.findByRole("group", { name: "Governance" })).getByRole("button", { name: "Validators" }));
   fireEvent.click(await screen.findByRole("button", { name: "Open Voting" }));
   await screen.findByRole("heading", { name: "Voting", level: 1 });
 });
 
-test("a wallet's Governance tab opens Voting for a wallet from a recovery phrase, and Governance for a tracked one", async () => {
+test("the overview's Validators and your vote opens Validators", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Validators and your vote" }));
+  await screen.findByRole("heading", { name: "Validators", level: 1 });
+});
+
+test("a wallet's Governance tab opens Voting for a wallet from a recovery phrase, and Validators for a tracked one", async () => {
   loadHeldProfile();
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
@@ -1246,8 +1259,9 @@ test("a wallet's Governance tab opens Voting for a wallet from a recovery phrase
   await openTab("Tracked");
   expect(screen.getByText("Review this wallet's vote. A tracked wallet cannot vote.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Open Voting" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "View governance" }));
-  await screen.findByRole("heading", { name: "Governance", level: 1 });
+  expect(screen.getByText("Validators", { selector: ".wallet-tab-empty strong" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "View Validators" }));
+  await screen.findByRole("heading", { name: "Validators", level: 1 });
 });
 
 /**
@@ -1604,7 +1618,7 @@ test("with no key open, the lock leaves read-only pages where they are and says 
     render(<App />);
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
     const nav = within(await screen.findByRole("navigation", { name: "Main navigation" }));
-    for (const name of ["Wallets", "Activity", "Contacts", "Governance", "Settings"]) {
+    for (const name of ["Wallets", "Activity", "Contacts", "Validators", "Settings"]) {
       fireEvent.click(name === "Settings" ? screen.getByRole("button", { name }) : nav.getByRole("button", { name }));
       await screen.findByRole("heading", { name, level: 1 });
       await idleUntilLocked();
