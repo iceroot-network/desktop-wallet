@@ -1393,9 +1393,11 @@ test("a node that comes back serving another chain releases the add flow's key, 
   const { net: live, node } = await switchableNetwork();
   let report: ((event: WatchEvent) => void) | undefined;
   vi.spyOn(live, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  // The connect after the Retry opens a new connection to the pinned chain.
+  const { net: pinned } = await recordedNetwork();
   const phrase = Mnemonic.generate();
   loadPhraseProfile(phrase, 0);
-  mocks.open.mockResolvedValue({ net: live, nethash: live.chain.nethash });
+  mocks.open.mockResolvedValueOnce({ net: live, nethash: live.chain.nethash }).mockResolvedValue({ net: pinned, nethash: pinned.chain.nethash });
   await checkNextAddress(phrase);
   await screen.findByRole("button", { name: /Save address/ });
   await vi.waitFor(() => expect(report).toBeDefined());
@@ -1410,10 +1412,15 @@ test("a node that comes back serving another chain releases the add flow's key, 
   expect(anyOpen()).toBe(false);
   expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
   expect(screen.getByRole("button", { name: /Check the phrase/ })).toBeTruthy();
-  // Retry connects again, which releases every key once more: the flow stays at its phrase.
+  // Retry connects again. Once that connect is done, the flow is still open at its phrase, with
+  // no key open and nothing saved.
   fireEvent.click(within(banner).getByRole("button", { name: "Retry" }));
-  await screen.findByRole("button", { name: /Check the phrase/ });
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  expect(mocks.open).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("heading", { name: "Add the next address", level: 1 })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Check the phrase/ })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
+  expect(anyOpen()).toBe(false);
   expect(screen.queryByText(OPEN_NOTE)).toBeNull();
   expect(savedIndices()).not.toContain(1);
 });
