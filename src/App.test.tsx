@@ -1027,12 +1027,12 @@ test("an address added on Accounts passes over the addresses the profile holds, 
   await screen.findByRole("button", { name: /Save address/ });
   expect(screen.getByText(keyOf(phrase, 3).address)).toBeTruthy();
 
-  // Leaving before Save saves nothing: no new wallet, and One keeps no first address.
+  // Leaving before Save saves nothing: no new wallet, and One keeps no first address. The saves are
+  // read once the page is back, which waits past any save the leaving queued.
   fireEvent.click(screen.getByRole("button", { name: /Cancel/ }));
+  const group = within(await screen.findByRole("region", { name: "Main's recovery phrase" }));
   const savedWallets = () => mocks.save.mock.calls.flatMap(([state]) => state.userProfiles.flatMap((profile: { wallets: { index?: number; firstAddress?: string }[] }) => profile.wallets));
   expect(savedWallets().filter(wallet => wallet.index === 3 || wallet.firstAddress !== undefined)).toEqual([]);
-
-  const group = within(await screen.findByRole("region", { name: "Main's recovery phrase" }));
   fireEvent.click(group.getByRole("button", { name: /Add the next address/ }));
   enterPhrase(phrase);
   fireEvent.click(await screen.findByRole("button", { name: /Save address/ }));
