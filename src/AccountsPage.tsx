@@ -182,7 +182,7 @@ export function AddAddressFlow({ group, wallets, net, onSave, onExit }: { group:
   }
 
   // The review shows only while the key the check opened is open; the result says it is open only
-  // while it is.
+  // while it is, and otherwise that its phrase is asked to sign.
   const reviewing = !done && stillOpen(opened);
   const step = done ? 2 : reviewing ? 1 : 0;
   const problem = phrase.trim() ? phraseProblem(phrase) : null;
@@ -191,7 +191,7 @@ export function AddAddressFlow({ group, wallets, net, onSave, onExit }: { group:
   const phraseError = error || (!done && opened !== null && !reviewing ? LOCKED_NOTE : "");
   return <Flow title="Add the next address" steps={[{ id: "phrase", title: "Recovery phrase" }, { id: "review", title: "Review" }, { id: "result", title: "Result" }]} current={step}
     onStep={busy || done ? undefined : next => { if (next === 0) back(); }} onExit={busy ? undefined : exit} exitLabel={done ? "Close" : "Cancel"} outcome={done ? "success" : undefined}>
-    {done ? <div className="flow-result" role="status"><span className="flow-result-icon"><Check size={32} /></span><h3>Wallet ready.</h3>{stillOpen(opened) && <p>The wallet is open for this session. Next time, enter its recovery phrase when you sign.</p>}<div className="flow-actions"><button className="button button-primary" onClick={onExit}>Done <ArrowRight size={16} /></button></div></div>
+    {done ? <div className="flow-result" role="status"><span className="flow-result-icon"><Check size={32} /></span><h3>Wallet ready.</h3>{stillOpen(opened) ? <p>The wallet is open for this session. Next time, enter its recovery phrase when you sign.</p> : <p>The wallet is saved. Enter its recovery phrase when you sign.</p>}<div className="flow-actions"><button className="button button-primary" onClick={onExit}>Done <ArrowRight size={16} /></button></div></div>
     : reviewing && opened ? <form className="flow-form" onSubmit={save}>
       <p className="flow-intro">{`This is address ${opened.index} of the same phrase. Name it, then save it to this profile.`}</p>
       <dl className="flow-facts">

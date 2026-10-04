@@ -16,6 +16,7 @@ afterEach(() => { cleanup(); lockAll(); });
 
 const OPEN_NOTE = "The wallet is open for this session. Next time, enter its recovery phrase when you sign.";
 const LOCKED = "The wallets locked before this address was saved. Nothing was saved; enter the phrase again.";
+const SAVED_LOCKED = "The wallet is saved. Enter its recovery phrase when you sign.";
 const HIDDEN = "••••••••••••";
 
 /**
@@ -142,6 +143,7 @@ test("the saved address is the import's address at the next index, with the phra
   // Open for the session, as after an import.
   expect(accountFor(change.wallet.id)?.address).toBe(imported.address);
   expect(screen.getByText(OPEN_NOTE)).toBeTruthy();
+  expect(screen.queryByText(SAVED_LOCKED)).toBeNull();
   imported.release();
 });
 
@@ -316,6 +318,7 @@ test("a lock after the check saves nothing, and a lock while saving never says t
   await act(async () => finish());
   await screen.findByText("Wallet ready.");
   expect(screen.queryByText(OPEN_NOTE)).toBeNull();
+  expect(screen.getByText(SAVED_LOCKED)).toBeTruthy();
 });
 
 test("a lock that reconnects leaves the review for the phrase, and a check without a network says to connect", async () => {
