@@ -207,7 +207,7 @@ export function AddAddressFlow({ group, wallets, net, onSave, onExit }: { group:
       <div className="flow-actions"><button type="button" className="button button-ghost" disabled={busy} onClick={back}>Back</button><button type="submit" className="button button-primary" disabled={busy || !nameOf(opened).trim()}>{busy ? "Saving…" : "Save address"}<ArrowRight size={16} /></button></div>
     </form>
     : <form className="flow-form" onSubmit={check}>
-      <p className="flow-intro">{`Enter the recovery phrase of ${reference.name}. It must give ${reference.name}'s address before address ${index} is made, and it is not kept.`}</p>
+      <p className="flow-intro">{`Enter the recovery phrase of ${reference.name}. It must give ${reference.name}'s address before the next address is made, and it is not kept.`}</p>
       <label className="field"><span>Recovery phrase</span><textarea autoComplete="off" autoCapitalize="off" spellCheck={false} value={phrase} onChange={event => setPhrase(event.target.value)} /><small>{problem ?? "18, 21 or 24 words. Held for this session only, never saved."}</small></label>
       {phraseError && <p className="flow-error" role="alert">{phraseError}</p>}
       <div className="flow-actions"><button type="button" className="button button-ghost" onClick={exit}>Cancel</button><button type="submit" className="button button-primary">Check the phrase<ArrowRight size={16} /></button></div>

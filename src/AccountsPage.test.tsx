@@ -116,7 +116,7 @@ test("the saved address is the import's address at the next index, with the phra
   const { phrase, wallet, group } = savedWallet(0);
   const imported = net.keys.fromPhrase(phrase, { account: 0, index: 1 });
   const { onSave } = renderFlow(group);
-  expect(screen.getByText("Enter the recovery phrase of Main. It must give Main's address before address 1 is made, and it is not kept.")).toBeTruthy();
+  expect(screen.getByText("Enter the recovery phrase of Main. It must give Main's address before the next address is made, and it is not kept.")).toBeTruthy();
   fireEvent.change(phraseField(), { target: { value: phrase } });
   // Control: while typed, the phrase is in the field and the page's text, so the checks below can fail.
   expect(Array.from(document.querySelectorAll("textarea")).map(field => field.value)).toContain(phrase);
@@ -164,6 +164,8 @@ test("a wallet saved without a first address at the next index is linked, and th
   const wallets = [wallet, unlinkedAt(phrase, 1, "sibling")];
   const imported = net.keys.fromPhrase(phrase, { account: 0, index: 2 });
   const { onSave } = renderFlow(phraseGroups(wallets)[0], { wallets });
+  // The phrase step names no index: the one made is known only once the phrase is checked.
+  expect(screen.getByText("Enter the recovery phrase of Main. It must give Main's address before the next address is made, and it is not kept.")).toBeTruthy();
   check(phrase);
   await screen.findByText(imported.address);
   expect(screen.getByText("This is address 2 of the same phrase. Name it, then save it to this profile.")).toBeTruthy();
