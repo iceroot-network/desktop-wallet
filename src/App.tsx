@@ -348,6 +348,10 @@ export default function App() {
       error => { if (!cancelled) setVoteWarnings([{ walletId: "", text: errorText(error, "Could not check your kept vote selections") }]); });
     return () => { cancelled = true; };
   }, [net]);
+  // The banner shows only the warnings of wallets the profile still holds, so a wallet's warnings
+  // leave with it, also when its check answers after it left. A check that failed names no wallet
+  // (`walletId` is empty) and stays.
+  const shownWarnings = voteWarnings.filter(warning => !warning.walletId || state.profiles.some(wallet => wallet.id === warning.walletId));
 
   // Step 4: release every key after the auto-lock period without input, and when the window goes
   // away. The lock always closes a flow that holds a recovery phrase or a password, or that signs
@@ -651,7 +655,7 @@ export default function App() {
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
       <main className="content" data-page={page}><div key={page} className="page-frame">
         {!action && page !== "send" && page !== "link" && <div className="page-heading"><div><h1>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile?.network.kind ?? "devnet"} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}</div>}
-        {voteWarnings.length > 0 && <div className="error-banner" role="note"><div>{voteWarnings.map((warning, index) => <p key={index}>{warning.text}</p>)}<p>Your vote has not changed.</p>{canSign && <button onClick={() => navigate("voting")}>Review a new selection</button>}</div></div>}
+        {shownWarnings.length > 0 && <div className="error-banner" role="note"><div>{shownWarnings.map((warning, index) => <p key={index}>{warning.text}</p>)}<p>Your vote has not changed.</p>{canSign && <button onClick={() => navigate("voting")}>Review a new selection</button>}</div></div>}
         {networkError && <IdentityBanner error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => setConfirmingIdentity(true)} onKeep={() => setConfirmingIdentity(false)}
           onPin={served => { updateState(current => ({ ...current, network: { kind: "devnet", relay: current.network.relay, nethash: served } })); setRetry(value => value + 1); }} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}

@@ -1268,15 +1268,45 @@ test("a kept selection with a pick that no longer meets its criteria opens Votin
   await screen.findByRole("heading", { name: "Voting", level: 1 });
 });
 
+test("removing a wallet takes its kept-selection warnings off the banner, and leaves another wallet's", async () => {
+  const [main, savings] = recordedAddresses();
+  const validators = [...(await loadWalletData(net, [])).validators];
+  const snapshot = VoteSnapshot.fromValidators(net.chain, net.height, validators);
+  const [mainKept, savingsKept] = [main, savings].map(address => choose(net, snapshot, address, "diversity", 20, 0));
+  const gone = new Set([mainKept.entries[0].validator, savingsKept.entries[0].validator]);
+  votes.readSnapshot.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, validators.map(validator => gone.has(validator.name) ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator)));
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "main",
+    wallets: [{ id: "main", name: "Main", kind: "phrase", address: main, index: 0, createdAt: "2026-01-01", selection: keepSelection(mainKept) }, { id: "savings", name: "Savings", kind: "phrase", address: savings, index: 0, createdAt: "2026-01-01", selection: keepSelection(savingsKept) }], contacts: [] }] });
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByText("Your vote has not changed.");
+  const banner = () => within(screen.getByText("Your vote has not changed.").closest<HTMLElement>("[role=note]")!);
+  expect(banner().getAllByText(/^Main: /).length).toBeGreaterThan(0);
+  expect(banner().getAllByText(/^Savings: /).length).toBeGreaterThan(0);
+
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
+  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+  await screen.findByText("Wallet removed.");
+  // Before the next connection: Main's warnings are gone, and Savings, which can sign, keeps its own.
+  expect(banner().queryAllByText(/^Main: /)).toEqual([]);
+  expect(banner().getAllByText(/^Savings: /).length).toBeGreaterThan(0);
+  expect(banner().getByRole("button", { name: "Review a new selection" })).toBeTruthy();
+  expect(mocks.open).toHaveBeenCalledTimes(1);
+});
+
 test("the kept-selection warning offers no new selection once the profile holds no wallet that can sign", async () => {
   await loadStaleSelection();
+  // A check that could not read the validators is no wallet's warning, so it stays on screen once
+  // Main, the one wallet that can sign, is removed, with only the tracked wallet in the profile.
+  votes.readSnapshot.mockRejectedValue(new NodeUnavailable("no relay answered"));
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   await screen.findByRole("button", { name: "Review a new selection" });
 
-  // The warnings are read once per connection, so removing Main, the one wallet that can sign,
-  // leaves the warning on screen with only the tracked wallet in the profile.
   fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
   fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
   fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
