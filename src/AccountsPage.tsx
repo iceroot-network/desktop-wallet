@@ -34,13 +34,17 @@ export function AccountsPage({ wallets, hideBalances, net, onAdd }: { wallets: r
   </div>;
 }
 
-/** One phrase: its wallets by address index, each with its name and full address on lines of their own. */
+/**
+ * One phrase: its wallets by address index, each with its name and full address on lines of their
+ * own. Its add button takes the group's heading as its description, so each phrase's button names
+ * the phrase it adds to.
+ */
 function PhraseGroupPanel({ group, hideBalances, canAdd, onAdd }: { group: PhraseGroup; hideBalances: boolean; canAdd: boolean; onAdd: () => void }) {
   const id = useId();
   const reference = group.wallets[0];
   return <section className="panel accounts-group" aria-labelledby={id}>
     <div className="panel-head"><h2 id={id}>{`${reference.name}'s recovery phrase`}</h2>
-      {group.nextIndex !== null && <button type="button" className="button button-secondary" disabled={!canAdd} onClick={onAdd}><Plus size={16} /> Add the next address</button>}</div>
+      {group.nextIndex !== null && <button type="button" className="button button-secondary" aria-describedby={id} disabled={!canAdd} onClick={onAdd}><Plus size={16} /> Add the next address</button>}</div>
     <dl className="flow-facts accounts-facts">{group.wallets.map(wallet => <div key={wallet.id}>
       <dt>{`Address index ${indexOf(wallet)}`}</dt>
       <dd><strong>{wallet.name}</strong><code>{hideBalances ? HIDDEN_ADDRESS : wallet.address}</code></dd>

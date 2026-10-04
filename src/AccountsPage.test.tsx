@@ -285,6 +285,14 @@ test("offline, the page says why its add buttons wait for the network", () => {
   for (const button of buttons) expect(button.disabled).toBe(true);
 });
 
+test("each add button keeps its label and is described by its phrase group's heading", () => {
+  render(<AccountsPage wallets={profileWallets} hideBalances={false} net={net} onAdd={() => {}} />);
+  for (const name of ["Main", "Old"]) {
+    const group = within(screen.getByRole("region", { name: `${name}'s recovery phrase` }));
+    expect(group.getByRole("button", { name: "Add the next address", description: `${name}'s recovery phrase` })).toBeTruthy();
+  }
+});
+
 test("a phrase at the last index offers no next address and says so", () => {
   render(<AccountsPage wallets={[{ id: "last", name: "Last", kind: "phrase", address: "dLastAddress", index: MAX_INDEX, firstAddress: "dFirstAddress", createdAt: "2026-01-01" }]} hideBalances={false} net={net} onAdd={() => {}} />);
   const last = within(screen.getByRole("region", { name: "Last's recovery phrase" }));
