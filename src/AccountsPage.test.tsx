@@ -243,7 +243,7 @@ test("a group whose kept first address the phrase does not give saves and opens 
   const group = phraseGroups([{ ...wallet, firstAddress: phraseFirstAddress(net, Mnemonic.generate()) }])[0];
   const { onSave } = renderFlow(group);
   check(phrase);
-  await screen.findByText("The wallet could not be opened.");
+  expect((await screen.findByRole("alert")).textContent).toBe("This phrase does not match the other addresses in this group. Nothing was saved.");
   expect(onSave).not.toHaveBeenCalled();
   expect(anyOpen()).toBe(false);
   expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();

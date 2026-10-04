@@ -105,7 +105,7 @@ test("a saved wallet whose kept first address its phrase does not give opens not
   const other = phraseFirstAddress(net, Mnemonic.generate());
   const derive = vi.spyOn(Keys, "fromPhrase");
   try {
-    expect(() => openNextAddress(net, "next", phrase, { index: 2, address, firstAddress: other }, 3)).toThrow("The wallet could not be opened.");
+    expect(() => openNextAddress(net, "next", phrase, { index: 2, address, firstAddress: other }, 3)).toThrow("This phrase does not match the other addresses in this group. Nothing was saved.");
     // The proof and the first address ran; nothing was derived at index 3.
     expect(derive.mock.calls.map(([, , options]) => options?.index)).toEqual([2, 0]);
   } finally { derive.mockRestore(); }

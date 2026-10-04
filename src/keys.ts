@@ -254,7 +254,7 @@ export function openNextAddress(source: ProfileSource, walletId: string, phrase:
   proof.release();
   if (!proven) throw new Error("This recovery phrase belongs to another wallet.");
   const firstAddress = reference.index === 0 ? reference.address : phraseFirstAddress(source, phrase);
-  if (reference.firstAddress != null && reference.firstAddress !== firstAddress) throw new Error("The wallet could not be opened.");
+  if (reference.firstAddress != null && reference.firstAddress !== firstAddress) throw new Error("This phrase does not match the other addresses in this group. Nothing was saved.");
   return { account: hold(walletId, deriveAccount(source, phrase, { index })), firstAddress };
 }
 
