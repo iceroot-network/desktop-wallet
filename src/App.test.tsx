@@ -1238,16 +1238,24 @@ test("a wallet's Governance tab opens Voting for a wallet from a recovery phrase
   await screen.findByRole("heading", { name: "Governance", level: 1 });
 });
 
-test("a kept selection with a pick that no longer meets its criteria opens Voting to review a new one", async () => {
+/**
+ * Loads a profile with the phrase wallet Main, whose kept vote selection has a pick that resigned
+ * since, and the tracked wallet Tracked. Returns the resigned pick.
+ */
+async function loadStaleSelection(): Promise<string> {
   const [held, tracked] = recordedAddresses();
   const validators = [...(await loadWalletData(net, [])).validators];
   const selection = choose(net, VoteSnapshot.fromValidators(net.chain, net.height, validators), held, "diversity", 20, 0);
-  // One pick has resigned since the selection was kept.
   const gone = selection.entries[0].validator;
   const later = validators.map(validator => validator.name === gone ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator);
   votes.readSnapshot.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, later));
   mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "held",
     wallets: [{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt: "2026-01-01", selection: keepSelection(selection) }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt: "2026-01-01" }], contacts: [] }] });
+  return gone;
+}
+
+test("a kept selection with a pick that no longer meets its criteria opens Voting to review a new one", async () => {
+  const gone = await loadStaleSelection();
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
@@ -1256,6 +1264,25 @@ test("a kept selection with a pick that no longer meets its criteria opens Votin
   expect(banner.getByText(new RegExp(`^Main: ${gone}: `))).toBeTruthy();
   fireEvent.click(banner.getByRole("button", { name: "Review a new selection" }));
   await screen.findByRole("heading", { name: "Voting", level: 1 });
+});
+
+test("the kept-selection warning offers no new selection once the profile holds no wallet that can sign", async () => {
+  await loadStaleSelection();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByRole("button", { name: "Review a new selection" });
+
+  // The warnings are read once per connection, so removing Main, the one wallet that can sign,
+  // leaves the warning on screen with only the tracked wallet in the profile.
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
+  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+  await screen.findByText("Wallet removed.");
+  expect(within(screen.getByRole("navigation", { name: "Main navigation" })).queryByRole("button", { name: "Voting" })).toBeNull();
+  const banner = within(screen.getByText("Your vote has not changed.").closest<HTMLElement>("[role=note]")!);
+  expect(banner.queryByRole("button", { name: "Review a new selection" })).toBeNull();
 });
 
 test("Settings explains the connection states in its Security panel", async () => {
