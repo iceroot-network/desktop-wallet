@@ -466,6 +466,13 @@ test("a phrase at the last index offers no next address and says so", () => {
   expect(last.getByText("This phrase has no next address: index 2147483647 is the last one.")).toBeTruthy();
 });
 
+test("a wallet saved without a first address at the last index shows only the last-index note", () => {
+  render(<AccountsPage wallets={[{ id: "last", name: "Last", kind: "phrase", address: "dLastAddress", index: MAX_INDEX, createdAt: "2026-01-01" }]} hideBalances={false} net={net} onAdd={() => {}} />);
+  const last = screen.getByRole("region", { name: "Last's recovery phrase" });
+  expect(within(last).queryByRole("button", { name: /Add the next address/ })).toBeNull();
+  expect(Array.from(last.querySelectorAll("p"), note => note.textContent)).toEqual(["This phrase has no next address: index 2147483647 is the last one."]);
+});
+
 test("with no phrase wallet the page renders nothing", () => {
   const { container } = render(<AccountsPage wallets={profileWallets.filter(wallet => wallet.kind === "watch")} hideBalances={false} net={net} onAdd={() => {}} />);
   expect(container.innerHTML).toBe("");
