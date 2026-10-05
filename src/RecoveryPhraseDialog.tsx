@@ -28,8 +28,9 @@ export function RecoveryPhraseLink({ variant }: { variant: RecoveryPhraseVariant
 /**
  * A modal dialog in a layer of its own on the document body, so no transform or overflow of the
  * flow around its link confines it. While it is open every other element of the body is inert;
- * closing it, or its page going away, makes inert again only what was not inert before. Focus
- * starts on its title and returns to the link. Escape, like "Got it", closes it wherever focus is.
+ * closing it, or its page going away, takes inert off only the elements it made inert, so what was
+ * inert before it opened stays inert. Focus starts on its title and returns to the link. Escape,
+ * like "Got it", closes it wherever focus is.
  */
 function RecoveryPhraseDialog({ variant, theme, returnFocus, onClose }: { variant: RecoveryPhraseVariant; theme: string | undefined; returnFocus: RefObject<HTMLButtonElement | null>; onClose: () => void }) {
   const titleId = useId();
