@@ -47,10 +47,11 @@ test("creates a wallet: the phrase is confirmed, its key opened, and only the ad
 
 test("the create step asks to save the recovery phrase, and its first mention opens what the phrase is", async () => {
   const { net } = await recordedNetwork();
-  const onSave = vi.fn(async (_change: WalletChange) => {});
-  render(<div data-theme="light"><WalletActionFlow action={{ kind: "setup", initial: "create" }} net={net} onSave={onSave} onExit={() => {}} /></div>);
+  render(<div data-theme="light"><WalletActionFlow action={{ kind: "setup", initial: "create" }} net={net} onSave={async () => {}} onExit={() => {}} /></div>);
   const shownWords = () => within(screen.getByRole("list", { name: "Recovery phrase" })).getAllByRole("listitem").map(item => item.textContent ?? "");
   const words = shownWords();
+  // With a name, a submit of the form before the words are confirmed shows an error.
+  fireEvent.change(screen.getByLabelText(/^Wallet name/), { target: { value: "Savings" } });
 
   const heading = screen.getByRole("heading", { level: 3, name: "Save your recovery phrase" });
   const link = screen.getByRole("button", { name: "recovery phrase" });
@@ -73,10 +74,11 @@ test("the create step asks to save the recovery phrase, and its first mention op
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(link);
 
-  // Opening it changes nothing in the flow: the same words, still to be confirmed, and nothing saved.
+  // Opening it changes nothing in the flow: the same words, still to be confirmed, and the form not submitted.
   expect(shownWords()).toEqual(words);
   expect(screen.getByRole("button", { name: "I’ve written it down" })).toBeTruthy();
-  expect(onSave).not.toHaveBeenCalled();
+  expect(screen.queryAllByLabelText(/^Word \d+$/)).toEqual([]);
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("imports at an address index and releases the key when saving fails", async () => {
