@@ -108,7 +108,7 @@ const titles: Record<Page, { title: string; sub: string }> = {
   send: { title: "Send", sub: "Prepare a transfer and review every detail." },
   receive: { title: "Receive", sub: "A place for your next transfer." },
   contacts: { title: "Contacts", sub: "Familiar names for the people you transact with." },
-  governance: { title: "Validators", sub: "Follow the validators and their recent events on the network." },
+  governance: { title: "Validators", sub: "Follow the validators on the network." },
   voting: { title: "Voting", sub: "Your vote and validator actions, reviewed before you sign." },
   settings: { title: "Settings", sub: "Preferences, privacy, and local data." },
   connection: { title: "Connection", sub: "How this wallet reaches the IceRoot network." },

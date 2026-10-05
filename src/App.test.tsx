@@ -1206,7 +1206,7 @@ test("Validators lists the validators and offers no vote or validator action", a
   fireEvent.click(within(await screen.findByRole("group", { name: "Governance" })).getByRole("button", { name: "Validators" }));
   await screen.findByRole("heading", { name: "Validators", level: 2 });
   expect(screen.getByRole("heading", { name: "Validators", level: 1 })).toBeTruthy();
-  expect(screen.getByText("Follow the validators and their recent events on the network.")).toBeTruthy();
+  expect(screen.getByText("Follow the validators on the network.")).toBeTruthy();
   expect(document.querySelector(".breadcrumb")?.lastElementChild?.textContent).toBe("Validators");
   // No button names the page Governance any more; only the sidebar group keeps that word.
   expect(screen.queryByRole("button", { name: "Governance" })).toBeNull();
