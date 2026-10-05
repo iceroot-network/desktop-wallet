@@ -2238,7 +2238,6 @@ async function startCreate(): Promise<string[]> {
 
 /** Confirms the backup, checks the words and fills in the password step. */
 async function reachPassword(words: string[]) {
-  fireEvent.click(screen.getByLabelText(/cannot recover this wallet/));
   fireEvent.click(screen.getByRole("button", { name: /written it down/ }));
   const bank = await screen.findByRole("group", { name: "Word bank" });
   for (const slot of [...document.querySelectorAll(".verify-open .phrase-index")].map(item => Number(item.textContent))) fireEvent.click(within(bank).getByRole("button", { name: words[slot - 1] }));

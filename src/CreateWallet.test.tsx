@@ -30,9 +30,8 @@ async function backupWords(): Promise<string[]> {
   return within(grid).getAllByRole("listitem").map(item => item.querySelector(".phrase-word")?.textContent ?? "");
 }
 
-/** Ticks the backup acknowledgement and moves to the verify step. */
+/** Moves from the backup step to the verify step. */
 function confirmBackup() {
-  fireEvent.click(screen.getByLabelText(/cannot recover this wallet/));
   fireEvent.click(screen.getByRole("button", { name: /written it down/ }));
 }
 
@@ -70,7 +69,9 @@ test("shows the phrase, checks it, then protects it with a password before anyth
   // Backup comes first: no name or password is asked before the words.
   expect(screen.queryByLabelText(/^Password/, { selector: "input" })).toBeNull();
   expect(screen.queryByLabelText("Wallet name")).toBeNull();
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: /written it down/ }).disabled).toBe(true);
+  // The words on screen are enough to go on, with nothing to tick: the Verify step proves the backup.
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /written it down/ }).disabled).toBe(false);
   confirmBackup();
 
   expect(screen.queryByLabelText(/^Password/, { selector: "input" })).toBeNull();
@@ -239,7 +240,6 @@ test("a phrase that cannot be prepared shows why, and the backup cannot be confi
   render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
   expect((await screen.findByRole("alert")).textContent).toBe("The SDK could not load.");
   expect(screen.queryByRole("list", { name: "Recovery phrase" })).toBeNull();
-  fireEvent.click(screen.getByLabelText(/cannot recover this wallet/));
   expect(screen.getByRole<HTMLButtonElement>("button", { name: /written it down/ }).disabled).toBe(true);
 });
 

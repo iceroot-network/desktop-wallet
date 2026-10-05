@@ -42,7 +42,6 @@ export function WalletWelcome({ theme, name, notice, onCreate, onImport, onSkip 
 export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, network, onFinish, onExit }: { theme: "light" | "dark"; backgroundId?: string | null; backgroundMotion?: boolean; network: NetworkSetting; onFinish: (wallet: WalletReference, keystore: string) => Promise<void>; onExit: () => void }) {
   const [step, setStep] = useState(0);
   const [name, setName] = useState("Main wallet");
-  const [acknowledged, setAcknowledged] = useState(false);
   const [source, setSource] = useState<ProfileSource | null>(null);
   const [phrase, setPhrase] = useState("");
   const [challenge, setChallenge] = useState<VerifyChallenge | null>(null);
@@ -170,9 +169,8 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
               ? <div className="phrase-grid-frame"><ol className="phrase-grid" aria-label="Recovery phrase">{words.map((word, index) => <li key={index}><span className="phrase-index">{index + 1}</span><span className="phrase-word">{word}</span></li>)}</ol></div>
               : !error && <p className="profile-flow-note" role="status">Preparing a new recovery phrase…</p>}
           </div>
-          <label className={`create-wallet-ack${acknowledged ? " selected" : ""}`}><input type="checkbox" checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} /><span>If I lose the recovery phrase, IceRoot cannot recover this wallet</span></label>
           {error && <p className="onboarding-error create-wallet-error" role="alert">{error}</p>}
-          <div className="profile-flow-actions"><button className="button button-ghost" onClick={onExit}><ArrowLeft size={16} /> Back</button><button className="button button-primary" disabled={!phraseReady || !acknowledged} onClick={() => changeStep(1)}>I’ve written it down <ArrowRight size={16} /></button></div>
+          <div className="profile-flow-actions"><button className="button button-ghost" onClick={onExit}><ArrowLeft size={16} /> Back</button><button className="button button-primary" disabled={!phraseReady} onClick={() => changeStep(1)}>I’ve written it down <ArrowRight size={16} /></button></div>
         </>}
         {step === 1 && <>
           <h2>Verify recovery phrase</h2>
