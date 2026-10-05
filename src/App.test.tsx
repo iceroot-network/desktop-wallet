@@ -1204,7 +1204,7 @@ test("Validators lists the validators and offers no vote or validator action", a
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   fireEvent.click(within(await screen.findByRole("group", { name: "Governance" })).getByRole("button", { name: "Validators" }));
-  await screen.findByRole("heading", { name: "Validators", level: 2 });
+  await screen.findByRole("heading", { name: "Validator directory", level: 2 });
   expect(screen.getByRole("heading", { name: "Validators", level: 1 })).toBeTruthy();
   expect(screen.getByText("Follow the validators on the network.")).toBeTruthy();
   expect(document.querySelector(".breadcrumb")?.lastElementChild?.textContent).toBe("Validators");
