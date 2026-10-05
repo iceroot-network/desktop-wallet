@@ -17,7 +17,7 @@ test("creates a wallet: the phrase is confirmed, its key opened, and only the ad
   const words = within(screen.getByRole("list", { name: "Recovery phrase" })).getAllByRole("listitem").map(item => item.textContent ?? "");
   expect(words).toHaveLength(24);
   fireEvent.change(screen.getByLabelText(/^Wallet name/), { target: { value: "Savings" } });
-  fireEvent.click(screen.getByRole("button", { name: "I wrote the words down" }));
+  fireEvent.click(screen.getByRole("button", { name: "I’ve written it down" }));
 
   // Three positions are asked, at random; a wrong word is refused.
   const asked = screen.getAllByLabelText(/^Word \d+$/) as HTMLInputElement[];
@@ -43,6 +43,40 @@ test("creates a wallet: the phrase is confirmed, its key opened, and only the ad
   // What is saved holds no phrase: no field for one, and not its words in order.
   expect(Object.keys(change.wallet).sort()).toEqual(["address", "createdAt", "id", "index", "kind", "name", "publicKey"]);
   expect(JSON.stringify(change)).not.toContain(words.slice(0, 2).join(" "));
+});
+
+test("the create step asks to save the recovery phrase, and its first mention opens what the phrase is", async () => {
+  const { net } = await recordedNetwork();
+  const onSave = vi.fn(async (_change: WalletChange) => {});
+  render(<div data-theme="light"><WalletActionFlow action={{ kind: "setup", initial: "create" }} net={net} onSave={onSave} onExit={() => {}} /></div>);
+  const shownWords = () => within(screen.getByRole("list", { name: "Recovery phrase" })).getAllByRole("listitem").map(item => item.textContent ?? "");
+  const words = shownWords();
+
+  const heading = screen.getByRole("heading", { level: 3, name: "Save your recovery phrase" });
+  const link = screen.getByRole("button", { name: "recovery phrase" });
+  const intro = link.closest("p")!;
+  expect(heading.nextElementSibling).toBe(intro);
+  expect(intro.textContent).toBe("This is your wallet's recovery phrase. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it. This wallet does not keep it, so you enter it again to sign after this session.");
+  // Only the first mention is the link.
+  expect(within(intro).getAllByRole("button")).toEqual([link]);
+  expect(intro.firstChild?.textContent).toBe("This is your wallet's ");
+  expect(intro.childNodes[1]).toBe(link);
+  expect(link.getAttribute("type")).toBe("button");
+
+  // A wallet that keeps neither the phrase nor a password: the session variant, in the page's theme.
+  fireEvent.click(link);
+  const dialog = screen.getByRole("dialog", { name: "What is a recovery phrase?" });
+  expect(within(dialog).getByText(/This wallet does not keep your recovery phrase, so you enter it each time you sign after this session/)).toBeTruthy();
+  expect(dialog.textContent).not.toMatch(/password/i);
+  expect(dialog.closest("[data-theme]")?.getAttribute("data-theme")).toBe("light");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Got it" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(link);
+
+  // Opening it changes nothing in the flow: the same words, still to be confirmed, and nothing saved.
+  expect(shownWords()).toEqual(words);
+  expect(screen.getByRole("button", { name: "I’ve written it down" })).toBeTruthy();
+  expect(onSave).not.toHaveBeenCalled();
 });
 
 test("imports at an address index and releases the key when saving fails", async () => {

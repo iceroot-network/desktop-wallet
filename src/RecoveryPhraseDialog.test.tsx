@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { RecoveryPhraseLink } from "./RecoveryPhraseDialog";
+import { RecoveryPhraseLink, type RecoveryPhraseVariant } from "./RecoveryPhraseDialog";
 
 afterEach(() => { cleanup(); });
 
@@ -19,9 +19,14 @@ const BULLETS = [
 ];
 const CLOSING = "Keep the words on paper, in order, and offline. Never share them, and never enter them on a website. IceRoot cannot recover them.";
 
+const SESSION = [
+  "Your recovery phrase, also called a seed phrase, is a list of 24 words, in a fixed order, that gives you access to and control of your IceRoot wallet. Your wallet's keys are created from it. This wallet does not keep your recovery phrase, so you enter it each time you sign after this session, on this device or another.",
+  "Anyone who has these words has full control of your wallet, on any device. For example, they can:",
+];
+
 /** The link in an intro paragraph of a themed page, with another control beside it. */
-function renderLink(theme: "light" | "dark" = "dark") {
-  const view = render(<div data-theme={theme}><p>This is your wallet's <RecoveryPhraseLink variant="keystore" />.</p><button type="button">Continue</button></div>);
+function renderLink(theme: "light" | "dark" = "dark", variant: RecoveryPhraseVariant = "keystore") {
+  const view = render(<div data-theme={theme}><p>This is your wallet's <RecoveryPhraseLink variant={variant} />.</p><button type="button">Continue</button></div>);
   return { ...view, link: screen.getByRole("button", { name: "recovery phrase" }), other: screen.getByRole("button", { name: "Continue" }) };
 }
 
@@ -57,6 +62,16 @@ test("the keystore variant says what the phrase is, what the password does and w
   expect(within(dialog).getAllByRole("button").map(button => button.textContent)).toEqual(["Got it"]);
   // Its whole text is the approved copy: the dialog takes no phrase, so no word of one can be in it.
   expect(dialog.textContent).toBe([TITLE, ...KEYSTORE, ...BULLETS, CLOSING, "Got it"].join(""));
+});
+
+test("the session variant says the wallet does not keep the phrase, and names no password", () => {
+  const { link } = renderLink("dark", "session");
+  fireEvent.click(link);
+  const dialog = screen.getByRole("dialog", { name: TITLE });
+  expect([...dialog.querySelectorAll("p")].map(paragraph => paragraph.textContent)).toEqual([...SESSION, CLOSING]);
+  expect(within(dialog).getAllByRole("listitem").map(item => item.textContent)).toEqual(BULLETS);
+  expect(dialog.textContent).toBe([TITLE, ...SESSION, ...BULLETS, CLOSING, "Got it"].join(""));
+  expect(dialog.textContent).not.toMatch(/password/i);
 });
 
 test("it opens in the page's theme, takes the focus, and leaves the page behind it inert", () => {
