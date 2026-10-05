@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { ArrowLeft, ArrowRight, Check, Eraser, KeyRound, WalletMinimal } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, KeyRound, WalletMinimal } from "lucide-react";
 import type { ProfileSource } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
 import { OnboardingFrame, ProfileFlowScreen } from "./ProfileScreens";
-import { clearClipboard } from "./clipboard";
 import { lockCount, MIN_PASSWORD_CHARS, newPhrase, passwordProblem, sealNewWallet } from "./keys";
 import { keystoresPersist } from "./keystores";
 import { afterPaint } from "./afterPaint";
@@ -47,7 +46,6 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
   const [source, setSource] = useState<ProfileSource | null>(null);
   const [phrase, setPhrase] = useState("");
   const [challenge, setChallenge] = useState<VerifyChallenge | null>(null);
-  const [clipboardStatus, setClipboardStatus] = useState("");
   const [placements, setPlacements] = useState<Placements>({});
   const [announcement, setAnnouncement] = useState("");
   const [checked, setChecked] = useState(false);
@@ -99,10 +97,6 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
     // Leaving the password step unmounts its inputs, so what was checked of them goes with them.
     if (step === 2 && next !== 2) setPasswordCheck({ problem: null, matches: false, mismatch: false });
     setError(""); setStep(next);
-  }
-  async function clearPhrase() {
-    try { await clearClipboard(); setClipboardStatus("Clipboard cleared. Clipboard history may still keep a copy."); }
-    catch { setClipboardStatus("The clipboard couldn’t be cleared. Clear it yourself."); }
   }
   function placeWord(word: string) {
     const slot = slots.find(item => placements[item] === undefined);
@@ -175,9 +169,6 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
             {phraseReady
               ? <div className="phrase-grid-frame"><ol className="phrase-grid" aria-label="Recovery phrase">{words.map((word, index) => <li key={index}><span className="phrase-index">{index + 1}</span><span className="phrase-word">{word}</span></li>)}</ol></div>
               : !error && <p className="profile-flow-note" role="status">Preparing a new recovery phrase…</p>}
-            <div className="phrase-actions"><button className="button button-ghost" onClick={clearPhrase}><Eraser size={15} /> Clear clipboard</button></div>
-            <p className="phrase-clipboard-note">The words are not offered for copying: other programs on this device can read the clipboard. If you copied them anyway, clear it. Clipboard history may still keep a copy.</p>
-            <p className="phrase-clipboard-status" role="status">{clipboardStatus}</p>
           </div>
           <label className={`create-wallet-ack${acknowledged ? " selected" : ""}`}><input type="checkbox" checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} /><span>If I lose the recovery phrase, IceRoot cannot recover this wallet</span></label>
           {error && <p className="onboarding-error create-wallet-error" role="alert">{error}</p>}

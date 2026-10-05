@@ -243,7 +243,7 @@ test("a phrase that cannot be prepared shows why, and the backup cannot be confi
   expect(screen.getByRole<HTMLButtonElement>("button", { name: /written it down/ }).disabled).toBe(true);
 });
 
-test("the backup step offers no copy of the phrase, and its clipboard button only clears", async () => {
+test("the backup step offers no copy of the phrase and no clipboard control, and writes nothing there", async () => {
   const writeText = vi.fn(async (_text: string) => {});
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   try {
@@ -252,9 +252,9 @@ test("the backup step offers no copy of the phrase, and its clipboard button onl
     // A copy would leave the new phrase in the system clipboard, readable by any other program.
     expect(screen.queryByRole("button", { name: /copy/i })).toBeNull();
     expect(screen.queryByText(/clears (automatically|in about)|auto-clears/i)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Clear clipboard/ }));
-    await screen.findByText(/^Clipboard cleared\./);
-    expect(writeText.mock.calls).toEqual([[""]]);
+    expect(screen.queryByRole("button", { name: /clipboard/i })).toBeNull();
+    expect(screen.queryByText(/clipboard/i)).toBeNull();
+    expect(writeText).not.toHaveBeenCalled();
   } finally { Reflect.deleteProperty(navigator, "clipboard"); }
 });
 
