@@ -112,6 +112,46 @@ test("shows the phrase, checks it, then protects it with a password before anyth
   expect(screen.getByLabelText<HTMLInputElement>(/^Confirm password/).value).toBe("");
 });
 
+test("the backup step asks to save the recovery phrase, and its first mention opens what the phrase is", async () => {
+  const writeText = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  try {
+    render(<CreateWalletFlow theme="light" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+    const words = await backupWords();
+    expect(screen.getByRole("heading", { level: 2, name: "Save your recovery phrase" })).toBeTruthy();
+    const intro = document.querySelector(".profile-flow-lead")!;
+    expect(intro.textContent).toBe("This is your wallet's recovery phrase. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it.");
+    // Only the first mention is the link, and the intro replaces the warning box.
+    const link = within(intro as HTMLElement).getByRole("button");
+    expect(intro.firstChild?.textContent).toBe("This is your wallet's ");
+    expect(intro.childNodes[1]).toBe(link);
+    expect(link.textContent).toBe("recovery phrase");
+    expect(document.querySelector(".phrase-warning")).toBeNull();
+
+    // A wallet with a password: the keystore variant.
+    fireEvent.click(link);
+    const dialog = screen.getByRole("dialog", { name: "What is a recovery phrase?" });
+    expect(within(dialog).getByText(/^The password you set in the Password step only unlocks/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Got it" }));
+    expect(document.activeElement).toBe(link);
+
+    // Opening it changes nothing in the flow: the same words, the same step, the placed words kept.
+    expect(await backupWords()).toEqual(words);
+    confirmBackup();
+    const bank = screen.getByRole("group", { name: "Word bank" });
+    const [slot] = openSlots();
+    fireEvent.click(within(bank).getByRole("button", { name: words[slot - 1] }));
+    fireEvent.click(screen.getAllByRole("button", { name: /^Back$/ }).find(button => !button.closest("[inert]"))!);
+    fireEvent.click(within(await screen.findByText("This is your wallet's", { exact: false })).getByRole("button", { name: "recovery phrase" }));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(await backupWords()).toEqual(words);
+    fireEvent.click(screen.getByRole("button", { name: /written it down/ }));
+    await screen.findByRole("group", { name: "Word bank" });
+    expect(screen.getByRole("button", { name: `Word ${slot}: ${words[slot - 1]}. Return it to the bank` })).toBeTruthy();
+    expect(writeText).not.toHaveBeenCalled();
+  } finally { Reflect.deleteProperty(navigator, "clipboard"); }
+});
+
 test("refuses words in the wrong places, asks for no password, and saves nothing", async () => {
   const onFinish = vi.fn<Finish>(async () => {});
   render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={onFinish} onExit={() => {}} />);

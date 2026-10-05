@@ -2003,7 +2003,7 @@ test("the inactivity lock stops a creation opened from a profile's pages and ret
     render(<App />);
     fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
     fireEvent.click(await screen.findByRole("button", { name: "Create a wallet" }));
-    await screen.findByRole("heading", { name: /Create a new wallet|Wallet|Recovery phrase/, level: 2 });
+    await screen.findByRole("heading", { name: /Create a new wallet|Wallet|Save your recovery phrase/, level: 2 });
     expect(screen.queryByRole("heading", { name: /Welcome to IceRoot, Empty profile/ })).toBeNull();
 
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1000);

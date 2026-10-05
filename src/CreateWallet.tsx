@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { ArrowLeft, ArrowRight, Check, Eraser, KeyRound, TriangleAlert, WalletMinimal } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Eraser, KeyRound, WalletMinimal } from "lucide-react";
 import type { ProfileSource } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
 import { OnboardingFrame, ProfileFlowScreen } from "./ProfileScreens";
@@ -11,6 +11,7 @@ import { afterPaint } from "./afterPaint";
 import { errorText, offlineProfile, type NetworkSetting } from "./network";
 import { placementsComplete, placementsCorrect, verifyChallenge } from "./phraseCheck";
 import type { Placements, VerifyChallenge } from "./phraseCheck";
+import { RecoveryPhraseLink } from "./RecoveryPhraseDialog";
 import type { WalletReference } from "./storage";
 import "./create-wallet.css";
 
@@ -167,8 +168,8 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
     ]} current={step} onStep={busy || sealed ? undefined : changeStep} onExit={busy ? undefined : onExit}>
       <div className="profile-flow-content" aria-busy={busy || (!phrase && !sealed)}>
         {step === 0 && <>
-          <h2>Recovery phrase</h2>
-          <p className="profile-flow-lead">These 24 words are the only way to recover this wallet. Next you check them, then set a password that encrypts them on this device.</p>
+          <h2>Save your recovery phrase</h2>
+          <p className="profile-flow-lead">This is your wallet's <RecoveryPhraseLink variant="keystore" />. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it.</p>
           <div className="phrase-card">
             <div className="phrase-card-head"><span className="eyebrow">{words.length || 24} WORDS</span></div>
             {phraseReady
@@ -178,7 +179,6 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
             <p className="phrase-clipboard-note">The words are not offered for copying: other programs on this device can read the clipboard. If you copied them anyway, clear it. Clipboard history may still keep a copy.</p>
             <p className="phrase-clipboard-status" role="status">{clipboardStatus}</p>
           </div>
-          <div className="phrase-warning"><TriangleAlert size={18} aria-hidden="true" /><p>Write these words down on paper, in order, and keep them offline. Don’t screenshot them or save them to a file or the cloud. Anyone with these words controls your funds, and IceRoot cannot recover them.</p></div>
           <label className={`create-wallet-ack${acknowledged ? " selected" : ""}`}><input type="checkbox" checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} /><span>If I lose the recovery phrase, IceRoot cannot recover this wallet</span></label>
           {error && <p className="onboarding-error create-wallet-error" role="alert">{error}</p>}
           <div className="profile-flow-actions"><button className="button button-ghost" onClick={onExit}><ArrowLeft size={16} /> Back</button><button className="button button-primary" disabled={!phraseReady || !acknowledged} onClick={() => changeStep(1)}>I’ve written it down <ArrowRight size={16} /></button></div>

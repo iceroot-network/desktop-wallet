@@ -13,6 +13,13 @@
 .profile-consent a { border-radius: 3px; color: var(--ir-color-accent-text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
 .profile-consent a:hover { text-decoration-thickness: 2px; }
 .profile-consent a:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.recovery-phrase-link { padding: 0; border: 0; border-radius: 3px; background: none; color: var(--ir-color-accent-text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.recovery-phrase-link:hover { text-decoration-thickness: 2px; }
+.recovery-phrase-link:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.recovery-phrase-link:active:not(:disabled) { transform: none; }
+.modal.recovery-phrase-dialog { max-width: 520px; }
+.recovery-phrase-dialog p, .recovery-phrase-dialog ul { margin: 0 0 14px; color: var(--muted); font-size: 13px; line-height: 1.65; }
+.recovery-phrase-dialog ul { padding-left: 20px; }
 .profile-flow-review { margin: 28px 0 0; padding: 0; }
 .profile-flow-review > div { display: flex; justify-content: space-between; align-items: baseline; gap: 24px; padding: 18px 0; border-bottom: 1px solid var(--border); }
 .profile-flow-review > div:first-child { padding-top: 0; }
