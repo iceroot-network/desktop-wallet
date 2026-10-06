@@ -1,70 +1,52 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Mnemonic, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
-import { VoteSnapshot } from "@iceroot-network/sdk/vote";
+import type { Network } from "@iceroot-network/sdk";
 import { WalletGovernance } from "./GovernancePage";
-import { lockAll, openNewWallet } from "./keys";
-import { loadWalletData, type WalletData } from "./walletData";
+import { formatShare } from "./vote";
+import { loadWalletData, safeText, type WalletData } from "./walletData";
 import type { WalletReference } from "./storage";
-import { recordedNetwork } from "./test/replay";
-
-// `readSnapshot` (VoteSnapshot.fromNode) looks up each validator's first block, which the
-// recording does not hold; the snapshot of the recorded validator list stands in for it.
-const snapshot = vi.hoisted(() => ({ read: vi.fn() }));
-vi.mock("./voteModes", async original => ({ ...await original<typeof import("./voteModes")>(), readSnapshot: snapshot.read }));
+import { recordedAddresses, recordedNetwork } from "./test/replay";
 
 let net: Network;
-let validators: ValidatorInfo[];
 beforeAll(async () => {
   ({ net } = await recordedNetwork());
-  validators = [...(await loadWalletData(net, [])).validators];
 });
-afterEach(() => { cleanup(); lockAll(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); });
 
-async function setup() {
-  snapshot.read.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, validators));
-  const account = openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
-  const wallet: WalletReference = { id: "wallet", name: "Wallet", kind: "phrase", address: account.address, publicKey: account.publicKey, index: 0, createdAt: "2026-01-01" };
-  const data: WalletData = await loadWalletData(net, [wallet]);
-  const onSelection = vi.fn(async () => {});
-  render(<WalletGovernance net={net} data={data} profileId="profile" selectedWalletId="wallet" onSelectWallet={() => {}} selected={wallet} onChanged={async () => {}} onSelection={onSelection} />);
-  return { onSelection };
+/** A tracked wallet on the first recorded address, which votes in the recording, and its data. */
+async function trackedWallet(): Promise<{ wallet: WalletReference; data: WalletData }> {
+  const [address] = recordedAddresses();
+  const wallet: WalletReference = { id: "tracked", name: "Tracked", kind: "watch", address, createdAt: "2026-01-01" };
+  return { wallet, data: await loadWalletData(net, [wallet]) };
 }
 
-/** The validators of the picks on the review screen, in order. */
-const picks = () => within(screen.getByRole("list", { name: "Picks" })).getAllByRole("listitem").filter(item => item.parentElement?.getAttribute("aria-label") === "Picks").map(item => item.querySelector("strong")?.textContent);
+/** The "Your vote" panel. */
+const yourVote = () => within(screen.getByRole("heading", { name: "Your vote" }).closest("section")!);
 
-test("a Diversity vote shows every pick with its reasons, and 'Draw again' builds a new draft", async () => {
-  await setup();
-  fireEvent.click(await screen.findByRole("button", { name: "Choose a vote" }));
-  // Diversity is the default mode, with the fewest picks the rules and the library allow.
-  expect((screen.getByRole("radio", { name: /^Diversity/ }) as HTMLInputElement).checked).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+test("a tracked wallet's vote shows as the node reports it, read-only, with no way to Voting when the profile cannot sign", async () => {
+  const { wallet, data } = await trackedWallet();
+  const { vote } = data.wallets[0].info;
+  expect(vote.length).toBeGreaterThan(0);
+  render(<WalletGovernance net={net} data={data} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
 
-  await screen.findByText("Diversity: 20 validators");
-  const first = picks();
-  expect(first).toHaveLength(20);
-  expect(screen.getAllByRole("list", { name: /^Why / }).every(list => list.children.length > 0)).toBe(true);
-  // The draft on screen names exactly the picks shown.
-  const signed = within(screen.getByRole("list", { name: "What you sign" })).getAllByRole("listitem").map(item => item.textContent ?? "");
-  expect(first.every(name => signed.some(line => line.includes(name!)))).toBe(true);
-
-  fireEvent.click(screen.getByRole("button", { name: "Draw again" }));
-  await vi.waitFor(() => expect(picks()).not.toEqual(first));
-  expect(picks()).toHaveLength(20);
-  expect(snapshot.read).toHaveBeenCalledTimes(1);
+  expect(yourVote().getAllByRole("listitem").map(item => item.textContent)).toEqual(vote.map(entry => `${safeText(entry.validator)}${formatShare(entry.basisPoints)}`));
+  for (const name of [/^Choose a vote$/, /^Register as a validator$/, /^Open Voting$/]) expect(screen.queryByRole("button", { name })).toBeNull();
+  expect(screen.getByRole("heading", { name: "Validator directory" })).toBeTruthy();
 });
 
-test("keeps the selection of the confirmed vote", async () => {
-  const { onSelection } = await setup();
-  fireEvent.click(await screen.findByRole("button", { name: "Choose a vote" }));
-  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
-  const shown = await screen.findByText("Diversity: 20 validators").then(() => picks());
-  fireEvent.click(screen.getByRole("button", { name: "Sign and submit" }));
-  await screen.findByText(/^Confirmed in block/);
-  expect(onSelection).toHaveBeenCalledTimes(1);
-  const [walletId, kept] = onSelection.mock.calls[0] as unknown as [string, string];
-  expect(walletId).toBe("wallet");
-  expect((JSON.parse(kept) as { entries: { validator: string }[] }).entries.map(entry => entry.validator)).toEqual(shown);
+test("a profile that can sign is offered Voting from the panel", async () => {
+  const { wallet, data } = await trackedWallet();
+  const onVoting = vi.fn();
+  render(<WalletGovernance net={net} data={data} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} onVoting={onVoting} />);
+  fireEvent.click(yourVote().getByRole("button", { name: "Open Voting" }));
+  expect(onVoting).toHaveBeenCalledTimes(1);
+});
+
+test("a profile without a wallet is told there is no vote to show", async () => {
+  const data = await loadWalletData(net, []);
+  render(<WalletGovernance net={net} data={data} selectedWalletId="" onSelectWallet={() => {}} selected={null} />);
+  expect(yourVote().getByText("No wallet yet, so there is no vote to show. Create or import a wallet to vote.")).toBeTruthy();
+  expect(yourVote().queryByRole("listitem")).toBeNull();
+  expect(screen.getByRole("heading", { name: "Validator directory" })).toBeTruthy();
 });

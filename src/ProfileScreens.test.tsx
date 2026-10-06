@@ -40,3 +40,11 @@ test("the first-run fine print says a password wallet's phrase is kept encrypted
   expect(screen.queryByText(/in memory for this session only/)).toBeNull();
   expect(screen.getByText(/recovery phrase on this device, encrypted under that password/)).toBeTruthy();
 });
+
+test("the first-run fine print says when keys are opened, true for every kind of wallet", () => {
+  render(<ProfileChooser theme="dark" profiles={[]} error={null} onSelect={() => {}} onCreate={() => {}} onRename={() => {}} onRemove={() => {}} />);
+  // A wallet added from the wallet page keeps its key open until the wallets lock; signing opens a
+  // key; a watched address has none. "Only to sign" was false for added and imported wallets.
+  expect(screen.getByText(/^Keys are opened in memory to add a wallet or to sign, and released when the wallets lock\./)).toBeTruthy();
+  expect(screen.queryByText(/opened only to sign/)).toBeNull();
+});

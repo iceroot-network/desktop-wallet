@@ -39,6 +39,13 @@ export type WalletReference = {
    * address, which works once the account has sent a transaction.
    */
   publicKey?: string;
+  /**
+   * `phrase` wallets above index 0: the address at index 0 of the same phrase, at account 0,
+   * computed from the phrase when the wallet was added. Wallets with the same first address come
+   * from one phrase; a wallet at index 0 is its own first address and keeps none. Public, like the
+   * address.
+   */
+  firstAddress?: string;
   /** `phrase` wallets: the last vote selection it signed, as voteModes.ts keeps it. */
   selection?: string;
 };
@@ -116,7 +123,7 @@ export function validAddressReference(value: string): boolean {
 }
 
 /** The largest address index of a derivation path: 2^31 - 1. */
-const MAX_INDEX = 2_147_483_647;
+export const MAX_INDEX = 2_147_483_647;
 /** A kept selection is about 3 KB for 53 picks; see voteModes.ts. */
 const MAX_SELECTION_CHARS = 16_384;
 
@@ -129,14 +136,17 @@ function parseWallets(raw: unknown): WalletReference[] {
   if (!Array.isArray(raw) || raw.length > 100) invalid("Invalid wallet references. Existing data was not changed.");
   const ids = new Set<string>();
   return raw.map(value => {
-    const optional = ["index", "publicKey", "selection"].filter(key => isRecord(value) && Object.hasOwn(value, key));
+    const optional = ["index", "publicKey", "firstAddress", "selection"].filter(key => isRecord(value) && Object.hasOwn(value, key));
     if (!isRecord(value) || !exactKeys(value, ["id", "name", "kind", "address", "createdAt", ...optional]) || !validId(value.id) || ids.has(value.id) || !validText(value.name, 80) || !validText(value.createdAt, 64) || typeof value.address !== "string") {
       invalid("Invalid wallet reference. Existing data was not changed.");
     }
     const validIndex = value.index === undefined || (Number.isSafeInteger(value.index) && (value.index as number) >= 0 && (value.index as number) <= MAX_INDEX);
     const validKept = value.selection === undefined || (typeof value.selection === "string" && value.selection.length <= MAX_SELECTION_CHARS);
     const validKey = value.publicKey === undefined || validPublicKey(value.publicKey);
-    const valid = value.kind === "phrase" ? validAddressReference(value.address) && validIndex && validKey && validKept
+    // A first address belongs to a wallet above index 0, and is never the wallet's own address.
+    const validFirst = value.firstAddress === undefined || (typeof value.firstAddress === "string" && typeof value.index === "number" && value.index > 0
+      && validAddressReference(value.firstAddress) && value.firstAddress !== value.address);
+    const valid = value.kind === "phrase" ? validAddressReference(value.address) && validIndex && validKey && validFirst && validKept
       : value.kind === "watch" ? validAddressReference(value.address) && optional.length === 0
       : value.kind === "workspace" ? value.address === "" && optional.length === 0
       : false;
@@ -146,6 +156,7 @@ function parseWallets(raw: unknown): WalletReference[] {
       id: value.id, name: value.name, kind: value.kind as WalletReference["kind"], address: value.address, createdAt: value.createdAt,
       ...(typeof value.index === "number" ? { index: value.index } : {}),
       ...(typeof value.publicKey === "string" ? { publicKey: value.publicKey } : {}),
+      ...(typeof value.firstAddress === "string" ? { firstAddress: value.firstAddress } : {}),
       ...(typeof value.selection === "string" ? { selection: value.selection } : {})
     };
   });

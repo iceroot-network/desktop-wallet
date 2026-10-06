@@ -7,7 +7,7 @@
 // can use this file in their own tests; a plain-JS project drops the types and loads the recording
 // with an import attribute (README, "Checks").
 
-import { connect, init, profiles, type Network } from "@iceroot-network/sdk";
+import { connect, init, profiles, type Network, type Transport, type WatchEvent } from "@iceroot-network/sdk";
 import recording from "./devnet-answers.json";
 
 type Answer = { method: string; target: string; status: number; headers: Record<string, string>; body: string };
@@ -125,6 +125,41 @@ export async function recordedNetwork(options: ReplayOptions = {}): Promise<{ ne
   // No request budget: nothing is sent anywhere.
   const net = await connect(profiles.devnet({ relays: [RELAY] }), { transport, rateLimit: false });
   return { net, requests };
+}
+
+/** How the switchable node of `switchableNetwork` answers. */
+export type NodeState = "up" | "down" | "reset";
+
+/**
+ * A network connected through the replay whose node can change under it: "down" fails every
+ * request as `fetch` does when nothing listens on the relay's port, and "reset" answers as a devnet
+ * reset behind the same relay, whose node configuration names the chain `served`. Otherwise it
+ * differs from the recording as `options` say, as the node of `recordedNetwork` does.
+ */
+export async function switchableNetwork(options: ReplayOptions = {}): Promise<{ net: Network; node: { state: NodeState }; served: string; requests: string[] }> {
+  await init();
+  const { transport, requests } = replayTransport(options);
+  const node: { state: NodeState } = { state: "up" };
+  const served = "ab".repeat(32);
+  const switchable: Transport = async (input, init) => {
+    if (node.state === "down") throw new TypeError("fetch failed");
+    const answer = await transport(input, init);
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (node.state !== "reset" || url !== `${RELAY}/node/configuration`) return answer;
+    const body = (await answer.text()).replace(/"nethash":"[0-9a-f]{64}"/, `"nethash":"${served}"`);
+    return new Response(body, { status: answer.status, headers: answer.headers });
+  };
+  const net = await connect(profiles.devnet({ relays: [RELAY] }), { transport: switchable, rateLimit: false });
+  return { net, node, served, requests };
+}
+
+/**
+ * A block event as `net.watch` reports one when the node's height moves, for tests that drive the
+ * watch themselves: the recording holds no block to read.
+ */
+export function blockEvent(): WatchEvent {
+  return { type: "block", block: { id: "11".repeat(32), height: 55n, version: 0, producerPublicKey: `02${"22".repeat(32)}`, reward: 0n, donations: [], totalFee: 0n, burnedFee: 0n,
+    totalAmount: 0n, producerEarned: 0n, transactionCount: 0, payloadHash: "33".repeat(32), payloadLength: 0, signature: "44".repeat(64), confirmations: 0n, time: { chain: 0n, unix: 0n } } };
 }
 
 /** The addresses whose account the recording holds; read them with `net.accounts.get`. */

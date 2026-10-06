@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { Address, Chain, Draft, Mnemonic, NetworkMismatch, Timeout, profiles, type Account, type Network, type TxWaitResult } from "@iceroot-network/sdk";
 import { errorText } from "./network";
-import { feeNote, isOfflineValidator, isStaleNonce, memoBytes, prepareTransfer, prepareVote, restoreSigned, resultText, reviewDraft, send, senderOf, signDraft, submitSigned, transferLimits } from "./session";
+import { feeNote, isOfflineValidator, isStaleNonce, memoBytes, offlineText, prepareTransfer, prepareVote, restoreSigned, resultText, reviewDraft, send, senderOf, signDraft, submitSigned, transferLimits } from "./session";
 import { RELAY, recordedCryptoConfiguration, recordedNetwork, recordedAddresses } from "./test/replay";
 
 let net: Network;
@@ -161,13 +161,14 @@ test("calls a fee the minimum only under the fee rules of the connection's next 
   // Without the connection, nothing says which rules are the network's.
   expect(feeNote(built.summary)).not.toMatch(/minimum/i);
 
-  // A builder may choose a height after the milestone. Read on the connection, its fee is the floor
-  // of that height, twice the next block's minimum: it is shown as an amount.
+  // A builder may choose a height after the milestone. Its fee is the floor of that height, twice
+  // the next block's minimum. Read on the connection, the SDK calls it `unverified`, since a change
+  // of the fee table lies between that height and the next block: it is shown as an amount.
   const operation = { kind: "transfer" as const, to: [{ address: Address.parse(recipient, changing), amount: 100_000_000n }] };
   const later = reviewDraft(changing, Draft.build(changing.chain, { operation }, { sender: from.publicKey, nonce: 1n, height: change + 2 }).serialize());
-  expect(later.summary.fee.source).toBe("floor");
+  expect(later.summary.fee.source).toBe("unverified");
   expect(later.fee).toBe(built.fee * 2n);
-  expect(feeNote(later.summary, changing)).toBe("The network's fee rules differ between the height this transaction was prepared for and the next block: this is the amount the transaction pays.");
+  expect(feeNote(later.summary, changing)).toBe("Not checked against the network's rules here: this is the amount the transaction pays.");
 
   // An exact fee equal to the floor reads `explicit`: never called the minimum, nor denied to be it.
   const exact = Draft.build(changing.chain, { operation, fee: built.fee }, { sender: from.publicKey, nonce: 1n, height: changing.nextHeight });
@@ -211,6 +212,25 @@ test("reports a taken nonce as the node did, and never waits for a refused trans
   // The node's code and message are shown as the node's words.
   const lowFee = { state: "rejected", id: "ab".repeat(32), reason: "low-fee", nodeCode: "ERR_LOW_FEE", message: "fee too low" } as const;
   expect(resultText(refusing, lowFee)).toBe(`The network refused the transaction (low-fee). The node said: ERR_LOW_FEE, "fee too low"`);
+});
+
+test("never calls an inclusion in a block final, even on a network that offers finality", () => {
+  // A profile that lists finality: SDK 0.1.0 reports no transaction final, so the inclusion keeps
+  // its qualifier there too.
+  const withFinality: Pick<Network, "capabilities"> = { capabilities: { has: capability => capability === "finality", list: () => ["finality"] } };
+  const confirmed = { state: "confirmed", id: "ab".repeat(32), height: 7n } as const;
+  expect(resultText(withFinality, confirmed)).toBe("Confirmed in block 7. Not final yet.");
+  expect(resultText(net, confirmed)).toBe("Confirmed in block 7. Not final: this network has no finality.");
+});
+
+test("reads a refusal with ERR_OFFLINE as a validator not seen running, and words it only for votes and revokes", () => {
+  const offline = { state: "rejected", id: "ab".repeat(32), reason: "other", nodeCode: "ERR_OFFLINE", message: "validator is offline" } as const;
+  expect(isOfflineValidator(offline)).toBe(true);
+  expect(offlineText({ kind: "vote", entries: [] })).toMatch(/^A validator named in this vote/);
+  expect(offlineText({ kind: "resign-validator", resignation: "revoke" })).toMatch(/refused the revoke/);
+  // No other operation gets this refusal, so no sentence is made up for one.
+  expect(offlineText({ kind: "resign-validator", resignation: "temporary" })).toBeNull();
+  expect(offlineText({ kind: "transfer", to: [] })).toBeNull();
 });
 
 test("tells dropped, not yet included and failed waits apart", async () => {

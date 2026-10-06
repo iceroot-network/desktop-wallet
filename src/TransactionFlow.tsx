@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { Account, Draft, Network } from "@iceroot-network/sdk";
+import type { Account, Draft, Network, OperationSummary } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
 import { accountFor, lockCount, openKeystoreWallet, openWallet } from "./keys";
 import { loadKeystore } from "./keystores";
 import { afterPaint } from "./afterPaint";
+import { identityChecked, identitySettled } from "./lifecycle";
 import { errorText } from "./network";
-import { feeNote, isOfflineValidator, isStaleNonce, resultText, send, senderOf, type SendResult, type Sender } from "./session";
+import { useOnLock } from "./onLock";
+import { feeNote, isOfflineValidator, isStaleNonce, offlineText, resultText, send, senderOf, type SendResult, type Sender } from "./session";
 import { formatAmount } from "./walletData";
 import type { WalletReference } from "./storage";
 
@@ -24,7 +26,13 @@ import type { WalletReference } from "./storage";
  *   otherwise or on request. Only "Sign and submit" opens the key and signs; both ways check the
  *   saved address (keys.ts).
  * - Result: confirmed, refused, dropped or not yet included. A refusal because the account sent
- *   another transaction meanwhile (nonce) builds the draft again and returns to the review.
+ *   another transaction meanwhile (nonce) builds the draft again and returns to the review. The
+ *   inactivity lock leaves a submitted transaction's wait and outcome on screen (onLock.ts); it
+ *   releases the key all the same, so signing again asks for it. Before the submission the lock
+ *   closes the flow. So does a failed read until the chain identity is checked again (App.tsx),
+ *   while a submitted transaction keeps its screen: an outcome read meanwhile waits for that check
+ *   (lifecycle.ts, `identitySettled`), and one whose check is refused with `NetworkMismatch`,
+ *   whatever its reason, is never shown; the flow says it cannot know the outcome.
  *
  * Porting: in the browser wallet the Details step is the wallet page, which builds the draft and
  * serializes it; the Review step and "Sign and submit" are the identity page's approval screen,
@@ -54,6 +62,8 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
 }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [result, setResult] = useState<SendResult | null>(null);
+  // The operation of the transaction that was sent: its draft is gone once the result shows.
+  const [sent, setSent] = useState<OperationSummary | null>(null);
   const [phrase, setPhrase] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -69,6 +79,17 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
   // Set at once, not at the next render as `busy` is: two quick clicks on "Sign and submit" must
   // not submit the same signed draft twice.
   const working = useRef(false);
+  // True from the first effect until unmount: a step that waited while the flow closed stops.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  // From the moment the signed transaction goes to the network until the holder leaves its
+  // outcome: the inactivity lock then leaves this screen as it is, and closes it at any other step,
+  // since it signs (onLock.ts).
+  const [submitted, setSubmitted] = useState(false);
+  const askNow = useOnLock(submitted ? "keep" : "close");
   const locked = accountFor(wallet.id) === undefined;
   const askPassword = locked && typeof keystore === "string" && !usePhrase;
 
@@ -100,7 +121,10 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
   }
 
   const prepare = () => step(async () => {
-    setResult(null);
+    setResult(null); setSubmitted(false);
+    // Nothing is built through a connection whose chain identity a failed read left unchecked:
+    // having left its outcome, the flow is closed with its page until a check passes (App.tsx).
+    if (!identityChecked(net)) return;
     try { setDraft(await draftFor()); }
     catch (reason) { setError(errorText(reason, "The transaction could not be prepared")); }
   });
@@ -128,6 +152,9 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
         await afterPaint();
         // A hidden window can hold the paint past the inactivity lock: nothing opens after a lock.
         if (lockCount() !== locksBefore) throw new Error("The wallets locked before the key opened. Nothing was signed.");
+        // Nor once the flow closed meanwhile, as its page does while a failed read waits for its
+        // identity check (App.tsx): nobody would see the outcome.
+        if (!mounted.current) return;
         account = openKeystoreWallet(net, wallet.id, keystore, password, place);
       } else {
         account = openWallet(net, wallet.id, phrase, place);
@@ -138,15 +165,27 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
       setError(errorText(reason, "The wallet could not be opened"));
       return;
     }
+    // Nothing is signed through a connection whose chain identity a failed read left unchecked
+    // (lifecycle.ts, `identityChecked`): the page that holds this flow closes until a check passes.
+    if (!identityChecked(net)) return;
     try {
+      // Asked at once: `send` signs and submits before it first waits, so a lock from now on finds
+      // the transaction submitted.
+      askNow("keep"); setSubmitted(true);
       const outcome = await send(net, draft, account);
+      // An outcome read while a failed read leaves the chain identity unchecked waits for a check
+      // that passes. One whose check is refused with `NetworkMismatch`, whatever its reason,
+      // throws here: the outcome is then unknown.
+      await identitySettled(net);
       if (isStaleNonce(outcome)) {
         // The account sent another transaction since this draft was built: its nonce is taken.
         // Build again and let the holder review the new draft; never sign it unreviewed.
+        askNow("close"); setSubmitted(false);
         setDraft(await draftFor());
         setNotice("The account sent another transaction since this was prepared. This is a new draft: review it again.");
         return;
       }
+      setSent(draft.summary.operation);
       setDraft(null);
       setResult(outcome);
       if (outcome.state === "confirmed") await onConfirmed(outcome, draft);
@@ -184,9 +223,9 @@ export function TransactionFlow({ title, net, profileId, wallet, build, children
       {result && <div className="flow-result" role="status">
         <h3>{resultText(net, result)}</h3>
         <code>{result.id}</code>
-        {isOfflineValidator(result) && <p>A validator named in this vote stopped running since the validators were read. Read them again and make a new selection.</p>}
+        {isOfflineValidator(result) && sent && offlineText(sent) && <p>{offlineText(sent)}</p>}
         <div className="flow-actions">
-          {(result.state === "rejected" || result.state === "dropped") && <button className="button button-secondary" onClick={() => setResult(null)}>Back to details</button>}
+          {(result.state === "rejected" || result.state === "dropped") && <button className="button button-secondary" onClick={() => { setResult(null); setSubmitted(false); }}>Back to details</button>}
           {result.state === "confirmed" && resultActions}
           <button className="button button-primary" onClick={onExit}>Done</button>
         </div>

@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { Mnemonic } from "@iceroot-network/sdk";
 import { WalletActionFlow, type WalletChange } from "./WalletFlows";
 import { accountFor, lockAll } from "./keys";
+import { askedOnLock } from "./onLock";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
 
 afterEach(() => { cleanup(); lockAll(); });
@@ -16,7 +17,7 @@ test("creates a wallet: the phrase is confirmed, its key opened, and only the ad
   const words = within(screen.getByRole("list", { name: "Recovery phrase" })).getAllByRole("listitem").map(item => item.textContent ?? "");
   expect(words).toHaveLength(24);
   fireEvent.change(screen.getByLabelText(/^Wallet name/), { target: { value: "Savings" } });
-  fireEvent.click(screen.getByRole("button", { name: "I wrote the words down" }));
+  fireEvent.click(screen.getByRole("button", { name: "I’ve written it down" }));
 
   // Three positions are asked, at random; a wrong word is refused.
   const asked = screen.getAllByLabelText(/^Word \d+$/) as HTMLInputElement[];
@@ -44,10 +45,47 @@ test("creates a wallet: the phrase is confirmed, its key opened, and only the ad
   expect(JSON.stringify(change)).not.toContain(words.slice(0, 2).join(" "));
 });
 
+test("the create step asks to save the recovery phrase, and its first mention opens what the phrase is", async () => {
+  const { net } = await recordedNetwork();
+  render(<div data-theme="light"><WalletActionFlow action={{ kind: "setup", initial: "create" }} net={net} onSave={async () => {}} onExit={() => {}} /></div>);
+  const shownWords = () => within(screen.getByRole("list", { name: "Recovery phrase" })).getAllByRole("listitem").map(item => item.textContent ?? "");
+  const words = shownWords();
+  // With a name, a submit of the form before the words are confirmed shows an error.
+  fireEvent.change(screen.getByLabelText(/^Wallet name/), { target: { value: "Savings" } });
+
+  const heading = screen.getByRole("heading", { level: 3, name: "Save your recovery phrase" });
+  const link = screen.getByRole("button", { name: "recovery phrase" });
+  const intro = link.closest("p")!;
+  expect(heading.nextElementSibling).toBe(intro);
+  expect(intro.textContent).toBe("This is your wallet's recovery phrase. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it. This wallet does not keep it, so you enter it again to sign after this session.");
+  // Only the first mention is the link.
+  expect(within(intro).getAllByRole("button")).toEqual([link]);
+  expect(intro.firstChild?.textContent).toBe("This is your wallet's ");
+  expect(intro.childNodes[1]).toBe(link);
+  expect(link.getAttribute("type")).toBe("button");
+
+  // A wallet that keeps neither the phrase nor a password: the session variant, in the page's theme.
+  fireEvent.click(link);
+  const dialog = screen.getByRole("dialog", { name: "What is a recovery phrase?" });
+  expect(within(dialog).getByText(/This wallet does not keep your recovery phrase, so you enter it each time you sign after this session/)).toBeTruthy();
+  expect(dialog.textContent).not.toMatch(/password/i);
+  expect(dialog.closest("[data-theme]")?.getAttribute("data-theme")).toBe("light");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Got it" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(link);
+
+  // Opening it changes nothing in the flow: the same words, still to be confirmed, and the form not submitted.
+  expect(shownWords()).toEqual(words);
+  expect(screen.getByRole("button", { name: "I’ve written it down" })).toBeTruthy();
+  expect(screen.queryAllByLabelText(/^Word \d+$/)).toEqual([]);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("imports at an address index and releases the key when saving fails", async () => {
   const { net } = await recordedNetwork();
   const phrase = Mnemonic.generate();
   const expected = net.keys.fromPhrase(phrase, { account: 0, index: 2 });
+  const first = net.keys.fromPhrase(phrase, { account: 0, index: 0 });
   const onSave = vi.fn(async () => { throw new Error("The disk is full."); });
   render(<WalletActionFlow action={{ kind: "setup", initial: "import" }} net={net} onSave={onSave} onExit={() => {}} />);
   fireEvent.change(screen.getByLabelText(/^Wallet name/), { target: { value: "Imported" } });
@@ -56,13 +94,17 @@ test("imports at an address index and releases the key when saving fails", async
   fireEvent.click(screen.getByRole("button", { name: /Save wallet/ }));
   await screen.findByText("The disk is full.");
   const saved = (onSave.mock.calls[0] as unknown as [WalletChange])[0];
-  expect(saved).toMatchObject({ kind: "addWallet", wallet: { kind: "phrase", address: expected.address, publicKey: expected.publicKey, index: 2 } });
-  if (saved.kind === "addWallet") expect(accountFor(saved.wallet.id)).toBeUndefined();
+  // Above index 0 the phrase's first address is kept too, so it joins the other wallets of its phrase.
+  expect(saved).toMatchObject({ kind: "addWallet", wallet: { kind: "phrase", address: expected.address, publicKey: expected.publicKey, index: 2, firstAddress: first.address } });
+  if (saved.kind === "addWallet") {
+    expect(Object.keys(saved.wallet).sort()).toEqual(["address", "createdAt", "firstAddress", "id", "index", "kind", "name", "publicKey"]);
+    expect(accountFor(saved.wallet.id)).toBeUndefined();
+  }
   expect(screen.getByLabelText(/^Recovery phrase/)).toBeTruthy();
-  expected.release();
+  expected.release(); first.release();
 });
 
-test("watches only an address of the connected network", async () => {
+test("tracks only an address of the connected network", async () => {
   const { net } = await recordedNetwork();
   const onSave = vi.fn(async (_change: WalletChange) => {});
   render(<WalletActionFlow action={{ kind: "setup", initial: "watch" }} net={net} onSave={onSave} onExit={() => {}} />);
@@ -77,4 +119,47 @@ test("watches only an address of the connected network", async () => {
   fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
   await screen.findByText("Address saved.");
   expect(onSave.mock.calls[0][0]).toMatchObject({ kind: "addWallet", wallet: { kind: "watch", address } });
+});
+
+test("without a network, the chooser says why and its options wait for the connection", async () => {
+  const { net } = await recordedNetwork();
+  const options = [/^Create a wallet/, /^Import a wallet/, /^Track an address/];
+  const flow = (current: typeof net | null) => <WalletActionFlow action={{ kind: "setup", initial: "choose" }} net={current} onSave={async () => {}} onExit={() => {}} />;
+  const { rerender } = render(flow(null));
+  expect(screen.getByRole("status").textContent).toMatch(/connect/i);
+  for (const name of options) expect(screen.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true);
+
+  rerender(flow(net));
+  expect(screen.queryByRole("status")).toBeNull();
+  for (const name of options) expect(screen.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(false);
+});
+
+test("a step opened while the network connects stays open", () => {
+  render(<WalletActionFlow action={{ kind: "setup", initial: "import" }} net={null} onSave={async () => {}} onExit={() => {}} />);
+  expect(screen.getByLabelText(/^Recovery phrase/)).toBeTruthy();
+});
+
+test("asks the inactivity lock to close it while it holds a recovery phrase, and nothing otherwise", async () => {
+  const { net } = await recordedNetwork();
+  render(<WalletActionFlow action={{ kind: "setup", initial: "create" }} net={net} onSave={async () => {}} onExit={() => {}} />);
+  expect(askedOnLock("close")).toBe(true);
+  cleanup();
+  expect(askedOnLock("close")).toBe(false);
+
+  // An import until its wallet is saved: the phrase is then cleared.
+  render(<WalletActionFlow action={{ kind: "setup", initial: "import" }} net={net} onSave={async () => {}} onExit={() => {}} />);
+  expect(askedOnLock("close")).toBe(true);
+  fireEvent.change(screen.getByLabelText(/^Wallet name/), { target: { value: "Imported" } });
+  fireEvent.change(screen.getByLabelText(/^Recovery phrase/), { target: { value: Mnemonic.generate() } });
+  fireEvent.click(screen.getByRole("button", { name: /Save wallet/ }));
+  await screen.findByText("Wallet ready.");
+  expect(askedOnLock("close")).toBe(false);
+  cleanup();
+
+  // Tracking an address and saving a contact hold no secret.
+  render(<WalletActionFlow action={{ kind: "setup", initial: "watch" }} net={net} onSave={async () => {}} onExit={() => {}} />);
+  expect(askedOnLock("close")).toBe(false);
+  cleanup();
+  render(<WalletActionFlow action={{ kind: "contact" }} net={net} onSave={async () => {}} onExit={() => {}} />);
+  expect(askedOnLock("close")).toBe(false);
 });

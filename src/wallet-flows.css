@@ -33,8 +33,10 @@
 .flow-result > .flow-actions { width: 100%; }
 .flow-options { gap: 14px; }
 .flow-options > button { min-height: 108px; }
+.setup-offline { display: flex; align-items: flex-start; gap: 9px; margin: 0 0 4px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-low); color: var(--text); }
+.setup-offline > svg { flex: none; margin-top: 2px; color: var(--muted); }
 .flow-form .contact-picker { max-height: 220px; overflow-y: auto; }
-.flow-form .contact-picker small { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-form .contact-picker small { max-width: 340px; overflow-wrap: anywhere; }
 @media (max-width: 600px) {
   .flow-recipient { grid-template-columns: 1fr; }
   .flow-result h3 { font-size: 23px; }
@@ -63,6 +65,20 @@
 .flow-facts dt { flex: none; color: var(--muted); }
 .flow-facts dd { min-width: 0; margin: 0; text-align: right; overflow-wrap: anywhere; }
 .flow-facts dd small { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
+
+/* The Accounts page: recovery-phrase wallets by phrase. Each wallet's name and full address sit on
+   lines of their own beside its address index. */
+.accounts-page { display: grid; gap: 18px; }
+.accounts-group > .panel-head { flex-wrap: wrap; }
+.accounts-group > .flow-facts, .accounts-group > .flow-note { margin-inline: 26px; }
+.accounts-group > .flow-facts { margin-top: 0; margin-bottom: 14px; }
+.accounts-group > :last-child { margin-bottom: 22px; }
+.accounts-facts dd > strong, .accounts-facts dd > code { display: block; }
+.accounts-facts dd > code { margin-top: 4px; }
+.accounts-explainer { margin: 0; }
+@media (max-width: 600px) {
+  .accounts-group > .flow-facts, .accounts-group > .flow-note { margin-inline: 18px; }
+}
 
 /* Recovery phrase, shown once to be written down. */
 .phrase-words { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px 16px; margin: 0; padding-left: 28px; }

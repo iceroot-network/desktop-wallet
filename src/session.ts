@@ -1,4 +1,4 @@
-// Transactions in three steps, which the send and governance screens show as Details, Review and
+// Transactions in three steps, which the send and voting screens show as Details, Review and
 // Result:
 //
 //   1. Details: `prepareTransfer`, `prepareVote`, `prepareRegistration` or `prepareResignation`
@@ -53,6 +53,7 @@ import {
   type Account,
   type DraftSummary,
   type Network,
+  type OperationSummary,
   type ProfileSource,
   type RejectionReason,
   type Resignation,
@@ -288,14 +289,30 @@ export function isOfflineValidator(result: SendResult): boolean {
 }
 
 /**
- * The Result step's sentence. "Confirmed in block N", and "final" only on a network with
- * finality: today's devnet has none, so no number of confirmations makes a transaction final.
+ * What that refusal means for the operation that was sent. A node takes votes and resignation
+ * revokes only for validators it has attested online; no other operation gets this refusal.
  */
-export function resultText(net: Network, result: SendResult): string {
+export function offlineText(operation: OperationSummary): string | null {
+  if (operation.kind === "vote") return "A validator named in this vote stopped running since the validators were read. Read them again and make a new selection.";
+  if (operation.kind === "resign-validator" && operation.resignation === "revoke") return "The network has not seen this validator running, so it refused the revoke. Run the validator's node until the network attests it online, then send the revoke again.";
+  return null;
+}
+
+/**
+ * What follows every inclusion in a block. Only the node's report that a transaction is final may
+ * drop it; `send` waits for inclusion only and reads no such report. On a network without
+ * finality nothing ever becomes final.
+ */
+export function notFinalText(net: Pick<Network, "capabilities">): string {
+  return net.capabilities.has("finality") ? "Not final yet." : "Not final: this network has no finality.";
+}
+
+/** The Result step's sentence. An inclusion in a block is never called final (`notFinalText`). */
+export function resultText(net: Pick<Network, "capabilities">, result: SendResult): string {
   switch (result.state) {
     case "confirmed": {
       const block = result.height === undefined ? "a block" : `block ${result.height}`;
-      return net.capabilities.has("finality") ? `Confirmed in ${block}.` : `Confirmed in ${block}. Not final: this network has no finality.`;
+      return `Confirmed in ${block}. ${notFinalText(net)}`;
     }
     case "rejected":
       // The node's code and message are its own words, which the SDK escapes and cuts to 200

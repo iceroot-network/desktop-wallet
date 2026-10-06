@@ -45,13 +45,13 @@ export function ConnectionRow({ snapshot, showBlock, onOpen }: { snapshot: Conne
  * lifecycle: the relay, the pinned chain identity, the height of the last block read and the last
  * error. The block height here is a fact of the link, so it shows in every mode.
  */
-export function ConnectionDetails({ snapshot, network, mock = false }: { snapshot: ConnectionSnapshot; network: string; mock?: boolean }) {
+export function ConnectionDetails({ snapshot, network }: { snapshot: ConnectionSnapshot; network: string }) {
   const copy = connectionStates[snapshot.state];
   const block = blockHeightText(snapshot);
   return <div className="connection-page">
     <section className="panel connection-summary" data-tone={copy.tone}>
       <span className="connection-art"><ConnectionIcon state={snapshot.state} size={30} /></span>
-      <h2>{copy.label}{import.meta.env.DEV && mock && <span className="connection-mock-tag">[mock]</span>}</h2>
+      <h2>{copy.label}</h2>
       <p className="connection-meaning">{copy.meaning}</p>
       <p className="connection-action">{copy.action}</p>
       <dl className="connection-facts">
@@ -64,27 +64,15 @@ export function ConnectionDetails({ snapshot, network, mock = false }: { snapsho
     </section>
     <section className="panel connection-guide-panel" aria-labelledby="connection-guide">
       <div className="panel-head"><h2 id="connection-guide">What the states mean</h2></div>
-      <ul className="connection-guide">{connectionOrder.map(state => <li key={state}>
-        <span className="connection-mark" data-tone={connectionStates[state].tone}><ConnectionIcon state={state} size={17} still /></span>
-        <span><strong>{connectionStates[state].label}</strong><small>{connectionStates[state].meaning}</small></span>
-      </li>)}</ul>
+      <ConnectionStatesGuide />
     </section>
   </div>;
 }
 
-const mockBlockHeight = 1_284_391;
-
-/**
- * Development builds only: `actual` with a sample state and height, so every state, and the block
- * row, can be viewed. The page marks it [mock].
- */
-export function mockSnapshot(state: ConnectionState, actual: ConnectionSnapshot): ConnectionSnapshot {
-  return { ...actual, state, blockHeight: state === "live" || state === "stalled" || state === "reconnecting" ? mockBlockHeight : null };
-}
-
-export function ConnectionMockPicker({ value, onChange }: { value: ConnectionState | ""; onChange: (value: ConnectionState | "") => void }) {
-  return <label className="connection-mock" data-theme="dark"><span>[mock]</span><select value={value} onChange={event => onChange(connectionOrder.find(state => state === event.target.value) ?? "")} aria-label="Mock connection state">
-    <option value="">Actual state</option>
-    {connectionOrder.map(state => <option key={state} value={state}>{connectionStates[state].label}</option>)}
-  </select></label>;
+/** Every connection state with its mark and what it means: the Connection page and Settings show it. */
+export function ConnectionStatesGuide() {
+  return <ul className="connection-guide">{connectionOrder.map(state => <li key={state}>
+    <span className="connection-mark" data-tone={connectionStates[state].tone}><ConnectionIcon state={state} size={17} still /></span>
+    <span><strong>{connectionStates[state].label}</strong><small>{connectionStates[state].meaning}</small></span>
+  </li>)}</ul>;
 }

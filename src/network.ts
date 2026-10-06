@@ -119,6 +119,15 @@ export function changedIdentity(error: unknown): { readonly pinned: string; read
 }
 
 /**
+ * Whether no relay answered usefully: the node failures that `errorText` words as the network
+ * being unavailable or limiting requests. The connection banner then says the wallet is not
+ * connected; any other failure keeps its own sentence, since the node is not what failed.
+ */
+export function isNodeFailure(error: unknown): boolean {
+  return error instanceof IceRootError && (error.code === "NodeUnavailable" || error.code === "Timeout" || error.code === "BadResponse" || error.code === "RateLimited");
+}
+
+/**
  * A sentence for an error the holder should see. Node failures read the same everywhere; any
  * other SDK error keeps its own message after `fallback`, since it names the rule or the value
  * that was refused. An SDK message is always the SDK's own words: a node's text, when a refusal

@@ -17,12 +17,6 @@
 .phrase-grid li { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); }
 .phrase-index { flex: none; min-width: 16px; color: var(--faint); font: 500 10px/1 var(--mono); text-align: right; }
 .phrase-word { min-width: 0; white-space: nowrap; color: var(--text); font: 500 13px/1.2 var(--mono); }
-.phrase-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
-.phrase-clipboard-note { margin: 12px 0 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
-.phrase-clipboard-status { min-height: 18px; margin: 4px 0 0; color: var(--text); font-size: 12px; line-height: 1.5; }
-.phrase-warning { display: flex; gap: 12px; margin-top: 16px; padding: 14px 16px; border: 1px solid var(--border); border-left: 3px solid var(--ir-color-warning); border-radius: 12px; background: var(--surface-high); }
-.phrase-warning svg { flex: none; margin-top: 1px; color: var(--ir-color-warning); }
-.phrase-warning p { margin: 0; color: var(--text); font-size: 12px; line-height: 1.6; }
 
 .verify-blurred { filter: blur(5px); user-select: none; }
 .phrase-grid li.verify-open { border: 1px dashed var(--accent-border); background: transparent; }

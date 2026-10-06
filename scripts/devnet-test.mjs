@@ -40,7 +40,7 @@ if (!relay || !funder) fail("set ICEROOT_DEVNET_RELAY and ICEROOT_DEVNET_FUNDER,
 const upstream = new URL(relay);
 
 /** Paths the unit tests replay; everything else a run reads is left out of the recording. */
-const REPLAYED = [/^\/node\/configuration(\/crypto)?$/, /^\/node\/status$/, /^\/wallets\/[^/?]+$/, /^\/wallets\/[^/?]+\/transactions\?/, /^\/delegates\?/, /^\/transactions$/];
+const REPLAYED = [/^\/node\/configuration(\/crypto)?$/, /^\/node\/status$/, /^\/wallets\/[^/?]+$/, /^\/wallets\/[^/?]+\/transactions\?/, /^\/delegates\?/, /^\/transactions$/, /^\/transactions\?/, /^\/blocks\/missed\?/];
 const recorded = new Map();
 const submissions = [];
 

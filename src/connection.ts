@@ -2,8 +2,9 @@
 //
 // `createConnection` is the live source. App.tsx reports each step of the SDK lifecycle
 // (lifecycle.ts) to it: `connecting` when a profile opens or the holder retries, `connected` once
-// `connectProfile` returns, `failed` when it throws (untrusted when the node serves another chain
-// than the pinned one, offline otherwise), `answered` with the height of each read of
+// `keepConnecting` connects, `failed` after each failed connect (untrusted when the node serves
+// another chain than the pinned one, offline otherwise; a connect the wallet makes again by itself
+// does not report `connecting`), `answered` with the height of each read of
 // `followWallets`, and `failed` with "reconnecting" on its errors, since the watch goes on. The
 // chip and the page read it through `subscribe` and `getSnapshot`.
 //
@@ -34,10 +35,10 @@ export type ConnectionSource = {
 
 export const connectionStates: Readonly<Record<ConnectionState, ConnectionCopy>> = {
   live: { label: "Live", meaning: "Connected, new blocks arriving", action: "Balances and activity are up to date.", tone: "positive" },
-  connecting: { label: "Connecting", meaning: "Connecting to the network", action: "Balances may be out of date until the wallet connects.", tone: "progress" },
-  reconnecting: { label: "Reconnecting", meaning: "Connection lost, retrying", action: "The wallet keeps retrying. If this lasts, check your internet connection.", tone: "warning" },
+  connecting: { label: "Connecting", meaning: "Connecting to the network", action: "Balances appear once the wallet connects.", tone: "progress" },
+  reconnecting: { label: "Reconnecting", meaning: "Connection lost, retrying", action: "The wallet keeps retrying. If this lasts, check that the IceRoot node is running and your network connection is active.", tone: "warning" },
   stalled: { label: "Stalled", meaning: "Connected, but no new blocks", action: "Transfers you send now wait until new blocks arrive.", tone: "warning" },
-  offline: { label: "Offline", meaning: "No connection", action: "Check your internet connection. Balances may be out of date.", tone: "neutral" },
+  offline: { label: "Offline", meaning: "No connection", action: "Check that the IceRoot node is running and your network connection is active. The wallet reconnects automatically when it responds.", tone: "neutral" },
   "untrusted-rpc": { label: "Untrusted RPC", meaning: "The RPC endpoint isn’t trusted", action: "Don’t send or sign anything until the wallet uses a trusted endpoint.", tone: "danger" },
   demo: { label: "Demo · not connected", meaning: "Sample data, not connected to a node", action: "Balances and activity are samples. Nothing here reaches a network.", tone: "demo" }
 };

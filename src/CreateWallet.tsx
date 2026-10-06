@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { ArrowLeft, ArrowRight, Check, Download, Eraser, Plus, TriangleAlert } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, KeyRound, WalletMinimal } from "lucide-react";
 import type { ProfileSource } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
 import { OnboardingFrame, ProfileFlowScreen } from "./ProfileScreens";
-import { clearClipboard } from "./clipboard";
 import { lockCount, MIN_PASSWORD_CHARS, newPhrase, passwordProblem, sealNewWallet } from "./keys";
 import { keystoresPersist } from "./keystores";
 import { afterPaint } from "./afterPaint";
 import { errorText, offlineProfile, type NetworkSetting } from "./network";
 import { placementsComplete, placementsCorrect, verifyChallenge } from "./phraseCheck";
 import type { Placements, VerifyChallenge } from "./phraseCheck";
+import { RecoveryPhraseLink } from "./RecoveryPhraseDialog";
 import type { WalletReference } from "./storage";
 import "./create-wallet.css";
 
@@ -23,11 +23,10 @@ export function WalletWelcome({ theme, name, notice, onCreate, onImport, onSkip 
     <p className="onboarding-lead">Add a wallet to this profile.</p>
     {notice && <p className="onboarding-note" role="status">{notice}</p>}
     <div className="setup-options wallet-welcome-options">
-      <button onClick={onCreate}><span className="option-icon"><Plus size={22} /></span><strong>Create a new wallet</strong><small>A new 24-word recovery phrase that you write down, then a password</small><ArrowRight size={17} /></button>
-      <button onClick={onImport}><span className="option-icon"><Download size={22} /></span><strong>Import an existing wallet</strong><small>Use a recovery phrase you already have</small><ArrowRight size={17} /></button>
+      <button onClick={onCreate}><span className="option-icon"><WalletMinimal size={21} /></span><strong>Create a new wallet</strong><small>A new 24-word recovery phrase that you write down, then a password</small><ArrowRight size={17} /></button>
+      <button onClick={onImport}><span className="option-icon"><KeyRound size={21} /></span><strong>Import an existing wallet</strong><small>Use a recovery phrase you already have</small><ArrowRight size={17} /></button>
     </div>
-    <button className="text-link wallet-welcome-skip" onClick={onSkip}>Skip for now <ArrowRight size={14} /></button>
-    <p className="onboarding-fine">Devnet tokens have no value. A new wallet keeps its recovery phrase only encrypted under its password.</p>
+    <button className="text-link wallet-welcome-skip" onClick={onSkip}>Skip for now, I'll add a wallet later <ArrowRight size={14} /></button>
   </section></OnboardingFrame>;
 }
 
@@ -43,11 +42,9 @@ export function WalletWelcome({ theme, name, notice, onCreate, onImport, onSkip 
 export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, network, onFinish, onExit }: { theme: "light" | "dark"; backgroundId?: string | null; backgroundMotion?: boolean; network: NetworkSetting; onFinish: (wallet: WalletReference, keystore: string) => Promise<void>; onExit: () => void }) {
   const [step, setStep] = useState(0);
   const [name, setName] = useState("Main wallet");
-  const [acknowledged, setAcknowledged] = useState(false);
   const [source, setSource] = useState<ProfileSource | null>(null);
   const [phrase, setPhrase] = useState("");
   const [challenge, setChallenge] = useState<VerifyChallenge | null>(null);
-  const [clipboardStatus, setClipboardStatus] = useState("");
   const [placements, setPlacements] = useState<Placements>({});
   const [announcement, setAnnouncement] = useState("");
   const [checked, setChecked] = useState(false);
@@ -99,10 +96,6 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
     // Leaving the password step unmounts its inputs, so what was checked of them goes with them.
     if (step === 2 && next !== 2) setPasswordCheck({ problem: null, matches: false, mismatch: false });
     setError(""); setStep(next);
-  }
-  async function clearPhrase() {
-    try { await clearClipboard(); setClipboardStatus("Clipboard cleared. Clipboard history may still keep a copy."); }
-    catch { setClipboardStatus("The clipboard couldn’t be cleared. Clear it yourself."); }
   }
   function placeWord(word: string) {
     const slot = slots.find(item => placements[item] === undefined);
@@ -168,21 +161,16 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
     ]} current={step} onStep={busy || sealed ? undefined : changeStep} onExit={busy ? undefined : onExit}>
       <div className="profile-flow-content" aria-busy={busy || (!phrase && !sealed)}>
         {step === 0 && <>
-          <h2>Recovery phrase</h2>
-          <p className="profile-flow-lead">These 24 words are the only way to recover this wallet. Next you check them, then set a password that encrypts them on this device.</p>
+          <h2>Save your recovery phrase</h2>
+          <p className="profile-flow-lead">This is your wallet's <RecoveryPhraseLink variant="keystore" />. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it.</p>
           <div className="phrase-card">
             <div className="phrase-card-head"><span className="eyebrow">{words.length || 24} WORDS</span></div>
             {phraseReady
               ? <div className="phrase-grid-frame"><ol className="phrase-grid" aria-label="Recovery phrase">{words.map((word, index) => <li key={index}><span className="phrase-index">{index + 1}</span><span className="phrase-word">{word}</span></li>)}</ol></div>
               : !error && <p className="profile-flow-note" role="status">Preparing a new recovery phrase…</p>}
-            <div className="phrase-actions"><button className="button button-ghost" onClick={clearPhrase}><Eraser size={15} /> Clear clipboard</button></div>
-            <p className="phrase-clipboard-note">The words are not offered for copying: other programs on this device can read the clipboard. If you copied them anyway, clear it. Clipboard history may still keep a copy.</p>
-            <p className="phrase-clipboard-status" role="status">{clipboardStatus}</p>
           </div>
-          <div className="phrase-warning"><TriangleAlert size={18} aria-hidden="true" /><p>Write these words down on paper, in order, and keep them offline. Don’t screenshot them or save them to a file or the cloud. Anyone with these words controls your funds, and IceRoot cannot recover them.</p></div>
-          <label className={`create-wallet-ack${acknowledged ? " selected" : ""}`}><input type="checkbox" checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} /><span>If I lose the recovery phrase, IceRoot cannot recover this wallet</span></label>
           {error && <p className="onboarding-error create-wallet-error" role="alert">{error}</p>}
-          <div className="profile-flow-actions"><button className="button button-ghost" onClick={onExit}><ArrowLeft size={16} /> Back</button><button className="button button-primary" disabled={!phraseReady || !acknowledged} onClick={() => changeStep(1)}>I’ve written it down <ArrowRight size={16} /></button></div>
+          <div className="profile-flow-actions"><button className="button button-ghost" onClick={onExit}><ArrowLeft size={16} /> Back</button><button className="button button-primary" disabled={!phraseReady} onClick={() => changeStep(1)}>I’ve written it down <ArrowRight size={16} /></button></div>
         </>}
         {step === 1 && <>
           <h2>Verify recovery phrase</h2>

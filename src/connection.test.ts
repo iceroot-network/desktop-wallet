@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { createConnection } from "./connection";
+import { connectionStates, createConnection } from "./connection";
 
 const RELAY = "http://127.0.0.1:6003/api";
 const NETHASH = "ab".repeat(32);
@@ -61,4 +61,14 @@ test("reads a node serving another chain as untrusted, and ignores answers while
   store.failed("untrusted-rpc", "The devnet was reset: it now has another identity.");
   expect(store.getSnapshot()).toMatchObject({ state: "untrusted-rpc", nethash: NETHASH, lastError: { text: "The devnet was reset: it now has another identity." } });
   store.closed();
+});
+
+test("the connecting, reconnecting and offline states point to the node and promise no balances", () => {
+  expect(connectionStates.offline.action).toBe("Check that the IceRoot node is running and your network connection is active. The wallet reconnects automatically when it responds.");
+  expect(connectionStates.reconnecting.action).toBe("The wallet keeps retrying. If this lasts, check that the IceRoot node is running and your network connection is active.");
+  expect(connectionStates.connecting.action).toBe("Balances appear once the wallet connects.");
+  for (const state of ["connecting", "reconnecting", "offline"] as const) {
+    expect(connectionStates[state].action).not.toMatch(/internet/i);
+    expect(connectionStates[state].action).not.toMatch(/out of date/i);
+  }
 });

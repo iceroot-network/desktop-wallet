@@ -5,21 +5,22 @@
 // An `Account` holds a handle to a key that lives in the SDK's WebAssembly memory; the secret key
 // never crosses into JavaScript. `release()` wipes it.
 //
-// Portable: `newPhrase`, `phraseProblem`, `legacyPhraseProblem`, `deriveAccount` and
-// `watchAddress`. They take a profile (`ProfileSource`), not a connected network, so they also run
-// where there is no network: the browser wallet's sandbox page passes the wallet page's
-// `net.profile`, or builds one with `profiles.devnet({ relays, nethash })` without connecting.
-// A connected `Network` works too, since it carries its profile.
+// Portable: `newPhrase`, `phraseProblem`, `legacyPhraseProblem`, `deriveAccount`,
+// `phraseFirstAddress` and `watchAddress`. They take a profile (`ProfileSource`), not a connected
+// network, so they also run where there is no network: the browser wallet's sandbox page passes the
+// wallet page's `net.profile`, or builds one with `profiles.devnet({ relays, nethash })` without
+// connecting. A connected `Network` works too, since it carries its profile.
 //
-// Desktop only: the session map (`openWallet`, `openKeystoreWallet`, `openNewWallet`, `accountFor`,
-// `releaseWallet`, `lockAll`) and the keystore (`sealNewWallet`). A wallet created in onboarding
-// keeps its phrase only as an SDK keystore, written through the SDK's WebAssembly entry with the
-// `web` preset (the SDK's preset for WebAssembly in a webview), and opens with its password; other
-// wallets take their recovery phrase each session. A keystore is opened only when its header holds
-// exactly the preset's parameters or a set this wallet wrote before (`WRITTEN_PARAMS`), so an edited
-// file cannot make an unlock cost more, and a change of preset leaves earlier keystores openable. The app
-// releases every handle when the holder locks the wallets, switches profile, closes the window, and
-// after five minutes without input (lifecycle.ts), and a single handle when its wallet is removed.
+// Desktop only: the session map (`openWallet`, `openKeystoreWallet`, `openNewWallet`,
+// `openNextAddress`, `accountFor`, `releaseWallet`, `lockAll`) and the keystore (`sealNewWallet`).
+// A wallet created in onboarding keeps its phrase only as an SDK keystore, written through the
+// SDK's WebAssembly entry with the `web` preset (the SDK's preset for WebAssembly in a webview),
+// and opens with its password; other wallets take their recovery phrase each session. A keystore
+// is opened only when its header holds exactly the preset's parameters or a set this wallet wrote
+// before (`WRITTEN_PARAMS`), so an edited file cannot make an unlock cost more, and a change of
+// preset leaves earlier keystores openable. The app releases every handle when the holder locks the
+// wallets, switches profile, closes the window, and after the device's auto-lock period without
+// input (autoLock.ts, lifecycle.ts), and a single handle when its wallet is removed.
 // On the SDK's native plugin the desktop preset applies; moving a keystore to it takes `reencrypt`
 // after an unlock.
 //
@@ -227,6 +228,34 @@ export function openWallet(source: ProfileSource, walletId: string, phrase: stri
  */
 export function openNewWallet(source: ProfileSource, walletId: string, phrase: string, place: KeyPlace): Account {
   return hold(walletId, deriveAccount(source, phrase, place));
+}
+
+/** The address at index 0 of `phrase`, at account 0: its first address. No key stays open. */
+export function phraseFirstAddress(source: ProfileSource, phrase: string): string {
+  const first = deriveAccount(source, phrase, { index: 0 });
+  const { address } = first;
+  first.release();
+  return address;
+}
+
+/**
+ * Opens the key at `index` of a saved wallet's phrase for the session, as the key of the new
+ * wallet `walletId`, and returns it with the phrase's first address. Desktop only.
+ *
+ * `phrase` must first give `reference.address` at `reference.index`: that proves it is the saved
+ * wallet's phrase, and nothing is derived at `index` before it does. The first address is computed
+ * from the phrase, never taken from saved metadata. When the saved wallet's group is known by a
+ * first address (`reference.firstAddress`), the phrase must give that one too, or nothing opens:
+ * edited metadata never lets a new wallet join a group its phrase does not belong to.
+ */
+export function openNextAddress(source: ProfileSource, walletId: string, phrase: string, reference: { readonly index: number; readonly address: string; readonly firstAddress?: string | null }, index: number): { account: Account; firstAddress: string } {
+  const proof = deriveAccount(source, phrase, { index: reference.index });
+  const proven = proof.address === reference.address;
+  proof.release();
+  if (!proven) throw new Error("This recovery phrase belongs to another wallet.");
+  const firstAddress = reference.index === 0 ? reference.address : phraseFirstAddress(source, phrase);
+  if (reference.firstAddress != null && reference.firstAddress !== firstAddress) throw new Error("This phrase does not match the other addresses in this group. Nothing was saved.");
+  return { account: hold(walletId, deriveAccount(source, phrase, { index })), firstAddress };
 }
 
 /** The open key of a wallet, or undefined when the holder must enter its phrase first. Desktop only. */

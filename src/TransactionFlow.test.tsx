@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { Mnemonic, type Network } from "@iceroot-network/sdk";
+import { Mnemonic, NodeUnavailable, type Network } from "@iceroot-network/sdk";
 import { TransactionFlow } from "./TransactionFlow";
 import { accountFor, lockAll, openNewWallet, sealNewWallet } from "./keys";
-import { prepareVote, reviewDraft, type Sender } from "./session";
+import { identityChecked, readWallets } from "./lifecycle";
+import { askedOnLock } from "./onLock";
+import { prepareResignation, prepareVote, reviewDraft, type Sender } from "./session";
 import type { WalletReference } from "./storage";
 import { recordedNetwork, type SubmitAnswer } from "./test/replay";
 
@@ -16,7 +18,16 @@ vi.mock("./keystores", async original => ({ ...await original<typeof import("./k
 const paint = vi.hoisted(() => ({ hold: null as Promise<void> | null }));
 vi.mock("./afterPaint", () => ({ afterPaint: () => paint.hold ?? Promise.resolve() }));
 
-afterEach(() => { cleanup(); lockAll(); vi.restoreAllMocks(); stores.load.mockReset(); stores.load.mockResolvedValue(null); paint.hold = null; });
+// Whether the inactivity lock was asked to keep the screen at the moment each signed transaction
+// went to the network; `send` itself is the real one.
+const sending = vi.hoisted(() => ({ keepAsked: [] as boolean[] }));
+vi.mock("./session", async original => {
+  const session = await original<typeof import("./session")>();
+  const { askedOnLock } = await import("./onLock");
+  return { ...session, send: (...args: Parameters<typeof session.send>) => { sending.keepAsked.push(askedOnLock("keep")); return session.send(...args); } };
+});
+
+afterEach(() => { cleanup(); lockAll(); vi.restoreAllMocks(); stores.load.mockReset(); stores.load.mockResolvedValue(null); paint.hold = null; sending.keepAsked = []; });
 
 const PASSWORD = "correct horse battery";
 
@@ -54,6 +65,71 @@ test("builds from the public key, shows the draft for review before anything is 
   await screen.findByText(/^Confirmed in block \d+\. Not final: this network has no finality\.$/);
   expect(submissions(requests)).toBe(1);
   expect(confirmed).toHaveBeenCalledTimes(1);
+});
+
+test("asks the inactivity lock to keep its screen from the submission until the outcome is left", async () => {
+  const { view } = await setup();
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const sign = await screen.findByRole("button", { name: "Sign and submit" });
+  expect(askedOnLock("keep")).toBe(false);
+  fireEvent.click(sign);
+  await screen.findByText(/^Confirmed in block/);
+  expect(askedOnLock("keep")).toBe(true);
+  cleanup();
+  expect(askedOnLock("keep")).toBe(false);
+
+  // A taken nonce sent nothing: the new review is not kept.
+  const nonce = await setup("nonce");
+  render(nonce.view());
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
+  await screen.findByText(/This is a new draft: review it again/);
+  expect(askedOnLock("keep")).toBe(false);
+});
+
+test("asks the inactivity lock to close it again once the holder leaves a refused or failed submission", async () => {
+  const { net, view } = await setup();
+  const submitting = vi.spyOn(net, "submit").mockImplementationOnce(async signed => ({ id: signed.id, status: "rejected", reason: "other", nodeCode: "ERR_REFUSED", message: "refused" }));
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
+  const back = await screen.findByRole("button", { name: "Back to details" });
+  expect(askedOnLock("keep")).toBe(true);
+  fireEvent.click(back);
+  expect(askedOnLock("close")).toBe(true);
+  expect(askedOnLock("keep")).toBe(false);
+
+  // A submission that failed may have reached the network: its screen is kept until the holder
+  // prepares the transaction again.
+  submitting.mockRejectedValueOnce(new NodeUnavailable("no relay answered"));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
+  await screen.findByText(/Check the history before sending it again\.$/);
+  expect(askedOnLock("keep")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  expect(askedOnLock("close")).toBe(true);
+  expect(askedOnLock("keep")).toBe(false);
+  await screen.findByRole("button", { name: "Sign and submit" });
+});
+
+test("a flow closed while its submission waits asks the inactivity lock nothing once the node answers", async () => {
+  const { net, build, view } = await setup("nonce");
+  const submit = net.submit.bind(net);
+  let answer!: () => void;
+  const held = new Promise<void>(resolve => { answer = resolve; });
+  const submitting = vi.spyOn(net, "submit").mockImplementation(async signed => { await held; return submit(signed); });
+  render(view());
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
+  await vi.waitFor(() => expect(submitting).toHaveBeenCalled());
+
+  // The holder leaves the flow while the node has not answered yet; its answer is a taken nonce.
+  cleanup();
+  answer();
+  await vi.waitFor(() => expect(build).toHaveBeenCalledTimes(2));
+  expect(askedOnLock("close")).toBe(false);
+  expect(askedOnLock("keep")).toBe(false);
 });
 
 test("a taken nonce builds the draft again and asks for a new review", async () => {
@@ -193,6 +269,59 @@ test("a lock while the password waits for the paint opens no key and submits not
   expect(submissions(requests)).toBe(0);
 });
 
+/**
+ * Reviews with the key locked behind a keystore, types its password and clicks "Sign and submit"
+ * while the paint before the key opens is held; `painted` lets it go on.
+ */
+async function signAtHeldPaint() {
+  const context = await setup();
+  const { keystore } = sealNewWallet(context.net, context.phrase, PASSWORD);
+  lockAll();
+  stores.load.mockResolvedValue(keystore);
+  const submitting = vi.spyOn(context.net, "submit");
+  render(context.view());
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.change(await screen.findByLabelText(/^Password of Wallet/), { target: { value: PASSWORD } });
+  let painted!: () => void;
+  paint.hold = new Promise(resolve => { painted = resolve; });
+  fireEvent.click(screen.getByRole("button", { name: "Sign and submit" }));
+  await screen.findByText("Opening the wallet…");
+  return { ...context, submitting, painted };
+}
+
+/** Lets a step that went on finish what it runs without waiting for the network. */
+const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+
+test("a key opened from a keystore after the paint asks the lock to keep the screen before the transaction goes to the network", async () => {
+  const { painted } = await signAtHeldPaint();
+  expect(askedOnLock("keep")).toBe(false);
+  painted();
+  await screen.findByText(/^Confirmed in block/);
+  // Asked as `send` was called, before any render: a lock between the two finds it submitted.
+  expect(sending.keepAsked).toEqual([true]);
+});
+
+test("a flow closed while the password waits for the paint opens no key and signs nothing", async () => {
+  const { requests, submitting, painted } = await signAtHeldPaint();
+  cleanup();
+  painted();
+  await settle();
+  expect(accountFor("wallet")).toBeUndefined();
+  expect(submitting).not.toHaveBeenCalled();
+  expect(submissions(requests)).toBe(0);
+});
+
+test("a failed read while the password waits for the paint leaves nothing signed through the unchecked connection", async () => {
+  const { net, requests, submitting, painted } = await signAtHeldPaint();
+  vi.spyOn(net, "refresh").mockRejectedValueOnce(new NodeUnavailable("no relay answered"));
+  await expect(readWallets(net, [])).rejects.toThrow(NodeUnavailable);
+  expect(identityChecked(net)).toBe(false);
+  painted();
+  await settle();
+  expect(submitting).not.toHaveBeenCalled();
+  expect(submissions(requests)).toBe(0);
+});
+
 test("an unreadable keystore falls back to the recovery phrase and says why", async () => {
   const { view } = await setup();
   lockAll();
@@ -202,4 +331,23 @@ test("an unreadable keystore falls back to the recovery phrase and says why", as
   await screen.findByText("The stored keystore could not be read. Its recovery phrase still opens it.");
   expect(screen.getByLabelText(/^Recovery phrase of Wallet/)).toBeTruthy();
   expect(screen.queryByLabelText(/^Password of Wallet/)).toBeNull();
+});
+
+test("a refusal for a validator not seen running is worded for the operation that was sent", async () => {
+  const cases = [
+    { operation: "vote", sentence: /^A validator named in this vote stopped running/ },
+    { operation: "revoke", sentence: /^The network has not seen this validator running/ },
+  ] as const;
+  for (const { operation, sentence } of cases) {
+    cleanup();
+    const { net, wallet } = await setup();
+    // The node's refusal of a vote or a revoke for a validator it has not attested online.
+    vi.spyOn(net, "submit").mockImplementation(async signed => ({ id: signed.id, status: "rejected", reason: "other", nodeCode: "ERR_OFFLINE", message: "validator is offline" }));
+    const build = (from: Sender) => operation === "vote" ? prepareVote(net, from, []) : prepareResignation(net, from, "revoke");
+    render(<TransactionFlow title="Operation" net={net} profileId="profile" wallet={wallet} build={build} onConfirmed={() => {}} onExit={() => {}}>Operation</TransactionFlow>);
+    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
+    await screen.findByText(sentence);
+    expect(screen.getAllByText(/stopped running|not seen this validator running/)).toHaveLength(1);
+  }
 });

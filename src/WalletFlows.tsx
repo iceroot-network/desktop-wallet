@@ -1,10 +1,12 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { ArrowRight, Check, Download, Eye, Plus, Trash2 } from "lucide-react";
+import { ArrowRight, Check, KeyRound, ScanEye, Trash2, WalletMinimal, WifiOff } from "lucide-react";
 import type { Network } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
 import { errorText } from "./network";
-import { newPhrase, openNewWallet, phraseProblem, releaseWallet, watchAddress } from "./keys";
+import { newPhrase, openNewWallet, phraseFirstAddress, phraseProblem, releaseWallet, watchAddress } from "./keys";
+import { useOnLock } from "./onLock";
+import { RecoveryPhraseLink } from "./RecoveryPhraseDialog";
 import type { Contact, WalletReference } from "./storage";
 import "./wallet-flows.css";
 
@@ -16,7 +18,12 @@ export type WalletAction =
   | { kind: "removeContact"; contact: Contact }
   | { kind: "reset" };
 export type WalletChange =
-  | { kind: "addWallet"; wallet: WalletReference }
+  /**
+   * `linked`: wallets above index 0 saved without a first address that the phrase just checked
+   * gives: the wallet it was checked against, and any whose address it passed over. Each takes the
+   * new wallet's first address (AccountsPage.tsx).
+   */
+  | { kind: "addWallet"; wallet: WalletReference; linked?: readonly string[] }
   | { kind: "saveContact"; contact: Contact }
   | { kind: "renameWallet"; id: string; name: string }
   | { kind: "removeWallet" | "removeContact"; id: string }
@@ -37,8 +44,8 @@ function confirmPositions(words: number): number[] {
  * Adding a wallet (create, import or watch), contacts, renames and removals.
  *
  * Create and import derive the key with keys.ts, keep it open for the session, and save only the
- * address, its public key and its index: the phrase lives in this component's state until the
- * wallet is saved and is never written anywhere. Every address typed here is checked against the
+ * address, its public key, its index and, above index 0, the phrase's first address: the phrase
+ * lives in this component's state until the wallet is saved and is never written anywhere. Every address typed here is checked against the
  * connected network.
  */
 export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network | null; action: WalletAction; onSave: (change: WalletChange) => Promise<void>; onExit: () => void }) {
@@ -61,11 +68,14 @@ export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network
   const destructive = !isSetup && !isContact && !isRename;
   const finalStep = isSetup ? 2 : 1;
   const completed = step === finalStep;
+  // Creating or importing holds a recovery phrase until the wallet is saved: the inactivity lock
+  // closes the flow, which drops it (onLock.ts).
+  useOnLock(isSetup && !completed && (mode === "create" || mode === "import") ? "close" : null);
   const title = isSetup ? "Add a wallet" : isContact ? (action.contact ? "Edit contact" : "Add contact") : isRename ? "Rename wallet" : action.kind === "removeWallet" ? "Remove wallet" : action.kind === "removeContact" ? "Remove contact" : "Clear local data";
   const selectedName = action.kind === "removeWallet" ? action.wallet.name : action.kind === "removeContact" ? action.contact.name : "All profiles";
   const resultTitle = isSetup ? (mode === "watch" ? "Address saved." : "Wallet ready.") : isContact ? "Contact saved." : isRename ? "Wallet renamed." : action.kind === "removeWallet" ? "Wallet removed." : "Contact removed.";
   const steps = isSetup ? [
-    { id: "type", title: "Wallet type", summary: mode === "create" ? "Create a wallet" : mode === "watch" ? "Watch an address" : mode === "import" ? "Import a wallet" : "Choose how to begin" },
+    { id: "type", title: "Wallet type", summary: mode === "create" ? "Create a wallet" : mode === "watch" ? "Track an address" : mode === "import" ? "Import a wallet" : "Choose how to begin" },
     { id: "details", title: "Details", summary: name || "Name your wallet" },
     { id: "ready", title: "Ready", summary: "Saved on this device" }
   ] : [{ id: "details", title: destructive ? "Review" : "Details", summary: destructive ? selectedName : name || "Make it yours" }, { id: "result", title: "Result", summary: destructive ? "Removal status" : "Save status" }];
@@ -89,8 +99,11 @@ export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network
     }
     // The first open of a new wallet: its address is saved now, and every later open checks
     // against it (keys.ts, `openWallet`). The public key lets drafts be built with no key open.
+    // Above index 0 the phrase's first address is kept too, computed from the phrase, so wallets of
+    // one phrase are known as such (storage.ts, `firstAddress`).
+    const firstAddress = index > 0 ? phraseFirstAddress(connected, phrase) : undefined;
     const account = openNewWallet(connected, id, phrase, { index });
-    return { ...base, kind: "phrase", address: account.address, publicKey: account.publicKey, index };
+    return { ...base, kind: "phrase", address: account.address, publicKey: account.publicKey, index, ...(firstAddress ? { firstAddress } : {}) };
   }
 
   async function save(event?: FormEvent) {
@@ -130,16 +143,17 @@ export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network
     : "This contact and its address note will be removed from this profile.";
   return <Flow title={title} steps={steps} current={step} onStep={busy || completed ? undefined : next => { setStep(next); setError(""); }} onExit={busy ? undefined : onExit} outcome={completed ? "success" : undefined}>
     {completed ? <div className="flow-result" role="status"><span className="flow-result-icon"><Check size={32} /></span><h3>{resultTitle}</h3><p>{destructive ? `${selectedName} was removed from this profile.` : isSetup ? (mode === "watch" ? "The address is saved. It can be read, never signed for." : "The wallet is open for this session. Next time, enter its recovery phrase when you sign.") : "Your changes are saved on this device."}</p><div className="flow-actions"><button className="button button-primary" onClick={onExit}>Done <ArrowRight size={16} /></button></div></div> : isSetup && step === 0 ? <div className="setup-options flow-options">
-      <button disabled={!net} onClick={() => begin("create")}><span className="option-icon"><Plus size={22} /></span><strong>Create a wallet</strong><small>Write down a new recovery phrase</small><ArrowRight size={17} /></button>
-      <button onClick={() => begin("watch")}><span className="option-icon"><Eye size={22} /></span><strong>Watch an address</strong><small>Read an address without its key</small><ArrowRight size={17} /></button>
-      <button onClick={() => begin("import")}><span className="option-icon"><Download size={22} /></span><strong>Import a wallet</strong><small>Use your recovery phrase</small><ArrowRight size={17} /></button>
+      {!net && <p className="flow-note setup-offline" role="status"><WifiOff size={15} /> Connect to the network to add a wallet. Its address is made for the network it is saved on.</p>}
+      <button disabled={!net} onClick={() => begin("create")}><span className="option-icon"><WalletMinimal size={21} /></span><strong>Create a wallet</strong><small>Write down a new recovery phrase</small><ArrowRight size={17} /></button>
+      <button disabled={!net} onClick={() => begin("watch")}><span className="option-icon"><ScanEye size={21} /></span><strong>Track an address</strong><small>Read an address without its key</small><ArrowRight size={17} /></button>
+      <button disabled={!net} onClick={() => begin("import")}><span className="option-icon"><KeyRound size={21} /></span><strong>Import a wallet</strong><small>Use your recovery phrase</small><ArrowRight size={17} /></button>
     </div> : destructive ? <div className="flow-form"><span className="flow-symbol danger-text"><Trash2 size={24} /></span><h3 className="flow-question">{action.kind === "reset" ? "Clear every profile on this device?" : `Remove ${selectedName}?`}</h3><p className="flow-intro">{action.kind === "reset" ? "This removes all profiles, wallet references, contacts, preferences and stored keystores, and releases every open key. Only their recovery phrases open those wallets again. Export a copy in Settings first if you need one." : removalNote}</p>{error && <p className="flow-error" role="alert">{error}</p>}<div className="flow-actions"><button className="button button-ghost" disabled={busy} onClick={onExit}>Cancel</button><button className="button button-danger" disabled={busy} onClick={() => save()}>{busy ? "Removing…" : title}</button></div></div> : <form className="flow-form" onSubmit={save}>
       <p className="flow-intro">{isSetup ? (mode === "watch" ? "Keep an address in your profile to follow its balance and history." : "Give your wallet a name.") : isContact ? "Keep a name and address close." : "Choose a name you’ll recognize."}</p>
       <label className="field"><span>{isContact ? "Name" : "Wallet name"}</span><input required maxLength={80} value={name} disabled={busy} onChange={event => setName(event.target.value)} placeholder={isContact ? "Contact name" : "e.g. Northern account"} /></label>
       {(isContact || (isSetup && mode === "watch")) && <label className="field"><span>Address</span><input className="mono-input" required maxLength={200} value={address} disabled={busy} onChange={event => setAddress(event.target.value)} placeholder="Paste an address" autoComplete="off" spellCheck={false} /><small>Checked against the connected network before it is saved.</small></label>}
       {isContact && <label className="field"><span>Note <em>optional</em></span><textarea maxLength={400} rows={3} value={note} disabled={busy} onChange={event => setNote(event.target.value)} placeholder="A reminder for yourself" /></label>}
       {isSetup && mode === "create" && (!backedUp
-        ? <><p className="flow-intro">Write these 24 words down, in order, and keep them offline. They are the only way to open this wallet again: the wallet never saves them.</p><ol className="phrase-words" aria-label="Recovery phrase">{phrase.split(" ").map((word, at) => <li key={at}><code>{word}</code></li>)}</ol><button type="button" className="button button-secondary" onClick={() => setBackedUp(true)}>I wrote the words down</button></>
+        ? <><h3 className="flow-question">Save your recovery phrase</h3><p className="flow-intro">This is your wallet's <RecoveryPhraseLink variant="session" />. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it. This wallet does not keep it, so you enter it again to sign after this session.</p><ol className="phrase-words" aria-label="Recovery phrase">{phrase.split(" ").map((word, at) => <li key={at}><code>{word}</code></li>)}</ol><button type="button" className="button button-secondary" onClick={() => setBackedUp(true)}>I’ve written it down</button></>
         : <>{positions.map((position, at) => <label className="field" key={position}><span>Word {position + 1}</span><input autoComplete="off" autoCapitalize="off" spellCheck={false} value={answers[at]} disabled={busy} onChange={event => setAnswers(answers.map((value, other) => at === other ? event.target.value : value))} /></label>)}<button type="button" className="text-link" onClick={() => setBackedUp(false)}>Show the words again</button></>)}
       {isSetup && mode === "import" && <label className="field"><span>Recovery phrase</span><textarea autoComplete="off" autoCapitalize="off" spellCheck={false} value={phrase} disabled={busy} onChange={event => setPhrase(event.target.value)} /><small>{importProblem ?? "18, 21 or 24 words. Held for this session only, never saved."}</small></label>}
       {isSetup && mode === "import" && <label className="field"><span>Address index</span><input type="number" min={0} step={1} value={index} disabled={busy} onChange={event => setIndex(Math.max(0, Math.floor(Number(event.target.value) || 0)))} /><small>0 for the phrase's first address, 1 for the next one.</small></label>}

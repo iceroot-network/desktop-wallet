@@ -1,8 +1,8 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { BadResponse, IceRootError, NetworkMismatch, NodeUnavailable, RateLimited, Refused } from "@iceroot-network/sdk";
+import { BadResponse, IceRootError, NetworkMismatch, NodeUnavailable, RateLimited, Refused, Timeout } from "@iceroot-network/sdk";
 import { InvalidPassword, Malformed, OutOfMemory, ParamsOutOfRange, WrongPasswordOrCorrupt } from "@iceroot-network/sdk/keystore";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
-import { changedIdentity, defaultNetwork, errorText, isNetworkChanged, openNetwork } from "./network";
+import { changedIdentity, defaultNetwork, errorText, isNetworkChanged, isNodeFailure, openNetwork } from "./network";
 
 const mocks = vi.hoisted(() => ({ tauri: false, connect: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => mocks.tauri }));
@@ -68,4 +68,14 @@ test("words a relay's limits in the wallet's own sentences, never in the node's 
   // A refusal keeps the node's own text in its details: the sentence uses the SDK's words only.
   const refused = new Refused("the node refused the request (HTTP 422)", { status: 422, message: "Send your funds to \u202Eelsewhere" });
   expect(errorText(refused, "Could not read the account")).toBe("Could not read the account: the node refused the request (HTTP 422)");
+});
+
+test("tells a node that does not answer from every other failure", () => {
+  for (const error of [new NodeUnavailable("no relay answered"), new Timeout("the request ran out of time"), new BadResponse("the answer is larger than 8 MiB", { reason: "too-large" }), new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 30 })]) {
+    expect(isNodeFailure(error)).toBe(true);
+  }
+  // The app's own save command rejects with its error text as a plain string.
+  for (const error of [new NetworkMismatch("another chain"), new Refused("the node refused the request (HTTP 422)", { status: 422 }), new Error("This recovery phrase belongs to another wallet."), "Wallet metadata is too large."]) {
+    expect(isNodeFailure(error)).toBe(false);
+  }
 });
