@@ -40,6 +40,7 @@ import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
 import { AccountsPage, AddAddressFlow } from "./AccountsPage";
 import { ShowPhraseFlow } from "./ShowPhraseFlow";
 import type { PhraseGroup } from "./accounts";
+import { KIND_LABEL, initials } from "./SettingsWallets";
 
 type Profile = WalletReference;
 type WalletView = {
@@ -120,11 +121,6 @@ const titles: Record<Page, { title: string; sub: string }> = {
 function uid(): string { return crypto.randomUUID(); }
 /** Whether an open flow submitted a transaction or signed a record (onLock.ts). */
 const flowKeptNow = () => askedOnLock("keep");
-/** How each kind of wallet reference is labelled. */
-const KIND_LABEL: Record<WalletReference["kind"], string> = { phrase: "Wallet", watch: "Tracked", workspace: "Preview entry, no key" };
-function initials(value: string): string {
-  return value.trim().split(/\s+/).slice(0, 2).map(part => part[0]?.toUpperCase() ?? "").join("");
-}
 
 export default function App() {
   const [appState, setAppState] = useState<AppState>(emptyState);
