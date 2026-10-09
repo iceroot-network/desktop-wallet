@@ -691,7 +691,8 @@ export default function App() {
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} />}
           {page === "settings" && <Settings state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile}
             wallets={{ selectedId: selected?.id ?? null, onChoose: id => chooseWallet(id), readIds: checkedNet && data ? new Set(data.wallets.map(wallet => wallet.ref.id)) : null,
-              sendable: flowNet !== null, onReceive: id => chooseWallet(id, "receive"), onSend: id => chooseWallet(id, "send") }} />}
+              sendable: flowNet !== null, onReceive: id => chooseWallet(id, "receive"), onSend: id => chooseWallet(id, "send"),
+              onRename: wallet => setAction({ kind: "renameWallet", wallet }), onRemove: wallet => setAction({ kind: "removeWallet", wallet }) }} />}
         </>}
       </div></main>
       {page === "overview" && !action && <DashboardRail state={state} selected={selected} showActions={!withoutWallets} onSetup={openSetup} onNavigate={navigate} onSelect={id => { updateState(current => ({ ...current, selectedWalletId: id })); navigate("wallets"); }} />}

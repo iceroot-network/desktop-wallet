@@ -38,7 +38,7 @@ type ListProps = ComponentProps<typeof SettingsWallets>;
 
 /** The section's props: every callback a mock, no network read yet (`readIds` null) and Send available, then `props`. */
 function listProps(wallets: WalletReference[], selectedId: string | null, props: Partial<ListProps> = {}): ListProps {
-  return { wallets, selectedId, onChoose: vi.fn(), readIds: null, sendable: true, onReceive: vi.fn(), onSend: vi.fn(), ...props };
+  return { wallets, selectedId, onChoose: vi.fn(), readIds: null, sendable: true, onReceive: vi.fn(), onSend: vi.fn(), onRename: vi.fn(), onRemove: vi.fn(), ...props };
 }
 
 /** `section` inside the elements Settings places it in. */
@@ -46,7 +46,8 @@ const inSettings = (section: ReactNode) => <div className="app-shell"><main clas
 
 /** Renders the section with `selectedId` in use, and returns its callbacks' mocks unless `props` gives its own. */
 function renderList(wallets: WalletReference[] = FIXTURE, selectedId: string | null = "B0", props: Partial<ListProps> = {}) {
-  const callbacks = { onChoose: vi.fn<(id: string) => void>(), onReceive: vi.fn<(id: string) => void>(), onSend: vi.fn<(id: string) => void>() };
+  const callbacks = { onChoose: vi.fn<(id: string) => void>(), onReceive: vi.fn<(id: string) => void>(), onSend: vi.fn<(id: string) => void>(),
+    onRename: vi.fn<(wallet: WalletReference) => void>(), onRemove: vi.fn<(wallet: WalletReference) => void>() };
   const view = render(inSettings(<SettingsWallets {...listProps(wallets, selectedId, { ...callbacks, ...props })} />));
   return { ...view, ...callbacks, section: screen.getByRole("region", { name: "Wallets" }) };
 }
@@ -234,6 +235,48 @@ test("Send shows only while a transfer can be prepared", () => {
   renderList(FIXTURE, "B0", { sendable: false });
   expect(screen.queryAllByRole("button", { name: /^Send,/ })).toEqual([]);
   expect(screen.getAllByRole("button", { name: /^Receive,/ })).toHaveLength(PHRASE_LINES.length);
+});
+
+const RENAME = "Gives it another name in this profile. Nothing else changes.";
+const REMOVE = {
+  phrase: "Asks to confirm, then removes it from this profile and deletes any copy of its recovery phrase kept on this device. The funds stay on the network; only its recovery phrase opens it again.",
+  watch: "Asks to confirm, then removes its name and address from this profile.",
+  workspace: "Asks to confirm, then removes this entry from this profile.",
+};
+
+test("Rename and Remove close every line, Remove last and in the danger style; a preview entry offers Remove only", () => {
+  renderList(FIXTURE, "B0");
+  expect(labels("A0")).toEqual(["Use", "Receive", "Send", "Rename", "Remove"]);
+  expect(labels("A1")).toEqual(["Use", "Receive", "Send", "Rename", "Remove"]);
+  expect(labels("B0")).toEqual(["In use", "Receive", "Send", "Rename", "Remove"]);
+  expect(labels("T")).toEqual(["Track", "Rename", "Remove"]);
+  expect(labels("P")).toEqual(["Remove"]);
+  const rename = screen.getByRole("button", { name: "Rename, A0" });
+  const remove = screen.getByRole("button", { name: "Remove, A0" });
+  expect(rename.querySelector("svg")?.classList.contains("lucide-tag")).toBe(true);
+  expect(remove.querySelector("svg")?.classList.contains("lucide-trash-2")).toBe(true);
+  expect(remove.classList.contains("danger-text")).toBe(true);
+  expect(rename.classList.contains("danger-text")).toBe(false);
+  expect(rename.hasAttribute("title") || remove.hasAttribute("title")).toBe(false);
+});
+
+test("Rename's description says nothing else changes, and Remove's what it removes for each kind", () => {
+  renderList(FIXTURE, "B0");
+  for (const name of ["A0", "T"]) expect(screen.getByRole("button", { name: `Rename, ${name}`, description: RENAME })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove, A0", description: REMOVE.phrase })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove, G7", description: REMOVE.phrase })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove, T", description: REMOVE.watch })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove, P", description: REMOVE.workspace })).toBeTruthy();
+});
+
+test("Rename and Remove act on their own line's wallet, nested ones included", () => {
+  const { onRename, onRemove } = renderList(FIXTURE, "B0");
+  fireEvent.click(screen.getByRole("button", { name: "Rename, A1" }));
+  fireEvent.click(screen.getByRole("button", { name: "Remove, G7" }));
+  fireEvent.click(screen.getByRole("button", { name: "Remove, T" }));
+  fireEvent.click(screen.getByRole("button", { name: "Rename, B0" }));
+  expect(onRename.mock.calls.map(([wallet]) => wallet)).toEqual([FIXTURE.find(wallet => wallet.id === "A1"), FIXTURE.find(wallet => wallet.id === "B0")]);
+  expect(onRemove.mock.calls.map(([wallet]) => wallet)).toEqual([FIXTURE.find(wallet => wallet.id === "G7"), FIXTURE.find(wallet => wallet.id === "T")]);
 });
 
 test("no line shows an address", () => {

@@ -1,9 +1,16 @@
 import { useEffect, useId, useRef } from "react";
-import { ArrowDownLeft, ArrowUpRight, Check, ScanEye } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Check, ScanEye, Tag, Trash2 } from "lucide-react";
 import { indexOf, phraseGroups } from "./accounts";
 import { DescribedButton } from "./DescribedButton";
 import type { WalletReference } from "./storage";
 import "./settings-wallets.css";
+
+/** What Remove does, by the kind of wallet it removes: a recovery-phrase wallet's keystore goes too. */
+const REMOVE_DESCRIPTION: Record<WalletReference["kind"], string> = {
+  phrase: "Asks to confirm, then removes it from this profile and deletes any copy of its recovery phrase kept on this device. The funds stay on the network; only its recovery phrase opens it again.",
+  watch: "Asks to confirm, then removes its name and address from this profile.",
+  workspace: "Asks to confirm, then removes this entry from this profile.",
+};
 
 /** How each kind of wallet reference is labelled. */
 export const KIND_LABEL: Record<WalletReference["kind"], string> = { phrase: "Wallet", watch: "Tracked", workspace: "Preview entry, no key" };
@@ -60,6 +67,10 @@ export type SettingsWalletsProps = {
   readonly onReceive: (id: string) => void;
   /** Makes a wallet the one in use, then opens Send from it. */
   readonly onSend: (id: string) => void;
+  /** Opens the rename of this wallet. */
+  readonly onRename: (wallet: WalletReference) => void;
+  /** Opens the removal of this wallet, which asks to confirm. */
+  readonly onRemove: (wallet: WalletReference) => void;
 };
 
 type LineActions = Omit<SettingsWalletsProps, "wallets"> & {
@@ -73,7 +84,8 @@ type LineActions = Omit<SettingsWalletsProps, "wallets"> & {
  * place of its first button: "Tracking" on a tracked address, "In use" on any other kind. A
  * recovery-phrase wallet not in use offers Use, and a tracked address Track; a preview entry
  * offers neither. A recovery-phrase wallet then offers Receive and Send, as `readIds` and
- * `sendable` allow. Every button acts on this line's wallet, and none shows an address.
+ * `sendable` allow; a recovery-phrase wallet and a tracked address offer Rename; every line ends
+ * with Remove. Every button acts on this line's wallet, and none shows an address.
  */
 function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4; actions: LineActions }) {
   const { wallet } = line;
@@ -102,6 +114,10 @@ function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4
         description={inUse ? "Opens Receive for this wallet." : "Makes it the wallet in use, then opens Receive for it."} onClick={() => actions.onReceive(wallet.id)} />}
       {wallet.kind === "phrase" && actions.sendable && <DescribedButton label="Send" name={`Send, ${wallet.name}`} icon={ArrowUpRight}
         description={inUse ? "Prepares a transfer from this wallet. Nothing is sent before you confirm." : "Makes it the wallet in use, then prepares a transfer from it. Nothing is sent before you confirm."} onClick={() => actions.onSend(wallet.id)} />}
+      {wallet.kind !== "workspace" && <DescribedButton label="Rename" name={`Rename, ${wallet.name}`} icon={Tag}
+        description="Gives it another name in this profile. Nothing else changes." onClick={() => actions.onRename(wallet)} />}
+      <DescribedButton label="Remove" name={`Remove, ${wallet.name}`} icon={Trash2} className="button button-ghost danger-text"
+        description={REMOVE_DESCRIPTION[wallet.kind]} onClick={() => actions.onRemove(wallet)} />
     </ul>
   </div>;
 }

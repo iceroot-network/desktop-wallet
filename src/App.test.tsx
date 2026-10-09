@@ -3122,3 +3122,109 @@ test("while the identity pinned on first contact is being saved, Receive and Use
   expect(savedSelection("spare")).toBe(false);
   expect(list.getByRole("heading", { level: 3, name: "Main, In use" })).toBeTruthy();
 });
+
+/** The wallets of the last save, by id and name. */
+const lastSavedWallets = () => (mocks.save.mock.calls.at(-1)?.[0].userProfiles[0].wallets ?? []).map((wallet: { id: string; name: string }) => [wallet.id, wallet.name]);
+
+/** Renames from the open rename flow to `name`, and returns to Settings with Done. */
+async function renameTo(name: string) {
+  fireEvent.change(await screen.findByLabelText(/^Wallet name/), { target: { value: name } });
+  fireEvent.click(screen.getByRole("button", { name: /Save name/ }));
+  await screen.findByText("Wallet renamed.");
+  fireEvent.click(screen.getByRole("button", { name: /Done/ }));
+  return within(await screen.findByRole("region", { name: "Wallets" }));
+}
+
+/** Confirms the open removal flow and returns to Settings with Done. */
+async function confirmRemoval() {
+  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+  await screen.findByText("Wallet removed.");
+  fireEvent.click(screen.getByRole("button", { name: /Done/ }));
+  return within(await screen.findByRole("region", { name: "Wallets" }));
+}
+
+test("Rename on a line renames that wallet only, the one in use or not, nested ones included, and returns to Settings", async () => {
+  loadSettingsProfile([mainNested()]);
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  let list = await openSettings();
+  fireEvent.click(list.getByRole("button", { name: "Rename, Spare", description: "Gives it another name in this profile. Nothing else changes." }));
+  expect(await screen.findByRole("heading", { name: "Rename wallet", level: 1 })).toBeTruthy();
+  expect((screen.getByLabelText(/^Wallet name/) as HTMLInputElement).value).toBe("Spare");
+  list = await renameTo("Reserve");
+  expect(lastSavedWallets()).toEqual([["main", "Main"], ["spare", "Reserve"], ["watched", "Watched"], ["main-1", "Main 1"]]);
+  expect(list.getByRole("heading", { level: 3, name: "Main, In use" })).toBeTruthy();
+
+  fireEvent.click(list.getByRole("button", { name: "Rename, Main 1" }));
+  list = await renameTo("Second address");
+  expect(lastSavedWallets()).toEqual([["main", "Main"], ["spare", "Reserve"], ["watched", "Watched"], ["main-1", "Second address"]]);
+  expect(list.getByRole("heading", { level: 4, name: "Second address" })).toBeTruthy();
+});
+
+test("Remove on a tracked line confirms first, removes that address and its keystore entry, and returns to Settings", async () => {
+  loadSettingsProfile();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  let list = await openSettings();
+  const remove = list.getByRole("button", { name: "Remove, Watched", description: "Asks to confirm, then removes its name and address from this profile." });
+  expect(remove.querySelector("svg")?.classList.contains("lucide-trash-2")).toBe(true);
+  fireEvent.click(remove);
+  expect(await screen.findByText("Remove Watched?")).toBeTruthy();
+  expect(stores.remove).not.toHaveBeenCalled();
+  list = await confirmRemoval();
+  expect(stores.remove.mock.calls).toEqual([["profile", "watched"]]);
+  expect(list.queryByRole("heading", { name: /^Watched/ })).toBeNull();
+  expect(lastSavedWallets()).toEqual([["main", "Main"], ["spare", "Spare"]]);
+});
+
+test("Remove on a nested line removes that address only, and removing the line in use moves it to the first wallet left", async () => {
+  loadSettingsProfile([mainNested()]);
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  let list = await openSettings();
+  expect(list.getByRole("button", { name: "Remove, Main 1", description: "Asks to confirm, then removes it from this profile and deletes any copy of its recovery phrase kept on this device. The funds stay on the network; only its recovery phrase opens it again." })).toBeTruthy();
+  fireEvent.click(list.getByRole("button", { name: "Remove, Main 1" }));
+  list = await confirmRemoval();
+  expect(stores.remove.mock.calls).toEqual([["profile", "main-1"]]);
+  expect(lastSavedWallets()).toEqual([["main", "Main"], ["spare", "Spare"], ["watched", "Watched"]]);
+
+  // Spare in use, second of Main, Spare and Watched: its removal moves the status to Main, not Watched.
+  fireEvent.click(list.getByRole("button", { name: "Use, Spare" }));
+  await vi.waitFor(() => expect(savedSelection("spare")).toBe(true));
+  fireEvent.click(list.getByRole("button", { name: "Remove, Spare" }));
+  list = await confirmRemoval();
+  expect(list.getByRole("heading", { level: 3, name: "Main, In use" })).toBeTruthy();
+  expect(list.getByRole("button", { name: "Track, Watched" })).toBeTruthy();
+});
+
+test("Remove on a line removes that line's wallet when two wallets share its name", async () => {
+  loadSettingsProfile([{ id: "twin", name: "Main", kind: "phrase", ...keyOf(Mnemonic.generate(), 0), index: 0, createdAt: "2026-01-01" }]);
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  let list = await openSettings();
+  const removes = list.getAllByRole("button", { name: "Remove, Main" });
+  expect(removes).toHaveLength(2);
+  fireEvent.click(removes[1]);
+  list = await confirmRemoval();
+  expect(stores.remove.mock.calls).toEqual([["profile", "twin"]]);
+  expect(lastSavedWallets()).toEqual([["main", "Main"], ["spare", "Spare"], ["watched", "Watched"]]);
+});
+
+test("removing a phrase's index-0 wallet removes only its own keystore, and its other address then leads its own line", async () => {
+  loadSettingsProfile([mainNested()]);
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  let list = await openSettings();
+  fireEvent.click(list.getByRole("button", { name: "Remove, Main" }));
+  list = await confirmRemoval();
+  expect(stores.remove.mock.calls).toEqual([["profile", "main"]]);
+  const line = list.getByRole("heading", { level: 3, name: /^Main 1/ }).closest<HTMLElement>(".settings-wallets-line")!;
+  expect(within(line).getByText("Address index 1")).toBeTruthy();
+  expect(within(line).queryByText("Wallet · address index 0")).toBeNull();
+  expect(within(line).getByRole("button", { name: "Rename, Main 1" })).toBeTruthy();
+  expect(list.queryAllByRole("heading", { level: 4 })).toEqual([]);
+});
+
+test("a preview entry's line offers Remove only", async () => {
+  loadSettingsProfile([{ id: "old", name: "Old entry", kind: "workspace", address: "", createdAt: "2026-01-01" }]);
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const list = await openSettings();
+  const line = list.getByRole("heading", { level: 3, name: "Old entry" }).closest<HTMLElement>(".settings-wallets-line")!;
+  expect(within(line).getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Remove, Old entry"]);
+  expect(within(line).getByRole("button", { name: "Remove, Old entry", description: "Asks to confirm, then removes this entry from this profile." })).toBeTruthy();
+});
