@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type Ref } from "react";
 import type { LucideIcon } from "lucide-react";
 import { useDismiss } from "./useDismiss";
 import "./settings-wallets.css";
@@ -27,9 +27,10 @@ function keyboardFocused(element: Element): boolean {
  * leaves while the pointer is elsewhere; and on Escape or a press outside the item, during the
  * delay too, after which it stays hidden until the pointer enters again or focus returns. It
  * appears without animation. A description that would pass the window's right edge moves left.
+ * `ref` reaches the button.
  */
-export function DescribedButton({ label, name, description, icon: Icon, className = "button button-secondary", onClick }: {
-  label: string; name: string; description: string; icon: LucideIcon; className?: string; onClick: () => void;
+export function DescribedButton({ label, name, description, icon: Icon, className = "button button-secondary", onClick, ref }: {
+  label: string; name: string; description: string; icon: LucideIcon; className?: string; onClick: () => void; ref?: Ref<HTMLButtonElement>;
 }) {
   const id = useId();
   const item = useRef<HTMLLIElement>(null);
@@ -65,7 +66,7 @@ export function DescribedButton({ label, name, description, icon: Icon, classNam
   return <li ref={item} className="settings-wallets-action"
     onPointerEnter={event => { if (event.pointerType !== "mouse") return; hovered.current = true; start(); }}
     onPointerLeave={event => { if (event.pointerType !== "mouse") return; hovered.current = false; hide(); }}>
-    <button type="button" className={className} aria-label={name} aria-describedby={id} onClick={onClick}
+    <button ref={ref} type="button" className={className} aria-label={name} aria-describedby={id} onClick={onClick}
       onFocus={event => { if (keyboardFocused(event.currentTarget)) start(); }}
       onBlur={() => { if (!hovered.current) hide(); }}>
       <Icon size={16} aria-hidden="true" />{label}

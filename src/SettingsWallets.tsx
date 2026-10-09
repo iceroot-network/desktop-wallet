@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef } from "react";
 import { ArrowDownLeft, ArrowUpRight, Check, FileKey, ScanEye, Tag, Trash2 } from "lucide-react";
 import { indexOf, phraseGroups } from "./accounts";
 import { DescribedButton } from "./DescribedButton";
@@ -110,7 +110,8 @@ type LineActions = Omit<SettingsWalletsProps, "wallets"> & {
  * offers neither. A recovery-phrase wallet then offers Receive and Send, as `readIds` and
  * `sendable` allow, and Recovery phrase when `offered` holds its own id; a recovery-phrase wallet
  * and a tracked address offer Rename; every line ends with Remove. Every button acts on this
- * line's wallet, and none shows an address.
+ * line's wallet, and none shows an address. When Receive or Send goes while it holds focus, as
+ * `readIds` and `sendable` change, the line's heading takes focus.
  */
 function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4; actions: LineActions }) {
   const { wallet } = line;
@@ -119,6 +120,19 @@ function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4
   const Heading = level === 3 ? "h3" : "h4";
   const status = tracked ? "Tracking" : "In use";
   const StatusIcon = tracked ? ScanEye : Check;
+  // React runs a ref's cleanup before it removes the element, while the element still holds any
+  // focus it had; the callback is stable, so the cleanup runs only on removal. Once that commit is
+  // in the page, the heading takes the focus the removed button held.
+  const focusLost = useRef(false);
+  const keepsFocus = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return () => { if (button === document.activeElement) focusLost.current = true; };
+  }, []);
+  useLayoutEffect(() => {
+    if (!focusLost.current) return;
+    focusLost.current = false;
+    actions.headings.get(wallet.id)?.focus();
+  });
   return <div className="settings-wallets-line">
     <span className="wallet-avatar" aria-hidden="true">{initials(wallet.name)}</span>
     <div className="settings-wallets-name">
@@ -135,9 +149,9 @@ function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4
             <StatusIcon size={16} aria-hidden="true" />{tracked ? "Track" : "Use"}
           </button>
         </li>}
-      {wallet.kind === "phrase" && (actions.readIds === null || actions.readIds.has(wallet.id)) && <DescribedButton label="Receive" name={`Receive, ${wallet.name}`} icon={ArrowDownLeft}
+      {wallet.kind === "phrase" && (actions.readIds === null || actions.readIds.has(wallet.id)) && <DescribedButton label="Receive" name={`Receive, ${wallet.name}`} icon={ArrowDownLeft} ref={keepsFocus}
         description={inUse ? "Opens Receive for this wallet." : "Makes it the wallet in use, then opens Receive for it."} onClick={() => actions.onReceive(wallet.id)} />}
-      {wallet.kind === "phrase" && actions.sendable && <DescribedButton label="Send" name={`Send, ${wallet.name}`} icon={ArrowUpRight}
+      {wallet.kind === "phrase" && actions.sendable && <DescribedButton label="Send" name={`Send, ${wallet.name}`} icon={ArrowUpRight} ref={keepsFocus}
         description={inUse ? "Prepares a transfer from this wallet. Nothing is sent before you confirm." : "Makes it the wallet in use, then prepares a transfer from it. Nothing is sent before you confirm."} onClick={() => actions.onSend(wallet.id)} />}
       {wallet.kind === "phrase" && actions.offered.has(wallet.id) && <DescribedButton label="Recovery phrase" name={`Recovery phrase, ${wallet.name}`} icon={FileKey}
         description="Asks for this wallet's password, then shows its words on this screen only. If this device cannot read its stored copy, it says so instead." onClick={() => actions.onShowPhrase(wallet)} />}

@@ -237,6 +237,51 @@ test("Send shows only while a transfer can be prepared", () => {
   expect(screen.getAllByRole("button", { name: /^Receive,/ })).toHaveLength(PHRASE_LINES.length);
 });
 
+/** Renders the section again with `props` changed, keeping every line mounted. */
+const relist = (rerender: (ui: ReactNode) => void, props: Partial<ListProps>) => rerender(inSettings(<SettingsWallets {...listProps(FIXTURE, "B0", props)} />));
+
+test("when a focused Send or Receive goes with a connection change, focus moves to its own line's heading", () => {
+  const { rerender } = renderList(FIXTURE, "B0");
+  screen.getByRole("button", { name: "Send, A1" }).focus();
+  relist(rerender, { sendable: false });
+  expect(screen.queryByRole("button", { name: "Send, A1" })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("heading", { level: 4, name: "A1" }));
+
+  relist(rerender, { sendable: false, readIds: null });
+  screen.getByRole("button", { name: "Receive, G5" }).focus();
+  relist(rerender, { sendable: false, readIds: new Set(["A0"]) });
+  expect(screen.queryByRole("button", { name: "Receive, G5" })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("heading", { level: 3, name: "G5" }));
+});
+
+test("focus stays where it is when Send or Receive goes while it holds no focus", () => {
+  const { rerender } = renderList(FIXTURE, "B0");
+  // A focused Send that stays keeps focus while the line renders again.
+  const send = screen.getByRole("button", { name: "Send, A1" });
+  send.focus();
+  relist(rerender, { readIds: new Set(["A1"]) });
+  expect(document.activeElement).toBe(send);
+  relist(rerender, {});
+  // Another button of the same line keeps focus.
+  const rename = screen.getByRole("button", { name: "Rename, A1" });
+  rename.focus();
+  relist(rerender, { sendable: false, readIds: new Set(["A0"]) });
+  expect(screen.queryByRole("button", { name: "Receive, A1" })).toBeNull();
+  expect(document.activeElement).toBe(rename);
+  // Focus outside the section stays there.
+  relist(rerender, {});
+  const outside = document.createElement("button");
+  document.body.append(outside);
+  outside.focus();
+  relist(rerender, { sendable: false, readIds: new Set(["A0"]) });
+  expect(document.activeElement).toBe(outside);
+  outside.remove();
+  // Nothing focused: no heading takes focus.
+  relist(rerender, {});
+  relist(rerender, { sendable: false, readIds: new Set(["A0"]) });
+  expect(document.activeElement).toBe(document.body);
+});
+
 const RENAME = "Gives it another name in this profile. Nothing else changes.";
 const REMOVE = {
   phrase: "Asks to confirm, then removes it from this profile and deletes any copy of its recovery phrase kept on this device. The funds stay on the network; only its recovery phrase opens it again.",
