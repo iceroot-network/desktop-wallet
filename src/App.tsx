@@ -57,7 +57,7 @@ function viewFor(profile: UserProfile | null, theme: AppState["theme"]): WalletV
 }
 
 /** A flow opened from a wallet's row in Settings, for that row's own wallet. */
-type RowFlow = { kind: "renameWallet" | "removeWallet"; wallet: WalletReference };
+type RowFlow = { kind: "renameWallet" | "removeWallet"; wallet: WalletReference } | { kind: "showPhrase"; wallet: WalletReference };
 
 type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "voting" | "settings" | "connection" | "link" | "accounts";
 
@@ -721,11 +721,11 @@ export default function App() {
           {page === "link" && flowProps && <LinkFlow key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onExit={() => navigate("overview")} />}
           {page === "accounts" && <AccountsPage wallets={state.profiles} hideBalances={state.hideBalances} net={net} onAdd={group => setAction({ kind: "addAddress", group })} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} />}
-          {page === "settings" && <Settings state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile}
+          {page === "settings" && <Settings profileId={activeProfile.id} state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile}
             wallets={{ selectedId: selected?.id ?? null, onChoose: id => chooseWallet(id), readIds: checkedNet && data ? new Set(data.wallets.map(wallet => wallet.ref.id)) : null,
               sendable: flowNet !== null, onReceive: id => chooseWallet(id, "receive"), onSend: id => chooseWallet(id, "send"),
               onRename: wallet => openRowFlow({ kind: "renameWallet", wallet }), onRemove: wallet => openRowFlow({ kind: "removeWallet", wallet }),
-              focusId: rowFocus, onFocusTaken: () => setRowFocus(null) }} />}
+              focusId: rowFocus, onFocusTaken: () => setRowFocus(null), onShowPhrase: wallet => openRowFlow({ kind: "showPhrase", wallet }) }} />}
         </>}
       </div></main>
       {page === "overview" && !action && <DashboardRail state={state} selected={selected} showActions={!withoutWallets} onSetup={openSetup} onNavigate={navigate} onSelect={id => { updateState(current => ({ ...current, selectedWalletId: id })); navigate("wallets"); }} />}
@@ -859,9 +859,14 @@ function Contacts({ contacts, privateMode, onAdd, onEdit, onDelete, onCopy }: { 
 /** The auto-lock periods as Settings offers them. */
 const LOCK_CHOICES: Readonly<Record<LockMinutes, string>> = { 1: "1 minute", 5: "5 minutes", 15: "15 minutes", 30: "30 minutes" };
 
-/** `wallets`: what the Wallets section shows of the profile's wallets and what its lines do. */
-function Settings({ state, lockMinutes, onLockMinutes, onChange, onExport, onReset, onSwitchProfile, onAppearance, wallets }: { state: WalletView; lockMinutes: LockMinutes; onLockMinutes: (minutes: LockMinutes) => void; onAppearance: () => void; onChange: (updater: (current: WalletView) => WalletView) => void; onExport: () => void; onReset: () => void; onSwitchProfile: () => void; wallets: Omit<SettingsWalletsProps, "wallets"> }) {
+/**
+ * `wallets`: what the Wallets section shows of the profile's wallets and what its lines do. The
+ * lines' Recovery phrase follows the shared check (phraseOffer.ts), asked for every wallet of the
+ * profile while Settings shows.
+ */
+function Settings({ profileId, state, lockMinutes, onLockMinutes, onChange, onExport, onReset, onSwitchProfile, onAppearance, wallets }: { profileId: string; state: WalletView; lockMinutes: LockMinutes; onLockMinutes: (minutes: LockMinutes) => void; onAppearance: () => void; onChange: (updater: (current: WalletView) => WalletView) => void; onExport: () => void; onReset: () => void; onSwitchProfile: () => void; wallets: Omit<SettingsWalletsProps, "wallets" | "offered"> }) {
   const [profileDraft, setProfileDraft] = useState(state.profileName ?? "");
+  const offered = usePhraseOffer(profileId, state.profiles);
   const lockId = useId();
   useEffect(() => setProfileDraft(state.profileName ?? ""), [state.profileName]);
   function saveProfile(event: FormEvent) {
@@ -882,6 +887,6 @@ function Settings({ state, lockMinutes, onLockMinutes, onChange, onExport, onRes
         </select></div>
       <div className="settings-guide"><strong>Connection states</strong><p className="settings-copy">What each connection status in the top bar means.</p><ConnectionStatesGuide /></div></section>
     <section className="panel settings-panel"><div className="panel-head"><h2>Local data</h2></div><p className="settings-copy">Metadata is stored unencrypted on this device. Export includes all profiles, wallet references and notes, and no keystore. A wallet with a password keeps its recovery phrase in a separate file, encrypted under that password; no key or password is stored.</p><div className="data-actions"><button className="button button-secondary" onClick={onExport}><Download size={16} /> Export all metadata</button><button className="button button-ghost danger-text" onClick={onReset}><Trash2 size={16} /> Clear all data</button></div></section>
-    <SettingsWallets {...wallets} wallets={state.profiles} />
+    <SettingsWallets {...wallets} wallets={state.profiles} offered={offered} />
   </div>;
 }

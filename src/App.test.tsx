@@ -3309,3 +3309,161 @@ test("focus does not return to a line whose flow the inactivity lock closed, onc
     expect(document.activeElement).not.toBe(list.getByRole("heading", { level: 3, name: /^Spare/ }));
   } finally { lockAll(); vi.useRealTimers(); }
 });
+
+/** The description of Recovery phrase on a wallet's line. */
+const ROW_REVEAL = "Asks for this wallet's password, then shows its words on this screen only. If this device cannot read its stored copy, it says so instead.";
+
+/**
+ * As `loadKeystoreProfile`, with Main 1, Main's address at index 1, after Watched: it keeps no
+ * keystore of its own unless a test's reads say otherwise.
+ */
+function loadKeystoreSettings(desktop = true) {
+  loadKeystoreProfile(desktop);
+  const main = keptWallet();
+  const [watched] = recordedAddresses();
+  loadProfileWallets([
+    { id: "main", name: "Main", kind: "phrase", address: main.address, publicKey: main.publicKey, index: 0, createdAt: "2026-01-01" },
+    { id: "spare", name: "Spare", kind: "phrase", ...keyOf(Mnemonic.generate(), 0), index: 0, createdAt: "2026-01-01" },
+    { id: "watched", name: "Watched", kind: "watch", address: watched, createdAt: "2026-01-01" },
+    { id: "main-1", name: "Main 1", kind: "phrase", ...keyOf(main.phrase, 1), index: 1, firstAddress: main.address, createdAt: "2026-01-01" },
+  ]);
+}
+
+/** Waits until every line's offer has settled: each phrase wallet's keystore read has answered. */
+async function offersSettled() {
+  await vi.waitFor(() => expect(stores.load).toHaveBeenCalledTimes(3));
+  await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+}
+
+test("Recovery phrase on a line opens the reveal of that line's wallet, not the one in use, and reads only its keystore", async () => {
+  loadKeystoreSettings();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const list = await openSettings();
+  fireEvent.click(list.getByRole("button", { name: "Use, Spare" }));
+  await vi.waitFor(() => expect(savedSelection("spare")).toBe(true));
+  await offersSettled();
+  const button = list.getByRole("button", { name: "Recovery phrase, Main", description: ROW_REVEAL });
+  expect(button.querySelector("svg")?.classList.contains("lucide-file-key")).toBe(true);
+  stores.load.mockClear();
+  fireEvent.click(button);
+  expect(await screen.findByRole("heading", { name: "Recovery phrase of Main", level: 1 })).toBeTruthy();
+  expect(await screen.findByLabelText(/^Password of Main/)).toBeTruthy();
+  expect(stores.load.mock.calls.length).toBeGreaterThan(0);
+  expect(stores.load.mock.calls.every(([profile, walletId]) => profile === "profile" && walletId === "main")).toBe(true);
+  // It opens on the password step, with no word on the page.
+  expect(phraseWords()).toEqual([]);
+});
+
+test("each line's Recovery phrase follows its own wallet's keystore read: a nested address is read for itself and never offered through its phrase's index-0 wallet", async () => {
+  loadKeystoreSettings();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const list = await openSettings();
+  await offersSettled();
+  expect(list.getAllByRole("button", { name: /^Recovery phrase,/ }).map(button => button.getAttribute("aria-label"))).toEqual(["Recovery phrase, Main"]);
+  expect(stores.load.mock.calls.map(([, walletId]) => walletId).sort()).toEqual(["main", "main-1", "spare"]);
+  expect(stores.load.mock.calls.map(([, walletId]) => walletId)).not.toContain("watched");
+  cleanup();
+
+  // Control: a read of Main 1's own keystore that fails offers it on Main 1's line.
+  stores.load.mockClear();
+  loadKeystoreSettings();
+  const main = keptWallet();
+  stores.load.mockImplementation(async (_profile: string, walletId: string) => {
+    if (walletId === "main-1") throw new Error("The stored keystore could not be read.");
+    return walletId === "main" ? main.keystore : null;
+  });
+  const control = await openSettings();
+  await offersSettled();
+  expect(control.getAllByRole("button", { name: /^Recovery phrase,/ }).map(button => button.getAttribute("aria-label"))).toEqual(["Recovery phrase, Main", "Recovery phrase, Main 1"]);
+  fireEvent.click(control.getByRole("button", { name: "Recovery phrase, Main 1" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("The stored keystore could not be read. Its recovery phrase cannot be shown here. Use the words you wrote down.");
+  expect(screen.getByRole("heading", { name: "Recovery phrase of Main 1", level: 1 })).toBeTruthy();
+  expect(screen.queryByLabelText(/^Password of/)).toBeNull();
+});
+
+test("the browser preview never offers Recovery phrase in Settings and reads no keystore", async () => {
+  loadKeystoreSettings(false);
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const list = await openSettings();
+  await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+  expect(list.queryAllByRole("button", { name: /^Recovery phrase/ })).toEqual([]);
+  expect(stores.load).not.toHaveBeenCalled();
+});
+
+test("from Settings, Done takes the words off and returns focus to the line, and Lock wallets takes them off before it returns", () => withFocus(async () => {
+  loadKeystoreSettings();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  let list = await openSettings();
+  await offersSettled();
+  fireEvent.click(list.getByRole("button", { name: "Recovery phrase, Main" }));
+  await enterRevealPassword();
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  expect(phraseWords()).toEqual([]);
+  list = within(await screen.findByRole("region", { name: "Wallets" }));
+  await vi.waitFor(() => expect(document.activeElement).toBe(list.getByRole("heading", { level: 3, name: "Main, In use" })));
+
+  fireEvent.click(list.getByRole("button", { name: "Recovery phrase, Main" }));
+  await enterRevealPassword();
+  const seen: number[] = [];
+  const stop = subscribeLocks(() => seen.push(phraseWords().length));
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+    fireEvent.click(screen.getByRole("button", { name: "Lock wallets" }));
+  } finally { stop(); }
+  expect(seen).toEqual([0]);
+  expect(phraseWords()).toEqual([]);
+  expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
+}));
+
+test("from Settings, the inactivity lock closes the reveal, and switching profile leaves no word", () => withFocus(async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    loadKeystoreSettings();
+    mocks.open.mockReturnValue(new Promise(() => {}));
+    const list = await openSettings();
+    await offersSettled();
+    fireEvent.click(list.getByRole("button", { name: "Recovery phrase, Main" }));
+    await enterRevealPassword();
+    await idleUntilLocked();
+    expect(phraseWords()).toEqual([]);
+    expect(screen.queryByRole("heading", { name: "Recovery phrase of Main", level: 1 })).toBeNull();
+    expect(await screen.findByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
+  } finally { vi.useRealTimers(); }
+  cleanup();
+
+  stores.load.mockClear();
+  loadKeystoreSettings();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const again = await openSettings();
+  await offersSettled();
+  fireEvent.click(again.getByRole("button", { name: "Recovery phrase, Main" }));
+  await enterRevealPassword();
+  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
+  expect(await screen.findByText("Test profile")).toBeTruthy();
+  expect(phraseWords()).toEqual([]);
+}));
+
+test("from Settings, a rename after the words showed saves no word of the phrase", () => withFocus(async () => {
+  loadKeystoreSettings();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  let list = await openSettings();
+  await offersSettled();
+  fireEvent.click(list.getByRole("button", { name: "Recovery phrase, Main" }));
+  await enterRevealPassword();
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  list = within(await screen.findByRole("region", { name: "Wallets" }));
+  const words = keptWallet().phrase.split(" ");
+  const savedWords = () => mocks.save.mock.calls.some(([state]) => {
+    const text = JSON.stringify(state);
+    return words.slice(0, -1).some((word, at) => text.includes(`${word} ${words[at + 1]}`));
+  });
+  fireEvent.click(list.getByRole("button", { name: "Rename, Main" }));
+  list = await renameTo("Renamed");
+  expect(savedWords()).toBe(false);
+  expect(stores.save).not.toHaveBeenCalled();
+  // Control: a name made of two of the words is found by the same check.
+  fireEvent.click(list.getByRole("button", { name: "Rename, Renamed" }));
+  await renameTo(`${words[0]} ${words[1]}`);
+  expect(savedWords()).toBe(true);
+}));

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef } from "react";
-import { ArrowDownLeft, ArrowUpRight, Check, ScanEye, Tag, Trash2 } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Check, FileKey, ScanEye, Tag, Trash2 } from "lucide-react";
 import { indexOf, phraseGroups } from "./accounts";
 import { DescribedButton } from "./DescribedButton";
 import type { WalletReference } from "./storage";
@@ -77,6 +77,14 @@ export type SettingsWalletsProps = {
    */
   readonly focusId: string | null;
   readonly onFocusTaken: () => void;
+  /**
+   * The ids whose recovery phrase this device offers to show again, from the shared check
+   * (phraseOffer.ts). Each line asks for its own wallet's id: a nested address never takes its
+   * phrase's index-0 wallet's offer.
+   */
+  readonly offered: ReadonlySet<string>;
+  /** Opens the reveal of this wallet's recovery phrase, which asks for its password first. */
+  readonly onShowPhrase: (wallet: WalletReference) => void;
 };
 
 type LineActions = Omit<SettingsWalletsProps, "wallets"> & {
@@ -90,8 +98,9 @@ type LineActions = Omit<SettingsWalletsProps, "wallets"> & {
  * place of its first button: "Tracking" on a tracked address, "In use" on any other kind. A
  * recovery-phrase wallet not in use offers Use, and a tracked address Track; a preview entry
  * offers neither. A recovery-phrase wallet then offers Receive and Send, as `readIds` and
- * `sendable` allow; a recovery-phrase wallet and a tracked address offer Rename; every line ends
- * with Remove. Every button acts on this line's wallet, and none shows an address.
+ * `sendable` allow, and Recovery phrase when `offered` holds its own id; a recovery-phrase wallet
+ * and a tracked address offer Rename; every line ends with Remove. Every button acts on this
+ * line's wallet, and none shows an address.
  */
 function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4; actions: LineActions }) {
   const { wallet } = line;
@@ -120,6 +129,8 @@ function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4
         description={inUse ? "Opens Receive for this wallet." : "Makes it the wallet in use, then opens Receive for it."} onClick={() => actions.onReceive(wallet.id)} />}
       {wallet.kind === "phrase" && actions.sendable && <DescribedButton label="Send" name={`Send, ${wallet.name}`} icon={ArrowUpRight}
         description={inUse ? "Prepares a transfer from this wallet. Nothing is sent before you confirm." : "Makes it the wallet in use, then prepares a transfer from it. Nothing is sent before you confirm."} onClick={() => actions.onSend(wallet.id)} />}
+      {wallet.kind === "phrase" && actions.offered.has(wallet.id) && <DescribedButton label="Recovery phrase" name={`Recovery phrase, ${wallet.name}`} icon={FileKey}
+        description="Asks for this wallet's password, then shows its words on this screen only. If this device cannot read its stored copy, it says so instead." onClick={() => actions.onShowPhrase(wallet)} />}
       {wallet.kind !== "workspace" && <DescribedButton label="Rename" name={`Rename, ${wallet.name}`} icon={Tag}
         description="Gives it another name in this profile. Nothing else changes." onClick={() => actions.onRename(wallet)} />}
       <DescribedButton label="Remove" name={`Remove, ${wallet.name}`} icon={Trash2} className="button button-ghost danger-text"

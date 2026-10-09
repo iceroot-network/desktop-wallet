@@ -38,7 +38,7 @@ type ListProps = ComponentProps<typeof SettingsWallets>;
 
 /** The section's props: every callback a mock, no network read yet (`readIds` null) and Send available, then `props`. */
 function listProps(wallets: WalletReference[], selectedId: string | null, props: Partial<ListProps> = {}): ListProps {
-  return { wallets, selectedId, onChoose: vi.fn(), readIds: null, sendable: true, onReceive: vi.fn(), onSend: vi.fn(), onRename: vi.fn(), onRemove: vi.fn(), focusId: null, onFocusTaken: vi.fn(), ...props };
+  return { wallets, selectedId, onChoose: vi.fn(), readIds: null, sendable: true, onReceive: vi.fn(), onSend: vi.fn(), onRename: vi.fn(), onRemove: vi.fn(), focusId: null, onFocusTaken: vi.fn(), offered: new Set(), onShowPhrase: vi.fn(), ...props };
 }
 
 /** `section` inside the elements Settings places it in. */
@@ -47,7 +47,7 @@ const inSettings = (section: ReactNode) => <div className="app-shell"><main clas
 /** Renders the section with `selectedId` in use, and returns its callbacks' mocks unless `props` gives its own. */
 function renderList(wallets: WalletReference[] = FIXTURE, selectedId: string | null = "B0", props: Partial<ListProps> = {}) {
   const callbacks = { onChoose: vi.fn<(id: string) => void>(), onReceive: vi.fn<(id: string) => void>(), onSend: vi.fn<(id: string) => void>(),
-    onRename: vi.fn<(wallet: WalletReference) => void>(), onRemove: vi.fn<(wallet: WalletReference) => void>() };
+    onRename: vi.fn<(wallet: WalletReference) => void>(), onRemove: vi.fn<(wallet: WalletReference) => void>(), onShowPhrase: vi.fn<(wallet: WalletReference) => void>() };
   const view = render(inSettings(<SettingsWallets {...listProps(wallets, selectedId, { ...callbacks, ...props })} />));
   return { ...view, ...callbacks, section: screen.getByRole("region", { name: "Wallets" }) };
 }
@@ -277,6 +277,30 @@ test("Rename and Remove act on their own line's wallet, nested ones included", (
   fireEvent.click(screen.getByRole("button", { name: "Rename, B0" }));
   expect(onRename.mock.calls.map(([wallet]) => wallet)).toEqual([FIXTURE.find(wallet => wallet.id === "A1"), FIXTURE.find(wallet => wallet.id === "B0")]);
   expect(onRemove.mock.calls.map(([wallet]) => wallet)).toEqual([FIXTURE.find(wallet => wallet.id === "G7"), FIXTURE.find(wallet => wallet.id === "T")]);
+});
+
+const REVEAL_DESCRIPTION = "Asks for this wallet's password, then shows its words on this screen only. If this device cannot read its stored copy, it says so instead.";
+
+test("Recovery phrase shows only on the lines whose own wallet is offered, between Send and Rename, never inherited by nested lines", () => {
+  renderList(FIXTURE, "B0", { offered: new Set(["A0", "G7", "B0"]) });
+  expect(labels("A0")).toEqual(["Use", "Receive", "Send", "Recovery phrase", "Rename", "Remove"]);
+  expect(labels("B0")).toEqual(["In use", "Receive", "Send", "Recovery phrase", "Rename", "Remove"]);
+  expect(labels("G7")).toEqual(["Use", "Receive", "Send", "Recovery phrase", "Rename", "Remove"]);
+  for (const name of ["A1", "A2", "G5", "I3", "O3"]) expect(within(lineOf(name)).queryByRole("button", { name: /^Recovery phrase/ }), name).toBeNull();
+  const button = screen.getByRole("button", { name: "Recovery phrase, A0", description: REVEAL_DESCRIPTION });
+  expect(button.querySelector("svg")?.classList.contains("lucide-file-key")).toBe(true);
+  expect(button.hasAttribute("title")).toBe(false);
+  cleanup();
+  // Offered ids of tracked addresses or preview entries never give them the button.
+  renderList(FIXTURE, "B0", { offered: new Set(["T", "P"]) });
+  expect(screen.queryAllByRole("button", { name: /^Recovery phrase/ })).toEqual([]);
+});
+
+test("Recovery phrase opens for its own line's wallet, nested ones included", () => {
+  const { onShowPhrase } = renderList(FIXTURE, "B0", { offered: new Set(["A0", "A1"]) });
+  fireEvent.click(screen.getByRole("button", { name: "Recovery phrase, A1" }));
+  fireEvent.click(screen.getByRole("button", { name: "Recovery phrase, A0" }));
+  expect(onShowPhrase.mock.calls.map(([wallet]) => wallet.id)).toEqual(["A1", "A0"]);
 });
 
 test("no line shows an address", () => {
