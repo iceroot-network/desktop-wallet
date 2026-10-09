@@ -13,7 +13,8 @@
 //
 // Desktop only: the session map (`openWallet`, `openKeystoreWallet`, `openNewWallet`,
 // `openNextAddress`, `accountFor`, `releaseWallet`, `lockAll`, `subscribeLocks`,
-// `subscribeReleaseFailures`) and the keystore (`sealNewWallet`).
+// `subscribeReleaseFailures`) and the keystore (`sealNewWallet`, and `keystorePhrase`, which shows a
+// keystore's words again and opens no key).
 // A wallet created in onboarding keeps its phrase only as an SDK keystore, written through the
 // SDK's WebAssembly entry with the `web` preset (the SDK's preset for WebAssembly in a webview),
 // and opens with its password; other wallets take their recovery phrase each session. A keystore
@@ -39,7 +40,7 @@
 //   then only `watchAddress` applies.
 
 import { Address, Keys, Mnemonic, type Account, type ProfileSource } from "@iceroot-network/sdk";
-import { armor, encrypt, inspect, MAX_PASSWORD_BYTES, PRESETS, type KeystoreParams } from "@iceroot-network/sdk/keystore";
+import { armor, decrypt, encrypt, inspect, MAX_PASSWORD_BYTES, PRESETS, type KeystoreParams } from "@iceroot-network/sdk/keystore";
 
 /**
  * How a phrase gives its key. The same phrase gives unrelated keys under the two schemes, so a
@@ -202,6 +203,29 @@ export function sealNewWallet(source: ProfileSource, phrase: string, password: s
 /** Opens the key of a saved wallet from its keystore for the session, as `openWallet` does from a phrase. Desktop only. */
 export function openKeystoreWallet(source: ProfileSource, walletId: string, keystore: string, password: string, place: { readonly index: number; readonly address: string }): Account {
   return hold(walletId, keystoreAccount(source, keystore, password, place));
+}
+
+/**
+ * The words of a saved wallet's recovery phrase, from its keystore and password, to be shown to the
+ * holder again; refused unless the phrase gives the saved address at `place`, as every open is. The
+ * header is checked first, and the password goes to the SDK as bytes, which it wipes. The phrase
+ * bytes the SDK gives back are overwritten with zeros whatever happens; the words returned are
+ * strings, which cannot be wiped, so the caller drops them as soon as they are hidden. No key stays
+ * open, and an open key of the wallet is left as it is. One Argon2id run blocks this thread.
+ */
+export function keystorePhrase(source: ProfileSource, keystore: string, password: string, place: { readonly index: number; readonly address: string }): readonly string[] {
+  checkKeystoreHeader(keystore);
+  const { phrase } = decrypt(keystore, secretBytes(password), { maxMemoryKib: MAX_MEMORY_KIB });
+  try {
+    // The SDK wipes the copy it is given; the proof key is released at once.
+    const proof = Keys.fromPhrase(phrase.slice(), source, { account: 0, index: place.index });
+    const proven = proof.address === place.address;
+    const failures: unknown[] = [];
+    release(proof, failures);
+    reportFailures(failures);
+    if (!proven) throw new Error("This keystore belongs to another wallet.");
+    return new TextDecoder().decode(phrase).split(" ");
+  } finally { phrase.fill(0); }
 }
 
 /**

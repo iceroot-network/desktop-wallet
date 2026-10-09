@@ -1,21 +1,31 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { Keys, Mnemonic, profiles, type Network } from "@iceroot-network/sdk";
 import { encrypt, armor, inspect } from "@iceroot-network/sdk/keystore";
-import { accountFor, anyOpen, deriveAccount, legacyPhraseProblem, lockAll, lockCount, openKeystoreWallet, openNewWallet, openNextAddress, openWallet, phraseFirstAddress, phraseProblem, releaseWallet, sealNewWallet, subscribeLocks, subscribeReleaseFailures, watchAddress } from "./keys";
+import { accountFor, anyOpen, deriveAccount, keystorePhrase, legacyPhraseProblem, lockAll, lockCount, openKeystoreWallet, openNewWallet, openNextAddress, openWallet, phraseFirstAddress, phraseProblem, releaseWallet, sealNewWallet, subscribeLocks, subscribeReleaseFailures, watchAddress } from "./keys";
 import { MAX_KEYSTORE_CHARS } from "./keystores";
 import { RELAY, recordedNetwork } from "./test/replay";
 
 // `encrypt` as the SDK has it, unless a test makes it seal another phrase, as a faulty writer
-// would, to see what refuses that keystore.
+// would, to see what refuses that keystore. `decrypt` as the SDK has it, recording the phrase bytes
+// it gives back (with a spy on their `fill`) and the password it was given, to see what is wiped.
 const writer = vi.hoisted(() => ({ phrase: null as string | null }));
+const opened = vi.hoisted(() => [] as { phrase: Uint8Array; password: unknown; fill: { mock: { calls: unknown[][] } } }[]);
 vi.mock("@iceroot-network/sdk/keystore", async original => {
   const real = await original<typeof import("@iceroot-network/sdk/keystore")>();
-  return { ...real, encrypt: (...[phrase, password, params]: Parameters<typeof real.encrypt>) => real.encrypt(writer.phrase ?? phrase, password, params) };
+  return {
+    ...real,
+    encrypt: (...[phrase, password, params]: Parameters<typeof real.encrypt>) => real.encrypt(writer.phrase ?? phrase, password, params),
+    decrypt: (...[keystore, password, options]: Parameters<typeof real.decrypt>) => {
+      const result = real.decrypt(keystore, password, options);
+      opened.push({ phrase: result.phrase, password, fill: vi.spyOn(result.phrase, "fill") });
+      return result;
+    },
+  };
 });
 
 let net: Network;
 beforeAll(async () => { ({ net } = await recordedNetwork()); });
-afterEach(() => { lockAll(); writer.phrase = null; });
+afterEach(() => { lockAll(); writer.phrase = null; opened.length = 0; });
 
 /** A valid 12-word phrase, as the identities made before the SDK have. */
 const TWELVE = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -359,6 +369,66 @@ test("a new keystore that does not open to the phrase's own address is never ret
   // Control: the same writer, sealing the phrase it is given, returns the keystore.
   writer.phrase = null;
   expect(sealNewWallet(net, Mnemonic.generate(), PASSWORD).keystore).toMatch(/^irks:/);
+});
+
+/** A phrase, its address at index 0 and its keystore under PASSWORD, as a created wallet keeps them. */
+function keystoreWallet() {
+  const phrase = Mnemonic.generate();
+  const derived = deriveAccount(net, phrase, { index: 0 });
+  const address = derived.address;
+  derived.release();
+  return { phrase, address, keystore: armor(encrypt(phrase, PASSWORD, "web")) };
+}
+
+const allZero = (bytes: Uint8Array) => bytes.length > 0 && bytes.every(byte => byte === 0);
+
+test("the right password shows the keystore's words, wipes the phrase bytes and the password, and opens no key", () => {
+  const { phrase, address, keystore } = keystoreWallet();
+  const words = keystorePhrase(net, keystore, PASSWORD, { index: 0, address });
+  expect(words).toEqual(phrase.split(" "));
+  expect(opened).toHaveLength(1);
+  const [{ phrase: bytes, password, fill }] = opened;
+  expect(allZero(bytes)).toBe(true);
+  expect(fill.mock.calls).toContainEqual([0]);
+  // The password went to the SDK as bytes, which it wipes once used.
+  expect(password).toBeInstanceOf(Uint8Array);
+  expect(allZero(password as Uint8Array)).toBe(true);
+  expect(anyOpen()).toBe(false);
+});
+
+test("a wrong password shows nothing and derives no key", () => {
+  const { address, keystore } = keystoreWallet();
+  const derive = vi.spyOn(Keys, "fromPhrase");
+  try {
+    expect(() => keystorePhrase(net, keystore, "wrong password here", { index: 0, address })).toThrow(expect.objectContaining({ code: "WrongPasswordOrCorrupt" }));
+    expect(derive).not.toHaveBeenCalled();
+  } finally { derive.mockRestore(); }
+  expect(anyOpen()).toBe(false);
+});
+
+test("another wallet's keystore under the same password is refused by the saved address, its bytes wiped all the same", () => {
+  const { address } = keystoreWallet();
+  const other = keystoreWallet();
+  expect(() => keystorePhrase(net, other.keystore, PASSWORD, { index: 0, address })).toThrow("This keystore belongs to another wallet.");
+  expect(opened).toHaveLength(1);
+  expect(allZero(opened[0].phrase)).toBe(true);
+  expect(opened[0].fill.mock.calls).toContainEqual([0]);
+  expect(anyOpen()).toBe(false);
+});
+
+test("a keystore whose header is not the wallet's preset is refused before it is opened", () => {
+  const { phrase, address } = keystoreWallet();
+  const edited = armor(encrypt(phrase, PASSWORD, { memoryKib: 65536, iterations: 5, parallelism: 4 }));
+  expect(() => keystorePhrase(net, edited, PASSWORD, { index: 0, address })).toThrow("was not written with this wallet's settings");
+  expect(opened).toHaveLength(0);
+});
+
+test("showing the words leaves an open key of the wallet as it was", () => {
+  const { phrase, address, keystore } = keystoreWallet();
+  const account = openKeystoreWallet(net, "wallet", keystore, PASSWORD, { index: 0, address });
+  expect(keystorePhrase(net, keystore, PASSWORD, { index: 0, address })).toEqual(phrase.split(" "));
+  expect(accountFor("wallet")).toBe(account);
+  expect(account.released).toBe(false);
 });
 
 test("refuses a short or too long password before any key derivation", () => {
