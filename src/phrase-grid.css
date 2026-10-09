@@ -17,8 +17,10 @@
 .phrase-cover-button { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; align-items: center; justify-content: center; padding: 0 0 28px; border: 0; border-radius: 12px; background: transparent; color: var(--text); }
 .phrase-cover-label { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 17px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface-high); box-shadow: var(--shadow); font-size: 13px; font-weight: 600; line-height: 1.2; }
 .phrase-cover-button:hover .phrase-cover-label { border-color: var(--accent-border); background: var(--surface-hover); }
-/* The reminder under the label; a click on it reaches the button below. */
-.phrase-cover-note { position: absolute; top: 50%; right: 0; left: 0; margin: 16px 0 0; padding: 0 12px; color: var(--muted); font-size: 12px; line-height: 1.5; text-align: center; pointer-events: none; }
+/* Behind the label and the reminder, a panel of the card's own surface, so neither is drawn over the placeholders. It takes the reminder's width, which is wider than the label's. The button's bottom padding puts the label's top 34px above the middle; the panel starts 10px above that, and its top padding holds the label's 40px with 10px on each side. A click on it reaches the button, which comes after it. */
+.phrase-cover-panel { position: absolute; top: calc(50% - 45px); right: 0; left: 0; width: max-content; max-width: calc(100% - 24px); margin: 0 auto; padding: 60px 14px 10px; border: 1px solid var(--border); border-radius: var(--ir-radius-card); background: var(--surface-high); pointer-events: none; }
+/* The reminder under the label. */
+.phrase-cover-note { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; text-align: center; }
 
 @container (max-width: 500px) {
   .phrase-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(8, auto); }

@@ -54,6 +54,22 @@ test("at first no word is on the page: one button reveals them, named and descri
   expect(fireEvent.copy(document)).toBe(true);
 });
 
+test("the reminder sits on a panel under the button, which still covers every placeholder, and the panel adds no text", () => {
+  render(<PhraseCard words={LONG} />);
+  const cover = document.querySelector(".phrase-cover")!;
+  const panel = cover.querySelector(":scope > .phrase-cover-panel")!;
+  const button = screen.getByRole("button", { name: REVEAL, description: REMINDER });
+  expect(panel).not.toBeNull();
+  expect(panel.contains(screen.getByText(REMINDER))).toBe(true);
+  expect(panel.textContent).toBe(REMINDER);
+  expect(panel.contains(button)).toBe(false);
+  // Before the button in the cover, so the button and its label are drawn over the panel.
+  expect(button.parentElement).toBe(cover);
+  expect(panel.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(cover.querySelectorAll(".phrase-placeholder")).toHaveLength(24);
+  expect(panel.querySelector(".phrase-placeholder")).toBeNull();
+});
+
 test("a click shows every word in order at once and moves focus to the list", () => {
   render(<PhraseCard words={LONG} />);
   fireEvent.click(screen.getByRole("button", { name: REVEAL }));

@@ -8,14 +8,15 @@ import { PhraseGrid } from "./PhraseGrid";
  * placeholders: they hold no word and depend on none, and screen readers skip them. One native
  * button, named "Reveal recovery phrase", lies over them; a click, Enter or Space calls `onReveal`.
  * The reminder under its label is outside the button and only its description, so it is heard once,
- * with the button.
+ * with the button. It sits on a panel that comes before the button, so the button's label is drawn
+ * over the same panel and neither is drawn over the placeholders.
  */
 export function PhraseCover({ onReveal, children }: { onReveal: () => void; children: ReactNode }) {
   const reminder = useId();
   return <div className="phrase-cover">
     {children}
+    <div className="phrase-cover-panel"><p id={reminder} className="phrase-cover-note" aria-hidden="true">Make sure no one can see your screen.</p></div>
     <button type="button" className="phrase-cover-button" aria-describedby={reminder} onClick={onReveal}><span className="phrase-cover-label"><Eye size={16} aria-hidden="true" />Reveal recovery phrase</span></button>
-    <p id={reminder} className="phrase-cover-note" aria-hidden="true">Make sure no one can see your screen.</p>
   </div>;
 }
 
