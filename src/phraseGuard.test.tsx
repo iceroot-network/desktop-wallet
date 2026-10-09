@@ -56,8 +56,8 @@ test("Ctrl or Cmd with S or P is cancelled by its character or its physical key,
     { key: "s", code: "KeyS", metaKey: true },
     { key: "p", code: "KeyP", metaKey: true },
     // A Cyrillic layout: the characters are not Latin, the physical keys are S and P.
-    { key: "ы", code: "KeyS", ctrlKey: true },
-    { key: "з", code: "KeyP", ctrlKey: true },
+    { key: "\u044b", code: "KeyS", ctrlKey: true },
+    { key: "\u0437", code: "KeyP", ctrlKey: true },
   ];
   for (const init of cancelled) expect(fireEvent.keyDown(document, init), JSON.stringify(init)).toBe(false);
   const typed = [
@@ -65,7 +65,7 @@ test("Ctrl or Cmd with S or P is cancelled by its character or its physical key,
     { key: "s", code: "KeyS" },
     { key: "p", code: "KeyP", shiftKey: true },
     // AltGr, which reports Ctrl and Alt together, types a letter on a Polish layout.
-    { key: "ś", code: "KeyS", ctrlKey: true, altKey: true },
+    { key: "\u015b", code: "KeyS", ctrlKey: true, altKey: true },
   ];
   for (const init of typed) expect(fireEvent.keyDown(document, init), JSON.stringify(init)).toBe(true);
 });
