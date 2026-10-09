@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { Keys, Mnemonic, profiles, type Network } from "@iceroot-network/sdk";
 import { encrypt, armor, inspect } from "@iceroot-network/sdk/keystore";
-import { accountFor, anyOpen, deriveAccount, legacyPhraseProblem, lockAll, openKeystoreWallet, openNewWallet, openNextAddress, openWallet, phraseFirstAddress, phraseProblem, releaseWallet, sealNewWallet, watchAddress } from "./keys";
+import { accountFor, anyOpen, deriveAccount, legacyPhraseProblem, lockAll, lockCount, openKeystoreWallet, openNewWallet, openNextAddress, openWallet, phraseFirstAddress, phraseProblem, releaseWallet, sealNewWallet, watchAddress } from "./keys";
 import { MAX_KEYSTORE_CHARS } from "./keystores";
 import { RELAY, recordedNetwork } from "./test/replay";
 
@@ -35,6 +35,45 @@ test("holds one key per wallet and releases it on lock", () => {
   // The address stays readable; the key is wiped and can no longer sign.
   expect(second.released).toBe(true);
   expect(anyOpen()).toBe(false);
+});
+
+test("a key whose release throws stops neither the other releases nor the lock, and its error is thrown later", () => {
+  vi.useFakeTimers();
+  const first = openNewWallet(net, "first", Mnemonic.generate(), { index: 0 });
+  const second = openNewWallet(net, "second", Mnemonic.generate(), { index: 0 });
+  const failure = new Error("the key could not be wiped");
+  const release = vi.spyOn(first, "release").mockImplementation(() => { throw failure; });
+  try {
+    const before = lockCount();
+    expect(() => lockAll()).not.toThrow();
+    expect(second.released).toBe(true);
+    expect([accountFor("first"), accountFor("second")]).toEqual([undefined, undefined]);
+    expect(anyOpen()).toBe(false);
+    expect(lockCount()).toBe(before + 1);
+    // Reported on a task of its own, where no caller waits for it.
+    expect(() => vi.runAllTimers()).toThrow(failure);
+  } finally { release.mockRestore(); first.release(); vi.useRealTimers(); }
+});
+
+test("a wallet whose open key cannot be released is forgotten, and opening it again holds the new key", () => {
+  vi.useFakeTimers();
+  const old = openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  const failure = new Error("the key could not be wiped");
+  const release = vi.spyOn(old, "release").mockImplementation(() => { throw failure; });
+  try {
+    expect(() => releaseWallet("wallet")).not.toThrow();
+    expect(accountFor("wallet")).toBeUndefined();
+    expect(() => vi.runAllTimers()).toThrow(failure);
+
+    // Opening a wallet replaces its open key: a release that throws there leaves no key unheld.
+    const again = openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+    const next = vi.spyOn(again, "release").mockImplementation(() => { throw failure; });
+    try {
+      const fresh = openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+      expect(accountFor("wallet")).toBe(fresh);
+      expect(() => vi.runAllTimers()).toThrow(failure);
+    } finally { next.mockRestore(); again.release(); }
+  } finally { release.mockRestore(); old.release(); vi.useRealTimers(); }
 });
 
 test("refuses a phrase of another wallet, or the right phrase at another index, and keeps the open key", () => {

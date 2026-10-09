@@ -263,19 +263,47 @@ export function accountFor(walletId: string): Account | undefined {
   return handles.get(walletId);
 }
 
-/** Releases the key of one wallet, if it is open. Desktop only. */
+/**
+ * Releases `account`, keeping what the SDK throws in `failures` instead of throwing it: the SDK
+ * forgets the key before it wipes it (`Account.release`), so an account whose release threw signs
+ * nothing afterwards either, and the caller's next steps still run.
+ */
+function release(account: Account, failures: unknown[]): void {
+  try { account.release(); } catch (error) { failures.push(error); }
+}
+
+/** Throws each of `errors` on a task of its own, where no caller waits for it. */
+function reportFailures(errors: readonly unknown[]): void {
+  for (const error of errors) setTimeout(() => { throw error; }, 0);
+}
+
+/**
+ * Releases the key of one wallet, if it is open. The wallet is forgotten first, so a release that
+ * throws leaves no key behind in the map, and opening the wallet again (`hold`) still holds its new
+ * key; the error is thrown again on a task of its own. Desktop only.
+ */
 export function releaseWallet(walletId: string): void {
-  handles.get(walletId)?.release();
+  const account = handles.get(walletId);
   handles.delete(walletId);
+  if (!account) return;
+  const failures: unknown[] = [];
+  release(account, failures);
+  reportFailures(failures);
 }
 
 let locks = 0;
 
-/** Releases every open key. Desktop only. */
+/**
+ * Releases every open key. A release that throws stops neither the releases after it nor the lock:
+ * the map is cleared and `lockCount` moves on whatever happens, and each error is thrown again on a
+ * task of its own, so `lockAll` itself never throws and the caller's next steps run. Desktop only.
+ */
 export function lockAll(): void {
-  for (const account of handles.values()) account.release();
+  const failures: unknown[] = [];
+  for (const account of handles.values()) release(account, failures);
   handles.clear();
   locks += 1;
+  reportFailures(failures);
 }
 
 /** How many times `lockAll` ran: a step that waited compares it to tell that the wallets locked meanwhile. */
