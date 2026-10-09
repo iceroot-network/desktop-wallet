@@ -65,6 +65,32 @@ function confirmBackup() {
   fireEvent.click(screen.getByRole("button", { name: /written it down/ }));
 }
 
+const written = () => screen.getByRole<HTMLButtonElement>("button", { name: /written it down/ });
+
+/**
+ * Tries every way from a covered backup step to Verify: "I’ve written it down" is disabled, so it
+ * takes no focus (Tab and its keys never reach it) and no click; the step has no form for Enter to
+ * submit; and the steps ahead cannot be opened. Backup stays, covered.
+ */
+function cannotLeaveBackup() {
+  expect(screen.getByRole("button", { name: COVER })).toBeTruthy();
+  const button = written();
+  expect(button.disabled).toBe(true);
+  button.focus();
+  expect(document.activeElement).not.toBe(button);
+  fireEvent.click(button);
+  expect(document.querySelector(".flow-panel.is-current form")).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Return to step [23]/ })).toBeNull();
+  for (const name of ["step 2: Verify", "step 3: Password"]) {
+    const ahead = screen.getByRole<HTMLButtonElement>("button", { name });
+    expect(ahead.disabled).toBe(true);
+    fireEvent.click(ahead);
+  }
+  expect(screen.queryByRole("group", { name: "Word bank" })).toBeNull();
+  expect(screen.getByRole("heading", { level: 2, name: "Save your recovery phrase" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: COVER })).toBeTruthy();
+}
+
 /** The positions (1-based) the verify step leaves empty, in order. */
 function openSlots(): number[] {
   return [...document.querySelectorAll(".verify-open .phrase-index")].map(slot => Number(slot.textContent));
@@ -168,8 +194,8 @@ test("the backup step starts covered: no word of the new phrase is on the page u
   expect(document.querySelectorAll(".phrase-word")).toHaveLength(0);
   expect(wordsOnPage(card, words)).toEqual([]);
   expect(screen.queryByRole("list", { name: "Recovery phrase" })).toBeNull();
-  // The words can be confirmed as written down as before: the Verify step proves the backup.
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: /written it down/ }).disabled).toBe(false);
+  // The words cannot be confirmed as written down before they were shown.
+  expect(written().disabled).toBe(true);
 
   fireEvent.click(cover);
   const list = screen.getByRole("list", { name: "Recovery phrase" });
@@ -178,6 +204,37 @@ test("the backup step starts covered: no word of the new phrase is on the page u
   expect(wordsOnPage(card, words)).toEqual(words);
   expect(document.activeElement).toBe(list);
   expect(screen.queryByRole("button", { name: COVER })).toBeNull();
+  expect(written().disabled).toBe(false);
+});
+
+test("I’ve written it down waits for the words to be shown, each time Backup opens, and nothing else reaches Verify", async () => {
+  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+  await screen.findByRole("button", { name: COVER });
+  cannotLeaveBackup();
+  const words = await backupWords();
+  // Shown once, the button takes focus and leads to Verify.
+  expect(written().disabled).toBe(false);
+  written().focus();
+  expect(document.activeElement).toBe(written());
+  confirmBackup();
+  await screen.findByRole("group", { name: "Word bank" });
+
+  // Back from Verify: the card comes covered again, and so does the wait.
+  fireEvent.click(screen.getAllByRole("button", { name: /^Back$/ }).find(button => !button.closest("[inert]"))!);
+  await screen.findByRole("button", { name: COVER });
+  cannotLeaveBackup();
+  expect(await backupWords()).toEqual(words);
+  expect(written().disabled).toBe(false);
+  confirmBackup();
+  verifyWords(words);
+  await screen.findByRole("heading", { name: "Set a password" });
+
+  // Back to Backup from the password step's steps: covered again, and the same wait.
+  fireEvent.click(screen.getAllByRole("button", { name: "Return to step 1: Backup" })[0]);
+  await screen.findByRole("button", { name: COVER });
+  cannotLeaveBackup();
+  expect(await backupWords()).toEqual(words);
+  expect(written().disabled).toBe(false);
 });
 
 test("covered, the backup step's page is the same whatever the phrase: nothing of the words is on it", async () => {

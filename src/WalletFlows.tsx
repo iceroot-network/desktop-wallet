@@ -46,16 +46,16 @@ function confirmPositions(words: number): number[] {
  * A new phrase's words in order, as a numbered list named "Recovery phrase". They are not on the
  * page until the cover's button is used (PhraseCover): until then one placeholder per word stands in.
  * Whether they show is this component's own state, so each mount, as "Show the words again" or a
- * new start, comes covered. Once they show, focus moves to their list.
+ * new start, comes covered. Once they show, focus moves to their list and `onReveal` is called.
  */
-function NewPhraseWords({ words }: { words: readonly string[] }) {
+function NewPhraseWords({ words, onReveal }: { words: readonly string[]; onReveal: () => void }) {
   const [revealed, setRevealed] = useState(false);
   const list = useRef<HTMLOListElement>(null);
   // In the commit that shows the words: the button that had focus is gone with the cover.
   useLayoutEffect(() => { if (revealed) list.current?.focus(); }, [revealed]);
   return revealed
     ? <ol ref={list} tabIndex={-1} className="phrase-words" aria-label="Recovery phrase">{words.map((word, at) => <li key={at}><code>{word}</code></li>)}</ol>
-    : <PhraseCover onReveal={() => setRevealed(true)}><ol className="phrase-words" aria-hidden="true">{Array.from({ length: words.length }, (_, at) => <li key={at}><span className="phrase-placeholder" /></li>)}</ol></PhraseCover>;
+    : <PhraseCover onReveal={() => { setRevealed(true); onReveal(); }}><ol className="phrase-words" aria-hidden="true">{Array.from({ length: words.length }, (_, at) => <li key={at}><span className="phrase-placeholder" /></li>)}</ol></PhraseCover>;
 }
 
 /**
@@ -64,8 +64,8 @@ function NewPhraseWords({ words }: { words: readonly string[] }) {
  * Create and import derive the key with keys.ts, keep it open for the session, and save only the
  * address, its public key, its index and, above index 0, the phrase's first address: the phrase
  * lives in this component's state until the wallet is saved and is never written anywhere. A new
- * phrase's words reach the page only once their cover's button is used (`NewPhraseWords`). Every
- * address typed here is checked against the connected network.
+ * phrase's words reach the page only once their cover's button is used (`NewPhraseWords`), and its
+ * words are asked only after that. Every address typed here is checked against the connected network.
  */
 export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network | null; action: WalletAction; onSave: (change: WalletChange) => Promise<void>; onExit: () => void }) {
   const [step, setStep] = useState(action.kind === "setup" && action.initial !== "choose" ? 1 : 0);
@@ -78,6 +78,9 @@ export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network
   const [positions, setPositions] = useState(() => confirmPositions(24));
   const [index, setIndex] = useState(0);
   const [backedUp, setBackedUp] = useState(false);
+  // Whether a new phrase's words were shown since they last came covered; "I’ve written it down"
+  // waits for it. Each mount of `NewPhraseWords` starts covered, so this is reset wherever one starts.
+  const [phraseShown, setPhraseShown] = useState(false);
   const [answers, setAnswers] = useState(["", "", ""]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -102,7 +105,7 @@ export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network
   function begin(next: SetupStep) {
     setPhrase(next === "create" ? newPhrase() : "");
     setPositions(confirmPositions(24));
-    setBackedUp(false); setAnswers(["", "", ""]); setIndex(0); setError("");
+    setBackedUp(false); setPhraseShown(false); setAnswers(["", "", ""]); setIndex(0); setError("");
     setMode(next); setStep(1);
   }
 
@@ -172,8 +175,8 @@ export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network
       {(isContact || (isSetup && mode === "watch")) && <label className="field"><span>Address</span><input className="mono-input" required maxLength={200} value={address} disabled={busy} onChange={event => setAddress(event.target.value)} placeholder="Paste an address" autoComplete="off" spellCheck={false} /><small>Checked against the connected network before it is saved.</small></label>}
       {isContact && <label className="field"><span>Note <em>optional</em></span><textarea maxLength={400} rows={3} value={note} disabled={busy} onChange={event => setNote(event.target.value)} placeholder="A reminder for yourself" /></label>}
       {isSetup && mode === "create" && (!backedUp
-        ? <><PhraseGuard /><h3 className="flow-question">Save your recovery phrase</h3><p className="flow-intro">This is your wallet's <RecoveryPhraseLink variant="session" />. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it. This wallet does not keep it, so you enter it again to sign after this session.</p><NewPhraseWords words={phrase.split(" ")} /><button type="button" className="button button-secondary" onClick={() => setBackedUp(true)}>I’ve written it down</button></>
-        : <>{positions.map((position, at) => <label className="field" key={position}><span>Word {position + 1}</span><input autoComplete="off" autoCapitalize="off" spellCheck={false} value={answers[at]} disabled={busy} onChange={event => setAnswers(answers.map((value, other) => at === other ? event.target.value : value))} /></label>)}<button type="button" className="text-link" onClick={() => setBackedUp(false)}>Show the words again</button></>)}
+        ? <><PhraseGuard /><h3 className="flow-question">Save your recovery phrase</h3><p className="flow-intro">This is your wallet's <RecoveryPhraseLink variant="session" />. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it. This wallet does not keep it, so you enter it again to sign after this session.</p><NewPhraseWords words={phrase.split(" ")} onReveal={() => setPhraseShown(true)} /><button type="button" className="button button-secondary" disabled={!phraseShown} onClick={() => setBackedUp(true)}>I’ve written it down</button></>
+        : <>{positions.map((position, at) => <label className="field" key={position}><span>Word {position + 1}</span><input autoComplete="off" autoCapitalize="off" spellCheck={false} value={answers[at]} disabled={busy} onChange={event => setAnswers(answers.map((value, other) => at === other ? event.target.value : value))} /></label>)}<button type="button" className="text-link" onClick={() => { setPhraseShown(false); setBackedUp(false); }}>Show the words again</button></>)}
       {isSetup && mode === "import" && <label className="field"><span>Recovery phrase</span><textarea autoComplete="off" autoCapitalize="off" spellCheck={false} value={phrase} disabled={busy} onChange={event => setPhrase(event.target.value)} /><small>{importProblem ?? "18, 21 or 24 words. Held for this session only, never saved."}</small></label>}
       {isSetup && mode === "import" && <label className="field"><span>Address index</span><input type="number" min={0} step={1} value={index} disabled={busy} onChange={event => setIndex(Math.max(0, Math.floor(Number(event.target.value) || 0)))} /><small>0 for the phrase's first address, 1 for the next one.</small></label>}
       {error && <p className="flow-error" role="alert">{error}</p>}

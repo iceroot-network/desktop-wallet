@@ -24,17 +24,18 @@ export function PhraseCover({ onReveal, children }: { onReveal: () => void; chil
  * its words (PhraseGrid). The words are not on the page until the cover's button is used: until
  * then numbered placeholders of one fixed width stand in, so the covered card is the same for every
  * phrase of its length. Whether they show is this card's own state, so a card mounted again, as a
- * step that comes back or folds away, starts covered. Once they show, focus moves to their list.
- * With no words yet, `pending` stands in their place.
+ * step that comes back or folds away, starts covered. Once they show, focus moves to their list,
+ * and `onReveal` is called, so the step can wait for that. With no words yet, `pending` stands in
+ * their place.
  */
-export function PhraseCard({ words, size = words.length, pending }: { words: readonly string[]; size?: number; pending?: ReactNode }) {
+export function PhraseCard({ words, size = words.length, pending, onReveal }: { words: readonly string[]; size?: number; pending?: ReactNode; onReveal?: () => void }) {
   const [revealed, setRevealed] = useState(false);
   const list = useRef<HTMLOListElement>(null);
   // In the commit that shows the words: the button that had focus is gone with the cover.
   useLayoutEffect(() => { if (revealed) list.current?.focus(); }, [revealed]);
   return <div className="phrase-card">
     <div className="phrase-card-head"><span className="eyebrow">{size} WORDS</span></div>
-    {words.length === 0 ? pending : revealed ? <PhraseGrid ref={list} words={words} /> : <PhraseCover onReveal={() => setRevealed(true)}>
+    {words.length === 0 ? pending : revealed ? <PhraseGrid ref={list} words={words} /> : <PhraseCover onReveal={() => { setRevealed(true); onReveal?.(); }}>
       <div className="phrase-grid-frame" aria-hidden="true"><ol className="phrase-grid">{Array.from({ length: words.length }, (_, index) => <li key={index}><span className="phrase-index">{index + 1}</span><span className="phrase-placeholder" /></li>)}</ol></div>
     </PhraseCover>}
   </div>;

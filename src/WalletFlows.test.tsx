@@ -28,6 +28,28 @@ function revealWords(): string[] {
   return within(screen.getByRole("list", { name: "Recovery phrase" })).getAllByRole("listitem").map(item => item.textContent ?? "");
 }
 
+const written = () => screen.getByRole<HTMLButtonElement>("button", { name: "I’ve written it down" });
+
+/**
+ * Tries every way from the covered create step to the asked words: "I’ve written it down" is
+ * disabled, so it takes no focus (Tab and its keys never reach it) and no click, and a submit of the
+ * form, as Enter in the name field sends, asks for nothing and saves nothing. The words stay covered.
+ */
+function cannotConfirm(onSave: (change: WalletChange) => unknown) {
+  expect(screen.getByRole("button", { name: COVER })).toBeTruthy();
+  const button = written();
+  expect(button.disabled).toBe(true);
+  button.focus();
+  expect(document.activeElement).not.toBe(button);
+  fireEvent.click(button);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /Save wallet/ }).disabled).toBe(true);
+  fireEvent.submit(screen.getByLabelText(/^Wallet name/).closest("form")!);
+  expect(screen.queryAllByLabelText(/^Word \d+$/)).toEqual([]);
+  expect(screen.queryByRole("button", { name: "Show the words again" })).toBeNull();
+  expect(onSave).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: COVER })).toBeTruthy();
+}
+
 /** The page's markup, with React's `useId` values numbered in the order they appear. */
 function markup(): string {
   const ids = new Map<string, string>();
@@ -254,8 +276,8 @@ test("the create step starts covered: no word of the new phrase is on the page u
   expect(placeholders).toHaveLength(24);
   expect(placeholders.every(placeholder => placeholder.childNodes.length === 0)).toBe(true);
   expect(within(covered as HTMLElement).queryAllByRole("listitem")).toEqual([]);
-  // The words can be confirmed as written down as before: the asked words prove the backup.
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "I’ve written it down" }).disabled).toBe(false);
+  // The words cannot be confirmed as written down before they were shown.
+  expect(written().disabled).toBe(true);
 
   fireEvent.click(cover);
   const list = screen.getByRole("list", { name: "Recovery phrase" });
@@ -264,6 +286,37 @@ test("the create step starts covered: no word of the new phrase is on the page u
   expect(wordsOnPage(list, words)).toEqual(words);
   expect(document.activeElement).toBe(list);
   expect(screen.queryByRole("button", { name: COVER })).toBeNull();
+  expect(written().disabled).toBe(false);
+});
+
+test("I’ve written it down waits for the words to be shown, on every return to them, and nothing else asks the words", async () => {
+  const { net } = await recordedNetwork();
+  const onSave = vi.fn(async (_change: WalletChange) => {});
+  render(<WalletActionFlow action={{ kind: "setup", initial: "create" }} net={net} onSave={onSave} onExit={() => {}} />);
+  fireEvent.change(screen.getByLabelText(/^Wallet name/), { target: { value: "Savings" } });
+  cannotConfirm(onSave);
+  const words = revealWords();
+  // Shown once, the button takes focus and leads to the asked words.
+  expect(written().disabled).toBe(false);
+  written().focus();
+  expect(document.activeElement).toBe(written());
+  fireEvent.click(written());
+  expect(screen.getAllByLabelText(/^Word \d+$/)).toHaveLength(3);
+
+  // Show the words again: covered again, and so is the wait.
+  fireEvent.click(screen.getByRole("button", { name: "Show the words again" }));
+  cannotConfirm(onSave);
+  expect(revealWords()).toEqual(words);
+  expect(written().disabled).toBe(false);
+
+  // Back, then a new start: a new phrase, covered, with the same wait.
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Create a wallet/ }));
+  cannotConfirm(onSave);
+  expect(revealWords()).toEqual(madeWords());
+  expect(written().disabled).toBe(false);
+  fireEvent.click(written());
+  expect(screen.getAllByLabelText(/^Word \d+$/)).toHaveLength(3);
 });
 
 test("covered, the create step's page is the same whatever the phrase: nothing of the words is on it", async () => {
