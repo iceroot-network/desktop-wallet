@@ -145,11 +145,17 @@ test("a wrong password shows no word, empties the field and stays on the passwor
   expect(shownWords()).toEqual(phrase.split(" "));
 });
 
+/** The step that folds away after a step change (Flow.tsx), kept for a moment and hidden from screen readers. */
+const foldingStep = () => document.querySelector(".flow-panel-content.is-leaving");
+
 test("Back takes every word off the page at once, the step that folds away included", async () => {
   render(view());
   await reveal();
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
   expect(shownWords()).toEqual([]);
+  // Nothing hid the words but Back: the folding step does not say a blur, a print or a lock did.
+  expect(foldingStep()).not.toBeNull();
+  expect(foldingStep()?.textContent).not.toContain(HIDDEN);
   expect(currentStep()).toBe("Password");
   expect((await passwordField()).value).toBe("");
 });
@@ -162,6 +168,8 @@ test("the folded step and the progress button go back the same way", async () =>
     expect(returns).toHaveLength(2);
     fireEvent.click(returns[at]);
     expect(shownWords()).toEqual([]);
+    expect(foldingStep()).not.toBeNull();
+    expect(foldingStep()?.textContent).not.toContain(HIDDEN);
     expect(currentStep()).toBe("Password");
   }
 });

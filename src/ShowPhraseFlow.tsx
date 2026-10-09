@@ -42,6 +42,9 @@ export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profile
   const [words, setWords] = useState<readonly string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // True only inside Back's first render: the Recovery phrase step renders nothing, so the step that
+  // folds away keeps neither the words nor the hidden state, which tells of a trigger that did not run.
+  const [returning, setReturning] = useState(false);
   const passwordField = useRef<HTMLInputElement>(null);
   // Set at once, not at the next render as `busy` is: a second submit starts no second key derivation.
   const working = useRef(false);
@@ -108,10 +111,13 @@ export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profile
       if (mounted.current) setBusy(false);
     }
   }
-  /** Back to the password. The words leave the page first, so the step that folds away keeps none of them (Flow.tsx, `PaneContent`). */
+  /**
+   * Back to the password. The words and the rest of the Recovery phrase step leave the page first,
+   * so the step that folds away shows none of them (Flow.tsx, `PaneContent`).
+   */
   function back() {
-    flushSync(() => setWords(null));
-    setError(""); setStep(0);
+    flushSync(() => { setWords(null); setReturning(true); });
+    setError(""); setStep(0); setReturning(false);
   }
 
   return <Flow title={`Recovery phrase of ${wallet.name}`} steps={[{ id: "password", title: "Password" }, { id: "phrase", title: "Recovery phrase" }]} current={step}
@@ -126,7 +132,7 @@ export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profile
       {busy && <p className="flow-note" role="status">Opening the keystore…</p>}
       {error && <p className="flow-error" role="alert">{error}</p>}
       <div className="flow-actions"><button type="button" className="button button-ghost" disabled={busy} onClick={onExit}>Cancel</button>{typeof keystore === "string" && <button type="submit" className="button button-primary" disabled={busy}>Show recovery phrase <ArrowRight size={16} /></button>}</div>
-    </form> : <div className="flow-form">
+    </form> : returning ? null : <div className="flow-form">
       {words ? <>
         <p className="flow-intro">This is your wallet's <RecoveryPhraseLink variant="keystore" />. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it.</p>
         <div className="phrase-card"><div className="phrase-card-head"><span className="eyebrow">{words.length} WORDS</span></div><PhraseGrid words={words} /></div>
