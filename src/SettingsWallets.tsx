@@ -5,12 +5,22 @@ import { DescribedButton } from "./DescribedButton";
 import type { WalletReference } from "./storage";
 import "./settings-wallets.css";
 
-/** What Remove does, by the kind of wallet it removes: a recovery-phrase wallet's keystore goes too. */
+/**
+ * What Remove does, by the kind of wallet it removes. Removal also deletes the wallet's own keystore
+ * (App.tsx, `applyWalletChange`), which only a recovery-phrase wallet at index 0 can have.
+ */
 const REMOVE_DESCRIPTION: Record<WalletReference["kind"], string> = {
   phrase: "Asks to confirm, then removes it from this profile and deletes any copy of its recovery phrase kept on this device. The funds stay on the network; only its recovery phrase opens it again.",
   watch: "Asks to confirm, then removes its name and address from this profile.",
   workspace: "Asks to confirm, then removes this entry from this profile.",
 };
+
+/**
+ * What Remove does on a recovery-phrase wallet above address index 0. A keystore is saved only when a
+ * profile's first wallet is created, at index 0 (App.tsx, `finishWalletSetup`): removing an address
+ * above it deletes no stored recovery phrase, so this description names none.
+ */
+const REMOVE_ADDRESS_DESCRIPTION = "Asks to confirm, then removes this address from this profile. The funds stay on the network; its recovery phrase opens it again.";
 
 /** How each kind of wallet reference is labelled. */
 export const KIND_LABEL: Record<WalletReference["kind"], string> = { phrase: "Wallet", watch: "Tracked", workspace: "Preview entry, no key" };
@@ -134,7 +144,7 @@ function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4
       {wallet.kind !== "workspace" && <DescribedButton label="Rename" name={`Rename, ${wallet.name}`} icon={Tag}
         description="Gives it another name in this profile. Nothing else changes." onClick={() => actions.onRename(wallet)} />}
       <DescribedButton label="Remove" name={`Remove, ${wallet.name}`} icon={Trash2} className="button button-ghost danger-text"
-        description={REMOVE_DESCRIPTION[wallet.kind]} onClick={() => actions.onRemove(wallet)} />
+        description={wallet.kind === "phrase" && indexOf(wallet) > 0 ? REMOVE_ADDRESS_DESCRIPTION : REMOVE_DESCRIPTION[wallet.kind]} onClick={() => actions.onRemove(wallet)} />
     </ul>
   </div>;
 }

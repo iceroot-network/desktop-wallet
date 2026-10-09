@@ -3179,7 +3179,8 @@ test("Remove on a nested line removes that address only, and removing the line i
   loadSettingsProfile([mainNested()]);
   mocks.open.mockReturnValue(new Promise(() => {}));
   let list = await openSettings();
-  expect(list.getByRole("button", { name: "Remove, Main 1", description: "Asks to confirm, then removes it from this profile and deletes any copy of its recovery phrase kept on this device. The funds stay on the network; only its recovery phrase opens it again." })).toBeTruthy();
+  expect(list.getByRole("button", { name: "Remove, Main 1", description: "Asks to confirm, then removes this address from this profile. The funds stay on the network; its recovery phrase opens it again." })).toBeTruthy();
+  expect(list.getByRole("button", { name: "Remove, Main", description: "Asks to confirm, then removes it from this profile and deletes any copy of its recovery phrase kept on this device. The funds stay on the network; only its recovery phrase opens it again." })).toBeTruthy();
   fireEvent.click(list.getByRole("button", { name: "Remove, Main 1" }));
   list = await confirmRemoval();
   expect(stores.remove.mock.calls).toEqual([["profile", "main-1"]]);

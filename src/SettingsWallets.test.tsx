@@ -240,6 +240,7 @@ test("Send shows only while a transfer can be prepared", () => {
 const RENAME = "Gives it another name in this profile. Nothing else changes.";
 const REMOVE = {
   phrase: "Asks to confirm, then removes it from this profile and deletes any copy of its recovery phrase kept on this device. The funds stay on the network; only its recovery phrase opens it again.",
+  address: "Asks to confirm, then removes this address from this profile. The funds stay on the network; its recovery phrase opens it again.",
   watch: "Asks to confirm, then removes its name and address from this profile.",
   workspace: "Asks to confirm, then removes this entry from this profile.",
 };
@@ -264,9 +265,19 @@ test("Rename's description says nothing else changes, and Remove's what it remov
   renderList(FIXTURE, "B0");
   for (const name of ["A0", "T"]) expect(screen.getByRole("button", { name: `Rename, ${name}`, description: RENAME })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Remove, A0", description: REMOVE.phrase })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Remove, G7", description: REMOVE.phrase })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove, G7", description: REMOVE.address })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Remove, T", description: REMOVE.watch })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Remove, P", description: REMOVE.workspace })).toBeTruthy();
+});
+
+test("Remove on a recovery-phrase line above address index 0 says it removes the address, never a stored recovery phrase", () => {
+  renderList([...FIXTURE, phrase("Old", undefined, "addr-Old")], "B0");
+  // Nested lines, a group led above index 0, a phrase imported above index 0, and an unlinked address.
+  for (const name of ["G5", "G7", "A1", "A2", "I3", "O3"]) {
+    expect(screen.getByRole("button", { name: `Remove, ${name}`, description: REMOVE.address }), name).toBeTruthy();
+  }
+  // Index 0, also when saved without an index, keeps the text that names the stored recovery phrase.
+  for (const name of ["B0", "A0", "Old"]) expect(screen.getByRole("button", { name: `Remove, ${name}`, description: REMOVE.phrase }), name).toBeTruthy();
 });
 
 test("Rename and Remove act on their own line's wallet, nested ones included", () => {
