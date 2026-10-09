@@ -1467,7 +1467,7 @@ test("a period chosen in Settings counts from the choice, releases no key then, 
     const choice = await lockChoice();
     expect(choice.value).toBe("30");
     expect([...choice.options].map(option => option.text)).toEqual(["1 minute", "5 minutes", "15 minutes", "30 minutes"]);
-    expect(document.getElementById(choice.getAttribute("aria-describedby")!)?.textContent).toBe("After this long without a click or key press, open wallet keys are released and any signing or wallet creation stops. Addresses and balances stay visible. Applies to every profile on this device.");
+    expect(document.getElementById(choice.getAttribute("aria-describedby")!)?.textContent).toBe("After this long without a click or key press, open wallet keys are released, any signing or wallet creation stops, and a shown recovery phrase is hidden. Addresses and balances stay visible. Applies to every profile on this device.");
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     fireEvent.change(choice, { target: { value: "1" } });
     expect(anyOpen()).toBe(true);
