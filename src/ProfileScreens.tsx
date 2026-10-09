@@ -11,18 +11,20 @@ import type { UserProfile } from "./storage";
 import { PRIVACY_NOTICE_URL, TERMS_OF_USE_URL, WebsiteLink } from "./WebsiteLink";
 import "./profile-flows.css";
 
-export function ProfileFlowScreen({ theme, backgroundId, backgroundMotion = false, children }: { theme: "light" | "dark"; backgroundId?: string | null; backgroundMotion?: boolean; children: ReactNode }) {
+/** `banner`, when given, shows above the screen's content: an app-wide notice, such as an alert. */
+export function ProfileFlowScreen({ theme, backgroundId, backgroundMotion = false, banner, children }: { theme: "light" | "dark"; backgroundId?: string | null; backgroundMotion?: boolean; banner?: ReactNode; children: ReactNode }) {
   return <div className="profile-flow-screen" data-theme={theme}>
     <WalletBackdrop backgroundId={backgroundId} motion={backgroundMotion} />
     <header className="profile-flow-top"><Brand /><span>Wallet · v0.1</span></header>
-    <main className="profile-flow-main">{children}</main>
+    <main className="profile-flow-main">{banner}{children}</main>
   </div>;
 }
 
-export function OnboardingFrame({ theme, children }: { theme: "light" | "dark"; children: ReactNode }) {
+/** `banner`, when given, shows above the screen's content: an app-wide notice, such as an alert. */
+export function OnboardingFrame({ theme, banner, children }: { theme: "light" | "dark"; banner?: ReactNode; children: ReactNode }) {
   return <div className="onboarding-shell" data-theme={theme}>
     <aside className="onboarding-aside"><div className="onboarding-brand"><Brand /></div><div className="onboarding-brand-card"><img src="/brand/iceroot-symbol.png" alt="IceRoot logo" /></div><IceLandscape /><div className="onboarding-art-copy"><span className="eyebrow">POST-QUANTUM ASSET CONTINUITY</span><p>Build on ice. Root when you’re ready.</p></div></aside>
-    <div className="onboarding-main"><div className="onboarding-top"><span>ICEROOT WALLET</span><span className="onboarding-version">Devnet · v0.1</span></div><div className="onboarding-inner">{children}</div></div>
+    <div className="onboarding-main"><div className="onboarding-top"><span>ICEROOT WALLET</span><span className="onboarding-version">Devnet · v0.1</span></div><div className="onboarding-inner">{banner}{children}</div></div>
   </div>;
 }
 
@@ -32,7 +34,7 @@ const welcomePoints = [
   { icon: ArrowRightLeft, title: "Migrate in, move on", line: "Certified arrivals, recorded exits. The record continues." }
 ];
 
-export function ProfileChooser({ theme, profiles, error, onSelect, onCreate, onRename, onRemove }: { theme: "light" | "dark"; profiles: UserProfile[]; error: string | null; onSelect: (profile: UserProfile) => void; onCreate: () => void; onRename: (id: string, name: string) => void | Promise<void>; onRemove: (id: string) => void | Promise<void> }) {
+export function ProfileChooser({ theme, banner, profiles, error, onSelect, onCreate, onRename, onRemove }: { theme: "light" | "dark"; banner?: ReactNode; profiles: UserProfile[]; error: string | null; onSelect: (profile: UserProfile) => void; onCreate: () => void; onRename: (id: string, name: string) => void | Promise<void>; onRemove: (id: string) => void | Promise<void> }) {
   const [action, setAction] = useState<{ kind: "rename" | "remove"; profile: UserProfile } | null>(null);
   const [step, setStep] = useState(1);
   const [draft, setDraft] = useState("");
@@ -60,7 +62,7 @@ export function ProfileChooser({ theme, profiles, error, onSelect, onCreate, onR
   if (action) {
     const profile = action.profile;
     const removing = action.kind === "remove";
-    return <ProfileFlowScreen theme={theme} backgroundId={profile.backgroundId} backgroundMotion={profile.backgroundMotion}>
+    return <ProfileFlowScreen theme={theme} backgroundId={profile.backgroundId} backgroundMotion={profile.backgroundMotion} banner={banner}>
       <Flow title={removing ? "Remove profile" : "Rename profile"} current={step}
         steps={removing
           ? [{ id: "profiles", title: "Profiles", summary: profile.name }, { id: "remove", title: "Remove profile" }]
@@ -96,7 +98,7 @@ export function ProfileChooser({ theme, profiles, error, onSelect, onCreate, onR
     </ProfileFlowScreen>;
   }
 
-  return <OnboardingFrame theme={theme}><section className="onboarding-card profile-chooser">
+  return <OnboardingFrame theme={theme} banner={banner}><section className="onboarding-card profile-chooser">
       <h1>{profiles.length ? "Welcome back" : "Welcome to IceRoot"}</h1>
       <p className="onboarding-lead">{profiles.length ? "Choose a profile to pick up where you left off." : "Post-quantum from the first block. Finality that never rewinds. A lean ledger built to launch, preserve and move digital assets. Make yourself at home."}</p>
       {!profiles.length && <ul className="welcome-points">{welcomePoints.map(point => <li key={point.title}><span className="welcome-point-icon" aria-hidden="true"><point.icon size={17} /></span><span><strong>{point.title}</strong><small>{point.line}</small></span></li>)}</ul>}
@@ -107,7 +109,7 @@ export function ProfileChooser({ theme, profiles, error, onSelect, onCreate, onR
     </section></OnboardingFrame>;
 }
 
-export function Onboarding({ theme, onFinish, onBack }: { theme: "light" | "dark"; onFinish: (profileName: string, network: NetworkSetting, avatarId: string, backgroundId: string, backgroundMotion: boolean) => Promise<void>; onBack: () => void }) {
+export function Onboarding({ theme, banner, onFinish, onBack }: { theme: "light" | "dark"; banner?: ReactNode; onFinish: (profileName: string, network: NetworkSetting, avatarId: string, backgroundId: string, backgroundMotion: boolean) => Promise<void>; onBack: () => void }) {
   const [step, setStep] = useState(0);
   const [profileName, setProfileName] = useState("");
   const [avatarId, setAvatarId] = useState("avatar-01");
@@ -128,7 +130,7 @@ export function Onboarding({ theme, onFinish, onBack }: { theme: "light" | "dark
     catch (reason) { setError(`Could not save the profile: ${String(reason)}`); setBusy(false); }
   }
 
-  return <ProfileFlowScreen theme={theme} backgroundId={backgroundId} backgroundMotion={backgroundMotion}>
+  return <ProfileFlowScreen theme={theme} backgroundId={backgroundId} backgroundMotion={backgroundMotion} banner={banner}>
     <Flow title="Create profile" steps={[
       { id: "profile", title: "Profile", summary: profileName.trim() || "Your name" },
       { id: "appearance", title: "Appearance", summary: <span className="profile-appearance-summary"><Avatar avatarId={avatarId} name={profileName} /><span>{avatarName(avatarId)}<small>{backgroundName(backgroundId)}</small></span></span> },

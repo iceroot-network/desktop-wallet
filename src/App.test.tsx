@@ -1690,6 +1690,102 @@ test("a lock whose keys are all released says nothing about a restart", async ()
   expect(screen.queryByText(NOT_RELEASED)).toBeNull();
 });
 
+/**
+ * Opens the test profile, never connected, holds a key and runs `leave`, which locks the wallets on
+ * the way out of the profile. The key's release throws when `fails`: fake timers catch the error
+ * keys.ts throws again on a task of its own.
+ */
+async function leaveWithHeldKey(fails: boolean, leave: () => Promise<() => void>) {
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByRole("button", { name: "Settings" });
+  const lock = await leave();
+  const held = openNewWallet(net, "held", Mnemonic.generate(), { index: 0 });
+  const failure = new Error("the key could not be wiped");
+  const release = vi.spyOn(held, "release");
+  if (fails) release.mockImplementation(() => { throw failure; });
+  vi.useFakeTimers();
+  try {
+    lock();
+    expect(anyOpen()).toBe(false);
+    if (fails) expect(() => vi.advanceTimersByTime(0)).toThrow(failure);
+    else vi.advanceTimersByTime(0);
+  } finally { vi.useRealTimers(); release.mockRestore(); held.release(); }
+}
+
+/** Switch profile, from the profile's menu. */
+async function switchProfileStep() {
+  return () => {
+    fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+    fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
+  };
+}
+
+/** Clear all data, from Settings, confirmed. */
+async function clearAllDataStep() {
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Clear all data/ }));
+  const confirm = await screen.findByRole("button", { name: "Clear local data" });
+  return () => fireEvent.click(confirm);
+}
+
+/** The restart notice, once and as an alert, on the screen shown when `shown`; otherwise none. */
+function expectRestartNotice(shown: boolean) {
+  const notices = screen.queryAllByText(NOT_RELEASED);
+  expect(notices).toHaveLength(shown ? 1 : 0);
+  if (shown) expect(notices[0].closest("[role=alert]")).not.toBeNull();
+}
+
+/**
+ * From the profile chooser: Create profile (onboarding), back, then a new profile through to its
+ * welcome step and the creation of its first wallet, expecting the restart notice on each screen
+ * when `shown`.
+ */
+async function walkToFirstWallet(shown: boolean) {
+  fireEvent.click(await screen.findByRole("button", { name: /Create profile/ }));
+  await screen.findByLabelText(/^Profile name/);
+  expectRestartNotice(shown);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await createProfile("New profile");
+  await screen.findByRole("heading", { name: /Welcome to IceRoot, New profile/ });
+  expectRestartNotice(shown);
+  fireEvent.click(screen.getByRole("button", { name: /Create a new wallet/ }));
+  await screen.findByRole("list", { name: "Recovery phrase" });
+  expectRestartNotice(shown);
+}
+
+test("a key not released on Switch profile is told on the profile chooser and every screen after it", async () => {
+  await leaveWithHeldKey(true, switchProfileStep);
+  await screen.findByRole("heading", { name: "Welcome back" });
+  expectRestartNotice(true);
+  fireEvent.click(screen.getByRole("button", { name: "Rename Test profile" }));
+  await screen.findByRole("heading", { name: "A new name." });
+  expectRestartNotice(true);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await walkToFirstWallet(true);
+});
+
+test("a key not released on Clear all data is told on the welcome that follows", async () => {
+  await leaveWithHeldKey(true, clearAllDataStep);
+  await screen.findByRole("heading", { name: "Welcome to IceRoot" });
+  expectRestartNotice(true);
+  await walkToFirstWallet(true);
+});
+
+test("Switch profile with every key released says nothing about a restart", async () => {
+  await leaveWithHeldKey(false, switchProfileStep);
+  await screen.findByRole("heading", { name: "Welcome back" });
+  expectRestartNotice(false);
+  await walkToFirstWallet(false);
+});
+
+test("Clear all data with every key released says nothing about a restart", async () => {
+  await leaveWithHeldKey(false, clearAllDataStep);
+  await screen.findByRole("heading", { name: "Welcome to IceRoot" });
+  expectRestartNotice(false);
+});
+
 test("with no key open, the lock leaves a flow that holds no secret as it is", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {

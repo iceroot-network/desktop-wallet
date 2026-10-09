@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Check, KeyRound, WalletMinimal } from "lucide-react";
 import type { ProfileSource } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
@@ -17,10 +17,10 @@ import type { WalletReference } from "./storage";
 import "./create-wallet.css";
 
 /** After a new profile is created: create its first wallet, import one, or skip. */
-export function WalletWelcome({ theme, name, notice, onCreate, onImport, onSkip }: { theme: "light" | "dark"; name: string; notice?: string; onCreate: () => void; onImport: () => void; onSkip: () => void }) {
+export function WalletWelcome({ theme, banner, name, notice, onCreate, onImport, onSkip }: { theme: "light" | "dark"; banner?: ReactNode; name: string; notice?: string; onCreate: () => void; onImport: () => void; onSkip: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
-  return <OnboardingFrame theme={theme}><section className="onboarding-card wallet-welcome">
+  return <OnboardingFrame theme={theme} banner={banner}><section className="onboarding-card wallet-welcome">
     <h1 ref={heading} tabIndex={-1}>Welcome to IceRoot, <span className="wallet-welcome-name">{name}</span></h1>
     <p className="onboarding-lead">Add a wallet to this profile.</p>
     {notice && <p className="onboarding-note" role="status">{notice}</p>}
@@ -41,7 +41,7 @@ export function WalletWelcome({ theme, name, notice, onCreate, onImport, onSkip 
  * sealed; the password only in its two inputs, read once at submit. `onFinish` gets the public
  * fields and the keystore text.
  */
-export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, network, onFinish, onExit }: { theme: "light" | "dark"; backgroundId?: string | null; backgroundMotion?: boolean; network: NetworkSetting; onFinish: (wallet: WalletReference, keystore: string) => Promise<void>; onExit: () => void }) {
+export function CreateWalletFlow({ theme, banner, backgroundId, backgroundMotion, network, onFinish, onExit }: { theme: "light" | "dark"; banner?: ReactNode; backgroundId?: string | null; backgroundMotion?: boolean; network: NetworkSetting; onFinish: (wallet: WalletReference, keystore: string) => Promise<void>; onExit: () => void }) {
   const [step, setStep] = useState(0);
   const [name, setName] = useState("Main wallet");
   const [source, setSource] = useState<ProfileSource | null>(null);
@@ -155,7 +155,7 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
     } catch (reason) { setError(errorText(reason, "Could not save the wallet")); setBusy(false); }
   }
 
-  return <ProfileFlowScreen theme={theme} backgroundId={backgroundId} backgroundMotion={backgroundMotion}>
+  return <ProfileFlowScreen theme={theme} backgroundId={backgroundId} backgroundMotion={backgroundMotion} banner={banner}>
     <Flow title="Create a new wallet" steps={[
       { id: "phrase", title: "Backup", summary: `${words.length || 24} words` },
       { id: "verify", title: "Verify", summary: checked ? "Checked" : undefined },
