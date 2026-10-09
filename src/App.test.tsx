@@ -2877,7 +2877,7 @@ function checkedInMenu(): string[] {
   return checked;
 }
 
-test("Settings lists the profile's wallets under the CP13 subtitle", async () => {
+test("Settings lists the profile's wallets, and its subtitle names wallets", async () => {
   loadSettingsProfile([mainNested()]);
   mocks.open.mockReturnValue(new Promise(() => {}));
   const wallets = await openSettings();
