@@ -2832,3 +2832,148 @@ test("Done returns to the wallet list, and a rename afterwards saves no word of 
   await rename(`${words[0]} ${words[1]}`);
   expect(savedWords()).toBe(true);
 }));
+
+/** The recovery phrase of Main in the Settings wallet list tests, and of its address at index 1. */
+let settingsPhrase: string | undefined;
+const mainPhrase = () => settingsPhrase ??= Mnemonic.generate();
+
+/**
+ * Loads a profile holding Main (selected) and Spare, recovery-phrase wallets at index 0 of two
+ * phrases, and Watched, a tracked address, then `extra`. In privacy mode when `hideBalances` is true.
+ * Returns the wallets.
+ */
+function loadSettingsProfile(extra: object[] = [], hideBalances = false): { id: string; name: string; address: string }[] {
+  const [watched] = recordedAddresses();
+  const wallets = [
+    { id: "main", name: "Main", kind: "phrase", ...keyOf(mainPhrase(), 0), index: 0, createdAt: "2026-01-01" },
+    { id: "spare", name: "Spare", kind: "phrase", ...keyOf(Mnemonic.generate(), 0), index: 0, createdAt: "2026-01-01" },
+    { id: "watched", name: "Watched", kind: "watch", address: watched, createdAt: "2026-01-01" },
+    ...extra,
+  ] as { id: string; name: string; address: string }[];
+  loadProfileWallets(wallets, hideBalances);
+  return wallets;
+}
+
+/** Main's address at index 1, saved with Main's address as its first address. */
+const mainNested = () => ({ id: "main-1", name: "Main 1", kind: "phrase", ...keyOf(mainPhrase(), 1), index: 1, firstAddress: keyOf(mainPhrase(), 0).address, createdAt: "2026-01-01" });
+
+/** Opens the profile's Settings and returns its Wallets section. */
+async function openSettings() {
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  return within(await screen.findByRole("region", { name: "Wallets" }));
+}
+
+/** Whether a save has made `id` the profile's wallet in use. */
+const savedSelection = (id: string) => mocks.save.mock.calls.some(([state]) => state.userProfiles[0].selectedWalletId === id);
+
+/** The names of the account menu's wallets that carry its check mark. */
+function checkedInMenu(): string[] {
+  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  const menu = document.querySelector(".wallet-popover")!;
+  const checked = [...menu.querySelectorAll("button")].filter(button => button.querySelector("svg.lucide-check")).map(button => button.lastChild?.previousSibling?.textContent ?? "");
+  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  return checked;
+}
+
+test("Settings lists the profile's wallets under the CP13 subtitle", async () => {
+  loadSettingsProfile([mainNested()]);
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const wallets = await openSettings();
+  expect(screen.getByText("Preferences, privacy, local data, and wallets.")).toBeTruthy();
+  expect(wallets.getAllByRole("heading", { level: 3 }).map(heading => heading.firstChild?.textContent)).toEqual(["Main", "Spare", "Watched"]);
+  expect(wallets.getAllByRole("heading", { level: 4 }).map(heading => heading.firstChild?.textContent)).toEqual(["Main 1"]);
+  expect(wallets.getByRole("heading", { level: 3, name: "Main, In use" })).toBeTruthy();
+});
+
+test("Use on a wallet's line makes it the one in use, stays on Settings, and moves the menu's check mark and focus to its heading", async () => {
+  loadSettingsProfile();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const wallets = await openSettings();
+  fireEvent.click(wallets.getByRole("button", { name: "Use, Spare" }));
+  await vi.waitFor(() => expect(savedSelection("spare")).toBe(true));
+  expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeTruthy();
+  const heading = wallets.getByRole("heading", { level: 3, name: "Spare, In use" });
+  expect(document.activeElement).toBe(heading);
+  expect(wallets.getByRole("button", { name: "Use, Main" })).toBeTruthy();
+  expect(checkedInMenu()).toEqual(["Spare"]);
+});
+
+test("Track on a tracked address makes it the one shown, stays on Settings, says Tracking, and moves focus to its heading", async () => {
+  loadSettingsProfile();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const wallets = await openSettings();
+  expect(wallets.queryByRole("button", { name: "Use, Watched" })).toBeNull();
+  fireEvent.click(wallets.getByRole("button", { name: "Track, Watched" }));
+  await vi.waitFor(() => expect(savedSelection("watched")).toBe(true));
+  expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeTruthy();
+  const heading = wallets.getByRole("heading", { level: 3, name: "Watched, Tracking" });
+  expect(document.activeElement).toBe(heading);
+  expect(heading.closest(".settings-wallets-line")?.querySelector(".settings-wallets-status")?.textContent).toBe("Tracking");
+  expect(wallets.queryByText("In use")).toBeNull();
+  expect(checkedInMenu()).toEqual(["Watched"]);
+});
+
+test("Use on a nested address makes that address the one in use, not its phrase's index-0 wallet", async () => {
+  loadSettingsProfile([mainNested()]);
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const wallets = await openSettings();
+  fireEvent.click(wallets.getByRole("button", { name: "Use, Main 1" }));
+  await vi.waitFor(() => expect(savedSelection("main-1")).toBe(true));
+  expect(document.activeElement).toBe(wallets.getByRole("heading", { level: 4, name: "Main 1, In use" }));
+  expect(wallets.getByRole("button", { name: "Use, Main" })).toBeTruthy();
+});
+
+test("a wallet added from the account menu while Settings is open comes back in use", async () => {
+  loadSettingsProfile();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  await openSettings();
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: /Add wallet/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Track an address/ }));
+  fireEvent.change(await screen.findByLabelText(/^Wallet name/), { target: { value: "Followed" } });
+  fireEvent.change(screen.getByLabelText(/^Address(?! index)/), { target: { value: recordedAddresses()[1] } });
+  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /Done/ }));
+  const wallets = within(await screen.findByRole("region", { name: "Wallets" }));
+  expect(wallets.getByRole("heading", { level: 3, name: "Followed, Tracking" })).toBeTruthy();
+  expect(wallets.getByRole("button", { name: "Use, Main" })).toBeTruthy();
+});
+
+test("a profile without a wallet shows no Wallets section in Settings, and one with a wallet does", async () => {
+  mocks.load.mockResolvedValue(emptyState());
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  await screen.findByRole("region", { name: "Security" });
+  expect(screen.queryByRole("region", { name: "Wallets" })).toBeNull();
+  cleanup();
+  // Control: the same steps find it once the profile holds a wallet.
+  loadSettingsProfile();
+  expect(await openSettings()).toBeTruthy();
+});
+
+test("the Wallets section shows no address or balance, in privacy mode or not", async () => {
+  const [watched] = recordedAddresses();
+  const balances = [formatAmount(net, 0n), formatAmount(net, (await net.accounts.get(watched)).balances[0]?.amount ?? 0n), "••••", "Balance unavailable"];
+  for (const hideBalances of [false, true]) {
+    const addresses = loadSettingsProfile([], hideBalances).map(wallet => wallet.address);
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    const wallets = await openSettings();
+    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+    const section = () => wallets.getByRole("heading", { level: 2, name: "Wallets" }).closest("section")!.textContent ?? "";
+    await vi.waitFor(() => expect(section()).toContain("Main"));
+    expect(addresses.filter(address => section().includes(address))).toEqual([]);
+    expect(balances.filter(balance => section().includes(balance))).toEqual([]);
+    // Control: the same checks find Main's address and balance, or their masks, on its page.
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+    fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
+    const band = (await screen.findByRole("button", { name: "Remove wallet" })).closest(".wallet-detail-band")!;
+    await vi.waitFor(() => expect(band.textContent).toContain(hideBalances ? "••••" : formatAmount(net, 0n)));
+    expect(band.textContent).toContain(hideBalances ? "••••••••••••" : addresses[0]);
+    cleanup();
+  }
+});

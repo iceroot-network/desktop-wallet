@@ -40,7 +40,7 @@ import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
 import { AccountsPage, AddAddressFlow } from "./AccountsPage";
 import { ShowPhraseFlow } from "./ShowPhraseFlow";
 import type { PhraseGroup } from "./accounts";
-import { KIND_LABEL, initials } from "./SettingsWallets";
+import { KIND_LABEL, SettingsWallets, initials } from "./SettingsWallets";
 
 type Profile = WalletReference;
 type WalletView = {
@@ -112,7 +112,7 @@ const titles: Record<Page, { title: string; sub: string }> = {
   contacts: { title: "Contacts", sub: "Familiar names for the people you transact with." },
   governance: { title: "Validators", sub: "Follow the validators on the network." },
   voting: { title: "Voting", sub: "Your vote and validator actions, reviewed before you sign." },
-  settings: { title: "Settings", sub: "Preferences, privacy, and local data." },
+  settings: { title: "Settings", sub: "Preferences, privacy, local data, and wallets." },
   connection: { title: "Connection", sub: "How this wallet reaches the IceRoot network." },
   link: { title: "Account link", sub: "Sign a link message from the portal's link wizard." },
   accounts: { title: "Accounts", sub: "The addresses your recovery phrases hold, and the next one to add." }
@@ -418,6 +418,15 @@ export default function App() {
     if (!writeLockMinutes(minutes)) setToast("Auto-lock changed for this session only: this device could not save it");
   }
   function navigate(next: Page) { setNavHint(null); setBackgroundPreview(null); setAction(null); setPage(next); setSidebarOpen(false); setWalletMenu(false); setNetworkMenu(false); }
+  /**
+   * Makes the wallet `id` the one in use, then opens `next` when given. Refused while a save is in
+   * progress, when `updateState` would drop the change: nothing changes and no page opens.
+   */
+  function chooseWallet(id: string, next?: Page) {
+    if (persisting) return;
+    updateState(current => ({ ...current, selectedWalletId: id }));
+    if (next) navigate(next);
+  }
   // Offline, setup opens at its chooser, which says why its options wait for the network.
   function openSetup(initial: SetupStep = "choose") { setWalletMenu(false); setAction({ kind: "setup", initial: net ? initial : "choose" }); }
   function openContact(contact?: Contact) { if (!net) { setToast("Connect to the devnet first"); return; } setAction({ kind: "contact", contact }); }
@@ -680,7 +689,8 @@ export default function App() {
           {page === "link" && flowProps && <LinkFlow key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onExit={() => navigate("overview")} />}
           {page === "accounts" && <AccountsPage wallets={state.profiles} hideBalances={state.hideBalances} net={net} onAdd={group => setAction({ kind: "addAddress", group })} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} />}
-          {page === "settings" && <Settings state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile} />}
+          {page === "settings" && <Settings state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile}
+            selectedId={selected?.id ?? null} onChooseWallet={id => chooseWallet(id)} />}
         </>}
       </div></main>
       {page === "overview" && !action && <DashboardRail state={state} selected={selected} showActions={!withoutWallets} onSetup={openSetup} onNavigate={navigate} onSelect={id => { updateState(current => ({ ...current, selectedWalletId: id })); navigate("wallets"); }} />}
@@ -825,7 +835,8 @@ function Contacts({ contacts, privateMode, onAdd, onEdit, onDelete, onCopy }: { 
 /** The auto-lock periods as Settings offers them. */
 const LOCK_CHOICES: Readonly<Record<LockMinutes, string>> = { 1: "1 minute", 5: "5 minutes", 15: "15 minutes", 30: "30 minutes" };
 
-function Settings({ state, lockMinutes, onLockMinutes, onChange, onExport, onReset, onSwitchProfile, onAppearance }: { state: WalletView; lockMinutes: LockMinutes; onLockMinutes: (minutes: LockMinutes) => void; onAppearance: () => void; onChange: (updater: (current: WalletView) => WalletView) => void; onExport: () => void; onReset: () => void; onSwitchProfile: () => void }) {
+/** `selectedId`: the wallet in use, which the Wallets section marks; `onChooseWallet` makes another one the wallet in use. */
+function Settings({ state, lockMinutes, onLockMinutes, onChange, onExport, onReset, onSwitchProfile, onAppearance, selectedId, onChooseWallet }: { state: WalletView; lockMinutes: LockMinutes; onLockMinutes: (minutes: LockMinutes) => void; onAppearance: () => void; onChange: (updater: (current: WalletView) => WalletView) => void; onExport: () => void; onReset: () => void; onSwitchProfile: () => void; selectedId: string | null; onChooseWallet: (id: string) => void }) {
   const [profileDraft, setProfileDraft] = useState(state.profileName ?? "");
   const lockId = useId();
   useEffect(() => setProfileDraft(state.profileName ?? ""), [state.profileName]);
@@ -847,5 +858,6 @@ function Settings({ state, lockMinutes, onLockMinutes, onChange, onExport, onRes
         </select></div>
       <div className="settings-guide"><strong>Connection states</strong><p className="settings-copy">What each connection status in the top bar means.</p><ConnectionStatesGuide /></div></section>
     <section className="panel settings-panel"><div className="panel-head"><h2>Local data</h2></div><p className="settings-copy">Metadata is stored unencrypted on this device. Export includes all profiles, wallet references and notes, and no keystore. A wallet with a password keeps its recovery phrase in a separate file, encrypted under that password; no key or password is stored.</p><div className="data-actions"><button className="button button-secondary" onClick={onExport}><Download size={16} /> Export all metadata</button><button className="button button-ghost danger-text" onClick={onReset}><Trash2 size={16} /> Clear all data</button></div></section>
+    <SettingsWallets wallets={state.profiles} selectedId={selectedId} onChoose={onChooseWallet} />
   </div>;
 }

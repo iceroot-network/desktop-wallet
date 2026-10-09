@@ -1,3 +1,29 @@
+/* The Wallets section of Settings (SettingsWallets.tsx): it spans the grid, after every other
+   panel. Each line keeps its buttons on the line of its name while they fit, and wraps them under
+   the name when they do not. Names are shown whole and wrap; nested lines stay indented. */
+.settings-wallets { grid-column: 1 / -1; }
+.settings-wallets-list, .settings-wallets-nested, .settings-wallets-actions { margin: 0; list-style: none; }
+.settings-wallets-list { display: grid; gap: 10px; padding: 0 24px; }
+.settings-wallets-nested { display: grid; gap: 8px; margin-top: 8px; padding-left: 32px; padding-right: 0; }
+.settings-wallets-line { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 13px; }
+.settings-wallets-name { flex: 1 1 9rem; min-width: 0; }
+.settings-wallets-name h3, .settings-wallets-name h4 { margin: 0; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.35; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.settings-wallets-name small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 1.4; }
+.settings-wallets-actions { display: flex; flex: 0 1 auto; flex-wrap: wrap; gap: 8px; padding: 0; }
+.settings-wallets-status { display: inline-flex; align-items: center; gap: 8px; min-height: 41px; padding: 0 12px; color: var(--accent-strong); font-size: 13px; font-weight: 600; white-space: nowrap; }
+/* Read with the heading of the line in use, and not shown. */
+.settings-wallets-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+@media (max-width: 1050px) {
+  .settings-wallets-list { padding: 0 20px; }
+}
+@media (max-width: 600px) {
+  .settings-wallets-list { padding-left: 18px; padding-right: 18px; }
+  .settings-wallets-actions .button, .settings-wallets-status { min-height: 44px; }
+}
+@media (max-width: 430px) {
+  .settings-wallets-nested { padding-left: 16px; }
+}
+
 /* A button's description (DescribedButton.tsx). Its own box starts at the button's bottom edge with
    an unpainted strip, so the pointer can cross onto it and the focused button's ring, which reaches
    6px below the button, is never covered. It appears without animation and keeps `hidden`'s

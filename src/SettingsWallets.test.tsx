@@ -1,0 +1,225 @@
+// @vitest-environment jsdom
+import { afterEach, expect, test, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { SettingsWallets, settingsLines } from "./SettingsWallets";
+import type { WalletReference } from "./storage";
+import { declared, loadSheet, reachable } from "./test/stylesheets";
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+const created = "2026-01-01";
+const phrase = (id: string, index: number | undefined, address: string, firstAddress?: string): WalletReference =>
+  ({ id, name: id, kind: "phrase", address, ...(index === undefined ? {} : { index }), ...(firstAddress ? { firstAddress } : {}), createdAt: created });
+const tracked = (id: string): WalletReference => ({ id, name: id, kind: "watch", address: `addr-${id}`, createdAt: created });
+const preview = (id: string): WalletReference => ({ id, name: id, kind: "workspace", address: "", createdAt: created });
+
+/**
+ * In profile order: an address above index 0 saved without a first address (O3); a group whose
+ * index-0 wallet is gone (G5, G7); a phrase with one wallet (B0); a phrase whose addresses were
+ * saved out of index order (A2, A0, A1); a phrase imported at index 3 alone (I3); two tracked
+ * addresses (T, T2) and a preview entry (P) spread among them.
+ */
+const FIXTURE: WalletReference[] = [
+  phrase("O3", 3, "addr-O3"),
+  tracked("T"),
+  phrase("G5", 5, "addr-G5", "addr-G0"),
+  phrase("B0", 0, "addr-B0"),
+  phrase("A2", 2, "addr-A2", "addr-A0"),
+  preview("P"),
+  phrase("A0", 0, "addr-A0"),
+  phrase("A1", 1, "addr-A1", "addr-A0"),
+  phrase("G7", 7, "addr-G7", "addr-G0"),
+  phrase("I3", 3, "addr-I3", "addr-I0"),
+  tracked("T2"),
+];
+
+/** Renders the section with `selectedId` in use, inside the elements Settings places it in. */
+function renderList(wallets: WalletReference[] = FIXTURE, selectedId: string | null = "B0", onChoose = vi.fn()) {
+  const view = render(<div className="app-shell"><main className="content" data-page="settings"><div className="page-frame"><div className="settings-grid">
+    <SettingsWallets wallets={wallets} selectedId={selectedId} onChoose={onChoose} />
+  </div></div></main></div>);
+  return { ...view, onChoose, section: screen.getByRole("region", { name: "Wallets" }) };
+}
+
+/** A line's element (the heading's line container) for the wallet named `name`. */
+function lineOf(name: string): HTMLElement {
+  const heading = screen.getAllByRole("heading").find(element => element.firstChild?.textContent === name);
+  if (!heading) throw new Error(`no line for ${name}`);
+  return heading.closest<HTMLElement>(".settings-wallets-line")!;
+}
+
+test("the lines follow the phrase groups, then old unlinked addresses, then tracked addresses, then preview entries", () => {
+  expect(settingsLines(FIXTURE).map(line => [line.wallet.id, line.nested.map(nested => nested.wallet.id)])).toEqual([
+    ["G5", ["G7"]], ["B0", []], ["A0", ["A1", "A2"]], ["I3", []], ["O3", []], ["T", []], ["T2", []], ["P", []],
+  ]);
+});
+
+test("each line's kind tells its address index, the wallet itself at index 0", () => {
+  const kinds = Object.fromEntries(settingsLines(FIXTURE).flatMap(line => [line, ...line.nested]).map(line => [line.wallet.id, line.kind]));
+  expect(kinds).toEqual({
+    G5: "Address index 5", G7: "Address index 7", B0: "Wallet · address index 0", A0: "Wallet · address index 0", A1: "Address index 1", A2: "Address index 2",
+    I3: "Address index 3", O3: "Address index 3", T: "Tracked", T2: "Tracked", P: "Preview entry, no key",
+  });
+  // A recovery-phrase wallet saved without an index is at index 0.
+  expect(settingsLines([phrase("Old", undefined, "addr-Old")])[0].kind).toBe("Wallet · address index 0");
+});
+
+test("the section lists every line as rendered: top lines as level-3 headings, nested ones as level 4 in lists of their own", () => {
+  const { section } = renderList();
+  expect(within(section).getByRole("heading", { level: 2, name: "Wallets" })).toBeTruthy();
+  expect(within(section).getByText("Send, Receive, Voting and Account link start from the wallet in use when it comes from a recovery phrase. A tracked address is read only.")).toBeTruthy();
+  const top = within(section).getAllByRole("heading", { level: 3 }).map(heading => heading.firstChild?.textContent);
+  expect(top).toEqual(["G5", "B0", "A0", "I3", "O3", "T", "T2", "P"]);
+  expect(within(section).getAllByRole("heading", { level: 4 }).map(heading => heading.firstChild?.textContent)).toEqual(["G7", "A1", "A2"]);
+  const nestedOf = (name: string) => [...(lineOf(name).parentElement!.querySelector(":scope > ul.settings-wallets-nested")?.querySelectorAll("h4") ?? [])].map(heading => heading.firstChild?.textContent);
+  expect(nestedOf("A0")).toEqual(["A1", "A2"]);
+  expect(nestedOf("G5")).toEqual(["G7"]);
+  expect(nestedOf("B0")).toEqual([]);
+  for (const list of section.querySelectorAll("ul")) expect(list.getAttribute("role")).toBe("list");
+  expect(within(lineOf("A1")).getByText("Address index 1")).toBeTruthy();
+  expect(within(lineOf("P")).getByText("Preview entry, no key")).toBeTruthy();
+});
+
+test("initials are hidden from screen readers, and nothing before a heading reads them", () => {
+  const { section } = renderList();
+  for (const avatar of section.querySelectorAll(".wallet-avatar")) expect(avatar.getAttribute("aria-hidden")).toBe("true");
+  expect(lineOf("A0").querySelector(".wallet-avatar")?.textContent).toBe("A");
+  const line = lineOf("A0");
+  const heading = within(line).getByRole("heading");
+  for (let node = heading.previousElementSibling ?? heading.parentElement!.previousElementSibling; node; node = node.previousElementSibling) expect(node.closest("[aria-hidden=true]")).not.toBeNull();
+});
+
+test("the phrase line in use shows In use in Use's place, read with its heading, and the others offer Use", () => {
+  renderList(FIXTURE, "B0");
+  const line = lineOf("B0");
+  expect(within(line).getByRole("heading", { level: 3, name: "B0, In use" })).toBeTruthy();
+  expect(within(line).queryByRole("button", { name: /^Use,/ })).toBeNull();
+  const status = line.querySelector(".settings-wallets-status")!;
+  expect(status.textContent).toBe("In use");
+  expect(status.closest("[aria-hidden=true]")).not.toBeNull();
+  expect(status.querySelector("svg")?.classList.contains("lucide-check")).toBe(true);
+  for (const name of ["G5", "G7", "A0", "A1", "A2", "I3", "O3"]) {
+    const use = within(lineOf(name)).getByRole("button", { name: `Use, ${name}` });
+    expect(use.textContent).toBe("Use");
+    expect(use.hasAttribute("aria-describedby")).toBe(false);
+    expect(use.hasAttribute("title")).toBe(false);
+    expect(use.querySelector("svg")?.classList.contains("lucide-check")).toBe(true);
+    expect(within(lineOf(name)).queryByText("In use")).toBeNull();
+  }
+  expect(screen.getAllByText("In use")).toHaveLength(1);
+});
+
+test("a tracked line never offers Use: Track when not in use, Tracking when it is, both with the ScanEye icon", () => {
+  renderList(FIXTURE, "T2");
+  const track = within(lineOf("T")).getByRole("button", { name: "Track, T" });
+  expect(track.textContent).toBe("Track");
+  expect(track.querySelector("svg")?.classList.contains("lucide-scan-eye")).toBe(true);
+  expect(track.querySelector("svg")?.classList.contains("lucide-check")).toBe(false);
+  expect(track.hasAttribute("aria-describedby")).toBe(false);
+  expect(track.hasAttribute("title")).toBe(false);
+  const inUse = lineOf("T2");
+  expect(within(inUse).getByRole("heading", { level: 3, name: "T2, Tracking" })).toBeTruthy();
+  const status = inUse.querySelector(".settings-wallets-status")!;
+  expect(status.textContent).toBe("Tracking");
+  expect(status.closest("[aria-hidden=true]")).not.toBeNull();
+  expect(status.querySelector("svg")?.classList.contains("lucide-scan-eye")).toBe(true);
+  for (const name of ["T", "T2"]) {
+    expect(within(lineOf(name)).queryByRole("button", { name: /^Use/ })).toBeNull();
+    expect(within(lineOf(name)).queryByText("In use")).toBeNull();
+  }
+  expect(within(inUse).queryByRole("button", { name: /^Track/ })).toBeNull();
+  expect(screen.queryByText("In use")).toBeNull();
+});
+
+test("a preview entry offers neither Use nor Track, and shows In use while it is the one in use", () => {
+  renderList(FIXTURE, "B0");
+  expect(within(lineOf("P")).queryByRole("button", { name: /^(Use|Track)/ })).toBeNull();
+  cleanup();
+  renderList(FIXTURE, "P");
+  const line = lineOf("P");
+  expect(within(line).getByRole("heading", { name: "P, In use" })).toBeTruthy();
+  expect(line.querySelector(".settings-wallets-status")?.textContent).toBe("In use");
+  expect(within(line).queryByRole("button", { name: /^(Use|Track)/ })).toBeNull();
+});
+
+test("an in-use nested line shows it on that line only", () => {
+  renderList(FIXTURE, "A1");
+  expect(within(lineOf("A1")).getByRole("heading", { level: 4, name: "A1, In use" })).toBeTruthy();
+  expect(within(lineOf("A0")).getByRole("button", { name: "Use, A0" })).toBeTruthy();
+  expect(screen.getAllByText("In use")).toHaveLength(1);
+});
+
+test("Use and Track choose their own line's wallet, nested ones included", () => {
+  const { onChoose } = renderList(FIXTURE, "B0");
+  fireEvent.click(screen.getByRole("button", { name: "Use, A2" }));
+  fireEvent.click(screen.getByRole("button", { name: "Track, T" }));
+  fireEvent.click(screen.getByRole("button", { name: "Use, G7" }));
+  expect(onChoose.mock.calls).toEqual([["A2"], ["T"], ["G7"]]);
+});
+
+test("once the chosen wallet is in use, focus moves to its heading; a refused choice leaves focus where it is", () => {
+  const onChoose = vi.fn();
+  const { rerender } = renderList(FIXTURE, "B0", onChoose);
+  const use = screen.getByRole("button", { name: "Use, A1" });
+  use.focus();
+  fireEvent.click(use);
+  // Refused: the selection stays, so the button stays and keeps focus.
+  expect(document.activeElement).toBe(use);
+  rerender(<div className="app-shell"><main className="content" data-page="settings"><div className="page-frame"><div className="settings-grid">
+    <SettingsWallets wallets={FIXTURE} selectedId="A1" onChoose={onChoose} />
+  </div></div></main></div>);
+  expect(document.activeElement).toBe(screen.getByRole("heading", { level: 4, name: "A1, In use" }));
+});
+
+test("no line shows an address", () => {
+  const { section } = renderList();
+  const addresses = FIXTURE.map(wallet => wallet.address).filter(Boolean);
+  const shown = (root: Element) => addresses.filter(address => root.textContent?.includes(address));
+  expect(shown(section)).toEqual([]);
+  // Control: the same check finds an address that is on the page.
+  const control = document.createElement("code");
+  control.textContent = FIXTURE[0].address;
+  document.body.append(control);
+  expect(shown(document.body)).toEqual([FIXTURE[0].address]);
+  control.remove();
+});
+
+test("no section while the profile holds no wallet", () => {
+  render(<SettingsWallets wallets={[]} selectedId={null} onChoose={vi.fn()} />);
+  expect(screen.queryByRole("region", { name: "Wallets" })).toBeNull();
+});
+
+test("the section's rules: full width, full names that wrap, lines and buttons that wrap, nested lines indented, larger targets on a small screen", () => {
+  const sheet = loadSheet("settings-wallets.css");
+  const sheets = [sheet, loadSheet("styles.css")];
+  const { section } = renderList(FIXTURE, "B0");
+  expect(declared(sheet, section, "grid-column")).toContain("1 / -1");
+  for (const heading of [within(lineOf("A0")).getByRole("heading"), within(lineOf("A1")).getByRole("heading")]) {
+    expect(declared(sheet, heading, "overflow-wrap")).toContain("anywhere");
+    expect(declared(sheet, heading, "min-width")).toContain("0px");
+    expect(reachable(sheets, heading, "text-overflow", "screen")).not.toContain("ellipsis");
+    expect(reachable(sheets, heading, "white-space", "screen")).not.toContain("nowrap");
+    expect(reachable(sheets, heading, "overflow", "screen")).not.toContain("hidden");
+    // The headings keep the global focus ring.
+    expect(reachable(sheets, heading, "outline", "screen").filter(value => /none|^0/.test(value))).toEqual([]);
+    expect(reachable(sheets, heading.closest(".settings-wallets-name")!, "min-width", "screen")).toContain("0px");
+  }
+  const line = lineOf("A0");
+  const actionList = line.querySelector(".settings-wallets-actions")!;
+  expect(declared(sheet, line, "flex-wrap")).toContain("wrap");
+  expect(declared(sheet, actionList, "flex-wrap")).toContain("wrap");
+  // Every rule that reaches a nested list indents it.
+  const nested = section.querySelector(".settings-wallets-nested")!;
+  const indents = reachable([sheet], nested, "padding-left", "screen");
+  expect(indents.length).toBeGreaterThan(0);
+  for (const value of indents) expect(parseFloat(value), value).toBeGreaterThan(0);
+  // On a small screen, buttons are at least 44px tall and the lists keep 18px from the panel's sides.
+  const button = within(line).getByRole("button", { name: "Use, A0" });
+  expect(declared(sheet, button, "min-height", "(max-width: 600px)")).toContain("44px");
+  const list = section.querySelector(".settings-wallets-list")!;
+  expect(declared(sheet, list, "padding-left", "(max-width: 600px)")).toContain("18px");
+  expect(declared(sheet, list, "padding-right", "(max-width: 600px)")).toContain("18px");
+  // The status read with a heading is hidden visually only.
+  const hidden = within(line).queryByText(", In use") ?? section.querySelector(".settings-wallets-hidden")!;
+  expect(declared(sheet, hidden, "clip-path")).toContain("inset(50%)");
+});
