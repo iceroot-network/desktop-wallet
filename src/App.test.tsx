@@ -3228,3 +3228,84 @@ test("a preview entry's line offers Remove only", async () => {
   expect(within(line).getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Remove, Old entry"]);
   expect(within(line).getByRole("button", { name: "Remove, Old entry", description: "Asks to confirm, then removes this entry from this profile." })).toBeTruthy();
 });
+
+/** Leaves the open flow with its exit button. */
+const exitFlow = () => fireEvent.click(document.querySelector<HTMLButtonElement>(".flow-exit")!);
+
+test("after a line's rename, focus returns to that line's heading, a nested line's included", async () => {
+  loadSettingsProfile([mainNested()]);
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  let list = await openSettings();
+  fireEvent.click(list.getByRole("button", { name: "Rename, Spare" }));
+  list = await renameTo("Reserve");
+  await vi.waitFor(() => expect(document.activeElement).toBe(list.getByRole("heading", { level: 3, name: "Reserve" })));
+  fireEvent.click(list.getByRole("button", { name: "Rename, Main 1" }));
+  list = await renameTo("Second address");
+  await vi.waitFor(() => expect(document.activeElement).toBe(list.getByRole("heading", { level: 4, name: "Second address" })));
+});
+
+test("after a line's removal, focus goes to the Wallets heading, and to the page heading once no wallet is left", async () => {
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "main",
+    wallets: [{ id: "main", name: "Main", kind: "phrase", ...keyOf(mainPhrase(), 0), index: 0, createdAt: "2026-01-01" }, mainNested()], contacts: [] }] });
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  let list = await openSettings();
+  // The phrase's index-0 wallet, with its other address left.
+  fireEvent.click(list.getByRole("button", { name: "Remove, Main" }));
+  list = await confirmRemoval();
+  await vi.waitFor(() => expect(document.activeElement).toBe(list.getByRole("heading", { level: 2, name: "Wallets" })));
+  // The last wallet: no section is left, and the page heading takes focus, not the page itself.
+  fireEvent.click(list.getByRole("button", { name: "Remove, Main 1" }));
+  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+  fireEvent.click(await screen.findByRole("button", { name: /Done/ }));
+  const heading = await screen.findByRole("heading", { level: 1, name: "Settings" });
+  expect(screen.queryByRole("region", { name: "Wallets" })).toBeNull();
+  await vi.waitFor(() => expect(document.activeElement).toBe(heading));
+});
+
+test("focus does not return to a line after a flow that line did not open", async () => {
+  loadSettingsProfile();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  let list = await openSettings();
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  const spare = () => list.getByRole("heading", { level: 3, name: /^Spare/ });
+
+  // After a line's flow and its return, Customize and its exit.
+  fireEvent.click(list.getByRole("button", { name: "Rename, Spare" }));
+  list = await renameTo("Spare");
+  await vi.waitFor(() => expect(document.activeElement).toBe(spare()));
+  fireEvent.click(screen.getByRole("button", { name: "Customize" }));
+  await screen.findByRole("heading", { level: 1, name: "Profile appearance" });
+  exitFlow();
+  list = within(await screen.findByRole("region", { name: "Wallets" }));
+  await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+  expect(document.activeElement).not.toBe(spare());
+
+  // A line's flow replaced by Add wallet from the account menu, then that flow's exit.
+  fireEvent.click(list.getByRole("button", { name: "Rename, Spare" }));
+  await screen.findByLabelText(/^Wallet name/);
+  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: /Add wallet/ }));
+  await screen.findByRole("button", { name: /^Track an address/ });
+  exitFlow();
+  list = within(await screen.findByRole("region", { name: "Wallets" }));
+  await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+  expect(document.activeElement).not.toBe(spare());
+});
+
+test("focus does not return to a line whose flow the inactivity lock closed, once Settings is opened again", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    loadSettingsProfile();
+    mocks.open.mockReturnValue(new Promise(() => {}));
+    let list = await openSettings();
+    openNewWallet(net, "key", Mnemonic.generate(), { index: 0 });
+    fireEvent.click(list.getByRole("button", { name: "Rename, Spare" }));
+    await screen.findByLabelText(/^Wallet name/);
+    await idleUntilLocked();
+    expect(await screen.findByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    list = within(await screen.findByRole("region", { name: "Wallets" }));
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(document.activeElement).not.toBe(list.getByRole("heading", { level: 3, name: /^Spare/ }));
+  } finally { lockAll(); vi.useRealTimers(); }
+});

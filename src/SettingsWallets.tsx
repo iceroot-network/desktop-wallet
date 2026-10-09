@@ -71,6 +71,12 @@ export type SettingsWalletsProps = {
   readonly onRename: (wallet: WalletReference) => void;
   /** Opens the removal of this wallet, which asks to confirm. */
   readonly onRemove: (wallet: WalletReference) => void;
+  /**
+   * The wallet whose line opened the flow that just closed, or null: its heading takes focus, or
+   * the section's heading when that wallet is gone. `onFocusTaken` is called once it has.
+   */
+  readonly focusId: string | null;
+  readonly onFocusTaken: () => void;
 };
 
 type LineActions = Omit<SettingsWalletsProps, "wallets"> & {
@@ -126,12 +132,20 @@ function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4
  * The Wallets section of Settings: every wallet of the profile, one line each, grouped as
  * `settingsLines` orders them, with nested lines one heading level deeper in a list of their own.
  * Use and Track keep the page and move focus to that line's heading once the wallet is in use.
- * Nothing is shown while the profile holds no wallet.
+ * After a line's flow closes, focus returns as `focusId` says. Nothing is shown while the profile
+ * holds no wallet.
  */
 export function SettingsWallets({ wallets, ...props }: SettingsWalletsProps) {
-  const { selectedId, onChoose } = props;
+  const { selectedId, onChoose, focusId, onFocusTaken } = props;
   const headingId = useId();
   const headings = useRef(new Map<string, HTMLHeadingElement>()).current;
+  const sectionHeading = useRef<HTMLHeadingElement>(null);
+  const hasWallets = wallets.length > 0;
+  useEffect(() => {
+    if (focusId === null || !hasWallets) return;
+    (headings.get(focusId) ?? sectionHeading.current)?.focus();
+    onFocusTaken();
+  }, [focusId, hasWallets, headings, onFocusTaken]);
   // The wallet whose Use or Track was pressed: its heading takes focus once it is the one in use.
   const chosen = useRef<string | null>(null);
   useEffect(() => {
@@ -142,7 +156,7 @@ export function SettingsWallets({ wallets, ...props }: SettingsWalletsProps) {
   if (!wallets.length) return null;
   const actions: LineActions = { ...props, headings, onChoose: id => { chosen.current = id; onChoose(id); } };
   return <section className="panel settings-panel settings-wallets" aria-labelledby={headingId}>
-    <div className="panel-head"><h2 id={headingId} tabIndex={-1}>Wallets</h2></div>
+    <div className="panel-head"><h2 id={headingId} ref={sectionHeading} tabIndex={-1}>Wallets</h2></div>
     <p className="settings-copy">Send, Receive, Voting and Account link start from the wallet in use when it comes from a recovery phrase. A tracked address is read only.</p>
     <ul role="list" className="settings-wallets-list">
       {settingsLines(wallets).map(line => <li key={line.wallet.id}>

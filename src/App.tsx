@@ -55,6 +55,9 @@ function viewFor(profile: UserProfile | null, theme: AppState["theme"]): WalletV
       selectedWalletId: null, profiles: [], contacts: [] };
 }
 
+/** A flow opened from a wallet's row in Settings, for that row's own wallet. */
+type RowFlow = { kind: "renameWallet" | "removeWallet"; wallet: WalletReference };
+
 type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "voting" | "settings" | "connection" | "link" | "accounts";
 
 /** Why the inactivity lock ended a wallet creation, after `minutes` without input. */
@@ -164,6 +167,13 @@ export default function App() {
   const [retry, setRetry] = useState(0);
   const [backgroundPreview, setBackgroundPreview] = useState<{ backgroundId: string; backgroundMotion: boolean } | null>(null);
   const [action, setAction] = useState<WalletAction | { kind: "appearance" } | { kind: "addAddress"; group: PhraseGroup } | { kind: "showPhrase"; wallet: WalletReference } | null>(null);
+  // The flow on screen when a wallet's row in Settings opened it, with that wallet's id; once that
+  // flow closes, the id whose row takes focus when Settings shows again (`rowFocus`). Opening any
+  // other flow, or another page through `navigate`, drops both.
+  const rowFlow = useRef<{ action: RowFlow; walletId: string } | null>(null);
+  const [rowFocus, setRowFocus] = useState<string | null>(null);
+  const lastAction = useRef(action);
+  const pageHeading = useRef<HTMLHeadingElement>(null);
   const [toast, setToast] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [compactWindow, setCompactWindow] = useState(() => window.matchMedia("(max-width: 800px)").matches);
@@ -417,7 +427,7 @@ export default function App() {
     inactivityLock.current?.restart(lockMs(minutes));
     if (!writeLockMinutes(minutes)) setToast("Auto-lock changed for this session only: this device could not save it");
   }
-  function navigate(next: Page) { setNavHint(null); setBackgroundPreview(null); setAction(null); setPage(next); setSidebarOpen(false); setWalletMenu(false); setNetworkMenu(false); }
+  function navigate(next: Page) { rowFlow.current = null; setRowFocus(null); setNavHint(null); setBackgroundPreview(null); setAction(null); setPage(next); setSidebarOpen(false); setWalletMenu(false); setNetworkMenu(false); }
   /**
    * Makes the wallet `id` the one in use, then opens `next` when given. Refused while a save is in
    * progress, when `updateState` would drop the change: nothing changes and no page opens.
@@ -427,6 +437,27 @@ export default function App() {
     updateState(current => ({ ...current, selectedWalletId: id }));
     if (next) navigate(next);
   }
+  /** Opens a flow for a wallet from its row in Settings: focus returns to that row once the flow closes. */
+  function openRowFlow(next: RowFlow) {
+    rowFlow.current = { action: next, walletId: next.wallet.id };
+    setRowFocus(null);
+    setAction(next);
+  }
+  useEffect(() => {
+    const closed = lastAction.current;
+    lastAction.current = action;
+    const row = rowFlow.current;
+    if (!row) return;
+    if (action === null) { rowFlow.current = null; if (row.action === closed) setRowFocus(row.walletId); }
+    else if (row.action !== action) { rowFlow.current = null; setRowFocus(null); }
+  }, [action]);
+  // A row's flow that removed the profile's last wallet leaves Settings without its wallet list:
+  // focus goes to the page's heading instead.
+  useEffect(() => {
+    if (rowFocus === null || page !== "settings" || action !== null || state.profiles.length > 0) return;
+    pageHeading.current?.focus();
+    setRowFocus(null);
+  }, [rowFocus, page, action, state.profiles.length]);
   // Offline, setup opens at its chooser, which says why its options wait for the network.
   function openSetup(initial: SetupStep = "choose") { setWalletMenu(false); setAction({ kind: "setup", initial: net ? initial : "choose" }); }
   function openContact(contact?: Contact) { if (!net) { setToast("Connect to the devnet first"); return; } setAction({ kind: "contact", contact }); }
@@ -670,7 +701,7 @@ export default function App() {
       </header>
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
       <main className="content" data-page={page}><div key={page} className="page-frame">
-        {!action && page !== "send" && page !== "link" && <div className="page-heading"><div><h1>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile?.network.kind ?? "devnet"} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}</div>}
+        {!action && page !== "send" && page !== "link" && <div className="page-heading"><div><h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile?.network.kind ?? "devnet"} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}</div>}
         {shownWarnings.length > 0 && <div className="error-banner" role="note"><div>{shownWarnings.map((warning, index) => <p key={index}>{warning.text}</p>)}<p>Your vote has not changed.</p>{canSign && <button onClick={() => navigate("voting")}>Review a new selection</button>}</div></div>}
         {networkError && <IdentityBanner error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => setConfirmingIdentity(true)} onKeep={() => setConfirmingIdentity(false)}
           onPin={served => { updateState(current => ({ ...current, network: { kind: "devnet", relay: current.network.relay, nethash: served } })); setRetry(value => value + 1); }} />}
@@ -692,7 +723,8 @@ export default function App() {
           {page === "settings" && <Settings state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile}
             wallets={{ selectedId: selected?.id ?? null, onChoose: id => chooseWallet(id), readIds: checkedNet && data ? new Set(data.wallets.map(wallet => wallet.ref.id)) : null,
               sendable: flowNet !== null, onReceive: id => chooseWallet(id, "receive"), onSend: id => chooseWallet(id, "send"),
-              onRename: wallet => setAction({ kind: "renameWallet", wallet }), onRemove: wallet => setAction({ kind: "removeWallet", wallet }) }} />}
+              onRename: wallet => openRowFlow({ kind: "renameWallet", wallet }), onRemove: wallet => openRowFlow({ kind: "removeWallet", wallet }),
+              focusId: rowFocus, onFocusTaken: () => setRowFocus(null) }} />}
         </>}
       </div></main>
       {page === "overview" && !action && <DashboardRail state={state} selected={selected} showActions={!withoutWallets} onSetup={openSetup} onNavigate={navigate} onSelect={id => { updateState(current => ({ ...current, selectedWalletId: id })); navigate("wallets"); }} />}

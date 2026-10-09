@@ -38,7 +38,7 @@ type ListProps = ComponentProps<typeof SettingsWallets>;
 
 /** The section's props: every callback a mock, no network read yet (`readIds` null) and Send available, then `props`. */
 function listProps(wallets: WalletReference[], selectedId: string | null, props: Partial<ListProps> = {}): ListProps {
-  return { wallets, selectedId, onChoose: vi.fn(), readIds: null, sendable: true, onReceive: vi.fn(), onSend: vi.fn(), onRename: vi.fn(), onRemove: vi.fn(), ...props };
+  return { wallets, selectedId, onChoose: vi.fn(), readIds: null, sendable: true, onReceive: vi.fn(), onSend: vi.fn(), onRename: vi.fn(), onRemove: vi.fn(), focusId: null, onFocusTaken: vi.fn(), ...props };
 }
 
 /** `section` inside the elements Settings places it in. */
