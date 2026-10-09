@@ -23,7 +23,7 @@ import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./W
 import { WalletGovernance } from "./GovernancePage";
 import { WalletVoting } from "./VotingPage";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, isNodeFailure, type NetworkSetting } from "./network";
-import { lockAll, releaseWallet } from "./keys";
+import { lockAll, releaseWallet, subscribeReleaseFailures } from "./keys";
 import { removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
 import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
@@ -221,6 +221,11 @@ export default function App() {
     const timeout = setTimeout(() => setToast(""), 3600);
     return () => clearTimeout(timeout);
   }, [toast]);
+  // Set once a wallet key could not be released (keys.ts, `subscribeReleaseFailures`): the lock
+  // finished all the same, and the holder is told until the app restarts, which is what clears
+  // that memory. Subscribed before the lifecycle below, whose effects lock too.
+  const [keysNotReleased, setKeysNotReleased] = useState(false);
+  useEffect(() => subscribeReleaseFailures(() => setKeysNotReleased(true)), []);
 
   const activeProfile = appState.userProfiles.find(profile => profile.id === activeProfileId) ?? null;
   const state = viewFor(activeProfile, appState.theme);
@@ -661,6 +666,7 @@ export default function App() {
         {networkError && <IdentityBanner error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => setConfirmingIdentity(true)} onKeep={() => setConfirmingIdentity(false)}
           onPin={served => { updateState(current => ({ ...current, network: { kind: "devnet", relay: current.network.relay, nethash: served } })); setRetry(value => value + 1); }} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
+        {keysNotReleased && <div className="error-banner" role="alert"><ShieldCheck size={18} />Some wallet keys could not be released. Restart IceRoot to clear them from memory.</div>}
         {action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} /> : action?.kind === "addAddress" ? <AddAddressFlow key={`addAddress-${action.group.wallets[0].id}`} group={action.group} wallets={state.profiles} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
           {page === "overview" && noWallet(walletProps ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} />, overviewCopy)}
           {page === "wallets" && <Wallets data={data} net={checkedNet} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => setAction({ kind: "removeWallet", wallet })} onNavigate={navigate} />}

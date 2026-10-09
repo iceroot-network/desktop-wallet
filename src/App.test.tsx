@@ -1644,6 +1644,48 @@ test("with a key open, the lock goes from a read-only page to Overview and says 
   } finally { lockAll(); vi.useRealTimers(); }
 });
 
+const NOT_RELEASED = "Some wallet keys could not be released. Restart IceRoot to clear them from memory.";
+
+test("a key that cannot be released still locks the wallets, and the holder is told to restart until then", async () => {
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByRole("button", { name: "Settings" });
+  const held = openNewWallet(net, "held", Mnemonic.generate(), { index: 0 });
+  const failure = new Error("the key could not be wiped");
+  const release = vi.spyOn(held, "release").mockImplementation(() => { throw failure; });
+  // Fake timers catch the release error that keys.ts throws again on a task of its own.
+  vi.useFakeTimers();
+  try {
+    expect(screen.queryByText(NOT_RELEASED)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+    fireEvent.click(screen.getByRole("button", { name: "Lock wallets" }));
+    // The lock finished all the same: the key is forgotten, Overview shows and says so.
+    expect(anyOpen()).toBe(false);
+    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
+    expect(screen.getByText("Wallet keys locked")).toBeTruthy();
+    expect(screen.getByText(NOT_RELEASED).closest("[role=alert]")).not.toBeNull();
+    expect(() => vi.advanceTimersByTime(0)).toThrow(failure);
+  } finally { vi.useRealTimers(); release.mockRestore(); held.release(); }
+  // It stays on every page: the key may stay in memory until the app restarts.
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  await screen.findByRole("heading", { name: "Settings", level: 1 });
+  expect(screen.getByText(NOT_RELEASED)).toBeTruthy();
+});
+
+test("a lock whose keys are all released says nothing about a restart", async () => {
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByRole("button", { name: "Settings" });
+  openNewWallet(net, "held", Mnemonic.generate(), { index: 0 });
+  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: "Lock wallets" }));
+  expect(anyOpen()).toBe(false);
+  expect(screen.getByText("Wallet keys locked")).toBeTruthy();
+  expect(screen.queryByText(NOT_RELEASED)).toBeNull();
+});
+
 test("with no key open, the lock leaves a flow that holds no secret as it is", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {

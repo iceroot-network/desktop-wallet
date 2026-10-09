@@ -12,7 +12,8 @@
 // connecting. A connected `Network` works too, since it carries its profile.
 //
 // Desktop only: the session map (`openWallet`, `openKeystoreWallet`, `openNewWallet`,
-// `openNextAddress`, `accountFor`, `releaseWallet`, `lockAll`) and the keystore (`sealNewWallet`).
+// `openNextAddress`, `accountFor`, `releaseWallet`, `lockAll`, `subscribeReleaseFailures`) and the
+// keystore (`sealNewWallet`).
 // A wallet created in onboarding keeps its phrase only as an SDK keystore, written through the
 // SDK's WebAssembly entry with the `web` preset (the SDK's preset for WebAssembly in a webview),
 // and opens with its password; other wallets take their recovery phrase each session. A keystore
@@ -272,9 +273,31 @@ function release(account: Account, failures: unknown[]): void {
   try { account.release(); } catch (error) { failures.push(error); }
 }
 
-/** Throws each of `errors` on a task of its own, where no caller waits for it. */
+const failureListeners = new Set<() => void>();
+
+/**
+ * Calls `listener` each time a release fails (`releaseWallet`, `lockAll`), once the lock or release
+ * that met it has finished, and returns the function that stops it. Whether the SDK still wiped
+ * that key cannot be told from here, so a screen tells the holder; only ending the app clears its
+ * memory for sure. Desktop only.
+ */
+export function subscribeReleaseFailures(listener: () => void): () => void {
+  failureListeners.add(listener);
+  return () => { failureListeners.delete(listener); };
+}
+
+/**
+ * Tells each `subscribeReleaseFailures` listener about failed releases, then throws each error on a
+ * task of its own, where no caller waits for it. A listener that throws stops neither the others nor
+ * the caller: its error is thrown later too.
+ */
 function reportFailures(errors: readonly unknown[]): void {
-  for (const error of errors) setTimeout(() => { throw error; }, 0);
+  if (errors.length === 0) return;
+  const thrown = [...errors];
+  for (const listener of [...failureListeners]) {
+    try { listener(); } catch (error) { thrown.push(error); }
+  }
+  for (const error of thrown) setTimeout(() => { throw error; }, 0);
 }
 
 /**
