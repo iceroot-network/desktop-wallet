@@ -183,7 +183,8 @@ test("unmounting during the delay leaves no timer behind, so the description's t
   expect(vi.getTimerCount()).toBe(0);
 });
 
-test("a description that would pass the window's right edge moves left to end 16 px inside it, never past the left edge", () => {
+test("a description that would pass the window's right edge moves left to end 16 px inside it, never past the left edge, and one that fits stays", () => {
+  expect(window.innerWidth).toBe(1024);
   const rect = { left: 900, right: 1100 };
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     return this.classList.contains("settings-wallets-tooltip")
@@ -191,19 +192,29 @@ test("a description that would pass the window's right edge moves left to end 16
       : { x: 0, y: 0, left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0, toJSON: () => ({}) } as DOMRect;
   });
   const { wrapper, tooltip } = renderButton();
-  fireEvent.pointerEnter(wrapper, { pointerType: "mouse" });
-  advance(DESCRIPTION_DELAY_MS);
-  const shift = -parseFloat(tooltip.style.left || "0");
-  expect(rect.right - shift).toBeLessThanOrEqual(window.innerWidth - 16);
-  expect(rect.left - shift).toBeGreaterThanOrEqual(0);
-  fireEvent.pointerLeave(wrapper, { pointerType: "mouse" });
+  const show = () => { fireEvent.pointerEnter(wrapper, { pointerType: "mouse" }); advance(DESCRIPTION_DELAY_MS); expect(shownTip()).not.toBeNull(); };
+  const leave = () => fireEvent.pointerLeave(wrapper, { pointerType: "mouse" });
+
+  // 92 px past the edge less its 16 px (1100 - 1008): it moves left by exactly that.
+  show();
+  expect(tooltip.style.left).toBe("-92px");
+  leave();
   expect(tooltip.style.left).toBe("");
 
-  // Wider than the room left of it: it stops at the left edge.
+  // Wider than the room left of it: it moves only as far as the left edge.
   rect.left = 40;
-  fireEvent.pointerEnter(wrapper, { pointerType: "mouse" });
-  advance(DESCRIPTION_DELAY_MS);
-  expect(rect.left + parseFloat(tooltip.style.left || "0")).toBe(0);
+  show();
+  expect(tooltip.style.left).toBe("-40px");
+  leave();
+
+  // One that fits, up to the 16 px itself, does not move.
+  for (const [left, right] of [[100, 300], [808, 1008]]) {
+    rect.left = left;
+    rect.right = right;
+    show();
+    expect(tooltip.style.left, `${left} to ${right}`).toBe("");
+    leave();
+  }
 });
 
 test("an engine without :focus-visible counts focus as keyboard focus", () => {
