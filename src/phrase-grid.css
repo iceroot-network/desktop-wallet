@@ -1,0 +1,15 @@
+/* The card and grid that show a recovery phrase's words in order (PhraseGrid.tsx). */
+.phrase-card { margin-top: 6px; padding: 20px; border: 1px solid var(--border); border-radius: var(--ir-radius-card); background: var(--surface-high); }
+.phrase-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.phrase-grid-frame { container-type: inline-size; }
+.phrase-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: repeat(6, auto); grid-auto-flow: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.phrase-grid li { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); }
+.phrase-index { flex: none; min-width: 16px; color: var(--faint); font: 500 10px/1 var(--mono); text-align: right; }
+.phrase-word { min-width: 0; white-space: nowrap; color: var(--text); font: 500 13px/1.2 var(--mono); }
+
+@container (max-width: 500px) {
+  .phrase-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(8, auto); }
+}
+@container (max-width: 340px) {
+  .phrase-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(12, auto); }
+}

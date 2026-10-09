@@ -11,6 +11,7 @@ import { errorText, offlineProfile, type NetworkSetting } from "./network";
 import { placementsComplete, placementsCorrect, verifyChallenge } from "./phraseCheck";
 import type { Placements, VerifyChallenge } from "./phraseCheck";
 import { RecoveryPhraseLink } from "./RecoveryPhraseDialog";
+import { PhraseGrid } from "./PhraseGrid";
 import type { WalletReference } from "./storage";
 import "./create-wallet.css";
 
@@ -166,7 +167,7 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
           <div className="phrase-card">
             <div className="phrase-card-head"><span className="eyebrow">{words.length || 24} WORDS</span></div>
             {phraseReady
-              ? <div className="phrase-grid-frame"><ol className="phrase-grid" aria-label="Recovery phrase">{words.map((word, index) => <li key={index}><span className="phrase-index">{index + 1}</span><span className="phrase-word">{word}</span></li>)}</ol></div>
+              ? <PhraseGrid words={words} />
               : !error && <p className="profile-flow-note" role="status">Preparing a new recovery phrase…</p>}
           </div>
           {error && <p className="onboarding-error create-wallet-error" role="alert">{error}</p>}
