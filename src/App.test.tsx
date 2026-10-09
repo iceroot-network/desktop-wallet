@@ -2611,10 +2611,16 @@ async function openWalletPage(name = "Main") {
 /** Every word of a recovery phrase on the page, in every pane, hidden ones included. */
 const phraseWords = () => [...document.querySelectorAll(".phrase-word")].map(word => word.textContent ?? "");
 
-/** On the reveal's password step: enters Main's password and waits for its words. */
+/** The button of a covered phrase card, which puts the words on the page. */
+const COVER = "Reveal recovery phrase";
+
+/** On the reveal's password step: enters Main's password, uses the covered card's button and waits for its words. */
 async function enterRevealPassword() {
   fireEvent.change(await screen.findByLabelText(/^Password of Main/), { target: { value: PASSWORD } });
   fireEvent.click(screen.getByRole("button", { name: REVEAL }));
+  const cover = await screen.findByRole("button", { name: COVER }, { timeout: 10_000 });
+  expect(phraseWords()).toEqual([]);
+  fireEvent.click(cover);
   await vi.waitFor(() => expect(phraseWords()).toEqual(keptWallet().phrase.split(" ")), { timeout: 10_000 });
 }
 

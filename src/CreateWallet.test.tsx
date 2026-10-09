@@ -392,16 +392,18 @@ test("the words of every step can be neither selected nor printed: each styleshe
     render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
     const words = await backupWords();
     // Backup: the card's grid (phrase-grid.css) keeps every word out of a selection, and print
-    // leaves the list out.
+    // leaves the list and the whole card out.
     const backup = screen.getByRole("list", { name: "Recovery phrase" });
+    const card = backup.closest(".phrase-card")!;
     const shown = [...backup.querySelectorAll(".phrase-word")];
     expect(shown).toHaveLength(24);
     for (const word of shown) {
       expect(declared(phraseSheet, word, "user-select")).toContain("none");
       unselectable(word);
-      unprinted(word, backup);
+      unprinted(word, card);
     }
     expect(declared(phraseSheet, backup, "visibility", "print")).toContain("hidden");
+    expect(declared(phraseSheet, card, "visibility", "print")).toContain("hidden");
 
     // Verify, with one word placed: its grid holds words already filled and the placed one.
     confirmBackup();

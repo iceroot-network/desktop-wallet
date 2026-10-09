@@ -9,6 +9,7 @@ import { accountFor, anyOpen, deriveAccount, lockAll, openKeystoreWallet, subscr
 import { defaultNetwork, offlineProfile } from "./network";
 import { askedOnLock } from "./onLock";
 import type { WalletReference } from "./storage";
+import { wordsOnPage } from "./test/phraseOnPage";
 
 // The wallet's stored keystore, as a test gives it, and the keystore save, which nothing here may call.
 const stores = vi.hoisted(() => ({ load: vi.fn(async (_profile: string, _wallet: string): Promise<string | null> => null), save: vi.fn(async () => {}) }));
@@ -49,11 +50,15 @@ const HIDDEN = "Hidden because this window lost focus or was hidden, printing st
 const LOCKED_BEFORE = "The wallets locked before the password was checked. Enter it again to show the words.";
 const NO_KEYSTORE = "No encrypted copy of this wallet's recovery phrase is kept on this device. Use the words you wrote down.";
 const UNREADABLE = "Its recovery phrase cannot be shown here. Use the words you wrote down.";
+const COVER = "Reveal recovery phrase";
+const REMINDER = "Make sure no one can see your screen.";
 
 let phrase: string;
 let keystore: string;
 let otherKeystore: string;
 let wallet: WalletReference;
+// The wallet `otherKeystore` belongs to: the same id and name as `wallet`, another phrase.
+let otherWallet: WalletReference;
 beforeAll(async () => {
   const profile = await offlineProfile(defaultNetwork);
   phrase = Mnemonic.generate();
@@ -61,7 +66,11 @@ beforeAll(async () => {
   wallet = { id: "wallet", name: "Savings", kind: "phrase", address: derived.address, publicKey: derived.publicKey, index: 0, createdAt: "2026-01-01" };
   derived.release();
   keystore = armor(encrypt(phrase, PASSWORD, "web"));
-  otherKeystore = armor(encrypt(Mnemonic.generate(), PASSWORD, "web"));
+  const otherPhrase = Mnemonic.generate();
+  const otherDerived = deriveAccount(profile, otherPhrase, { index: 0 });
+  otherWallet = { ...wallet, address: otherDerived.address, publicKey: otherDerived.publicKey };
+  otherDerived.release();
+  otherKeystore = armor(encrypt(otherPhrase, PASSWORD, "web"));
 });
 beforeEach(() => {
   stores.load.mockResolvedValue(keystore);
@@ -74,9 +83,11 @@ afterEach(() => {
   paint.hold = null; opened.started = 0; opened.calls = []; opened.during = null;
 });
 
-const view = (onExit: () => void = () => {}) => <ShowPhraseFlow profileId="profile" wallet={wallet} network={defaultNetwork} onExit={onExit} />;
+const view = (onExit: () => void = () => {}, shown: WalletReference = wallet) => <ShowPhraseFlow profileId="profile" wallet={shown} network={defaultNetwork} onExit={onExit} />;
 /** Every word on the page, in every pane, hidden ones included. */
 const shownWords = () => [...document.querySelectorAll(".phrase-word")].map(word => word.textContent ?? "");
+/** The phrase card of the current step. */
+const card = () => document.querySelector(".flow-panel.is-current .phrase-card");
 const passwordField = () => screen.findByLabelText<HTMLInputElement>(/^Password of Savings/);
 /** A promise the paint waits on, and the function that ends the wait. */
 function holdPaint(): () => void {
@@ -91,9 +102,14 @@ async function submit(password = PASSWORD) {
   fireEvent.change(await passwordField(), { target: { value: password } });
   fireEvent.click(screen.getByRole("button", { name: "Show recovery phrase" }));
 }
-/** Submits the right password and waits for the words. */
-async function reveal() {
+/** Submits the right password and returns the covered card's button once it shows. */
+async function covered(): Promise<HTMLElement> {
   await submit();
+  return screen.findByRole("button", { name: COVER }, { timeout: 10_000 });
+}
+/** Submits the right password, uses the covered card's button and waits for the words. */
+async function reveal() {
+  fireEvent.click(await covered());
   await waitFor(() => expect(shownWords()).toHaveLength(24), { timeout: 10_000 });
 }
 /** The text an element shows, without the hints only screen readers get. */
@@ -122,8 +138,20 @@ test("asks the password, then shows the words in order with their card and notes
   await screen.findByText("Opening the keystore…");
   expect(field.value).toBe("");
   painted();
-  await waitFor(() => expect(shownWords()).toEqual(phrase.split(" ")), { timeout: 10_000 });
+  // The card comes covered: no word of the phrase is on the page until its button is used.
+  const cover = await screen.findByRole("button", { name: COVER, description: REMINDER }, { timeout: 10_000 });
   expect(currentStep()).toBe("Recovery phrase");
+  expect(card()?.contains(cover)).toBe(true);
+  expect(document.querySelector(".phrase-card .phrase-card-head")?.textContent).toBe("24 WORDS");
+  expect(shownWords()).toEqual([]);
+  expect(wordsOnPage(card()!, phrase.split(" "))).toEqual([]);
+  expect(screen.queryByRole("list", { name: "Recovery phrase" })).toBeNull();
+  fireEvent.click(cover);
+  expect(shownWords()).toEqual(phrase.split(" "));
+  // Control for the check above: it finds every word once they show.
+  expect(wordsOnPage(card()!, phrase.split(" "))).toEqual(phrase.split(" "));
+  expect(document.activeElement).toBe(screen.getByRole("list", { name: "Recovery phrase" }));
+  expect(screen.queryByRole("button", { name: COVER })).toBeNull();
   const intro = document.querySelector(".flow-panel.is-current .flow-intro")!;
   expect(visibleText(intro)).toBe("This is your wallet's recovery phrase. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it.");
   expect(document.querySelector(".phrase-card .phrase-card-head")?.textContent).toBe("24 WORDS");
@@ -158,6 +186,45 @@ test("Back takes every word off the page at once, the step that folds away inclu
   expect(foldingStep()?.textContent).not.toContain(HIDDEN);
   expect(currentStep()).toBe("Password");
   expect((await passwordField()).value).toBe("");
+});
+
+test("Back while the words are covered leaves no card in the step that folds away", async () => {
+  render(view());
+  await covered();
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  expect(foldingStep()).not.toBeNull();
+  expect(document.querySelector(".phrase-card")).toBeNull();
+  expect(screen.queryByRole("button", { name: COVER })).toBeNull();
+  expect(shownWords()).toEqual([]);
+  expect(currentStep()).toBe("Password");
+});
+
+/** The page's markup, with React's `useId` values numbered in the order they appear. */
+function markup(): string {
+  const ids = new Map<string, string>();
+  return document.body.innerHTML.replace(/_[rR]_[0-9a-zA-Z]+_/g, id => {
+    if (!ids.has(id)) ids.set(id, `id-${ids.size}`);
+    return ids.get(id)!;
+  });
+}
+
+test("covered, the page is the same whatever the phrase: nothing of the words is on it", async () => {
+  const pages: { covered: string; shown: string }[] = [];
+  for (const [shown, text] of [[wallet, keystore], [otherWallet, otherKeystore]] as const) {
+    stores.load.mockResolvedValue(text);
+    render(view(undefined, shown));
+    const cover = await covered();
+    // The password step that folds away is gone, so both pages are taken at rest.
+    await waitFor(() => expect(foldingStep()).toBeNull());
+    const coveredPage = markup();
+    fireEvent.click(cover);
+    expect(shownWords()).toHaveLength(24);
+    pages.push({ covered: coveredPage, shown: markup() });
+    cleanup();
+  }
+  expect(pages[1].covered).toBe(pages[0].covered);
+  // Control: with the words shown, the two pages differ.
+  expect(pages[1].shown).not.toBe(pages[0].shown);
 });
 
 test("the folded step and the progress button go back the same way", async () => {
@@ -210,6 +277,52 @@ test.each([
   }
   expect(seen).toEqual([0]);
   expect(screen.getByRole("status").textContent).toBe(HIDDEN);
+});
+
+// While the card is covered no word is on the page, so these look for the card itself.
+test("a lock while the words are still covered takes the card off the page before it returns", async () => {
+  render(view());
+  await covered();
+  const seen: boolean[] = [];
+  const stop = subscribeLocks(() => seen.push(document.querySelector(".phrase-card") !== null));
+  try { act(() => lockAll()); } finally { stop(); }
+  expect(seen).toEqual([false]);
+  expect(screen.getByRole("status").textContent).toBe(HIDDEN);
+  expect(screen.queryByRole("button", { name: COVER })).toBeNull();
+});
+
+test.each([
+  ["a window blur", () => window, "blur"],
+  ["a print", () => window, "beforeprint"],
+  ["a hidden window", () => document, "visibilitychange"],
+] as const)("%s while the words are still covered takes the card off the page before its listener returns", async (_name, target, type) => {
+  render(view());
+  await covered();
+  const seen: boolean[] = [];
+  const probe = () => seen.push(document.querySelector(".phrase-card") !== null);
+  target().addEventListener(type, probe);
+  if (type === "visibilitychange") Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+  try {
+    act(() => { target().dispatchEvent(new Event(type)); });
+  } finally {
+    target().removeEventListener(type, probe);
+    Reflect.deleteProperty(document, "visibilityState");
+  }
+  expect(seen).toEqual([false]);
+  expect(screen.getByRole("status").textContent).toBe(HIDDEN);
+  expect(screen.queryByRole("button", { name: COVER })).toBeNull();
+});
+
+test("after a hide, the password shows the card covered again", async () => {
+  render(view());
+  await reveal();
+  act(() => { window.dispatchEvent(new Event("blur")); });
+  expect(shownWords()).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: "Enter the password again" }));
+  await covered();
+  expect(shownWords()).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: COVER }));
+  expect(shownWords()).toEqual(phrase.split(" "));
 });
 
 test("a field's blur, a window focus and a visible window hide nothing", async () => {
@@ -317,6 +430,7 @@ test("a second submit while the first waits starts no second key derivation", as
   fireEvent.change(await passwordField(), { target: { value: PASSWORD } });
   fireEvent.submit(document.querySelector("form")!);
   painted();
+  fireEvent.click(await screen.findByRole("button", { name: COVER }, { timeout: 10_000 }));
   await waitFor(() => expect(shownWords()).toHaveLength(24), { timeout: 10_000 });
   await settle();
   expect(opened.started).toBe(1);
@@ -327,7 +441,11 @@ test("offers no copy of the words and writes nothing to the clipboard; copying i
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   try {
     render(view());
-    await reveal();
+    const cover = await covered();
+    // Covered, no word is on the page, and copy does its default.
+    expect(fireEvent.copy(document)).toBe(true);
+    fireEvent.click(cover);
+    expect(shownWords()).toHaveLength(24);
     expect(screen.queryByRole("button", { name: /copy/i })).toBeNull();
     expect(screen.queryByText(/clipboard/i)).toBeNull();
     expect(fireEvent.copy(document)).toBe(false);
@@ -456,4 +574,22 @@ test("a hide that takes the focused link or its open dialog with the words leave
   act(() => { window.dispatchEvent(new Event("blur")); });
   expect(shownWords()).toEqual([]);
   expect(document.activeElement).toBe(done);
+});
+
+test("a hide that takes the focused button of the covered card leaves focus on the step's button", async () => {
+  render(view());
+  const cover = await covered();
+  cover.focus();
+  expect(document.activeElement).toBe(cover);
+  act(() => { window.dispatchEvent(new Event("blur")); });
+  expect(cover.isConnected).toBe(false);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Enter the password again" }));
+
+  // A lock while it has focus.
+  fireEvent.click(screen.getByRole("button", { name: "Enter the password again" }));
+  const again = await covered();
+  again.focus();
+  act(() => lockAll());
+  expect(again.isConnected).toBe(false);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Enter the password again" }));
 });

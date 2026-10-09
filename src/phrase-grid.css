@@ -1,4 +1,4 @@
-/* The card and grid that show a recovery phrase's words in order (PhraseGrid.tsx). */
+/* The card that shows a recovery phrase (PhraseCard.tsx): its words in order (PhraseGrid.tsx), and the cover that stands in for them until its button is used. */
 .phrase-card { margin-top: 6px; padding: 20px; border: 1px solid var(--border); border-radius: var(--ir-radius-card); background: var(--surface-high); }
 .phrase-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
 .phrase-grid-frame { container-type: inline-size; }
@@ -8,7 +8,17 @@
 .phrase-word { min-width: 0; white-space: nowrap; color: var(--text); font: 500 13px/1.2 var(--mono); }
 /* Shown words are written down, never selected, copied or printed (phraseGuard.ts). */
 .phrase-word { -webkit-user-select: none; user-select: none; }
-@media print { .phrase-grid { visibility: hidden; } }
+/* Print leaves out the whole card, its cover included, and the grid wherever it is. */
+@media print { .phrase-grid, .phrase-card, .phrase-cover { visibility: hidden; } }
+
+/* The cover: a placeholder of one fixed width for each word, drawn with a border so it stays in forced colors, and the button over all of them. */
+.phrase-cover { position: relative; }
+.phrase-placeholder { display: inline-block; width: 64px; max-width: 100%; height: 8px; vertical-align: middle; border: 4px solid var(--faint); border-radius: 4px; opacity: .5; filter: blur(2px); -webkit-user-select: none; user-select: none; }
+.phrase-cover-button { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; align-items: center; justify-content: center; padding: 0 0 28px; border: 0; border-radius: 12px; background: transparent; color: var(--text); }
+.phrase-cover-label { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 17px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface-high); box-shadow: var(--shadow); font-size: 13px; font-weight: 600; line-height: 1.2; }
+.phrase-cover-button:hover .phrase-cover-label { border-color: var(--accent-border); background: var(--surface-hover); }
+/* The reminder under the label; a click on it reaches the button below. */
+.phrase-cover-note { position: absolute; top: 50%; right: 0; left: 0; margin: 16px 0 0; padding: 0 12px; color: var(--muted); font-size: 12px; line-height: 1.5; text-align: center; pointer-events: none; }
 
 @container (max-width: 500px) {
   .phrase-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(8, auto); }

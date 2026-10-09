@@ -8,7 +8,7 @@ import { loadKeystore } from "./keystores";
 import { afterPaint } from "./afterPaint";
 import { errorText, offlineProfile, type NetworkSetting } from "./network";
 import { useOnLock } from "./onLock";
-import { PhraseGrid } from "./PhraseGrid";
+import { PhraseCard } from "./PhraseCard";
 import { RecoveryPhraseLink } from "./RecoveryPhraseDialog";
 import type { WalletReference } from "./storage";
 import "./wallet-flows.css";
@@ -28,7 +28,8 @@ function unattended(): boolean {
  * the signing flow reads it (TransactionFlow.tsx). The password is read once at submit and the field
  * cleared at once; React state never holds it. It is asked every time: an open key gives no way to
  * the phrase, and showing the words opens no key (keys.ts, `keystorePhrase`). The words live in this
- * component's state only, offered for no copy (PhraseGrid.tsx), and are dropped on Back, exit and
+ * component's state only; the card puts them on the page only once its button is used, and offers
+ * them for no copy (PhraseCard.tsx). Covered or shown, they are dropped on Back, exit and
  * unmount, on any lock (keys.ts, `subscribeLocks`), and when the window loses focus, is hidden or
  * prints. Those listeners live as long as the flow, so a focus change that waited behind the key
  * derivation is still heard; a submit after which focus was lost shows the hidden state. The
@@ -145,7 +146,7 @@ export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profile
     </form> : returning ? null : <div className="flow-form">
       {words ? <>
         <p className="flow-intro">This is your wallet's <RecoveryPhraseLink variant="keystore" />. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it.</p>
-        <div className="phrase-card"><div className="phrase-card-head"><span className="eyebrow">{words.length} WORDS</span></div><PhraseGrid words={words} /></div>
+        <PhraseCard words={words} />
         <p className="flow-note">The words hide when you go back, when the wallets lock, when you switch to another window or when printing starts. Showing them again asks for the password.</p>
       </> : <p className="flow-note" role="status">Hidden because this window lost focus or was hidden, printing started, or the wallets locked. Enter the password to show the words again.</p>}
       <div className="flow-actions"><button ref={stepButton} type="button" className="button button-ghost" onClick={back}><ArrowLeft size={16} /> {words ? "Back" : "Enter the password again"}</button><button type="button" className="button button-primary" onClick={onExit}>Done <Check size={16} /></button></div>
