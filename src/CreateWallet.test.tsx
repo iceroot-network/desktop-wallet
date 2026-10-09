@@ -270,6 +270,42 @@ test("the backup step offers no copy of the phrase and no clipboard control, and
   } finally { Reflect.deleteProperty(navigator, "clipboard"); }
 });
 
+/** Whether each way of carrying shown words off the screen does its default on `target`: false when it is cancelled. */
+function carried(target: Element) {
+  return {
+    copy: fireEvent.copy(target), cut: fireEvent.cut(target), menu: fireEvent.contextMenu(target), drag: fireEvent.dragStart(target),
+    save: fireEvent.keyDown(target, { key: "s", code: "KeyS", ctrlKey: true }),
+    print: fireEvent.keyDown(target, { key: "p", code: "KeyP", ctrlKey: true }),
+    saveOnMac: fireEvent.keyDown(target, { key: "s", code: "KeyS", metaKey: true }),
+  };
+}
+const CANCELLED = { copy: false, cut: false, menu: false, drag: false, save: false, print: false, saveOnMac: false };
+const DONE = { copy: true, cut: true, menu: true, drag: true, save: true, print: true, saveOnMac: true };
+
+test("while the words show, copy, cut, the menu, a drag and the save and print keys are cancelled, and only then", async () => {
+  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+  const words = await backupWords();
+  expect(carried(document.querySelector(".phrase-word")!)).toEqual(CANCELLED);
+  // Other shortcuts and plain typing do their default.
+  expect(fireEvent.keyDown(document.body, { key: "a", code: "KeyA", ctrlKey: true })).toBe(true);
+  expect(fireEvent.keyDown(document.body, { key: "s", code: "KeyS" })).toBe(true);
+
+  // The Verify step's own guard: its blurred words and its word bank, once the Backup pane is gone
+  // (looked up in the whole document, since the pane that folds away is hidden from roles).
+  confirmBackup();
+  const bank = await screen.findByRole("group", { name: "Word bank" });
+  await vi.waitFor(() => expect(document.querySelector("[aria-label='Recovery phrase']")).toBeNull(), { timeout: 1_000 });
+  expect(carried(bank)).toEqual(CANCELLED);
+  expect(carried(document.querySelector(".verify-blurred")!)).toEqual(CANCELLED);
+
+  // On the Password step, once the Verify pane is gone, nothing is cancelled any more.
+  verifyWords(words);
+  await screen.findByRole("heading", { name: "Set a password" });
+  await vi.waitFor(() => expect(document.querySelector(".phrase-word")).toBeNull(), { timeout: 1_000 });
+  expect(screen.queryByRole("group", { name: "Word bank" })).toBeNull();
+  expect(carried(screen.getByLabelText(/^Password/, { selector: "input" }))).toEqual(DONE);
+});
+
 test("after Back from the password step, returning finds empty fields and Create wallet disabled", async () => {
   const onFinish = vi.fn<Finish>(async () => {});
   render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={onFinish} onExit={() => {}} />);

@@ -6,6 +6,9 @@
 .phrase-grid li { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); }
 .phrase-index { flex: none; min-width: 16px; color: var(--faint); font: 500 10px/1 var(--mono); text-align: right; }
 .phrase-word { min-width: 0; white-space: nowrap; color: var(--text); font: 500 13px/1.2 var(--mono); }
+/* Shown words are written down, never selected, copied or printed (phraseGuard.ts). */
+.phrase-word { -webkit-user-select: none; user-select: none; }
+@media print { .phrase-grid { visibility: hidden; } }
 
 @container (max-width: 500px) {
   .phrase-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(8, auto); }

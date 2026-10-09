@@ -12,6 +12,7 @@ import { placementsComplete, placementsCorrect, verifyChallenge } from "./phrase
 import type { Placements, VerifyChallenge } from "./phraseCheck";
 import { RecoveryPhraseLink } from "./RecoveryPhraseDialog";
 import { PhraseGrid } from "./PhraseGrid";
+import { PhraseGuard } from "./phraseGuard";
 import type { WalletReference } from "./storage";
 import "./create-wallet.css";
 
@@ -174,6 +175,7 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
           <div className="profile-flow-actions"><button className="button button-ghost" onClick={onExit}><ArrowLeft size={16} /> Back</button><button className="button button-primary" disabled={!phraseReady} onClick={() => changeStep(1)}>I’ve written it down <ArrowRight size={16} /></button></div>
         </>}
         {step === 1 && <>
+          <PhraseGuard />
           <h2>Verify recovery phrase</h2>
           <p className="profile-flow-lead">Select the missing words in the correct order. Blurred slots are already filled; tap a placed word to return it to the bank.</p>
           <div className="phrase-grid-frame"><ol className="phrase-grid">{words.map((word, index) => {
