@@ -46,6 +46,8 @@ export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profile
   // folds away keeps neither the words nor the hidden state, which tells of a trigger that did not run.
   const [returning, setReturning] = useState(false);
   const passwordField = useRef<HTMLInputElement>(null);
+  // The Recovery phrase step's first button: Back, or "Enter the password again" once the words hid.
+  const stepButton = useRef<HTMLButtonElement>(null);
   // Set at once, not at the next render as `busy` is: a second submit starts no second key derivation.
   const working = useRef(false);
   // True from the first effect until unmount: a step that waited while the flow closed stops.
@@ -75,6 +77,14 @@ export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profile
       document.removeEventListener("visibilitychange", hidden);
     };
   }, []);
+  // A hide in place can take the focused element away with the words: the intro's link, or the
+  // dialog it opened. Focus then moves to the step's button instead of falling back to the page. A
+  // passive effect, so it runs after the dialog's own cleanup has taken `inert` off the page.
+  useEffect(() => {
+    if (step !== 1 || words || returning) return;
+    const focused = document.activeElement;
+    if (!focused || focused === document.body || !focused.isConnected) stepButton.current?.focus();
+  }, [step, words, returning]);
   useEffect(() => {
     let cancelled = false;
     loadKeystore(profileId, wallet.id).then(
@@ -138,7 +148,7 @@ export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profile
         <div className="phrase-card"><div className="phrase-card-head"><span className="eyebrow">{words.length} WORDS</span></div><PhraseGrid words={words} /></div>
         <p className="flow-note">The words hide when you go back, when the wallets lock, when you switch to another window or when printing starts. Showing them again asks for the password.</p>
       </> : <p className="flow-note" role="status">Hidden because this window lost focus or was hidden, printing started, or the wallets locked. Enter the password to show the words again.</p>}
-      <div className="flow-actions"><button type="button" className="button button-ghost" onClick={back}><ArrowLeft size={16} /> {words ? "Back" : "Enter the password again"}</button><button type="button" className="button button-primary" onClick={onExit}>Done <Check size={16} /></button></div>
+      <div className="flow-actions"><button ref={stepButton} type="button" className="button button-ghost" onClick={back}><ArrowLeft size={16} /> {words ? "Back" : "Enter the password again"}</button><button type="button" className="button button-primary" onClick={onExit}>Done <Check size={16} /></button></div>
     </div>}
   </Flow>;
 }

@@ -419,3 +419,41 @@ test("the intro's recovery phrase link names what it opens and opens the keystor
   const dialog = screen.getByRole("dialog", { name: "What is a recovery phrase?" });
   expect(within(dialog).getByText(/^The password you set in the Password step only unlocks/)).toBeTruthy();
 });
+
+test("a hide that takes the focused link or its open dialog with the words leaves focus on the step's button", async () => {
+  render(view());
+  await reveal();
+  const link = () => within(document.querySelector(".flow-panel.is-current .flow-intro") as HTMLElement).getByRole("button", { name: "recovery phrase, what is a recovery phrase?" });
+  fireEvent.click(link());
+  const dialog = screen.getByRole("dialog", { name: "What is a recovery phrase?" });
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  // What was inert around each element as it took focus: a browser focuses nothing inside an inert
+  // subtree, which jsdom does not model, so the dialog's `inert` must be gone by then.
+  const inertAround: (Element | null)[] = [];
+  const record = (event: Event) => inertAround.push((event.target as Element).closest("[inert]"));
+  document.addEventListener("focus", record, true);
+  try {
+    act(() => { window.dispatchEvent(new Event("blur")); });
+  } finally { document.removeEventListener("focus", record, true); }
+  expect(inertAround).toEqual([null]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Enter the password again" }));
+
+  // A lock while the link itself has focus.
+  fireEvent.click(screen.getByRole("button", { name: "Enter the password again" }));
+  await reveal();
+  link().focus();
+  expect(document.activeElement).toBe(link());
+  act(() => lockAll());
+  expect(shownWords()).toEqual([]);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Enter the password again" }));
+
+  // Control: focus that stays on the page stays where it was.
+  fireEvent.click(screen.getByRole("button", { name: "Enter the password again" }));
+  await reveal();
+  const done = screen.getByRole("button", { name: "Done" });
+  done.focus();
+  act(() => { window.dispatchEvent(new Event("blur")); });
+  expect(shownWords()).toEqual([]);
+  expect(document.activeElement).toBe(done);
+});
