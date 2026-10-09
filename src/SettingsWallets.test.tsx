@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
+import type { ComponentProps, ReactNode } from "react";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { SettingsWallets, settingsLines } from "./SettingsWallets";
 import type { WalletReference } from "./storage";
@@ -33,12 +34,21 @@ const FIXTURE: WalletReference[] = [
   tracked("T2"),
 ];
 
-/** Renders the section with `selectedId` in use, inside the elements Settings places it in. */
-function renderList(wallets: WalletReference[] = FIXTURE, selectedId: string | null = "B0", onChoose = vi.fn()) {
-  const view = render(<div className="app-shell"><main className="content" data-page="settings"><div className="page-frame"><div className="settings-grid">
-    <SettingsWallets wallets={wallets} selectedId={selectedId} onChoose={onChoose} />
-  </div></div></main></div>);
-  return { ...view, onChoose, section: screen.getByRole("region", { name: "Wallets" }) };
+type ListProps = ComponentProps<typeof SettingsWallets>;
+
+/** The section's props: every callback a mock, no network read yet (`readIds` null) and Send available, then `props`. */
+function listProps(wallets: WalletReference[], selectedId: string | null, props: Partial<ListProps> = {}): ListProps {
+  return { wallets, selectedId, onChoose: vi.fn(), readIds: null, sendable: true, onReceive: vi.fn(), onSend: vi.fn(), ...props };
+}
+
+/** `section` inside the elements Settings places it in. */
+const inSettings = (section: ReactNode) => <div className="app-shell"><main className="content" data-page="settings"><div className="page-frame"><div className="settings-grid">{section}</div></div></main></div>;
+
+/** Renders the section with `selectedId` in use, and returns its callbacks' mocks unless `props` gives its own. */
+function renderList(wallets: WalletReference[] = FIXTURE, selectedId: string | null = "B0", props: Partial<ListProps> = {}) {
+  const callbacks = { onChoose: vi.fn<(id: string) => void>(), onReceive: vi.fn<(id: string) => void>(), onSend: vi.fn<(id: string) => void>() };
+  const view = render(inSettings(<SettingsWallets {...listProps(wallets, selectedId, { ...callbacks, ...props })} />));
+  return { ...view, ...callbacks, section: screen.getByRole("region", { name: "Wallets" }) };
 }
 
 /** A line's element (the heading's line container) for the wallet named `name`. */
@@ -158,17 +168,72 @@ test("Use and Track choose their own line's wallet, nested ones included", () =>
 });
 
 test("once the chosen wallet is in use, focus moves to its heading; a refused choice leaves focus where it is", () => {
-  const onChoose = vi.fn();
-  const { rerender } = renderList(FIXTURE, "B0", onChoose);
+  const { rerender, onChoose } = renderList(FIXTURE, "B0");
   const use = screen.getByRole("button", { name: "Use, A1" });
   use.focus();
   fireEvent.click(use);
   // Refused: the selection stays, so the button stays and keeps focus.
   expect(document.activeElement).toBe(use);
-  rerender(<div className="app-shell"><main className="content" data-page="settings"><div className="page-frame"><div className="settings-grid">
-    <SettingsWallets wallets={FIXTURE} selectedId="A1" onChoose={onChoose} />
-  </div></div></main></div>);
+  rerender(inSettings(<SettingsWallets {...listProps(FIXTURE, "A1", { onChoose })} />));
   expect(document.activeElement).toBe(screen.getByRole("heading", { level: 4, name: "A1, In use" }));
+});
+
+const RECEIVE_OTHER = "Makes it the wallet in use, then opens Receive for it.";
+const RECEIVE_IN_USE = "Opens Receive for this wallet.";
+const SEND_OTHER = "Makes it the wallet in use, then prepares a transfer from it. Nothing is sent before you confirm.";
+const SEND_IN_USE = "Prepares a transfer from this wallet. Nothing is sent before you confirm.";
+const PHRASE_LINES = ["G5", "G7", "B0", "A0", "A1", "A2", "I3", "O3"];
+
+/** The visible labels of a line's buttons and status, in order. */
+const labels = (name: string) => [...lineOf(name).querySelectorAll(".settings-wallets-actions > li")].map(item => item.querySelector("button")?.textContent ?? item.textContent);
+
+test("every recovery-phrase line offers Receive and Send after Use, and tracked and preview lines offer neither", () => {
+  renderList(FIXTURE, "B0");
+  for (const name of PHRASE_LINES) expect(labels(name).slice(0, 3), name).toEqual([name === "B0" ? "In use" : "Use", "Receive", "Send"]);
+  for (const name of ["T", "T2", "P"]) {
+    expect(within(lineOf(name)).queryByRole("button", { name: /^(Receive|Send)/ }), name).toBeNull();
+  }
+  const receive = screen.getByRole("button", { name: "Receive, A0" });
+  const send = screen.getByRole("button", { name: "Send, A0" });
+  expect(receive.querySelector("svg")?.classList.contains("lucide-arrow-down-left")).toBe(true);
+  expect(send.querySelector("svg")?.classList.contains("lucide-arrow-up-right")).toBe(true);
+  expect(receive.hasAttribute("title") || send.hasAttribute("title")).toBe(false);
+});
+
+test("Receive and Send act on their own line's wallet, nested ones included", () => {
+  const { onReceive, onSend } = renderList(FIXTURE, "B0");
+  fireEvent.click(screen.getByRole("button", { name: "Receive, A1" }));
+  fireEvent.click(screen.getByRole("button", { name: "Send, G7" }));
+  fireEvent.click(screen.getByRole("button", { name: "Send, B0" }));
+  expect(onReceive.mock.calls).toEqual([["A1"]]);
+  expect(onSend.mock.calls).toEqual([["G7"], ["B0"]]);
+});
+
+test("the descriptions of Receive and Send say whether the line becomes the one in use", () => {
+  renderList(FIXTURE, "B0");
+  expect(screen.getByRole("button", { name: "Receive, B0", description: RECEIVE_IN_USE })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Send, B0", description: SEND_IN_USE })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Receive, A1", description: RECEIVE_OTHER })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Send, A1", description: SEND_OTHER })).toBeTruthy();
+});
+
+test("once read from the network, Receive shows only on the lines the last read returned", () => {
+  renderList(FIXTURE, "B0", { readIds: new Set(["A0", "A1", "T"]) });
+  expect(PHRASE_LINES.filter(name => within(lineOf(name)).queryByRole("button", { name: `Receive, ${name}` }))).toEqual(["A0", "A1"]);
+  expect(within(lineOf("T")).queryByRole("button", { name: /^Receive/ })).toBeNull();
+  cleanup();
+  renderList(FIXTURE, "B0", { readIds: new Set() });
+  expect(screen.queryAllByRole("button", { name: /^Receive,/ })).toEqual([]);
+  // Control: before any read, every recovery-phrase line offers it.
+  cleanup();
+  renderList(FIXTURE, "B0", { readIds: null });
+  expect(screen.getAllByRole("button", { name: /^Receive,/ })).toHaveLength(PHRASE_LINES.length);
+});
+
+test("Send shows only while a transfer can be prepared", () => {
+  renderList(FIXTURE, "B0", { sendable: false });
+  expect(screen.queryAllByRole("button", { name: /^Send,/ })).toEqual([]);
+  expect(screen.getAllByRole("button", { name: /^Receive,/ })).toHaveLength(PHRASE_LINES.length);
 });
 
 test("no line shows an address", () => {
@@ -185,7 +250,7 @@ test("no line shows an address", () => {
 });
 
 test("no section while the profile holds no wallet", () => {
-  render(<SettingsWallets wallets={[]} selectedId={null} onChoose={vi.fn()} />);
+  render(<SettingsWallets {...listProps([], null)} />);
   expect(screen.queryByRole("region", { name: "Wallets" })).toBeNull();
 });
 

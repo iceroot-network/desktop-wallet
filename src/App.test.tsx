@@ -2977,3 +2977,148 @@ test("the Wallets section shows no address or balance, in privacy mode or not", 
     cleanup();
   }
 });
+
+/** Send's From line: the name of the wallet it sends from. */
+const sendFromName = () => screen.getByText("From", { selector: ".field > span" }).nextElementSibling?.querySelector("strong")?.textContent;
+/** The review's From line: the full address that signs. */
+const reviewFrom = () => screen.getByText("From", { selector: "dt" }).nextElementSibling?.querySelector("code")?.textContent;
+
+/** On Send's details: a transfer of 1 to a recorded address, then its review. */
+async function reviewSettingsTransfer() {
+  fireEvent.change(await screen.findByLabelText("Recipient address"), { target: { value: recordedAddresses()[0] } });
+  fireEvent.change(screen.getByLabelText(/^Amount in /), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByText("From", { selector: "dt" });
+}
+
+/** Opens Settings again from the sidebar and returns its Wallets section. */
+async function backToSettings() {
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  return within(await screen.findByRole("region", { name: "Wallets" }));
+}
+
+test("Send on a line makes it the wallet in use and prepares the transfer from it, whose review signs from its full address", async () => {
+  const wallets = loadSettingsProfile();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  const list = await openSettings();
+  fireEvent.click(await list.findByRole("button", { name: "Send, Spare" }));
+  await screen.findByLabelText("Recipient address");
+  expect(sendFromName()).toBe("Spare");
+  await reviewSettingsTransfer();
+  expect(reviewFrom()).toBe(wallets[1].address);
+  await vi.waitFor(() => expect(savedSelection("spare")).toBe(true));
+});
+
+test("Send on a nested line prepares the transfer from that address, not from its phrase's index-0 wallet", async () => {
+  loadSettingsProfile([mainNested()]);
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  const list = await openSettings();
+  fireEvent.click(await list.findByRole("button", { name: "Send, Main 1" }));
+  await screen.findByLabelText("Recipient address");
+  expect(sendFromName()).toBe("Main 1");
+  await reviewSettingsTransfer();
+  expect(reviewFrom()).toBe(keyOf(mainPhrase(), 1).address);
+  expect(reviewFrom()).not.toBe(keyOf(mainPhrase(), 0).address);
+});
+
+test("Receive on a line shows that wallet's name and full address, a nested one's own, and never on a tracked line", async () => {
+  const wallets = loadSettingsProfile([mainNested()]);
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  let list = await openSettings();
+  expect(list.getByRole("button", { name: "Receive, Main", description: "Opens Receive for this wallet." })).toBeTruthy();
+  expect(await list.findByRole("button", { name: "Send, Main", description: "Prepares a transfer from this wallet. Nothing is sent before you confirm." })).toBeTruthy();
+  fireEvent.click(await list.findByRole("button", { name: "Receive, Spare", description: "Makes it the wallet in use, then opens Receive for it." }));
+  let card = (await screen.findByRole("button", { name: "Copy address" })).closest<HTMLElement>(".receive-card")!;
+  expect(within(card).getByText("Spare", { selector: "strong" })).toBeTruthy();
+  expect(card.querySelector("code")?.textContent).toBe(wallets[1].address);
+
+  list = await backToSettings();
+  expect(list.queryByRole("button", { name: /^(Receive|Send), Watched$/ })).toBeNull();
+  fireEvent.click(await list.findByRole("button", { name: "Receive, Main 1" }));
+  card = (await screen.findByRole("button", { name: "Copy address" })).closest<HTMLElement>(".receive-card")!;
+  expect(within(card).getByText("Main 1", { selector: "strong" })).toBeTruthy();
+  expect(card.querySelector("code")?.textContent).toBe(keyOf(mainPhrase(), 1).address);
+});
+
+test("while connected, a line whose address the network cannot read offers no Receive", async () => {
+  const [recorded] = recordedAddresses();
+  loadSettingsProfile([{ id: "odd", name: "Odd", kind: "phrase", address: recorded + recorded.slice(0, 12), index: 0, createdAt: "2026-01-01" }]);
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  const list = await openSettings();
+  // Control: a line the read returned offers it.
+  await list.findByRole("button", { name: "Receive, Spare" });
+  expect(list.getByRole("heading", { level: 3, name: "Odd" })).toBeTruthy();
+  expect(list.queryByRole("button", { name: "Receive, Odd" })).toBeNull();
+});
+
+test("while connected, a wallet the last read did not return offers Receive only once the next read answers", async () => {
+  loadSettingsProfile();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  let list = await openSettings();
+  await list.findByRole("button", { name: "Receive, Spare" });
+  const phrase = Mnemonic.generate();
+  const added = keyOf(phrase, 0).address;
+  // The read that follows the new wallet waits for its account.
+  let answer: (() => void) | undefined;
+  const get = net.accounts.get.bind(net.accounts);
+  vi.spyOn(net.accounts, "get").mockImplementation(async (address, ...rest) => {
+    if (address === added) await new Promise<void>(resolve => { answer = resolve; });
+    return get(address, ...rest);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: /Add wallet/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Import a wallet/ }));
+  fireEvent.change(await screen.findByLabelText(/^Wallet name/), { target: { value: "Imported" } });
+  fireEvent.change(screen.getByLabelText(/^Recovery phrase/, { selector: "textarea" }), { target: { value: phrase } });
+  fireEvent.click(screen.getByRole("button", { name: /Save wallet/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /Done/ }));
+  list = within(await screen.findByRole("region", { name: "Wallets" }));
+  expect(list.getByRole("heading", { level: 3, name: "Imported, In use" })).toBeTruthy();
+  await vi.waitFor(() => expect(answer).toBeDefined());
+  expect(list.queryByRole("button", { name: "Receive, Imported" })).toBeNull();
+  answer!();
+  fireEvent.click(await list.findByRole("button", { name: "Receive, Imported" }));
+  const card = (await screen.findByRole("button", { name: "Copy address" })).closest<HTMLElement>(".receive-card")!;
+  expect(within(card).getByText("Imported", { selector: "strong" })).toBeTruthy();
+  expect(card.querySelector("code")?.textContent).toBe(added);
+  lockAll();
+});
+
+test("offline, no line offers Send, and Receive opens the page that shows no address", async () => {
+  const wallets = loadSettingsProfile();
+  mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
+  const list = await openSettings();
+  await screen.findByRole("button", { name: /^Connection status: ?Offline$/ });
+  expect(list.queryAllByRole("button", { name: /^Send,/ })).toEqual([]);
+  fireEvent.click(list.getByRole("button", { name: "Receive, Spare" }));
+  await screen.findByText("Receive address unavailable");
+  for (const wallet of wallets) expect(screen.queryByText(wallet.address)).toBeNull();
+  cleanup();
+  // Control: connected, the same lines offer Send.
+  loadSettingsProfile();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  const connected = await openSettings();
+  expect(await connected.findByRole("button", { name: "Send, Spare" })).toBeTruthy();
+  expect(connected.getByRole("button", { name: "Send, Main" })).toBeTruthy();
+  expect(connected.queryByRole("button", { name: /^Send, Watched/ })).toBeNull();
+});
+
+test("while the identity pinned on first contact is being saved, Receive and Use on a line change nothing and open nothing", async () => {
+  loadSettingsProfile();
+  let answer!: () => void;
+  mocks.open.mockReturnValue(new Promise(resolve => { answer = () => resolve({ net, nethash: net.chain.nethash }); }));
+  let finishPin: (() => void) | undefined;
+  mocks.save.mockImplementation(state => !finishPin && state.userProfiles[0].network.nethash ? new Promise<void>(resolve => { finishPin = resolve; }) : Promise.resolve());
+  const list = await openSettings();
+  answer();
+  await vi.waitFor(() => expect(finishPin).toBeDefined());
+  fireEvent.click(list.getByRole("button", { name: "Receive, Spare" }));
+  fireEvent.click(list.getByRole("button", { name: "Use, Spare" }));
+  expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeTruthy();
+  expect(screen.queryByText("Receive address unavailable")).toBeNull();
+  finishPin!();
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeTruthy();
+  expect(savedSelection("spare")).toBe(false);
+  expect(list.getByRole("heading", { level: 3, name: "Main, In use" })).toBeTruthy();
+});

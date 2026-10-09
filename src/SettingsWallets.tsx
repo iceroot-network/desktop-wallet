@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef } from "react";
-import { Check, ScanEye } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Check, ScanEye } from "lucide-react";
 import { indexOf, phraseGroups } from "./accounts";
+import { DescribedButton } from "./DescribedButton";
 import type { WalletReference } from "./storage";
 import "./settings-wallets.css";
 
@@ -40,11 +41,28 @@ export function settingsLines(wallets: readonly WalletReference[]): SettingsLine
   ];
 }
 
-type LineActions = {
+export type SettingsWalletsProps = {
+  /** The profile's wallets, in profile order. */
+  readonly wallets: readonly WalletReference[];
   /** The id of the wallet in use, or null. */
   readonly selectedId: string | null;
   /** Makes a wallet the one in use, from its line's Use or Track. */
   readonly onChoose: (id: string) => void;
+  /**
+   * The ids of the wallets the last network read returned, while connected; null while not
+   * connected or before the first read. A recovery-phrase line offers Receive while this is null or
+   * holds its id, so never for a wallet the connected network could not read, or has not read yet.
+   */
+  readonly readIds: ReadonlySet<string> | null;
+  /** Whether a transfer can be prepared now: Send is offered only then. */
+  readonly sendable: boolean;
+  /** Makes a wallet the one in use, then opens Receive for it. */
+  readonly onReceive: (id: string) => void;
+  /** Makes a wallet the one in use, then opens Send from it. */
+  readonly onSend: (id: string) => void;
+};
+
+type LineActions = Omit<SettingsWalletsProps, "wallets"> & {
   /** Keeps each line's heading by wallet id, for focus. */
   readonly headings: Map<string, HTMLHeadingElement>;
 };
@@ -54,7 +72,8 @@ type LineActions = {
  * in-use status read after the name; its kind; and its buttons. The line in use shows the status in
  * place of its first button: "Tracking" on a tracked address, "In use" on any other kind. A
  * recovery-phrase wallet not in use offers Use, and a tracked address Track; a preview entry
- * offers neither. Every button acts on this line's wallet, and none shows an address.
+ * offers neither. A recovery-phrase wallet then offers Receive and Send, as `readIds` and
+ * `sendable` allow. Every button acts on this line's wallet, and none shows an address.
  */
 function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4; actions: LineActions }) {
   const { wallet } = line;
@@ -79,6 +98,10 @@ function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4
             <StatusIcon size={16} aria-hidden="true" />{tracked ? "Track" : "Use"}
           </button>
         </li>}
+      {wallet.kind === "phrase" && (actions.readIds === null || actions.readIds.has(wallet.id)) && <DescribedButton label="Receive" name={`Receive, ${wallet.name}`} icon={ArrowDownLeft}
+        description={inUse ? "Opens Receive for this wallet." : "Makes it the wallet in use, then opens Receive for it."} onClick={() => actions.onReceive(wallet.id)} />}
+      {wallet.kind === "phrase" && actions.sendable && <DescribedButton label="Send" name={`Send, ${wallet.name}`} icon={ArrowUpRight}
+        description={inUse ? "Prepares a transfer from this wallet. Nothing is sent before you confirm." : "Makes it the wallet in use, then prepares a transfer from it. Nothing is sent before you confirm."} onClick={() => actions.onSend(wallet.id)} />}
     </ul>
   </div>;
 }
@@ -89,7 +112,8 @@ function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4
  * Use and Track keep the page and move focus to that line's heading once the wallet is in use.
  * Nothing is shown while the profile holds no wallet.
  */
-export function SettingsWallets({ wallets, selectedId, onChoose }: { wallets: readonly WalletReference[]; selectedId: string | null; onChoose: (id: string) => void }) {
+export function SettingsWallets({ wallets, ...props }: SettingsWalletsProps) {
+  const { selectedId, onChoose } = props;
   const headingId = useId();
   const headings = useRef(new Map<string, HTMLHeadingElement>()).current;
   // The wallet whose Use or Track was pressed: its heading takes focus once it is the one in use.
@@ -100,7 +124,7 @@ export function SettingsWallets({ wallets, selectedId, onChoose }: { wallets: re
     headings.get(selectedId)?.focus();
   }, [selectedId, headings]);
   if (!wallets.length) return null;
-  const actions: LineActions = { selectedId, headings, onChoose: id => { chosen.current = id; onChoose(id); } };
+  const actions: LineActions = { ...props, headings, onChoose: id => { chosen.current = id; onChoose(id); } };
   return <section className="panel settings-panel settings-wallets" aria-labelledby={headingId}>
     <div className="panel-head"><h2 id={headingId} tabIndex={-1}>Wallets</h2></div>
     <p className="settings-copy">Send, Receive, Voting and Account link start from the wallet in use when it comes from a recovery phrase. A tracked address is read only.</p>
