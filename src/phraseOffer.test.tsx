@@ -96,10 +96,11 @@ test("nothing is offered before a read answers", async () => {
   expect(ids(result.current)).toEqual(["main"]);
 });
 
-test("an answer after unmount, or for wallets that changed since, is not applied", async () => {
+test("an answer for wallets that changed since is not applied, through the cleanup that unmount runs too", async () => {
+  // React itself drops a state update made after unmount, so only a change can show this cleanup at work.
   const first = pending();
   stores.load.mockReturnValueOnce(first.promise);
-  const { result, rerender, unmount } = renderHook(({ wallets }) => usePhraseOffer("profile", wallets), { initialProps: { wallets: [main] } });
+  const { result, rerender } = renderHook(({ wallets }) => usePhraseOffer("profile", wallets), { initialProps: { wallets: [main] } });
   // The list changes to Spare, then back to Main, whose new read finds no keystore.
   rerender({ wallets: [spare] });
   await settle();
@@ -109,13 +110,6 @@ test("an answer after unmount, or for wallets that changed since, is not applied
   first.answer(KEYSTORE);
   await settle();
   expect(ids(result.current)).toEqual([]);
-  // After unmount, a late answer changes nothing and throws nothing.
-  const late = pending();
-  stores.load.mockReturnValueOnce(late.promise);
-  rerender({ wallets: [phraseWallet("later")] });
-  unmount();
-  late.answer(KEYSTORE);
-  await settle();
 });
 
 test("a change of wallets drops every offer at once, before the new reads answer", async () => {
