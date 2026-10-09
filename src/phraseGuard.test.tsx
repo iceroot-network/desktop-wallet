@@ -58,6 +58,9 @@ test("Ctrl or Cmd with S or P is cancelled by its character or its physical key,
     // A Cyrillic layout: the characters are not Latin, the physical keys are S and P.
     { key: "\u044b", code: "KeyS", ctrlKey: true },
     { key: "\u0437", code: "KeyP", ctrlKey: true },
+    // A Dvorak layout: the characters are S and P, the physical keys are not.
+    { key: "s", code: "Semicolon", ctrlKey: true },
+    { key: "P", code: "KeyR", ctrlKey: true, shiftKey: true },
   ];
   for (const init of cancelled) expect(fireEvent.keyDown(document, init), JSON.stringify(init)).toBe(false);
   const typed = [
