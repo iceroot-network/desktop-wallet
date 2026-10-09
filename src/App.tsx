@@ -24,7 +24,8 @@ import { WalletGovernance } from "./GovernancePage";
 import { WalletVoting } from "./VotingPage";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, isNodeFailure, type NetworkSetting } from "./network";
 import { lockAll, releaseWallet, subscribeReleaseFailures } from "./keys";
-import { keystoresPersist, loadKeystore, removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
+import { removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
+import { usePhraseOffer } from "./phraseOffer";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
 import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
 import { NoWalletOverlay, WalletReminder, activityCopy, assetsCopy, markReminded, overviewCopy, reminderDue, type NoWalletCopy } from "./NoWallet";
@@ -817,20 +818,9 @@ function walletTabLabel(tab: WalletTab, kind: WalletReference["kind"]): string {
 function Wallets({ profileId, data, net, state, selected, onSetup, onSelect, onCopy, onRename, onDelete, onShowPhrase, onNavigate }: { profileId: string; data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; onSetup: (step?: SetupStep) => void; onSelect: (id: string) => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onShowPhrase: (profile: Profile) => void; onNavigate: (page: Page) => void }) {
   const [view, setView] = useState<"list" | "detail">("list");
   const [tab, setTab] = useState<WalletTab>("activity");
-  // The id of the selected phrase wallet when it keeps its recovery phrase in a keystore on this
-  // device, which is read for this check only and not kept: its page then offers to show the phrase
-  // again (ShowPhraseFlow.tsx). Only the desktop app offers it (keystores.ts, `keystoresPersist`). A
-  // keystore that cannot be read offers it too: the flow says why it shows nothing.
-  const [keystoreWallet, setKeystoreWallet] = useState<string | null>(null);
-  const selectedId = selected?.id;
-  const selectedPhrase = selected?.kind === "phrase";
-  useEffect(() => {
-    setKeystoreWallet(null);
-    if (!keystoresPersist() || view !== "detail" || !selectedId || !selectedPhrase) return;
-    let cancelled = false;
-    loadKeystore(profileId, selectedId).then(text => { if (!cancelled && text !== null) setKeystoreWallet(selectedId); }, () => { if (!cancelled) setKeystoreWallet(selectedId); });
-    return () => { cancelled = true; };
-  }, [profileId, selectedId, selectedPhrase, view]);
+  // Whether the selected wallet's page offers to show its recovery phrase again (phraseOffer.ts),
+  // checked for the wallet on screen in the detail view only.
+  const offered = usePhraseOffer(profileId, view === "detail" && selected ? [selected] : []);
   const displayBalance = (id?: string) => {
     if (state.hideBalances) return "••••";
     if (!net || !data) return "Balance unavailable";
@@ -840,7 +830,7 @@ function Wallets({ profileId, data, net, state, selected, onSetup, onSelect, onC
     return wallets.length ? formatAmount(net, wallets.reduce((total, wallet) => total + wallet.balance, 0n)) : "No wallet balance";
   };
   const pageProps = net && data ? { net, data, selectedWalletId: selected?.id ?? "", onSelectWallet: onSelect, hideBalances: state.hideBalances } : null;
-  if (view === "detail" && selected) return <div className="wallet-detail-shell"><div className="wallet-detail-band"><button className="wallet-back" onClick={() => setView("list")}><ArrowLeft size={15} /> My wallets</button><div className="wallet-detail-band-main"><span className="wallet-avatar large">{initials(selected.name)}</span><div><span className="eyebrow">{KIND_LABEL[selected.kind].toUpperCase()}</span><h2>{selected.name}</h2><div className="wallet-band-address">{selected.address ? <><code>{state.hideBalances ? "••••••••••••" : selected.address}</code><button className="icon-button" onClick={() => onCopy(selected.address, "Address reference copied")} aria-label="Copy address reference"><Copy size={15} /></button></> : <span>No address generated</span>}</div><strong>{displayBalance(selected.id)}</strong></div><div className="wallet-band-actions"><span className="wallet-band-status"><span className="tiny-dot" /> Devnet</span>{state.profiles.some(profile => profile.kind === "phrase") && <><button onClick={() => onNavigate("receive")}><ArrowDownLeft size={16} /> Receive</button><button onClick={() => onNavigate("send")}><ArrowUpRight size={16} /> Send</button></>}{keystoreWallet === selected.id && <button onClick={() => onShowPhrase(selected)} title="Show recovery phrase" aria-label="Show recovery phrase"><FileKey size={17} /></button>}<button onClick={() => onRename(selected)} title="Rename wallet" aria-label="Rename wallet"><Settings2 size={17} /></button><button onClick={() => onDelete(selected)} title="Remove wallet" aria-label="Remove wallet"><Trash2 size={17} /></button></div></div></div>
+  if (view === "detail" && selected) return <div className="wallet-detail-shell"><div className="wallet-detail-band"><button className="wallet-back" onClick={() => setView("list")}><ArrowLeft size={15} /> My wallets</button><div className="wallet-detail-band-main"><span className="wallet-avatar large">{initials(selected.name)}</span><div><span className="eyebrow">{KIND_LABEL[selected.kind].toUpperCase()}</span><h2>{selected.name}</h2><div className="wallet-band-address">{selected.address ? <><code>{state.hideBalances ? "••••••••••••" : selected.address}</code><button className="icon-button" onClick={() => onCopy(selected.address, "Address reference copied")} aria-label="Copy address reference"><Copy size={15} /></button></> : <span>No address generated</span>}</div><strong>{displayBalance(selected.id)}</strong></div><div className="wallet-band-actions"><span className="wallet-band-status"><span className="tiny-dot" /> Devnet</span>{state.profiles.some(profile => profile.kind === "phrase") && <><button onClick={() => onNavigate("receive")}><ArrowDownLeft size={16} /> Receive</button><button onClick={() => onNavigate("send")}><ArrowUpRight size={16} /> Send</button></>}{offered.has(selected.id) && <button onClick={() => onShowPhrase(selected)} title="Show recovery phrase" aria-label="Show recovery phrase"><FileKey size={17} /></button>}<button onClick={() => onRename(selected)} title="Rename wallet" aria-label="Rename wallet"><Settings2 size={17} /></button><button onClick={() => onDelete(selected)} title="Remove wallet" aria-label="Remove wallet"><Trash2 size={17} /></button></div></div></div>
     <div className="wallet-detail-body"><div className="wallet-detail-primary"><nav className="wallet-tabs" aria-label="Wallet sections">{(["activity", "governance", "assets"] as const).map(item => <button key={item} aria-pressed={tab === item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{walletTabLabel(item, selected.kind)}</button>)}</nav><div className="wallet-tab-content" key={tab}>{tab === "activity" ? (pageProps ? <WalletActivity {...pageProps} /> : <p>Connect to read history.</p>) : tab === "governance" ? (selected.kind === "phrase"
       ? <div className="wallet-tab-empty"><ListChecks size={23} /><strong>Voting</strong><p>Review your vote and your validator actions.</p><button className="text-link" onClick={() => onNavigate("voting")}>Open Voting <ArrowRight size={14} /></button></div>
       : <div className="wallet-tab-empty"><Vote size={23} /><strong>Validators</strong><p>Review this wallet's vote. A tracked wallet cannot vote.</p><button className="text-link" onClick={() => onNavigate("governance")}>View Validators <ArrowRight size={14} /></button></div>) : pageProps ? <WalletAssets {...pageProps} /> : <p>Connect to read balances.</p>}</div><div className="wallet-detail-meta"><div><span>TYPE</span><strong>{KIND_LABEL[selected.kind]}</strong></div><div><span>CREATED</span><strong>{new Date(selected.createdAt).toLocaleDateString()}</strong></div><div><span>NETWORK</span><strong>Devnet</strong></div></div></div><aside className="wallet-detail-side" aria-label="Your wallets">{state.profiles.map(profile => <button key={profile.id} className={selected.id === profile.id ? "active" : ""} onClick={() => onSelect(profile.id)}><span className="wallet-avatar">{initials(profile.name)}</span><strong>{profile.name}</strong></button>)}<button className="wallet-side-add" onClick={() => onSetup()}><Plus size={18} /> Add wallet</button></aside></div>
