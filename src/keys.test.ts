@@ -122,6 +122,31 @@ test("a failed release is told to its listeners once the lock has finished, and 
   } finally { stop(); stopThrowing(); release.mockRestore(); account.release(); vi.useRealTimers(); }
 });
 
+test("a failed release of one wallet's key, or of the key a reopened wallet replaces, is told once the wallet is forgotten", () => {
+  vi.useFakeTimers();
+  // Whether the wallet still held a key when each listener call came.
+  const held: boolean[] = [];
+  const stop = subscribeReleaseFailures(() => held.push(accountFor("wallet") !== undefined));
+  const old = openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  const failure = new Error("the key could not be wiped");
+  const release = vi.spyOn(old, "release").mockImplementation(() => { throw failure; });
+  try {
+    releaseWallet("wallet");
+    expect(held).toEqual([false]);
+    expect(() => vi.runAllTimers()).toThrow(failure);
+
+    // Opening the wallet again releases the key it replaces first.
+    const again = openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+    const next = vi.spyOn(again, "release").mockImplementation(() => { throw failure; });
+    try {
+      const fresh = openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+      expect(held).toEqual([false, false]);
+      expect(accountFor("wallet")).toBe(fresh);
+      expect(() => vi.runAllTimers()).toThrow(failure);
+    } finally { next.mockRestore(); again.release(); }
+  } finally { stop(); release.mockRestore(); old.release(); vi.useRealTimers(); }
+});
+
 test("a lock listener hears every lock once the keys are released and the count moved on, until it stops", () => {
   const heard: { open: boolean; locks: number }[] = [];
   const stop = subscribeLocks(() => heard.push({ open: anyOpen(), locks: lockCount() }));
@@ -414,6 +439,33 @@ test("another wallet's keystore under the same password is refused by the saved 
   expect(allZero(opened[0].phrase)).toBe(true);
   expect(opened[0].fill.mock.calls).toContainEqual([0]);
   expect(anyOpen()).toBe(false);
+});
+
+test("showing the words tells the listeners when the key that proves the address cannot be released", () => {
+  vi.useFakeTimers();
+  const { phrase, address, keystore } = keystoreWallet();
+  const heard = vi.fn();
+  const stop = subscribeReleaseFailures(heard);
+  const failure = new Error("the key could not be wiped");
+  const fromPhrase = Keys.fromPhrase;
+  const proofs: { release: () => void; restore: () => void }[] = [];
+  const derive = vi.spyOn(Keys, "fromPhrase").mockImplementation((...args: Parameters<typeof Keys.fromPhrase>) => {
+    const account = fromPhrase.apply(Keys, args);
+    const release = account.release.bind(account);
+    const spy = vi.spyOn(account, "release").mockImplementation(() => { throw failure; });
+    proofs.push({ release, restore: () => spy.mockRestore() });
+    return account;
+  });
+  try {
+    expect(keystorePhrase(net, keystore, PASSWORD, { index: 0, address })).toEqual(phrase.split(" "));
+    expect(proofs).toHaveLength(1);
+    expect(heard).toHaveBeenCalledOnce();
+    expect(() => vi.runAllTimers()).toThrow(failure);
+  } finally {
+    stop(); derive.mockRestore();
+    for (const proof of proofs) { proof.restore(); proof.release(); }
+    vi.useRealTimers();
+  }
 });
 
 test("a keystore whose header is not the wallet's preset is refused before it is opened", () => {
