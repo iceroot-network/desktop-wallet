@@ -6,6 +6,16 @@ import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
 import { deriveAccount, lockAll } from "./keys";
 import { defaultNetwork, offlineProfile } from "./network";
 import type { WalletReference } from "./storage";
+import { wordsOnPage } from "./test/phraseOnPage";
+
+// Every phrase `newPhrase` made, in order: for each mount the phrase, then the Verify step's decoys.
+const made = vi.hoisted(() => ({ phrases: [] as string[] }));
+vi.mock("./keys", async original => {
+  const real = await original<typeof import("./keys")>();
+  return { ...real, newPhrase: () => { const phrase = real.newPhrase(); made.phrases.push(phrase); return phrase; } };
+});
+/** The words of the phrase the last mount made (its first call; the second made the decoys). */
+const madeWords = () => made.phrases[made.phrases.length - 2].split(" ");
 
 // The profile the phrase is made for, loaded for real unless a test makes it fail.
 const prepare = vi.hoisted(() => ({ failure: null as Error | null }));
@@ -19,15 +29,35 @@ beforeEach(() => { vi.stubGlobal("matchMedia", () => ({ matches: false, addEvent
 const paint = vi.hoisted(() => ({ hold: null as Promise<void> | null }));
 vi.mock("./afterPaint", () => ({ afterPaint: () => paint.hold ?? Promise.resolve() }));
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); prepare.failure = null; paint.hold = null; });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); prepare.failure = null; paint.hold = null; made.phrases = []; });
 
 const PASSWORD = "correct horse battery";
 type Finish = (wallet: WalletReference, keystore: string) => Promise<void>;
+const COVER = "Reveal recovery phrase";
+const REMINDER = "Make sure no one can see your screen.";
 
-/** The words the backup step shows, once the SDK has made them. */
+/**
+ * The words the backup step shows, once the SDK has made them: the covered card's button is used
+ * first when the card is covered.
+ */
 async function backupWords(): Promise<string[]> {
-  const grid = await screen.findByRole("list", { name: "Recovery phrase" });
+  const found = await vi.waitFor(() => {
+    const shown = screen.queryByRole("button", { name: COVER }) ?? screen.queryByRole("list", { name: "Recovery phrase" });
+    expect(shown).not.toBeNull();
+    return shown!;
+  });
+  if (found.tagName === "BUTTON") fireEvent.click(found);
+  const grid = screen.getByRole("list", { name: "Recovery phrase" });
   return within(grid).getAllByRole("listitem").map(item => item.querySelector(".phrase-word")?.textContent ?? "");
+}
+
+/** The page's markup, with React's `useId` values numbered in the order they appear. */
+function markup(): string {
+  const ids = new Map<string, string>();
+  return document.body.innerHTML.replace(/_[rR]_[0-9a-zA-Z]+_/g, id => {
+    if (!ids.has(id)) ids.set(id, `id-${ids.size}`);
+    return ids.get(id)!;
+  });
 }
 
 /** Moves from the backup step to the verify step. */
@@ -76,6 +106,8 @@ test("shows the phrase, checks it, then protects it with a password before anyth
   render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={onFinish} onExit={() => {}} />);
   const words = await backupWords();
   expect(words).toHaveLength(24);
+  // The words shown are the new phrase's, which Verify checks and the password seals below.
+  expect(words).toEqual(madeWords());
   // Backup comes first: no name or password is asked before the words.
   expect(screen.queryByLabelText(/^Password/, { selector: "input" })).toBeNull();
   expect(screen.queryByLabelText("Wallet name")).toBeNull();
@@ -123,6 +155,61 @@ test("shows the phrase, checks it, then protects it with a password before anyth
   expect(screen.getByLabelText<HTMLInputElement>(/^Confirm password/).value).toBe("");
 });
 
+test("the backup step starts covered: no word of the new phrase is on the page until its button is used", async () => {
+  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+  // While the phrase is prepared, its status stands in the card, with no button.
+  expect(screen.getByText("Preparing a new recovery phrase…").closest("[role=status]")).not.toBeNull();
+  expect(screen.queryByRole("button", { name: COVER })).toBeNull();
+
+  const cover = await screen.findByRole("button", { name: COVER, description: REMINDER });
+  const words = madeWords();
+  const card = cover.closest(".phrase-card")!;
+  expect(card.querySelector(".phrase-card-head")?.textContent).toBe("24 WORDS");
+  expect(document.querySelectorAll(".phrase-word")).toHaveLength(0);
+  expect(wordsOnPage(card, words)).toEqual([]);
+  expect(screen.queryByRole("list", { name: "Recovery phrase" })).toBeNull();
+  // The words can be confirmed as written down as before: the Verify step proves the backup.
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /written it down/ }).disabled).toBe(false);
+
+  fireEvent.click(cover);
+  const list = screen.getByRole("list", { name: "Recovery phrase" });
+  expect([...list.querySelectorAll(".phrase-word")].map(word => word.textContent)).toEqual(words);
+  // Control for the check above: it finds every word once they show.
+  expect(wordsOnPage(card, words)).toEqual(words);
+  expect(document.activeElement).toBe(list);
+  expect(screen.queryByRole("button", { name: COVER })).toBeNull();
+});
+
+test("covered, the backup step's page is the same whatever the phrase: nothing of the words is on it", async () => {
+  const pages: { covered: string; shown: string }[] = [];
+  for (const _mount of [1, 2]) {
+    render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+    const cover = await screen.findByRole("button", { name: COVER });
+    const covered = markup();
+    fireEvent.click(cover);
+    pages.push({ covered, shown: markup() });
+    cleanup();
+  }
+  // Two mounts, two phrases (each mount also made its decoys).
+  expect(made.phrases).toHaveLength(4);
+  expect(made.phrases[2]).not.toBe(made.phrases[0]);
+  expect(pages[1].covered).toBe(pages[0].covered);
+  // Control: with the words shown, the two pages differ.
+  expect(pages[1].shown).not.toBe(pages[0].shown);
+});
+
+test("after I’ve written it down, the backup step that folds away holds no word", async () => {
+  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+  const words = await backupWords();
+  confirmBackup();
+  const leaving = document.querySelector(".flow-panel-content.is-leaving")!;
+  expect(leaving).not.toBeNull();
+  expect(leaving.querySelectorAll(".phrase-word")).toHaveLength(0);
+  expect(wordsOnPage(leaving, words)).toEqual([]);
+  // It folds away as a new card, covered.
+  expect(leaving.querySelector(".phrase-cover-button")).not.toBeNull();
+});
+
 test("the backup step asks to save the recovery phrase, and its first mention opens what the phrase is", async () => {
   const writeText = vi.fn(async (_text: string) => {});
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
@@ -148,13 +235,17 @@ test("the backup step asks to save the recovery phrase, and its first mention op
     fireEvent.click(within(dialog).getByRole("button", { name: "Got it" }));
     expect(document.activeElement).toBe(link);
 
-    // Opening it changes nothing in the flow: the same words, the same step, the placed words kept.
+    // Opening it changes nothing in the flow: the same words, still shown, the same step, the placed words kept.
+    expect(screen.queryByRole("button", { name: COVER })).toBeNull();
     expect(await backupWords()).toEqual(words);
     confirmBackup();
     const bank = screen.getByRole("group", { name: "Word bank" });
     const [slot] = openSlots();
     fireEvent.click(within(bank).getByRole("button", { name: words[slot - 1] }));
     fireEvent.click(screen.getAllByRole("button", { name: /^Back$/ }).find(button => !button.closest("[inert]"))!);
+    // Back from Verify comes to the card covered again; its button shows the same words.
+    expect(await screen.findByRole("button", { name: COVER })).toBeTruthy();
+    expect(document.querySelector(".flow-panel.is-current .phrase-word")).toBeNull();
     fireEvent.click(within(await screen.findByText("This is your wallet's", { exact: false })).getByRole("button", { name: LINK_NAME }));
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(await backupWords()).toEqual(words);
@@ -193,6 +284,7 @@ test("Back from Verify shows the same words, and Back from Backup leaves without
   await screen.findByRole("group", { name: "Word bank" });
 
   fireEvent.click(screen.getAllByRole("button", { name: /^Back$/ }).find(button => !button.closest("[inert]"))!);
+  expect(await screen.findByRole("button", { name: COVER })).toBeTruthy();
   expect(await backupWords()).toEqual(words);
   fireEvent.click(screen.getAllByRole("button", { name: /^Back$/ }).find(button => !button.closest("[inert]"))!);
   expect(onExit).toHaveBeenCalledOnce();
@@ -252,6 +344,8 @@ test("a phrase that cannot be prepared shows why, and the backup cannot be confi
   render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
   expect((await screen.findByRole("alert")).textContent).toBe("The SDK could not load.");
   expect(screen.queryByRole("list", { name: "Recovery phrase" })).toBeNull();
+  expect(screen.queryByRole("button", { name: COVER })).toBeNull();
+  expect(screen.queryByText("Preparing a new recovery phrase…")).toBeNull();
   expect(screen.getByRole<HTMLButtonElement>("button", { name: /written it down/ }).disabled).toBe(true);
 });
 
@@ -284,6 +378,8 @@ const DONE = { copy: true, cut: true, menu: true, drag: true, save: true, print:
 
 test("while the words show, copy, cut, the menu, a drag and the save and print keys are cancelled, and only then", async () => {
   render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+  // Covered, no word is on the page and nothing is cancelled.
+  expect(carried(await screen.findByRole("button", { name: COVER }))).toEqual(DONE);
   const words = await backupWords();
   expect(carried(document.querySelector(".phrase-word")!)).toEqual(CANCELLED);
   // Other shortcuts and plain typing do their default.

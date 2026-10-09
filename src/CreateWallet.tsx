@@ -11,7 +11,7 @@ import { errorText, offlineProfile, type NetworkSetting } from "./network";
 import { placementsComplete, placementsCorrect, verifyChallenge } from "./phraseCheck";
 import type { Placements, VerifyChallenge } from "./phraseCheck";
 import { RecoveryPhraseLink } from "./RecoveryPhraseDialog";
-import { PhraseGrid } from "./PhraseGrid";
+import { PhraseCard } from "./PhraseCard";
 import { PhraseGuard } from "./phraseGuard";
 import type { WalletReference } from "./storage";
 import "./create-wallet.css";
@@ -38,8 +38,9 @@ export function WalletWelcome({ theme, banner, name, notice, onCreate, onImport,
  * which is opened once more to the phrase's own address before anything is written. The key is
  * derived from the profile alone, since the profile has not connected yet (network.ts,
  * `offlineProfile`). The phrase lives only in this component's state, from mount until it is
- * sealed; the password only in its two inputs, read once at submit. `onFinish` gets the public
- * fields and the keystore text.
+ * sealed; Backup puts its words on the page only once the card's button is used, each time the
+ * step opens (PhraseCard.tsx). The password lives only in its two inputs, read once at submit.
+ * `onFinish` gets the public fields and the keystore text.
  */
 export function CreateWalletFlow({ theme, banner, backgroundId, backgroundMotion, network, onFinish, onExit }: { theme: "light" | "dark"; banner?: ReactNode; backgroundId?: string | null; backgroundMotion?: boolean; network: NetworkSetting; onFinish: (wallet: WalletReference, keystore: string) => Promise<void>; onExit: () => void }) {
   const [step, setStep] = useState(0);
@@ -165,12 +166,7 @@ export function CreateWalletFlow({ theme, banner, backgroundId, backgroundMotion
         {step === 0 && <>
           <h2>Save your recovery phrase</h2>
           <p className="profile-flow-lead">This is your wallet's <RecoveryPhraseLink variant="keystore" />. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it.</p>
-          <div className="phrase-card">
-            <div className="phrase-card-head"><span className="eyebrow">{words.length || 24} WORDS</span></div>
-            {phraseReady
-              ? <PhraseGrid words={words} />
-              : !error && <p className="profile-flow-note" role="status">Preparing a new recovery phrase…</p>}
-          </div>
+          <PhraseCard words={words} size={words.length || 24} pending={!error && <p className="profile-flow-note" role="status">Preparing a new recovery phrase…</p>} />
           {error && <p className="onboarding-error create-wallet-error" role="alert">{error}</p>}
           <div className="profile-flow-actions"><button className="button button-ghost" onClick={onExit}><ArrowLeft size={16} /> Back</button><button className="button button-primary" disabled={!phraseReady} onClick={() => changeStep(1)}>I’ve written it down <ArrowRight size={16} /></button></div>
         </>}

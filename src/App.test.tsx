@@ -1751,7 +1751,7 @@ async function walkToFirstWallet(shown: boolean) {
   await screen.findByRole("heading", { name: /Welcome to IceRoot, New profile/ });
   expectRestartNotice(shown);
   fireEvent.click(screen.getByRole("button", { name: /Create a new wallet/ }));
-  await screen.findByRole("list", { name: "Recovery phrase" });
+  await screen.findByRole("button", { name: COVER });
   expectRestartNotice(shown);
 }
 
@@ -1975,7 +1975,7 @@ test("a profile without a wallet shows its overview behind an offer to add one",
 
   // Create opens the password-protected creation, and leaving it returns to the profile.
   fireEvent.click(card.getByRole("button", { name: "Create a wallet" }));
-  await screen.findByRole("list", { name: "Recovery phrase" });
+  await screen.findByRole("button", { name: COVER });
   fireEvent.click(screen.getAllByRole("button", { name: /^Back$/ }).find(button => !button.closest("[inert]"))!);
   await screen.findByRole("region", { name: "You haven't added a wallet yet" });
   expect(screen.queryByRole("heading", { name: /Welcome to IceRoot/ })).toBeNull();
@@ -2157,7 +2157,7 @@ test("the inactivity lock stops a creation opened from a profile's pages and ret
 
     // Creating again starts over, and the notice goes.
     fireEvent.click(offer.getByRole("button", { name: "Create a wallet" }));
-    await screen.findByRole("list", { name: "Recovery phrase" });
+    await screen.findByRole("button", { name: COVER });
     fireEvent.click(screen.getAllByRole("button", { name: /^Back$/ }).find(button => !button.closest("[inert]"))!);
     await screen.findByRole("region", { name: "You haven't added a wallet yet" });
     expect(screen.queryByText(/Wallet creation stopped/)).toBeNull();
@@ -2174,7 +2174,8 @@ test("the inactivity lock stops a new profile's first wallet creation on its wel
     render(<App />);
     await createProfile("New profile");
     fireEvent.click(await screen.findByRole("button", { name: /Create a new wallet/ }));
-    await screen.findByRole("list", { name: "Recovery phrase" });
+    // The lock comes while the words are still covered.
+    await screen.findByRole("button", { name: COVER });
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1000);
     await screen.findByRole("heading", { name: /Welcome to IceRoot, New profile/ });
     expect(await screen.findByText(/Wallet creation stopped after five minutes without input/)).toBeTruthy();
@@ -2371,10 +2372,16 @@ const PASSWORD = "correct horse battery";
 const emptyState = () => ({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
 const savedWallets = () => mocks.save.mock.calls.flatMap(([state]) => state.userProfiles.flatMap((profile: { wallets: unknown[] }) => profile.wallets));
 
-/** Opens the empty profile's wallet creation from its overview and returns the words its backup step shows. */
+/**
+ * Opens the empty profile's wallet creation from its overview, uses the covered card's button and
+ * returns the words its backup step then shows.
+ */
 async function startCreate(): Promise<string[]> {
   fireEvent.click(await screen.findByRole("button", { name: "Create a wallet" }));
-  const grid = await screen.findByRole("list", { name: "Recovery phrase" });
+  const cover = await screen.findByRole("button", { name: COVER });
+  expect(document.querySelectorAll(".phrase-word")).toHaveLength(0);
+  fireEvent.click(cover);
+  const grid = screen.getByRole("list", { name: "Recovery phrase" });
   return within(grid).getAllByRole("listitem").map(item => item.querySelector(".phrase-word")?.textContent ?? "");
 }
 
@@ -2562,6 +2569,8 @@ test("a new profile's first wallet creation that the lock stops names the period
     fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
     await createProfile("New profile");
     fireEvent.click(await screen.findByRole("button", { name: /Create a new wallet/ }));
+    // The lock comes while the words show.
+    fireEvent.click(await screen.findByRole("button", { name: COVER }));
     await screen.findByRole("list", { name: "Recovery phrase" });
     await vi.advanceTimersByTimeAsync(lockMs(1) + 1000);
     await screen.findByRole("heading", { name: /Welcome to IceRoot, New profile/ });
