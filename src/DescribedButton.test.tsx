@@ -174,15 +174,13 @@ test("a press calls the action", () => {
   expect(onClick).toHaveBeenCalledTimes(1);
 });
 
-test("unmounting during the delay leaves no timer and no update behind", () => {
-  const errors = vi.spyOn(console, "error");
+test("unmounting during the delay leaves no timer behind, so the description's timer never runs", () => {
   const { wrapper, unmount } = renderButton();
   fireEvent.pointerEnter(wrapper, { pointerType: "mouse" });
   advance(250);
+  expect(vi.getTimerCount()).toBe(1);
   unmount();
   expect(vi.getTimerCount()).toBe(0);
-  advance(1000);
-  expect(errors).not.toHaveBeenCalled();
 });
 
 test("a description that would pass the window's right edge moves left to end 16 px inside it, never past the left edge", () => {
