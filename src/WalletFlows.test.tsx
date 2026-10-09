@@ -6,8 +6,36 @@ import { WalletActionFlow, type WalletChange } from "./WalletFlows";
 import { accountFor, lockAll } from "./keys";
 import { askedOnLock } from "./onLock";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
+import { wordsOnPage } from "./test/phraseOnPage";
 
-afterEach(() => { cleanup(); lockAll(); });
+// Every phrase `newPhrase` made, in order: one for each start of "Create a wallet".
+const made = vi.hoisted(() => ({ phrases: [] as string[] }));
+vi.mock("./keys", async original => {
+  const real = await original<typeof import("./keys")>();
+  return { ...real, newPhrase: () => { const phrase = real.newPhrase(); made.phrases.push(phrase); return phrase; } };
+});
+/** The words of the last phrase made. */
+const madeWords = () => made.phrases[made.phrases.length - 1].split(" ");
+
+afterEach(() => { cleanup(); lockAll(); made.phrases = []; });
+
+const COVER = "Reveal recovery phrase";
+const REMINDER = "Make sure no one can see your screen.";
+
+/** The words of the create step's list once the covered list's button is used. */
+function revealWords(): string[] {
+  fireEvent.click(screen.getByRole("button", { name: COVER }));
+  return within(screen.getByRole("list", { name: "Recovery phrase" })).getAllByRole("listitem").map(item => item.textContent ?? "");
+}
+
+/** The page's markup, with React's `useId` values numbered in the order they appear. */
+function markup(): string {
+  const ids = new Map<string, string>();
+  return document.body.innerHTML.replace(/_[rR]_[0-9a-zA-Z]+_/g, id => {
+    if (!ids.has(id)) ids.set(id, `id-${ids.size}`);
+    return ids.get(id)!;
+  });
+}
 
 /** The text an element shows, without the hints only screen readers get. */
 function visibleText(element: Element): string {
@@ -21,8 +49,10 @@ test("creates a wallet: the phrase is confirmed, its key opened, and only the ad
   const onSave = vi.fn(async (_change: WalletChange) => {});
   render(<WalletActionFlow action={{ kind: "setup", initial: "create" }} net={net} onSave={onSave} onExit={() => {}} />);
 
-  const words = within(screen.getByRole("list", { name: "Recovery phrase" })).getAllByRole("listitem").map(item => item.textContent ?? "");
+  const words = revealWords();
   expect(words).toHaveLength(24);
+  // The words shown are the new phrase's, which the asked words are checked against below.
+  expect(words).toEqual(madeWords());
   fireEvent.change(screen.getByLabelText(/^Wallet name/), { target: { value: "Savings" } });
   fireEvent.click(screen.getByRole("button", { name: "I’ve written it down" }));
 
@@ -56,7 +86,7 @@ test("the create step asks to save the recovery phrase, and its first mention op
   const { net } = await recordedNetwork();
   render(<div data-theme="light"><WalletActionFlow action={{ kind: "setup", initial: "create" }} net={net} onSave={async () => {}} onExit={() => {}} /></div>);
   const shownWords = () => within(screen.getByRole("list", { name: "Recovery phrase" })).getAllByRole("listitem").map(item => item.textContent ?? "");
-  const words = shownWords();
+  const words = revealWords();
   // With a name, a submit of the form before the words are confirmed shows an error.
   fireEvent.change(screen.getByLabelText(/^Wallet name/), { target: { value: "Savings" } });
 
@@ -83,7 +113,8 @@ test("the create step asks to save the recovery phrase, and its first mention op
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(link);
 
-  // Opening it changes nothing in the flow: the same words, still to be confirmed, and the form not submitted.
+  // Opening it changes nothing in the flow: the same words, still shown and to be confirmed, and the form not submitted.
+  expect(screen.queryByRole("button", { name: COVER })).toBeNull();
   expect(shownWords()).toEqual(words);
   expect(screen.getByRole("button", { name: "I’ve written it down" })).toBeTruthy();
   expect(screen.queryAllByLabelText(/^Word \d+$/)).toEqual([]);
@@ -149,36 +180,130 @@ function nothingElse(element: Element, property: string, safe: string, medium: M
     expect(reachable(node, property, medium).filter(value => value !== safe), `${property} on ${node.tagName} "${node.className}"`).toEqual([]);
 }
 
+/** The part of Node's `fs` module used here (the project has no Node types). */
+interface NodeFs {
+  readFileSync(path: URL, encoding: "utf8"): string;
+}
+// Imported by a name held in a variable, which the type checker accepts without type declarations.
+const fsModule: string = "node:fs";
+const fs: NodeFs = await import(/* @vite-ignore */ fsModule);
+
+/**
+ * Adds the stylesheet `file`, next to this test, to the document, read from disk: in tests Vite
+ * loads only the stylesheets vite.config.ts names, and this one is not among them.
+ */
+function loadSheet(file: string): CSSStyleSheet {
+  const style = document.createElement("style");
+  style.textContent = fs.readFileSync(new URL(file, import.meta.url), "utf8");
+  document.head.append(style);
+  return style.sheet!;
+}
+
 test("while the create step shows the words, copy, the menu and Ctrl+S are cancelled, and paste in the name field is not", async () => {
   const { net } = await recordedNetwork();
+  // The cover brings phrase-grid.css onto the page, so its rules are read too.
+  const phraseSheet = loadSheet("phrase-grid.css");
+  try {
+    render(<WalletActionFlow action={{ kind: "setup", initial: "create" }} net={net} onSave={async () => {}} onExit={() => {}} />);
+    // The guard is on from the step's start, while the words are still covered.
+    expect(fireEvent.copy(screen.getByRole("button", { name: COVER }))).toBe(false);
+    revealWords();
+    const list = screen.getByRole("list", { name: "Recovery phrase" });
+    const word = list.querySelector("code")!;
+    const field = screen.getByLabelText(/^Wallet name/);
+    expect(fireEvent.copy(word)).toBe(false);
+    expect(fireEvent.contextMenu(word)).toBe(false);
+    expect(fireEvent.keyDown(word, { key: "s", code: "KeyS", ctrlKey: true })).toBe(false);
+    // The name field shares the form: it can still be pasted into.
+    expect(fireEvent.paste(field)).toBe(true);
+    // The words cannot be selected, and print leaves them out; no rule that can apply allows either.
+    expect(declared(word, "user-select")).toContain("none");
+    expect(declared(list, "visibility", "print")).toContain("hidden");
+    const shown = [...list.querySelectorAll("code")];
+    expect(shown).toHaveLength(24);
+    for (const each of shown) {
+      for (const property of ["user-select", "-webkit-user-select"]) nothingElse(each, property, "none", "screen");
+      nothingElse(each, "visibility", "hidden", "print", list);
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "I’ve written it down" }));
+    expect(screen.queryByRole("list", { name: "Recovery phrase" })).toBeNull();
+    expect(fireEvent.copy(field)).toBe(true);
+    expect(fireEvent.contextMenu(field)).toBe(true);
+    expect(fireEvent.keyDown(field, { key: "s", code: "KeyS", ctrlKey: true })).toBe(true);
+
+    // Showing the words again guards them again, covered until the button is used.
+    fireEvent.click(screen.getByRole("button", { name: "Show the words again" }));
+    expect(fireEvent.copy(screen.getByRole("button", { name: COVER }))).toBe(false);
+    revealWords();
+    expect(fireEvent.copy(screen.getByRole("list", { name: "Recovery phrase" }))).toBe(false);
+  } finally { phraseSheet.ownerNode?.remove(); }
+});
+
+test("the create step starts covered: no word of the new phrase is on the page until its button is used", async () => {
+  const { net } = await recordedNetwork();
   render(<WalletActionFlow action={{ kind: "setup", initial: "create" }} net={net} onSave={async () => {}} onExit={() => {}} />);
-  const list = screen.getByRole("list", { name: "Recovery phrase" });
-  const word = list.querySelector("code")!;
-  const field = screen.getByLabelText(/^Wallet name/);
-  expect(fireEvent.copy(word)).toBe(false);
-  expect(fireEvent.contextMenu(word)).toBe(false);
-  expect(fireEvent.keyDown(word, { key: "s", code: "KeyS", ctrlKey: true })).toBe(false);
-  // The name field shares the form: it can still be pasted into.
-  expect(fireEvent.paste(field)).toBe(true);
-  // The words cannot be selected, and print leaves them out; no rule that can apply allows either.
-  expect(declared(word, "user-select")).toContain("none");
-  expect(declared(list, "visibility", "print")).toContain("hidden");
-  const shown = [...list.querySelectorAll("code")];
-  expect(shown).toHaveLength(24);
-  for (const each of shown) {
-    for (const property of ["user-select", "-webkit-user-select"]) nothingElse(each, property, "none", "screen");
-    nothingElse(each, "visibility", "hidden", "print", list);
-  }
-
-  fireEvent.click(screen.getByRole("button", { name: "I’ve written it down" }));
+  const words = madeWords();
+  const cover = screen.getByRole("button", { name: COVER, description: REMINDER });
+  const covered = cover.closest(".phrase-cover")!;
+  expect(document.querySelectorAll(".phrase-words code")).toHaveLength(0);
+  expect(wordsOnPage(covered, words)).toEqual([]);
   expect(screen.queryByRole("list", { name: "Recovery phrase" })).toBeNull();
-  expect(fireEvent.copy(field)).toBe(true);
-  expect(fireEvent.contextMenu(field)).toBe(true);
-  expect(fireEvent.keyDown(field, { key: "s", code: "KeyS", ctrlKey: true })).toBe(true);
+  // One placeholder for each word, holding nothing, and none of them read by screen readers.
+  const placeholders = [...covered.querySelectorAll(".phrase-placeholder")];
+  expect(placeholders).toHaveLength(24);
+  expect(placeholders.every(placeholder => placeholder.childNodes.length === 0)).toBe(true);
+  expect(within(covered as HTMLElement).queryAllByRole("listitem")).toEqual([]);
+  // The words can be confirmed as written down as before: the asked words prove the backup.
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "I’ve written it down" }).disabled).toBe(false);
 
-  // Showing the words again guards them again.
+  fireEvent.click(cover);
+  const list = screen.getByRole("list", { name: "Recovery phrase" });
+  expect([...list.querySelectorAll("code")].map(word => word.textContent)).toEqual(words);
+  // Control for the check above: it finds every word once they show.
+  expect(wordsOnPage(list, words)).toEqual(words);
+  expect(document.activeElement).toBe(list);
+  expect(screen.queryByRole("button", { name: COVER })).toBeNull();
+});
+
+test("covered, the create step's page is the same whatever the phrase: nothing of the words is on it", async () => {
+  const { net } = await recordedNetwork();
+  const pages: { covered: string; shown: string }[] = [];
+  for (const _mount of [1, 2]) {
+    render(<WalletActionFlow action={{ kind: "setup", initial: "create" }} net={net} onSave={async () => {}} onExit={() => {}} />);
+    const covered = markup();
+    revealWords();
+    pages.push({ covered, shown: markup() });
+    cleanup();
+  }
+  expect(made.phrases).toHaveLength(2);
+  expect(made.phrases[1]).not.toBe(made.phrases[0]);
+  expect(pages[1].covered).toBe(pages[0].covered);
+  // Control: with the words shown, the two pages differ.
+  expect(pages[1].shown).not.toBe(pages[0].shown);
+});
+
+test("each return to the words comes covered: Show the words again, and a new start after Back", async () => {
+  const { net } = await recordedNetwork();
+  render(<WalletActionFlow action={{ kind: "setup", initial: "create" }} net={net} onSave={async () => {}} onExit={() => {}} />);
+  const words = revealWords();
+  fireEvent.click(screen.getByRole("button", { name: "I’ve written it down" }));
   fireEvent.click(screen.getByRole("button", { name: "Show the words again" }));
-  expect(fireEvent.copy(screen.getByRole("list", { name: "Recovery phrase" }))).toBe(false);
+  expect(screen.getByRole("button", { name: COVER })).toBeTruthy();
+  expect(document.querySelectorAll(".phrase-words code")).toHaveLength(0);
+  expect(revealWords()).toEqual(words);
+
+  // Back to the start: the step that folds away holds no word.
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  const leaving = document.querySelector(".flow-panel-content.is-leaving")!;
+  expect(leaving).not.toBeNull();
+  expect(leaving.querySelectorAll("code")).toHaveLength(0);
+  expect(wordsOnPage(leaving.querySelector(".phrase-cover")!, words)).toEqual([]);
+  // Creating again makes a new phrase, covered.
+  fireEvent.click(screen.getByRole("button", { name: /^Create a wallet/ }));
+  expect(madeWords()).not.toEqual(words);
+  expect(screen.getByRole("button", { name: COVER })).toBeTruthy();
+  expect(revealWords()).toEqual(madeWords());
 });
 
 test("imports at an address index and releases the key when saving fails", async () => {
