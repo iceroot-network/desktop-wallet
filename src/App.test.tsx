@@ -1928,6 +1928,7 @@ test("offline, Create wallet opens the chooser rather than a phrase that cannot 
   fireEvent.click(screen.getByRole("button", { name: "Create wallet" }));
   expect((await screen.findByText(/Connect to the network to add a wallet/)).closest("[role=status]")).toBeTruthy();
   expect(screen.queryByRole("list", { name: "Recovery phrase" })).toBeNull();
+  expect(screen.queryByRole("button", { name: COVER })).toBeNull();
   expect(screen.getByRole<HTMLButtonElement>("button", { name: /^Create a wallet/ }).disabled).toBe(true);
 });
 
