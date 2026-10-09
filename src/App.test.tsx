@@ -2,11 +2,12 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Link, Mnemonic, NetworkMismatch, NodeUnavailable, Refused, type Network, type WatchEvent } from "@iceroot-network/sdk";
+import { Keys, Link, Mnemonic, NetworkMismatch, NodeUnavailable, Refused, type Network, type WatchEvent } from "@iceroot-network/sdk";
+import { armor, encrypt } from "@iceroot-network/sdk/keystore";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
 import App from "./App";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
-import { anyOpen, lockAll, openNewWallet } from "./keys";
+import { anyOpen, lockAll, openNewWallet, subscribeLocks } from "./keys";
 import { defaultNetwork } from "./network";
 import { formatAmount, loadWalletData } from "./walletData";
 import { markReminded } from "./NoWallet";
@@ -20,7 +21,10 @@ vi.mock("./network", async original => ({ ...await original<typeof import("./net
 vi.mock("./storage", async original => ({ ...await original<typeof import("./storage")>(), loadAppState: mocks.load, saveAppState: mocks.save }));
 // Keystore files are replaced too, so each test can see which were written or removed, and when.
 const stores = vi.hoisted(() => ({ save: vi.fn(), load: vi.fn(), remove: vi.fn(), removeProfile: vi.fn(), removeAll: vi.fn() }));
-vi.mock("./keystores", async original => ({ ...await original<typeof import("./keystores")>(), saveKeystore: stores.save, loadKeystore: stores.load, removeKeystore: stores.remove, removeProfileKeystores: stores.removeProfile, removeAllKeystores: stores.removeAll }));
+// Whether keystores outlive the page, as in the desktop app (keystores.ts, `keystoresPersist`): off
+// unless a test turns it on. Kept apart from `stores`, whose members all resolve to a promise.
+const persist = vi.hoisted(() => ({ on: false }));
+vi.mock("./keystores", async original => ({ ...await original<typeof import("./keystores")>(), saveKeystore: stores.save, loadKeystore: stores.load, removeKeystore: stores.remove, removeProfileKeystores: stores.removeProfile, removeAllKeystores: stores.removeAll, keystoresPersist: () => persist.on }));
 // `readSnapshot` (VoteSnapshot.fromNode) looks up each validator's first block, which the
 // recording does not hold. It reads the node as it is, unless a test gives the snapshot instead.
 const votes = vi.hoisted(() => ({ readSnapshot: vi.fn() }));
@@ -39,7 +43,7 @@ beforeEach(async () => {
   stores.load.mockResolvedValue(null);
   votes.readSnapshot.mockImplementation((await vi.importActual<typeof import("./voteModes")>("./voteModes")).readSnapshot);
 });
-afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); persist.on = false; });
 
 test("opens a profile, pins the devnet identity and shows the balance the node reports", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
@@ -2468,3 +2472,251 @@ test("a new profile's first wallet creation that the lock stops names the period
     expect(screen.getByText(STOPPED_AFTER_ONE_MINUTE)).toBeTruthy();
   } finally { window.localStorage.clear(); markReminded(); vi.useRealTimers(); }
 });
+
+const REVEAL = "Show recovery phrase";
+const HIDDEN = "Hidden because this window lost focus or was hidden, printing started, or the wallets locked. Enter the password to show the words again.";
+
+/** A phrase wallet's public fields and its keystore under PASSWORD, made once for the tests below. */
+let kept: { phrase: string; address: string; publicKey: string; keystore: string } | undefined;
+function keptWallet() {
+  if (!kept) {
+    const phrase = Mnemonic.generate();
+    kept = { phrase, ...keyOf(phrase, 0), keystore: armor(encrypt(phrase, PASSWORD, "web")) };
+  }
+  return kept;
+}
+
+/**
+ * Loads a profile holding Main, a phrase wallet whose keystore this device keeps (selected); Spare,
+ * a phrase wallet without one; and Watched, a tracked address. In the desktop app unless `desktop`
+ * is false.
+ */
+function loadKeystoreProfile(desktop = true) {
+  const main = keptWallet();
+  const [watched] = recordedAddresses();
+  loadProfileWallets([
+    { id: "main", name: "Main", kind: "phrase", address: main.address, publicKey: main.publicKey, index: 0, createdAt: "2026-01-01" },
+    { id: "spare", name: "Spare", kind: "phrase", ...keyOf(Mnemonic.generate(), 0), index: 0, createdAt: "2026-01-01" },
+    { id: "watched", name: "Watched", kind: "watch", address: watched, createdAt: "2026-01-01" },
+  ]);
+  stores.load.mockImplementation(async (_profile: string, walletId: string) => walletId === "main" ? main.keystore : null);
+  persist.on = desktop;
+}
+
+/** Opens the profile and the page of its wallet `name` on Wallets. */
+async function openWalletPage(name = "Main") {
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText(name, { selector: ".wallet-card strong" })).closest("button")!);
+  await screen.findByRole("button", { name: "Remove wallet" });
+}
+
+/** Every word of a recovery phrase on the page, in every pane, hidden ones included. */
+const phraseWords = () => [...document.querySelectorAll(".phrase-word")].map(word => word.textContent ?? "");
+
+/** On the reveal's password step: enters Main's password and waits for its words. */
+async function enterRevealPassword() {
+  fireEvent.change(await screen.findByLabelText(/^Password of Main/), { target: { value: PASSWORD } });
+  fireEvent.click(screen.getByRole("button", { name: REVEAL }));
+  await vi.waitFor(() => expect(phraseWords()).toEqual(keptWallet().phrase.split(" ")), { timeout: 10_000 });
+}
+
+/** From Main's page: opens the reveal and shows the words. */
+async function revealMain() {
+  fireEvent.click(await screen.findByRole("button", { name: REVEAL }));
+  await enterRevealPassword();
+}
+
+/** Runs `run` while the app window has focus, as jsdom does not report it. */
+async function withFocus(run: () => Promise<void>) {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  try { await run(); } finally { focus.mockRestore(); lockAll(); }
+}
+
+test("only a phrase wallet whose keystore this device keeps offers its recovery phrase on its page", async () => {
+  loadKeystoreProfile();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openWalletPage();
+  const button = await screen.findByRole("button", { name: REVEAL });
+  expect(button.getAttribute("title")).toBe(REVEAL);
+  expect(button.closest(".wallet-band-actions")).not.toBeNull();
+  expect(stores.load).toHaveBeenCalledWith("profile", "main");
+
+  // A phrase wallet without a keystore: read, and nothing offered.
+  const side = within(screen.getByRole("complementary", { name: "Your wallets" }));
+  fireEvent.click(side.getByRole("button", { name: /Spare$/ }));
+  await vi.waitFor(() => expect(stores.load).toHaveBeenCalledWith("profile", "spare"));
+  await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+  expect(screen.queryByRole("button", { name: REVEAL })).toBeNull();
+  // A tracked address: never read.
+  fireEvent.click(side.getByRole("button", { name: /Watched$/ }));
+  await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+  expect(screen.queryByRole("button", { name: REVEAL })).toBeNull();
+  expect(stores.load.mock.calls.map(([, walletId]) => walletId)).not.toContain("watched");
+});
+
+test("the browser preview never offers the recovery phrase, even of a wallet with a keystore", async () => {
+  loadKeystoreProfile(false);
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openWalletPage();
+  await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+  expect(screen.queryByRole("button", { name: REVEAL })).toBeNull();
+  expect(stores.load).not.toHaveBeenCalled();
+});
+
+test("a keystore that cannot be read is still offered, and the reveal says why it shows nothing", async () => {
+  loadKeystoreProfile();
+  stores.load.mockRejectedValue(new Error("The stored keystore could not be read."));
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openWalletPage();
+  fireEvent.click(await screen.findByRole("button", { name: REVEAL }));
+  expect((await screen.findByRole("alert")).textContent).toBe("The stored keystore could not be read. Its recovery phrase cannot be shown here. Use the words you wrote down.");
+  expect(screen.queryByLabelText(/^Password of/)).toBeNull();
+});
+
+test("Lock wallets takes the words off the page before it returns, and goes to Overview", () => withFocus(async () => {
+  loadKeystoreProfile();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openWalletPage();
+  await revealMain();
+  const seen: number[] = [];
+  const stop = subscribeLocks(() => seen.push(phraseWords().length));
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+    fireEvent.click(screen.getByRole("button", { name: "Lock wallets" }));
+  } finally { stop(); }
+  expect(seen).toEqual([0]);
+  expect(phraseWords()).toEqual([]);
+  expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
+  expect(screen.getByText("Wallet keys locked")).toBeTruthy();
+}));
+
+test("the inactivity lock closes the reveal and says so, with no key open", () => withFocus(async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    loadKeystoreProfile();
+    mocks.open.mockReturnValue(new Promise(() => {}));
+    await openWalletPage();
+    await revealMain();
+    expect(anyOpen()).toBe(false);
+    await idleUntilLocked();
+    expect(phraseWords()).toEqual([]);
+    expect(screen.queryByRole("heading", { name: "Recovery phrase of Main", level: 1 })).toBeNull();
+    expect(await screen.findByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
+    expect(screen.getByText(LOCKED_TOAST)).toBeTruthy();
+  } finally { vi.useRealTimers(); }
+}));
+
+test("switching profile while the words show leaves none on the page", () => withFocus(async () => {
+  loadKeystoreProfile();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openWalletPage();
+  await revealMain();
+  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
+  expect(await screen.findByText("Test profile")).toBeTruthy();
+  expect(phraseWords()).toEqual([]);
+}));
+
+test("leaving for another page closes the reveal, and opening it again asks for the password", () => withFocus(async () => {
+  loadKeystoreProfile();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openWalletPage();
+  await revealMain();
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  await screen.findByRole("heading", { name: "Settings", level: 1 });
+  expect(phraseWords()).toEqual([]);
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: REVEAL }));
+  expect(await screen.findByLabelText(/^Password of Main/)).toBeTruthy();
+  expect(phraseWords()).toEqual([]);
+}));
+
+test("leaving for another page while the password waits for the paint opens no keystore", () => withFocus(async () => {
+  loadKeystoreProfile();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openWalletPage();
+  fireEvent.click(await screen.findByRole("button", { name: REVEAL }));
+  fireEvent.change(await screen.findByLabelText(/^Password of Main/), { target: { value: PASSWORD } });
+  const derive = vi.spyOn(Keys, "fromPhrase");
+  // The paint waits on timers that only run when the test advances them.
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(screen.getByRole("button", { name: REVEAL }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    await vi.advanceTimersByTimeAsync(200);
+  } finally { vi.useRealTimers(); }
+  await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+  expect(derive).not.toHaveBeenCalled();
+  derive.mockRestore();
+}));
+
+test("a read that finds another chain, and the banner's Retry, hide the words and leave the reveal open", () => withFocus(async () => {
+  const { net: live, node } = await switchableNetwork();
+  let report: ((event: WatchEvent) => void) | undefined;
+  vi.spyOn(live, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  mocks.open.mockResolvedValue({ net: live, nethash: live.chain.nethash });
+  loadKeystoreProfile();
+  await openWalletPage();
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  await vi.waitFor(() => expect(report).toBeDefined());
+  await revealMain();
+  const seen: number[] = [];
+  const stop = subscribeLocks(() => seen.push(phraseWords().length));
+  try {
+    node.state = "down";
+    const failure = await live.refresh().catch((error: unknown) => error);
+    act(() => report!({ type: "error", error: failure }));
+    await screen.findByText(NOT_CONNECTED);
+    // A failed read alone locks nothing.
+    expect(phraseWords()).toHaveLength(24);
+    node.state = "reset";
+    act(() => report!(blockEvent()));
+    const banner = (await screen.findByText("The devnet identity changed: the node now serves another chain.")).closest<HTMLElement>("[role=alert]")!;
+    // The lock that dropped the connection took the words off the page before it returned.
+    expect(seen).toEqual([0]);
+    expect(screen.getByText(HIDDEN)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Recovery phrase of Main", level: 1 })).toBeTruthy();
+
+    // Shown again with no connection, then the banner's Retry.
+    fireEvent.click(screen.getByRole("button", { name: "Enter the password again" }));
+    await enterRevealPassword();
+    fireEvent.click(within(banner).getByRole("button", { name: "Retry" }));
+    expect(phraseWords()).toEqual([]);
+    expect(screen.getByText(HIDDEN)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Recovery phrase of Main", level: 1 })).toBeTruthy();
+  } finally { stop(); }
+}));
+
+test("Done returns to the wallet list, and a rename afterwards saves no word of the phrase", () => withFocus(async () => {
+  loadKeystoreProfile();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openWalletPage();
+  await revealMain();
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  expect(phraseWords()).toEqual([]);
+  expect(screen.getByRole("heading", { name: "Wallets", level: 1 })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "My wallets", level: 2 })).toBeTruthy();
+
+  const words = keptWallet().phrase.split(" ");
+  const savedWords = () => mocks.save.mock.calls.some(([state]) => {
+    const text = JSON.stringify(state);
+    return words.slice(0, -1).some((word, at) => text.includes(`${word} ${words[at + 1]}`));
+  });
+  const rename = async (name: string) => {
+    fireEvent.click((await screen.findByText(name === "Renamed" ? "Main" : "Renamed", { selector: ".wallet-card strong" })).closest("button")!);
+    fireEvent.click(await screen.findByRole("button", { name: "Rename wallet" }));
+    fireEvent.change(await screen.findByLabelText(/^Wallet name/), { target: { value: name } });
+    fireEvent.click(screen.getByRole("button", { name: /Save name/ }));
+    await screen.findByText("Wallet renamed.");
+    fireEvent.click(screen.getByRole("button", { name: /Done/ }));
+  };
+  await rename("Renamed");
+  expect(savedWords()).toBe(false);
+  expect(stores.save).not.toHaveBeenCalled();
+  // Control: a name made of two of the words is found by the same check.
+  await rename(`${words[0]} ${words[1]}`);
+  expect(savedWords()).toBe(true);
+}));
