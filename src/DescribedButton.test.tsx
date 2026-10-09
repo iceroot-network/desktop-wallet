@@ -3,18 +3,15 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Tag } from "lucide-react";
 import { DESCRIPTION_DELAY_MS, DescribedButton } from "./DescribedButton";
+import { SettingsWallets } from "./SettingsWallets";
+import type { WalletReference } from "./storage";
 import { loadSheet, reachable } from "./test/stylesheets";
 
 const DESCRIPTION = "Gives it another name in this profile. Nothing else changes.";
 
-/**
- * Renders one described button in a list, inside the elements Settings places it in, so that rules
- * scoped to them reach it, with a plain button before it to hold focus elsewhere.
- */
+/** Renders one described button in a list, with a plain button before it to hold focus elsewhere. */
 function renderButton(onClick = vi.fn()) {
-  const view = render(<div className="app-shell"><div className="app-main"><div className="workspace-row"><main className="content" data-page="settings"><div className="page-frame"><div className="settings-grid">
-    <section className="panel settings-panel settings-wallets"><button type="button">Elsewhere</button><ul role="list"><li><ul role="list"><DescribedButton label="Rename" name="Rename, Main" description={DESCRIPTION} icon={Tag} onClick={onClick} /></ul></li></ul></section>
-  </div></div></main></div></div></div>);
+  const view = render(<div><button type="button">Elsewhere</button><ul role="list"><DescribedButton label="Rename" name="Rename, Main" description={DESCRIPTION} icon={Tag} onClick={onClick} /></ul></div>);
   const button = screen.getByRole("button", { name: "Rename, Main" });
   const wrapper = button.closest("li")!;
   const tooltip = document.getElementById(button.getAttribute("aria-describedby") ?? "")!;
@@ -231,12 +228,35 @@ test("the button has no title, so no second, browser-timed tooltip shows", () =>
   expect(button.closest("[title]")).toBeNull();
 });
 
-test("the description's own rules: hidden stays hidden, it wraps, it can be hovered, and it neither fades nor slides", () => {
+const created = "2026-01-01";
+/** A line of each kind, with a recovery phrase's second address nested under its first. */
+const LINES: WalletReference[] = [
+  { id: "main", name: "Main", kind: "phrase", address: "addr-main", index: 0, createdAt: created },
+  { id: "main-1", name: "Main 1", kind: "phrase", address: "addr-main-1", index: 1, firstAddress: "addr-main", createdAt: created },
+  { id: "watched", name: "Watched", kind: "watch", address: "addr-watched", createdAt: created },
+  { id: "old", name: "Old", kind: "workspace", address: "", createdAt: created },
+];
+
+/** Renders the Settings wallet list of `LINES` inside the elements Settings places it in, and returns its section. */
+function renderLines(): HTMLElement {
+  render(<div className="app-shell"><div className="app-main"><div className="workspace-row"><main className="content" data-page="settings"><div className="page-frame"><div className="settings-grid">
+    <SettingsWallets wallets={LINES} selectedId="watched" onChoose={vi.fn()} readIds={null} sendable onReceive={vi.fn()} onSend={vi.fn()} onRename={vi.fn()} onRemove={vi.fn()}
+      focusId={null} onFocusTaken={vi.fn()} offered={new Set(["main", "main-1"])} onShowPhrase={vi.fn()} />
+  </div></div></main></div></div></div>);
+  return screen.getByRole("region", { name: "Wallets" });
+}
+
+test("the description's own rules, in every kind of Settings line: hidden stays hidden, it wraps, it can be hovered, and it neither fades nor slides", () => {
   const sheets = [loadSheet("settings-wallets.css"), loadSheet("styles.css")];
-  const { tooltip } = renderButton();
-  const box = tooltip.firstElementChild!;
-  // No rule gives the hidden description a display that would undo `hidden`.
-  expect(reachable(sheets, tooltip, "display", "screen").filter(value => value !== "none")).toEqual([]);
+  const section = renderLines();
+  // Control: every line, top-level and nested, holds descriptions in the lines' own markup, so
+  // rules scoped through that markup reach them.
+  const lines = [...section.querySelectorAll(".settings-wallets-line")];
+  expect(lines.length).toBe(LINES.length);
+  for (const line of lines) expect(line.querySelector("[role=tooltip]"), line.textContent ?? "").not.toBeNull();
+  const tooltips = [...section.querySelectorAll<HTMLElement>("[role=tooltip]")];
+  for (const tooltip of tooltips) expect(tooltip.closest(".settings-wallets-list > li .settings-wallets-line > .settings-wallets-actions > .settings-wallets-action")).not.toBeNull();
+  expect(tooltips.some(tooltip => tooltip.closest(".settings-wallets-nested"))).toBe(true);
   // Control: the same reader finds a display that styles.css declares.
   const toggle = document.createElement("button");
   toggle.className = "toggle";
@@ -246,17 +266,24 @@ test("the description's own rules: hidden stays hidden, it wraps, it can be hove
   expect(reachable(sheets, knob, "display", "screen")).toContain("block");
   toggle.remove();
 
-  expect(reachable(sheets, tooltip, "max-width", "screen")).not.toEqual([]);
-  expect(reachable(sheets, tooltip, "white-space", "screen")).toEqual(["normal"]);
-  expect(reachable(sheets, tooltip, "overflow-wrap", "screen")).toEqual(["anywhere"]);
-  expect(reachable(sheets, tooltip, "pointer-events", "screen")).not.toContain("none");
-  // The strip between the button and the visible box is part of the description, unpainted.
-  for (const property of ["background", "background-color", "background-image"]) expect(reachable(sheets, tooltip, property, "screen"), property).toEqual([]);
-  const strip = reachable(sheets, tooltip, "padding-top", "screen");
-  expect(strip.length).toBeGreaterThan(0);
-  for (const value of strip) expect(parseFloat(value), value).toBeGreaterThanOrEqual(8);
-  expect(reachable(sheets, box, "background", "screen")).not.toEqual([]);
-  for (const element of [tooltip, box]) for (const property of ["animation", "animation-name", "transition", "transition-property"]) {
-    expect(reachable(sheets, element, property, "screen"), `${property} on ${element.className}`).toEqual([]);
+  for (const tooltip of tooltips) {
+    const name = tooltip.previousElementSibling?.getAttribute("aria-label") ?? tooltip.id;
+    const box = tooltip.firstElementChild!;
+    expect(tooltip.hidden, name).toBe(true);
+    // No rule gives the hidden description a display that would undo `hidden`.
+    expect(reachable(sheets, tooltip, "display", "screen").filter(value => value !== "none"), name).toEqual([]);
+    expect(reachable(sheets, tooltip, "max-width", "screen"), name).not.toEqual([]);
+    expect(reachable(sheets, tooltip, "white-space", "screen"), name).toEqual(["normal"]);
+    expect(reachable(sheets, tooltip, "overflow-wrap", "screen"), name).toEqual(["anywhere"]);
+    expect(reachable(sheets, tooltip, "pointer-events", "screen"), name).not.toContain("none");
+    // The strip between the button and the visible box is part of the description, unpainted.
+    for (const property of ["background", "background-color", "background-image"]) expect(reachable(sheets, tooltip, property, "screen"), `${property} on ${name}`).toEqual([]);
+    const strip = reachable(sheets, tooltip, "padding-top", "screen");
+    expect(strip.length, name).toBeGreaterThan(0);
+    for (const value of strip) expect(parseFloat(value), `${value} on ${name}`).toBeGreaterThanOrEqual(8);
+    expect(reachable(sheets, box, "background", "screen"), name).not.toEqual([]);
+    for (const element of [tooltip, box]) for (const property of ["animation", "animation-name", "transition", "transition-property"]) {
+      expect(reachable(sheets, element, property, "screen"), `${property} on ${element.className} of ${name}`).toEqual([]);
+    }
   }
 });
