@@ -12,8 +12,8 @@
 // connecting. A connected `Network` works too, since it carries its profile.
 //
 // Desktop only: the session map (`openWallet`, `openKeystoreWallet`, `openNewWallet`,
-// `openNextAddress`, `accountFor`, `releaseWallet`, `lockAll`, `subscribeReleaseFailures`) and the
-// keystore (`sealNewWallet`).
+// `openNextAddress`, `accountFor`, `releaseWallet`, `lockAll`, `subscribeLocks`,
+// `subscribeReleaseFailures`) and the keystore (`sealNewWallet`).
 // A wallet created in onboarding keeps its phrase only as an SDK keystore, written through the
 // SDK's WebAssembly entry with the `web` preset (the SDK's preset for WebAssembly in a webview),
 // and opens with its password; other wallets take their recovery phrase each session. A keystore
@@ -286,18 +286,28 @@ export function subscribeReleaseFailures(listener: () => void): () => void {
   return () => { failureListeners.delete(listener); };
 }
 
+/** Calls each of `listeners`, keeping what one throws in `errors`: none stops the others or the caller. */
+function callEach(listeners: ReadonlySet<() => void>, errors: unknown[]): void {
+  for (const listener of [...listeners]) {
+    try { listener(); } catch (error) { errors.push(error); }
+  }
+}
+
+/** Throws each of `errors` on a task of its own, where no caller waits for it. */
+function throwLater(errors: readonly unknown[]): void {
+  for (const error of errors) setTimeout(() => { throw error; }, 0);
+}
+
 /**
  * Tells each `subscribeReleaseFailures` listener about failed releases, then throws each error on a
- * task of its own, where no caller waits for it. A listener that throws stops neither the others nor
- * the caller: its error is thrown later too.
+ * task of its own. A listener that throws stops neither the others nor the caller: its error is
+ * thrown later too.
  */
 function reportFailures(errors: readonly unknown[]): void {
   if (errors.length === 0) return;
   const thrown = [...errors];
-  for (const listener of [...failureListeners]) {
-    try { listener(); } catch (error) { thrown.push(error); }
-  }
-  for (const error of thrown) setTimeout(() => { throw error; }, 0);
+  callEach(failureListeners, thrown);
+  throwLater(thrown);
 }
 
 /**
@@ -315,18 +325,34 @@ export function releaseWallet(walletId: string): void {
 }
 
 let locks = 0;
+const lockListeners = new Set<() => void>();
 
 /**
- * Releases every open key. A release that throws stops neither the releases after it nor the lock:
- * the map is cleared and `lockCount` moves on whatever happens, and each error is thrown again on a
- * task of its own, so `lockAll` itself never throws and the caller's next steps run. Desktop only.
+ * Releases every open key, then calls each listener of `subscribeLocks`. A release or a listener
+ * that throws stops neither the others nor the lock: the map is cleared and `lockCount` moves on
+ * whatever happens, and each error is thrown again on a task of its own, so `lockAll` itself never
+ * throws and the caller's next steps run. Desktop only.
  */
 export function lockAll(): void {
   const failures: unknown[] = [];
   for (const account of handles.values()) release(account, failures);
   handles.clear();
   locks += 1;
+  const listenerErrors: unknown[] = [];
+  callEach(lockListeners, listenerErrors);
   reportFailures(failures);
+  throwLater(listenerErrors);
+}
+
+/**
+ * Calls `listener` after every `lockAll`, once every key is released and `lockCount` has moved on,
+ * and returns the function that stops it. A screen that shows a secret hides it then, also when the
+ * lock leaves that screen open. A listener that throws stops neither the others nor the lock.
+ * Desktop only.
+ */
+export function subscribeLocks(listener: () => void): () => void {
+  lockListeners.add(listener);
+  return () => { lockListeners.delete(listener); };
 }
 
 /** How many times `lockAll` ran: a step that waited compares it to tell that the wallets locked meanwhile. */

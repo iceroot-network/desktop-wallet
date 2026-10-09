@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { Keys, Mnemonic, profiles, type Network } from "@iceroot-network/sdk";
 import { encrypt, armor, inspect } from "@iceroot-network/sdk/keystore";
-import { accountFor, anyOpen, deriveAccount, legacyPhraseProblem, lockAll, lockCount, openKeystoreWallet, openNewWallet, openNextAddress, openWallet, phraseFirstAddress, phraseProblem, releaseWallet, sealNewWallet, subscribeReleaseFailures, watchAddress } from "./keys";
+import { accountFor, anyOpen, deriveAccount, legacyPhraseProblem, lockAll, lockCount, openKeystoreWallet, openNewWallet, openNextAddress, openWallet, phraseFirstAddress, phraseProblem, releaseWallet, sealNewWallet, subscribeLocks, subscribeReleaseFailures, watchAddress } from "./keys";
 import { MAX_KEYSTORE_CHARS } from "./keystores";
 import { RELAY, recordedNetwork } from "./test/replay";
 
@@ -110,6 +110,46 @@ test("a failed release is told to its listeners once the lock has finished, and 
       expect(() => vi.runAllTimers()).toThrow(failure);
     } finally { next.mockRestore(); again.release(); }
   } finally { stop(); stopThrowing(); release.mockRestore(); account.release(); vi.useRealTimers(); }
+});
+
+test("a lock listener hears every lock once the keys are released and the count moved on, until it stops", () => {
+  const heard: { open: boolean; locks: number }[] = [];
+  const stop = subscribeLocks(() => heard.push({ open: anyOpen(), locks: lockCount() }));
+  try {
+    openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+    const before = lockCount();
+    lockAll();
+    expect(heard).toEqual([{ open: false, locks: before + 1 }]);
+    // A lock with no key open is still a lock.
+    lockAll();
+    expect(heard).toHaveLength(2);
+    // Releasing one wallet is not a lock.
+    openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+    releaseWallet("wallet");
+    expect(heard).toHaveLength(2);
+  } finally { stop(); }
+  lockAll();
+  expect(heard).toHaveLength(2);
+});
+
+test("a lock listener that throws stops neither the other listeners nor the lock, and is not a failed release", () => {
+  vi.useFakeTimers();
+  const failure = new Error("a listener failed");
+  const order: string[] = [];
+  const stopThrowing = subscribeLocks(() => { order.push("throwing"); throw failure; });
+  const stopSecond = subscribeLocks(() => order.push("second"));
+  const releaseFailures = vi.fn();
+  const stopReleaseFailures = subscribeReleaseFailures(releaseFailures);
+  try {
+    openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+    const before = lockCount();
+    expect(() => lockAll()).not.toThrow();
+    expect(order).toEqual(["throwing", "second"]);
+    expect(anyOpen()).toBe(false);
+    expect(lockCount()).toBe(before + 1);
+    expect(releaseFailures).not.toHaveBeenCalled();
+    expect(() => vi.runAllTimers()).toThrow(failure);
+  } finally { stopThrowing(); stopSecond(); stopReleaseFailures(); vi.useRealTimers(); }
 });
 
 test("refuses a phrase of another wallet, or the right phrase at another index, and keeps the open key", () => {
