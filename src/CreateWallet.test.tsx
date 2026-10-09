@@ -342,9 +342,52 @@ function declared(sheet: CSSStyleSheet, element: Element, property: string, medi
   return values.filter(Boolean);
 }
 
-test("the words of every step can be neither selected nor printed, by the rules of each stylesheet", async () => {
+type Medium = "screen" | "print";
+
+/**
+ * Whether the rules of an `@media` rule with the list `media` can apply in `medium`: some query
+ * names it or `all`, names no media type, or is negated (read as possibly applying).
+ */
+function reaches(media: MediaList, medium: Medium): boolean {
+  return Array.from(media).some(query => {
+    const type = /^(?:only\s+)?([a-z-]+)/i.exec(query)?.[1].toLowerCase();
+    return type === undefined || type === "not" || type === "all" || type === medium;
+  });
+}
+
+/**
+ * The values that every rule of `sheets` that can apply in `medium` declares for `property` on
+ * `element`: rules at the top level, in `@media` rules that reach the medium, and in other
+ * conditional groups (`@supports`, `@container`, `@layer`), read as if their condition held.
+ */
+function reachable(sheets: CSSStyleSheet[], element: Element, property: string, medium: Medium): string[] {
+  const values: string[] = [];
+  const visit = (rules: CSSRuleList) => {
+    for (const rule of Array.from(rules)) {
+      if (rule instanceof CSSStyleRule) { if (element.matches(rule.selectorText)) values.push(rule.style.getPropertyValue(property)); }
+      else if (rule instanceof CSSMediaRule) { if (reaches(rule.media, medium)) visit(rule.cssRules); }
+      else if (rule instanceof CSSGroupingRule) visit(rule.cssRules);
+    }
+  };
+  for (const sheet of sheets) visit(sheet.cssRules);
+  return values.filter(Boolean);
+}
+
+test("the words of every step can be neither selected nor printed: each stylesheet's rules forbid it and no rule allows it", async () => {
   const phraseSheet = loadSheet("phrase-grid.css");
   const flowSheet = loadSheet("create-wallet.css");
+  /**
+   * Fails when a rule of either sheet that can apply in `medium` declares a value other than `safe`
+   * for `property` on `element`, or on any element from it up to `upTo`: a later or more specific
+   * rule would undo the pinned one, and a `visibility` of a descendant overrides the hidden one it
+   * inherits.
+   */
+  const nothingElse = (element: Element, property: string, safe: string, medium: Medium, upTo = element) => {
+    for (let node: Element | null = element; node; node = node === upTo ? null : node.parentElement)
+      expect(reachable([phraseSheet, flowSheet], node, property, medium).filter(value => value !== safe), `${property} on ${node.tagName} "${node.className}"`).toEqual([]);
+  };
+  const unselectable = (element: Element) => { for (const property of ["user-select", "-webkit-user-select"]) nothingElse(element, property, "none", "screen"); };
+  const unprinted = (element: Element, list: Element) => nothingElse(element, "visibility", "hidden", "print", list);
   try {
     render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
     const words = await backupWords();
@@ -353,7 +396,11 @@ test("the words of every step can be neither selected nor printed, by the rules 
     const backup = screen.getByRole("list", { name: "Recovery phrase" });
     const shown = [...backup.querySelectorAll(".phrase-word")];
     expect(shown).toHaveLength(24);
-    for (const word of shown) expect(declared(phraseSheet, word, "user-select")).toContain("none");
+    for (const word of shown) {
+      expect(declared(phraseSheet, word, "user-select")).toContain("none");
+      unselectable(word);
+      unprinted(word, backup);
+    }
     expect(declared(phraseSheet, backup, "visibility", "print")).toContain("hidden");
 
     // Verify, with one word placed: its grid holds words already filled and the placed one.
@@ -366,12 +413,23 @@ test("the words of every step can be neither selected nor printed, by the rules 
     expect(filled.length).toBeGreaterThan(0);
     expect(placed).toHaveLength(1);
     const verify = filled[0].closest("ol")!;
-    for (const word of [...filled, ...placed]) expect(declared(phraseSheet, word, "user-select")).toContain("none");
+    for (const word of [...filled, ...placed]) {
+      expect(declared(phraseSheet, word, "user-select")).toContain("none");
+      unselectable(word);
+      unprinted(word, verify);
+    }
     expect(declared(phraseSheet, verify, "visibility", "print")).toContain("hidden");
     // This flow's own rules (create-wallet.css): the filled words, blurred, and the bank.
     for (const word of filled) expect(declared(flowSheet, word, "user-select")).toContain("none");
     expect(declared(flowSheet, bank, "user-select")).toContain("none");
     expect(declared(flowSheet, bank, "visibility", "print")).toContain("hidden");
+    unselectable(bank);
+    const chips = [...bank.querySelectorAll(".word-chip")];
+    expect(chips.length).toBeGreaterThan(0);
+    for (const chip of chips) {
+      unselectable(chip);
+      unprinted(chip, bank);
+    }
   } finally { phraseSheet.ownerNode?.remove(); flowSheet.ownerNode?.remove(); }
 });
 
