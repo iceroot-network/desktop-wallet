@@ -306,6 +306,75 @@ test("while the words show, copy, cut, the menu, a drag and the save and print k
   expect(carried(screen.getByLabelText(/^Password/, { selector: "input" }))).toEqual(DONE);
 });
 
+/** The part of Node's `fs` module used here (the project has no Node types). */
+interface NodeFs {
+  readFileSync(path: URL, encoding: "utf8"): string;
+}
+// Imported by a name held in a variable, which the type checker accepts without type declarations.
+const fsModule: string = "node:fs";
+const fs: NodeFs = await import(/* @vite-ignore */ fsModule);
+
+/**
+ * Adds the stylesheet `file`, next to this test, to the document, read from disk: in tests Vite
+ * loads only the stylesheets vite.config.ts names, and the phrase's are not among them.
+ */
+function loadSheet(file: string): CSSStyleSheet {
+  const style = document.createElement("style");
+  style.textContent = fs.readFileSync(new URL(file, import.meta.url), "utf8");
+  document.head.append(style);
+  return style.sheet!;
+}
+
+/**
+ * The values that the rules of `sheet` declare for `property` on `element`, in rules for the
+ * screen or, with `media`, only in `@media` rules whose condition is `media`. jsdom computes no
+ * cascade for these properties, so the rules are read directly.
+ */
+function declared(sheet: CSSStyleSheet, element: Element, property: string, media = ""): string[] {
+  const values: string[] = [];
+  const visit = (rules: CSSRuleList, inMedia: string) => {
+    for (const rule of Array.from(rules)) {
+      if (rule instanceof CSSStyleRule) { if (inMedia === media && element.matches(rule.selectorText)) values.push(rule.style.getPropertyValue(property)); }
+      else if (rule instanceof CSSMediaRule) visit(rule.cssRules, rule.media.mediaText);
+    }
+  };
+  visit(sheet.cssRules, "");
+  return values.filter(Boolean);
+}
+
+test("the words of every step can be neither selected nor printed, by the rules of each stylesheet", async () => {
+  const phraseSheet = loadSheet("phrase-grid.css");
+  const flowSheet = loadSheet("create-wallet.css");
+  try {
+    render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+    const words = await backupWords();
+    // Backup: the card's grid (phrase-grid.css) keeps every word out of a selection, and print
+    // leaves the list out.
+    const backup = screen.getByRole("list", { name: "Recovery phrase" });
+    const shown = [...backup.querySelectorAll(".phrase-word")];
+    expect(shown).toHaveLength(24);
+    for (const word of shown) expect(declared(phraseSheet, word, "user-select")).toContain("none");
+    expect(declared(phraseSheet, backup, "visibility", "print")).toContain("hidden");
+
+    // Verify, with one word placed: its grid holds words already filled and the placed one.
+    confirmBackup();
+    const bank = await screen.findByRole("group", { name: "Word bank" });
+    await vi.waitFor(() => expect(document.querySelector("[aria-label='Recovery phrase']")).toBeNull(), { timeout: 1_000 });
+    fireEvent.click(within(bank).getByRole("button", { name: words[openSlots()[0] - 1] }));
+    const filled = [...document.querySelectorAll(".verify-filled .phrase-word")];
+    const placed = [...document.querySelectorAll(".verify-placed .phrase-word")];
+    expect(filled.length).toBeGreaterThan(0);
+    expect(placed).toHaveLength(1);
+    const verify = filled[0].closest("ol")!;
+    for (const word of [...filled, ...placed]) expect(declared(phraseSheet, word, "user-select")).toContain("none");
+    expect(declared(phraseSheet, verify, "visibility", "print")).toContain("hidden");
+    // This flow's own rules (create-wallet.css): the filled words, blurred, and the bank.
+    for (const word of filled) expect(declared(flowSheet, word, "user-select")).toContain("none");
+    expect(declared(flowSheet, bank, "user-select")).toContain("none");
+    expect(declared(flowSheet, bank, "visibility", "print")).toContain("hidden");
+  } finally { phraseSheet.ownerNode?.remove(); flowSheet.ownerNode?.remove(); }
+});
+
 test("after Back from the password step, returning finds empty fields and Create wallet disabled", async () => {
   const onFinish = vi.fn<Finish>(async () => {});
   render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={onFinish} onExit={() => {}} />);
