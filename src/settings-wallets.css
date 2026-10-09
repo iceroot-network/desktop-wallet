@@ -1,0 +1,7 @@
+/* A button's description (DescribedButton.tsx). Its own box starts at the button's bottom edge with
+   an unpainted strip, so the pointer can cross onto it and the focused button's ring, which reaches
+   6px below the button, is never covered. It appears without animation and keeps `hidden`'s
+   display: no rule here sets one on it. */
+.settings-wallets-action { position: relative; }
+.settings-wallets-tooltip { position: absolute; top: 100%; left: 0; z-index: 20; width: max-content; max-width: min(18rem, calc(100vw - 32px)); padding-top: 8px; white-space: normal; overflow-wrap: anywhere; }
+.settings-wallets-tooltip-box { display: block; padding: 8px 11px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-high); color: var(--text); box-shadow: var(--shadow); font-size: 12px; font-weight: 500; line-height: 1.45; letter-spacing: 0; text-align: left; }
