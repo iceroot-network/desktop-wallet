@@ -9,6 +9,13 @@ import { recordedAddresses, recordedNetwork } from "./test/replay";
 
 afterEach(() => { cleanup(); lockAll(); });
 
+/** The text an element shows, without the hints only screen readers get. */
+function visibleText(element: Element): string {
+  const shown = element.cloneNode(true) as Element;
+  shown.querySelectorAll(".recovery-phrase-link-hint").forEach(hint => hint.remove());
+  return shown.textContent ?? "";
+}
+
 test("creates a wallet: the phrase is confirmed, its key opened, and only the address is saved", async () => {
   const { net } = await recordedNetwork();
   const onSave = vi.fn(async (_change: WalletChange) => {});
@@ -54,10 +61,12 @@ test("the create step asks to save the recovery phrase, and its first mention op
   fireEvent.change(screen.getByLabelText(/^Wallet name/), { target: { value: "Savings" } });
 
   const heading = screen.getByRole("heading", { level: 3, name: "Save your recovery phrase" });
-  const link = screen.getByRole("button", { name: "recovery phrase" });
+  // A screen reader also hears what the link opens; it shows only the words "recovery phrase".
+  const link = screen.getByRole("button", { name: "recovery phrase, what is a recovery phrase?" });
+  expect(visibleText(link)).toBe("recovery phrase");
   const intro = link.closest("p")!;
   expect(heading.nextElementSibling).toBe(intro);
-  expect(intro.textContent).toBe("This is your wallet's recovery phrase. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it. This wallet does not keep it, so you enter it again to sign after this session.");
+  expect(visibleText(intro)).toBe("This is your wallet's recovery phrase. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it. This wallet does not keep it, so you enter it again to sign after this session.");
   // Only the first mention is the link.
   expect(within(intro).getAllByRole("button")).toEqual([link]);
   expect(intro.firstChild?.textContent).toBe("This is your wallet's ");

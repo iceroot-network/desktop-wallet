@@ -54,6 +54,16 @@ function typePasswords(password: string, confirmation: string) {
 
 const createButton = () => screen.getByRole<HTMLButtonElement>("button", { name: /^(Create wallet|Securing…|Save wallet|Saving…)/ });
 
+/** The recovery phrase link's accessible name: the words it shows, then the hint only screen readers get. */
+const LINK_NAME = "recovery phrase, what is a recovery phrase?";
+
+/** The text an element shows, without the hints only screen readers get. */
+function visibleText(element: Element): string {
+  const shown = element.cloneNode(true) as Element;
+  shown.querySelectorAll(".recovery-phrase-link-hint").forEach(hint => hint.remove());
+  return shown.textContent ?? "";
+}
+
 test("the welcome step lets the holder add a wallet later", () => {
   const onSkip = vi.fn();
   render(<WalletWelcome theme="dark" name="Test" onCreate={() => {}} onImport={() => {}} onSkip={onSkip} />);
@@ -121,12 +131,14 @@ test("the backup step asks to save the recovery phrase, and its first mention op
     const words = await backupWords();
     expect(screen.getByRole("heading", { level: 2, name: "Save your recovery phrase" })).toBeTruthy();
     const intro = document.querySelector(".profile-flow-lead")!;
-    expect(intro.textContent).toBe("This is your wallet's recovery phrase. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it.");
+    expect(visibleText(intro)).toBe("This is your wallet's recovery phrase. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it.");
     // Only the first mention is the link, and the intro replaces the warning box.
     const link = within(intro as HTMLElement).getByRole("button");
     expect(intro.firstChild?.textContent).toBe("This is your wallet's ");
     expect(intro.childNodes[1]).toBe(link);
-    expect(link.textContent).toBe("recovery phrase");
+    expect(visibleText(link)).toBe("recovery phrase");
+    // A screen reader also hears what it opens.
+    expect(within(intro as HTMLElement).getByRole("button", { name: LINK_NAME })).toBe(link);
     expect(document.querySelector(".phrase-warning")).toBeNull();
 
     // A wallet with a password: the keystore variant.
@@ -143,7 +155,7 @@ test("the backup step asks to save the recovery phrase, and its first mention op
     const [slot] = openSlots();
     fireEvent.click(within(bank).getByRole("button", { name: words[slot - 1] }));
     fireEvent.click(screen.getAllByRole("button", { name: /^Back$/ }).find(button => !button.closest("[inert]"))!);
-    fireEvent.click(within(await screen.findByText("This is your wallet's", { exact: false })).getByRole("button", { name: "recovery phrase" }));
+    fireEvent.click(within(await screen.findByText("This is your wallet's", { exact: false })).getByRole("button", { name: LINK_NAME }));
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(await backupWords()).toEqual(words);
     fireEvent.click(screen.getByRole("button", { name: /written it down/ }));

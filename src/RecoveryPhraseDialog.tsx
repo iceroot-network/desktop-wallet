@@ -11,8 +11,9 @@ export type RecoveryPhraseVariant = "keystore" | "session";
 
 /**
  * The words "recovery phrase" in a step's intro, as an inline button that opens a dialog on what a
- * recovery phrase is and what anyone who has one can do. The dialog takes no phrase, so it can show
- * none, and it writes nothing to the clipboard; opening and closing it changes nothing in the flow.
+ * recovery phrase is and what anyone who has one can do. A hidden suffix tells screen readers what
+ * it opens; the words shown stay the intro's own. The dialog takes no phrase, so it can show none,
+ * and it writes nothing to the clipboard; opening and closing it changes nothing in the flow.
  */
 export function RecoveryPhraseLink({ variant }: { variant: RecoveryPhraseVariant }) {
   const link = useRef<HTMLButtonElement>(null);
@@ -20,7 +21,7 @@ export function RecoveryPhraseLink({ variant }: { variant: RecoveryPhraseVariant
   // since it renders outside that page.
   const [opened, setOpened] = useState<{ theme: string | undefined } | null>(null);
   return <>
-    <button ref={link} type="button" className="recovery-phrase-link" aria-haspopup="dialog" onClick={() => setOpened({ theme: link.current?.closest("[data-theme]")?.getAttribute("data-theme") ?? undefined })}>recovery phrase</button>
+    <button ref={link} type="button" className="recovery-phrase-link" aria-haspopup="dialog" onClick={() => setOpened({ theme: link.current?.closest("[data-theme]")?.getAttribute("data-theme") ?? undefined })}>recovery phrase<span className="recovery-phrase-link-hint">, what is a recovery phrase?</span></button>
     {opened && <RecoveryPhraseDialog variant={variant} theme={opened.theme} returnFocus={link} onClose={() => setOpened(null)} />}
   </>;
 }
