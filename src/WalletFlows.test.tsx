@@ -90,6 +90,50 @@ test("the create step asks to save the recovery phrase, and its first mention op
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+/**
+ * The values that loaded stylesheet rules declare for `property` on `element`, in rules for the
+ * screen or, with `media`, only in `@media` rules whose condition is `media`. jsdom computes no
+ * cascade for these properties, so the rules are read directly (wallet-flows.css loads in tests,
+ * vite.config.ts).
+ */
+function declared(element: Element, property: string, media = ""): string[] {
+  const values: string[] = [];
+  const visit = (rules: CSSRuleList, inMedia: string) => {
+    for (const rule of Array.from(rules)) {
+      if (rule instanceof CSSStyleRule) { if (inMedia === media && element.matches(rule.selectorText)) values.push(rule.style.getPropertyValue(property)); }
+      else if (rule instanceof CSSMediaRule) visit(rule.cssRules, rule.media.mediaText);
+    }
+  };
+  for (const sheet of Array.from(document.styleSheets)) visit(sheet.cssRules, "");
+  return values.filter(Boolean);
+}
+
+test("while the create step shows the words, copy, the menu and Ctrl+S are cancelled, and paste in the name field is not", async () => {
+  const { net } = await recordedNetwork();
+  render(<WalletActionFlow action={{ kind: "setup", initial: "create" }} net={net} onSave={async () => {}} onExit={() => {}} />);
+  const list = screen.getByRole("list", { name: "Recovery phrase" });
+  const word = list.querySelector("code")!;
+  const field = screen.getByLabelText(/^Wallet name/);
+  expect(fireEvent.copy(word)).toBe(false);
+  expect(fireEvent.contextMenu(word)).toBe(false);
+  expect(fireEvent.keyDown(word, { key: "s", code: "KeyS", ctrlKey: true })).toBe(false);
+  // The name field shares the form: it can still be pasted into.
+  expect(fireEvent.paste(field)).toBe(true);
+  // The words cannot be selected, and print leaves them out.
+  expect(declared(word, "user-select")).toContain("none");
+  expect(declared(list, "visibility", "print")).toContain("hidden");
+
+  fireEvent.click(screen.getByRole("button", { name: "I’ve written it down" }));
+  expect(screen.queryByRole("list", { name: "Recovery phrase" })).toBeNull();
+  expect(fireEvent.copy(field)).toBe(true);
+  expect(fireEvent.contextMenu(field)).toBe(true);
+  expect(fireEvent.keyDown(field, { key: "s", code: "KeyS", ctrlKey: true })).toBe(true);
+
+  // Showing the words again guards them again.
+  fireEvent.click(screen.getByRole("button", { name: "Show the words again" }));
+  expect(fireEvent.copy(screen.getByRole("list", { name: "Recovery phrase" }))).toBe(false);
+});
+
 test("imports at an address index and releases the key when saving fails", async () => {
   const { net } = await recordedNetwork();
   const phrase = Mnemonic.generate();

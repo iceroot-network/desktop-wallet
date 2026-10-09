@@ -83,6 +83,9 @@
 /* Recovery phrase, shown once to be written down. */
 .phrase-words { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px 16px; margin: 0; padding-left: 28px; }
 .phrase-words li { font-size: 13px; }
+/* Written down, never selected, copied or printed (phraseGuard.ts). */
+.phrase-words code { -webkit-user-select: none; user-select: none; }
+@media print { .phrase-words { visibility: hidden; } }
 
 /* Vote modes, picks and their reasons. */
 .vote-modes, .vote-manual { display: grid; gap: 10px; border: 0; margin: 0; padding: 0; min-width: 0; }
