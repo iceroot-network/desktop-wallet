@@ -1,5 +1,10 @@
 # Retired native guards
 
-The three `.test.ts.txt` files are the native guards that `src/nativeGuard.test.ts` replaced, unchanged. They held their expected values in code; the new guard keeps the rules in code and reads the values from `src/native-pins.json`. The check of the relay URL against `src/network.ts` stays only in `src/config.test.ts`.
+Native guards that a later guard replaced, kept unchanged:
+
+- `capabilities.test.ts.txt`, `nativeSources.test.ts.txt` and `nativeBuild.test.ts.txt`, which held their expected values in code, were replaced by `nativeGuard.test.ts.txt`;
+- `nativeGuard.test.ts.txt`, which reads its values from `src/native-pins.json`, was replaced by `src/nativeGuard.v2.test.ts`.
+
+The check of the relay URL against `src/network.ts` stays only in `src/config.test.ts`.
 
 They do not run: Vitest's default `include` matches no `.txt` file, and `tsconfig.json` does not include `docs/`.
