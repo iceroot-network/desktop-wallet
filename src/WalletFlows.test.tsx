@@ -108,6 +108,47 @@ function declared(element: Element, property: string, media = ""): string[] {
   return values.filter(Boolean);
 }
 
+type Medium = "screen" | "print";
+
+/**
+ * Whether the rules of an `@media` rule with the list `media` can apply in `medium`: some query
+ * names it or `all`, names no media type, or is negated (read as possibly applying).
+ */
+function reaches(media: MediaList, medium: Medium): boolean {
+  return Array.from(media).some(query => {
+    const type = /^(?:only\s+)?([a-z-]+)/i.exec(query)?.[1].toLowerCase();
+    return type === undefined || type === "not" || type === "all" || type === medium;
+  });
+}
+
+/**
+ * The values that every loaded rule that can apply in `medium` declares for `property` on
+ * `element`: rules at the top level, in `@media` rules that reach the medium, and in other
+ * conditional groups (`@supports`, `@container`, `@layer`), read as if their condition held.
+ */
+function reachable(element: Element, property: string, medium: Medium): string[] {
+  const values: string[] = [];
+  const visit = (rules: CSSRuleList) => {
+    for (const rule of Array.from(rules)) {
+      if (rule instanceof CSSStyleRule) { if (element.matches(rule.selectorText)) values.push(rule.style.getPropertyValue(property)); }
+      else if (rule instanceof CSSMediaRule) { if (reaches(rule.media, medium)) visit(rule.cssRules); }
+      else if (rule instanceof CSSGroupingRule) visit(rule.cssRules);
+    }
+  };
+  for (const sheet of Array.from(document.styleSheets)) visit(sheet.cssRules);
+  return values.filter(Boolean);
+}
+
+/**
+ * Fails when a loaded rule that can apply in `medium` declares a value other than `safe` for
+ * `property` on `element`, or on any element from it up to `upTo`: a later or more specific rule
+ * would undo the pinned one, and a `visibility` of a descendant overrides the hidden one it inherits.
+ */
+function nothingElse(element: Element, property: string, safe: string, medium: Medium, upTo = element) {
+  for (let node: Element | null = element; node; node = node === upTo ? null : node.parentElement)
+    expect(reachable(node, property, medium).filter(value => value !== safe), `${property} on ${node.tagName} "${node.className}"`).toEqual([]);
+}
+
 test("while the create step shows the words, copy, the menu and Ctrl+S are cancelled, and paste in the name field is not", async () => {
   const { net } = await recordedNetwork();
   render(<WalletActionFlow action={{ kind: "setup", initial: "create" }} net={net} onSave={async () => {}} onExit={() => {}} />);
@@ -119,9 +160,15 @@ test("while the create step shows the words, copy, the menu and Ctrl+S are cance
   expect(fireEvent.keyDown(word, { key: "s", code: "KeyS", ctrlKey: true })).toBe(false);
   // The name field shares the form: it can still be pasted into.
   expect(fireEvent.paste(field)).toBe(true);
-  // The words cannot be selected, and print leaves them out.
+  // The words cannot be selected, and print leaves them out; no rule that can apply allows either.
   expect(declared(word, "user-select")).toContain("none");
   expect(declared(list, "visibility", "print")).toContain("hidden");
+  const shown = [...list.querySelectorAll("code")];
+  expect(shown).toHaveLength(24);
+  for (const each of shown) {
+    for (const property of ["user-select", "-webkit-user-select"]) nothingElse(each, property, "none", "screen");
+    nothingElse(each, "visibility", "hidden", "print", list);
+  }
 
   fireEvent.click(screen.getByRole("button", { name: "I’ve written it down" }));
   expect(screen.queryByRole("list", { name: "Recovery phrase" })).toBeNull();
