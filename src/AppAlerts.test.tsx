@@ -1,15 +1,27 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { Network } from "@iceroot-network/sdk";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { Mnemonic, type Network } from "@iceroot-network/sdk";
 import App from "./App";
+import type { Alert, AlertReader, IdentityGate, ReadFailure } from "./alerts";
+import { lockMs } from "./autoLock";
+import { lockAll, openNewWallet } from "./keys";
+import { identityChecked, identitySettled } from "./lifecycle";
 import { defaultNetwork } from "./network";
 import { markReminded } from "./NoWallet";
 import type { AppState, WalletReference } from "./storage";
-import { recordedAddresses, recordedNetwork } from "./test/replay";
+import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
+import { declared, loadSheet } from "./test/stylesheets";
 
 // The app's wallet alerts, as App.test.tsx drives the app: the network is the recorded devnet, the
-// state file and the keystores are stubs.
+// state file and the keystores are stubs. The alert reader is replaced, so each test delivers
+// alerts and failures itself, and the identity checks it is given are spied on.
+const readers = vi.hoisted(() => ({ create: vi.fn() }));
+vi.mock("./alerts", async original => ({ ...await original<typeof import("./alerts")>(), createAlertReader: readers.create }));
+vi.mock("./lifecycle", async original => {
+  const actual = await original<typeof import("./lifecycle")>();
+  return { ...actual, identityChecked: vi.fn(actual.identityChecked), identitySettled: vi.fn(actual.identitySettled) };
+});
 const mocks = vi.hoisted(() => ({ open: vi.fn(), load: vi.fn(), save: vi.fn() }));
 vi.mock("./network", async original => ({ ...await original<typeof import("./network")>(), openNetwork: mocks.open }));
 vi.mock("./storage", async original => ({ ...await original<typeof import("./storage")>(), loadAppState: mocks.load, saveAppState: mocks.save }));
@@ -25,6 +37,7 @@ beforeEach(async () => {
   for (const store of Object.values(stores)) store.mockResolvedValue(undefined);
   stores.load.mockResolvedValue(null);
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  readers.create.mockImplementation((): AlertReader => ({ update: vi.fn(), stop: vi.fn() }));
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); window.localStorage.clear(); });
 
@@ -133,4 +146,129 @@ test("a tracked address added from Wallets still becomes the wallet in use", asy
   const profile = lastSaved().userProfiles[0];
   expect(profile.wallets[1]).toMatchObject({ name: "Savings", kind: "watch", address });
   expect(profile.selectedWalletId).toBe(profile.wallets[1].id);
+});
+
+type Handlers = { readonly onAlerts: (alerts: readonly Alert[]) => void; readonly onError: (failure: ReadFailure | null) => void };
+/** The newest reader the app created: its history read, its identity gate, its handlers and itself. */
+function newestReader() {
+  expect(readers.create).toHaveBeenCalled();
+  const [read, gate, handlers] = readers.create.mock.calls.at(-1) as [(address: string) => Promise<readonly unknown[]>, IdentityGate, Handlers];
+  return { read, gate, handlers, reader: readers.create.mock.results.at(-1)!.value as { update: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> } };
+}
+const SENDER = "dSenderOfTheTransferWithNoSavedName";
+/** An alert of the tracked wallet, `n` telling it apart. */
+function incoming(n: number): Alert {
+  const [address] = recordedAddresses();
+  return { key: `t${n}:wallet`, walletId: "wallet", direction: "incoming", units: BigInt(n) * 100000000n, from: SENDER, to: [address] };
+}
+const words = (n: number) => `${n} dRT from ${SENDER} to Watched ${recordedAddresses()[0]}`;
+const toast = () => document.querySelector(".toast")?.textContent;
+const entries = () => Array.from(document.querySelectorAll(".alert-list li"), item => item.textContent);
+
+test("new alerts show in the list, newest first, and in the toast; the list keeps the newest 100 and empties on a profile switch", async () => {
+  loadProfile([{ ...tracked(), alerts: RULE }]);
+  await openNotifications();
+  act(() => newestReader().handlers.onAlerts([incoming(1)]));
+  expect(toast()).toBe(`Received: ${words(1)}`);
+  expect(entries()).toEqual([`Received${words(1)}`]);
+  act(() => newestReader().handlers.onAlerts([incoming(2), incoming(3)]));
+  expect(toast()).toBe("2 new alerts. See Notifications.");
+  expect(entries()).toEqual([`Received${words(3)}`, `Received${words(2)}`, `Received${words(1)}`]);
+  act(() => newestReader().handlers.onAlerts(Array.from({ length: 101 }, (_, at) => incoming(at + 4))));
+  expect(entries()).toHaveLength(100);
+  expect(entries()[0]).toBe(`Received${words(104)}`);
+  // An alert of a wallet the profile no longer holds is not shown.
+  act(() => newestReader().handlers.onAlerts([{ ...incoming(200), walletId: "gone" }]));
+  expect(entries()[0]).toBe(`Received${words(104)}`);
+
+  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+  expect(await screen.findByText("New alerts appear here.")).toBeTruthy();
+  expect(entries()).toEqual([]);
+});
+
+test("in privacy mode the list and the toast hold no amount and no address, also for an alert listed before", async () => {
+  loadProfile([{ ...tracked(), alerts: RULE }], true);
+  await openNotifications();
+  act(() => newestReader().handlers.onAlerts([incoming(1)]));
+  expect(toast()).toBe("Received: Watched. Open IceRoot for the details.");
+  expect(entries()).toEqual(["ReceivedWatched. Open IceRoot for the details."]);
+  cleanup();
+  loadProfile([{ ...tracked(), alerts: RULE }]);
+  await openNotifications();
+  act(() => newestReader().handlers.onAlerts([incoming(1)]));
+  expect(entries()).toEqual([`Received${words(1)}`]);
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("switch", { name: "Privacy mode" }));
+  fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+  await screen.findByRole("heading", { name: "Notifications", level: 1 });
+  expect(entries()).toEqual(["ReceivedWatched. Open IceRoot for the details."]);
+});
+
+test("an alert's toast leaves the inactivity lock's notice showing, and the alert is listed", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  window.localStorage.setItem("iceroot.wallet.preview.lock-minutes", "1");
+  try {
+    loadProfile([{ ...tracked(), alerts: RULE }]);
+    await openNotifications();
+    openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+    window.dispatchEvent(new Event("pointerdown"));
+    await act(() => vi.advanceTimersByTimeAsync(lockMs(1) + 1000));
+    expect(toast()).toBe("Wallet keys locked after inactivity");
+    act(() => newestReader().handlers.onAlerts([incoming(1)]));
+    expect(toast()).toBe("Wallet keys locked after inactivity");
+    fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+    await screen.findByRole("heading", { name: "Notifications", level: 1 });
+    expect(entries()).toEqual([`Received${words(1)}`]);
+  } finally { lockAll(); vi.useRealTimers(); }
+});
+
+test("a failed history read shows its line on the Notifications page only, until the reader clears it", async () => {
+  loadProfile([{ ...tracked(), alerts: RULE }]);
+  await openNotifications();
+  const line = "The network is unavailable. Try again in a moment. (Watched)";
+  act(() => newestReader().handlers.onError({ message: "The network is unavailable. Try again in a moment.", walletId: "wallet" }));
+  expect(screen.getByRole("alert").textContent).toBe(line);
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Overview" }));
+  await screen.findByRole("heading", { name: "Overview", level: 1 });
+  expect(screen.queryByText(line)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+  expect(await screen.findByText(line)).toBeTruthy();
+  act(() => newestReader().handlers.onError(null));
+  expect(screen.queryByText(line)).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("the reader reads history through the connection, is gated on its identity checks, and a new connection gets a new reader", async () => {
+  const [address] = recordedAddresses();
+  loadProfile([{ ...tracked(), alerts: RULE }]);
+  await openNotifications();
+  const first = newestReader();
+  await vi.waitFor(() => expect(first.reader.update).toHaveBeenCalledWith(expect.objectContaining({ wallets: [expect.objectContaining({ ref: expect.objectContaining({ id: "wallet" }) })] }), [{ id: "wallet", address, rule: RULE }]));
+  expect(await first.read(recordedHistories()[0])).toHaveLength(2);
+  vi.mocked(identityChecked).mockClear();
+  vi.mocked(identitySettled).mockClear();
+  expect(first.gate.checked()).toBe(true);
+  await first.gate.settled();
+  expect(vi.mocked(identityChecked).mock.calls.at(-1)?.[0]).toBe(net);
+  expect(vi.mocked(identitySettled).mock.calls.at(-1)?.[0]).toBe(net);
+
+  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
+  await screen.findByText("Test profile");
+  expect(first.reader.stop).toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Test profile").closest("button")!);
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  expect(readers.create.mock.calls.length).toBeGreaterThan(1);
+  expect(newestReader().reader).not.toBe(first.reader);
+});
+
+test("the toast wraps a long alert instead of overflowing", async () => {
+  loadProfile([{ ...tracked(), alerts: RULE }]);
+  await openNotifications();
+  act(() => newestReader().handlers.onAlerts([incoming(1)]));
+  expect(declared(loadSheet("styles.css"), document.querySelector(".toast")!, "overflow-wrap")).toContain("anywhere");
 });

@@ -16,8 +16,9 @@ import { Avatar } from "./Avatar";
 import { BackgroundMotionToggle, WalletBackdrop, backgroundName } from "./Background";
 import { AppearanceFlow } from "./AppearanceFlow";
 import type { Network } from "@iceroot-network/sdk";
-import { formatAmount, type WalletData } from "./walletData";
-import { checkKeptSelections, followWallets, identityChecked, keepConnecting, startInactivityLock, type FollowedWallets, type InactivityLock } from "./lifecycle";
+import { formatAmount, historyOf, type WalletData } from "./walletData";
+import { checkKeptSelections, followWallets, identityChecked, identitySettled, keepConnecting, startInactivityLock, type FollowedWallets, type InactivityLock } from "./lifecycle";
+import { MAX_SHOWN_ALERTS, alertTargets, alertToast, createAlertReader, readErrorText, savedName, shownAlert, type AlertReader, type ReadFailure, type ShownAlert } from "./alerts";
 import { LOCK_MINUTES, LOCK_PERIOD_WORDS, lockMs, parseLockMinutes, readLockMinutes, writeLockMinutes, type LockMinutes } from "./autoLock";
 import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
 import { WalletGovernance } from "./GovernancePage";
@@ -69,6 +70,8 @@ function creationStopped(minutes: LockMinutes): string {
 }
 /** How long a profile without a wallet is open before the daily reminder to add one shows. */
 const REMIND_AFTER_MS = 1500;
+/** The toast of the inactivity lock. An alert's toast does not replace it while it shows. */
+const LOCK_NOTICE = "Wallet keys locked after inactivity";
 
 
 // An item without a page is a planned feature: it appears only in dev mode, with a disabled look.
@@ -393,7 +396,7 @@ export default function App() {
       const closing = creating || askedOnLock("close");
       if (!closing && !keysWereOpen) return;
       if (closing || !askedOnLock("keep")) { setAction(null); setPage("overview"); }
-      setToast("Wallet keys locked after inactivity");
+      setToast(LOCK_NOTICE);
       if (!creating) return;
       const stopped = creationStopped(lockMinutesNow.current);
       if (setup.from === "shell") { setWalletSetup(null); setActiveProfileId(setup.profileId); setCreationNotice(stopped); }
@@ -402,6 +405,45 @@ export default function App() {
     inactivityLock.current = lock;
     return () => { inactivityLock.current = null; lock.stop(); };
   }, []);
+
+  // Step 5: alerts (alerts.ts). Every wallet read goes to the alert reader, which reads the history
+  // of a wallet with an alert rule when its balance or nonce moved, only while the connection's
+  // chain identity is checked, and uses an answer or a failure only once a check covers every
+  // failure before it. New alerts go to the Notifications page and the toast for as long as the
+  // profile is open; an alert of a wallet the profile no longer holds is not shown.
+  const [shownAlerts, setShownAlerts] = useState<readonly ShownAlert[]>([]);
+  const [alertFailure, setAlertFailure] = useState<ReadFailure | null>(null);
+  const alertReader = useRef<AlertReader | null>(null);
+  useEffect(() => { setShownAlerts([]); }, [activeProfileId]);
+  useEffect(() => {
+    setAlertFailure(null);
+    if (!net) return;
+    const profileId = activeProfileId;
+    const reader = createAlertReader(address => historyOf(net, address).then(page => page.records),
+      { checked: () => identityChecked(net), settled: () => identitySettled(net) }, {
+        onAlerts: fresh => {
+          const profile = latestState.current.userProfiles.find(item => item.id === profileId);
+          if (!profile) return;
+          const nameOf = (address: string) => savedName(address, profile.wallets, profile.contacts);
+          const shown = fresh.flatMap(alert => {
+            const wallet = profile.wallets.find(item => item.id === alert.walletId);
+            return wallet ? [shownAlert(alert, { net, walletName: wallet.name, nameOf })] : [];
+          });
+          if (shown.length === 0) return;
+          setShownAlerts(current => [...[...shown].reverse(), ...current].slice(0, MAX_SHOWN_ALERTS));
+          const message = alertToast(shown, profile.hideBalances);
+          setToast(current => current === LOCK_NOTICE ? current : message);
+        },
+        onError: setAlertFailure,
+      });
+    alertReader.current = reader;
+    return () => { reader.stop(); alertReader.current = null; };
+  }, [net]);
+  useEffect(() => { if (data && walletRefs) alertReader.current?.update(data, alertTargets(walletRefs)); }, [data]);
+  // The read-error line names the wallet whose read failed; a wallet the profile no longer holds
+  // leaves the reader at its next update, and its line is not shown meanwhile.
+  const failedWallet = alertFailure && state.profiles.find(wallet => wallet.id === alertFailure.walletId);
+  const alertError = alertFailure && failedWallet ? readErrorText(alertFailure, failedWallet.name) : "";
 
   /**
    * After a confirmed transaction: read again at once, never compute a balance locally. The read is
@@ -732,7 +774,7 @@ export default function App() {
           {page === "voting" && flowProps && <WalletVoting key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
           {page === "link" && flowProps && <LinkFlow key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onExit={() => navigate("overview")} />}
           {page === "accounts" && <AccountsPage wallets={state.profiles} hideBalances={state.hideBalances} net={net} onAdd={group => setAction({ kind: "addAddress", group })} />}
-          {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={[]} error="" privacy={state.hideBalances}
+          {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={shownAlerts} error={alertError} privacy={state.hideBalances}
             kindLabel={wallet => KIND_LABEL[wallet.kind]} onTrack={() => setAction({ kind: "track" })} onSave={(id, alerts) => applyWalletChange({ kind: "setAlerts", id, alerts })} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} />}
           {page === "settings" && <Settings profileId={activeProfile.id} state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile}
