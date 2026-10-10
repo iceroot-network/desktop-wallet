@@ -1,5 +1,5 @@
 // What the pages show, read from the network: the profile's wallets with their balances and
-// votes, the validator directory, and a wallet's history. Replaces the sample data of the preview.
+// votes, the validator directory, and a wallet's history.
 //
 // A node failure throws: the pages show an error, never sample or cached data as if it were
 // current. Amounts stay `bigint` base units until `formatAmount` turns them into text.
@@ -37,8 +37,8 @@ export type WalletData = {
 
 /**
  * Reads every wallet and the validator directory. A wallet whose address belongs to another
- * network (a devnet that was reset with another address format, or a reference saved by the
- * preview without checks) is listed in `unreadable` instead of failing the whole read.
+ * network (a devnet that was reset with another address format) is listed in `unreadable`
+ * instead of failing the whole read.
  */
 export async function loadWalletData(net: Network, refs: readonly WalletRef[]): Promise<WalletData> {
   // Reads the node's status: the height the pages show ("Read at block N"), which `net.rules` and
