@@ -72,23 +72,28 @@ test("outside dev mode the sidebar opens Notifications, enabled", async () => {
 });
 
 test("a rule saved from a wallet's row is kept on that wallet alone, and Turn off alerts removes it", async () => {
-  loadProfile([tracked()]);
+  const [, address] = recordedAddresses();
+  // Another wallet with a rule of its own, which neither change may touch.
+  const other: WalletReference = { id: "other", name: "Other", kind: "watch", address, createdAt: "2026-01-01", alerts: { direction: "outgoing", maxUnits: "500" } };
+  loadProfile([tracked(), other]);
   await openNotifications();
   const before = lastSaved();
-  fireEvent.click(screen.getByRole("button", { name: "Set alerts" }));
+  const row = within(screen.getByText("Watched", { selector: ".notification-wallet strong" }).closest("li")!);
+  fireEvent.click(row.getByRole("button", { name: "Set alerts" }));
   fireEvent.change(screen.getByLabelText("Minimum"), { target: { value: "1" } });
   fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
-  await screen.findByText("Both · at least 1 dRT");
+  await row.findByText("Both · at least 1 dRT");
   const rule = { direction: "both", minUnits: "100000000" };
   const profile = before.userProfiles[0];
-  expect(lastSaved()).toEqual({ ...before, userProfiles: [{ ...profile, wallets: [{ ...profile.wallets[0], alerts: rule }] }] });
+  expect(lastSaved()).toEqual({ ...before, userProfiles: [{ ...profile, wallets: [{ ...profile.wallets[0], alerts: rule }, profile.wallets[1]] }] });
+  expect(lastSaved().userProfiles[0].wallets[1]).toStrictEqual(other);
 
-  fireEvent.click(screen.getByRole("button", { name: "Edit alerts" }));
+  fireEvent.click(row.getByRole("button", { name: "Edit alerts" }));
   fireEvent.click(screen.getByRole("button", { name: "Turn off alerts" }));
-  await screen.findByText("No alerts");
+  await row.findByText("No alerts");
   expect(lastSaved()).toEqual(before);
   expect(Object.hasOwn(lastSaved().userProfiles[0].wallets[0], "alerts")).toBe(false);
-  expect(within(screen.getByRole("main")).queryByRole("heading", { name: "Alerts while this profile is open" })).toBeNull();
+  expect(lastSaved().userProfiles[0].wallets[1]).toStrictEqual(other);
 });
 
 /** The page heading's own buttons. */
