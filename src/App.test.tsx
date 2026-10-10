@@ -882,6 +882,24 @@ test("a tracked address alone shows Send and Receive nowhere: overview, wallet b
   expect(screen.queryAllByRole("button", { name: /^(Send|Receive)$/ })).toEqual([]);
 });
 
+test("offline, Overview and Activity make no claim about the wallet's history", async () => {
+  mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByRole("button", { name: /^Connection status: ?Offline$/ });
+  await screen.findByText("TOTAL PORTFOLIO");
+  // A section without data is not shown.
+  expect(screen.queryByText("Recent activity")).toBeNull();
+  expect(screen.queryByText("A fresh start")).toBeNull();
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Activity" }));
+  await screen.findByText("Connect to read account history.");
+  for (const claim of ["Your story starts here.", "No activity yet"]) expect(screen.queryByText(claim)).toBeNull();
+  expect(screen.queryByRole("img", { name: "An empty transaction timeline" })).toBeNull();
+  expect(screen.getByRole("heading", { name: "History appears once the wallet connects." })).toBeTruthy();
+  expect(screen.getByRole("img", { name: "Transaction timeline illustration" })).toBeTruthy();
+  expect(screen.getByText("History not read yet")).toBeTruthy();
+});
+
 test("even in dev mode, a tracked address alone shows neither Accounts nor Voting", async () => {
   window.localStorage.setItem("iceroot.wallet.preview.dev-mode", "1");
   try {

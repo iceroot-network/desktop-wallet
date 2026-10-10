@@ -801,7 +801,6 @@ function Overview({ state, onNavigate, onSelect }: { state: WalletView; onNaviga
       <IceLandscape />
     </section>
     <div className="overview-summary"><button onClick={() => onNavigate("wallets")}><span className="summary-icon"><Wallet2 size={19} /></span><span><strong>{state.profiles.length} {state.profiles.length === 1 ? "wallet" : "wallets"}</strong><small>In this profile</small></span><ArrowRight size={16} /></button><button onClick={() => onNavigate("contacts")}><span className="summary-icon"><Users size={19} /></span><span><strong>{state.contacts.length} {state.contacts.length === 1 ? "contact" : "contacts"}</strong><small>In your address book</small></span><ArrowRight size={16} /></button></div>
-    <section className="dashboard-transactions"><div className="dashboard-section-head"><h2>Recent activity</h2><button className="text-link" onClick={() => onNavigate("activity")}>View all <ArrowRight size={15} /></button></div><div className="dashboard-table-empty"><span className="empty-activity-icon"><Activity size={22} /></span><div><strong>A fresh start</strong><p>Connect to read network transactions.</p></div></div></section>
   </div>;
 }
 
@@ -843,7 +842,7 @@ function Assets() {
 }
 
 function ActivityPage() {
-  return <section className="simple-empty-page"><div className="activity-illustration" role="img" aria-label="An empty transaction timeline"><span /><span /><span /><i><Activity size={25} /></i></div><h2>Your story starts here.</h2><p>Connect to read account history.</p><span className="preview-badge">No activity yet</span></section>;
+  return <section className="simple-empty-page"><div className="activity-illustration" role="img" aria-label="Transaction timeline illustration"><span /><span /><span /><i><Activity size={25} /></i></div><h2>History appears once the wallet connects.</h2><p>Connect to read account history.</p><span className="preview-badge">History not read yet</span></section>;
 }
 
 function Receive({ selected, onSetup }: { selected: Profile | null; onSetup: (step?: SetupStep) => void }) {
