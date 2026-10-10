@@ -190,6 +190,34 @@ test("new alerts show in the list, newest first, and in the toast; the list keep
   expect(entries()).toEqual([]);
 });
 
+test("an alert read under a rule since narrowed or turned off is not shown, nor that wallet's read error once its rule is off", async () => {
+  const [, address] = recordedAddresses();
+  loadProfile([{ ...tracked(), alerts: RULE }, { id: "second", name: "Second", kind: "watch", address, createdAt: "2026-01-01", alerts: RULE }]);
+  await openNotifications();
+  const ofSecond = (n: number): Alert => ({ ...incoming(n), key: `t${n}:second`, walletId: "second", to: [address] });
+  const row = (name: string) => within(screen.getByText(name, { selector: ".notification-wallet strong" }).closest("li")!);
+  // Watched's minimum goes from 1 to 5 dRT while its read is under way: 1 dRT no longer counts, 6 dRT does.
+  fireEvent.click(row("Watched").getByRole("button", { name: "Edit alerts" }));
+  fireEvent.change(screen.getByLabelText("Minimum"), { target: { value: "5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+  await row("Watched").findByText("Both · at least 5 dRT");
+  act(() => newestReader().handlers.onAlerts([incoming(1), incoming(6)]));
+  expect(entries()).toEqual([`Received${words(6)}`]);
+  expect(toast()).toBe(`Received: ${words(6)}`);
+  // Watched's alerts are turned off: nothing of it shows, while Second's alert does.
+  fireEvent.click(row("Watched").getByRole("button", { name: "Edit alerts" }));
+  fireEvent.click(screen.getByRole("button", { name: "Turn off alerts" }));
+  await row("Watched").findByText("No alerts");
+  const second = `8 dRT from ${SENDER} to Second ${address}`;
+  act(() => newestReader().handlers.onAlerts([incoming(7), ofSecond(8)]));
+  expect(entries()).toEqual([`Received${second}`, `Received${words(6)}`]);
+  expect(toast()).toBe(`Received: ${second}`);
+  act(() => newestReader().handlers.onError({ message: "The network is unavailable. Try again in a moment.", walletId: "wallet" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  act(() => newestReader().handlers.onError({ message: "The network is unavailable. Try again in a moment.", walletId: "second" }));
+  expect(screen.getByRole("alert").textContent).toBe("The network is unavailable. Try again in a moment. (Second)");
+});
+
 test("in privacy mode the list and the toast hold no amount and no address, also for an alert listed before", async () => {
   loadProfile([{ ...tracked(), alerts: RULE }], true);
   await openNotifications();

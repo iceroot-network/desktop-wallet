@@ -76,11 +76,16 @@ export function transferAlert(record: TxRecord, target: AlertTarget): Alert | nu
   const paid = recipients.filter(payment => payment.address === target.address);
   if (!outgoing && paid.length === 0) return null;
   const direction = outgoing ? "outgoing" : "incoming";
-  if (target.rule.direction !== "both" && target.rule.direction !== direction) return null;
   const units = (outgoing ? recipients : paid).reduce((sum, payment) => sum + payment.amount, 0n);
-  if (target.rule.minUnits !== undefined && units < BigInt(target.rule.minUnits)) return null;
-  if (target.rule.maxUnits !== undefined && units > BigInt(target.rule.maxUnits)) return null;
+  if (!ruleReports(target.rule, { direction, units })) return null;
   return { key: `${record.id}:${target.id}`, walletId: target.id, direction, units, from: record.sender, to: outgoing ? recipients.map(payment => payment.address) : [target.address] };
+}
+
+/** Whether `rule` reports a transfer in this direction of this amount. Both bounds are inclusive. */
+export function ruleReports(rule: AlertRule, transfer: { readonly direction: Alert["direction"]; readonly units: bigint }): boolean {
+  if (rule.direction !== "both" && rule.direction !== transfer.direction) return false;
+  if (rule.minUnits !== undefined && transfer.units < BigInt(rule.minUnits)) return false;
+  return rule.maxUnits === undefined || transfer.units <= BigInt(rule.maxUnits);
 }
 
 /** The saved name of `address`: a wallet of the profile first, then a contact; exact matches only. */

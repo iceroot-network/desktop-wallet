@@ -18,7 +18,7 @@ import { AppearanceFlow } from "./AppearanceFlow";
 import type { Network } from "@iceroot-network/sdk";
 import { formatAmount, historyOf, type WalletData } from "./walletData";
 import { checkKeptSelections, followWallets, identityChecked, identitySettled, keepConnecting, startInactivityLock, type FollowedWallets, type InactivityLock } from "./lifecycle";
-import { MAX_SHOWN_ALERTS, alertTargets, alertToast, createAlertReader, readErrorText, savedName, shownAlert, type AlertReader, type ReadFailure, type ShownAlert } from "./alerts";
+import { MAX_SHOWN_ALERTS, alertTargets, alertToast, createAlertReader, readErrorText, ruleReports, savedName, shownAlert, type AlertReader, type ReadFailure, type ShownAlert } from "./alerts";
 import { LOCK_MINUTES, LOCK_PERIOD_WORDS, lockMs, parseLockMinutes, readLockMinutes, writeLockMinutes, type LockMinutes } from "./autoLock";
 import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
 import { WalletGovernance } from "./GovernancePage";
@@ -410,7 +410,9 @@ export default function App() {
   // of a wallet with an alert rule when its balance or nonce moved, only while the connection's
   // chain identity is checked, and uses an answer or a failure only once a check covers every
   // failure before it. New alerts go to the Notifications page and the toast for as long as the
-  // profile is open; an alert of a wallet the profile no longer holds is not shown.
+  // profile is open. The reader learns of a changed rule at its next update, so each alert is
+  // checked against its wallet's rule as saved now: an alert of a wallet the profile no longer
+  // holds, or whose rule was turned off or no longer reports it, is not shown.
   const [shownAlerts, setShownAlerts] = useState<readonly ShownAlert[]>([]);
   const [alertFailure, setAlertFailure] = useState<ReadFailure | null>(null);
   const alertReader = useRef<AlertReader | null>(null);
@@ -427,7 +429,7 @@ export default function App() {
           const nameOf = (address: string) => savedName(address, profile.wallets, profile.contacts);
           const shown = fresh.flatMap(alert => {
             const wallet = profile.wallets.find(item => item.id === alert.walletId);
-            return wallet ? [shownAlert(alert, { net, walletName: wallet.name, nameOf })] : [];
+            return wallet?.alerts && ruleReports(wallet.alerts, alert) ? [shownAlert(alert, { net, walletName: wallet.name, nameOf })] : [];
           });
           if (shown.length === 0) return;
           setShownAlerts(current => [...[...shown].reverse(), ...current].slice(0, MAX_SHOWN_ALERTS));
@@ -440,10 +442,11 @@ export default function App() {
     return () => { reader.stop(); alertReader.current = null; };
   }, [net]);
   useEffect(() => { if (data && walletRefs) alertReader.current?.update(data, alertTargets(walletRefs)); }, [data]);
-  // The read-error line names the wallet whose read failed; a wallet the profile no longer holds
-  // leaves the reader at its next update, and its line is not shown meanwhile.
+  // The read-error line names the wallet whose read failed; a wallet the profile no longer holds,
+  // or whose rule was turned off, leaves the reader at its next update, and its line is not shown
+  // meanwhile.
   const failedWallet = alertFailure && state.profiles.find(wallet => wallet.id === alertFailure.walletId);
-  const alertError = alertFailure && failedWallet ? readErrorText(alertFailure, failedWallet.name) : "";
+  const alertError = alertFailure && failedWallet?.alerts ? readErrorText(alertFailure, failedWallet.name) : "";
 
   /**
    * After a confirmed transaction: read again at once, never compute a balance locally. The read is
