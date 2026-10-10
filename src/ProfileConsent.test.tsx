@@ -161,3 +161,8 @@ test("the links are underlined in the accent text colour, keep it on hover and s
   expect(declared(hint, "position")).toContain("absolute");
   expect(declared(hint, "clip-path")).toContain("inset(50%)");
 });
+
+test("the profile name hint on the first step gives no example name", () => {
+  renderFirstStep();
+  expect(screen.getByLabelText<HTMLInputElement>("Profile name").placeholder).toBe("A name or nickname");
+});
