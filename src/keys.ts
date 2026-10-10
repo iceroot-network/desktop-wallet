@@ -279,7 +279,7 @@ export function phraseFirstAddress(source: ProfileSource, phrase: string): strin
 export function openNextAddress(source: ProfileSource, walletId: string, phrase: string, reference: { readonly index: number; readonly address: string; readonly firstAddress?: string | null }, index: number): { account: Account; firstAddress: string } {
   const proof = deriveAccount(source, phrase, { index: reference.index });
   const proven = proof.address === reference.address;
-  proof.release();
+  releaseAndReport(proof);
   if (!proven) throw new Error("This recovery phrase belongs to another wallet.");
   const firstAddress = reference.index === 0 ? reference.address : phraseFirstAddress(source, phrase);
   if (reference.firstAddress != null && reference.firstAddress !== firstAddress) throw new Error("This phrase does not match the other addresses in this group. Nothing was saved.");
@@ -303,10 +303,14 @@ function release(account: Account, failures: unknown[]): void {
 const failureListeners = new Set<() => void>();
 
 /**
- * Calls `listener` each time a release fails (`releaseWallet`, `lockAll`), once the lock or release
- * that met it has finished, and returns the function that stops it. Whether the SDK still wiped
- * that key cannot be told from here, so a screen tells the holder; only ending the app clears its
- * memory for sure. Desktop only.
+ * Calls `listener` each time a key release in this module throws, and returns the function that
+ * stops it. Every release here goes through `release`, and what it keeps reaches `reportFailures`:
+ * `releaseAndReport` and `keystorePhrase` call the listeners right after the release that threw,
+ * before their function returns or throws; `releaseWallet` once the wallet is forgotten; `lockAll`
+ * once the map is cleared and the `subscribeLocks` listeners have run. The SDK forgets a key before
+ * it wipes it (`Account.release`), so that key signs nothing more, but whether its memory was wiped
+ * cannot be told from here: a screen tells the holder, and only ending the app clears that memory
+ * for sure. The desktop screens subscribe (App.tsx).
  */
 export function subscribeReleaseFailures(listener: () => void): () => void {
   failureListeners.add(listener);

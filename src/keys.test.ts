@@ -355,6 +355,65 @@ test("a phrase's first address is still given when its key cannot be released, a
   });
 });
 
+test("the next address still opens when the key that proves the phrase cannot be released, and the failed release is told", () => {
+  const phrase = Mnemonic.generate();
+  const reference = deriveAccount(net, phrase, { index: 0 });
+  const address = reference.address;
+  reference.release();
+  let next: ReturnType<typeof openNextAddress> | undefined;
+  withFailingReleases((heard, released) => {
+    expect(() => { next = openNextAddress(net, "next", phrase, { index: 0, address }, 1); }).not.toThrow();
+    expect(next?.firstAddress).toBe(address);
+    expect(accountFor("next")).toBe(next?.account);
+    expect(next?.account.released).toBe(false);
+    expect(heard).toHaveBeenCalledOnce();
+    // Only the proof key, of the reference address, was released.
+    const accounts = released();
+    expect(accounts.map(account => account.address)).toEqual([address]);
+    expect(accounts[0].released).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+    expect(() => vi.advanceTimersToNextTimer()).toThrow(FAILURE);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+test("a phrase that does not open the saved wallet is still refused when its proof key cannot be released, and the failed release is told", () => {
+  const reference = deriveAccount(net, Mnemonic.generate(), { index: 0 });
+  const address = reference.address;
+  reference.release();
+  const phrase = Mnemonic.generate();
+  withFailingReleases((heard, released) => {
+    const derive = vi.spyOn(Keys, "fromPhrase");
+    try {
+      expect(() => openNextAddress(net, "next", phrase, { index: 0, address }, 1)).toThrow("This recovery phrase belongs to another wallet.");
+      // Only the proof ran: nothing was derived at the next index.
+      expect(derive.mock.calls.map(([, , options]) => options?.index)).toEqual([0]);
+    } finally { derive.mockRestore(); }
+    expect(accountFor("next")).toBeUndefined();
+    expect(heard).toHaveBeenCalledOnce();
+    const accounts = released();
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0].address).not.toBe(address);
+    expect(accounts[0].released).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+    expect(() => vi.advanceTimersToNextTimer()).toThrow(FAILURE);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+test("the next address opens, or another wallet's phrase is refused, without telling the listeners when the proof key is released", () => {
+  const phrase = Mnemonic.generate();
+  const reference = deriveAccount(net, phrase, { index: 0 });
+  const address = reference.address;
+  reference.release();
+  withSucceedingReleases(() => {
+    const next = openNextAddress(net, "next", phrase, { index: 0, address }, 1);
+    expect(accountFor("next")).toBe(next.account);
+    expect(() => openNextAddress(net, "other", Mnemonic.generate(), { index: 0, address }, 1)).toThrow("This recovery phrase belongs to another wallet.");
+    expect(accountFor("other")).toBeUndefined();
+  });
+});
+
 test("a phrase's first address is given without telling the listeners when its key is released", () => {
   const phrase = Mnemonic.generate();
   const derived = deriveAccount(net, phrase, { index: 0 });

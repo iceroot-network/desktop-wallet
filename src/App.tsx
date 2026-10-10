@@ -229,9 +229,10 @@ export default function App() {
     const timeout = setTimeout(() => setToast(""), 3600);
     return () => clearTimeout(timeout);
   }, [toast]);
-  // Set once a wallet key could not be released (keys.ts, `subscribeReleaseFailures`): the lock
-  // finished all the same, and the holder is told until the app restarts, which is what clears
-  // that memory. Subscribed before the lifecycle below, whose effects lock too.
+  // Set once a wallet key could not be released (keys.ts, `subscribeReleaseFailures`): the SDK
+  // forgot that key before its wipe failed (keys.ts, `release`), and the holder is told until the
+  // app restarts, which is what clears that memory. Subscribed before the lifecycle below, whose
+  // effects lock too.
   const [keysNotReleased, setKeysNotReleased] = useState(false);
   useEffect(() => subscribeReleaseFailures(() => setKeysNotReleased(true)), []);
   // Shown on every screen while it stands: the profile's pages, and the profile chooser, onboarding
