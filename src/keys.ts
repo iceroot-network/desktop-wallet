@@ -10,6 +10,9 @@
 // network, so they also run where there is no network: the browser wallet's sandbox page passes the
 // wallet page's `net.profile`, or builds one with `profiles.devnet({ relays, nethash })` without
 // connecting. A connected `Network` works too, since it carries its profile.
+// `phraseFirstAddress` also calls the `subscribeReleaseFailures` listeners when the release of its
+// key throws, and throws that error again on a task of its own: its caller gets the address either
+// way, and where nothing subscribed the error shows only as an uncaught one.
 //
 // Desktop only: the session map (`openWallet`, `openKeystoreWallet`, `openNewWallet`,
 // `openNextAddress`, `accountFor`, `releaseWallet`, `lockAll`, `subscribeLocks`,
@@ -259,7 +262,7 @@ export function openNewWallet(source: ProfileSource, walletId: string, phrase: s
 export function phraseFirstAddress(source: ProfileSource, phrase: string): string {
   const first = deriveAccount(source, phrase, { index: 0 });
   const { address } = first;
-  first.release();
+  releaseAndReport(first);
   return address;
 }
 

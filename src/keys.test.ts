@@ -335,6 +335,36 @@ test("a saved wallet whose kept first address its phrase does not give opens not
   expect(accountFor("next")).toBe(opened.account);
 });
 
+test("a phrase's first address is still given when its key cannot be released, and the failed release is told", () => {
+  const phrase = Mnemonic.generate();
+  const derived = deriveAccount(net, phrase, { index: 0 });
+  const address = derived.address;
+  derived.release();
+  let first: string | undefined;
+  withFailingReleases((heard, released) => {
+    expect(() => { first = phraseFirstAddress(net, phrase); }).not.toThrow();
+    expect(first).toBe(address);
+    expect(heard).toHaveBeenCalledOnce();
+    const accounts = released();
+    expect(accounts.map(account => account.address)).toEqual([address]);
+    expect(accounts[0].released).toBe(true);
+    expect(anyOpen()).toBe(false);
+    expect(vi.getTimerCount()).toBe(1);
+    expect(() => vi.advanceTimersToNextTimer()).toThrow(FAILURE);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+test("a phrase's first address is given without telling the listeners when its key is released", () => {
+  const phrase = Mnemonic.generate();
+  const derived = deriveAccount(net, phrase, { index: 0 });
+  const address = derived.address;
+  derived.release();
+  withSucceedingReleases(() => {
+    expect(phraseFirstAddress(net, phrase)).toBe(address);
+  });
+});
+
 test("derives from a profile alone, as a sandbox page with no network does", () => {
   const phrase = Mnemonic.generate();
   // Never contacted: a profile only carries the devnet's address format and key scheme.
