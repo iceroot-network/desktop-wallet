@@ -59,12 +59,25 @@ test("each row shows the wallet's name, kind, full address and rule", () => {
   expect(ruled.getByText("Wallet")).toBeTruthy();
   expect(row("Main").querySelector("code")?.textContent).toBe(MAIN);
   expect(ruled.getByText("Incoming · 1 to 500 dRT")).toBeTruthy();
-  expect(ruled.getByRole("button", { name: "Edit alerts" })).toBeTruthy();
+  expect(ruled.getByRole("button", { name: "Edit alerts, Main" })).toBeTruthy();
   const plain = within(row("Tracked"));
   expect(plain.getByText("Tracked", { selector: "small" })).toBeTruthy();
   expect(row("Tracked").querySelector("code")?.textContent).toBe(TRACKED);
   expect(plain.getByText("No alerts")).toBeTruthy();
-  expect(plain.getByRole("button", { name: "Set alerts" })).toBeTruthy();
+  expect(plain.getByRole("button", { name: "Set alerts, Tracked" })).toBeTruthy();
+});
+
+test("a row's button is named by its label and its wallet's name, and shows the label alone", () => {
+  page();
+  const edit = within(row("Main")).getByRole("button", { name: "Edit alerts, Main" });
+  const set = within(row("Tracked")).getByRole("button", { name: "Set alerts, Tracked" });
+  expect([edit.textContent, set.textContent]).toEqual(["Edit alerts", "Set alerts"]);
+  cleanup();
+  // Two rows with the same label: each button names its own wallet.
+  page({ wallets: [main(), tracked()] });
+  const first = within(row("Main")).getByRole("button", { name: "Set alerts, Main" });
+  const second = within(row("Tracked")).getByRole("button", { name: "Set alerts, Tracked" });
+  expect([first.textContent, second.textContent]).toEqual(["Set alerts", "Set alerts"]);
 });
 
 test("privacy mode hides each address and the rule's amounts, while the open settings keep their values", () => {
@@ -74,7 +87,7 @@ test("privacy mode hides each address and the rule's amounts, while the open set
   expect(screen.queryByText(MAIN)).toBeNull();
   expect(within(row("Main")).getByText("Incoming · •••• to •••• dRT")).toBeTruthy();
   for (const text of Array.from(document.querySelectorAll(".notification-wallet span"), span => span.textContent)) expect(text).not.toMatch(/[0-9]/);
-  fireEvent.click(within(row("Main")).getByRole("button", { name: "Edit alerts" }));
+  fireEvent.click(within(row("Main")).getByRole("button", { name: "Edit alerts, Main" }));
   expect(screen.getByLabelText<HTMLInputElement>("Minimum").value).toBe("1");
   expect(screen.getByLabelText<HTMLInputElement>("Maximum").value).toBe("500");
 });
@@ -83,13 +96,13 @@ test("offline a row gives its rule's direction only, and its settings stay close
   page({ net: null });
   expect(within(row("Main")).getByText("Incoming")).toBeTruthy();
   expect(within(row("Tracked")).getByText("No alerts")).toBeTruthy();
-  expect(within(row("Main")).getByRole<HTMLButtonElement>("button", { name: "Edit alerts" }).disabled).toBe(true);
-  expect(within(row("Tracked")).getByRole<HTMLButtonElement>("button", { name: "Set alerts" }).disabled).toBe(true);
+  expect(within(row("Main")).getByRole<HTMLButtonElement>("button", { name: "Edit alerts, Main" }).disabled).toBe(true);
+  expect(within(row("Tracked")).getByRole<HTMLButtonElement>("button", { name: "Set alerts, Tracked" }).disabled).toBe(true);
 });
 
 test("the settings refuse a rule without a bound or with the minimum above the maximum, and save a valid one once", async () => {
   const onSave = page();
-  fireEvent.click(within(row("Tracked")).getByRole("button", { name: "Set alerts" }));
+  fireEvent.click(within(row("Tracked")).getByRole("button", { name: "Set alerts, Tracked" }));
   const settings = within(screen.getByRole("form", { name: "Notification settings" }));
   // On the page the settings carry their own heading, which names them.
   expect(settings.getByRole("heading", { name: "Notification settings", level: 3 })).toBeTruthy();
@@ -115,16 +128,16 @@ test("the settings refuse a rule without a bound or with the minimum above the m
 
 test("Turn off alerts saves no rule, and a failed save says so instead of blaming the amount", async () => {
   const onSave = page();
-  fireEvent.click(within(row("Tracked")).getByRole("button", { name: "Set alerts" }));
+  fireEvent.click(within(row("Tracked")).getByRole("button", { name: "Set alerts, Tracked" }));
   expect(screen.queryByRole("button", { name: "Turn off alerts" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  fireEvent.click(within(row("Main")).getByRole("button", { name: "Edit alerts" }));
+  fireEvent.click(within(row("Main")).getByRole("button", { name: "Edit alerts, Main" }));
   fireEvent.click(screen.getByRole("button", { name: "Turn off alerts" }));
   await vi.waitFor(() => expect(onSave.mock.calls).toEqual([["w1", null]]));
   cleanup();
   const refusing = page();
   refusing.mockRejectedValue("denied");
-  fireEvent.click(within(row("Main")).getByRole("button", { name: "Edit alerts" }));
+  fireEvent.click(within(row("Main")).getByRole("button", { name: "Edit alerts, Main" }));
   fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
   expect((await screen.findByRole("alert")).textContent).toBe("Your changes could not be saved.");
   expect(refusing.mock.calls).toEqual([["w1", RULE]]);
@@ -133,7 +146,7 @@ test("Turn off alerts saves no rule, and a failed save says so instead of blamin
 test("closing a row's settings gives focus back to the row's button, unless focus moved elsewhere meanwhile", async () => {
   const onSave = page();
   const settingsGone = () => vi.waitFor(() => expect(screen.queryByRole("form", { name: "Notification settings" })).toBeNull());
-  const toggle = within(row("Tracked")).getByRole("button", { name: "Set alerts" });
+  const toggle = within(row("Tracked")).getByRole("button", { name: "Set alerts, Tracked" });
   fireEvent.click(toggle);
   screen.getByRole("button", { name: "Cancel" }).focus();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -146,7 +159,7 @@ test("closing a row's settings gives focus back to the row's button, unless focu
   await settingsGone();
   expect(document.activeElement).toBe(toggle);
 
-  const edit = within(row("Main")).getByRole("button", { name: "Edit alerts" });
+  const edit = within(row("Main")).getByRole("button", { name: "Edit alerts, Main" });
   fireEvent.click(edit);
   screen.getByRole("button", { name: "Turn off alerts" }).focus();
   fireEvent.click(screen.getByRole("button", { name: "Turn off alerts" }));

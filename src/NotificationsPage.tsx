@@ -15,6 +15,12 @@ import "./notifications.css";
 const HIDDEN_ADDRESS = "••••••••••••";
 
 /**
+ * The visible label of a row's button. Its accessible name adds the wallet's name, such as
+ * "Edit alerts, Main", so the buttons stay apart when read out of their rows.
+ */
+const toggleLabel = (wallet: WalletReference) => wallet.alerts ? "Edit alerts" : "Set alerts";
+
+/**
  * The alert rule of a wallet: its range in the network's token and its direction. `labelledBy`:
  * the id of a heading on the page that already names the settings, such as a flow step's, which
  * then names them in place of a heading of their own.
@@ -93,7 +99,7 @@ export function NotificationsPage(props: { net: Network | null; wallets: readonl
       <ul className="notification-wallets">{props.wallets.map(wallet => <li key={wallet.id}>
         <div className="notification-wallet"><strong>{wallet.name}</strong><small>{props.kindLabel(wallet)}</small><code>{props.privacy ? HIDDEN_ADDRESS : wallet.address}</code>
           <span>{ruleSummary(props.net, wallet.alerts, props.privacy)}</span>
-          <button type="button" className="button button-secondary" ref={element => { if (element) toggles.set(wallet.id, element); else toggles.delete(wallet.id); }} disabled={!props.net} aria-expanded={editing === wallet.id} onClick={() => setEditing(editing === wallet.id ? null : wallet.id)}>{wallet.alerts ? "Edit alerts" : "Set alerts"}</button></div>
+          <button type="button" className="button button-secondary" ref={element => { if (element) toggles.set(wallet.id, element); else toggles.delete(wallet.id); }} disabled={!props.net} aria-expanded={editing === wallet.id} aria-label={`${toggleLabel(wallet)}, ${wallet.name}`} onClick={() => setEditing(editing === wallet.id ? null : wallet.id)}>{toggleLabel(wallet)}</button></div>
         {editing === wallet.id && props.net && <AlertSettings net={props.net} rule={wallet.alerts} onSave={async rule => { await props.onSave(wallet.id, rule); close(wallet.id); }}
           onRemove={wallet.alerts ? async () => { await props.onSave(wallet.id, null); close(wallet.id); } : undefined} onCancel={() => close(wallet.id)} />}
       </li>)}</ul></section>}

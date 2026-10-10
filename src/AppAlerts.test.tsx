@@ -79,7 +79,7 @@ test("a rule saved from a wallet's row is kept on that wallet alone, and Turn of
   await openNotifications();
   const before = lastSaved();
   const row = within(screen.getByText("Watched", { selector: ".notification-wallet strong" }).closest("li")!);
-  fireEvent.click(row.getByRole("button", { name: "Set alerts" }));
+  fireEvent.click(row.getByRole("button", { name: "Set alerts, Watched" }));
   fireEvent.change(screen.getByLabelText("Minimum"), { target: { value: "1" } });
   fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
   await row.findByText("Both · at least 1 dRT");
@@ -90,7 +90,7 @@ test("a rule saved from a wallet's row is kept on that wallet alone, and Turn of
   // The connection's reader is given each change with the next wallet read.
   await vi.waitFor(() => expect(newestReader().reader.update).toHaveBeenLastCalledWith(expect.anything(), [{ id: "wallet", address: tracked().address, rule }, { id: "other", address, rule: other.alerts }]));
 
-  fireEvent.click(row.getByRole("button", { name: "Edit alerts" }));
+  fireEvent.click(row.getByRole("button", { name: "Edit alerts, Watched" }));
   fireEvent.click(screen.getByRole("button", { name: "Turn off alerts" }));
   await row.findByText("No alerts");
   expect(lastSaved()).toEqual(before);
@@ -207,7 +207,7 @@ test("an alert read under a rule since narrowed or turned off is not shown, nor 
   const ofSecond = (n: number): Alert => ({ ...incoming(n), key: `t${n}:second`, walletId: "second", to: [address] });
   const row = (name: string) => within(screen.getByText(name, { selector: ".notification-wallet strong" }).closest("li")!);
   // Watched's minimum goes from 1 to 5 dRT while its read is under way: 1 dRT no longer counts, 6 dRT does.
-  fireEvent.click(row("Watched").getByRole("button", { name: "Edit alerts" }));
+  fireEvent.click(row("Watched").getByRole("button", { name: "Edit alerts, Watched" }));
   fireEvent.change(screen.getByLabelText("Minimum"), { target: { value: "5" } });
   fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
   await row("Watched").findByText("Both · at least 5 dRT");
@@ -215,7 +215,7 @@ test("an alert read under a rule since narrowed or turned off is not shown, nor 
   expect(entries()).toEqual([`Received${words(6)}`]);
   expect(toast()).toBe(`Received: ${words(6)}`);
   // Watched's alerts are turned off: nothing of it shows, while Second's alert does.
-  fireEvent.click(row("Watched").getByRole("button", { name: "Edit alerts" }));
+  fireEvent.click(row("Watched").getByRole("button", { name: "Edit alerts, Watched" }));
   fireEvent.click(screen.getByRole("button", { name: "Turn off alerts" }));
   await row("Watched").findByText("No alerts");
   const second = `8 dRT from ${SENDER} to Second ${address}`;
