@@ -17,8 +17,10 @@ const NOTE = "Tracking is read-only and uses public data read from the IceRoot n
 function flow(wallets: WalletReference[] = []) {
   const onSave = vi.fn(async (_wallet: WalletReference) => {});
   const onExit = vi.fn();
-  render(<TrackWalletFlow net={net} wallets={wallets} onSave={onSave} onExit={onExit} />);
-  return { onSave, onExit };
+  const { rerender } = render(<TrackWalletFlow net={net} wallets={wallets} onSave={onSave} onExit={onExit} />);
+  /** Gives the open flow `connection` as its network, as the app does when it drops or returns. */
+  const connect = (connection: Network | null) => rerender(<TrackWalletFlow net={connection} wallets={wallets} onSave={onSave} onExit={onExit} />);
+  return { onSave, onExit, connect };
 }
 /** Continues past the first step and fills the name and address. */
 function toAddress(name: string, address: string) {
@@ -78,6 +80,22 @@ test("the settings step shows its heading once, and the settings are named by it
   const headings = screen.getAllByRole("heading", { name: "Notification settings" });
   expect(headings.map(heading => heading.tagName)).toEqual(["H2"]);
   expect(screen.getByRole("form", { name: "Notification settings" }).getAttribute("aria-labelledby")).toBe(headings[0].id);
+});
+
+test("the settings step says to connect first while the connection is down, and shows the settings once it is back", () => {
+  const [, address] = recordedAddresses();
+  const { onSave, connect } = flow();
+  toAddress("Savings", address);
+  expect(screen.getByRole("form", { name: "Notification settings" })).toBeTruthy();
+  expect(screen.queryByText("Connect to the network first.")).toBeNull();
+  connect(null);
+  expect(screen.queryByRole("form", { name: "Notification settings" })).toBeNull();
+  const step = screen.getByRole("heading", { name: "Notification settings", level: 2 }).closest("section")!;
+  expect(within(step).getByText("Connect to the network first.")).toBeTruthy();
+  connect(net);
+  expect(screen.getByRole("form", { name: "Notification settings" })).toBeTruthy();
+  expect(screen.queryByText("Connect to the network first.")).toBeNull();
+  expect(onSave).not.toHaveBeenCalled();
 });
 
 test("leaving at any step saves nothing, through the flow's Cancel or the settings' own", () => {

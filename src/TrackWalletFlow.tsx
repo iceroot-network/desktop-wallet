@@ -1,7 +1,8 @@
 /**
  * Tracking another wallet for its alerts: what tracking is, its address checked against the
  * connected network (keys.ts, `watchAddress`), then its alert rule. The tracked wallet and its
- * rule are saved together at the end, so leaving earlier saves nothing.
+ * rule are saved together at the end, so leaving earlier saves nothing. The rule's settings read
+ * the token's decimals and symbol from the connection; while it is down, that step says to connect.
  */
 import { useId, useState } from "react";
 import type { FormEvent } from "react";
@@ -42,6 +43,7 @@ export function TrackWalletFlow({ net, wallets, onSave, onExit }: { net: Network
       <label className="field"><span>Address</span><input className="mono-input" required maxLength={200} value={address} onChange={event => setAddress(event.target.value)} placeholder="Paste an address" autoComplete="off" spellCheck={false} /><small>Checked against the connected network before it is saved.</small></label>
       {error && <p className="flow-error" role="alert">{error}</p>}
       <div className="flow-actions"><button type="button" className="button button-ghost" onClick={() => setStep(0)}>Back</button><button type="submit" className="button button-primary" disabled={!name.trim()}>Continue <ArrowRight size={16} /></button></div>
-    </form> : net && <AlertSettings net={net} labelledBy={`${flowId}-alerts`} onSave={rule => onSave({ id: crypto.randomUUID(), name: name.trim(), kind: "watch", address: checked, createdAt: new Date().toISOString(), alerts: rule })} onCancel={onExit} />}
+    </form> : net ? <AlertSettings net={net} labelledBy={`${flowId}-alerts`} onSave={rule => onSave({ id: crypto.randomUUID(), name: name.trim(), kind: "watch", address: checked, createdAt: new Date().toISOString(), alerts: rule })} onCancel={onExit} />
+      : <div className="flow-form"><p className="flow-note">Connect to the network first.</p></div>}
   </Flow>;
 }
