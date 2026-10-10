@@ -310,7 +310,8 @@ const failureListeners = new Set<() => void>();
  * once the map is cleared and the `subscribeLocks` listeners have run. The SDK forgets a key before
  * it wipes it (`Account.release`), so that key signs nothing more, but whether its memory was wiped
  * cannot be told from here: a screen tells the holder, and only ending the app clears that memory
- * for sure. The desktop screens subscribe (App.tsx).
+ * for sure. The desktop screens subscribe (App.tsx). `keyReleaseGuard.test.ts` fails on a
+ * `.release` or `["release"]` access in the sources outside `release`.
  */
 export function subscribeReleaseFailures(listener: () => void): () => void {
   failureListeners.add(listener);
