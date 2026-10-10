@@ -9,7 +9,7 @@ import { useOnLock } from "./onLock";
 import { PhraseCover } from "./PhraseCard";
 import { PhraseGuard } from "./phraseGuard";
 import { RecoveryPhraseLink } from "./RecoveryPhraseDialog";
-import type { Contact, WalletReference } from "./storage";
+import type { AlertRule, Contact, WalletReference } from "./storage";
 import "./wallet-flows.css";
 
 export type SetupStep = "choose" | "create" | "watch" | "import";
@@ -28,6 +28,8 @@ export type WalletChange =
   | { kind: "addWallet"; wallet: WalletReference; linked?: readonly string[] }
   | { kind: "saveContact"; contact: Contact }
   | { kind: "renameWallet"; id: string; name: string }
+  /** A wallet's alert rule, or none with null (alerts.ts). */
+  | { kind: "setAlerts"; id: string; alerts: AlertRule | null }
   | { kind: "removeWallet" | "removeContact"; id: string }
   | { kind: "reset" };
 

@@ -42,6 +42,7 @@ import { AccountsPage, AddAddressFlow } from "./AccountsPage";
 import { ShowPhraseFlow } from "./ShowPhraseFlow";
 import type { PhraseGroup } from "./accounts";
 import { KIND_LABEL, SettingsWallets, initials, type SettingsWalletsProps } from "./SettingsWallets";
+import { NotificationsPage } from "./NotificationsPage";
 
 type Profile = WalletReference;
 type WalletView = {
@@ -59,7 +60,7 @@ function viewFor(profile: UserProfile | null, theme: AppState["theme"]): WalletV
 /** A flow opened from a wallet's row in Settings, for that row's own wallet. */
 type RowFlow = { kind: "renameWallet" | "removeWallet"; wallet: WalletReference } | { kind: "showPhrase"; wallet: WalletReference };
 
-type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "voting" | "settings" | "connection" | "link" | "accounts";
+type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "voting" | "settings" | "connection" | "link" | "accounts" | "notifications";
 
 /** Why the inactivity lock ended a wallet creation, after `minutes` without input. */
 function creationStopped(minutes: LockMinutes): string {
@@ -95,7 +96,7 @@ const navSections: { label: string; items: NavItem[] }[] = [
     { label: "Peers", icon: NetworkIcon }
   ] }
 ];
-const notificationsItem: NavItem = { label: "Notifications", icon: Bell };
+const notificationsItem: NavItem = { page: "notifications", label: "Notifications", icon: Bell };
 const sidebarLabelsKey = "iceroot.wallet.preview.sidebar-labels";
 const devModeKey = "iceroot.wallet.preview.dev-mode";
 
@@ -119,7 +120,8 @@ const titles: Record<Page, { title: string; sub: string }> = {
   settings: { title: "Settings", sub: "Preferences, privacy, local data, and wallets." },
   connection: { title: "Connection", sub: "How this wallet reaches the IceRoot network." },
   link: { title: "Account link", sub: "Sign a link message from the portal's link wizard." },
-  accounts: { title: "Accounts", sub: "The addresses your recovery phrases hold, and the next one to add." }
+  accounts: { title: "Accounts", sub: "The addresses your recovery phrases hold, and the next one to add." },
+  notifications: { title: "Notifications", sub: "Alerts for transfers of your wallets and the wallets you track." }
 };
 
 function uid(): string { return crypto.randomUUID(); }
@@ -505,6 +507,11 @@ export default function App() {
         && wallet.firstAddress === undefined && wallet.address !== first ? { ...wallet, firstAddress: first } : wallet) };
       if (change.kind === "saveContact") next = { ...next, contacts: next.contacts.some(contact => contact.id === change.contact.id) ? next.contacts.map(contact => contact.id === change.contact.id ? change.contact : contact) : [...next.contacts, change.contact] };
       if (change.kind === "renameWallet") next = { ...next, wallets: next.wallets.map(wallet => wallet.id === change.id ? { ...wallet, name: change.name } : wallet) };
+      if (change.kind === "setAlerts") next = { ...next, wallets: next.wallets.map(wallet => {
+        if (wallet.id !== change.id) return wallet;
+        const { alerts: _previous, ...rest } = wallet;
+        return change.alerts ? { ...rest, alerts: change.alerts } : rest;
+      }) };
       if (change.kind === "removeWallet") next = { ...next, wallets: next.wallets.filter(wallet => wallet.id !== change.id), selectedWalletId: next.selectedWalletId === change.id ? next.wallets.find(wallet => wallet.id !== change.id)?.id ?? null : next.selectedWalletId };
       if (change.kind === "removeContact") next = { ...next, contacts: next.contacts.filter(contact => contact.id !== change.id) };
       return next;
@@ -670,7 +677,7 @@ export default function App() {
       })}
     </nav>
     <div className="sidebar-bottom">
-      {devMode && <NavButton item={notificationsItem} active={false} onClick={() => {}} {...hint} />}
+      <NavButton item={notificationsItem} active={page === "notifications"} onClick={() => navigate("notifications")} {...hint} />
       <NavButton item={{ page: "settings", label: "Settings", icon: Settings2 }} active={page === "settings"} onClick={() => navigate("settings")} {...hint} />
       <div className="sidebar-utilities">
         <button type="button" role="switch" aria-checked={devMode} aria-label="Dev mode" className={`sidebar-utility dev-mode-switch${devMode ? " is-on" : ""}`} onClick={() => { setNavHint(null); toggleDevMode(); }}
@@ -720,6 +727,8 @@ export default function App() {
           {page === "voting" && flowProps && <WalletVoting key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
           {page === "link" && flowProps && <LinkFlow key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onExit={() => navigate("overview")} />}
           {page === "accounts" && <AccountsPage wallets={state.profiles} hideBalances={state.hideBalances} net={net} onAdd={group => setAction({ kind: "addAddress", group })} />}
+          {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={[]} error="" privacy={state.hideBalances}
+            kindLabel={wallet => KIND_LABEL[wallet.kind]} onSave={(id, alerts) => applyWalletChange({ kind: "setAlerts", id, alerts })} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} />}
           {page === "settings" && <Settings profileId={activeProfile.id} state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile}
             wallets={{ selectedId: selected?.id ?? null, onChoose: id => chooseWallet(id), readIds: checkedNet && data ? new Set(data.wallets.map(wallet => wallet.ref.id)) : null,
