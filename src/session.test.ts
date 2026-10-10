@@ -54,7 +54,7 @@ test("builds for a saved wallet from its kept public key, never from a key that 
 test("names the row of a wrong address or amount before asking the node", async () => {
   const from = newAccount().publicKey;
   const [address] = recordedAddresses();
-  await expect(prepareTransfer(net, from, [{ recipient: address, amount: "1" }, { recipient: "DEMO-1", amount: "1" }], "")).rejects.toThrow("Check the address of recipient 2");
+  await expect(prepareTransfer(net, from, [{ recipient: address, amount: "1" }, { recipient: "NOT-AN-ADDRESS-1", amount: "1" }], "")).rejects.toThrow("Check the address of recipient 2");
   await expect(prepareTransfer(net, from, [{ recipient: address, amount: "0.000000001" }], "")).rejects.toThrow(`Enter the amount of recipient 1 in ${net.token.symbol}, with at most 8 decimal places.`);
   await expect(prepareTransfer(net, from, [{ recipient: address, amount: "-1" }], "")).rejects.toThrow("recipient 1");
   const tooLong = "雪".repeat(net.rules.memo.maxBytes / 3 + 1);

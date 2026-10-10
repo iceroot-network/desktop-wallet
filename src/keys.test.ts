@@ -475,7 +475,7 @@ test("explains a phrase that cannot give keys", () => {
 test("keeps only addresses of the connected network", () => {
   const account = openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
   expect(watchAddress(net, `  ${account.address} `)).toBe(account.address);
-  expect(() => watchAddress(net, "DEMO-ADDRESS")).toThrow("not an address of the connected network");
+  expect(() => watchAddress(net, "NOT-AN-ADDRESS")).toThrow("not an address of the connected network");
   const typo = `${account.address.slice(0, -1)}${account.address.endsWith("x") ? "y" : "x"}`;
   expect(() => watchAddress(net, typo)).toThrow("not an address of the connected network");
 });

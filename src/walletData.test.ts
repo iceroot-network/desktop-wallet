@@ -33,7 +33,7 @@ test("reads an address the chain has never seen as an empty account", async () =
 
 test("lists a wallet whose address is not of this network instead of failing the read", async () => {
   const [address] = recordedAddresses();
-  const data = await loadWalletData(net, [{ id: "ok", name: "Ok", address }, { id: "old", name: "Old", address: "DEMO-WALLET-1" }]);
+  const data = await loadWalletData(net, [{ id: "ok", name: "Ok", address }, { id: "old", name: "Old", address: "NOT-AN-ADDRESS-2" }]);
   expect(data.wallets.map(wallet => wallet.ref.id)).toEqual(["ok"]);
   expect(data.unreadable).toEqual([{ ref: expect.objectContaining({ id: "old" }), problem: expect.stringContaining("not an address of the connected network") }]);
 });
@@ -57,7 +57,7 @@ test("formats amounts from base units with the network's decimals and symbol", (
 test("checks addresses against the network and computes production from assigned slots", () => {
   const [address] = recordedAddresses();
   expect(addressProblem(net, address)).toBeNull();
-  expect(addressProblem(net, "DEMO-ADDRESS")).toContain("not an address of the connected network");
+  expect(addressProblem(net, "NOT-AN-ADDRESS")).toContain("not an address of the connected network");
   expect(uptime({ production: { produced: 3n, missed: 1n } } as ValidatorInfo)).toBe(75);
   expect(uptime({ production: { produced: 0n, missed: 0n } } as ValidatorInfo)).toBeNull();
 });

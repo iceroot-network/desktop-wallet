@@ -387,7 +387,7 @@ test("tracks only an address of the connected network", async () => {
   const onSave = vi.fn(async (_change: WalletChange) => {});
   render(<WalletActionFlow action={{ kind: "setup", initial: "watch" }} net={net} onSave={onSave} onExit={() => {}} />);
   fireEvent.change(screen.getByLabelText(/^Wallet name/), { target: { value: "Watched" } });
-  fireEvent.change(screen.getByLabelText(/^Address(?! index)/), { target: { value: "DEMO-ADDRESS" } });
+  fireEvent.change(screen.getByLabelText(/^Address(?! index)/), { target: { value: "NOT-AN-ADDRESS" } });
   fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
   await screen.findByText(/not an address of the connected network/);
   expect(onSave).not.toHaveBeenCalled();
