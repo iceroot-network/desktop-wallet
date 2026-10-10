@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Address, profiles, type Network } from "@iceroot-network/sdk";
 import { TrackWalletFlow } from "./TrackWalletFlow";
 import type { WalletReference } from "./storage";
@@ -80,9 +80,9 @@ test("the settings step shows its heading once, and the settings are named by it
   expect(screen.getByRole("form", { name: "Notification settings" }).getAttribute("aria-labelledby")).toBe(headings[0].id);
 });
 
-test("leaving at any step saves nothing", () => {
+test("leaving at any step saves nothing, through the flow's Cancel or the settings' own", () => {
   const [, address] = recordedAddresses();
-  for (const step of [0, 1, 2]) {
+  for (const [step, through] of [[0, "flow"], [1, "flow"], [2, "flow"], [2, "settings"]] as const) {
     const { onSave, onExit } = flow();
     if (step >= 1) fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     if (step === 2) {
@@ -91,7 +91,8 @@ test("leaving at any step saves nothing", () => {
       fireEvent.click(screen.getByRole("button", { name: "Continue" }));
       fireEvent.change(screen.getByLabelText("Minimum"), { target: { value: "1" } });
     }
-    fireEvent.click(screen.getAllByRole("button", { name: "Cancel" })[0]);
+    const where = through === "flow" ? within(document.querySelector<HTMLElement>(".flow-topline")!) : within(screen.getByRole("form", { name: "Notification settings" }));
+    fireEvent.click(where.getByRole("button", { name: "Cancel" }));
     expect(onExit).toHaveBeenCalledTimes(1);
     expect(onSave).not.toHaveBeenCalled();
     cleanup();
