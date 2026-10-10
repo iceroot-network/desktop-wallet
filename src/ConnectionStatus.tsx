@@ -1,4 +1,4 @@
-import { FlaskConical, LoaderCircle, Pause, RefreshCw, ShieldAlert, Unlink } from "lucide-react";
+import { LoaderCircle, Pause, RefreshCw, ShieldAlert, Unlink } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { blockHeightText, connectionOrder, connectionStates } from "./connection";
 import type { ConnectionSnapshot, ConnectionState } from "./connection";
@@ -9,8 +9,7 @@ const icons: Record<Exclude<ConnectionState, "live">, LucideIcon> = {
   reconnecting: RefreshCw,
   stalled: Pause,
   offline: Unlink,
-  "untrusted-rpc": ShieldAlert,
-  demo: FlaskConical
+  "untrusted-rpc": ShieldAlert
 };
 
 /** A still icon draws the state's shape without its motion, as in the status guide. */

@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { connectionStates, createConnection } from "./connection";
+import { connectionOrder, connectionStates, createConnection } from "./connection";
 
 const RELAY = "http://127.0.0.1:6003/api";
 const NETHASH = "ab".repeat(32);
@@ -71,4 +71,8 @@ test("the connecting, reconnecting and offline states point to the node and prom
     expect(connectionStates[state].action).not.toMatch(/internet/i);
     expect(connectionStates[state].action).not.toMatch(/out of date/i);
   }
+});
+
+test("the status guide lists every state the link can be in", () => {
+  expect([...connectionOrder].sort()).toEqual(Object.keys(connectionStates).sort());
 });

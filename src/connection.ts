@@ -11,8 +11,8 @@
 // Portable: no React, no Tauri. A browser wallet page or the mobile wallet reports the same steps
 // from its own lifecycle.
 
-export type ConnectionState = "live" | "connecting" | "reconnecting" | "stalled" | "offline" | "untrusted-rpc" | "demo";
-export type ConnectionTone = "positive" | "progress" | "warning" | "neutral" | "danger" | "demo";
+export type ConnectionState = "live" | "connecting" | "reconnecting" | "stalled" | "offline" | "untrusted-rpc";
+export type ConnectionTone = "positive" | "progress" | "warning" | "neutral" | "danger";
 export type ConnectionSnapshot = {
   readonly state: ConnectionState;
   /** The height of the node's last block, as last read; null until the node answers. */
@@ -39,14 +39,10 @@ export const connectionStates: Readonly<Record<ConnectionState, ConnectionCopy>>
   reconnecting: { label: "Reconnecting", meaning: "Connection lost, retrying", action: "The wallet keeps retrying. If this lasts, check that the IceRoot node is running and your network connection is active.", tone: "warning" },
   stalled: { label: "Stalled", meaning: "Connected, but no new blocks", action: "Transfers you send now wait until new blocks arrive.", tone: "warning" },
   offline: { label: "Offline", meaning: "No connection", action: "Check that the IceRoot node is running and your network connection is active. The wallet reconnects automatically when it responds.", tone: "neutral" },
-  "untrusted-rpc": { label: "Untrusted RPC", meaning: "The RPC endpoint isn’t trusted", action: "Don’t send or sign anything until the wallet uses a trusted endpoint.", tone: "danger" },
-  demo: { label: "Demo · not connected", meaning: "Sample data, not connected to a node", action: "Balances and activity are samples. Nothing here reaches a network.", tone: "demo" }
+  "untrusted-rpc": { label: "Untrusted RPC", meaning: "The RPC endpoint isn’t trusted", action: "Don’t send or sign anything until the wallet uses a trusted endpoint.", tone: "danger" }
 };
 
-/**
- * Status guide order: from a healthy link to an untrusted one. This wallet has no demo mode, so
- * the guide leaves the demo state out.
- */
+/** Status guide order: from a healthy link to an untrusted one. */
 export const connectionOrder: readonly ConnectionState[] = ["live", "connecting", "reconnecting", "stalled", "offline", "untrusted-rpc"];
 
 /** The formatted block height, or null unless it is a safe non-negative integer. */
