@@ -20,9 +20,11 @@ const main = (alerts?: AlertRule): WalletReference => ({ id: "w1", name: "Main",
 const tracked = (): WalletReference => ({ id: "w2", name: "Tracked", kind: "watch", address: TRACKED, createdAt: "2026-01-01" });
 const kindLabel = (wallet: WalletReference) => wallet.kind === "phrase" ? "Wallet" : "Tracked";
 
+const onTrack = vi.fn();
 function page(props: Partial<Parameters<typeof NotificationsPage>[0]> = {}) {
   const onSave = vi.fn(async (_id: string, _alerts: AlertRule | null) => {});
-  render(<NotificationsPage net={net} wallets={[main(RULE), tracked()]} alerts={[]} error="" privacy={false} kindLabel={kindLabel} onSave={onSave} {...props} />);
+  onTrack.mockClear();
+  render(<NotificationsPage net={net} wallets={[main(RULE), tracked()]} alerts={[]} error="" privacy={false} kindLabel={kindLabel} onTrack={onTrack} onSave={onSave} {...props} />);
   return onSave;
 }
 const row = (name: string) => screen.getByText(name, { selector: ".notification-wallet strong" }).closest("li")!;
@@ -37,6 +39,17 @@ test("a profile without rules sees the empty state, word for word, and no alert 
   expect(screen.queryByRole("heading", { name: "Get alerts for wallet activity" })).toBeNull();
   expect(screen.getByRole("heading", { name: "Alerts while this profile is open" })).toBeTruthy();
   expect(screen.getByText("New alerts appear here.")).toBeTruthy();
+});
+
+test("the empty state offers to track a wallet, and waits for a connection to do so", () => {
+  page({ wallets: [tracked()] });
+  fireEvent.click(screen.getByRole("button", { name: "Track a wallet" }));
+  expect(onTrack).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("Connect to the network first.")).toBeNull();
+  cleanup();
+  page({ wallets: [tracked()], net: null });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Track a wallet" }).disabled).toBe(true);
+  expect(screen.getByText("Connect to the network first.")).toBeTruthy();
 });
 
 test("each row shows the wallet's name, kind, full address and rule", () => {

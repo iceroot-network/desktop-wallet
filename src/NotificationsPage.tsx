@@ -1,10 +1,10 @@
 // The Notifications page: each wallet's alert rule, and the alerts that arrived while the profile
-// is open (alerts.ts). Full addresses wrap and are never cut short. Privacy mode hides addresses
-// and the rule's amounts on the page; the settings' inputs show what the holder types, as the send
-// flow's amount input does.
+// is open (alerts.ts). Its rule settings also serve the track flow (TrackWalletFlow.tsx). Full
+// addresses wrap and are never cut short. Privacy mode hides addresses and the rule's amounts on
+// the page; the settings' inputs show what the holder types, as the send flow's amount input does.
 import { useId, useState } from "react";
 import type { FormEvent } from "react";
-import { Bell } from "lucide-react";
+import { Bell, Plus } from "lucide-react";
 import type { Network } from "@iceroot-network/sdk";
 import { boundText, ruleFrom, ruleSummary, type ShownAlert } from "./alerts";
 import { errorText } from "./network";
@@ -56,7 +56,7 @@ export function AlertSettings({ net, rule, onSave, onRemove, onCancel }: { net: 
  * `net`: the connection, for the token's decimals and symbol; without one the settings stay
  * closed. `error`: the read-error line, or "" when no read of an alerted wallet has failed.
  */
-export function NotificationsPage(props: { net: Network | null; wallets: readonly WalletReference[]; alerts: readonly ShownAlert[]; error: string; privacy: boolean; kindLabel: (wallet: WalletReference) => string; onSave: (id: string, alerts: AlertRule | null) => Promise<void> }) {
+export function NotificationsPage(props: { net: Network | null; wallets: readonly WalletReference[]; alerts: readonly ShownAlert[]; error: string; privacy: boolean; kindLabel: (wallet: WalletReference) => string; onTrack: () => void; onSave: (id: string, alerts: AlertRule | null) => Promise<void> }) {
   const id = useId();
   const [editing, setEditing] = useState<string | null>(null);
   const anyRule = props.wallets.some(wallet => wallet.alerts);
@@ -65,6 +65,8 @@ export function NotificationsPage(props: { net: Network | null; wallets: readonl
       <span className="simple-empty-icon"><Bell size={27} /></span>
       <h2 id={`${id}-empty`}>Get alerts for wallet activity</h2>
       <p>Set alerts for your own wallets, or track any other wallet, then choose which transfers should alert you. Alerts appear in IceRoot while this profile is open and connected.</p>
+      <button type="button" className="button button-primary" disabled={!props.net} onClick={props.onTrack}><Plus size={16} /> Track a wallet</button>
+      {!props.net && <p className="flow-note">Connect to the network first.</p>}
     </section>}
     {props.error && <div className="error-banner" role="alert">{props.error}</div>}
     {props.wallets.length > 0 && <section className="panel" aria-labelledby={`${id}-wallets`}><div className="panel-head"><h2 id={`${id}-wallets`}>Your wallets and tracked wallets</h2></div>

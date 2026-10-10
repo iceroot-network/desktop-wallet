@@ -77,3 +77,60 @@ test("a rule saved from a wallet's row is kept on that wallet alone, and Turn of
   expect(Object.hasOwn(lastSaved().userProfiles[0].wallets[0], "alerts")).toBe(false);
   expect(within(screen.getByRole("main")).queryByRole("heading", { name: "Alerts while this profile is open" })).toBeNull();
 });
+
+/** The page heading's own buttons. */
+const heading = () => within(document.querySelector<HTMLElement>(".page-heading")!);
+const RULE = { direction: "both", minUnits: "100000000" } as const;
+
+test("the page heading offers to track a wallet once a rule exists and the profile is connected", async () => {
+  loadProfile([tracked()]);
+  await openNotifications();
+  expect(heading().queryByRole("button", { name: "Track a wallet" })).toBeNull();
+  cleanup();
+  loadProfile([{ ...tracked(), alerts: RULE }]);
+  await openNotifications();
+  expect(heading().getByRole("button", { name: "Track a wallet" })).toBeTruthy();
+  cleanup();
+  mocks.open.mockRejectedValue(new Error("no relay answered"));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Notifications" }));
+  await screen.findByRole("heading", { name: "Notifications", level: 1 });
+  expect(heading().queryByRole("button", { name: "Track a wallet" })).toBeNull();
+});
+
+test("tracking from the page saves the wallet with its rule, keeps the wallet in use and says so", async () => {
+  const [, address] = recordedAddresses();
+  loadProfile([tracked()]);
+  await openNotifications();
+  fireEvent.click(screen.getByRole("button", { name: "Track a wallet" }));
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  fireEvent.change(screen.getByLabelText("Wallet name"), { target: { value: "Savings" } });
+  fireEvent.change(screen.getByLabelText(/^Address/), { target: { value: address } });
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  fireEvent.change(screen.getByLabelText("Minimum"), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+  await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toBe("Tracking Savings. Alerts are on."));
+  const profile = lastSaved().userProfiles[0];
+  expect(profile.wallets).toEqual([tracked(), { id: expect.any(String), name: "Savings", kind: "watch", address, createdAt: expect.any(String), alerts: RULE }]);
+  expect(profile.selectedWalletId).toBe("wallet");
+  expect(screen.getByText("Both · at least 1 dRT")).toBeTruthy();
+});
+
+test("a tracked address added from Wallets still becomes the wallet in use", async () => {
+  const [, address] = recordedAddresses();
+  loadProfile([tracked()]);
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click(heading().getByRole("button", { name: "Add wallet" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Track an address/ }));
+  fireEvent.change(screen.getByLabelText("Wallet name"), { target: { value: "Savings" } });
+  fireEvent.change(screen.getByLabelText(/^Address/), { target: { value: address } });
+  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
+  await screen.findByText("Address saved.");
+  const profile = lastSaved().userProfiles[0];
+  expect(profile.wallets[1]).toMatchObject({ name: "Savings", kind: "watch", address });
+  expect(profile.selectedWalletId).toBe(profile.wallets[1].id);
+});

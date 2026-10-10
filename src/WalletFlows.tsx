@@ -23,9 +23,10 @@ export type WalletChange =
   /**
    * `linked`: wallets above index 0 saved without a first address that the phrase just checked
    * gives: the wallet it was checked against, and any whose address it passed over. Each takes the
-   * new wallet's first address (AccountsPage.tsx).
+   * new wallet's first address (AccountsPage.tsx). `keepSelection`: the wallet in use stays as it
+   * is (tracking from the Notifications page); every other add makes the new wallet the one in use.
    */
-  | { kind: "addWallet"; wallet: WalletReference; linked?: readonly string[] }
+  | { kind: "addWallet"; wallet: WalletReference; linked?: readonly string[]; keepSelection?: true }
   | { kind: "saveContact"; contact: Contact }
   | { kind: "renameWallet"; id: string; name: string }
   /** A wallet's alert rule, or none with null (alerts.ts). */

@@ -43,6 +43,7 @@ import { ShowPhraseFlow } from "./ShowPhraseFlow";
 import type { PhraseGroup } from "./accounts";
 import { KIND_LABEL, SettingsWallets, initials, type SettingsWalletsProps } from "./SettingsWallets";
 import { NotificationsPage } from "./NotificationsPage";
+import { TrackWalletFlow } from "./TrackWalletFlow";
 
 type Profile = WalletReference;
 type WalletView = {
@@ -169,7 +170,7 @@ export default function App() {
   const [voteWarnings, setVoteWarnings] = useState<{ walletId: string; text: string }[]>([]);
   const [retry, setRetry] = useState(0);
   const [backgroundPreview, setBackgroundPreview] = useState<{ backgroundId: string; backgroundMotion: boolean } | null>(null);
-  const [action, setAction] = useState<WalletAction | { kind: "appearance" } | { kind: "addAddress"; group: PhraseGroup } | { kind: "showPhrase"; wallet: WalletReference } | null>(null);
+  const [action, setAction] = useState<WalletAction | { kind: "appearance" } | { kind: "addAddress"; group: PhraseGroup } | { kind: "showPhrase"; wallet: WalletReference } | { kind: "track" } | null>(null);
   // The flow on screen when a wallet's row in Settings opened it, with that wallet's id; once that
   // flow closes, the id whose row takes focus when Settings shows again (`rowFocus`). Opening any
   // other flow, or another page through `navigate`, drops both.
@@ -257,7 +258,7 @@ export default function App() {
   useEffect(() => { openedEmpty.current = activeProfileId !== null && walletCount === 0 ? activeProfileId : null; }, [activeProfileId]);
   useEffect(() => {
     if (walletCount > 0) openedEmpty.current = null;
-    if (action?.kind === "setup") remindedHere.current = true;
+    if (action?.kind === "setup" || action?.kind === "track") remindedHere.current = true;
     if (!activeProfileId || openedEmpty.current !== activeProfileId || action || reminding || remindedHere.current || !reminderDue()) return;
     const timer = setTimeout(() => { remindedHere.current = true; markReminded(); setSidebarOpen(false); setReminding(true); }, REMIND_AFTER_MS);
     return () => clearTimeout(timer);
@@ -498,7 +499,7 @@ export default function App() {
     const profileId = activeProfile.id;
     /** The change, applied to the profile as the newest state holds it. */
     const changed = (next: UserProfile): UserProfile => {
-      if (change.kind === "addWallet") next = { ...next, wallets: [...next.wallets, change.wallet], selectedWalletId: change.wallet.id };
+      if (change.kind === "addWallet") next = { ...next, wallets: [...next.wallets, change.wallet], selectedWalletId: change.keepSelection ? next.selectedWalletId : change.wallet.id };
       // Wallets above index 0 saved without a first address, which the phrase just checked gives,
       // take the first address that phrase gave (AccountsPage.tsx, `linked`).
       const first = change.kind === "addWallet" ? change.wallet.firstAddress : undefined;
@@ -709,13 +710,17 @@ export default function App() {
       </header>
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
       <main className="content" data-page={page}><div key={page} className="page-frame">
-        {!action && page !== "send" && page !== "link" && <div className="page-heading"><div><h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile?.network.kind ?? "devnet"} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}</div>}
+        {!action && page !== "send" && page !== "link" && <div className="page-heading"><div><h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile?.network.kind ?? "devnet"} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}{page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}</div>}
         {shownWarnings.length > 0 && <div className="error-banner" role="note"><div>{shownWarnings.map((warning, index) => <p key={index}>{warning.text}</p>)}<p>Your vote has not changed.</p>{canSign && <button onClick={() => navigate("voting")}>Review a new selection</button>}</div></div>}
         {networkError && <IdentityBanner error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => setConfirmingIdentity(true)} onKeep={() => setConfirmingIdentity(false)}
           onPin={served => { updateState(current => ({ ...current, network: { kind: "devnet", relay: current.network.relay, nethash: served } })); setRetry(value => value + 1); }} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
         {releaseNotice}
-        {action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} /> : action?.kind === "addAddress" ? <AddAddressFlow key={`addAddress-${action.group.wallets[0].id}`} group={action.group} wallets={state.profiles} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : action?.kind === "showPhrase" ? <ShowPhraseFlow key={`showPhrase-${action.wallet.id}`} profileId={activeProfile.id} wallet={action.wallet} network={activeProfile.network} onExit={() => setAction(null)} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
+        {action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} /> : action?.kind === "addAddress" ? <AddAddressFlow key={`addAddress-${action.group.wallets[0].id}`} group={action.group} wallets={state.profiles} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : action?.kind === "showPhrase" ? <ShowPhraseFlow key={`showPhrase-${action.wallet.id}`} profileId={activeProfile.id} wallet={action.wallet} network={activeProfile.network} onExit={() => setAction(null)} /> : action?.kind === "track" ? <TrackWalletFlow net={net} wallets={state.profiles} onSave={async wallet => {
+            await applyWalletChange({ kind: "addWallet", wallet, keepSelection: true });
+            setAction(null);
+            setToast(`Tracking ${wallet.name}. Alerts are on.`);
+          }} onExit={() => setAction(null)} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
           {page === "overview" && noWallet(walletProps ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} />, overviewCopy)}
           {page === "wallets" && <Wallets profileId={activeProfile.id} data={data} net={checkedNet} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => setAction({ kind: "removeWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} />}
           {page === "assets" && noWallet(walletProps ? <WalletAssets {...walletProps} /> : <Assets />, assetsCopy)}
@@ -728,7 +733,7 @@ export default function App() {
           {page === "link" && flowProps && <LinkFlow key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onExit={() => navigate("overview")} />}
           {page === "accounts" && <AccountsPage wallets={state.profiles} hideBalances={state.hideBalances} net={net} onAdd={group => setAction({ kind: "addAddress", group })} />}
           {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={[]} error="" privacy={state.hideBalances}
-            kindLabel={wallet => KIND_LABEL[wallet.kind]} onSave={(id, alerts) => applyWalletChange({ kind: "setAlerts", id, alerts })} />}
+            kindLabel={wallet => KIND_LABEL[wallet.kind]} onTrack={() => setAction({ kind: "track" })} onSave={(id, alerts) => applyWalletChange({ kind: "setAlerts", id, alerts })} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} />}
           {page === "settings" && <Settings profileId={activeProfile.id} state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile}
             wallets={{ selectedId: selected?.id ?? null, onChoose: id => chooseWallet(id), readIds: checkedNet && data ? new Set(data.wallets.map(wallet => wallet.ref.id)) : null,
