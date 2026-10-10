@@ -6,7 +6,7 @@ import { notFinalText } from "./session";
 import { formatShare } from "./vote";
 import { formatAmount, historyOf, safeText, type WalletData, type WalletView } from "./walletData";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
-import "./demo-pages.css";
+import "./wallet-pages.css";
 
 /** What every page of a connected profile reads: the network, the wallet data and the selection. */
 /** `heldIds`: the wallets from a recovery phrase. The portfolio total counts only these and Receive offers only these; a tracked address is neither. */
