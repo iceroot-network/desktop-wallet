@@ -240,7 +240,7 @@ export function keystorePhrase(source: ProfileSource, keystore: string, password
 export function openWallet(source: ProfileSource, walletId: string, phrase: string, options: KeyPlace & { readonly address: string }): Account {
   const account = deriveAccount(source, phrase, options);
   if (account.address !== options.address) {
-    account.release();
+    releaseAndReport(account);
     throw new Error("This recovery phrase belongs to another wallet.");
   }
   return hold(walletId, account);
@@ -332,6 +332,18 @@ function reportFailures(errors: readonly unknown[]): void {
   const thrown = [...errors];
   callEach(failureListeners, thrown);
   throwLater(thrown);
+}
+
+/**
+ * Releases `account`, a key no session holds. If the release throws, the `subscribeReleaseFailures`
+ * listeners are called before this returns and the error is thrown again on a task of its own
+ * (`reportFailures`); the caller's refusal, error or result then follows as after a release that
+ * succeeded.
+ */
+function releaseAndReport(account: Account): void {
+  const failures: unknown[] = [];
+  release(account, failures);
+  reportFailures(failures);
 }
 
 /**

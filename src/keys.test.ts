@@ -1,5 +1,5 @@
-import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { Keys, Mnemonic, profiles, type Network } from "@iceroot-network/sdk";
+import { afterEach, beforeAll, expect, test, vi, type Mock } from "vitest";
+import { Account, Keys, Mnemonic, profiles, type Network } from "@iceroot-network/sdk";
 import { encrypt, armor, inspect } from "@iceroot-network/sdk/keystore";
 import { accountFor, anyOpen, deriveAccount, keystorePhrase, legacyPhraseProblem, lockAll, lockCount, openKeystoreWallet, openNewWallet, openNextAddress, openWallet, phraseFirstAddress, phraseProblem, releaseWallet, sealNewWallet, subscribeLocks, subscribeReleaseFailures, watchAddress } from "./keys";
 import { MAX_KEYSTORE_CHARS } from "./keystores";
@@ -29,6 +29,48 @@ afterEach(() => { lockAll(); writer.phrase = null; opened.length = 0; });
 
 /** A valid 12-word phrase, as the identities made before the SDK have. */
 const TWELVE = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+/** What every release throws inside `withFailingReleases`. */
+const FAILURE = new Error("the key could not be wiped");
+
+/**
+ * Runs `run` while every `Account.release` fails as the SDK's does when a wipe throws: the key is
+ * forgotten first, so the account is released and signs nothing more, and then the release throws.
+ * `heard` is a `subscribeReleaseFailures` listener; `released` lists each account whose release was
+ * called, in order. Timers are fake, so the errors thrown on tasks of their own wait to be counted.
+ * A prototype spy fails every account's release, so keys a test needs open are opened before this.
+ */
+function withFailingReleases(run: (heard: Mock<() => void>, released: () => Account[]) => void): void {
+  const real = Account.prototype.release;
+  vi.useFakeTimers();
+  const heard = vi.fn<() => void>();
+  const stop = subscribeReleaseFailures(heard);
+  const spy = vi.spyOn(Account.prototype, "release").mockImplementation(function (this: Account) { real.call(this); throw FAILURE; });
+  const released = () => {
+    const accounts = spy.mock.contexts.filter((context): context is Account => context instanceof Account);
+    expect(accounts).toHaveLength(spy.mock.contexts.length);
+    return accounts;
+  };
+  try { run(heard, released); }
+  finally {
+    const contexts = [...spy.mock.contexts];
+    spy.mockRestore(); stop(); vi.useRealTimers();
+    // Releasing again does nothing in the SDK; this only keeps a failed test from leaving a key open.
+    for (const context of contexts) if (context instanceof Account) context.release();
+  }
+}
+
+/** Runs `run` with releases that succeed, then checks that no listener was told and nothing was thrown later. */
+function withSucceedingReleases(run: () => void): void {
+  vi.useFakeTimers();
+  const heard = vi.fn<() => void>();
+  const stop = subscribeReleaseFailures(heard);
+  try {
+    run();
+    expect(heard).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { stop(); vi.useRealTimers(); }
+}
 
 test("holds one key per wallet and releases it on lock", () => {
   const first = openNewWallet(net, "first", Mnemonic.generate(), { index: 0 });
@@ -195,6 +237,33 @@ test("refuses a phrase of another wallet, or the right phrase at another index, 
   expect(() => openWallet(net, "wallet", phrase, { index: 1, address: account.address })).toThrow("belongs to another wallet");
   expect(accountFor("wallet")).toBe(account);
   expect(account.released).toBe(false);
+});
+
+test("a phrase of another wallet is refused, and a failed release of its key is told", () => {
+  const saved = openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  const phrase = Mnemonic.generate();
+  withFailingReleases((heard, released) => {
+    expect(() => openWallet(net, "wallet", phrase, { index: 0, address: saved.address })).toThrow("This recovery phrase belongs to another wallet.");
+    expect(heard).toHaveBeenCalledOnce();
+    // Only the refused key was released, and it can sign nothing; the open key stays as it was.
+    const accounts = released();
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0].address).not.toBe(saved.address);
+    expect(accounts[0].released).toBe(true);
+    expect(accountFor("wallet")).toBe(saved);
+    expect(saved.released).toBe(false);
+    expect(vi.getTimerCount()).toBe(1);
+    expect(() => vi.advanceTimersToNextTimer()).toThrow(FAILURE);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+test("a phrase of another wallet is refused without telling the listeners when its key is released", () => {
+  const saved = openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  withSucceedingReleases(() => {
+    expect(() => openWallet(net, "wallet", Mnemonic.generate(), { index: 0, address: saved.address })).toThrow("This recovery phrase belongs to another wallet.");
+    expect(accountFor("wallet")).toBe(saved);
+  });
 });
 
 test("reopens an address by its index, whatever the phrase's case and spacing", () => {
