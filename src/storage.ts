@@ -175,13 +175,9 @@ function validSelection(selectedWalletId: unknown, wallets: WalletReference[]): 
 }
 
 /**
- * The profile's network: the devnet setting, or "mainnet" or "testnet" from the preview, which
- * saved a preference only and becomes the devnet setting when loaded.
- *
- * The replacement is silent on purpose, and only here: the preview's preference never connected to
- * anything, Mainnet and Testnet do not exist yet, and every screen of the wallet names the devnet.
- * A wallet whose networks exist must never do this: refuse a stored network it cannot connect to,
- * or ask the holder (rules.md, rule 14).
+ * The profile's network: accepted only as the record `{ kind: "devnet", relay, nethash? }` with the
+ * relay below and, once pinned, `nethash` as 64 lowercase hex digits. Any other value, a word
+ * included, is refused and never replaced (rules.md, rule 14).
  *
  * Desktop only: the relay must be `DEVNET_RELAY`, the one the Tauri HTTP permission allows
  * (network.ts; `validate_network` in `src-tauri/src/lib.rs` checks it again). A mobile wallet
@@ -189,7 +185,6 @@ function validSelection(selectedWalletId: unknown, wallets: WalletReference[]): 
  * check there would lock it to a local relay a phone cannot reach.
  */
 function validNetwork(value: unknown): boolean {
-  if (value === "mainnet" || value === "testnet") return true;
   if (!isRecord(value) || !exactKeys(value, ["kind", "relay", ...(Object.hasOwn(value, "nethash") ? ["nethash"] : [])])) return false;
   return value.kind === "devnet" && value.relay === defaultNetwork.relay && (value.nethash === undefined || (typeof value.nethash === "string" && /^[a-f0-9]{64}$/.test(value.nethash)));
 }
@@ -210,7 +205,7 @@ function parseUserProfile(raw: unknown): UserProfile {
     backgroundId: Object.hasOwn(raw, "backgroundId") ? (typeof raw.backgroundId === "string" ? raw.backgroundId : null) : "roots",
     backgroundMotion: raw.backgroundMotion === true,
     createdAt: raw.createdAt,
-    network: typeof raw.network === "string" ? { ...defaultNetwork } : raw.network as NetworkSetting,
+    network: raw.network as NetworkSetting,
     currency: raw.currency,
     hideBalances: raw.hideBalances,
     selectedWalletId: raw.selectedWalletId,

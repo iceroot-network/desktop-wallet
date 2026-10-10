@@ -53,24 +53,10 @@ enum Currency {
     Eur,
 }
 
-/// The network a profile connects to (`NetworkSetting` in `src/network.ts`). Files written by the
-/// preview hold "mainnet" or "testnet", a preference that connected nowhere; they load as the
-/// devnet setting and are never written again.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
-enum Network {
-    Devnet(NetworkSetting),
-    Legacy(LegacyNetwork),
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum LegacyNetwork {
-    Mainnet,
-    Testnet,
-}
-
-/// A devnet: its relay and, after the first contact, its pinned identity (public, not a secret).
+/// The network a profile connects to (`NetworkSetting` in `src/network.ts`): a devnet, its relay
+/// and, after the first contact, its pinned identity (public, not a secret). Read as this struct
+/// with `deny_unknown_fields`, so a string or an unknown field fails to deserialize;
+/// `validate_network` then checks the kind, the relay and the network hash.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct NetworkSetting {
@@ -78,16 +64,6 @@ struct NetworkSetting {
     relay: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     nethash: Option<String>,
-}
-
-impl Default for Network {
-    fn default() -> Self {
-        Self::Devnet(NetworkSetting {
-            kind: "devnet".into(),
-            relay: DEVNET_RELAY.into(),
-            nethash: None,
-        })
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -153,7 +129,7 @@ struct UserProfile {
     #[serde(default)]
     background_motion: bool,
     created_at: String,
-    network: Network,
+    network: NetworkSetting,
     currency: Currency,
     hide_balances: bool,
     selected_wallet_id: Option<String>,
@@ -251,26 +227,19 @@ fn validate_address(address: &str) -> bool {
 }
 
 /// The devnet setting with the allowed relay and, when pinned, a lowercase 64-digit network hash.
-/// A preview preference ("mainnet" or "testnet") is converted when the file is read, so it is
-/// never valid in the state that is saved.
 ///
 /// Desktop only: the relay must be `DEVNET_RELAY`, the one the HTTP permission allows. A mobile
 /// wallet checks against its hosted HTTPS endpoint instead (mobile-wallet.md, step 1.4); keeping
 /// this local relay there would lock it to an address a phone cannot reach.
-fn validate_network(network: &Network) -> bool {
-    match network {
-        Network::Devnet(setting) => {
-            setting.kind == "devnet"
-                && setting.relay == DEVNET_RELAY
-                && setting.nethash.as_ref().is_none_or(|hash| {
-                    hash.len() == 64
-                        && hash
-                            .bytes()
-                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-                })
-        }
-        Network::Legacy(_) => false,
-    }
+fn validate_network(setting: &NetworkSetting) -> bool {
+    setting.kind == "devnet"
+        && setting.relay == DEVNET_RELAY
+        && setting.nethash.as_ref().is_none_or(|hash| {
+            hash.len() == 64
+                && hash
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
 }
 
 fn validate_references(
@@ -389,13 +358,8 @@ fn decode_state(data: &[u8]) -> Result<AppState, String> {
     if marker.version != 2 {
         return Err("Unsupported wallet metadata version.".into());
     }
-    let mut state: AppState = serde_json::from_slice(data)
+    let state: AppState = serde_json::from_slice(data)
         .map_err(|error| format!("Wallet metadata is invalid: {error}"))?;
-    for profile in &mut state.user_profiles {
-        if matches!(profile.network, Network::Legacy(_)) {
-            profile.network = Network::default();
-        }
-    }
     validate_state(&state)?;
     Ok(state)
 }
@@ -730,7 +694,7 @@ mod tests {
             background_id: default_background(),
             background_motion: false,
             created_at: "2026-09-25T00:00:00.000Z".into(),
-            network: Network::default(),
+            network: devnet(None),
             currency: Currency::Usd,
             hide_balances: false,
             selected_wallet_id: None,
@@ -739,12 +703,12 @@ mod tests {
         }
     }
 
-    fn devnet(nethash: Option<&str>) -> Network {
-        Network::Devnet(NetworkSetting {
+    fn devnet(nethash: Option<&str>) -> NetworkSetting {
+        NetworkSetting {
             kind: "devnet".into(),
             relay: DEVNET_RELAY.into(),
             nethash: nethash.map(String::from),
-        })
+        }
     }
 
     #[test]
@@ -781,11 +745,10 @@ mod tests {
 
     #[test]
     fn invalid_devnet_settings_and_unknown_network_fields_are_refused() {
-        let other_relay = Network::Devnet(NetworkSetting {
-            kind: "devnet".into(),
+        let other_relay = NetworkSetting {
             relay: "http://203.0.113.1:6003/api".into(),
-            nethash: None,
-        });
+            ..devnet(None)
+        };
         let short_hash = devnet(Some("ab"));
         let uppercase_hash = devnet(Some(&"AB".repeat(32)));
         for network in [other_relay, short_hash, uppercase_hash] {
@@ -807,16 +770,45 @@ mod tests {
     }
 
     #[test]
-    fn preview_network_preference_loads_as_devnet_and_is_never_saved() {
-        let mut profile = user_profile("p1");
-        profile.network = Network::Legacy(LegacyNetwork::Testnet);
+    fn a_network_stored_as_a_word_is_refused_and_its_file_left_as_it_is() {
         let state = AppState {
-            user_profiles: vec![profile],
+            user_profiles: vec![user_profile("p1")],
             ..AppState::default()
         };
-        assert!(validate_state(&state).is_err());
-        let loaded = decode_state(&serde_json::to_vec(&state).unwrap()).unwrap();
-        assert_eq!(loaded.user_profiles[0].network, Network::default());
+        let mut raw = serde_json::to_value(&state).unwrap();
+        // The control: with the devnet record the same file loads, so the network is the cause.
+        assert!(decode_state(&serde_json::to_vec(&raw).unwrap()).is_ok());
+        for (network, cause) in [
+            (
+                serde_json::json!("mainnet"),
+                "expected struct NetworkSetting",
+            ),
+            (
+                serde_json::json!("testnet"),
+                "expected struct NetworkSetting",
+            ),
+            (
+                serde_json::json!("devnet"),
+                "expected struct NetworkSetting",
+            ),
+            (
+                serde_json::json!({"mainnet": null}),
+                "unknown field `mainnet`",
+            ),
+            (
+                serde_json::json!({"testnet": null}),
+                "unknown field `testnet`",
+            ),
+        ] {
+            raw["userProfiles"][0]["network"] = network;
+            let text = serde_json::to_vec(&raw).unwrap();
+            let mut file = tempfile::NamedTempFile::new().expect("temporary file");
+            file.write_all(&text).expect("write fixture");
+            let error = read_state(file.path())
+                .expect_err("a network that is not the devnet record loaded");
+            assert!(error.contains(cause), "{error}");
+            assert_eq!(fs::read(file.path()).unwrap(), text);
+        }
     }
 
     #[test]
@@ -937,10 +929,20 @@ mod tests {
 
     #[test]
     fn rejects_unknown_fields_that_might_contain_secrets() {
+        assert!(serde_json::from_str::<AppState>(
+            r#"{"version":2,"theme":"light","userProfiles":[]}"#
+        )
+        .is_ok());
         let root = r#"{"version":2,"theme":"light","userProfiles":[],"mnemonic":"never persist"}"#;
         assert!(serde_json::from_str::<AppState>(root).is_err());
-        let nested = r#"{"version":2,"theme":"light","userProfiles":[{"id":"p1","name":"Operator","createdAt":"2026-09-25T00:00:00.000Z","network":"mainnet","currency":"USD","hideBalances":false,"selectedWalletId":null,"wallets":[],"contacts":[],"privateKey":"never persist"}]}"#;
-        assert!(serde_json::from_str::<AppState>(nested).is_err());
+        let valid = r#"{"version":2,"theme":"light","userProfiles":[{"id":"p1","name":"Operator","createdAt":"2026-09-25T00:00:00.000Z","network":{"kind":"devnet","relay":"http://127.0.0.1:6003/api"},"currency":"USD","hideBalances":false,"selectedWalletId":null,"wallets":[],"contacts":[]}]}"#;
+        // Without the unknown field the same profile parses, so the field is the only cause.
+        assert!(serde_json::from_str::<AppState>(valid).is_ok());
+        let nested = valid.replace(
+            r#""contacts":[]}"#,
+            r#""contacts":[],"privateKey":"never persist"}"#,
+        );
+        assert!(serde_json::from_str::<AppState>(&nested).is_err());
     }
 
     #[test]
@@ -1009,7 +1011,7 @@ mod tests {
 
     #[test]
     fn old_v2_profiles_gain_default_appearance_without_changing_the_file() {
-        let old = r#"{"version":2,"theme":"dark","userProfiles":[{"id":"p1","name":"Operator","createdAt":"2026-09-25T00:00:00.000Z","network":"testnet","currency":"EUR","hideBalances":true,"selectedWalletId":"w1","wallets":[{"id":"w1","name":"Watch","kind":"watch","address":"tice1reference","createdAt":"2026-09-20T00:00:00.000Z"}],"contacts":[{"id":"c1","name":"Alex","address":"tice1friend","note":"Keep me"}]}]}"#;
+        let old = r#"{"version":2,"theme":"dark","userProfiles":[{"id":"p1","name":"Operator","createdAt":"2026-09-25T00:00:00.000Z","network":{"kind":"devnet","relay":"http://127.0.0.1:6003/api"},"currency":"EUR","hideBalances":true,"selectedWalletId":"w1","wallets":[{"id":"w1","name":"Watch","kind":"watch","address":"tice1reference","createdAt":"2026-09-20T00:00:00.000Z"}],"contacts":[{"id":"c1","name":"Contact","address":"tice1friend","note":"Keep me"}]}]}"#;
         let mut file = tempfile::NamedTempFile::new().expect("temporary file");
         file.write_all(old.as_bytes())
             .expect("write old v2 fixture");
@@ -1018,7 +1020,7 @@ mod tests {
         assert_eq!(profile.avatar_id, None);
         assert_eq!(profile.background_id.as_deref(), Some("roots"));
         assert!(!profile.background_motion);
-        assert_eq!(profile.network, Network::default());
+        assert_eq!(profile.network, devnet(None));
         assert_eq!(profile.currency, Currency::Eur);
         assert!(profile.hide_balances);
         assert_eq!(profile.selected_wallet_id.as_deref(), Some("w1"));

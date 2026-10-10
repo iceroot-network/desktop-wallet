@@ -121,15 +121,30 @@ test("refuses a file of the first metadata version as it reads it, and leaves it
   expect(saved).toBe(original);
 });
 
-test("loads the preview's network preference without changing the stored file", async () => {
+test("refuses a network stored as a word as it reads and as it saves, and leaves the file as it is", async () => {
   const old = profileWith([]);
-  Object.assign(old.userProfiles[0], { network: "testnet", avatarId: "avatar-02", contacts: [{ id: "contact", name: "Contact", address: "reference", note: "Keep" }] });
+  Object.assign(old.userProfiles[0], { avatarId: "avatar-02", contacts: [{ id: "contact", name: "Contact", address: "reference", note: "Keep" }] });
   saved = JSON.stringify(old);
-  const original = saved;
+  // The same file with the devnet setting loads, with its avatar and contact note.
   const loaded = await loadAppState();
-  expect(loaded.userProfiles[0].network).toEqual(defaultNetwork);
+  expect(loaded.userProfiles[0].network).toEqual(old.userProfiles[0].network);
+  expect(loaded.userProfiles[0].avatarId).toBe("avatar-02");
   expect(loaded.userProfiles[0].contacts[0].note).toBe("Keep");
-  expect(saved).toBe(original);
+  for (const word of ["mainnet", "testnet", { mainnet: null }]) {
+    const stored = profileWith([]);
+    Object.assign(stored.userProfiles[0], { network: word });
+    saved = JSON.stringify(stored);
+    const original = saved;
+    await expect(loadAppState()).rejects.toThrow("Invalid user profile");
+    expect(saved).toBe(original);
+    saved = null;
+    await expect(saveAppState(stored)).rejects.toThrow("Invalid user profile");
+    expect(saved).toBeNull();
+    bridge.native = true;
+    await expect(saveAppState(stored)).rejects.toThrow("Invalid user profile");
+    expect(bridge.invoke).not.toHaveBeenCalled();
+    bridge.native = false;
+  }
 });
 
 test("accepts only the relay the native HTTP permission allows", async () => {
