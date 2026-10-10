@@ -12,7 +12,6 @@ import "./settings-wallets.css";
 const REMOVE_DESCRIPTION: Record<WalletReference["kind"], string> = {
   phrase: "Asks to confirm, then removes it from this profile and deletes any copy of its recovery phrase kept on this device. The funds stay on the network; only its recovery phrase opens it again.",
   watch: "Asks to confirm, then removes its name and address from this profile.",
-  workspace: "Asks to confirm, then removes this entry from this profile.",
 };
 
 /**
@@ -23,7 +22,7 @@ const REMOVE_DESCRIPTION: Record<WalletReference["kind"], string> = {
 const REMOVE_ADDRESS_DESCRIPTION = "Asks to confirm, then removes this address from this profile. The funds stay on the network; its recovery phrase opens it again.";
 
 /** How each kind of wallet reference is labelled. */
-export const KIND_LABEL: Record<WalletReference["kind"], string> = { phrase: "Wallet", watch: "Tracked", workspace: "Preview entry, no key" };
+export const KIND_LABEL: Record<WalletReference["kind"], string> = { phrase: "Wallet", watch: "Tracked" };
 
 /** Up to two initials of `value`, from its first two words. */
 export function initials(value: string): string {
@@ -45,7 +44,7 @@ function phraseKind(wallet: WalletReference): string {
  * first appears: each group's lowest address index leads, index 0 when the profile holds it, and
  * the group's other addresses are nested under it by index. A wallet above index 0 saved without a
  * first address, whose phrase nothing public tells, follows every group on a line of its own. Then
- * every tracked address and every preview entry, each in profile order.
+ * every tracked address, in profile order.
  */
 export function settingsLines(wallets: readonly WalletReference[]): SettingsLine[] {
   const groups = phraseGroups(wallets);
@@ -54,7 +53,6 @@ export function settingsLines(wallets: readonly WalletReference[]): SettingsLine
     ...groups.filter(group => group.firstAddress !== null).map(({ wallets: [head, ...rest] }) => line(head, rest.map(wallet => line(wallet)))),
     ...groups.filter(group => group.firstAddress === null).map(group => line(group.wallets[0])),
     ...wallets.filter(wallet => wallet.kind === "watch").map(wallet => line(wallet)),
-    ...wallets.filter(wallet => wallet.kind === "workspace").map(wallet => line(wallet)),
   ];
 }
 
@@ -106,12 +104,12 @@ type LineActions = Omit<SettingsWalletsProps, "wallets"> & {
  * One wallet's line: its initials, hidden from screen readers; its full name as a heading, with the
  * in-use status read after the name; its kind; and its buttons. The line in use shows the status in
  * place of its first button: "Tracking" on a tracked address, "In use" on any other kind. A
- * recovery-phrase wallet not in use offers Use, and a tracked address Track; a preview entry
- * offers neither. A recovery-phrase wallet then offers Receive and Send, as `readIds` and
- * `sendable` allow, and Recovery phrase when `offered` holds its own id; a recovery-phrase wallet
- * and a tracked address offer Rename; every line ends with Remove. Every button acts on this
- * line's wallet, and none shows an address. When Receive or Send goes while it holds focus, as
- * `readIds` and `sendable` change, the line's heading takes focus.
+ * recovery-phrase wallet not in use offers Use, and a tracked address Track. A recovery-phrase
+ * wallet then offers Receive and Send, as `readIds` and `sendable` allow, and Recovery phrase when
+ * `offered` holds its own id; a recovery-phrase wallet and a tracked address offer Rename; every
+ * line ends with Remove. Every button acts on this line's wallet, and none shows an address. When
+ * Receive or Send goes while it holds focus, as `readIds` and `sendable` change, the line's heading
+ * takes focus.
  */
 function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4; actions: LineActions }) {
   const { wallet } = line;
@@ -144,7 +142,7 @@ function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4
     <ul role="list" className="settings-wallets-actions">
       {inUse
         ? <li className="settings-wallets-action settings-wallets-status" aria-hidden="true"><StatusIcon size={16} aria-hidden="true" />{status}</li>
-        : wallet.kind !== "workspace" && <li className="settings-wallets-action">
+        : <li className="settings-wallets-action">
           <button type="button" className="button button-secondary" aria-label={`${tracked ? "Track" : "Use"}, ${wallet.name}`} onClick={() => actions.onChoose(wallet.id)}>
             <StatusIcon size={16} aria-hidden="true" />{tracked ? "Track" : "Use"}
           </button>
@@ -155,8 +153,8 @@ function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4
         description={inUse ? "Prepares a transfer from this wallet. Nothing is sent before you confirm." : "Makes it the wallet in use, then prepares a transfer from it. Nothing is sent before you confirm."} onClick={() => actions.onSend(wallet.id)} />}
       {wallet.kind === "phrase" && actions.offered.has(wallet.id) && <DescribedButton label="Recovery phrase" name={`Recovery phrase, ${wallet.name}`} icon={FileKey}
         description="Asks for this wallet's password, then shows its words on this screen only. If this device cannot read its stored copy, it says so instead." onClick={() => actions.onShowPhrase(wallet)} />}
-      {wallet.kind !== "workspace" && <DescribedButton label="Rename" name={`Rename, ${wallet.name}`} icon={Tag}
-        description="Gives it another name in this profile. Nothing else changes." onClick={() => actions.onRename(wallet)} />}
+      <DescribedButton label="Rename" name={`Rename, ${wallet.name}`} icon={Tag}
+        description="Gives it another name in this profile. Nothing else changes." onClick={() => actions.onRename(wallet)} />
       <DescribedButton label="Remove" name={`Remove, ${wallet.name}`} icon={Trash2} className="button button-ghost danger-text"
         description={wallet.kind === "phrase" && indexOf(wallet) > 0 ? REMOVE_ADDRESS_DESCRIPTION : REMOVE_DESCRIPTION[wallet.kind]} onClick={() => actions.onRemove(wallet)} />
     </ul>

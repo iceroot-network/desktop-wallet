@@ -107,12 +107,11 @@ impl Default for Theme {
 
 /// `Phrase`: a signing wallet whose key comes from its recovery phrase: from its keystore and
 /// password when it has one (`save_keystore`), otherwise from the phrase entered each session.
-/// `Watch`: an address only. `Workspace`: an entry of the preview, with no key and no address.
+/// `Watch`: an address only.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum WalletKind {
     Phrase,
-    Workspace,
     Watch,
 }
 
@@ -348,13 +347,11 @@ fn validate_references(
                     return Err("A signing wallet has an invalid address or index.".into());
                 }
             }
-            WalletKind::Watch if !validate_address(&wallet.address) || signing_fields => {
-                return Err("A watch-only reference has an invalid address.".into());
+            WalletKind::Watch => {
+                if !validate_address(&wallet.address) || signing_fields {
+                    return Err("A watch-only reference has an invalid address.".into());
+                }
             }
-            WalletKind::Workspace if !wallet.address.is_empty() || signing_fields => {
-                return Err("A local workspace cannot have a chain address.".into());
-            }
-            _ => {}
         }
     }
     if let Some(id) = selected_wallet_id {
@@ -802,20 +799,6 @@ pub fn run() {
 mod tests {
     use super::*;
 
-    fn workspace(id: &str) -> WalletReference {
-        WalletReference {
-            id: id.into(),
-            name: "Workspace".into(),
-            kind: WalletKind::Workspace,
-            address: String::new(),
-            created_at: "2026-09-25T00:00:00.000Z".into(),
-            index: None,
-            public_key: None,
-            first_address: None,
-            selection: None,
-        }
-    }
-
     fn phrase_wallet(id: &str) -> WalletReference {
         WalletReference {
             id: id.into(),
@@ -964,11 +947,6 @@ mod tests {
                 selection: None,
                 ..phrase_wallet("w1")
             },
-            // A preview entry has no address.
-            WalletReference {
-                address: "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn".into(),
-                ..workspace("w1")
-            },
             // A first address belongs to a wallet above index 0: index 0 is its own.
             WalletReference {
                 index: Some(0),
@@ -1000,11 +978,6 @@ mod tests {
                 first_address: Some("dFirstAddress".into()),
                 ..phrase_wallet("w1")
             },
-            // Nor has a preview entry.
-            WalletReference {
-                first_address: Some("dFirstAddress".into()),
-                ..workspace("w1")
-            },
         ];
         for wallet in cases {
             let mut profile = user_profile("p1");
@@ -1014,6 +987,33 @@ mod tests {
                 ..AppState::default()
             };
             assert!(validate_state(&state).is_err());
+        }
+    }
+
+    #[test]
+    fn a_wallet_of_an_unknown_kind_is_refused_and_its_file_left_as_it_is() {
+        let state = AppState {
+            user_profiles: vec![user_profile("p1")],
+            ..AppState::default()
+        };
+        let mut raw = serde_json::to_value(&state).unwrap();
+        let tracked = "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn";
+        // The control: the same entry as a tracked address loads, so the kind is the only cause.
+        raw["userProfiles"][0]["wallets"] = serde_json::json!([{"id": "w1", "name": "Entry", "kind": "watch", "address": tracked, "createdAt": "2026-09-25T00:00:00.000Z"}]);
+        assert!(decode_state(&serde_json::to_vec(&raw).unwrap()).is_ok());
+        for (kind, address) in [
+            (serde_json::json!("workspace"), tracked),
+            (serde_json::json!("workspace"), ""),
+            (serde_json::json!({"workspace": null}), tracked),
+        ] {
+            raw["userProfiles"][0]["wallets"][0]["kind"] = kind;
+            raw["userProfiles"][0]["wallets"][0]["address"] = serde_json::json!(address);
+            let text = serde_json::to_vec(&raw).unwrap();
+            let mut file = tempfile::NamedTempFile::new().expect("temporary file");
+            file.write_all(&text).expect("write fixture");
+            let error = read_state(file.path()).expect_err("an entry of an unknown kind loaded");
+            assert!(error.contains("unknown variant `workspace`"), "{error}");
+            assert_eq!(fs::read(file.path()).unwrap(), text);
         }
     }
 
@@ -1096,7 +1096,7 @@ mod tests {
     #[test]
     fn wallet_selection_cannot_cross_user_profiles() {
         let mut first = user_profile("p1");
-        first.wallets.push(workspace("w1"));
+        first.wallets.push(phrase_wallet("w1"));
         first.selected_wallet_id = Some("w1".into());
         let mut second = user_profile("p2");
         second.selected_wallet_id = Some("w1".into());
@@ -1105,7 +1105,7 @@ mod tests {
             ..AppState::default()
         };
         assert!(validate_state(&state).is_err());
-        state.user_profiles[1].wallets.push(workspace("w1"));
+        state.user_profiles[1].wallets.push(phrase_wallet("w1"));
         assert!(validate_state(&state).is_ok());
         assert_eq!(state.user_profiles[0].wallets.len(), 1);
         assert_eq!(state.user_profiles[1].wallets.len(), 1);

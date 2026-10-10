@@ -143,7 +143,7 @@ export function WalletVoting(props: WalletPageProps & { profileId: string; selec
     <section className="panel">
       <div className="panel-head"><h2>Your vote</h2><WalletSelect {...props} /></div>
       <div className="panel-body">
-      <CurrentVote view={view} selected={selected} />
+      <CurrentVote view={view} />
       {kept && <div className="vote-check" aria-label="Check of your kept selection">
         <p>Last selection: {MODE_NAMES[kept.mode]}, {kept.entries.length} validators, at height {kept.height}.</p>
         {flagged && (flagged.length ? <><ul className="vote-flagged">{flagged.map(line => <li key={line}>{safeText(line)}</li>)}</ul><p>Your vote stays as it is until you sign a new one.</p></> : <p>Every pick still meets its criteria.</p>)}

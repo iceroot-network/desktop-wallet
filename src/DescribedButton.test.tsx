@@ -234,7 +234,6 @@ const LINES: WalletReference[] = [
   { id: "main", name: "Main", kind: "phrase", address: "addr-main", index: 0, createdAt: created },
   { id: "main-1", name: "Main 1", kind: "phrase", address: "addr-main-1", index: 1, firstAddress: "addr-main", createdAt: created },
   { id: "watched", name: "Watched", kind: "watch", address: "addr-watched", createdAt: created },
-  { id: "old", name: "Old", kind: "workspace", address: "", createdAt: created },
 ];
 
 /** Renders the Settings wallet list of `LINES` inside the elements Settings places it in, and returns its section. */

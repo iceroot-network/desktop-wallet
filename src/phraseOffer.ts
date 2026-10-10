@@ -11,12 +11,12 @@ const NONE: ReadonlySet<string> = new Set();
  * (keystores.ts, `keystoresPersist`); the browser preview reads nothing.
  *
  * Each recovery-phrase wallet's own keystore is read for this check only, nested addresses
- * included, and each read answers for its own id; tracked addresses and preview entries are never
- * read. The text is not kept: only ids are. Nothing is offered until a read answers, and a change
- * of profile or of the wallets read drops every offer in the same render, before the new reads
- * answer; an answer that comes after such a change, or after unmount, is not applied. The reads
- * are keyed on the profile and the wallet ids joined with "|", which no id holds (storage.ts), so
- * two different lists never share a key.
+ * included, and each read answers for its own id; tracked addresses are never read. The text is
+ * not kept: only ids are. Nothing is offered until a read answers, and a change of profile or of
+ * the wallets read drops every offer in the same render, before the new reads answer; an answer
+ * that comes after such a change, or after unmount, is not applied. The reads are keyed on the
+ * profile and the wallet ids joined with "|", which no id holds (storage.ts), so two different
+ * lists never share a key.
  */
 export function usePhraseOffer(profileId: string, wallets: readonly WalletReference[]): ReadonlySet<string> {
   const ids = wallets.filter(wallet => wallet.kind === "phrase").map(wallet => wallet.id);

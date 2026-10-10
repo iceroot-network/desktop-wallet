@@ -24,11 +24,10 @@ export type WalletReference = {
   /**
    * `phrase`: a wallet whose key comes from its recovery phrase, opened from its keystore with its
    * password when it has one (keystores.ts), otherwise from the phrase entered each session; it
-   * can sign. `watch`: an address only, read but never signed for. `workspace`: an entry made by
-   * the earlier preview, with no key and no address; it is shown so the holder can remove it.
+   * can sign. `watch`: an address only, read but never signed for.
    */
-  kind: "phrase" | "watch" | "workspace";
-  /** The address on the connected network; empty only for a `workspace` entry. */
+  kind: "phrase" | "watch";
+  /** The address on the connected network. */
   address: string;
   createdAt: string;
   /** `phrase` wallets: the address index within the phrase, at account 0. */
@@ -148,7 +147,6 @@ function parseWallets(raw: unknown): WalletReference[] {
       && validAddressReference(value.firstAddress) && value.firstAddress !== value.address);
     const valid = value.kind === "phrase" ? validAddressReference(value.address) && validIndex && validKey && validFirst && validKept
       : value.kind === "watch" ? validAddressReference(value.address) && optional.length === 0
-      : value.kind === "workspace" ? value.address === "" && optional.length === 0
       : false;
     if (!valid) invalid("Invalid wallet reference. Existing data was not changed.");
     ids.add(value.id);

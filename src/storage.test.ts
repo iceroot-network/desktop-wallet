@@ -55,7 +55,7 @@ test("keeps each wallet kind to its own fields", async () => {
     { id: "w", name: "Watch", kind: "watch", address: "dAddress", index: 0, createdAt: "2026-01-01" },
     { id: "w", name: "Watch", kind: "watch", address: "dAddress", publicKey: `02${"ab".repeat(32)}`, createdAt: "2026-01-01" },
     { id: "w", name: "Signing", kind: "phrase", address: "dAddress", publicKey: `02${"AB".repeat(32)}`, createdAt: "2026-01-01" },
-    { id: "w", name: "Preview", kind: "workspace", address: "dAddress", createdAt: "2026-01-01" },
+    Object.assign<WalletReference, { kind: string }>({ id: "w", name: "Preview", kind: "watch", address: "dAddress", createdAt: "2026-01-01" }, { kind: "workspace" }),
     { id: "w", name: "Signing", kind: "phrase", address: "dAddress", index: 2 ** 31, createdAt: "2026-01-01" },
     { id: "w", name: "Signing", kind: "phrase", address: "dAddress", selection: "x".repeat(20_000), createdAt: "2026-01-01" },
   ];
@@ -78,7 +78,7 @@ test("keeps a first address only on a phrase wallet above index 0, never its own
     { ...next, firstAddress: "" },
     Object.assign({ ...next }, { firstAddress: 5 }),
     { id: "w", name: "Tracked", kind: "watch", address: "dAddress", firstAddress: "dFirst", createdAt: "2026-01-01" },
-    { id: "w", name: "Preview", kind: "workspace", address: "", firstAddress: "dFirst", createdAt: "2026-01-01" },
+    Object.assign<WalletReference, { kind: string }>({ id: "w", name: "Preview", kind: "watch", address: "", firstAddress: "dFirst", createdAt: "2026-01-01" }, { kind: "workspace" }),
   ];
   for (const wallet of cases) await expect(saveAppState(profileWith([wallet]))).rejects.toThrow("Invalid wallet reference");
   expect(saved).toBeNull();
@@ -89,14 +89,36 @@ test("keeps a first address only on a phrase wallet above index 0, never its own
   expect(saved).toBe(original);
 });
 
-test("loads the preview's network preference and entries without changing the stored file", async () => {
-  const old = profileWith([{ id: "entry", name: "Preview entry", kind: "workspace", address: "", createdAt: "2026-01-01" }]);
+test("refuses a wallet of a kind it does not know as it reads and as it saves, and leaves the file as it is", async () => {
+  const watch: WalletReference = { id: "entry", name: "Entry", kind: "watch", address: "dAddress", createdAt: "2026-01-01" };
+  // The control: the same wallet as a tracked address loads.
+  saved = JSON.stringify(profileWith([watch]));
+  expect((await loadAppState()).userProfiles[0].wallets[0]).toEqual(watch);
+  // Only the kind differs; then a keyless entry with no address.
+  const changes: { kind: string; address?: string }[] = [{ kind: "workspace" }, { kind: "workspace", address: "" }];
+  for (const change of changes) {
+    const entry = Object.assign<WalletReference, { kind: string; address?: string }>({ ...watch }, change);
+    saved = JSON.stringify(profileWith([entry]));
+    const original = saved;
+    await expect(loadAppState()).rejects.toThrow("Invalid wallet reference");
+    expect(saved).toBe(original);
+    saved = null;
+    await expect(saveAppState(profileWith([entry]))).rejects.toThrow("Invalid wallet reference");
+    expect(saved).toBeNull();
+    bridge.native = true;
+    await expect(saveAppState(profileWith([entry]))).rejects.toThrow("Invalid wallet reference");
+    expect(bridge.invoke).not.toHaveBeenCalled();
+    bridge.native = false;
+  }
+});
+
+test("loads the preview's network preference without changing the stored file", async () => {
+  const old = profileWith([]);
   Object.assign(old.userProfiles[0], { network: "testnet", avatarId: "avatar-02", contacts: [{ id: "contact", name: "Contact", address: "reference", note: "Keep" }] });
   saved = JSON.stringify(old);
   const original = saved;
   const loaded = await loadAppState();
   expect(loaded.userProfiles[0].network).toEqual(defaultNetwork);
-  expect(loaded.userProfiles[0].wallets[0]).toMatchObject({ kind: "workspace", address: "" });
   expect(loaded.userProfiles[0].contacts[0].note).toBe("Keep");
   expect(saved).toBe(original);
 });

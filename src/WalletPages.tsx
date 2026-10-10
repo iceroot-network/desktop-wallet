@@ -6,7 +6,6 @@ import { notFinalText } from "./session";
 import { formatShare } from "./vote";
 import { formatAmount, historyOf, safeText, type WalletData, type WalletView } from "./walletData";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
-import type { WalletReference } from "./storage";
 import "./demo-pages.css";
 
 /** What every page of a connected profile reads: the network, the wallet data and the selection. */
@@ -25,8 +24,8 @@ export function WalletSelect(props: WalletPageProps) {
  * The selected wallet's current vote as the node reported it in the last read: each validator by
  * name, through `safeText`, with its share. Read-only; Voting and Governance both show it.
  */
-export function CurrentVote({ view, selected }: { view: WalletView | undefined; selected: WalletReference | null }) {
-  if (!view) return <p>{selected?.kind === "workspace" ? "This preview entry has no address." : "Select a wallet that can be read on this network."}</p>;
+export function CurrentVote({ view }: { view: WalletView | undefined }) {
+  if (!view) return <p>Select a wallet that can be read on this network.</p>;
   return view.info.vote.length
     ? <ul className="vote-current">{view.info.vote.map(entry => <li key={entry.validator}><strong>{safeText(entry.validator)}</strong><span>{formatShare(entry.basisPoints)}</span></li>)}</ul>
     : <p>This wallet does not vote.</p>;

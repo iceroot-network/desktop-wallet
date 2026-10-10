@@ -12,13 +12,12 @@ const created = "2026-01-01";
 const phrase = (id: string, index: number | undefined, address: string, firstAddress?: string): WalletReference =>
   ({ id, name: id, kind: "phrase", address, ...(index === undefined ? {} : { index }), ...(firstAddress ? { firstAddress } : {}), createdAt: created });
 const tracked = (id: string): WalletReference => ({ id, name: id, kind: "watch", address: `addr-${id}`, createdAt: created });
-const preview = (id: string): WalletReference => ({ id, name: id, kind: "workspace", address: "", createdAt: created });
 
 /**
  * In profile order: an address above index 0 saved without a first address (O3); a group whose
  * index-0 wallet is gone (G5, G7); a phrase with one wallet (B0); a phrase whose addresses were
  * saved out of index order (A2, A0, A1); a phrase imported at index 3 alone (I3); two tracked
- * addresses (T, T2) and a preview entry (P) spread among them.
+ * addresses (T, T2) spread among them.
  */
 const FIXTURE: WalletReference[] = [
   phrase("O3", 3, "addr-O3"),
@@ -26,7 +25,6 @@ const FIXTURE: WalletReference[] = [
   phrase("G5", 5, "addr-G5", "addr-G0"),
   phrase("B0", 0, "addr-B0"),
   phrase("A2", 2, "addr-A2", "addr-A0"),
-  preview("P"),
   phrase("A0", 0, "addr-A0"),
   phrase("A1", 1, "addr-A1", "addr-A0"),
   phrase("G7", 7, "addr-G7", "addr-G0"),
@@ -59,9 +57,9 @@ function lineOf(name: string): HTMLElement {
   return heading.closest<HTMLElement>(".settings-wallets-line")!;
 }
 
-test("the lines follow the phrase groups, then old unlinked addresses, then tracked addresses, then preview entries", () => {
+test("the lines follow the phrase groups, then old unlinked addresses, then tracked addresses", () => {
   expect(settingsLines(FIXTURE).map(line => [line.wallet.id, line.nested.map(nested => nested.wallet.id)])).toEqual([
-    ["G5", ["G7"]], ["B0", []], ["A0", ["A1", "A2"]], ["I3", []], ["O3", []], ["T", []], ["T2", []], ["P", []],
+    ["G5", ["G7"]], ["B0", []], ["A0", ["A1", "A2"]], ["I3", []], ["O3", []], ["T", []], ["T2", []],
   ]);
 });
 
@@ -69,7 +67,7 @@ test("each line's kind tells its address index, the wallet itself at index 0", (
   const kinds = Object.fromEntries(settingsLines(FIXTURE).flatMap(line => [line, ...line.nested]).map(line => [line.wallet.id, line.kind]));
   expect(kinds).toEqual({
     G5: "Address index 5", G7: "Address index 7", B0: "Wallet · address index 0", A0: "Wallet · address index 0", A1: "Address index 1", A2: "Address index 2",
-    I3: "Address index 3", O3: "Address index 3", T: "Tracked", T2: "Tracked", P: "Preview entry, no key",
+    I3: "Address index 3", O3: "Address index 3", T: "Tracked", T2: "Tracked",
   });
   // A recovery-phrase wallet saved without an index is at index 0.
   expect(settingsLines([phrase("Old", undefined, "addr-Old")])[0].kind).toBe("Wallet · address index 0");
@@ -80,7 +78,7 @@ test("the section lists every line as rendered: top lines as level-3 headings, n
   expect(within(section).getByRole("heading", { level: 2, name: "Wallets" })).toBeTruthy();
   expect(within(section).getByText("Send, Receive, Voting and Account link start from the wallet in use when it comes from a recovery phrase. A tracked address is read only.")).toBeTruthy();
   const top = within(section).getAllByRole("heading", { level: 3 }).map(heading => heading.firstChild?.textContent);
-  expect(top).toEqual(["G5", "B0", "A0", "I3", "O3", "T", "T2", "P"]);
+  expect(top).toEqual(["G5", "B0", "A0", "I3", "O3", "T", "T2"]);
   expect(within(section).getAllByRole("heading", { level: 4 }).map(heading => heading.firstChild?.textContent)).toEqual(["G7", "A1", "A2"]);
   const nestedOf = (name: string) => [...(lineOf(name).parentElement!.querySelector(":scope > ul.settings-wallets-nested")?.querySelectorAll("h4") ?? [])].map(heading => heading.firstChild?.textContent);
   expect(nestedOf("A0")).toEqual(["A1", "A2"]);
@@ -88,7 +86,6 @@ test("the section lists every line as rendered: top lines as level-3 headings, n
   expect(nestedOf("B0")).toEqual([]);
   for (const list of section.querySelectorAll("ul")) expect(list.getAttribute("role")).toBe("list");
   expect(within(lineOf("A1")).getByText("Address index 1")).toBeTruthy();
-  expect(within(lineOf("P")).getByText("Preview entry, no key")).toBeTruthy();
 });
 
 test("initials are hidden from screen readers, and nothing before a heading reads them", () => {
@@ -142,17 +139,6 @@ test("a tracked line never offers Use: Track when not in use, Tracking when it i
   expect(screen.queryByText("In use")).toBeNull();
 });
 
-test("a preview entry offers neither Use nor Track, and shows In use while it is the one in use", () => {
-  renderList(FIXTURE, "B0");
-  expect(within(lineOf("P")).queryByRole("button", { name: /^(Use|Track)/ })).toBeNull();
-  cleanup();
-  renderList(FIXTURE, "P");
-  const line = lineOf("P");
-  expect(within(line).getByRole("heading", { name: "P, In use" })).toBeTruthy();
-  expect(line.querySelector(".settings-wallets-status")?.textContent).toBe("In use");
-  expect(within(line).queryByRole("button", { name: /^(Use|Track)/ })).toBeNull();
-});
-
 test("an in-use nested line shows it on that line only", () => {
   renderList(FIXTURE, "A1");
   expect(within(lineOf("A1")).getByRole("heading", { level: 4, name: "A1, In use" })).toBeTruthy();
@@ -188,10 +174,10 @@ const PHRASE_LINES = ["G5", "G7", "B0", "A0", "A1", "A2", "I3", "O3"];
 /** The visible labels of a line's buttons and status, in order. */
 const labels = (name: string) => [...lineOf(name).querySelectorAll(".settings-wallets-actions > li")].map(item => item.querySelector("button")?.textContent ?? item.textContent);
 
-test("every recovery-phrase line offers Receive and Send after Use, and tracked and preview lines offer neither", () => {
+test("every recovery-phrase line offers Receive and Send after Use, and tracked lines offer neither", () => {
   renderList(FIXTURE, "B0");
   for (const name of PHRASE_LINES) expect(labels(name).slice(0, 3), name).toEqual([name === "B0" ? "In use" : "Use", "Receive", "Send"]);
-  for (const name of ["T", "T2", "P"]) {
+  for (const name of ["T", "T2"]) {
     expect(within(lineOf(name)).queryByRole("button", { name: /^(Receive|Send)/ }), name).toBeNull();
   }
   const receive = screen.getByRole("button", { name: "Receive, A0" });
@@ -287,16 +273,14 @@ const REMOVE = {
   phrase: "Asks to confirm, then removes it from this profile and deletes any copy of its recovery phrase kept on this device. The funds stay on the network; only its recovery phrase opens it again.",
   address: "Asks to confirm, then removes this address from this profile. The funds stay on the network; its recovery phrase opens it again.",
   watch: "Asks to confirm, then removes its name and address from this profile.",
-  workspace: "Asks to confirm, then removes this entry from this profile.",
 };
 
-test("Rename and Remove close every line, Remove last and in the danger style; a preview entry offers Remove only", () => {
+test("Rename and Remove close every line, Remove last and in the danger style", () => {
   renderList(FIXTURE, "B0");
   expect(labels("A0")).toEqual(["Use", "Receive", "Send", "Rename", "Remove"]);
   expect(labels("A1")).toEqual(["Use", "Receive", "Send", "Rename", "Remove"]);
   expect(labels("B0")).toEqual(["In use", "Receive", "Send", "Rename", "Remove"]);
   expect(labels("T")).toEqual(["Track", "Rename", "Remove"]);
-  expect(labels("P")).toEqual(["Remove"]);
   const rename = screen.getByRole("button", { name: "Rename, A0" });
   const remove = screen.getByRole("button", { name: "Remove, A0" });
   expect(rename.querySelector("svg")?.classList.contains("lucide-tag")).toBe(true);
@@ -312,7 +296,6 @@ test("Rename's description says nothing else changes, and Remove's what it remov
   expect(screen.getByRole("button", { name: "Remove, A0", description: REMOVE.phrase })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Remove, G7", description: REMOVE.address })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Remove, T", description: REMOVE.watch })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Remove, P", description: REMOVE.workspace })).toBeTruthy();
 });
 
 test("Remove on a recovery-phrase line above address index 0 says it removes the address, never a stored recovery phrase", () => {
@@ -347,8 +330,8 @@ test("Recovery phrase shows only on the lines whose own wallet is offered, betwe
   expect(button.querySelector("svg")?.classList.contains("lucide-file-key")).toBe(true);
   expect(button.hasAttribute("title")).toBe(false);
   cleanup();
-  // Offered ids of tracked addresses or preview entries never give them the button.
-  renderList(FIXTURE, "B0", { offered: new Set(["T", "P"]) });
+  // Offered ids of tracked addresses never give them the button.
+  renderList(FIXTURE, "B0", { offered: new Set(["T"]) });
   expect(screen.queryAllByRole("button", { name: /^Recovery phrase/ })).toEqual([]);
 });
 

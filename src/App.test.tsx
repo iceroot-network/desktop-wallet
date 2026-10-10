@@ -3230,15 +3230,6 @@ test("removing a phrase's index-0 wallet removes only its own keystore, and its 
   expect(list.queryAllByRole("heading", { level: 4 })).toEqual([]);
 });
 
-test("a preview entry's line offers Remove only", async () => {
-  loadSettingsProfile([{ id: "old", name: "Old entry", kind: "workspace", address: "", createdAt: "2026-01-01" }]);
-  mocks.open.mockReturnValue(new Promise(() => {}));
-  const list = await openSettings();
-  const line = list.getByRole("heading", { level: 3, name: "Old entry" }).closest<HTMLElement>(".settings-wallets-line")!;
-  expect(within(line).getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Remove, Old entry"]);
-  expect(within(line).getByRole("button", { name: "Remove, Old entry", description: "Asks to confirm, then removes this entry from this profile." })).toBeTruthy();
-});
-
 /** Leaves the open flow with its exit button. */
 const exitFlow = () => fireEvent.click(document.querySelector<HTMLButtonElement>(".flow-exit")!);
 

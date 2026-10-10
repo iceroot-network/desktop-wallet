@@ -14,7 +14,6 @@ const main: WalletReference = { id: "main", name: "Main", kind: "phrase", addres
 const mainNested: WalletReference = { id: "main-1", name: "Main 1", kind: "phrase", address: "addr-main-1", index: 1, firstAddress: "addr-main", createdAt: created };
 const spare: WalletReference = { id: "spare", name: "Spare", kind: "phrase", address: "addr-spare", index: 0, createdAt: created };
 const watched: WalletReference = { id: "watched", name: "Watched", kind: "watch", address: "addr-watched", createdAt: created };
-const preview: WalletReference = { id: "old", name: "Old", kind: "workspace", address: "", createdAt: created };
 const phraseWallet = (id: string): WalletReference => ({ id, name: id, kind: "phrase", address: `addr-${id}`, index: 0, createdAt: created });
 
 /** A read that answers only when the test says so. */
@@ -57,8 +56,8 @@ test("a phrase's other address is read for itself and not offered while its own 
   expect(ids(result.current)).toEqual(["main"]);
 });
 
-test("tracked addresses and preview entries are never read", async () => {
-  const { result } = renderHook(() => usePhraseOffer("profile", [watched, main, preview]));
+test("tracked addresses are never read", async () => {
+  const { result } = renderHook(() => usePhraseOffer("profile", [watched, main]));
   await settle();
   expect(readIds()).toEqual(["main"]);
   expect(ids(result.current)).toEqual(["main"]);

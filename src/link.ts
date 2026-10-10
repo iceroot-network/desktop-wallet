@@ -45,7 +45,7 @@ export const MAX_MESSAGE_BYTES = 4096;
 /** The selected wallet's saved, public fields: what the message must name. */
 export type LinkWallet = {
   readonly name: string;
-  readonly kind: "phrase" | "watch" | "workspace";
+  readonly kind: "phrase" | "watch";
   readonly address: string;
   /** Lowercase hex, when the wallet was saved with it. */
   readonly publicKey?: string;
