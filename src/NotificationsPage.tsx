@@ -14,8 +14,12 @@ import "./notifications.css";
 /** An address in privacy mode, as the wallet band, Contacts and Accounts show it. */
 const HIDDEN_ADDRESS = "••••••••••••";
 
-/** The alert rule of a wallet: its range in the network's token and its direction. */
-export function AlertSettings({ net, rule, onSave, onRemove, onCancel }: { net: Network; rule?: AlertRule; onSave: (rule: AlertRule) => Promise<void>; onRemove?: () => Promise<void>; onCancel: () => void }) {
+/**
+ * The alert rule of a wallet: its range in the network's token and its direction. `labelledBy`:
+ * the id of a heading on the page that already names the settings, such as a flow step's, which
+ * then names them in place of a heading of their own.
+ */
+export function AlertSettings({ net, rule, labelledBy, onSave, onRemove, onCancel }: { net: Network; rule?: AlertRule; labelledBy?: string; onSave: (rule: AlertRule) => Promise<void>; onRemove?: () => Promise<void>; onCancel: () => void }) {
   const id = useId();
   const [direction, setDirection] = useState<AlertRule["direction"]>(rule?.direction ?? "both");
   const [minimum, setMinimum] = useState(boundText(net, rule?.minUnits));
@@ -39,8 +43,8 @@ export function AlertSettings({ net, rule, onSave, onRemove, onCancel }: { net: 
     finally { setBusy(false); }
   }
   const choices = [["incoming", "Incoming"], ["outgoing", "Outgoing"], ["both", "Both"]] as const;
-  return <form className="alert-settings" onSubmit={save} aria-labelledby={`${id}-heading`}>
-    <h3 id={`${id}-heading`}>Notification settings</h3>
+  return <form className="alert-settings" onSubmit={save} aria-labelledby={labelledBy ?? `${id}-heading`}>
+    {!labelledBy && <h3 id={`${id}-heading`}>Notification settings</h3>}
     <fieldset className="alert-range"><legend>Amount in {net.token.symbol}</legend>
       <label className="field"><span>Minimum</span><input inputMode="decimal" maxLength={40} value={minimum} disabled={busy} onChange={event => setMinimum(event.target.value)} /></label>
       <label className="field"><span>Maximum</span><input inputMode="decimal" maxLength={40} value={maximum} disabled={busy} onChange={event => setMaximum(event.target.value)} /></label>

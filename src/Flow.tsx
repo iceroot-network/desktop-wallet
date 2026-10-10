@@ -5,6 +5,11 @@ import "./flow.css";
 
 export type FlowStep = { id: string; title: string; summary?: ReactNode };
 export type FlowProps = {
+  /**
+   * The prefix of the flow's element ids, for content that refers to them: the current step's
+   * heading has the id `${id}-${step.id}`. Without it the flow makes its own.
+   */
+  id?: string;
   title: string;
   steps: FlowStep[];
   current: number;
@@ -53,8 +58,9 @@ function PaneContent({ active, children }: { active: boolean; children: ReactNod
 }
 
 /** A page that folds into its place in a short, visible sequence. */
-export function Flow({ title, steps, current, onStep, onExit, exitLabel = "Cancel", children, outcome }: FlowProps) {
-  const id = useId();
+export function Flow({ id: givenId, title, steps, current, onStep, onExit, exitLabel = "Cancel", children, outcome }: FlowProps) {
+  const madeId = useId();
+  const id = givenId ?? madeId;
   const heading = useRef<HTMLHeadingElement>(null);
   const activeIndex = Math.min(Math.max(current, 0), Math.max(steps.length - 1, 0));
   const lastStep = activeIndex === steps.length - 1;

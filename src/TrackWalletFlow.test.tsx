@@ -54,6 +54,15 @@ test("an address the profile already holds is refused at the address step", () =
   expect(onSave).not.toHaveBeenCalled();
 });
 
+test("the settings step shows its heading once, and the settings are named by it", () => {
+  const [, address] = recordedAddresses();
+  flow();
+  toAddress("Savings", address);
+  const headings = screen.getAllByRole("heading", { name: "Notification settings" });
+  expect(headings.map(heading => heading.tagName)).toEqual(["H2"]);
+  expect(screen.getByRole("form", { name: "Notification settings" }).getAttribute("aria-labelledby")).toBe(headings[0].id);
+});
+
 test("leaving at any step saves nothing", () => {
   const [, address] = recordedAddresses();
   for (const step of [0, 1, 2]) {

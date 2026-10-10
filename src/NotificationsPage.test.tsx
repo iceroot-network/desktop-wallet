@@ -91,6 +91,8 @@ test("the settings refuse a rule without a bound or with the minimum above the m
   const onSave = page();
   fireEvent.click(within(row("Tracked")).getByRole("button", { name: "Set alerts" }));
   const settings = within(screen.getByRole("form", { name: "Notification settings" }));
+  // On the page the settings carry their own heading, which names them.
+  expect(settings.getByRole("heading", { name: "Notification settings", level: 3 })).toBeTruthy();
   expect(settings.getByText("Amount in dRT")).toBeTruthy();
   expect(settings.getByText("You're notified when a transfer to or from this wallet falls within this range. It's checked with each new block while IceRoot is open and connected. Transfers made while it's closed aren't reported.")).toBeTruthy();
   expect(settings.getByRole("group", { name: "Direction" }).textContent).toBe("IncomingOutgoingBoth");
