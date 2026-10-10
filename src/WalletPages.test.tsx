@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { WalletActivity, WalletOverview, WalletReceive } from "./WalletPages";
-import { formatAmount, loadWalletData } from "./walletData";
+import { addressProblem, formatAmount, historyOf, loadWalletData } from "./walletData";
 import type { WalletReference } from "./storage";
 import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
 
@@ -17,6 +17,31 @@ test("Activity marks every transaction in a block as not final", async () => {
   const summaries = await screen.findAllByText(/confirmed in block \d+/);
   expect(summaries.length).toBeGreaterThan(0);
   for (const summary of summaries) expect(summary.textContent).toMatch(/confirmed in block \d+ · Not final: this network has no finality\.$/);
+});
+
+test("an expanded transfer shows its sender's whole address, as the node reported it", async () => {
+  const { net } = await recordedNetwork();
+  const [address] = recordedHistories();
+  const wallet: WalletReference = { id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" };
+  const data = await loadWalletData(net, [wallet]);
+  const { records } = await historyOf(net, address);
+  const transfers = records.flatMap((record, index) => record.details.kind === "transfer" ? [{ record, index }] : []);
+  expect(transfers.length).toBeGreaterThan(0);
+
+  const { container } = render(<WalletActivity net={net} data={data} selectedWalletId="wallet" onSelectWallet={() => {}} />);
+  await screen.findAllByText(/confirmed in block \d+/);
+  const transactions = container.querySelectorAll("details");
+  expect(transactions.length).toBe(records.length);
+  for (const { record, index } of transfers) {
+    const transaction = transactions[index];
+    fireEvent.click(within(transaction).getByText(/confirmed in block \d+/));
+    expect(transaction.open).toBe(true);
+    // The node's sender is a whole address of the network, so the text is compared with all of it.
+    expect(addressProblem(net, record.sender)).toBeNull();
+    const sender = within(transaction).getByText("Sender").nextElementSibling;
+    expect(sender?.textContent).toBe(record.sender);
+    expect(sender?.querySelector("code")?.textContent).toBe(record.sender);
+  }
 });
 
 /** The amount the portfolio card shows. */
