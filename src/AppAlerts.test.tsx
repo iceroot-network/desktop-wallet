@@ -87,6 +87,8 @@ test("a rule saved from a wallet's row is kept on that wallet alone, and Turn of
   const profile = before.userProfiles[0];
   expect(lastSaved()).toEqual({ ...before, userProfiles: [{ ...profile, wallets: [{ ...profile.wallets[0], alerts: rule }, profile.wallets[1]] }] });
   expect(lastSaved().userProfiles[0].wallets[1]).toStrictEqual(other);
+  // The connection's reader is given each change with the next wallet read.
+  await vi.waitFor(() => expect(newestReader().reader.update).toHaveBeenLastCalledWith(expect.anything(), [{ id: "wallet", address: tracked().address, rule }, { id: "other", address, rule: other.alerts }]));
 
   fireEvent.click(row.getByRole("button", { name: "Edit alerts" }));
   fireEvent.click(screen.getByRole("button", { name: "Turn off alerts" }));
@@ -94,6 +96,7 @@ test("a rule saved from a wallet's row is kept on that wallet alone, and Turn of
   expect(lastSaved()).toEqual(before);
   expect(Object.hasOwn(lastSaved().userProfiles[0].wallets[0], "alerts")).toBe(false);
   expect(lastSaved().userProfiles[0].wallets[1]).toStrictEqual(other);
+  await vi.waitFor(() => expect(newestReader().reader.update).toHaveBeenLastCalledWith(expect.anything(), [{ id: "other", address, rule: other.alerts }]));
 });
 
 /** The page heading's own buttons. */
@@ -133,6 +136,8 @@ test("tracking from the page saves the wallet with its rule, keeps the wallet in
   expect(profile.wallets).toEqual([tracked(), { id: expect.any(String), name: "Savings", kind: "watch", address, createdAt: expect.any(String), alerts: RULE }]);
   expect(profile.selectedWalletId).toBe("wallet");
   expect(screen.getByText("Both · at least 1 dRT")).toBeTruthy();
+  // The connection's reader follows the tracked wallet from the next wallet read on.
+  await vi.waitFor(() => expect(newestReader().reader.update).toHaveBeenLastCalledWith(expect.anything(), [{ id: profile.wallets[1].id, address, rule: RULE }]));
 });
 
 test("a tracked address added from Wallets still becomes the wallet in use", async () => {
