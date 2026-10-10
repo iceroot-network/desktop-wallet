@@ -84,8 +84,6 @@ export const emptyState: AppState = {
 };
 
 const storageKey = "iceroot.wallet.preview.state.v1";
-const legacyProfileId = "legacy-v1-profile";
-const legacyCreatedAt = "1970-01-01T00:00:00.000Z";
 
 function invalid(message = "Unsupported or invalid wallet metadata. Existing data was not changed."): never {
   throw new Error(message);
@@ -233,46 +231,9 @@ function parseV2(raw: Record<string, unknown>): AppState {
   return { version: 2, theme: raw.theme, userProfiles };
 }
 
-function migrateV1(raw: Record<string, unknown>): AppState {
-  const bare = exactKeys(raw, ["version", "currency", "hideBalances", "selectedWalletId", "profiles", "contacts"]);
-  const withOnboarding = exactKeys(raw, ["version", "profileName", "network", "currency", "hideBalances", "selectedWalletId", "profiles", "contacts"]);
-  const withTheme = exactKeys(raw, ["version", "profileName", "network", "theme", "currency", "hideBalances", "selectedWalletId", "profiles", "contacts"]);
-  if ((!bare && !withOnboarding && !withTheme) || (raw.currency !== "USD" && raw.currency !== "EUR") || typeof raw.hideBalances !== "boolean" || ((withOnboarding || withTheme) && (!((raw.profileName === null) || validText(raw.profileName, 80)) || (raw.network !== "mainnet" && raw.network !== "testnet"))) || (withTheme && raw.theme !== "light" && raw.theme !== "dark")) invalid();
-
-  const wallets = parseWallets(raw.profiles);
-  const contacts = parseContacts(raw.contacts);
-  if (!validSelection(raw.selectedWalletId, wallets)) invalid("Selected wallet is missing. Existing data was not changed.");
-
-  const name = withOnboarding || withTheme ? raw.profileName as string | null : null;
-  const network = withOnboarding || withTheme ? raw.network as "mainnet" | "testnet" : "mainnet";
-  const theme = withTheme ? raw.theme as "light" | "dark" : "dark";
-  const shouldImport = name !== null || wallets.length > 0 || contacts.length > 0 || network !== "mainnet" || raw.currency !== "USD" || raw.hideBalances;
-  if (!shouldImport) return { version: 2, theme, userProfiles: [] };
-
-  return {
-    version: 2,
-    theme,
-    userProfiles: [{
-      id: legacyProfileId,
-      name: name ?? "Imported profile",
-      avatarId: null,
-      backgroundId: "roots",
-      backgroundMotion: false,
-      createdAt: wallets[0]?.createdAt ?? legacyCreatedAt,
-      network: { ...defaultNetwork },
-      currency: raw.currency,
-      hideBalances: raw.hideBalances,
-      selectedWalletId: raw.selectedWalletId,
-      wallets,
-      contacts
-    }]
-  };
-}
-
 function parseState(raw: unknown): AppState {
   if (!isRecord(raw)) invalid();
   if (raw.version === 2) return parseV2(raw);
-  if (raw.version === 1) return migrateV1(raw);
   invalid();
 }
 

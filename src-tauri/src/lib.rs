@@ -27,8 +27,6 @@ use tauri::Manager;
 
 const STATE_FILE_NAME: &str = "app-state.json";
 const MAX_STATE_BYTES: u64 = 1_048_576;
-const LEGACY_PROFILE_ID: &str = "legacy-v1-profile";
-const LEGACY_CREATED_AT: &str = "1970-01-01T00:00:00.000Z";
 /// The only relay a profile may name: the one `capabilities/main.json` lets the HTTP plugin reach
 /// (`DEVNET_RELAY` in `src/network.ts`). A new relay is added in all three places.
 const DEVNET_RELAY: &str = "http://127.0.0.1:6003/api";
@@ -97,12 +95,6 @@ impl Default for Network {
 enum Theme {
     Light,
     Dark,
-}
-
-impl Default for Theme {
-    fn default() -> Self {
-        Self::Dark
-    }
 }
 
 /// `Phrase`: a signing wallet whose key comes from its recovery phrase: from its keystore and
@@ -185,27 +177,6 @@ impl Default for AppState {
             user_profiles: Vec::new(),
         }
     }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct LegacyAppState {
-    version: u8,
-    #[serde(default)]
-    profile_name: Option<String>,
-    #[serde(default = "legacy_network")]
-    network: Network,
-    #[serde(default)]
-    theme: Theme,
-    currency: Currency,
-    hide_balances: bool,
-    selected_wallet_id: Option<String>,
-    profiles: Vec<WalletReference>,
-    contacts: Vec<Contact>,
-}
-
-fn legacy_network() -> Network {
-    Network::Legacy(LegacyNetwork::Mainnet)
 }
 
 #[derive(Deserialize)]
@@ -412,83 +383,21 @@ fn validate_state(state: &AppState) -> Result<(), String> {
     Ok(())
 }
 
-fn migrate_legacy(legacy: LegacyAppState) -> Result<AppState, String> {
-    if legacy.version != 1 {
-        return Err("Unsupported wallet metadata version.".into());
-    }
-    if let Some(name) = legacy.profile_name.as_deref() {
-        if !validate_text(name, 80, false, false) {
-            return Err("Legacy profile name is invalid.".into());
-        }
-    }
-    validate_references(
-        &legacy.profiles,
-        &legacy.contacts,
-        legacy.selected_wallet_id.as_deref(),
-    )?;
-
-    let should_import = legacy.profile_name.is_some()
-        || !legacy.profiles.is_empty()
-        || !legacy.contacts.is_empty()
-        || legacy.network != Network::Legacy(LegacyNetwork::Mainnet)
-        || legacy.currency != Currency::Usd
-        || legacy.hide_balances;
-    let user_profiles = if should_import {
-        let created_at = legacy
-            .profiles
-            .first()
-            .map(|wallet| wallet.created_at.clone())
-            .unwrap_or_else(|| LEGACY_CREATED_AT.into());
-        vec![UserProfile {
-            id: LEGACY_PROFILE_ID.into(),
-            name: legacy
-                .profile_name
-                .unwrap_or_else(|| "Imported profile".into()),
-            avatar_id: None,
-            background_id: default_background(),
-            background_motion: false,
-            created_at,
-            network: Network::default(),
-            currency: legacy.currency,
-            hide_balances: legacy.hide_balances,
-            selected_wallet_id: legacy.selected_wallet_id,
-            wallets: legacy.profiles,
-            contacts: legacy.contacts,
-        }]
-    } else {
-        Vec::new()
-    };
-    let state = AppState {
-        version: 2,
-        theme: legacy.theme,
-        user_profiles,
-    };
-    validate_state(&state)?;
-    Ok(state)
-}
-
 fn decode_state(data: &[u8]) -> Result<AppState, String> {
     let marker: VersionMarker = serde_json::from_slice(data)
         .map_err(|error| format!("Wallet metadata is invalid: {error}"))?;
-    match marker.version {
-        1 => {
-            let legacy: LegacyAppState = serde_json::from_slice(data)
-                .map_err(|error| format!("Wallet metadata is invalid: {error}"))?;
-            migrate_legacy(legacy)
-        }
-        2 => {
-            let mut state: AppState = serde_json::from_slice(data)
-                .map_err(|error| format!("Wallet metadata is invalid: {error}"))?;
-            for profile in &mut state.user_profiles {
-                if matches!(profile.network, Network::Legacy(_)) {
-                    profile.network = Network::default();
-                }
-            }
-            validate_state(&state)?;
-            Ok(state)
-        }
-        _ => Err("Unsupported wallet metadata version.".into()),
+    if marker.version != 2 {
+        return Err("Unsupported wallet metadata version.".into());
     }
+    let mut state: AppState = serde_json::from_slice(data)
+        .map_err(|error| format!("Wallet metadata is invalid: {error}"))?;
+    for profile in &mut state.user_profiles {
+        if matches!(profile.network, Network::Legacy(_)) {
+            profile.network = Network::default();
+        }
+    }
+    validate_state(&state)?;
+    Ok(state)
 }
 
 fn state_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
@@ -1048,49 +957,22 @@ mod tests {
     }
 
     #[test]
-    fn migrates_named_v1_without_changing_original_file() {
-        let legacy = r#"{"version":1,"profileName":"IceRoot Operator","network":"testnet","theme":"dark","currency":"EUR","hideBalances":true,"selectedWalletId":"w1","profiles":[{"id":"w1","name":"Watch","kind":"watch","address":"tice1abc123","createdAt":"2026-09-20T00:00:00.000Z"}],"contacts":[{"id":"c1","name":"Alex","address":"tice1friend","note":"colleague"}]}"#;
-        let mut file = tempfile::NamedTempFile::new().expect("temporary file");
-        file.write_all(legacy.as_bytes()).expect("write v1 fixture");
-        let state = read_state(file.path()).expect("v1 state should migrate in memory");
-        assert_eq!(state.version, 2);
-        assert_eq!(state.theme, Theme::Dark);
-        assert_eq!(state.user_profiles.len(), 1);
-        let profile = &state.user_profiles[0];
-        assert_eq!(profile.id, LEGACY_PROFILE_ID);
-        assert_eq!(profile.name, "IceRoot Operator");
-        assert!(profile.avatar_id.is_none());
-        assert_eq!(profile.background_id.as_deref(), Some("roots"));
-        assert!(!profile.background_motion);
-        assert_eq!(profile.created_at, "2026-09-20T00:00:00.000Z");
-        assert_eq!(profile.network, Network::default());
-        assert_eq!(profile.currency, Currency::Eur);
-        assert!(profile.hide_balances);
-        assert_eq!(profile.selected_wallet_id.as_deref(), Some("w1"));
-        assert_eq!(profile.wallets.len(), 1);
-        assert_eq!(profile.contacts.len(), 1);
-        assert_eq!(fs::read_to_string(file.path()).unwrap(), legacy);
-    }
-
-    #[test]
-    fn migrates_unnamed_v1_contacts_to_imported_profile() {
-        let legacy = r#"{"version":1,"currency":"USD","hideBalances":false,"selectedWalletId":null,"profiles":[],"contacts":[{"id":"c1","name":"Alex","address":"ice1friend","note":""}]}"#;
-        let state = decode_state(legacy.as_bytes()).expect("v1 state should migrate");
-        assert_eq!(state.user_profiles.len(), 1);
-        let profile = &state.user_profiles[0];
-        assert_eq!(profile.id, LEGACY_PROFILE_ID);
-        assert_eq!(profile.name, "Imported profile");
-        assert_eq!(profile.created_at, LEGACY_CREATED_AT);
-        assert_eq!(profile.contacts.len(), 1);
-    }
-
-    #[test]
-    fn empty_v1_migrates_to_empty_v2() {
-        let legacy = r#"{"version":1,"currency":"USD","hideBalances":false,"selectedWalletId":null,"profiles":[],"contacts":[]}"#;
-        let state = decode_state(legacy.as_bytes()).expect("v1 state should migrate");
-        assert_eq!(state.version, 2);
-        assert_eq!(state.theme, Theme::Dark);
-        assert!(state.user_profiles.is_empty());
+    fn a_version_1_file_is_refused_and_left_as_it_is() {
+        // The control: a version 2 file loads.
+        assert!(decode_state(br#"{"version":2,"theme":"dark","userProfiles":[]}"#).is_ok());
+        for legacy in [
+            r#"{"version":1,"profileName":"IceRoot Operator","network":"testnet","theme":"dark","currency":"EUR","hideBalances":true,"selectedWalletId":"w1","profiles":[{"id":"w1","name":"Watch","kind":"watch","address":"tice1abc123","createdAt":"2026-09-20T00:00:00.000Z"}],"contacts":[{"id":"c1","name":"Contact","address":"tice1friend","note":"colleague"}]}"#,
+            r#"{"version":1,"currency":"USD","hideBalances":false,"selectedWalletId":null,"profiles":[],"contacts":[{"id":"c1","name":"Contact","address":"ice1friend","note":""}]}"#,
+            r#"{"version":1,"currency":"USD","hideBalances":false,"selectedWalletId":null,"profiles":[],"contacts":[]}"#,
+        ] {
+            let mut file = tempfile::NamedTempFile::new().expect("temporary file");
+            file.write_all(legacy.as_bytes()).expect("write v1 fixture");
+            assert_eq!(
+                read_state(file.path()).err().as_deref(),
+                Some("Unsupported wallet metadata version.")
+            );
+            assert_eq!(fs::read_to_string(file.path()).unwrap(), legacy);
+        }
     }
 
     #[test]

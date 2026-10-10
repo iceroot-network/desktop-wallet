@@ -112,6 +112,15 @@ test("refuses a wallet of a kind it does not know as it reads and as it saves, a
   }
 });
 
+test("refuses a file of the first metadata version as it reads it, and leaves it as it is", async () => {
+  saved = JSON.stringify(profileWith([]));
+  await expect(loadAppState()).resolves.toMatchObject({ version: 2 });
+  saved = JSON.stringify({ version: 1, currency: "EUR", hideBalances: true, selectedWalletId: null, profiles: [], contacts: [] });
+  const original = saved;
+  await expect(loadAppState()).rejects.toThrow("Unsupported or invalid wallet metadata");
+  expect(saved).toBe(original);
+});
+
 test("loads the preview's network preference without changing the stored file", async () => {
   const old = profileWith([]);
   Object.assign(old.userProfiles[0], { network: "testnet", avatarId: "avatar-02", contacts: [{ id: "contact", name: "Contact", address: "reference", note: "Keep" }] });
