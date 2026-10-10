@@ -156,8 +156,6 @@ h1, h2, h3, p { overflow-wrap: break-word; }
 .heading-network-button > svg { color: var(--accent); }
 .heading-network-button > svg:last-child { color: var(--muted); }
 .heading-network .network-options { left: auto; right: 0; top: calc(100% + 8px); z-index: 30; }
-.network-option-dot { height: 9px; width: 9px; border: 1px solid var(--faint); border-radius: 50%; flex-shrink: 0; }
-.selected .network-option-dot { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
 .app-main { min-width: 0; display: flex; flex-direction: column; flex: 1; }
 .topbar { display: flex; align-items: center; justify-content: space-between; height: 52px; padding: 0 7px 16px 4px; flex: none; gap: 16px; position: relative; z-index: 20; }
 .topbar-left, .topbar-actions { display: flex; align-items: center; gap: 14px; min-width: 0; }
@@ -381,8 +379,6 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent-border); 
 .activity-illustration > span:nth-child(1), .activity-illustration > span:nth-child(3) { transform: translateX(-12px); opacity: .5; }
 .activity-illustration > span:nth-child(2) { transform: translateX(12px); }
 .activity-illustration i { position: absolute; left: 0; top: 46px; width: 64px; height: 64px; display: grid; place-items: center; border: 1px solid var(--accent-border); border-radius: 20px; background: var(--surface-high); color: var(--accent); box-shadow: var(--shadow); }
-.governance-tabs { display: flex; width: 250px; margin: 0 auto; }
-.governance-simple > .simple-empty-page { min-height: 430px; padding-top: 20px; }
 .receive-simple .reference-box { margin-top: 28px; width: min(100%, 540px); }
 .reference-box { padding: 18px; border-radius: 13px; border: 1px solid var(--border); background: var(--surface-high); text-align: left; }
 .reference-box .eyebrow { font-size: 9px; }
@@ -448,13 +444,6 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent-border); 
 .profile-edit { display: flex; align-items: flex-end; gap: 10px; padding: 0 24px; }
 .profile-edit .field { flex: 1; }
 .profile-edit .button { min-height: 46px; }
-.settings-network-options { display: flex; gap: 10px; padding: 0 24px; }
-.settings-network-options button { display: flex; align-items: center; gap: 9px; flex: 1; padding: 14px 12px; border: 1px solid var(--border); border-radius: 11px; background: var(--field); color: var(--text); }
-.settings-network-options button strong { font-size: 12px; font-weight: 500; }
-.settings-network-options button > span:nth-child(2) { flex: 1; text-align: left; }
-.settings-network-options button.selected { background: var(--accent-soft); border-color: var(--accent-border); }
-.settings-network-options button > svg { color: var(--accent); }
-.setting-footnote { font-size: 11px; line-height: 1.55; color: var(--muted); margin: 14px 24px 0; }
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 15px; min-height: 59px; padding: 12px 0; margin: 0 24px; border-top: 1px solid var(--line); }
 .setting-row strong { font-size: 12px; font-weight: 500; }
 .setting-row:first-of-type { border-top: 0; padding-top: 0; }
@@ -527,13 +516,10 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent-border); 
 .onboarding-network-list { display: grid; gap: 12px; margin-top: 25px; }
 .onboarding-network-list > button { display: flex; align-items: center; gap: 14px; min-height: 78px; padding: 16px; text-align: left; border: 1px solid var(--border); border-radius: 13px; background: var(--surface-high); color: var(--text); }
 .onboarding-network-list > button.selected { border-color: var(--accent-border); background: var(--accent-soft); }
-.network-choice-icon { display: grid; place-items: center; width: 39px; height: 39px; border-radius: 11px; color: var(--accent); background: var(--surface-low); }
 .onboarding-network-list > button > span:nth-child(2) { flex: 1; }
 .onboarding-network-list strong, .onboarding-network-list small { display: block; }
 .onboarding-network-list strong { font-size: 14px; font-weight: 600; }
 .onboarding-network-list small { color: var(--muted); margin-top: 5px; font-size: 11px; }
-.network-choice-radio { display: grid; place-items: center; width: 19px; height: 19px; border-radius: 50%; border: 1px solid var(--border); }
-.selected .network-choice-radio { background: var(--accent); border-color: var(--accent); color: var(--button-ink); }
 .onboarding-emblem { display: grid; place-items: center; height: 64px; width: 64px; margin-bottom: 26px; border-radius: 21px; color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent-border); }
 .onboarding-error { color: var(--red); font-size: 12px; line-height: 1.5; }
 
@@ -609,8 +595,6 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent-border); 
   .wallet-greeting { padding: 22px; }
   .settings-grid { gap: 16px; }
   .settings-panel .panel-head, .profile-edit { padding-left: 20px; padding-right: 20px; }
-  .settings-network-options { padding: 0 20px; gap: 7px; }
-  .settings-network-options button { padding: 12px 9px; gap: 6px; }
   .setting-row, .setting-row + .settings-guide, .data-actions { margin-left: 20px; margin-right: 20px; }
   .onboarding-shell { grid-template-columns: minmax(260px, .75fr) minmax(0, 1fr); padding: 22px; gap: 18px; }
   .onboarding-inner { padding: 25px 32px 50px; }
