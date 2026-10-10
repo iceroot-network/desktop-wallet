@@ -4,7 +4,7 @@ Guards that a later guard replaced, kept unchanged:
 
 - `capabilities.test.ts.txt`, `nativeSources.test.ts.txt` and `nativeBuild.test.ts.txt`, which held their expected values in code, were replaced by `nativeGuard.test.ts.txt`;
 - `nativeGuard.test.ts.txt`, which reads its values from `src/native-pins.json`, was replaced by `src/nativeGuard.v2.test.ts`;
-- `focusRing.guard.test.ts.txt`, which compared the declarations that remove an outline with the selectors of their rules, was replaced by `src/focusRing.v2.guard.test.ts`;
+- `focusRing.guard.test.ts.txt`, which compared the declarations that remove an outline with the selectors of their rules, was replaced by `focusRing.v2.guard.test.ts.txt`;
 - `keyReleaseGuard.test.ts.txt`, which also read the files of other checkouts below the root, such as worktrees, was replaced by `src/keyReleaseGuard.v2.test.ts`;
 - `focusRing.v2.guard.test.ts.txt`, which paired an `!important` removal with a ring that is not `!important` and did not count an `outline` shorthand without a line style as a removal, was replaced by `src/focusRing.v3.guard.test.ts`.
 
