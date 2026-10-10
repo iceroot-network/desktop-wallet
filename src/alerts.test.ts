@@ -70,6 +70,18 @@ test("an incoming alert counts what the wallet was paid, an outgoing one the tra
   expect(transferAlert(funding, target(SECOND, rule))).toBeNull();
 });
 
+test("a transfer a wallet sends to itself among others is outgoing, with the transfer's total", () => {
+  if (sent.details.kind !== "transfer") throw new Error("the recorded transfer");
+  // `sent`, paying MAIN itself 1 base unit before its two recipients.
+  const self: TxRecord = { ...sent, details: { ...sent.details, recipients: [{ address: MAIN, amount: 1n }, ...sent.details.recipients] } };
+  for (const direction of ["both", "outgoing"] as const) {
+    expect(transferAlert(self, target(MAIN, { direction, minUnits: "0" }))).toEqual({ key: `${sent.id}:w1`, walletId: "w1", direction: "outgoing", units: 175000001n, from: MAIN, to: [MAIN, SECOND, FUNDER] });
+  }
+  expect(transferAlert(self, target(MAIN, { direction: "incoming", minUnits: "0" }))).toBeNull();
+  // A wallet the same transfer pays, which did not send it, is told of what it was paid.
+  expect(transferAlert(self, target(SECOND, { direction: "incoming", minUnits: "0" }))).toMatchObject({ direction: "incoming", units: 150000000n, to: [SECOND] });
+});
+
 test("only a confirmed transfer alerts", () => {
   const rule = target(MAIN, { direction: "both", minUnits: "0" });
   expect(transferAlert(sent, rule)).not.toBeNull();
