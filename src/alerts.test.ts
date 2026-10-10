@@ -1,8 +1,8 @@
 import { beforeAll, expect, test } from "vitest";
-import { Amount, type Network, type TxRecord } from "@iceroot-network/sdk";
-import { alertTargets, alertText, alertToast, boundText, parseBound, ruleFrom, ruleSummary, savedName, shownAlert, transferAlert, type Alert, type AlertTarget } from "./alerts";
+import { Amount, NodeUnavailable, type Network, type TxRecord } from "@iceroot-network/sdk";
+import { alertTargets, alertText, alertToast, boundText, createAlertReader, parseBound, readErrorText, ruleFrom, ruleSummary, savedName, shownAlert, transferAlert, type Alert, type AlertTarget, type IdentityGate, type ReadFailure } from "./alerts";
 import type { AlertRule, Contact, WalletReference } from "./storage";
-import { formatAmount, historyOf } from "./walletData";
+import { formatAmount, historyOf, loadWalletData, type WalletData } from "./walletData";
 import { recordedNetwork } from "./test/replay";
 
 // The recorded devnet history of MAIN: `sent` (block 4) pays SECOND 150000000 and FUNDER 25000000
@@ -16,11 +16,14 @@ const FUNDER = "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn";
 let net: Network;
 let sent: TxRecord;
 let funding: TxRecord;
+/** A wallet read of MAIN (w1) and FUNDER (w2) on the recorded devnet. */
+let read: WalletData;
 beforeAll(async () => {
   ({ net } = await recordedNetwork());
   const { records } = await historyOf(net, MAIN);
   sent = records.find(record => record.id.startsWith("2348763a"))!;
   funding = records.find(record => record.id.startsWith("06fe3db3"))!;
+  read = await loadWalletData(net, [{ id: "w1", name: "Main", address: MAIN }, { id: "w2", name: "Funder", address: FUNDER }]);
 });
 
 const target = (address: string, rule: AlertRule, id = "w1"): AlertTarget => ({ id, address, rule });
@@ -148,4 +151,214 @@ test("the settings read bounds in the network's token and refuse what no rule ca
   expect(boundText(net, "150000000")).toBe("1.5");
   expect(boundText(net, undefined)).toBe("");
   expect(ruleFrom(net, "both", boundText(net, "150000000"), "")).toEqual({ direction: "both", minUnits: "150000000" });
+});
+
+// The reader across wallet reads. `read` is the wallet read the lifecycle delivers; `moved` changes
+// every wallet's balance, as a transfer does. The history read and the identity gate are fakes.
+
+/** `read` with every wallet's balance moved by `step` base units. */
+const moved = (step: bigint): WalletData => ({ ...read, wallets: read.wallets.map(wallet => ({ ...wallet, balance: wallet.balance + step })) });
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+
+/** A history read that counts its calls, answers from `pages` or fails with `failing`'s error, and waits while `held`. */
+function fakeHistory() {
+  const pages = new Map<string, readonly TxRecord[]>([[MAIN, []], [FUNDER, []]]);
+  const failing = new Map<string, unknown>();
+  const calls: string[] = [];
+  const waiting: (() => void)[] = [];
+  const state = { held: false };
+  const read = async (address: string): Promise<readonly TxRecord[]> => {
+    calls.push(address);
+    if (state.held) await new Promise<void>(resolve => waiting.push(resolve));
+    if (failing.has(address)) throw failing.get(address);
+    return pages.get(address) ?? [];
+  };
+  return { read, pages, failing, state, count: (address: string) => calls.filter(called => called === address).length, release: () => { state.held = false; for (const resume of waiting.splice(0)) resume(); } };
+}
+
+/** An identity gate: checked or not, and settled, pending or refused. */
+function fakeGate() {
+  const state = { checked: true, settled: "yes" as "yes" | "pending" | "refused" };
+  const waits: { pass: () => void; refuse: (error: unknown) => void }[] = [];
+  const gate: IdentityGate = {
+    checked: () => state.checked,
+    settled: () => state.settled === "yes" ? Promise.resolve() : state.settled === "refused" ? Promise.reject(new Error("another chain"))
+      : new Promise((pass, refuse) => { waits.push({ pass, refuse }); }),
+  };
+  return { gate, state, pass: () => { state.settled = "yes"; for (const wait of waits.splice(0)) wait.pass(); }, refuse: () => { state.settled = "refused"; for (const wait of waits.splice(0)) wait.refuse(new Error("another chain")); } };
+}
+
+function reader(history = fakeHistory(), identity = fakeGate()) {
+  const alerts: (readonly Alert[])[] = [];
+  const errors: (ReadFailure | null)[] = [];
+  const created = createAlertReader(history.read, identity.gate, { onAlerts: fresh => alerts.push(fresh), onError: failure => errors.push(failure) });
+  return { reader: created, history, identity, alerts, errors };
+}
+
+const both = (address: string, id: string): AlertTarget => target(address, { direction: "both", minUnits: "0" }, id);
+const MAIN_TARGET = () => both(MAIN, "w1");
+const FUNDER_TARGET = () => both(FUNDER, "w2");
+/** A confirmed transfer to MAIN that the recorded history does not hold. */
+const arrived = () => ({ ...funding, id: "ab".repeat(32) });
+
+test("a wallet's first read only records its history, an unchanged wallet is not read again, and a new transfer alerts once", async () => {
+  const { reader: alerting, history, alerts } = reader();
+  history.pages.set(MAIN, [sent, funding]);
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(1);
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(1);
+  expect(alerts).toEqual([]);
+  history.pages.set(MAIN, [arrived(), sent, funding]);
+  alerting.update(moved(1n), [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(2);
+  expect(alerts).toEqual([[expect.objectContaining({ key: `${"ab".repeat(32)}:w1`, direction: "incoming", units: 10000000000n })]]);
+  alerting.update(moved(1n), [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(2);
+  expect(alerts).toHaveLength(1);
+});
+
+test("a moved wallet whose history shows nothing new is read once more at the next wallet read, then kept", async () => {
+  const { reader: alerting, history, alerts } = reader();
+  history.pages.set(MAIN, [sent, funding]);
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  const counts: number[] = [];
+  for (let at = 0; at < 3; at += 1) { alerting.update(moved(1n), [MAIN_TARGET()]); await flush(); counts.push(history.count(MAIN) - 1); }
+  expect(counts).toEqual([1, 2, 2]);
+  expect(alerts).toEqual([]);
+  // The history lags by a block: the read made once more finds the transfer, which alerts once.
+  alerting.update(moved(2n), [MAIN_TARGET()]);
+  await flush();
+  history.pages.set(MAIN, [arrived(), sent, funding]);
+  alerting.update(moved(2n), [MAIN_TARGET()]);
+  await flush();
+  alerting.update(moved(2n), [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(5);
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0].map(alert => alert.key)).toEqual([`${"ab".repeat(32)}:w1`]);
+});
+
+test("a wallet whose rule is removed is no longer read, and a read under way is dropped", async () => {
+  const { reader: alerting, history, alerts } = reader();
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  history.pages.set(MAIN, [arrived()]);
+  history.state.held = true;
+  alerting.update(moved(1n), [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(2);
+  alerting.update(moved(1n), []);
+  history.release();
+  await flush();
+  alerting.update(moved(2n), []);
+  await flush();
+  expect(history.count(MAIN)).toBe(2);
+  expect(alerts).toEqual([]);
+});
+
+test("a failed read shows the newest failure until each failing wallet reads again, and a removed rule no longer counts", async () => {
+  const { reader: alerting, history, errors } = reader();
+  const unavailable = { message: "The network is unavailable. Try again in a moment.", walletId: "w1" };
+  alerting.update(read, [MAIN_TARGET(), FUNDER_TARGET()]);
+  await flush();
+  expect(errors).toEqual([]);
+  history.failing.set(MAIN, new NodeUnavailable("no relay answered"));
+  alerting.update(moved(1n), [MAIN_TARGET(), FUNDER_TARGET()]);
+  await flush();
+  expect(errors.at(-1)).toEqual(unavailable);
+  history.failing.set(FUNDER, "refused");
+  alerting.update(moved(1n), [MAIN_TARGET(), FUNDER_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(3);
+  expect(errors.at(-1)).toEqual({ message: "The history could not be read.", walletId: "w2" });
+  // One of the two reads again: the other's failure stays.
+  history.failing.delete(FUNDER);
+  alerting.update(moved(2n), [MAIN_TARGET(), FUNDER_TARGET()]);
+  await flush();
+  expect(errors.at(-1)).toEqual(unavailable);
+  history.failing.delete(MAIN);
+  alerting.update(moved(2n), [MAIN_TARGET(), FUNDER_TARGET()]);
+  await flush();
+  expect(errors.at(-1)).toBeNull();
+  history.failing.set(MAIN, new NodeUnavailable("no relay answered"));
+  alerting.update(moved(3n), [MAIN_TARGET(), FUNDER_TARGET()]);
+  await flush();
+  expect(errors.at(-1)).toEqual(unavailable);
+  alerting.update(moved(3n), [FUNDER_TARGET()]);
+  expect(errors.at(-1)).toBeNull();
+  expect(readErrorText(unavailable, "Main")).toBe("The network is unavailable. Try again in a moment. (Main)");
+});
+
+test("nothing is read while the identity is unchecked, and an answer waits for the check", async () => {
+  const { reader: alerting, history, identity, alerts } = reader();
+  identity.state.checked = false;
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(0);
+  identity.state.checked = true;
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(1);
+  history.pages.set(MAIN, [arrived()]);
+  identity.state.settled = "pending";
+  alerting.update(moved(1n), [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(2);
+  expect(alerts).toEqual([]);
+  identity.pass();
+  await flush();
+  expect(alerts.map(fresh => fresh.map(alert => alert.key))).toEqual([[`${"ab".repeat(32)}:w1`]]);
+});
+
+test("an answer read before a refused check is dropped, and nothing more is read", async () => {
+  const { reader: alerting, history, identity, alerts, errors } = reader();
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  history.pages.set(MAIN, [arrived()]);
+  identity.state.settled = "pending";
+  alerting.update(moved(1n), [MAIN_TARGET()]);
+  await flush();
+  identity.refuse();
+  await flush();
+  identity.state.settled = "yes";
+  alerting.update(moved(2n), [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(2);
+  expect(alerts).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("a failed read waits for the identity check as an answer does, and is dropped on a refusal", async () => {
+  const passing = reader();
+  passing.reader.update(read, [MAIN_TARGET()]);
+  await flush();
+  passing.history.failing.set(MAIN, new NodeUnavailable("no relay answered"));
+  passing.identity.state.settled = "pending";
+  passing.reader.update(moved(1n), [MAIN_TARGET()]);
+  await flush();
+  expect(passing.errors).toEqual([]);
+  passing.identity.pass();
+  await flush();
+  expect(passing.errors).toEqual([{ message: "The network is unavailable. Try again in a moment.", walletId: "w1" }]);
+
+  const refused = reader();
+  refused.reader.update(read, [MAIN_TARGET()]);
+  await flush();
+  refused.history.failing.set(MAIN, new NodeUnavailable("no relay answered"));
+  refused.identity.state.settled = "pending";
+  refused.reader.update(moved(1n), [MAIN_TARGET()]);
+  await flush();
+  refused.identity.refuse();
+  await flush();
+  refused.identity.state.settled = "yes";
+  refused.reader.update(moved(2n), [MAIN_TARGET()]);
+  await flush();
+  expect(refused.history.count(MAIN)).toBe(2);
+  expect(refused.errors).toEqual([]);
 });
