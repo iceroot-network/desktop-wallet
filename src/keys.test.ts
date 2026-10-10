@@ -36,16 +36,22 @@ const FAILURE = new Error("the key could not be wiped");
 /**
  * Runs `run` while every `Account.release` fails as the SDK's does when a wipe throws: the key is
  * forgotten first, so the account is released and signs nothing more, and then the release throws.
- * `heard` is a `subscribeReleaseFailures` listener; `released` lists each account whose release was
- * called, in order. Timers are fake, so the errors thrown on tasks of their own wait to be counted.
- * A prototype spy fails every account's release, so keys a test needs open are opened before this.
+ * Releasing an account again does nothing and throws nothing, as in the SDK, so a key released twice
+ * is told once. `heard` is a `subscribeReleaseFailures` listener; `released` lists each account
+ * whose release was called, in order. Timers are fake, so the errors thrown on tasks of their own
+ * wait to be counted. A prototype spy fails every account's release, so keys a test needs open are
+ * opened before this.
  */
 function withFailingReleases(run: (heard: Mock<() => void>, released: () => Account[]) => void): void {
   const real = Account.prototype.release;
   vi.useFakeTimers();
   const heard = vi.fn<() => void>();
   const stop = subscribeReleaseFailures(heard);
-  const spy = vi.spyOn(Account.prototype, "release").mockImplementation(function (this: Account) { real.call(this); throw FAILURE; });
+  const spy = vi.spyOn(Account.prototype, "release").mockImplementation(function (this: Account) {
+    const held = !this.released;
+    real.call(this);
+    if (held) throw FAILURE;
+  });
   const released = () => {
     const accounts = spy.mock.contexts.filter((context): context is Account => context instanceof Account);
     expect(accounts).toHaveLength(spy.mock.contexts.length);
@@ -594,10 +600,12 @@ test("a new wallet is still sealed when its keys cannot be released, and each fa
   withFailingReleases((heard, released) => {
     expect(() => { sealed = sealNewWallet(net, phrase, PASSWORD); }).not.toThrow();
     expect(sealed?.address).toBe(address);
-    // The phrase's key and the key that proves the keystore: both released, both told.
+    // The phrase's key and the key that proves the keystore: two keys of the same address, not one
+    // key released twice; both released, both told.
     expect(heard).toHaveBeenCalledTimes(2);
     const accounts = released();
     expect(accounts.map(account => account.address)).toEqual([address, address]);
+    expect(new Set(accounts).size).toBe(2);
     expect(accounts.every(account => account.released)).toBe(true);
     expect(vi.getTimerCount()).toBe(2);
     expect(() => vi.advanceTimersToNextTimer()).toThrow(FAILURE);
