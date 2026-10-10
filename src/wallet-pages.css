@@ -1,26 +1,26 @@
 /* The wallet pages: the wallet picker, the asset row, transaction details, the validator list and the Voting panels. */
-.demo-wallet-select { width: max-content; max-width: 100%; display: flex; gap: 8px; align-items: center; color: var(--muted); }
-.demo-wallet-select select { min-width: 135px; min-height: 36px; padding: 6px 26px 6px 10px; border-color: var(--border); border-radius: 9px; font-size: 12px; }
-.demo-detail { padding: 22px; border: 1px solid var(--accent-border); background: var(--surface-high); border-radius: 16px; min-width: 0; animation: page-in .2s ease-out both; }
-.demo-facts { margin: 0; }
-.demo-facts > div { display: flex; justify-content: space-between; gap: 22px; padding: 13px 0; border-top: 1px solid var(--line); font-size: 12px; }
-.demo-facts dt { color: var(--muted); flex: none; }
-.demo-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; min-width: 0; line-height: 1.5; }
-.demo-facts code { font-size: 10px; }
-.demo-validator-row { display: flex; align-items: center; gap: 15px; width: 100%; padding: 15px 10px; background: transparent; color: var(--text); border: 0; border-bottom: 1px solid var(--line); text-align: left; }
-.demo-validator-row:hover { background: var(--surface-hover); border-radius: 10px; }
+.wallet-select { width: max-content; max-width: 100%; display: flex; gap: 8px; align-items: center; color: var(--muted); }
+.wallet-select select { min-width: 135px; min-height: 36px; padding: 6px 26px 6px 10px; border-color: var(--border); border-radius: 9px; font-size: 12px; }
+.tx-detail { padding: 22px; border: 1px solid var(--accent-border); background: var(--surface-high); border-radius: 16px; min-width: 0; animation: page-in .2s ease-out both; }
+.tx-facts { margin: 0; }
+.tx-facts > div { display: flex; justify-content: space-between; gap: 22px; padding: 13px 0; border-top: 1px solid var(--line); font-size: 12px; }
+.tx-facts dt { color: var(--muted); flex: none; }
+.tx-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; min-width: 0; line-height: 1.5; }
+.tx-facts code { font-size: 10px; }
+.validator-row { display: flex; align-items: center; gap: 15px; width: 100%; padding: 15px 10px; background: transparent; color: var(--text); border: 0; border-bottom: 1px solid var(--line); text-align: left; }
+.validator-row:hover { background: var(--surface-hover); border-radius: 10px; }
 @media (max-width: 680px) {
-  .demo-detail { padding: 19px; }
-  .demo-facts > div { gap: 15px; font-size: 11px; }
-  .demo-validator-row { gap: 10px; padding: 14px 4px; }
+  .tx-detail { padding: 19px; }
+  .tx-facts > div { gap: 15px; font-size: 11px; }
+  .validator-row { gap: 10px; padding: 14px 4px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .demo-detail { animation: none; }
+  .tx-detail { animation: none; }
 }
 
-.demo-validator-row { flex-wrap: wrap; }
-.demo-validator-row code { overflow-wrap: anywhere; }
-.demo-asset-row { display: flex; justify-content: space-between; padding: 20px; }
+.validator-row { flex-wrap: wrap; }
+.validator-row code { overflow-wrap: anywhere; }
+.asset-row { display: flex; justify-content: space-between; padding: 20px; }
 .panel-body { display: grid; gap: 12px; padding: 0 26px 24px; min-width: 0; }
 .panel-body p { margin: 0; }
 .vote-current { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }

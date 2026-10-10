@@ -139,7 +139,7 @@ export function WalletVoting(props: WalletPageProps & { profileId: string; selec
     {operation !== "vote" && operation !== "register" && <p className="flow-intro">{RESIGNATION_TEXT[operation]}</p>}
   </TransactionFlow>;
 
-  return <div className="demo-governance">
+  return <div>
     <section className="panel">
       <div className="panel-head"><h2>Your vote</h2><WalletSelect {...props} /></div>
       <div className="panel-body">

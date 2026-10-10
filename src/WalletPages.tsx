@@ -17,7 +17,7 @@ const hidden = "••••";
 
 export function WalletSelect(props: WalletPageProps) {
   if (props.data.wallets.length < 2) return null;
-  return <label className="demo-wallet-select">Wallet<select value={props.selectedWalletId} onChange={event => props.onSelectWallet(event.target.value)}>{props.data.wallets.map(wallet => <option key={wallet.ref.id} value={wallet.ref.id}>{wallet.ref.name}</option>)}</select></label>;
+  return <label className="wallet-select">Wallet<select value={props.selectedWalletId} onChange={event => props.onSelectWallet(event.target.value)}>{props.data.wallets.map(wallet => <option key={wallet.ref.id} value={wallet.ref.id}>{wallet.ref.name}</option>)}</select></label>;
 }
 
 /**
@@ -58,7 +58,7 @@ export function WalletOverview(props: WalletPageProps & { onSend: () => void; on
 export function WalletAssets(props: WalletPageProps) {
   const wallet = walletFor(props);
   // Today's devnet has one asset, ROOT; other assets arrive with the "assets" capability.
-  return <section className="panel"><div className="panel-head"><h2>Assets</h2><WalletSelect {...props} /></div><div className="demo-asset-row"><strong>{props.net.token.symbol}</strong><span>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</span></div></section>;
+  return <section className="panel"><div className="panel-head"><h2>Assets</h2><WalletSelect {...props} /></div><div className="asset-row"><strong>{props.net.token.symbol}</strong><span>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</span></div></section>;
 }
 
 export function WalletReceive(props: WalletPageProps) {
@@ -101,9 +101,9 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
     {error && <p role="alert">{error} <button className="text-link" onClick={() => setRetry(retry + 1)}>Retry</button></p>}
     {!error && !records && wallet && <p role="status">Reading the history…</p>}
     {records?.length === 0 && <p>No transactions {page === 1 ? "yet" : "on this page"}.</p>}
-    {shown?.map(record => <details className="demo-detail" key={record.id}>
+    {shown?.map(record => <details className="tx-detail" key={record.id}>
       <summary>{record.details.kind} · {DIRECTION[record.direction ?? "other"]} · {record.block ? `confirmed in block ${record.block.height} · ${notFinalText(props.net)}` : "pending"}</summary>
-      <dl className="demo-facts">
+      <dl className="tx-facts">
         <div><dt>Transaction</dt><dd><code>{record.id}</code></dd></div>
         <div><dt>Sender</dt><dd><code>{safeText(record.sender)}</code></dd></div>
         <div><dt>Fee</dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, record.fee)}</dd></div>

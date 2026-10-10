@@ -13,7 +13,7 @@ import type { WalletReference } from "./storage";
  */
 export function WalletGovernance(props: WalletPageProps & { selected: WalletReference | null; onVoting?: () => void }) {
   const { net, data, selected } = props;
-  return <div className="demo-governance">
+  return <div>
     <section className="panel"><div className="panel-head"><h2>Your vote</h2><WalletSelect {...props} /></div><div className="panel-body">
       {selected ? <CurrentVote view={data.wallets.find(wallet => wallet.ref.id === selected.id)} /> : <p>No wallet yet, so there is no vote to show. Create or import a wallet to vote.</p>}
       {props.onVoting && <div className="flow-actions"><button className="button button-secondary" onClick={props.onVoting}>Open Voting</button></div>}
@@ -21,7 +21,7 @@ export function WalletGovernance(props: WalletPageProps & { selected: WalletRefe
     <section className="panel"><div className="panel-head"><h2>Validator directory</h2><span>{data.validators.length}</span></div>
       {data.validators.map(validator => {
         const production = uptime(validator);
-        return <div className="demo-validator-row" key={validator.name}><strong>{validator.rank === undefined ? "" : `${validator.rank}. `}{safeText(validator.name)}</strong><code>{safeText(validator.address)}</code><span>{validator.status}</span><span>{props.hideBalances ? "••••" : formatAmount(net, validator.voteWeight)}</span><span>{production === null ? "No slots yet" : `${production}% of slots produced`} · {String(validator.production.produced)} blocks</span></div>;
+        return <div className="validator-row" key={validator.name}><strong>{validator.rank === undefined ? "" : `${validator.rank}. `}{safeText(validator.name)}</strong><code>{safeText(validator.address)}</code><span>{validator.status}</span><span>{props.hideBalances ? "••••" : formatAmount(net, validator.voteWeight)}</span><span>{production === null ? "No slots yet" : `${production}% of slots produced`} · {String(validator.production.produced)} blocks</span></div>;
       })}
     </section>
   </div>;
