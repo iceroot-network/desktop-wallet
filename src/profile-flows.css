@@ -41,8 +41,6 @@
 .welcome-point-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 11px; background: var(--accent-soft); color: var(--accent); }
 .welcome-points strong { display: block; color: var(--text); font-size: 13px; font-weight: 600; }
 .welcome-points small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 1.5; }
-.profile-demo-entry { margin-top: 14px; }
-.profile-demo-entry p { margin: 9px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .profile-appearance-intro { display: flex; align-items: center; gap: 20px; margin-bottom: 28px; }
 .profile-selected-avatar { width: 76px; height: 76px; border-radius: var(--ir-radius-shell); font-size: 25px; }
 .profile-appearance-intro h2 { font-size: 29px; margin-bottom: 7px; }
