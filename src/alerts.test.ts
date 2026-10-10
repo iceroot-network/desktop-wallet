@@ -3,32 +3,44 @@ import { Amount, NodeUnavailable, type Network, type TxRecord } from "@iceroot-n
 import { alertTargets, alertText, alertToast, boundText, createAlertReader, parseBound, readErrorText, ruleFrom, ruleSummary, savedName, shownAlert, transferAlert, type Alert, type AlertTarget, type IdentityGate, type ReadFailure } from "./alerts";
 import type { AlertRule, Contact, WalletReference } from "./storage";
 import { formatAmount, historyOf, loadWalletData, type WalletData } from "./walletData";
-import { recordedNetwork } from "./test/replay";
+import { recordedHistories, recordedNetwork } from "./test/replay";
 
-// The recorded devnet history of MAIN: `sent` (block 4) pays SECOND 150000000 and FUNDER 25000000
-// with the memo "desktop wallet check"; `funding` (block 3) pays MAIN 10000000000 from FUNDER with
-// the memo "funding". Each case that expects no alert also expects one on the same input, so a
-// matcher that never alerts fails it.
-const MAIN = "dYjwUwXfF71ueVynCw9wBeYDvhm9mYZFXW";
-const SECOND = "dGWDnYDeB2udNKEgUp6mvhYAUaa1Dx99rK";
-const FUNDER = "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn";
+// The recorded devnet history of MAIN, the wallet whose history the recording holds: `sent` pays
+// SECOND 150000000 and FUNDER 25000000 with the memo "desktop wallet check"; `funding` pays MAIN
+// 10000000000 from FUNDER with the memo "funding". devnet.test.ts sends both with these amounts
+// and memos to wallets it makes anew each time, so the addresses and transaction ids are read from
+// the recording. Each case that expects no alert also expects one on the same input, so a matcher
+// that never alerts fails it.
+let MAIN: string;
+let SECOND: string;
+let FUNDER: string;
 
 let net: Network;
 let sent: TxRecord;
 let funding: TxRecord;
 /** A wallet read of MAIN (w1) and FUNDER (w2) on the recorded devnet. */
 let read: WalletData;
+let wallets: WalletReference[];
+let contacts: Contact[];
 beforeAll(async () => {
   ({ net } = await recordedNetwork());
+  [MAIN] = recordedHistories();
   const { records } = await historyOf(net, MAIN);
-  sent = records.find(record => record.id.startsWith("2348763a"))!;
-  funding = records.find(record => record.id.startsWith("06fe3db3"))!;
+  const transfer = (memo: string) => records.find(record => record.memo === memo && record.details.kind === "transfer");
+  const found = { sent: transfer("desktop wallet check"), funding: transfer("funding") };
+  expect(found, "both recorded transfers of MAIN, found by their memos").toEqual({ sent: expect.anything(), funding: expect.anything() });
+  sent = found.sent!;
+  funding = found.funding!;
+  FUNDER = funding.sender;
+  const paid = sent.details.kind === "transfer" ? sent.details.recipients.map(payment => payment.address) : [];
+  expect(paid).toContain(FUNDER);
+  SECOND = paid.find(address => address !== FUNDER)!;
   read = await loadWalletData(net, [{ id: "w1", name: "Main", address: MAIN }, { id: "w2", name: "Funder", address: FUNDER }]);
+  wallets = [{ id: "w1", name: "Main", kind: "watch", address: MAIN, createdAt: "2026-01-01" }];
+  contacts = [{ id: "c1", name: "Funding", address: FUNDER, note: "" }];
 });
 
 const target = (address: string, rule: AlertRule, id = "w1"): AlertTarget => ({ id, address, rule });
-const wallets: WalletReference[] = [{ id: "w1", name: "Main", kind: "watch", address: MAIN, createdAt: "2026-01-01" }];
-const contacts: Contact[] = [{ id: "c1", name: "Funding", address: FUNDER, note: "" }];
 const names = (address: string) => savedName(address, wallets, contacts);
 const words = (alert: Alert, privacy = false, nameOf = names) => alertText(alert, { net, walletName: "Main", nameOf, privacy });
 
