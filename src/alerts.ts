@@ -1,0 +1,135 @@
+// Alerts on wallet transfers: which confirmed transfers of a wallet with an alert rule
+// (storage.ts, `AlertRule`) the holder is told about, and their words.
+//
+// The direction comes from the record's addresses, not from the history it was read in, so one
+// record reads the same for every wallet it touches. A saved name is shown only for an exact
+// address match with a wallet or contact of the profile, so a look-alike address never borrows
+// one. A memo is never part of an alert: it is the sender's own text.
+
+import { Amount, type Network, type TxRecord } from "@iceroot-network/sdk";
+import type { AlertRule, Contact, WalletReference } from "./storage";
+import { formatAmount, safeText } from "./walletData";
+
+export type Alert = {
+  /** The transaction id and the wallet id: one alert per transfer and wallet. */
+  readonly key: string;
+  readonly walletId: string;
+  readonly direction: "incoming" | "outgoing";
+  /** Incoming: what the transfer paid this wallet. Outgoing: the transfer's total, fee excluded. */
+  readonly units: bigint;
+  readonly from: string;
+  readonly to: readonly string[];
+};
+export type AlertTarget = { readonly id: string; readonly address: string; readonly rule: AlertRule };
+export type AlertText = { readonly title: string; readonly body: string };
+/** An alert as the page and the toast show it: its words, and its words in privacy mode. */
+export type ShownAlert = { readonly key: string; readonly walletId: string; readonly text: AlertText; readonly hidden: AlertText };
+
+/** The in-app list keeps this many alerts, the newest first. */
+export const MAX_SHOWN_ALERTS = 100;
+/** An amount in privacy mode, as the wallet pages show it. */
+const HIDDEN_AMOUNT = "••••";
+
+const COPY = {
+  received: "Received",
+  sent: "Sent",
+  body: (amount: string, from: string, to: readonly string[]) => `${amount} from ${from} to ${to.join(", ")}`,
+  privateBody: (walletName: string) => `${walletName}. Open IceRoot for the details.`,
+  oneToast: (text: AlertText) => `${text.title}: ${text.body}`,
+  manyToast: (count: number) => `${count} new alerts. See Notifications.`,
+  noBound: "Enter a minimum, a maximum, or both.",
+  minAboveMax: "The minimum is larger than the maximum.",
+  tooLarge: "Enter a smaller amount.",
+  direction: { incoming: "Incoming", outgoing: "Outgoing", both: "Both" },
+  noRule: "No alerts",
+};
+
+/** The wallets of a profile that have an alert rule. */
+export function alertTargets(wallets: readonly WalletReference[]): AlertTarget[] {
+  return wallets.flatMap(wallet => wallet.alerts ? [{ id: wallet.id, address: wallet.address, rule: wallet.alerts }] : []);
+}
+
+/**
+ * The alert `record` raises for `target`, or null. Only a confirmed transfer counts; bounds are
+ * inclusive. A transfer the wallet sends, to itself included, is outgoing with the transfer's total.
+ */
+export function transferAlert(record: TxRecord, target: AlertTarget): Alert | null {
+  if (record.details.kind !== "transfer" || record.block === undefined) return null;
+  const { recipients } = record.details;
+  const outgoing = record.sender === target.address;
+  const paid = recipients.filter(payment => payment.address === target.address);
+  if (!outgoing && paid.length === 0) return null;
+  const direction = outgoing ? "outgoing" : "incoming";
+  if (target.rule.direction !== "both" && target.rule.direction !== direction) return null;
+  const units = (outgoing ? recipients : paid).reduce((sum, payment) => sum + payment.amount, 0n);
+  if (target.rule.minUnits !== undefined && units < BigInt(target.rule.minUnits)) return null;
+  if (target.rule.maxUnits !== undefined && units > BigInt(target.rule.maxUnits)) return null;
+  return { key: `${record.id}:${target.id}`, walletId: target.id, direction, units, from: record.sender, to: outgoing ? recipients.map(payment => payment.address) : [target.address] };
+}
+
+/** The saved name of `address`: a wallet of the profile first, then a contact; exact matches only. */
+export function savedName(address: string, wallets: readonly WalletReference[], contacts: readonly Contact[]): string | null {
+  return wallets.find(wallet => wallet.address === address)?.name ?? contacts.find(contact => contact.address === address)?.name ?? null;
+}
+
+/**
+ * An alert in words. Without `privacy`: "Received" or "Sent", the amount with the network's
+ * symbol, and where it came from and went, each address in full after its saved name. With
+ * `privacy`, as privacy mode hides them in the app: no amount and no address.
+ */
+export function alertText(alert: Alert, options: { readonly net: Network; readonly walletName: string; readonly nameOf: (address: string) => string | null; readonly privacy: boolean }): AlertText {
+  const title = alert.direction === "incoming" ? COPY.received : COPY.sent;
+  if (options.privacy) return { title, body: COPY.privateBody(options.walletName) };
+  const party = (address: string) => { const name = options.nameOf(address); return name ? `${name} ${safeText(address)}` : safeText(address); };
+  return { title, body: COPY.body(formatAmount(options.net, alert.units), party(alert.from), alert.to.map(party)) };
+}
+
+/** An alert with both of its texts, so turning privacy mode on later masks it in the list. */
+export function shownAlert(alert: Alert, options: { readonly net: Network; readonly walletName: string; readonly nameOf: (address: string) => string | null }): ShownAlert {
+  return { key: alert.key, walletId: alert.walletId, text: alertText(alert, { ...options, privacy: false }), hidden: alertText(alert, { ...options, privacy: true }) };
+}
+
+/** The toast for alerts that arrived together. */
+export function alertToast(alerts: readonly ShownAlert[], privacy: boolean): string {
+  if (alerts.length !== 1) return COPY.manyToast(alerts.length);
+  return COPY.oneToast(privacy ? alerts[0].hidden : alerts[0].text);
+}
+
+/**
+ * A wallet's rule in one line; in privacy mode its amounts are hidden. Without a connection the
+ * token's decimals and symbol are unknown, so only the rule's direction is given.
+ */
+export function ruleSummary(net: Network | null, rule: AlertRule | undefined, privacy: boolean): string {
+  if (!rule) return COPY.noRule;
+  const direction = COPY.direction[rule.direction];
+  if (!net) return direction;
+  const amount = (units: string) => privacy ? HIDDEN_AMOUNT : Amount.format(BigInt(units), net.token.decimals, { grouping: true });
+  const symbol = net.token.symbol;
+  if (rule.minUnits !== undefined && rule.maxUnits !== undefined) return `${direction} · ${amount(rule.minUnits)} to ${amount(rule.maxUnits)} ${symbol}`;
+  if (rule.minUnits !== undefined) return `${direction} · at least ${amount(rule.minUnits)} ${symbol}`;
+  // A stored rule holds at least one bound (storage.ts, `validAlertRule`).
+  return `${direction} · up to ${amount(rule.maxUnits ?? "0")} ${symbol}`;
+}
+
+/** A bound typed in the network's token, in base units, or undefined for an empty field. Throws with a sentence. */
+export function parseBound(net: Network, text: string): bigint | undefined {
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  const units = Amount.parse(trimmed, net.token.decimals);
+  if (units > net.rules.maxAmount) throw new Error(COPY.tooLarge);
+  return units;
+}
+
+/** A stored bound as the settings show it: the token's decimal text, without grouping or symbol. */
+export function boundText(net: Network, units: string | undefined): string {
+  return units === undefined ? "" : Amount.format(BigInt(units), net.token.decimals);
+}
+
+/** The rule the settings describe. Throws with a sentence when no bound is set or the minimum is above the maximum. */
+export function ruleFrom(net: Network, direction: AlertRule["direction"], minimum: string, maximum: string): AlertRule {
+  const min = parseBound(net, minimum);
+  const max = parseBound(net, maximum);
+  if (min === undefined && max === undefined) throw new Error(COPY.noBound);
+  if (min !== undefined && max !== undefined && min > max) throw new Error(COPY.minAboveMax);
+  return { direction, ...(min !== undefined ? { minUnits: String(min) } : {}), ...(max !== undefined ? { maxUnits: String(max) } : {}) };
+}
