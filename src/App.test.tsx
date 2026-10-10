@@ -45,6 +45,15 @@ beforeEach(async () => {
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); persist.on = false; });
 
+test("shows only the load error when the local wallet data is refused", async () => {
+  mocks.load.mockRejectedValue(new Error("Invalid wallet reference. Existing data was not changed."));
+  render(<App />);
+  await screen.findByText("Wallet data could not be opened.");
+  // The profile chooser, whose controls save and remove, stays closed.
+  expect(screen.queryByRole("button", { name: /Create profile/ })).toBeNull();
+  expect(screen.getByText(/Invalid wallet reference/)).toBeTruthy();
+});
+
 test("opens a profile, pins the devnet identity and shows the balance the node reports", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
