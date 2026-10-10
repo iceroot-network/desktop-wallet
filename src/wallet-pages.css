@@ -4,7 +4,8 @@
 .tx-detail { padding: 22px; border: 1px solid var(--accent-border); background: var(--surface-high); border-radius: 16px; min-width: 0; animation: page-in .2s ease-out both; }
 .tx-facts { margin: 0; }
 .tx-facts > div { display: flex; justify-content: space-between; gap: 22px; padding: 13px 0; border-top: 1px solid var(--line); font-size: 12px; }
-.tx-facts dt { color: var(--muted); flex: none; }
+.tx-facts dt { color: var(--muted); }
+.tx-facts dt code { overflow-wrap: anywhere; }
 .tx-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; min-width: 0; line-height: 1.5; }
 .tx-facts code { font-size: 10px; }
 .validator-row { display: flex; align-items: center; gap: 15px; width: 100%; padding: 15px 10px; background: transparent; color: var(--text); border: 0; border-bottom: 1px solid var(--line); text-align: left; }
