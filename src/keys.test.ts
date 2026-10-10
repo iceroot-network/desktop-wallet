@@ -496,6 +496,55 @@ test("a new keystore that does not open to the phrase's own address is never ret
   expect(sealNewWallet(net, Mnemonic.generate(), PASSWORD).keystore).toMatch(/^irks:/);
 });
 
+test("a new wallet is still sealed when its keys cannot be released, and each failed release is told", () => {
+  const phrase = Mnemonic.generate();
+  const derived = deriveAccount(net, phrase, { index: 0 });
+  const address = derived.address;
+  derived.release();
+  let sealed: ReturnType<typeof sealNewWallet> | undefined;
+  withFailingReleases((heard, released) => {
+    expect(() => { sealed = sealNewWallet(net, phrase, PASSWORD); }).not.toThrow();
+    expect(sealed?.address).toBe(address);
+    // The phrase's key and the key that proves the keystore: both released, both told.
+    expect(heard).toHaveBeenCalledTimes(2);
+    const accounts = released();
+    expect(accounts.map(account => account.address)).toEqual([address, address]);
+    expect(accounts.every(account => account.released)).toBe(true);
+    expect(vi.getTimerCount()).toBe(2);
+    expect(() => vi.advanceTimersToNextTimer()).toThrow(FAILURE);
+    expect(() => vi.advanceTimersToNextTimer()).toThrow(FAILURE);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  // The keystore returned opens to the phrase's address.
+  const account = openKeystoreWallet(net, "wallet", sealed?.keystore ?? "", PASSWORD, { index: 0, address });
+  expect(account.address).toBe(address);
+});
+
+test("a new keystore that opens to another address is still refused when its keys cannot be released, and each failed release is told", () => {
+  writer.phrase = Mnemonic.generate();
+  const phrase = Mnemonic.generate();
+  withFailingReleases((heard, released) => {
+    expect(() => sealNewWallet(net, phrase, PASSWORD)).toThrow("This keystore belongs to another wallet.");
+    expect(heard).toHaveBeenCalledTimes(2);
+    const accounts = released();
+    expect(accounts).toHaveLength(2);
+    expect(accounts[1].address).not.toBe(accounts[0].address);
+    expect(accounts.every(account => account.released)).toBe(true);
+    expect(vi.getTimerCount()).toBe(2);
+    expect(() => vi.advanceTimersToNextTimer()).toThrow(FAILURE);
+    expect(() => vi.advanceTimersToNextTimer()).toThrow(FAILURE);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+test("a new wallet is sealed, or its faulty keystore refused, without telling the listeners when its keys are released", () => {
+  withSucceedingReleases(() => {
+    expect(sealNewWallet(net, Mnemonic.generate(), PASSWORD).keystore).toMatch(/^irks:/);
+    writer.phrase = Mnemonic.generate();
+    expect(() => sealNewWallet(net, Mnemonic.generate(), PASSWORD)).toThrow("This keystore belongs to another wallet.");
+  });
+});
+
 /** A phrase, its address at index 0 and its keystore under PASSWORD, as a created wallet keeps them. */
 function keystoreWallet() {
   const phrase = Mnemonic.generate();

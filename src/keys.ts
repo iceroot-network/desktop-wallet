@@ -194,9 +194,9 @@ export function sealNewWallet(source: ProfileSource, phrase: string, password: s
   if (problem) throw new Error(problem);
   const derived = deriveAccount(source, phrase, { index: 0 });
   const { address, publicKey } = derived;
-  derived.release();
+  releaseAndReport(derived);
   const keystore = armor(encrypt(secretBytes(phrase.trim()), secretBytes(password), KEYSTORE_PRESET));
-  keystoreAccount(source, keystore, password, { index: 0, address }).release();
+  releaseAndReport(keystoreAccount(source, keystore, password, { index: 0, address }));
   return { address, publicKey, keystore };
 }
 
