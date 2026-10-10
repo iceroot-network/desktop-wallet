@@ -177,7 +177,7 @@ function keystoreAccount(source: ProfileSource, keystore: string, password: stri
   checkKeystoreHeader(keystore);
   const account = Keys.fromKeystore(keystore, secretBytes(password), source, { account: 0, index: place.index, maxMemoryKib: MAX_MEMORY_KIB });
   if (account.address !== place.address) {
-    account.release();
+    releaseAndReport(account);
     throw new Error("This keystore belongs to another wallet.");
   }
   return account;

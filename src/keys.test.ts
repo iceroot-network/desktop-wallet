@@ -424,6 +424,37 @@ test("another wallet's keystore is refused by the saved address", () => {
   expect(accountFor("wallet")).toBeUndefined();
 });
 
+test("another wallet's keystore is refused, and a failed release of its key is told", () => {
+  const saved = deriveAccount(net, Mnemonic.generate(), { index: 0 });
+  const address = saved.address;
+  saved.release();
+  const other = armor(encrypt(Mnemonic.generate(), PASSWORD, "web"));
+  withFailingReleases((heard, released) => {
+    expect(() => openKeystoreWallet(net, "wallet", other, PASSWORD, { index: 0, address })).toThrow("This keystore belongs to another wallet.");
+    expect(heard).toHaveBeenCalledOnce();
+    // Only the refused key was released, and it can sign nothing; the wallet holds no key.
+    const accounts = released();
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0].address).not.toBe(address);
+    expect(accounts[0].released).toBe(true);
+    expect(accountFor("wallet")).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(1);
+    expect(() => vi.advanceTimersToNextTimer()).toThrow(FAILURE);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+test("another wallet's keystore is refused without telling the listeners when its key is released", () => {
+  const saved = deriveAccount(net, Mnemonic.generate(), { index: 0 });
+  const address = saved.address;
+  saved.release();
+  const other = armor(encrypt(Mnemonic.generate(), PASSWORD, "web"));
+  withSucceedingReleases(() => {
+    expect(() => openKeystoreWallet(net, "wallet", other, PASSWORD, { index: 0, address })).toThrow("This keystore belongs to another wallet.");
+    expect(accountFor("wallet")).toBeUndefined();
+  });
+});
+
 test("refuses a keystore whose parameters are not the wallet's preset, before any work", () => {
   const phrase = Mnemonic.generate();
   const derived = deriveAccount(net, phrase, { index: 0 });
