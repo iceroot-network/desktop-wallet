@@ -218,19 +218,29 @@ test("an alert read under a rule since narrowed or turned off is not shown, nor 
   expect(screen.getByRole("alert").textContent).toBe("The network is unavailable. Try again in a moment. (Second)");
 });
 
-test("in privacy mode the list and the toast hold no amount and no address, also for an alert listed before", async () => {
+test("in privacy mode the list and the toast hold no amount and no address, also for an alert listed or showing before", async () => {
+  const hidden = "Received: Watched. Open IceRoot for the details.";
   loadProfile([{ ...tracked(), alerts: RULE }], true);
   await openNotifications();
   act(() => newestReader().handlers.onAlerts([incoming(1)]));
-  expect(toast()).toBe("Received: Watched. Open IceRoot for the details.");
+  expect(toast()).toBe(hidden);
   expect(entries()).toEqual(["ReceivedWatched. Open IceRoot for the details."]);
+  // A toast that arrived in privacy mode stays masked when privacy mode is turned off.
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("switch", { name: "Privacy mode" }));
+  await vi.waitFor(() => expect(screen.getByRole("switch", { name: "Privacy mode" }).getAttribute("aria-checked")).toBe("false"));
+  expect(toast()).toBe(hidden);
   cleanup();
   loadProfile([{ ...tracked(), alerts: RULE }]);
   await openNotifications();
   act(() => newestReader().handlers.onAlerts([incoming(1)]));
   expect(entries()).toEqual([`Received${words(1)}`]);
+  expect(toast()).toBe(`Received: ${words(1)}`);
   fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   fireEvent.click(await screen.findByRole("switch", { name: "Privacy mode" }));
+  // The toast already showing is masked as soon as privacy mode is on.
+  await vi.waitFor(() => expect(screen.getByRole("switch", { name: "Privacy mode" }).getAttribute("aria-checked")).toBe("true"));
+  expect(toast()).toBe(hidden);
   fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
   await screen.findByRole("heading", { name: "Notifications", level: 1 });
   expect(entries()).toEqual(["ReceivedWatched. Open IceRoot for the details."]);

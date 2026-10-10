@@ -181,7 +181,9 @@ export default function App() {
   const [rowFocus, setRowFocus] = useState<string | null>(null);
   const lastAction = useRef(action);
   const pageHeading = useRef<HTMLHeadingElement>(null);
-  const [toast, setToast] = useState("");
+  // A notice, or alerts whose words are chosen as the toast shows: privacy mode turned on while it
+  // shows masks them, and alerts that arrived in privacy mode stay masked.
+  const [toast, setToast] = useState<string | { readonly alerts: readonly ShownAlert[]; readonly hidden: boolean }>("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [compactWindow, setCompactWindow] = useState(() => window.matchMedia("(max-width: 800px)").matches);
   const [walletMenu, setWalletMenu] = useState(false);
@@ -433,8 +435,7 @@ export default function App() {
           });
           if (shown.length === 0) return;
           setShownAlerts(current => [...[...shown].reverse(), ...current].slice(0, MAX_SHOWN_ALERTS));
-          const message = alertToast(shown, profile.hideBalances);
-          setToast(current => current === LOCK_NOTICE ? current : message);
+          setToast(current => current === LOCK_NOTICE ? current : { alerts: shown, hidden: profile.hideBalances });
         },
         onError: setAlertFailure,
       });
@@ -790,7 +791,7 @@ export default function App() {
       {page === "overview" && !action && <DashboardRail state={state} selected={selected} showActions={!withoutWallets} onSetup={openSetup} onNavigate={navigate} onSelect={id => { updateState(current => ({ ...current, selectedWalletId: id })); navigate("wallets"); }} />}
       </div>
     </div>
-    {toast && <div className="toast" role="status"><Check size={16} />{toast}</div>}
+    {toast && <div className="toast" role="status"><Check size={16} />{typeof toast === "string" ? toast : alertToast(toast.alerts, toast.hidden || state.hideBalances)}</div>}
     {reminding && withoutWallets && <WalletReminder onCreate={() => { setReminding(false); createFirstWallet(); }} onImport={() => { setReminding(false); openSetup("import"); }} onDismiss={() => setReminding(false)} />}
 
   </div>;
