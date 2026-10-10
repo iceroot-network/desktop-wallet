@@ -288,6 +288,10 @@ test("a failed history read shows its line on the Notifications page only, until
   act(() => newestReader().handlers.onError(null));
   expect(screen.queryByText(line)).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
+  // The failure of a wallet the profile no longer holds, before the reader's next update drops it.
+  act(() => newestReader().handlers.onError({ message: "The network is unavailable. Try again in a moment.", walletId: "gone" }));
+  expect(screen.getByRole("heading", { name: "Notifications", level: 1 })).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("the reader reads history through the connection, is gated on its identity checks, and a new connection gets a new reader", async () => {
