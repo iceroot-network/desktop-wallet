@@ -17,6 +17,17 @@
 import { defaultNetwork, type NetworkSetting } from "./network";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
+/**
+ * Which confirmed transfers of a wallet raise an alert (alerts.ts): those in `direction` whose
+ * amount, in base units of the network's token written as decimal text, is within the bounds.
+ * Both bounds are inclusive, at least one is set, and a missing one leaves that side open.
+ */
+export type AlertRule = {
+  direction: "incoming" | "outgoing" | "both";
+  minUnits?: string;
+  maxUnits?: string;
+};
+
 /** One wallet of a profile. The address is public; the key is held in keys.ts for the session only. */
 export type WalletReference = {
   id: string;
@@ -47,6 +58,8 @@ export type WalletReference = {
   firstAddress?: string;
   /** `phrase` wallets: the last vote selection it signed, as voteModes.ts keeps it. */
   selection?: string;
+  /** `phrase` and `watch` wallets: the rule of the transfers that raise an alert. */
+  alerts?: AlertRule;
 };
 
 export type Contact = {
@@ -129,11 +142,29 @@ function validPublicKey(value: unknown): value is string {
   return typeof value === "string" && value.length % 2 === 0 && value.length <= 4096 && /^[0-9a-f]+$/.test(value);
 }
 
+/** Base units as decimal text: no sign, no leading zero, at most 2^128 - 1 (`parse_units` in lib.rs). */
+const MAX_UNITS = (1n << 128n) - 1n;
+function validUnits(value: unknown): value is string {
+  return typeof value === "string" && /^(0|[1-9][0-9]{0,38})$/.test(value) && BigInt(value) <= MAX_UNITS;
+}
+
+/** A rule with only its own fields, a known direction, at least one bound, and min <= max. */
+function validAlertRule(value: unknown): value is AlertRule {
+  if (!isRecord(value)) return false;
+  const bounds = ["minUnits", "maxUnits"].filter(key => Object.hasOwn(value, key));
+  if (bounds.length === 0 || !exactKeys(value, ["direction", ...bounds])) return false;
+  if (value.direction !== "incoming" && value.direction !== "outgoing" && value.direction !== "both") return false;
+  if (!bounds.every(key => validUnits(value[key]))) return false;
+  return bounds.length === 1 || BigInt(value.minUnits as string) <= BigInt(value.maxUnits as string);
+}
+
 function parseWallets(raw: unknown): WalletReference[] {
   if (!Array.isArray(raw) || raw.length > 100) invalid("Invalid wallet references. Existing data was not changed.");
   const ids = new Set<string>();
   return raw.map(value => {
-    const optional = ["index", "publicKey", "firstAddress", "selection"].filter(key => isRecord(value) && Object.hasOwn(value, key));
+    const optional = ["index", "publicKey", "firstAddress", "selection", "alerts"].filter(key => isRecord(value) && Object.hasOwn(value, key));
+    // A tracked address may hold an alert rule, never a signing field.
+    const signing = optional.filter(key => key !== "alerts");
     if (!isRecord(value) || !exactKeys(value, ["id", "name", "kind", "address", "createdAt", ...optional]) || !validId(value.id) || ids.has(value.id) || !validText(value.name, 80) || !validText(value.createdAt, 64) || typeof value.address !== "string") {
       invalid("Invalid wallet reference. Existing data was not changed.");
     }
@@ -143,8 +174,9 @@ function parseWallets(raw: unknown): WalletReference[] {
     // A first address belongs to a wallet above index 0, and is never the wallet's own address.
     const validFirst = value.firstAddress === undefined || (typeof value.firstAddress === "string" && typeof value.index === "number" && value.index > 0
       && validAddressReference(value.firstAddress) && value.firstAddress !== value.address);
-    const valid = value.kind === "phrase" ? validAddressReference(value.address) && validIndex && validKey && validFirst && validKept
-      : value.kind === "watch" ? validAddressReference(value.address) && optional.length === 0
+    const validAlerts = !Object.hasOwn(value, "alerts") || validAlertRule(value.alerts);
+    const valid = value.kind === "phrase" ? validAddressReference(value.address) && validIndex && validKey && validFirst && validKept && validAlerts
+      : value.kind === "watch" ? validAddressReference(value.address) && signing.length === 0 && validAlerts
       : false;
     if (!valid) invalid("Invalid wallet reference. Existing data was not changed.");
     ids.add(value.id);
@@ -153,7 +185,9 @@ function parseWallets(raw: unknown): WalletReference[] {
       ...(typeof value.index === "number" ? { index: value.index } : {}),
       ...(typeof value.publicKey === "string" ? { publicKey: value.publicKey } : {}),
       ...(typeof value.firstAddress === "string" ? { firstAddress: value.firstAddress } : {}),
-      ...(typeof value.selection === "string" ? { selection: value.selection } : {})
+      ...(typeof value.selection === "string" ? { selection: value.selection } : {}),
+      ...(validAlertRule(value.alerts) ? { alerts: { direction: value.alerts.direction, ...(value.alerts.minUnits !== undefined ? { minUnits: value.alerts.minUnits } : {}),
+        ...(value.alerts.maxUnits !== undefined ? { maxUnits: value.alerts.maxUnits } : {}) } } : {})
     };
   });
 }

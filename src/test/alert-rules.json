@@ -1,0 +1,22 @@
+{
+  "accepted": [
+    { "direction": "both", "minUnits": "0" },
+    { "direction": "incoming", "maxUnits": "500000000" },
+    { "direction": "outgoing", "minUnits": "150000000", "maxUnits": "150000000" },
+    { "direction": "both", "maxUnits": "340282366920938463463374607431768211455" }
+  ],
+  "refused": [
+    { "direction": "both" },
+    { "direction": "sideways", "minUnits": "1" },
+    { "direction": "both", "minUnits": "01" },
+    { "direction": "both", "minUnits": "+1" },
+    { "direction": "both", "minUnits": "1.5" },
+    { "direction": "both", "minUnits": "" },
+    { "direction": "both", "minUnits": 1 },
+    { "direction": "both", "minUnits": null, "maxUnits": "5" },
+    { "direction": "both", "minUnits": "2", "maxUnits": "1" },
+    { "direction": "both", "maxUnits": "340282366920938463463374607431768211456" },
+    { "direction": "both", "minUnits": "1", "note": "never saved" },
+    null
+  ]
+}

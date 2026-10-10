@@ -83,6 +83,44 @@ enum WalletKind {
     Watch,
 }
 
+/// Which transfers of a wallet raise an alert (`AlertRule` in `src/storage.ts`).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum AlertDirection {
+    Incoming,
+    Outgoing,
+    Both,
+}
+
+/// A wallet's alert rule (`AlertRule` in `src/storage.ts`): transfers in `direction` whose amount in
+/// base units, as decimal text, is within the inclusive bounds. At least one bound is set.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AlertRule {
+    direction: AlertDirection,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    min_units: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    max_units: Option<String>,
+}
+
+/// A field that, when present, holds a value: `null` is refused, as `src/storage.ts` refuses it.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WalletReference {
@@ -106,6 +144,13 @@ struct WalletReference {
     /// `Phrase` wallets: the last vote selection signed, as `src/voteModes.ts` keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selection: Option<String>,
+    /// `Phrase` and `Watch` wallets: the rule of the transfers that raise an alert.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    alerts: Option<AlertRule>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -226,6 +271,28 @@ fn validate_address(address: &str) -> bool {
         && !address.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// Base units as decimal text with no sign and no leading zero, up to 2^128 - 1.
+fn parse_units(text: &str) -> Option<u128> {
+    let canonical = !text.is_empty()
+        && text.bytes().all(|byte| byte.is_ascii_digit())
+        && (text == "0" || !text.starts_with('0'));
+    if canonical {
+        text.parse().ok()
+    } else {
+        None
+    }
+}
+
+fn validate_alert_rule(rule: &AlertRule) -> bool {
+    let min = rule.min_units.as_deref().map(parse_units);
+    let max = rule.max_units.as_deref().map(parse_units);
+    match (min, max) {
+        (None, None) | (Some(None), _) | (_, Some(None)) => false,
+        (Some(Some(low)), Some(Some(high))) => low <= high,
+        _ => true,
+    }
+}
+
 /// The devnet setting with the allowed relay and, when pinned, a lowercase 64-digit network hash.
 ///
 /// Desktop only: the relay must be `DEVNET_RELAY`, the one the HTTP permission allows. A mobile
@@ -258,6 +325,10 @@ fn validate_references(
         }
         if !validate_text(&wallet.name, 80, false, false)
             || !validate_text(&wallet.created_at, 64, false, false)
+            || wallet
+                .alerts
+                .as_ref()
+                .is_some_and(|rule| !validate_alert_rule(rule))
         {
             return Err("A wallet reference has invalid metadata.".into());
         }
@@ -683,6 +754,7 @@ mod tests {
             public_key: Some(format!("02{}", "ab".repeat(32))),
             first_address: None,
             selection: Some(r#"{"mode":"diversity","height":"80","entries":[]}"#.into()),
+            alerts: None,
         }
     }
 
@@ -888,6 +960,70 @@ mod tests {
                 ..AppState::default()
             };
             assert!(validate_state(&state).is_err());
+        }
+    }
+
+    /// The alert-rule cases that src/alertRules.test.ts also checks, read from
+    /// src/test/alert-rules.json when the test runs. Cargo runs each unit test in the package
+    /// root, so the path is relative to src-tauri.
+    fn alert_rule_cases() -> serde_json::Value {
+        let text = fs::read_to_string("../src/test/alert-rules.json")
+            .expect("the shared alert-rule cases");
+        serde_json::from_str(&text).expect("the shared alert-rule cases as JSON")
+    }
+
+    /// A profile file holding one wallet, a phrase wallet or a tracked address, with `rule` as its
+    /// `alerts`.
+    fn state_with_rule(rule: &serde_json::Value, tracked: bool) -> Vec<u8> {
+        let mut wallet = serde_json::to_value(phrase_wallet("w1")).unwrap();
+        if tracked {
+            wallet = serde_json::json!({"id": "w1", "name": "Tracked", "kind": "watch",
+                "address": "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn", "createdAt": "2026-09-25T00:00:00.000Z"});
+        }
+        wallet["alerts"] = rule.clone();
+        let mut state = serde_json::to_value(AppState {
+            user_profiles: vec![user_profile("p1")],
+            ..AppState::default()
+        })
+        .unwrap();
+        state["userProfiles"][0]["wallets"] = serde_json::json!([wallet]);
+        serde_json::to_vec(&state).unwrap()
+    }
+
+    #[test]
+    fn alert_rules_follow_the_shared_cases() {
+        let cases = alert_rule_cases();
+        for (list, accepted) in [("accepted", true), ("refused", false)] {
+            let rules = cases[list].as_array().expect("a list of rules");
+            assert!(!rules.is_empty(), "no {list} cases");
+            for rule in rules {
+                for tracked in [false, true] {
+                    let decoded = decode_state(&state_with_rule(rule, tracked));
+                    assert_eq!(decoded.is_ok(), accepted, "tracked {tracked}: {rule}");
+                    if let Ok(loaded) = decoded {
+                        let kept = serde_json::to_value(&loaded.user_profiles[0].wallets[0].alerts);
+                        assert_eq!(kept.unwrap(), *rule);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Closedness in this file's own cases, whatever the shared file holds: a rule with a key of its
+    /// own, or with a `null` bound, is refused on a phrase and a tracked wallet, while the same
+    /// wallet with a plain rule loads.
+    #[test]
+    fn an_alert_rule_with_an_unknown_key_or_a_null_bound_is_refused() {
+        let plain = serde_json::json!({"direction": "both", "minUnits": "1"});
+        let unknown_key =
+            serde_json::json!({"direction": "both", "minUnits": "1", "note": "never saved"});
+        let null_bound =
+            serde_json::json!({"direction": "both", "minUnits": null, "maxUnits": "5"});
+        for (rule, accepted) in [(plain, true), (unknown_key, false), (null_bound, false)] {
+            for tracked in [false, true] {
+                let decoded = decode_state(&state_with_rule(&rule, tracked));
+                assert_eq!(decoded.is_ok(), accepted, "tracked {tracked}: {rule}");
+            }
         }
     }
 
