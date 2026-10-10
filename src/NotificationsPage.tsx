@@ -2,7 +2,7 @@
 // is open (alerts.ts). Its rule settings also serve the track flow (TrackWalletFlow.tsx). Full
 // addresses wrap and are never cut short. Privacy mode hides addresses and the rule's amounts on
 // the page; the settings' inputs show what the holder types, as the send flow's amount input does.
-import { useId, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Bell, Plus } from "lucide-react";
 import type { Network } from "@iceroot-network/sdk";
@@ -59,6 +59,22 @@ export function AlertSettings({ net, rule, onSave, onRemove, onCancel }: { net: 
 export function NotificationsPage(props: { net: Network | null; wallets: readonly WalletReference[]; alerts: readonly ShownAlert[]; error: string; privacy: boolean; kindLabel: (wallet: WalletReference) => string; onTrack: () => void; onSave: (id: string, alerts: AlertRule | null) => Promise<void> }) {
   const id = useId();
   const [editing, setEditing] = useState<string | null>(null);
+  // Each row's Set alerts or Edit alerts button, which stays on the page while the row's settings
+  // are open. When the settings close with focus inside the row, or with focus lost to the page as
+  // a disabled button loses it, that button takes the focus once they are gone; focus the holder
+  // moved elsewhere stays there.
+  const toggles = useRef(new Map<string, HTMLButtonElement>()).current;
+  const focusBack = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const walletId = focusBack.current;
+    focusBack.current = null;
+    if (walletId !== null && editing === null) toggles.get(walletId)?.focus();
+  }, [editing, toggles]);
+  function close(walletId: string) {
+    const active = document.activeElement;
+    if (!active || active === document.body || toggles.get(walletId)?.closest("li")?.contains(active)) focusBack.current = walletId;
+    setEditing(null);
+  }
   const anyRule = props.wallets.some(wallet => wallet.alerts);
   return <div className="notifications-page">
     {!anyRule && <section className="panel notifications-empty" aria-labelledby={`${id}-empty`}>
@@ -73,9 +89,9 @@ export function NotificationsPage(props: { net: Network | null; wallets: readonl
       <ul className="notification-wallets">{props.wallets.map(wallet => <li key={wallet.id}>
         <div className="notification-wallet"><strong>{wallet.name}</strong><small>{props.kindLabel(wallet)}</small><code>{props.privacy ? HIDDEN_ADDRESS : wallet.address}</code>
           <span>{ruleSummary(props.net, wallet.alerts, props.privacy)}</span>
-          <button type="button" className="button button-secondary" disabled={!props.net} aria-expanded={editing === wallet.id} onClick={() => setEditing(editing === wallet.id ? null : wallet.id)}>{wallet.alerts ? "Edit alerts" : "Set alerts"}</button></div>
-        {editing === wallet.id && props.net && <AlertSettings net={props.net} rule={wallet.alerts} onSave={async rule => { await props.onSave(wallet.id, rule); setEditing(null); }}
-          onRemove={wallet.alerts ? async () => { await props.onSave(wallet.id, null); setEditing(null); } : undefined} onCancel={() => setEditing(null)} />}
+          <button type="button" className="button button-secondary" ref={element => { if (element) toggles.set(wallet.id, element); else toggles.delete(wallet.id); }} disabled={!props.net} aria-expanded={editing === wallet.id} onClick={() => setEditing(editing === wallet.id ? null : wallet.id)}>{wallet.alerts ? "Edit alerts" : "Set alerts"}</button></div>
+        {editing === wallet.id && props.net && <AlertSettings net={props.net} rule={wallet.alerts} onSave={async rule => { await props.onSave(wallet.id, rule); close(wallet.id); }}
+          onRemove={wallet.alerts ? async () => { await props.onSave(wallet.id, null); close(wallet.id); } : undefined} onCancel={() => close(wallet.id)} />}
       </li>)}</ul></section>}
     {anyRule && <section className="panel" aria-labelledby={`${id}-recent`}><div className="panel-head"><h2 id={`${id}-recent`}>Alerts while this profile is open</h2></div>
       {props.alerts.length === 0 ? <p className="notifications-none">New alerts appear here.</p> : <ol className="alert-list" aria-labelledby={`${id}-recent`}>{props.alerts.map(alert => { const text = props.privacy ? alert.hidden : alert.text; return <li key={alert.key}><strong>{text.title}</strong><span>{text.body}</span></li>; })}</ol>}</section>}

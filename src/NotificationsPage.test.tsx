@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Network } from "@iceroot-network/sdk";
 import { NotificationsPage } from "./NotificationsPage";
 import type { ShownAlert } from "./alerts";
@@ -126,6 +126,52 @@ test("Turn off alerts saves no rule, and a failed save says so instead of blamin
   fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
   expect((await screen.findByRole("alert")).textContent).toBe("Your changes could not be saved.");
   expect(refusing.mock.calls).toEqual([["w1", RULE]]);
+});
+
+test("closing a row's settings gives focus back to the row's button, unless focus moved elsewhere meanwhile", async () => {
+  const onSave = page();
+  const settingsGone = () => vi.waitFor(() => expect(screen.queryByRole("form", { name: "Notification settings" })).toBeNull());
+  const toggle = within(row("Tracked")).getByRole("button", { name: "Set alerts" });
+  fireEvent.click(toggle);
+  screen.getByRole("button", { name: "Cancel" }).focus();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(document.activeElement).toBe(toggle);
+
+  fireEvent.click(toggle);
+  fireEvent.change(screen.getByLabelText("Minimum"), { target: { value: "1" } });
+  screen.getByRole("button", { name: "Save settings" }).focus();
+  fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+  await settingsGone();
+  expect(document.activeElement).toBe(toggle);
+
+  const edit = within(row("Main")).getByRole("button", { name: "Edit alerts" });
+  fireEvent.click(edit);
+  screen.getByRole("button", { name: "Turn off alerts" }).focus();
+  fireEvent.click(screen.getByRole("button", { name: "Turn off alerts" }));
+  await settingsGone();
+  expect(document.activeElement).toBe(edit);
+
+  // Focus lost to the page while the save is under way, as a browser takes it from a button that
+  // is disabled: here a control outside the page takes it and leaves.
+  let finish = () => {};
+  onSave.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+  fireEvent.click(edit);
+  screen.getByRole("button", { name: "Save settings" }).focus();
+  fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+  const passing = document.body.appendChild(document.createElement("input"));
+  passing.focus();
+  passing.remove();
+  expect(document.activeElement).toBe(document.body);
+  await act(async () => finish());
+  await settingsGone();
+  expect(document.activeElement).toBe(edit);
+  // Focus the holder moved to another control meanwhile stays there.
+  fireEvent.click(edit);
+  fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+  toggle.focus();
+  await act(async () => finish());
+  await settingsGone();
+  expect(document.activeElement).toBe(toggle);
 });
 
 test("the list shows each alert's words, and its hidden words in privacy mode", () => {
