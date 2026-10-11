@@ -20,6 +20,7 @@ import { formatAmount, historyOf, type WalletData } from "./walletData";
 import { checkKeptSelections, followWallets, identityChecked, identitySettled, keepConnecting, startInactivityLock, type FollowedWallets, type InactivityLock } from "./lifecycle";
 import { MAX_SHOWN_ALERTS, alertTargets, alertToast, createAlertReader, readErrorText, ruleReports, savedName, shownAlert, type AlertReader, type ReadFailure, type ShownAlert } from "./alerts";
 import { LOCK_MINUTES, LOCK_PERIOD_WORDS, lockMs, parseLockMinutes, readLockMinutes, writeLockMinutes, type LockMinutes } from "./autoLock";
+import { readSetting, writeSetting, type DeviceSetting } from "./deviceSettings";
 import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
 import { WalletGovernance } from "./GovernancePage";
 import { WalletVoting } from "./VotingPage";
@@ -101,15 +102,13 @@ const navSections: { label: string; items: NavItem[] }[] = [
   ] }
 ];
 const notificationsItem: NavItem = { page: "notifications", label: "Notifications", icon: Bell };
-const sidebarLabelsKey = "iceroot.wallet.preview.sidebar-labels";
-const devModeKey = "iceroot.wallet.preview.dev-mode";
 
 // Display preferences for this device only; without storage they last for the session.
-function readPreference(key: string): boolean {
-  try { return window.localStorage.getItem(key) === "1"; } catch { return false; }
+function readPreference(setting: Extract<DeviceSetting, "sidebarLabels" | "devMode">): boolean {
+  try { return readSetting(setting) === "1"; } catch { return false; }
 }
-function writePreference(key: string, value: boolean) {
-  try { window.localStorage.setItem(key, value ? "1" : "0"); } catch { return; }
+function writePreference(setting: Extract<DeviceSetting, "sidebarLabels" | "devMode">, value: boolean) {
+  try { writeSetting(setting, value ? "1" : "0"); } catch { return; }
 }
 const titles: Record<Page, { title: string; sub: string }> = {
   overview: { title: "Overview", sub: "Balances, recent activity and network status across your wallets." },
@@ -188,8 +187,8 @@ export default function App() {
   const [compactWindow, setCompactWindow] = useState(() => window.matchMedia("(max-width: 800px)").matches);
   const [walletMenu, setWalletMenu] = useState(false);
   const [networkMenu, setNetworkMenu] = useState(false);
-  const [sidebarLabels, setSidebarLabels] = useState(() => readPreference(sidebarLabelsKey));
-  const [devMode, setDevMode] = useState(() => readPreference(devModeKey));
+  const [sidebarLabels, setSidebarLabels] = useState(() => readPreference("sidebarLabels"));
+  const [devMode, setDevMode] = useState(() => readPreference("devMode"));
   // The auto-lock period of this device (autoLock.ts). The lock below reads it through the ref when
   // it fires, and a choice in Settings restarts it.
   const [lockMinutes, setLockMinutes] = useState(readLockMinutes);
@@ -465,8 +464,8 @@ export default function App() {
     }) } : profile) }));
     setVoteWarnings(current => current.filter(warning => warning.walletId !== walletId));
   }
-  function toggleSidebarLabels() { setNavHint(null); setSidebarLabels(!sidebarLabels); writePreference(sidebarLabelsKey, !sidebarLabels); }
-  function toggleDevMode() { setDevMode(!devMode); writePreference(devModeKey, !devMode); }
+  function toggleSidebarLabels() { setNavHint(null); setSidebarLabels(!sidebarLabels); writePreference("sidebarLabels", !sidebarLabels); }
+  function toggleDevMode() { setDevMode(!devMode); writePreference("devMode", !devMode); }
   /**
    * A new auto-lock period counts from this choice and releases no key. It holds for the session
    * even when this device cannot store it, and the holder is told so.
