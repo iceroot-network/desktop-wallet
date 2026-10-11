@@ -441,3 +441,16 @@ test("asks the inactivity lock to close it while it holds a recovery phrase, and
   render(<WalletActionFlow action={{ kind: "contact" }} net={net} onSave={async () => {}} onExit={() => {}} />);
   expect(askedOnLock("close")).toBe(false);
 });
+
+test("Clear all data asks once, names what it removes, and saves exactly the reset", async () => {
+  const onSave = vi.fn(async (_change: WalletChange) => {});
+  render(<WalletActionFlow action={{ kind: "reset" }} net={null} onSave={onSave} onExit={() => {}} />);
+  expect(screen.getByRole("heading", { name: "Clear local data", level: 1 })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Clear every profile on this device?" })).toBeTruthy();
+  expect(screen.getByText("This removes all profiles, wallet references, contacts, preferences and stored keystores, and releases every open key. Only their recovery phrases open those wallets again. Export a copy in Settings first if you need one.")).toBeTruthy();
+  const danger = screen.getByRole("button", { name: "Clear local data" });
+  expect(danger.classList.contains("button-danger")).toBe(true);
+  fireEvent.click(danger);
+  await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+  expect(onSave.mock.calls[0]).toEqual([{ kind: "reset" }]);
+});
