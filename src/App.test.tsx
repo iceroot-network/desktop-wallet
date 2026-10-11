@@ -2298,6 +2298,32 @@ test("a change saved while the identity pinned on first contact is still being s
   expect(later.filter(profile => profile.network.nethash !== net.chain.nethash)).toEqual([]);
 });
 
+test("the auto-save queued behind a newer save writes the newest state, never the older one its render saw", async () => {
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Rename wallet" }));
+  fireEvent.change(await screen.findByLabelText(/^Wallet name/), { target: { value: "Renamed" } });
+  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  const choose = within(document.querySelector<HTMLElement>(".wallet-popover")!).getByText("Watched").closest("button")!;
+  const before = mocks.save.mock.calls.length;
+  // In one act: the rename's save is queued at once (persistState), then the popover's choice changes
+  // the state (updateState). The render that follows runs the auto-save, which is queued behind the
+  // rename's save and must not write the state that render saw, which lacks the new name.
+  act(() => {
+    fireEvent.click(screen.getByRole("button", { name: /Save name/ }));
+    fireEvent.click(choose);
+  });
+  await vi.waitFor(() => expect(mocks.save.mock.calls.length).toBeGreaterThanOrEqual(before + 2));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const names = mocks.save.mock.calls.slice(before).map(([state]) => state.userProfiles[0].wallets[0].name);
+  const renamed = names.indexOf("Renamed");
+  expect(renamed).toBeGreaterThanOrEqual(0);
+  expect(names.slice(renamed)).toEqual(names.slice(renamed).map(() => "Renamed"));
+});
+
 test("a wallet removal whose keystore is removed while the identity is pinned keeps that identity", async () => {
   // The node answers while the wallet's keystore is being removed.
   let answer!: () => void;

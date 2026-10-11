@@ -231,7 +231,9 @@ export default function App() {
   useEffect(() => {
     if (!ready || !loadSucceeded.current || loadFailed) return;
     if (skipInitialSave.current) { skipInitialSave.current = false; return; }
-    saveQueue.current = saveQueue.current.catch(() => {}).then(() => saveAppState(appState)).catch(error => {
+    // Saves the newest state when its turn in the queue comes, not the state this render saw: a save
+    // queued behind a newer one (persistState) would otherwise write the older state over it.
+    saveQueue.current = saveQueue.current.catch(() => {}).then(() => saveAppState(latestState.current)).catch(error => {
       setStorageError(`Could not save local wallet data: ${String(error)}`);
     });
   }, [appState, ready, loadFailed]);
