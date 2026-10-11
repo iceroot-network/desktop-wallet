@@ -168,6 +168,8 @@ function renderAll(wallets: readonly WalletReference[], onDelete: DeleteWallets 
 }
 /** Each wallet row of the lists on screen: its name, then its kind and address. */
 const rows = () => [...document.querySelectorAll(".flow-panel.is-current .flow-facts > div")].map(row => [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent]);
+/** The names of the wallets the result lists under its line `text`. */
+const listUnder = (text: string) => [...within(screen.getByRole("status")).getByText(text).nextElementSibling!.querySelectorAll("dt")].map(name => name.textContent);
 const deleteAll = () => screen.getByRole<HTMLButtonElement>("button", { name: "Delete all wallets" });
 const typeWord = (text: string) => fireEvent.change(screen.getByLabelText("Type DELETE ALL to confirm"), { target: { value: text } });
 
@@ -266,6 +268,8 @@ test("a tracked wallet whose save failed is listed as unchanged, and a keystore 
   fireEvent.click(deleteAll());
   await screen.findByRole("heading", { name: "Some wallets were not deleted." });
   expect(screen.queryByText(/^Still listed/)).toBeNull();
+  expect(listUnder("These wallets were deleted:")).toEqual(["First"]);
+  expect(listUnder("These wallets are unchanged, with any keystore they had:")).toEqual(["Third"]);
   expect(rows()).toEqual([["First", `Wallet${FIRST.address}`], ["Third", `Tracked${THIRD.address}`]]);
   cleanup();
   renderAll([FIRST, THIRD], vi.fn(async () => ({ deleted: [], unsaved: [], kept: ["first", "third"], keystoreError: { reason: new Error("The keystore file is in use.") } })));
