@@ -293,6 +293,54 @@ test("a partial result names what was deleted, what opens only with its phrase a
   expect(onExit).toHaveBeenCalledTimes(1);
 });
 
+/** A first run that deleted First, saved nothing without Second and left Third. */
+const PARTIAL: DeletionOutcome = { deleted: ["first"], unsaved: ["second"], kept: ["third"], metadataError: { reason: "Could not save wallet metadata" } };
+/**
+ * Deletes First, Second and Third through `onDelete`, up to the partial result of its first run.
+ * That run, from the confirmation, focuses the step's own heading, as every step change does.
+ */
+async function toPartialResult(onDelete: DeleteWallets) {
+  renderAll([FIRST, SECOND, THIRD], onDelete);
+  fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+  typeWord("DELETE ALL");
+  fireEvent.click(deleteAll());
+  const heading = await screen.findByRole("heading", { name: "Some wallets were not deleted." });
+  await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Result", level: 2 })));
+  return heading;
+}
+/** Presses Try again as a keyboard does: it takes focus, then it is pressed. */
+function tryAgain() {
+  const button = within(screen.getByRole("status")).getByRole("button", { name: "Try again" });
+  button.focus();
+  fireEvent.click(button);
+}
+
+test("Try again that deletes the rest moves focus to the result heading, as the button leaves", async () => {
+  await toPartialResult(vi.fn<DeleteWallets>().mockResolvedValueOnce(PARTIAL).mockResolvedValueOnce({ deleted: ["second", "third"], unsaved: [], kept: [] }));
+  tryAgain();
+  const heading = await screen.findByRole("heading", { name: "All wallets deleted." });
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  await vi.waitFor(() => expect(document.activeElement).toBe(heading));
+  expect(heading.tabIndex).toBe(-1);
+});
+
+test("Try again that leaves wallets again moves focus to the result heading", async () => {
+  const heading = await toPartialResult(vi.fn<DeleteWallets>().mockResolvedValueOnce(PARTIAL)
+    .mockResolvedValueOnce({ deleted: ["second"], unsaved: [], kept: ["third"], keystoreError: { reason: new Error("The keystore file is in use.") } }));
+  tryAgain();
+  expect(await screen.findByText("The keystore file is in use.")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Some wallets were not deleted." })).toBe(heading);
+  await vi.waitFor(() => expect(document.activeElement).toBe(heading));
+});
+
+test("Try again that fails moves focus to the result heading, and its reason is shown", async () => {
+  const heading = await toPartialResult(vi.fn<DeleteWallets>().mockResolvedValueOnce(PARTIAL)
+    .mockRejectedValueOnce(new Error("The wallet list changed since this screen opened. Nothing was deleted.")));
+  tryAgain();
+  expect(await screen.findByText("The wallet list changed since this screen opened. Nothing was deleted.")).toBeTruthy();
+  await vi.waitFor(() => expect(document.activeElement).toBe(heading));
+});
+
 test("a tracked wallet whose save failed is listed as unchanged, and a keystore failure shows its reason", async () => {
   renderAll([FIRST, THIRD], vi.fn(async () => ({ deleted: ["first"], unsaved: ["third"], kept: [], metadataError: { reason: undefined } })));
   fireEvent.click(screen.getByRole("button", { name: /Continue/ }));

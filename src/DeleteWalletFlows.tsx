@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Check, CircleAlert, FileKey, Trash2 } from "lucide-react";
 import { Flow } from "./Flow";
 import { errorText } from "./network";
@@ -129,6 +129,12 @@ export function DeleteAllWalletsFlow({ profileName, wallets, kindLabel, privateM
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<DeletionOutcome | null>(null);
   const [error, setError] = useState("");
+  // Once a run of Try again settles, whether it deleted the rest, left some or failed, focus moves to
+  // the result heading: the button is disabled while it runs and leaves once nothing is left. The
+  // first run changes the step, and Flow focuses the step's heading then.
+  const resultHeading = useRef<HTMLHeadingElement>(null);
+  const [retries, setRetries] = useState(0);
+  useEffect(() => { if (retries > 0) resultHeading.current?.focus(); }, [retries]);
   const byId = new Map(shown.map(wallet => [wallet.id, wallet]));
   const remaining = outcome ? [...outcome.unsaved, ...outcome.kept] : shown.map(wallet => wallet.id);
   const complete = outcome !== null && remaining.length === 0;
@@ -140,10 +146,11 @@ export function DeleteAllWalletsFlow({ profileName, wallets, kindLabel, privateM
   const reason = outcome?.keystoreError ? errorText(outcome.keystoreError.reason, DELETION_FALLBACK) : outcome?.metadataError ? saveFailure(outcome.metadataError.reason) : "";
   async function run() {
     if (busy || !remaining.length) return;
+    const retry = step === 2;
     setBusy(true); setError("");
     try { const next = await onDelete(remaining); setOutcome(current => merge(current, next)); setStep(2); }
     catch (failure) { setError(errorText(failure, DELETION_FALLBACK)); }
-    finally { setBusy(false); }
+    finally { setBusy(false); if (retry) setRetries(count => count + 1); }
   }
   /** Each wallet on a row of its own: name, kind and the address in full, or hidden in privacy mode. */
   const list = (ids: readonly string[]) => <dl className="flow-facts">{ids.flatMap(id => {
@@ -167,7 +174,7 @@ export function DeleteAllWalletsFlow({ profileName, wallets, kindLabel, privateM
         <div className="flow-actions"><button className="button button-ghost" disabled={busy} onClick={onExit}>Cancel</button><button className="button button-danger" disabled={busy || !matches} onClick={run}>{busy ? DELETING : "Delete all wallets"}</button></div></div>
       : <div className="flow-result" role="status">
         <span className={`flow-result-icon${complete && !outcome?.leftoverError ? "" : " neutral"}`}>{complete ? <Check size={32} /> : <CircleAlert size={32} />}</span>
-        <h3>{complete ? "All wallets deleted." : "Some wallets were not deleted."}</h3>
+        <h3 ref={resultHeading} tabIndex={-1}>{complete ? "All wallets deleted." : "Some wallets were not deleted."}</h3>
         {complete && !outcome?.leftoverError && <p>{`${profileName} has no wallets now. Create or import one whenever you are ready.`}</p>}
         {complete && outcome?.leftoverError && <p>{`Every wallet was deleted, but a leftover file in this profile's keystore folder could not be removed: ${errorText(outcome.leftoverError.reason, DELETION_FALLBACK)} Clear all data or removing the profile removes it.`}</p>}
         {!complete && outcome && <>
