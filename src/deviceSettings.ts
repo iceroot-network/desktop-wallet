@@ -1,8 +1,8 @@
 // This device's preferences: the settings kept in this webview's localStorage rather than in a
 // profile's metadata, because they apply before any profile opens or to every profile. Every one is
-// listed in DEVICE_SETTINGS, and only this module reads or writes them, so the keys this device
-// keeps are known in one place. In the browser preview the same storage holds the profiles
-// (storage.ts), which nothing here touches.
+// listed in DEVICE_SETTINGS, and only this module reads, writes or removes them, so Clear settings
+// removes exactly these keys (`clearDeviceSettings`). In the browser preview the same storage holds
+// the profiles (storage.ts), which nothing here touches.
 //
 // Reads and writes throw as localStorage does; each caller keeps the value it falls back to.
 
@@ -24,4 +24,17 @@ export function readSetting(setting: DeviceSetting): string | null {
 /** Stores `value` for `setting`. Throws when this device does not store it. */
 export function writeSetting(setting: DeviceSetting, value: string): void {
   window.localStorage.setItem(DEVICE_SETTINGS[setting], value);
+}
+
+/**
+ * Removes every device preference, one key at a time, and returns the ones this device did not
+ * remove. Never clears the whole storage, which in the browser preview holds the profiles.
+ */
+export function clearDeviceSettings(): DeviceSetting[] {
+  // The object's own keys are exactly DeviceSetting: it is a literal kept as it is (`as const`).
+  const settings = Object.keys(DEVICE_SETTINGS) as DeviceSetting[];
+  return settings.filter(setting => {
+    try { window.localStorage.removeItem(DEVICE_SETTINGS[setting]); return false; }
+    catch { return true; }
+  });
 }

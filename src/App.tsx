@@ -4,7 +4,7 @@ import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check,
   ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download, FileKey,
   Globe2, KeyRound, Layers3, LayoutDashboard, Link2, ListChecks, LockKeyhole, Menu, Network as NetworkIcon,
-  PanelLeftClose, PanelLeftOpen, Plus, Rows3, Search, Settings2, ShieldCheck, Signature, Trash2,
+  PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Rows3, Search, Settings2, ShieldCheck, Signature, Trash2,
   Users, Vote, Wallet2, WalletMinimal, X
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -19,8 +19,8 @@ import type { Network } from "@iceroot-network/sdk";
 import { formatAmount, historyOf, type WalletData } from "./walletData";
 import { checkKeptSelections, followWallets, identityChecked, identitySettled, keepConnecting, startInactivityLock, type FollowedWallets, type InactivityLock } from "./lifecycle";
 import { MAX_SHOWN_ALERTS, alertTargets, alertToast, createAlertReader, readErrorText, ruleReports, savedName, shownAlert, type AlertReader, type ReadFailure, type ShownAlert } from "./alerts";
-import { LOCK_MINUTES, LOCK_PERIOD_WORDS, lockMs, parseLockMinutes, readLockMinutes, writeLockMinutes, type LockMinutes } from "./autoLock";
-import { readSetting, writeSetting, type DeviceSetting } from "./deviceSettings";
+import { DEFAULT_LOCK_MINUTES, LOCK_MINUTES, LOCK_PERIOD_WORDS, lockMs, parseLockMinutes, readLockMinutes, writeLockMinutes, type LockMinutes } from "./autoLock";
+import { clearDeviceSettings, readSetting, writeSetting, type DeviceSetting } from "./deviceSettings";
 import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
 import { WalletGovernance } from "./GovernancePage";
 import { WalletVoting } from "./VotingPage";
@@ -46,6 +46,7 @@ import type { PhraseGroup } from "./accounts";
 import { KIND_LABEL, SettingsWallets, initials, type SettingsWalletsProps } from "./SettingsWallets";
 import { NotificationsPage } from "./NotificationsPage";
 import { TrackWalletFlow } from "./TrackWalletFlow";
+import { ClearSettingsFlow, type SettingReset } from "./ClearSettingsFlow";
 
 type Profile = WalletReference;
 type WalletView = {
@@ -172,7 +173,7 @@ export default function App() {
   const [voteWarnings, setVoteWarnings] = useState<{ walletId: string; text: string }[]>([]);
   const [retry, setRetry] = useState(0);
   const [backgroundPreview, setBackgroundPreview] = useState<{ backgroundId: string; backgroundMotion: boolean } | null>(null);
-  const [action, setAction] = useState<WalletAction | { kind: "appearance" } | { kind: "addAddress"; group: PhraseGroup } | { kind: "showPhrase"; wallet: WalletReference } | { kind: "track" } | null>(null);
+  const [action, setAction] = useState<WalletAction | LocalDataAction | { kind: "appearance" } | { kind: "addAddress"; group: PhraseGroup } | { kind: "showPhrase"; wallet: WalletReference } | { kind: "track" } | null>(null);
   // The flow on screen when a wallet's row in Settings opened it, with that wallet's id; once that
   // flow closes, the id whose row takes focus when Settings shows again (`rowFocus`). Opening any
   // other flow, or another page through `navigate`, drops both.
@@ -180,6 +181,9 @@ export default function App() {
   const [rowFocus, setRowFocus] = useState<string | null>(null);
   const lastAction = useRef(action);
   const pageHeading = useRef<HTMLHeadingElement>(null);
+  // Set when a Local data flow closes through its own Cancel or Done: Settings then gives the Local
+  // data panel's heading focus, where the flow was opened, and clears it.
+  const [localDataFocus, setLocalDataFocus] = useState(false);
   // A notice, or alerts whose words are chosen as the toast shows: privacy mode turned on while it
   // shows masks them, and alerts that arrived in privacy mode stay masked.
   const [toast, setToast] = useState<string | { readonly alerts: readonly ShownAlert[]; readonly hidden: boolean }>("");
@@ -476,6 +480,25 @@ export default function App() {
     inactivityLock.current?.restart(lockMs(minutes));
     if (!writeLockMinutes(minutes)) setToast("Auto-lock changed for this session only: this device could not save it");
   }
+  /**
+   * Clear settings: each device preference returns to its first-setup value (deviceSettings.ts).
+   * Profiles, wallets, contacts, keystores and every profile's network and preferences stay. The
+   * screens read each preference again, so they show what this device now holds; the auto-lock
+   * period counts from now and releases no key, as a choice in Settings does. Returns the names of
+   * the preferences this device did not clear.
+   */
+  function clearSettings(): string[] {
+    const kept = clearDeviceSettings();
+    setNavHint(null);
+    setSidebarLabels(readPreference("sidebarLabels"));
+    setDevMode(readPreference("devMode"));
+    const minutes = readLockMinutes();
+    lockMinutesNow.current = minutes;
+    setLockMinutes(minutes);
+    inactivityLock.current?.restart(lockMs(minutes));
+    return kept.map(setting => DEVICE_RESETS[setting].label);
+  }
+  function closeLocalData() { setAction(null); setLocalDataFocus(true); }
   function navigate(next: Page) { rowFlow.current = null; setRowFocus(null); setNavHint(null); setBackgroundPreview(null); setAction(null); setPage(next); setSidebarOpen(false); setWalletMenu(false); setNetworkMenu(false); }
   /**
    * Makes the wallet `id` the one in use, then opens `next` when given. Refused while a save is in
@@ -765,7 +788,7 @@ export default function App() {
             await applyWalletChange({ kind: "addWallet", wallet, keepSelection: true });
             setAction(null);
             setToast(`Tracking ${wallet.name}. Alerts are on.`);
-          }} onExit={() => setAction(null)} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
+          }} onExit={() => setAction(null)} /> : action?.kind === "clearSettings" ? <ClearSettingsFlow resets={Object.values(DEVICE_RESETS)} onClear={clearSettings} onExit={closeLocalData} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
           {page === "overview" && noWallet(walletProps ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} />, overviewCopy)}
           {page === "wallets" && <Wallets profileId={activeProfile.id} data={data} net={checkedNet} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => setAction({ kind: "removeWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} />}
           {page === "assets" && noWallet(walletProps ? <WalletAssets {...walletProps} /> : <Assets />, assetsCopy)}
@@ -780,7 +803,8 @@ export default function App() {
           {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={shownAlerts} error={alertError} privacy={state.hideBalances}
             kindLabel={wallet => KIND_LABEL[wallet.kind]} onTrack={() => setAction({ kind: "track" })} onSave={(id, alerts) => applyWalletChange({ kind: "setAlerts", id, alerts })} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} />}
-          {page === "settings" && <Settings profileId={activeProfile.id} state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile}
+          {page === "settings" && <Settings profileId={activeProfile.id} state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onClearSettings={() => setAction({ kind: "clearSettings" })} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile}
+            localDataFocus={localDataFocus} onLocalDataFocused={() => setLocalDataFocus(false)}
             wallets={{ selectedId: selected?.id ?? null, onChoose: id => chooseWallet(id), readIds: checkedNet && data ? new Set(data.wallets.map(wallet => wallet.ref.id)) : null,
               sendable: flowNet !== null, onReceive: id => chooseWallet(id, "receive"), onSend: id => chooseWallet(id, "send"),
               onRename: wallet => openRowFlow({ kind: "renameWallet", wallet }), onRemove: wallet => openRowFlow({ kind: "removeWallet", wallet }),
@@ -917,16 +941,37 @@ function Contacts({ contacts, privateMode, onAdd, onEdit, onDelete, onCopy }: { 
 /** The auto-lock periods as Settings offers them. */
 const LOCK_CHOICES: Readonly<Record<LockMinutes, string>> = { 1: "1 minute", 5: "5 minutes", 15: "15 minutes", 30: "30 minutes" };
 
+/** The flows the Local data panel opens (ClearSettingsFlow.tsx). */
+type LocalDataAction = { kind: "clearSettings" };
+
+/**
+ * What Clear settings returns each device preference to, in the words the app uses for it. A
+ * preference added to deviceSettings.ts needs its line here before the type check passes.
+ */
+const DEVICE_RESETS: Readonly<Record<DeviceSetting, SettingReset>> = {
+  sidebarLabels: { label: "Show labels", value: "Off" },
+  devMode: { label: "Dev mode", value: "Off" },
+  lockMinutes: { label: "Lock wallet keys after", value: LOCK_CHOICES[DEFAULT_LOCK_MINUTES] },
+  walletReminder: { label: "Reminder to add a wallet", value: "Shown again once a day" },
+};
+
 /**
  * `wallets`: what the Wallets section shows of the profile's wallets and what its lines do. The
  * lines' Recovery phrase follows the shared check (phraseOffer.ts), asked for every wallet of the
- * profile while Settings shows.
+ * profile while Settings shows. `localDataFocus`: a Local data flow just closed, so the Local data
+ * panel's heading takes focus; `onLocalDataFocused` is called once it has.
  */
-function Settings({ profileId, state, lockMinutes, onLockMinutes, onChange, onExport, onReset, onSwitchProfile, onAppearance, wallets }: { profileId: string; state: WalletView; lockMinutes: LockMinutes; onLockMinutes: (minutes: LockMinutes) => void; onAppearance: () => void; onChange: (updater: (current: WalletView) => WalletView) => void; onExport: () => void; onReset: () => void; onSwitchProfile: () => void; wallets: Omit<SettingsWalletsProps, "wallets" | "offered"> }) {
+function Settings({ profileId, state, lockMinutes, onLockMinutes, onChange, onExport, onClearSettings, onReset, onSwitchProfile, onAppearance, localDataFocus, onLocalDataFocused, wallets }: { profileId: string; state: WalletView; lockMinutes: LockMinutes; onLockMinutes: (minutes: LockMinutes) => void; onAppearance: () => void; onChange: (updater: (current: WalletView) => WalletView) => void; onExport: () => void; onClearSettings: () => void; onReset: () => void; onSwitchProfile: () => void; localDataFocus: boolean; onLocalDataFocused: () => void; wallets: Omit<SettingsWalletsProps, "wallets" | "offered"> }) {
   const [profileDraft, setProfileDraft] = useState(state.profileName ?? "");
   const offered = usePhraseOffer(profileId, state.profiles);
   const lockId = useId();
+  const localDataHeading = useRef<HTMLHeadingElement>(null);
   useEffect(() => setProfileDraft(state.profileName ?? ""), [state.profileName]);
+  useEffect(() => {
+    if (!localDataFocus) return;
+    localDataHeading.current?.focus();
+    onLocalDataFocused();
+  }, [localDataFocus, onLocalDataFocused]);
   function saveProfile(event: FormEvent) {
     event.preventDefault();
     const name = profileDraft.trim();
@@ -944,7 +989,7 @@ function Settings({ profileId, state, lockMinutes, onLockMinutes, onChange, onEx
           {LOCK_MINUTES.map(minutes => <option key={minutes} value={minutes}>{LOCK_CHOICES[minutes]}</option>)}
         </select></div>
       <div className="settings-guide"><strong>Connection states</strong><p className="settings-copy">What each connection status in the top bar means.</p><ConnectionStatesGuide /></div></section>
-    <section className="panel settings-panel"><div className="panel-head"><h2>Local data</h2></div><p className="settings-copy">Metadata is stored unencrypted on this device. Export includes all profiles, wallet references and notes, and no keystore. A wallet with a password keeps its recovery phrase in a separate file, encrypted under that password; no key or password is stored.</p><div className="data-actions"><button className="button button-secondary" onClick={onExport}><Download size={16} /> Export all metadata</button><button className="button button-ghost danger-text" onClick={onReset}><Trash2 size={16} /> Clear all data</button></div></section>
+    <section className="panel settings-panel"><div className="panel-head"><h2 ref={localDataHeading} tabIndex={-1}>Local data</h2></div><p className="settings-copy">Metadata is stored unencrypted on this device. Export includes all profiles, wallet references and notes, and no keystore. A wallet with a password keeps its recovery phrase in a separate file, encrypted under that password; no key or password is stored.</p><div className="data-actions"><button className="button button-secondary" onClick={onExport}><Download size={16} /> Export all metadata</button><button className="button button-secondary" onClick={onClearSettings}><RotateCcw size={16} /> Clear settings</button><button className="button button-ghost danger-text" onClick={onReset}><Trash2 size={16} /> Clear all data</button></div></section>
     <SettingsWallets {...wallets} wallets={state.profiles} offered={offered} />
   </div>;
 }
