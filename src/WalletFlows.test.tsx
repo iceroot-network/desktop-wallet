@@ -2,7 +2,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Mnemonic } from "@iceroot-network/sdk";
-import { WalletActionFlow, type WalletChange } from "./WalletFlows";
+import { WalletActionFlow, type WalletAction, type WalletChange } from "./WalletFlows";
 import { accountFor, lockAll } from "./keys";
 import { askedOnLock } from "./onLock";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
@@ -453,4 +453,14 @@ test("Clear all data asks once, names what it removes, and saves exactly the res
   fireEvent.click(danger);
   await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
   expect(onSave.mock.calls[0]).toEqual([{ kind: "reset" }]);
+});
+
+test("an action kind that no case of the save handles saves nothing, and never clears all data", async () => {
+  const onSave = vi.fn(async (_change: WalletChange) => {});
+  // A kind the union does not hold, as a later kind without its own case would arrive.
+  const forged = { kind: "probe", wallet: { id: "probe", name: "Probe", kind: "watch", address: "address", createdAt: "2026-01-01" } } as unknown as WalletAction;
+  render(<WalletActionFlow action={forged} net={null} onSave={onSave} onExit={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "Clear local data" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("Your changes could not be saved.");
+  expect(onSave).not.toHaveBeenCalled();
 });

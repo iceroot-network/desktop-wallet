@@ -34,6 +34,9 @@ export type WalletChange =
   | { kind: "removeWallet" | "removeContact"; id: string }
   | { kind: "reset" };
 
+/** A wallet action that no case of `save` handles; the type check proves there is none. */
+function unhandledAction(_action: never): Error { return new Error("Your changes could not be saved."); }
+
 /** Three distinct word positions (0-based, ascending) the holder confirms after writing the phrase down. */
 function confirmPositions(words: number): number[] {
   const picked = new Set<number>();
@@ -138,20 +141,30 @@ export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network
     setError("");
     try {
       if ((isContact || isSetup) && !net) throw new Error("Connect to the network first.");
-      if (isSetup) {
-        if (!name.trim() || mode === "choose") return;
-        const id = crypto.randomUUID();
-        if (mode !== "watch") openedId = id;
-        change = { kind: "addWallet", wallet: newWallet(net!, id) };
-      } else if (isContact) {
-        if (!name.trim()) return;
-        change = { kind: "saveContact", contact: { id: action.contact?.id ?? crypto.randomUUID(), name: name.trim(), address: watchAddress(net!, address), note: note.trim() } };
-      } else if (isRename) {
-        if (!name.trim()) return;
-        change = { kind: "renameWallet", id: action.wallet.id, name: name.trim() };
-      } else if (action.kind === "removeWallet") change = { kind: "removeWallet", id: action.wallet.id };
-      else if (action.kind === "removeContact") change = { kind: "removeContact", id: action.contact.id };
-      else change = { kind: "reset" };
+      // One case per action kind: clearing all data runs only for the reset action itself, and a
+      // kind added later without a case here fails the type check at `unhandledAction` and saves
+      // nothing.
+      switch (action.kind) {
+        case "setup": {
+          if (!name.trim() || mode === "choose") return;
+          const id = crypto.randomUUID();
+          if (mode !== "watch") openedId = id;
+          change = { kind: "addWallet", wallet: newWallet(net!, id) };
+          break;
+        }
+        case "contact":
+          if (!name.trim()) return;
+          change = { kind: "saveContact", contact: { id: action.contact?.id ?? crypto.randomUUID(), name: name.trim(), address: watchAddress(net!, address), note: note.trim() } };
+          break;
+        case "renameWallet":
+          if (!name.trim()) return;
+          change = { kind: "renameWallet", id: action.wallet.id, name: name.trim() };
+          break;
+        case "removeWallet": change = { kind: "removeWallet", id: action.wallet.id }; break;
+        case "removeContact": change = { kind: "removeContact", id: action.contact.id }; break;
+        case "reset": change = { kind: "reset" }; break;
+        default: throw unhandledAction(action);
+      }
       setBusy(true);
       await onSave(change);
       setPhrase(""); setAnswers(["", "", ""]); setStep(finalStep);
