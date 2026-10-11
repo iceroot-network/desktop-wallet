@@ -534,6 +534,14 @@ export default function App() {
     setRowFocus(null);
     setAction(next);
   }
+  /**
+   * Leaves the deletion `from` for the reveal of its wallet. When a row in Settings opened that
+   * deletion, the reveal takes the row over, so focus returns to the row once the reveal closes.
+   */
+  function showPhraseFrom(from: { kind: "deleteWallet"; wallet: WalletReference }) {
+    const next = { kind: "showPhrase" as const, wallet: from.wallet };
+    if (rowFlow.current?.action === from) openRowFlow(next); else setAction(next);
+  }
   useEffect(() => {
     const closed = lastAction.current;
     lastAction.current = action;
@@ -830,7 +838,7 @@ export default function App() {
             setAction(null);
             setToast(`Tracking ${wallet.name}. Alerts are on.`);
           }} onExit={() => setAction(null)} /> : action?.kind === "deleteWallet" ? <DeleteWalletFlow key={`deleteWallet-${action.wallet.id}`} wallet={action.wallet} kindLabel={KIND_LABEL[action.wallet.kind]} privateMode={state.hideBalances} sharedFirstAddress={sharingFirstAddress(state.profiles, action.wallet)}
-            phraseOffered={deletionOffer.has(action.wallet.id)} onShowPhrase={() => setAction({ kind: "showPhrase", wallet: action.wallet })} onDelete={ids => deleteWalletsNow(ids)} onExit={() => setAction(null)} />
+            phraseOffered={deletionOffer.has(action.wallet.id)} onShowPhrase={() => showPhraseFrom(action)} onDelete={ids => deleteWalletsNow(ids)} onExit={() => setAction(null)} />
           : action?.kind === "deleteAllWallets" ? <DeleteAllWalletsFlow profileName={state.profileName} wallets={state.profiles} kindLabel={kind => KIND_LABEL[kind]} privateMode={state.hideBalances} onDelete={ids => deleteWalletsNow(ids, true)} onExit={closeLocalData} /> : action?.kind === "clearSettings" ? <ClearSettingsFlow resets={Object.values(DEVICE_RESETS)} onClear={clearSettings} onExit={closeLocalData} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
           {page === "overview" && noWallet(walletProps ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} />, overviewCopy)}
           {page === "wallets" && <Wallets profileId={activeProfile.id} data={data} net={checkedNet} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} />}

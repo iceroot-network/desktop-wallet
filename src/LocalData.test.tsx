@@ -452,6 +452,22 @@ test("the confirmation of a phrase wallet whose words this device can show offer
   expect(stores.remove).not.toHaveBeenCalled();
 });
 
+test("Show recovery phrase from a line's Delete wallet returns focus to that line once the reveal closes", async () => {
+  const [held, other] = recordedAddresses();
+  loadWallets([{ id: "main", name: "Main", kind: "phrase", address: held, index: 0, createdAt }, { id: "spare", name: "Spare", kind: "phrase", address: other, index: 0, createdAt }]);
+  stores.load.mockImplementation(async (_profile: string, walletId: string) => walletId === "main" ? "keystore text" : null);
+  persist.on = true;
+  await openSettings();
+  fireEvent.click(within(await screen.findByRole("region", { name: "Wallets" })).getByRole("button", { name: "Delete wallet, Main" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Show recovery phrase" }));
+  await screen.findByLabelText(/^Password of Main/);
+  fireEvent.click(flowCancel());
+  const line = within(await screen.findByRole("region", { name: "Wallets" })).getByRole("heading", { level: 3, name: /^Main/ });
+  await vi.waitFor(() => expect(document.activeElement).toBe(line));
+  expect(stores.remove).not.toHaveBeenCalled();
+});
+
 /** Opens Watched's Delete this wallet up to its danger button, holds a key whose release throws when `fails`, and confirms. */
 async function deleteWithHeldKey(fails: boolean) {
   mocks.open.mockReturnValue(new Promise(() => {}));
