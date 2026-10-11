@@ -72,9 +72,9 @@ const localData = () => within(screen.getByRole("heading", { name: "Local data" 
 /** The facts of the open flow's review, label then value, in order. */
 const facts = () => [...document.querySelectorAll(".flow-facts > div")].map(row => [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent]);
 
-test("Local data offers Export all metadata, Clear settings and Clear all data, in that order", async () => {
+test("Local data offers Export all metadata, Clear settings, Delete all wallets and Clear all data, in that order", async () => {
   await openSettings();
-  expect(localData().getAllByRole("button").map(button => button.textContent?.trim())).toEqual(["Export all metadata", "Clear settings", "Clear all data"]);
+  expect(localData().getAllByRole("button").map(button => button.textContent?.trim())).toEqual(["Export all metadata", "Clear settings", "Delete all wallets", "Clear all data"]);
 });
 
 test("Clear settings names each device preference and the value it returns to, and Cancel changes nothing", async () => {
@@ -485,4 +485,157 @@ test("a key that cannot be released does not stop Delete this wallet, and the ho
 test("Delete this wallet with every key released says nothing about a restart", async () => {
   await deleteWithHeldKey(false);
   expect(screen.queryByText(NOT_RELEASED)).toBeNull();
+});
+
+/** Loads Test profile (open) with `wallets`, the first in use, and a contact; and Other profile, with a wallet of its own. */
+function loadTwoProfiles(wallets: readonly { readonly id: string; readonly [field: string]: unknown }[]) {
+  const [, , third] = recordedAddresses();
+  mocks.load.mockResolvedValue({ version: 2, theme: "light", userProfiles: [
+    { id: "profile", name: "Test profile", createdAt, network: defaultNetwork, currency: "EUR", hideBalances: false, selectedWalletId: wallets[0]?.id ?? null, wallets, contacts: [{ id: "friend", name: "Friend", address: third, note: "" }] },
+    { id: "other", name: "Other profile", createdAt, network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "kept", wallets: [{ id: "kept", name: "Kept", kind: "watch", address: third, createdAt }], contacts: [] },
+  ] });
+}
+/** Main and Spare, recovery-phrase wallets, then Tracked, a tracked address. */
+function threeWallets() {
+  const [first, second, third] = recordedAddresses();
+  return [{ id: "main", name: "Main", kind: "phrase", address: first, index: 0, createdAt }, { id: "spare", name: "Spare", kind: "phrase", address: second, index: 0, createdAt }, { id: "tracked", name: "Tracked", kind: "watch", address: third, createdAt }];
+}
+/** The open profile in a saved state. */
+const openProfile = (state: { userProfiles: { id: string; wallets: { id: string }[]; [field: string]: unknown }[] }) => state.userProfiles.find(profile => profile.id === "profile")!;
+/** From Settings: Delete all wallets, Continue, the typed word and the danger button. */
+async function deleteAllFromSettings() {
+  fireEvent.click(localData().getByRole("button", { name: "Delete all wallets" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
+  fireEvent.change(await screen.findByLabelText("Type DELETE ALL to confirm"), { target: { value: "DELETE ALL" } });
+  fireEvent.click((await screen.findAllByRole("button", { name: "Delete all wallets" })).find(button => button.classList.contains("button-danger"))!);
+}
+
+test("Delete all wallets is disabled in a profile without wallets", async () => {
+  loadWallets([]);
+  await openSettings();
+  expect(localData().getByRole<HTMLButtonElement>("button", { name: "Delete all wallets" }).disabled).toBe(true);
+});
+
+test("Delete all wallets deletes each wallet of the open profile, one keystore and one save at a time, then its keystore folder, and nothing of another profile", async () => {
+  loadTwoProfiles(threeWallets());
+  await openSettings();
+  const before = mocks.save.mock.calls.length;
+  await deleteAllFromSettings();
+  expect(await screen.findByRole("heading", { name: "All wallets deleted." })).toBeTruthy();
+  expect(screen.getByText("Test profile has no wallets now. Create or import one whenever you are ready.")).toBeTruthy();
+  expect(stores.remove.mock.calls).toEqual([["profile", "main"], ["profile", "spare"], ["profile", "tracked"]]);
+  expect(stores.removeAll).not.toHaveBeenCalled();
+  expect(stores.removeProfile.mock.calls).toEqual([["profile"]]);
+  // One save after each keystore, without that wallet, before the next keystore goes.
+  const saves = mocks.save.mock.calls.slice(before);
+  const order = mocks.save.mock.invocationCallOrder.slice(before);
+  const listed = saves.map(([state]) => openProfile(state).wallets.map(wallet => wallet.id).join(","));
+  for (const [at, left] of [["spare,tracked", 0], ["tracked", 1], ["", 2]] as const) {
+    const save = listed.indexOf(at);
+    expect(save, at).toBeGreaterThanOrEqual(0);
+    expect(stores.remove.mock.invocationCallOrder[left]).toBeLessThan(order[save]);
+    if (left < 2) expect(order[save]).toBeLessThan(stores.remove.mock.invocationCallOrder[left + 1]);
+  }
+  expect(stores.removeProfile.mock.invocationCallOrder[0]).toBeGreaterThan(order[listed.indexOf("")]);
+  // The other profile, and everything of the open one but its wallets, stay.
+  const last = mocks.save.mock.calls.at(-1)![0];
+  expect(last.theme).toBe("light");
+  expect(last.userProfiles[1]).toEqual(expect.objectContaining({ id: "other", wallets: [expect.objectContaining({ id: "kept" })], selectedWalletId: "kept" }));
+  expect(openProfile(last)).toEqual(expect.objectContaining({ name: "Test profile", currency: "EUR", hideBalances: false, network: defaultNetwork, selectedWalletId: null, wallets: [], contacts: [expect.objectContaining({ id: "friend" })] }));
+  for (const [state] of saves) expect(state.userProfiles[1].wallets).toEqual([expect.objectContaining({ id: "kept" })]);
+  // Done returns to Settings, with focus on the Local data panel.
+  fireEvent.click(screen.getByRole("button", { name: /Done/ }));
+  const heading = await screen.findByRole("heading", { name: "Local data" });
+  expect(document.activeElement).toBe(heading);
+  expect(screen.queryByRole("region", { name: "Wallets" })).toBeNull();
+});
+
+test("every save during Delete all wallets lists at most one wallet whose keystore went, and none lists a wallet again once a save left it out", async () => {
+  loadTwoProfiles(threeWallets());
+  const seen: { listed: string[]; removed: string[] }[] = [];
+  mocks.save.mockImplementation(async state => { seen.push({ listed: openProfile(state).wallets.map(wallet => wallet.id), removed: stores.remove.mock.calls.map(([, id]) => id) }); });
+  await openSettings();
+  await deleteAllFromSettings();
+  await screen.findByRole("heading", { name: "All wallets deleted." });
+  for (const save of seen) expect(save.listed.filter(id => save.removed.includes(id)).length).toBeLessThanOrEqual(1);
+  for (const id of ["main", "spare", "tracked"]) {
+    const gone = seen.findIndex(save => !save.listed.includes(id));
+    expect(gone, id).toBeGreaterThanOrEqual(0);
+    expect(seen.slice(gone).filter(save => save.listed.includes(id)), id).toEqual([]);
+  }
+});
+
+test("a save that fails on the second of three wallets names it as opening only with its phrase, keeps the third, and Try again finishes", async () => {
+  loadTwoProfiles(threeWallets());
+  let failed = false;
+  mocks.save.mockImplementation(async state => {
+    const listed = openProfile(state).wallets.map(wallet => wallet.id);
+    // The desktop's metadata command rejects with its error text as a plain string, as Tauri does.
+    if (!failed && listed.join(",") === "tracked") { failed = true; throw "Could not save wallet metadata: Access is denied. (os error 5)"; }
+  });
+  await openSettings();
+  await deleteAllFromSettings();
+  expect(await screen.findByRole("heading", { name: "Some wallets were not deleted." })).toBeTruthy();
+  const result = within(screen.getByRole("status"));
+  const listUnder = (text: string) => [...result.getByText(text).nextElementSibling!.querySelectorAll("dt")].map(name => name.textContent);
+  expect(listUnder("These wallets were deleted:")).toEqual(["Main"]);
+  expect(listUnder("Still listed, but any keystore it had is deleted: only its recovery phrase opens it now. Try again to finish.")).toEqual(["Spare"]);
+  expect(listUnder("These wallets are unchanged, with any keystore they had:")).toEqual(["Tracked"]);
+  expect(result.getByRole("alert").textContent).toBe("Your changes could not be saved.");
+  expect(stores.remove.mock.calls).toEqual([["profile", "main"], ["profile", "spare"]]);
+  const before = mocks.save.mock.calls.length;
+  fireEvent.click(result.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("heading", { name: "All wallets deleted." })).toBeTruthy();
+  expect(screen.getByText("Test profile has no wallets now. Create or import one whenever you are ready.")).toBeTruthy();
+  expect(stores.remove.mock.calls.slice(2)).toEqual([["profile", "spare"], ["profile", "tracked"]]);
+  const last = mocks.save.mock.calls.map(([state]) => openProfile(state).wallets.length).lastIndexOf(0);
+  expect(mocks.save.mock.calls.slice(Math.max(before, last)).filter(([state]) => openProfile(state).wallets.length > 0)).toEqual([]);
+});
+
+test("a keystore that cannot be removed stops Delete all wallets there: those before it are deleted and saved, the rest keep keystore and wallet", async () => {
+  loadTwoProfiles(threeWallets());
+  stores.remove.mockImplementation(async (_profile: string, id: string) => { if (id === "spare") throw new Error("The keystore file is in use."); });
+  await openSettings();
+  await deleteAllFromSettings();
+  expect(await screen.findByRole("heading", { name: "Some wallets were not deleted." })).toBeTruthy();
+  const result = within(screen.getByRole("status"));
+  expect(result.getByRole("alert").textContent).toBe("The keystore file is in use.");
+  expect([...result.getByText("These wallets are unchanged, with any keystore they had:").nextElementSibling!.querySelectorAll("dt")].map(name => name.textContent)).toEqual(["Spare", "Tracked"]);
+  expect(openProfile(mocks.save.mock.calls.at(-1)![0]).wallets.map(wallet => wallet.id)).toEqual(["spare", "tracked"]);
+  expect(stores.removeProfile).not.toHaveBeenCalled();
+});
+
+test("a keystore folder that cannot be removed after every wallet went is said, with nothing undone", async () => {
+  loadTwoProfiles(threeWallets());
+  stores.removeProfile.mockRejectedValue(new Error("The folder is in use."));
+  await openSettings();
+  await deleteAllFromSettings();
+  expect(await screen.findByText("Every wallet was deleted, but a leftover file in this profile's keystore folder could not be removed: The folder is in use. Clear all data or removing the profile removes it.")).toBeTruthy();
+  expect(openProfile(mocks.save.mock.calls.at(-1)![0]).wallets).toEqual([]);
+});
+
+test("Cancel on Delete all wallets deletes nothing and returns focus to Local data", async () => {
+  loadTwoProfiles(threeWallets());
+  await openSettings();
+  fireEvent.click(localData().getByRole("button", { name: "Delete all wallets" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
+  await screen.findByLabelText("Type DELETE ALL to confirm");
+  fireEvent.click(flowCancel());
+  expect(document.activeElement).toBe(await screen.findByRole("heading", { name: "Local data" }));
+  expect(stores.remove).not.toHaveBeenCalled();
+});
+
+test("after Delete all wallets the profile, now without wallets, is not reminded to add one", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.setSystemTime(new Date(2026, 0, 15, 12, 0, 0));
+  try {
+    window.localStorage.clear();
+    loadTwoProfiles(threeWallets());
+    await openSettings();
+    await deleteAllFromSettings();
+    await screen.findByRole("heading", { name: "All wallets deleted." });
+    fireEvent.click(screen.getByRole("button", { name: /Done/ }));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  } finally { vi.useRealTimers(); }
 });

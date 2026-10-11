@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { DeleteWalletFlow, type DeleteWallets } from "./DeleteWalletFlows";
+import { DeleteAllWalletsFlow, DeleteWalletFlow, merge, type DeleteWallets } from "./DeleteWalletFlows";
 import type { WalletReference } from "./storage";
 import type { DeletionOutcome } from "./walletDeletion";
 
@@ -150,4 +150,157 @@ test("a save that failed after the keystore went says the wallet opens only with
   toConfirm();
   fireEvent.click(danger());
   expect((await screen.findByRole("alert")).textContent).toBe("Your changes could not be saved.");
+});
+
+const FIRST: WalletReference = { id: "first", name: "First", kind: "phrase", address: "dAddressOfFirstInFull000000000000000001", index: 0, createdAt: "2026-01-01" };
+const SECOND: WalletReference = { id: "second", name: "Second", kind: "phrase", address: "dAddressOfSecondInFull00000000000000002", index: 0, createdAt: "2026-01-01" };
+const THIRD: WalletReference = { id: "third", name: "Third", kind: "watch", address: "dAddressOfThirdInFull000000000000000003", createdAt: "2026-01-01" };
+const INTRO = "Test profile keeps its name, contacts and profile settings. Its wallets, with their notification settings, and every keystore stored for this profile on this device, are deleted.";
+const ALL_ALERT_NOTE = "Their alerts stop, and each wallet's notification settings are deleted with it.";
+
+type AllProps = Parameters<typeof DeleteAllWalletsFlow>[0];
+/** Renders Delete all wallets for `wallets` of Test profile, deleting through `onDelete`, with `props` over the defaults. */
+function renderAll(wallets: readonly WalletReference[], onDelete: DeleteWallets = vi.fn(async (ids: readonly string[]) => ({ deleted: [...ids], unsaved: [], kept: [] })), props: Partial<AllProps> = {}) {
+  const onExit = vi.fn();
+  const element = (list: readonly WalletReference[]) => <DeleteAllWalletsFlow profileName="Test profile" wallets={list} kindLabel={kind => kind === "phrase" ? "Wallet" : "Tracked"} privateMode={false} onDelete={onDelete} onExit={onExit} {...props} />;
+  const view = render(element(wallets));
+  return { onExit, rerender: (list: readonly WalletReference[]) => view.rerender(element(list)) };
+}
+/** Each wallet row of the lists on screen: its name, then its kind and address. */
+const rows = () => [...document.querySelectorAll(".flow-panel.is-current .flow-facts > div")].map(row => [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent]);
+const deleteAll = () => screen.getByRole<HTMLButtonElement>("button", { name: "Delete all wallets" });
+const typeWord = (text: string) => fireEvent.change(screen.getByLabelText("Type DELETE ALL to confirm"), { target: { value: text } });
+
+test("Delete all wallets lists every wallet on a row of its own, with the counts and what stays, before any deletion", () => {
+  const onDelete = vi.fn<DeleteWallets>();
+  renderAll([FIRST, SECOND, THIRD], onDelete);
+  expect(screen.getByRole("heading", { name: "Delete all wallets", level: 1 })).toBeTruthy();
+  expect(screen.getByText(INTRO)).toBeTruthy();
+  expect(screen.getByText("3 wallets in total (2 with a recovery phrase, 1 tracked)")).toBeTruthy();
+  expect(rows()).toEqual([["First", `Wallet${FIRST.address}`], ["Second", `Wallet${SECOND.address}`], ["Third", `Tracked${THIRD.address}`]]);
+  expect(screen.getByText("Nothing on the network changes. To use a wallet from a recovery phrase again, import its phrase; tracked addresses can be added again.")).toBeTruthy();
+  expect(screen.getByText("Export all metadata first if you need a copy of the names and addresses.")).toBeTruthy();
+  expect(screen.queryByText(ALL_ALERT_NOTE)).toBeNull();
+  expect(onDelete).not.toHaveBeenCalled();
+});
+
+test("the counts use the singular for one and leave out a kind with none", () => {
+  renderAll([THIRD]);
+  expect(screen.getByText("1 wallet in total (1 tracked)")).toBeTruthy();
+  cleanup();
+  renderAll([FIRST, SECOND]);
+  expect(screen.getByText("2 wallets in total (2 with a recovery phrase)")).toBeTruthy();
+  cleanup();
+  renderAll([FIRST, THIRD]);
+  expect(screen.getByText("2 wallets in total (1 with a recovery phrase, 1 tracked)")).toBeTruthy();
+});
+
+test("the review says the wallets' alerts stop when a wallet it deletes has an alert rule", () => {
+  renderAll([FIRST, { ...THIRD, alerts: { direction: "incoming", minUnits: "1" } }]);
+  expect(screen.getByText(ALL_ALERT_NOTE)).toBeTruthy();
+});
+
+test("two wallets with the same name show as two rows, each with its address, hidden in privacy mode", () => {
+  renderAll([FIRST, { ...SECOND, name: "First" }]);
+  expect(rows()).toEqual([["First", `Wallet${FIRST.address}`], ["First", `Wallet${SECOND.address}`]]);
+  cleanup();
+  renderAll([FIRST, SECOND], undefined, { privateMode: true });
+  expect(rows()).toEqual([["First", "Wallet••••••••••••"], ["Second", "Wallet••••••••••••"]]);
+  expect(document.body.textContent).not.toContain(FIRST.address);
+});
+
+test("the typed word gates the deletion exactly: its letter case counts, surrounding spaces do not", async () => {
+  const onDelete = vi.fn<DeleteWallets>(async ids => ({ deleted: [...ids], unsaved: [], kept: [] }));
+  renderAll([FIRST, THIRD], onDelete);
+  fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+  expect(screen.getByRole("heading", { name: "Delete every wallet in Test profile now? This cannot be undone." })).toBeTruthy();
+  expect(deleteAll().disabled).toBe(true);
+  for (const text of ["delete all", "DELETE", "DELETE  ALL", "Delete All"]) { typeWord(text); expect(deleteAll().disabled, text).toBe(true); }
+  typeWord("  DELETE ALL  ");
+  expect(deleteAll().disabled).toBe(false);
+  fireEvent.click(deleteAll());
+  expect(onDelete).toHaveBeenCalledExactlyOnceWith(["first", "third"]);
+  expect(await screen.findByRole("heading", { name: "All wallets deleted." })).toBeTruthy();
+  expect(screen.getByText("Test profile has no wallets now. Create or import one whenever you are ready.")).toBeTruthy();
+});
+
+test("a new list of wallets after the flow opened changes neither what it shows nor what it deletes", async () => {
+  const onDelete = vi.fn<DeleteWallets>(async ids => ({ deleted: [...ids], unsaved: [], kept: [] }));
+  const { rerender } = renderAll([FIRST], onDelete);
+  rerender([FIRST, SECOND]);
+  expect(rows()).toEqual([["First", `Wallet${FIRST.address}`]]);
+  fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+  typeWord("DELETE ALL");
+  fireEvent.click(deleteAll());
+  expect(onDelete).toHaveBeenCalledExactlyOnceWith(["first"]);
+  await screen.findByRole("heading", { name: "All wallets deleted." });
+});
+
+test("a partial result names what was deleted, what opens only with its phrase and what is unchanged, and Try again deletes only what is left", async () => {
+  const onDelete = vi.fn<DeleteWallets>()
+    .mockResolvedValueOnce({ deleted: ["first"], unsaved: ["second"], kept: ["third"], metadataError: { reason: "Could not save wallet metadata" } })
+    .mockResolvedValueOnce({ deleted: ["second", "third"], unsaved: [], kept: [] });
+  const { onExit } = renderAll([FIRST, SECOND, THIRD], onDelete);
+  fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+  typeWord("DELETE ALL");
+  fireEvent.click(deleteAll());
+  expect(await screen.findByRole("heading", { name: "Some wallets were not deleted." })).toBeTruthy();
+  const result = within(screen.getByRole("status"));
+  expect(result.getByText("These wallets were deleted:")).toBeTruthy();
+  expect(result.getByText("Still listed, but any keystore it had is deleted: only its recovery phrase opens it now. Try again to finish.")).toBeTruthy();
+  expect(result.getByText("These wallets are unchanged, with any keystore they had:")).toBeTruthy();
+  expect(rows().map(([name]) => name)).toEqual(["First", "Second", "Third"]);
+  expect(result.getByRole("alert").textContent).toBe("Your changes could not be saved.");
+  expect(document.querySelector(".lucide-circle-alert")).not.toBeNull();
+  fireEvent.click(result.getByRole("button", { name: "Try again" }));
+  expect(onDelete).toHaveBeenLastCalledWith(["second", "third"]);
+  expect(await screen.findByRole("heading", { name: "All wallets deleted." })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Done/ }));
+  expect(onExit).toHaveBeenCalledTimes(1);
+});
+
+test("a tracked wallet whose save failed is listed as unchanged, and a keystore failure shows its reason", async () => {
+  renderAll([FIRST, THIRD], vi.fn(async () => ({ deleted: ["first"], unsaved: ["third"], kept: [], metadataError: { reason: undefined } })));
+  fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+  typeWord("DELETE ALL");
+  fireEvent.click(deleteAll());
+  await screen.findByRole("heading", { name: "Some wallets were not deleted." });
+  expect(screen.queryByText(/^Still listed/)).toBeNull();
+  expect(rows()).toEqual([["First", `Wallet${FIRST.address}`], ["Third", `Tracked${THIRD.address}`]]);
+  cleanup();
+  renderAll([FIRST, THIRD], vi.fn(async () => ({ deleted: [], unsaved: [], kept: ["first", "third"], keystoreError: { reason: new Error("The keystore file is in use.") } })));
+  fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+  typeWord("DELETE ALL");
+  fireEvent.click(deleteAll());
+  expect((await screen.findByRole("alert")).textContent).toBe("The keystore file is in use.");
+  expect(screen.queryByText("These wallets were deleted:")).toBeNull();
+});
+
+test("every wallet deleted but a leftover keystore file says so, with its reason", async () => {
+  renderAll([FIRST], vi.fn(async () => ({ deleted: ["first"], unsaved: [], kept: [], leftoverError: { reason: new Error("The folder is in use.") } })));
+  fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+  typeWord("DELETE ALL");
+  fireEvent.click(deleteAll());
+  expect(await screen.findByRole("heading", { name: "All wallets deleted." })).toBeTruthy();
+  expect(screen.getByText("Every wallet was deleted, but a leftover file in this profile's keystore folder could not be removed: The folder is in use. Clear all data or removing the profile removes it.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+});
+
+test("while the deletion runs the flow cannot be left", async () => {
+  let finish!: (outcome: DeletionOutcome) => void;
+  renderAll([FIRST], vi.fn(() => new Promise<DeletionOutcome>(resolve => { finish = resolve; })));
+  fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+  typeWord("DELETE ALL");
+  fireEvent.click(deleteAll());
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Deleting…" }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Cancel" }).disabled).toBe(true);
+  expect(document.querySelector(".flow-exit")).toBeNull();
+  finish({ deleted: ["first"], unsaved: [], kept: [] });
+  await screen.findByRole("heading", { name: "All wallets deleted." });
+});
+
+test("merge keeps what an earlier run deleted, and takes what is still unsaved or kept from the later run", () => {
+  const first: DeletionOutcome = { deleted: ["a"], unsaved: ["b"], kept: ["c"], metadataError: { reason: "x" } };
+  expect(merge(null, first)).toBe(first);
+  expect(merge(first, { deleted: ["b"], unsaved: [], kept: ["c"], keystoreError: { reason: "y" } })).toEqual({ deleted: ["a", "b"], unsaved: [], kept: ["c"], keystoreError: { reason: "y" } });
 });

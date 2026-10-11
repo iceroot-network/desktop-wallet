@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { deleteWallets, stillListed, type DeletionSteps } from "./walletDeletion";
+import { deleteWallets, listsNoWallet, stillListed, type DeletionSteps } from "./walletDeletion";
 
 /** Steps that record what they do, in order; `fail` names the steps that reject, with what. */
 function recorded(fail: Partial<Record<string, unknown>> = {}, leftovers = false) {
@@ -100,4 +100,12 @@ test("a deletion asks only for wallets the profile still lists, and at least one
   expect(stillListed(LISTING, "open", ["a", "c"])).toBe(false);
   expect(stillListed(LISTING, "open", ["gone"])).toBe(false);
   expect(stillListed(LISTING, "missing", ["a"])).toBe(false);
+});
+
+test("only a profile that is still there and lists no wallet may lose its keystore folder", () => {
+  expect(listsNoWallet({ userProfiles: [{ id: "open", wallets: [] }] }, "open")).toBe(true);
+  expect(listsNoWallet(LISTING, "open")).toBe(false);
+  // A wallet added meanwhile keeps the folder, and so does a profile that is gone.
+  expect(listsNoWallet({ userProfiles: [{ id: "open", wallets: [{ id: "added" }] }] }, "open")).toBe(false);
+  expect(listsNoWallet(LISTING, "missing")).toBe(false);
 });

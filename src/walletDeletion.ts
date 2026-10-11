@@ -42,6 +42,11 @@ export function stillListed(state: Listing, profileId: string, walletIds: readon
   return walletIds.length > 0 && walletIds.every(id => listed.has(id));
 }
 
+/** Whether `profileId` is in `state` and lists no wallet: only then may its keystore folder go. */
+export function listsNoWallet(state: Listing, profileId: string): boolean {
+  return state.userProfiles.find(profile => profile.id === profileId)?.wallets.length === 0;
+}
+
 /** Deletes `walletIds` in list order through `steps`, and says what was and was not deleted. */
 export async function deleteWallets(walletIds: readonly string[], steps: DeletionSteps): Promise<DeletionOutcome> {
   steps.releaseKeys(walletIds);

@@ -47,8 +47,8 @@ import { KIND_LABEL, SettingsWallets, initials, type SettingsWalletsProps } from
 import { NotificationsPage } from "./NotificationsPage";
 import { TrackWalletFlow } from "./TrackWalletFlow";
 import { ClearSettingsFlow, type SettingReset } from "./ClearSettingsFlow";
-import { deleteWallets, stillListed, type DeletionOutcome } from "./walletDeletion";
-import { DeleteWalletFlow } from "./DeleteWalletFlows";
+import { deleteWallets, listsNoWallet, stillListed, type DeletionOutcome } from "./walletDeletion";
+import { DeleteAllWalletsFlow, DeleteWalletFlow } from "./DeleteWalletFlows";
 
 type Profile = WalletReference;
 type WalletView = {
@@ -619,9 +619,10 @@ export default function App() {
    * open profile in the newest state. Refused while a flow that signs or holds a secret is open
    * (onLock.ts): such a flow may hold the wallet's keystore text and could still open it. Every open
    * key is released first, as clearing all data does, so the inactivity lock finds none and leaves
-   * the deletion's screen as it is. What was deleted leaves the read data at once.
+   * the deletion's screen as it is. What was deleted leaves the read data at once. With `all`, once
+   * every wallet asked for is deleted, the profile's keystore folder goes too.
    */
-  async function deleteWalletsNow(walletIds: readonly string[]): Promise<DeletionOutcome> {
+  async function deleteWalletsNow(walletIds: readonly string[], all = false): Promise<DeletionOutcome> {
     if (!activeProfile || deletingNow.current || askedOnLock("close") || askedOnLock("keep")) throw new Error(DELETION_REFUSED);
     const profileId = activeProfile.id;
     if (!stillListed(latestState.current, profileId, walletIds)) throw new Error("The wallet list changed since this screen opened. Nothing was deleted.");
@@ -631,6 +632,10 @@ export default function App() {
         releaseKeys: () => lockAll(),
         removeKeystore: id => removeKeystore(profileId, id),
         saveWithout: id => persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === profileId ? profileWithout(profile, id) : profile) })),
+        removeLeftovers: all ? async () => {
+          // Only a profile left without any wallet loses its keystore folder, and with it any keystore no wallet lists.
+          if (listsNoWallet(latestState.current, profileId)) await removeProfileKeystores(profileId);
+        } : undefined,
       });
       const gone = new Set(outcome.deleted);
       if (gone.size) setData(current => current && { ...current, wallets: current.wallets.filter(wallet => !gone.has(wallet.ref.id)), unreadable: current.unreadable.filter(item => !gone.has(item.ref.id)) });
@@ -825,7 +830,8 @@ export default function App() {
             setAction(null);
             setToast(`Tracking ${wallet.name}. Alerts are on.`);
           }} onExit={() => setAction(null)} /> : action?.kind === "deleteWallet" ? <DeleteWalletFlow key={`deleteWallet-${action.wallet.id}`} wallet={action.wallet} kindLabel={KIND_LABEL[action.wallet.kind]} privateMode={state.hideBalances} sharedFirstAddress={sharingFirstAddress(state.profiles, action.wallet)}
-            phraseOffered={deletionOffer.has(action.wallet.id)} onShowPhrase={() => setAction({ kind: "showPhrase", wallet: action.wallet })} onDelete={deleteWalletsNow} onExit={() => setAction(null)} /> : action?.kind === "clearSettings" ? <ClearSettingsFlow resets={Object.values(DEVICE_RESETS)} onClear={clearSettings} onExit={closeLocalData} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
+            phraseOffered={deletionOffer.has(action.wallet.id)} onShowPhrase={() => setAction({ kind: "showPhrase", wallet: action.wallet })} onDelete={ids => deleteWalletsNow(ids)} onExit={() => setAction(null)} />
+          : action?.kind === "deleteAllWallets" ? <DeleteAllWalletsFlow profileName={state.profileName} wallets={state.profiles} kindLabel={kind => KIND_LABEL[kind]} privateMode={state.hideBalances} onDelete={ids => deleteWalletsNow(ids, true)} onExit={closeLocalData} /> : action?.kind === "clearSettings" ? <ClearSettingsFlow resets={Object.values(DEVICE_RESETS)} onClear={clearSettings} onExit={closeLocalData} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
           {page === "overview" && noWallet(walletProps ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} />, overviewCopy)}
           {page === "wallets" && <Wallets profileId={activeProfile.id} data={data} net={checkedNet} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} />}
           {page === "assets" && noWallet(walletProps ? <WalletAssets {...walletProps} /> : <Assets />, assetsCopy)}
@@ -840,7 +846,7 @@ export default function App() {
           {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={listedAlerts} error={alertError} privacy={state.hideBalances}
             kindLabel={wallet => KIND_LABEL[wallet.kind]} onTrack={() => setAction({ kind: "track" })} onSave={(id, alerts) => applyWalletChange({ kind: "setAlerts", id, alerts })} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} />}
-          {page === "settings" && <Settings profileId={activeProfile.id} state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onClearSettings={() => setAction({ kind: "clearSettings" })} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile}
+          {page === "settings" && <Settings profileId={activeProfile.id} state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onClearSettings={() => setAction({ kind: "clearSettings" })} onDeleteAll={() => openDeletion({ kind: "deleteAllWallets" })} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile}
             localDataFocus={localDataFocus} onLocalDataFocused={() => setLocalDataFocus(false)}
             wallets={{ selectedId: selected?.id ?? null, onChoose: id => chooseWallet(id), readIds: checkedNet && data ? new Set(data.wallets.map(wallet => wallet.ref.id)) : null,
               sendable: flowNet !== null, onReceive: id => chooseWallet(id, "receive"), onSend: id => chooseWallet(id, "send"),
@@ -979,7 +985,7 @@ function Contacts({ contacts, privateMode, onAdd, onEdit, onDelete, onCopy }: { 
 const LOCK_CHOICES: Readonly<Record<LockMinutes, string>> = { 1: "1 minute", 5: "5 minutes", 15: "15 minutes", 30: "30 minutes" };
 
 /** The flows the Local data panel opens, and the deletion of one wallet (ClearSettingsFlow.tsx, DeleteWalletFlows.tsx). */
-type LocalDataAction = { kind: "clearSettings" } | { kind: "deleteWallet"; wallet: WalletReference };
+type LocalDataAction = { kind: "clearSettings" } | { kind: "deleteWallet"; wallet: WalletReference } | { kind: "deleteAllWallets" };
 
 /** Why a deletion did not start: a flow that signs or holds a recovery phrase is open. */
 const DELETION_REFUSED = "Finish or close the open signing or recovery-phrase step first. Nothing was deleted.";
@@ -1012,7 +1018,7 @@ const DEVICE_RESETS: Readonly<Record<DeviceSetting, SettingReset>> = {
  * profile while Settings shows. `localDataFocus`: a Local data flow just closed, so the Local data
  * panel's heading takes focus; `onLocalDataFocused` is called once it has.
  */
-function Settings({ profileId, state, lockMinutes, onLockMinutes, onChange, onExport, onClearSettings, onReset, onSwitchProfile, onAppearance, localDataFocus, onLocalDataFocused, wallets }: { profileId: string; state: WalletView; lockMinutes: LockMinutes; onLockMinutes: (minutes: LockMinutes) => void; onAppearance: () => void; onChange: (updater: (current: WalletView) => WalletView) => void; onExport: () => void; onClearSettings: () => void; onReset: () => void; onSwitchProfile: () => void; localDataFocus: boolean; onLocalDataFocused: () => void; wallets: Omit<SettingsWalletsProps, "wallets" | "offered"> }) {
+function Settings({ profileId, state, lockMinutes, onLockMinutes, onChange, onExport, onClearSettings, onDeleteAll, onReset, onSwitchProfile, onAppearance, localDataFocus, onLocalDataFocused, wallets }: { profileId: string; state: WalletView; lockMinutes: LockMinutes; onLockMinutes: (minutes: LockMinutes) => void; onAppearance: () => void; onChange: (updater: (current: WalletView) => WalletView) => void; onExport: () => void; onClearSettings: () => void; onDeleteAll: () => void; onReset: () => void; onSwitchProfile: () => void; localDataFocus: boolean; onLocalDataFocused: () => void; wallets: Omit<SettingsWalletsProps, "wallets" | "offered"> }) {
   const [profileDraft, setProfileDraft] = useState(state.profileName ?? "");
   const offered = usePhraseOffer(profileId, state.profiles);
   const lockId = useId();
@@ -1040,7 +1046,7 @@ function Settings({ profileId, state, lockMinutes, onLockMinutes, onChange, onEx
           {LOCK_MINUTES.map(minutes => <option key={minutes} value={minutes}>{LOCK_CHOICES[minutes]}</option>)}
         </select></div>
       <div className="settings-guide"><strong>Connection states</strong><p className="settings-copy">What each connection status in the top bar means.</p><ConnectionStatesGuide /></div></section>
-    <section className="panel settings-panel"><div className="panel-head"><h2 ref={localDataHeading} tabIndex={-1}>Local data</h2></div><p className="settings-copy">Metadata is stored unencrypted on this device. Export includes all profiles, wallet references and notes, and no keystore. A wallet with a password keeps its recovery phrase in a separate file, encrypted under that password; no key or password is stored.</p><div className="data-actions"><button className="button button-secondary" onClick={onExport}><Download size={16} /> Export all metadata</button><button className="button button-secondary" onClick={onClearSettings}><RotateCcw size={16} /> Clear settings</button><button className="button button-ghost danger-text" onClick={onReset}><Trash2 size={16} /> Clear all data</button></div></section>
+    <section className="panel settings-panel"><div className="panel-head"><h2 ref={localDataHeading} tabIndex={-1}>Local data</h2></div><p className="settings-copy">Metadata is stored unencrypted on this device. Export includes all profiles, wallet references and notes, and no keystore. A wallet with a password keeps its recovery phrase in a separate file, encrypted under that password; no key or password is stored.</p><div className="data-actions"><button className="button button-secondary" onClick={onExport}><Download size={16} /> Export all metadata</button><button className="button button-secondary" onClick={onClearSettings}><RotateCcw size={16} /> Clear settings</button><button className="button button-ghost danger-text" disabled={!state.profiles.length} onClick={onDeleteAll}><Trash2 size={16} /> Delete all wallets</button><button className="button button-ghost danger-text" onClick={onReset}><Trash2 size={16} /> Clear all data</button></div></section>
     <SettingsWallets {...wallets} wallets={state.profiles} offered={offered} />
   </div>;
 }

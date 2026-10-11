@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowRight, Check, FileKey, Trash2 } from "lucide-react";
+import { ArrowRight, Check, CircleAlert, FileKey, Trash2 } from "lucide-react";
 import { Flow } from "./Flow";
 import { errorText } from "./network";
 import type { WalletReference } from "./storage";
@@ -90,5 +90,88 @@ export function DeleteWalletFlow({ wallet, kindLabel, privateMode, sharedFirstAd
         {error && <p className="flow-error" role="alert">{error}</p>}
         <div className="flow-actions"><button className="button button-ghost" disabled={busy} onClick={onExit}>Cancel</button><button className="button button-danger" disabled={busy} onClick={confirm}>{busy ? DELETING : "Delete this wallet"}</button></div></div>
       : <div className="flow-result" role="status"><span className="flow-result-icon"><Check size={32} /></span><h3>Wallet deleted.</h3><p>{`${wallet.name} was deleted from this profile and this device.`}</p><div className="flow-actions"><button className="button button-primary" onClick={onExit}>Done <ArrowRight size={16} /></button></div></div>}
+  </Flow>;
+}
+
+/** A wallet as Delete all wallets lists it, captured when the flow opens. */
+type Listed = Pick<WalletReference, "id" | "name" | "kind" | "address">;
+
+/** One run after another on what was left: the later run decides what is still unsaved or kept. */
+export function merge(before: DeletionOutcome | null, after: DeletionOutcome): DeletionOutcome {
+  return before ? { ...after, deleted: [...before.deleted, ...after.deleted] } : after;
+}
+
+/** The count line of Delete all wallets: the total, then each kind it holds, in the singular for one. */
+function walletCounts(total: number, phrase: number, tracked: number): string {
+  const parts = [phrase > 0 && `${phrase} with a recovery phrase`, tracked > 0 && `${tracked} tracked`].filter(Boolean);
+  return `${total} ${total === 1 ? "wallet" : "wallets"} in total (${parts.join(", ")})`;
+}
+
+/**
+ * "Delete all wallets" of the open profile: every wallet it deletes, by name, kind and address, and
+ * what stays; an extra confirmation that takes a typed word; then what was and was not deleted. It
+ * deletes exactly the wallets it listed when it opened, and "Try again" only those still left.
+ */
+export function DeleteAllWalletsFlow({ profileName, wallets, kindLabel, privateMode, onDelete, onExit }: {
+  profileName: string; wallets: readonly WalletReference[]; kindLabel: (kind: WalletReference["kind"]) => string; privateMode: boolean; onDelete: DeleteWallets; onExit: () => void;
+}) {
+  const [shown] = useState<readonly Listed[]>(() => wallets.map(({ id, name, kind, address }) => ({ id, name, kind, address })));
+  // Whether a wallet it deletes carries an alert rule, as the flow opened.
+  const [alerting] = useState(() => wallets.some(wallet => wallet.alerts));
+  const [step, setStep] = useState(0);
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<DeletionOutcome | null>(null);
+  const [error, setError] = useState("");
+  const byId = new Map(shown.map(wallet => [wallet.id, wallet]));
+  const remaining = outcome ? [...outcome.unsaved, ...outcome.kept] : shown.map(wallet => wallet.id);
+  const complete = outcome !== null && remaining.length === 0;
+  const matches = typed.trim() === "DELETE ALL";
+  const count = (kind: WalletReference["kind"]) => shown.filter(wallet => wallet.kind === kind).length;
+  // Only a wallet from a recovery phrase loses something when its save failed; any other is as it was.
+  const unsavedPhrase = outcome ? outcome.unsaved.filter(id => byId.get(id)?.kind === "phrase") : [];
+  const notDeleted = outcome ? [...outcome.unsaved.filter(id => !unsavedPhrase.includes(id)), ...outcome.kept] : [];
+  const reason = outcome?.keystoreError ? errorText(outcome.keystoreError.reason, DELETION_FALLBACK) : outcome?.metadataError ? saveFailure(outcome.metadataError.reason) : "";
+  async function run() {
+    if (busy || !remaining.length) return;
+    setBusy(true); setError("");
+    try { const next = await onDelete(remaining); setOutcome(current => merge(current, next)); setStep(2); }
+    catch (failure) { setError(errorText(failure, DELETION_FALLBACK)); }
+    finally { setBusy(false); }
+  }
+  /** Each wallet on a row of its own: name, kind and the address in full, or hidden in privacy mode. */
+  const list = (ids: readonly string[]) => <dl className="flow-facts">{ids.flatMap(id => {
+    const wallet = byId.get(id);
+    return wallet ? [<div key={id}><dt>{wallet.name}</dt><dd>{kindLabel(wallet.kind)}{wallet.address && <small><code>{shownAddress(wallet.address, privateMode)}</code></small>}</dd></div>] : [];
+  })}</dl>;
+  return <Flow title="Delete all wallets" steps={STEPS} current={step} onStep={busy || step === 2 ? undefined : next => { setStep(next); setError(""); }} onExit={busy ? undefined : onExit}
+    outcome={step === 2 ? (!complete ? "error" : outcome?.leftoverError ? "neutral" : "success") : undefined}>
+    {step === 0 ? <div className="flow-form">
+        <p className="flow-intro">{`${profileName} keeps its name, contacts and profile settings. Its wallets, with their notification settings, and every keystore stored for this profile on this device, are deleted.`}</p>
+        <p className="flow-note">{walletCounts(shown.length, count("phrase"), count("watch"))}</p>
+        {list(shown.map(wallet => wallet.id))}
+        {alerting && <p className="flow-note">Their alerts stop, and each wallet's notification settings are deleted with it.</p>}
+        <p className="flow-note">Nothing on the network changes. To use a wallet from a recovery phrase again, import its phrase; tracked addresses can be added again.</p>
+        <p className="flow-note">Export all metadata first if you need a copy of the names and addresses.</p>
+        <div className="flow-actions"><button className="button button-ghost" onClick={onExit}>Cancel</button><button className="button button-primary" onClick={() => setStep(1)}>Continue <ArrowRight size={16} /></button></div></div>
+      : step === 1 ? <div className="flow-form"><span className="flow-symbol danger-text"><Trash2 size={24} /></span>
+        <h3 className="flow-question">{`Delete every wallet in ${profileName} now? This cannot be undone.`}</h3>
+        <label className="field"><span>Type DELETE ALL to confirm</span><input value={typed} disabled={busy} onChange={event => setTyped(event.target.value)} autoComplete="off" autoCapitalize="off" spellCheck={false} /></label>
+        {error && <p className="flow-error" role="alert">{error}</p>}
+        <div className="flow-actions"><button className="button button-ghost" disabled={busy} onClick={onExit}>Cancel</button><button className="button button-danger" disabled={busy || !matches} onClick={run}>{busy ? DELETING : "Delete all wallets"}</button></div></div>
+      : <div className="flow-result" role="status">
+        <span className={`flow-result-icon${complete && !outcome?.leftoverError ? "" : " neutral"}`}>{complete ? <Check size={32} /> : <CircleAlert size={32} />}</span>
+        <h3>{complete ? "All wallets deleted." : "Some wallets were not deleted."}</h3>
+        {complete && !outcome?.leftoverError && <p>{`${profileName} has no wallets now. Create or import one whenever you are ready.`}</p>}
+        {complete && outcome?.leftoverError && <p>{`Every wallet was deleted, but a leftover file in this profile's keystore folder could not be removed: ${errorText(outcome.leftoverError.reason, DELETION_FALLBACK)} Clear all data or removing the profile removes it.`}</p>}
+        {!complete && outcome && <>
+          {outcome.deleted.length > 0 && <><p>These wallets were deleted:</p>{list(outcome.deleted)}</>}
+          {unsavedPhrase.length > 0 && <><p>Still listed, but any keystore it had is deleted: only its recovery phrase opens it now. Try again to finish.</p>{list(unsavedPhrase)}</>}
+          {notDeleted.length > 0 && <><p>These wallets are unchanged, with any keystore they had:</p>{list(notDeleted)}</>}
+          {reason && <p className="flow-error" role="alert">{reason}</p>}
+        </>}
+        {error && <p className="flow-error" role="alert">{error}</p>}
+        <div className="flow-actions">{remaining.length > 0 && <button className="button button-secondary" disabled={busy} onClick={run}>{busy ? DELETING : "Try again"}</button>}<button className="button button-primary" disabled={busy} onClick={onExit}>Done <ArrowRight size={16} /></button></div>
+      </div>}
   </Flow>;
 }
