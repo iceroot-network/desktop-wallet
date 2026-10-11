@@ -47,6 +47,7 @@ import { KIND_LABEL, SettingsWallets, initials, type SettingsWalletsProps } from
 import { NotificationsPage } from "./NotificationsPage";
 import { TrackWalletFlow } from "./TrackWalletFlow";
 import { ClearSettingsFlow, type SettingReset } from "./ClearSettingsFlow";
+import { deleteWallets } from "./walletDeletion";
 
 type Profile = WalletReference;
 type WalletView = {
@@ -589,15 +590,14 @@ export default function App() {
     };
     const saved = (latest: AppState): AppState => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === profileId ? changed(profile) : profile) });
     if (change.kind === "removeWallet") {
-      releaseWallet(change.id);
-      await removeKeystore(activeProfile.id, change.id);
-      // The keystore is gone: if the metadata cannot be saved now, the wallet stays listed, but its
-      // password no longer opens it, and the next signing asks for its recovery phrase.
-      const phraseWallet = activeProfile.wallets.some(wallet => wallet.id === change.id && wallet.kind === "phrase");
-      try { await persistState(saved); }
-      catch (reason) {
-        if (!phraseWallet) throw reason;
-        throw new Error(`${errorText(reason, "Your changes could not be saved")} Any keystore of this wallet is already removed, so only its recovery phrase opens it now. Remove the wallet again to finish.`);
+      const outcome = await deleteWallets([change.id], { releaseKeys: ids => ids.forEach(releaseWallet), removeKeystore: id => removeKeystore(profileId, id), saveWithout: () => persistState(saved) });
+      if (outcome.keystoreError) throw outcome.keystoreError.reason;
+      if (outcome.metadataError) {
+        // The keystore is gone: the wallet stays listed, but its password no longer opens it, and the
+        // next signing asks for its recovery phrase.
+        const phraseWallet = activeProfile.wallets.some(wallet => wallet.id === change.id && wallet.kind === "phrase");
+        if (!phraseWallet) throw outcome.metadataError.reason;
+        throw new Error(`${errorText(outcome.metadataError.reason, "Your changes could not be saved")} Any keystore of this wallet is already removed, so only its recovery phrase opens it now. Remove the wallet again to finish.`);
       }
       return;
     }
