@@ -52,7 +52,8 @@ function firstAddressNote(count: number): string {
  * `sharedFirstAddress`: how many other wallets keep this wallet's address as their first address.
  * `phraseOffered`: this device offers to show the wallet's recovery phrase (phraseOffer.ts), so the
  * confirmation offers `onShowPhrase`, which leaves this flow for the reveal and asks for the
- * wallet's password there.
+ * wallet's password there. A deletion that removed the keystore but could not save the wallet list
+ * ends that offer for as long as the flow is open: the reveal has no stored words to read then.
  */
 export function DeleteWalletFlow({ wallet, kindLabel, privateMode, sharedFirstAddress, phraseOffered, onShowPhrase, onDelete, onExit }: {
   wallet: WalletReference; kindLabel: string; privateMode: boolean; sharedFirstAddress: number; phraseOffered: boolean;
@@ -61,18 +62,23 @@ export function DeleteWalletFlow({ wallet, kindLabel, privateMode, sharedFirstAd
   const [step, setStep] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // Set once an outcome reports a failed metadata save, which comes only after the keystore step
+  // passed (walletDeletion.ts); a failed keystore removal leaves the keystore and does not set it.
+  const [keystoreGone, setKeystoreGone] = useState(false);
   const phrase = wallet.kind === "phrase";
-  const offered = phrase && phraseOffered;
+  const offered = phrase && phraseOffered && !keystoreGone;
   async function confirm() {
     if (busy) return;
     setBusy(true); setError("");
     try {
       const outcome = await onDelete([wallet.id]);
       if (outcome.deleted.includes(wallet.id)) setStep(2);
-      else if (outcome.metadataError) setError(phrase
-        ? `${saveFailure(outcome.metadataError.reason)} Any keystore it had is deleted, but the wallet list could not be saved. Delete it again to finish; until then, only its recovery phrase opens it.`
-        : saveFailure(outcome.metadataError.reason));
-      else setError(errorText(outcome.keystoreError?.reason, DELETION_FALLBACK));
+      else if (outcome.metadataError) {
+        setKeystoreGone(true);
+        setError(phrase
+          ? `${saveFailure(outcome.metadataError.reason)} Any keystore it had is deleted, but the wallet list could not be saved. Delete it again to finish; until then, only its recovery phrase opens it.`
+          : saveFailure(outcome.metadataError.reason));
+      } else setError(errorText(outcome.keystoreError?.reason, DELETION_FALLBACK));
     } catch (reason) { setError(errorText(reason, DELETION_FALLBACK)); }
     finally { setBusy(false); }
   }

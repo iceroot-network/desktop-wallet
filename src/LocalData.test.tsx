@@ -452,6 +452,30 @@ test("the confirmation of a phrase wallet whose words this device can show offer
   expect(stores.remove).not.toHaveBeenCalled();
 });
 
+test("once Delete this wallet removed the keystore but could not save the wallet list, its confirmation no longer offers Show recovery phrase", async () => {
+  const [held, other] = recordedAddresses();
+  loadWallets([{ id: "main", name: "Main", kind: "phrase", address: held, index: 0, createdAt }, { id: "spare", name: "Spare", kind: "phrase", address: other, index: 0, createdAt }]);
+  // A keystore reads as the desktop's does: until it is removed.
+  const removed = new Set<string>();
+  stores.load.mockImplementation(async (_profile: string, walletId: string) => removed.has(walletId) ? null : "keystore text");
+  stores.remove.mockImplementation(async (_profile: string, walletId: string) => { removed.add(walletId); });
+  persist.on = true;
+  // The save without Main fails; the desktop's metadata command rejects with a plain string.
+  mocks.save.mockImplementation(async state => {
+    if (!state.userProfiles[0].wallets.some((wallet: { id: string }) => wallet.id === "main")) throw "Could not save wallet metadata: Access is denied. (os error 5)";
+  });
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openWalletPage("Main");
+  fireEvent.click(screen.getByRole("button", { name: "Delete this wallet" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
+  await screen.findByRole("button", { name: "Show recovery phrase" });
+  fireEvent.click(await deleteButton());
+  expect(await screen.findByText(/only its recovery phrase opens it/)).toBeTruthy();
+  expect(stores.remove).toHaveBeenCalledExactlyOnceWith("profile", "main");
+  expect(screen.queryByRole("button", { name: "Show recovery phrase" })).toBeNull();
+  expect(screen.queryByText("Not sure you wrote it down? Cancel, then show its words with its password from the wallet's page or its line in Settings.")).toBeNull();
+});
+
 test("Show recovery phrase from a line's Delete wallet returns focus to that line once the reveal closes", async () => {
   const [held, other] = recordedAddresses();
   loadWallets([{ id: "main", name: "Main", kind: "phrase", address: held, index: 0, createdAt }, { id: "spare", name: "Spare", kind: "phrase", address: other, index: 0, createdAt }]);

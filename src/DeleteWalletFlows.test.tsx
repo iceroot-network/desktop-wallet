@@ -152,6 +152,38 @@ test("a save that failed after the keystore went says the wallet opens only with
   expect((await screen.findByRole("alert")).textContent).toBe("Your changes could not be saved.");
 });
 
+/** Whether the confirmation offers the recovery phrase: its note and its button, each shown or not. */
+const offer = () => [screen.queryByText(OFFER_NOTE) !== null, screen.queryByRole("button", { name: "Show recovery phrase" }) !== null];
+/** Back to the review, then Continue to the confirmation again. */
+const backAndContinue = () => {
+  fireEvent.click(screen.getAllByRole("button", { name: "Return to step 1: Review" })[0]);
+  toConfirm();
+};
+
+test("once a deletion says the keystore went but the list was not saved, the confirmation no longer offers the recovery phrase, after Back too", async () => {
+  renderFlow(MAIN, vi.fn(async () => ({ deleted: [], unsaved: ["main"], kept: [], metadataError: { reason: "Could not save wallet metadata: Access is denied. (os error 5)" } })), { phraseOffered: true });
+  toConfirm();
+  expect(offer()).toEqual([true, true]);
+  fireEvent.click(danger());
+  expect((await screen.findByRole("alert")).textContent).toMatch(/Any keystore it had is deleted/);
+  expect(offer()).toEqual([false, false]);
+  expect(screen.getByText(CONFIRM_NOTE)).toBeTruthy();
+  backAndContinue();
+  expect(screen.getByRole("heading", { name: "Delete Main now? This cannot be undone." })).toBeTruthy();
+  expect(offer()).toEqual([false, false]);
+  expect(screen.getByText(CONFIRM_NOTE)).toBeTruthy();
+});
+
+test("a keystore that could not be removed is still there, so the confirmation keeps offering the recovery phrase, after Back too", async () => {
+  renderFlow(MAIN, vi.fn(async () => ({ deleted: [], unsaved: [], kept: ["main"], keystoreError: { reason: new Error("The keystore file is in use.") } })), { phraseOffered: true });
+  toConfirm();
+  fireEvent.click(danger());
+  expect((await screen.findByRole("alert")).textContent).toBe("The keystore file is in use.");
+  expect(offer()).toEqual([true, true]);
+  backAndContinue();
+  expect(offer()).toEqual([true, true]);
+});
+
 const FIRST: WalletReference = { id: "first", name: "First", kind: "phrase", address: "dAddressOfFirstInFull000000000000000001", index: 0, createdAt: "2026-01-01" };
 const SECOND: WalletReference = { id: "second", name: "Second", kind: "phrase", address: "dAddressOfSecondInFull00000000000000002", index: 0, createdAt: "2026-01-01" };
 const THIRD: WalletReference = { id: "third", name: "Third", kind: "watch", address: "dAddressOfThirdInFull000000000000000003", createdAt: "2026-01-01" };
