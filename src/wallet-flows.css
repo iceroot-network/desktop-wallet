@@ -10,7 +10,6 @@
 .flow-symbol { display: inline-grid; place-items: center; width: 54px; height: 54px; border-radius: 17px; color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent-border); }
 .flow-facts { border-top: 1px solid var(--border); margin: 28px 0; }
 .flow-facts > div { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 17px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
-.flow-facts > div > span { flex: none; color: var(--muted); }
 .flow-facts strong { font-weight: 500; overflow-wrap: anywhere; text-align: right; }
 .flow-facts code { font-size: 11px; line-height: 1.7; overflow-wrap: anywhere; }
 .transfer-total { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 10px 0; }
