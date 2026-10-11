@@ -65,14 +65,23 @@ export function DeleteWalletFlow({ wallet, kindLabel, privateMode, sharedFirstAd
   // Set once an outcome reports a failed metadata save, which comes only after the keystore step
   // passed (walletDeletion.ts); a failed keystore removal leaves the keystore and does not set it.
   const [keystoreGone, setKeystoreGone] = useState(false);
+  // Once a confirmation settles without deleting the wallet, whether its outcome left the wallet or the
+  // deletion failed, focus moves to the step's question: the button is disabled while it runs, and
+  // Flow focuses a heading only when the step changes. A deletion changes the step to the result, and
+  // Flow focuses that step's heading then.
+  const question = useRef<HTMLHeadingElement>(null);
+  const [failures, setFailures] = useState(0);
+  useEffect(() => { if (failures > 0) question.current?.focus(); }, [failures]);
   const phrase = wallet.kind === "phrase";
   const offered = phrase && phraseOffered && !keystoreGone;
   async function confirm() {
     if (busy) return;
     setBusy(true); setError("");
+    let deleted = false;
     try {
       const outcome = await onDelete([wallet.id]);
-      if (outcome.deleted.includes(wallet.id)) setStep(2);
+      deleted = outcome.deleted.includes(wallet.id);
+      if (deleted) setStep(2);
       else if (outcome.metadataError) {
         setKeystoreGone(true);
         setError(phrase
@@ -80,7 +89,7 @@ export function DeleteWalletFlow({ wallet, kindLabel, privateMode, sharedFirstAd
           : saveFailure(outcome.metadataError.reason));
       } else setError(errorText(outcome.keystoreError?.reason, DELETION_FALLBACK));
     } catch (reason) { setError(errorText(reason, DELETION_FALLBACK)); }
-    finally { setBusy(false); }
+    finally { setBusy(false); if (!deleted) setFailures(count => count + 1); }
   }
   return <Flow title="Delete this wallet" steps={STEPS} current={step} onStep={busy || step === 2 ? undefined : next => { setStep(next); setError(""); }} onExit={busy ? undefined : onExit} outcome={step === 2 ? "success" : undefined}>
     {step === 0 ? <div className="flow-form">
@@ -89,7 +98,7 @@ export function DeleteWalletFlow({ wallet, kindLabel, privateMode, sharedFirstAd
         {sharedFirstAddress > 0 && <p className="flow-note">{firstAddressNote(sharedFirstAddress)}</p>}
         {wallet.alerts && <p className="flow-note">Its alerts stop, and its notification settings are deleted with it.</p>}
         <div className="flow-actions"><button className="button button-ghost" onClick={onExit}>Cancel</button><button className="button button-primary" onClick={() => setStep(1)}>Continue <ArrowRight size={16} /></button></div></div>
-      : step === 1 ? <div className="flow-form"><span className="flow-symbol danger-text"><Trash2 size={24} /></span><h3 className="flow-question">{`Delete ${wallet.name} now? This cannot be undone.`}</h3>
+      : step === 1 ? <div className="flow-form"><span className="flow-symbol danger-text"><Trash2 size={24} /></span><h3 className="flow-question" ref={question} tabIndex={-1}>{`Delete ${wallet.name} now? This cannot be undone.`}</h3>
         {phrase && <p className="flow-note">Make sure you have its recovery phrase. Without it, this wallet cannot be opened again.</p>}
         {offered && <p className="flow-note">Not sure you wrote it down? Cancel, then show its words with its password from the wallet's page or its line in Settings.</p>}
         {offered && <button className="button button-secondary" disabled={busy} onClick={onShowPhrase}><FileKey size={16} /> Show recovery phrase</button>}
@@ -129,12 +138,17 @@ export function DeleteAllWalletsFlow({ profileName, wallets, kindLabel, privateM
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<DeletionOutcome | null>(null);
   const [error, setError] = useState("");
-  // Once a run of Try again settles, whether it deleted the rest, left some or failed, focus moves to
-  // the result heading: the button is disabled while it runs and leaves once nothing is left. The
-  // first run changes the step, and Flow focuses the step's heading then.
+  // Once a run settles, focus moves to a heading of the step it leaves on screen: the button is
+  // disabled while it runs, and Flow focuses a heading only when the step changes. A run of Try again,
+  // whether it deleted the rest, left some or failed, focuses the result heading: the button leaves
+  // once nothing is left. A first run that fails stays on the confirmation and focuses its question;
+  // one with an outcome changes the step, and Flow focuses the step's heading then.
   const resultHeading = useRef<HTMLHeadingElement>(null);
   const [retries, setRetries] = useState(0);
   useEffect(() => { if (retries > 0) resultHeading.current?.focus(); }, [retries]);
+  const question = useRef<HTMLHeadingElement>(null);
+  const [failures, setFailures] = useState(0);
+  useEffect(() => { if (failures > 0) question.current?.focus(); }, [failures]);
   const byId = new Map(shown.map(wallet => [wallet.id, wallet]));
   const remaining = outcome ? [...outcome.unsaved, ...outcome.kept] : shown.map(wallet => wallet.id);
   const complete = outcome !== null && remaining.length === 0;
@@ -147,10 +161,11 @@ export function DeleteAllWalletsFlow({ profileName, wallets, kindLabel, privateM
   async function run() {
     if (busy || !remaining.length) return;
     const retry = step === 2;
+    let failed = false;
     setBusy(true); setError("");
     try { const next = await onDelete(remaining); setOutcome(current => merge(current, next)); setStep(2); }
-    catch (failure) { setError(errorText(failure, DELETION_FALLBACK)); }
-    finally { setBusy(false); if (retry) setRetries(count => count + 1); }
+    catch (failure) { failed = true; setError(errorText(failure, DELETION_FALLBACK)); }
+    finally { setBusy(false); if (retry) setRetries(count => count + 1); else if (failed) setFailures(count => count + 1); }
   }
   /** Each wallet on a row of its own: name, kind and the address in full, or hidden in privacy mode. */
   const list = (ids: readonly string[]) => <dl className="flow-facts">{ids.flatMap(id => {
@@ -168,7 +183,7 @@ export function DeleteAllWalletsFlow({ profileName, wallets, kindLabel, privateM
         <p className="flow-note">Export all metadata first if you need a copy of the names and addresses.</p>
         <div className="flow-actions"><button className="button button-ghost" onClick={onExit}>Cancel</button><button className="button button-primary" onClick={() => setStep(1)}>Continue <ArrowRight size={16} /></button></div></div>
       : step === 1 ? <div className="flow-form"><span className="flow-symbol danger-text"><Trash2 size={24} /></span>
-        <h3 className="flow-question">{`Delete every wallet in ${profileName} now? This cannot be undone.`}</h3>
+        <h3 className="flow-question" ref={question} tabIndex={-1}>{`Delete every wallet in ${profileName} now? This cannot be undone.`}</h3>
         <label className="field"><span>Type DELETE ALL to confirm</span><input value={typed} disabled={busy} onChange={event => setTyped(event.target.value)} autoComplete="off" autoCapitalize="off" spellCheck={false} /></label>
         {error && <p className="flow-error" role="alert">{error}</p>}
         <div className="flow-actions"><button className="button button-ghost" disabled={busy} onClick={onExit}>Cancel</button><button className="button button-danger" disabled={busy || !matches} onClick={run}>{busy ? DELETING : "Delete all wallets"}</button></div></div>

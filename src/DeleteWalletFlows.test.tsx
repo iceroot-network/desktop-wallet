@@ -184,6 +184,42 @@ test("a keystore that could not be removed is still there, so the confirmation k
   expect(offer()).toEqual([true, true]);
 });
 
+/** Continues to the confirmation and waits for Flow to focus its step heading, as a step change does. */
+async function continueToConfirm() {
+  fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+  await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Confirm deletion", level: 2 })));
+}
+/** Presses `button` as a keyboard does: it takes focus, then it is pressed. */
+function press(button: HTMLButtonElement) {
+  button.focus();
+  fireEvent.click(button);
+}
+
+test.each([
+  ["a keystore that could not be removed", async () => ({ deleted: [], unsaved: [], kept: ["main"], keystoreError: { reason: new Error("The keystore file is in use.") } })],
+  ["a save that failed after the keystore went", async () => ({ deleted: [], unsaved: ["main"], kept: [], metadataError: { reason: "Could not save wallet metadata: Access is denied. (os error 5)" } })],
+  ["a deletion that failed", async () => { throw new Error("The wallet list changed since this screen opened. Nothing was deleted."); }],
+] satisfies [string, DeleteWallets][])("%s keeps the confirmation and moves focus to its question, each time", async (_, onDelete) => {
+  renderFlow(MAIN, vi.fn(onDelete), { phraseOffered: true });
+  await continueToConfirm();
+  press(danger());
+  await screen.findByRole("alert");
+  const question = screen.getByRole("heading", { name: "Delete Main now? This cannot be undone." });
+  await vi.waitFor(() => expect(document.activeElement).toBe(question));
+  expect(question.getAttribute("tabindex")).toBe("-1");
+  press(danger());
+  await vi.waitFor(() => expect(document.activeElement).toBe(question));
+  expect(screen.getByRole("heading", { name: "Confirm deletion", level: 2 })).toBeTruthy();
+});
+
+test("a confirmation that deletes the wallet moves focus to the result step's heading, as every step change does", async () => {
+  renderFlow(MAIN);
+  await continueToConfirm();
+  press(danger());
+  await screen.findByRole("heading", { name: "Wallet deleted." });
+  await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Result", level: 2 })));
+});
+
 const FIRST: WalletReference = { id: "first", name: "First", kind: "phrase", address: "dAddressOfFirstInFull000000000000000001", index: 0, createdAt: "2026-01-01" };
 const SECOND: WalletReference = { id: "second", name: "Second", kind: "phrase", address: "dAddressOfSecondInFull00000000000000002", index: 0, createdAt: "2026-01-01" };
 const THIRD: WalletReference = { id: "third", name: "Third", kind: "watch", address: "dAddressOfThirdInFull000000000000000003", createdAt: "2026-01-01" };
@@ -339,6 +375,20 @@ test("Try again that fails moves focus to the result heading, and its reason is 
   tryAgain();
   expect(await screen.findByText("The wallet list changed since this screen opened. Nothing was deleted.")).toBeTruthy();
   await vi.waitFor(() => expect(document.activeElement).toBe(heading));
+});
+
+test("a first run that fails keeps the confirmation and moves focus to its question, each time", async () => {
+  renderAll([FIRST, THIRD], vi.fn(async () => { throw new Error("The wallet list changed since this screen opened. Nothing was deleted."); }));
+  await continueToConfirm();
+  typeWord("DELETE ALL");
+  press(deleteAll());
+  expect((await screen.findByRole("alert")).textContent).toBe("The wallet list changed since this screen opened. Nothing was deleted.");
+  const question = screen.getByRole("heading", { name: "Delete every wallet in Test profile now? This cannot be undone." });
+  await vi.waitFor(() => expect(document.activeElement).toBe(question));
+  expect(question.getAttribute("tabindex")).toBe("-1");
+  press(deleteAll());
+  await vi.waitFor(() => expect(document.activeElement).toBe(question));
+  expect(screen.getByRole("heading", { name: "Confirm deletion", level: 2 })).toBeTruthy();
 });
 
 test("a tracked wallet whose save failed is listed as unchanged, and a keystore failure shows its reason", async () => {
