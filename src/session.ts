@@ -79,7 +79,7 @@ export type Sender = Account | string;
 export function senderOf(net: Network, wallet: { readonly address: string; readonly publicKey?: string }): string {
   if (wallet.publicKey === undefined) return wallet.address;
   if (Address.fromPublicKey(wallet.publicKey, net).toString() !== wallet.address) {
-    throw new Error("This wallet's public key does not match its address. Remove the wallet and import it again.");
+    throw new Error("This wallet's public key does not match its address. Delete the wallet and import it again.");
   }
   return wallet.publicKey;
 }

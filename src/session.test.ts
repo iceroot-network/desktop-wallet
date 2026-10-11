@@ -47,7 +47,7 @@ test("builds for a saved wallet from its kept public key, never from a key that 
   // A wallet saved without its public key builds from its address.
   expect(senderOf(net, { address: account.address })).toBe(account.address);
   const other = net.keys.fromPhrase(Mnemonic.generate());
-  expect(() => senderOf(net, { address: account.address, publicKey: other.publicKey })).toThrow("does not match its address");
+  expect(() => senderOf(net, { address: account.address, publicKey: other.publicKey })).toThrow("This wallet's public key does not match its address. Delete the wallet and import it again.");
   other.release();
 });
 
