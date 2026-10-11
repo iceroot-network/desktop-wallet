@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Mnemonic, type Network } from "@iceroot-network/sdk";
+import { Mnemonic, NetworkMismatch, NodeUnavailable, type Network } from "@iceroot-network/sdk";
+import { VoteSnapshot } from "@iceroot-network/sdk/vote";
 import App from "./App";
 import { lockMs } from "./autoLock";
 import { DEVICE_SETTINGS } from "./deviceSettings";
-import { anyOpen, lockAll, openNewWallet } from "./keys";
+import { accountFor, anyOpen, lockAll, openNewWallet } from "./keys";
 import { defaultNetwork } from "./network";
 import { markReminded } from "./NoWallet";
+import { useOnLock } from "./onLock";
+import { choose, keepSelection } from "./voteModes";
+import { loadWalletData } from "./walletData";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
 
 // The app opens its network with openNetwork and keeps its state with storage.ts; both are
@@ -174,4 +178,311 @@ test("a profile that opened without a wallet can be reminded again the same day 
     await vi.advanceTimersByTimeAsync(1600);
     expect(await screen.findByRole("dialog", { name: "Ready to add your first wallet?" })).toBeTruthy();
   } finally { vi.useRealTimers(); }
+});
+
+const createdAt = "2026-01-01";
+const REVIEW_PHRASE = "This deletes the wallet from this profile, and its keystore from this device if it has one. All open wallet keys are locked too. Your funds stay on the network, and only the recovery phrase can open this wallet again.";
+const REVIEW_TRACKED = "This tracked wallet is deleted from this profile. It holds no key, and nothing on the network changes. Every open wallet key is locked, so the next signing with any wallet asks for its password or recovery phrase.";
+const REFUSE = "Finish or close the open signing or recovery-phrase step first. Nothing was deleted.";
+const NOT_RELEASED = "Some wallet keys could not be released. Restart IceRoot to clear them from memory.";
+
+/** Loads one profile holding `wallets`, the first one in use, and `contacts`, on `network`. */
+function loadWallets(wallets: readonly { readonly id: string; readonly [field: string]: unknown }[], contacts: readonly object[] = [], network: object = defaultNetwork) {
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt, network, currency: "USD", hideBalances: false, selectedWalletId: wallets[0]?.id ?? null, wallets, contacts }] });
+}
+/** Main, a recovery-phrase wallet at index 0 (in use), and Tracked, a tracked address. */
+function heldAndTracked() {
+  const [held, tracked] = recordedAddresses();
+  return [{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt }];
+}
+/** The address and public key of `phrase` at `index`. */
+function keyOf(phrase: string, index: number): { address: string; publicKey: string } {
+  const account = net.keys.fromPhrase(phrase, { account: 0, index });
+  const { address, publicKey } = account;
+  account.release();
+  return { address, publicKey };
+}
+/** Opens the test profile and the page of its wallet `name` on Wallets. */
+async function openWalletPage(name: string) {
+  render(<App />);
+  await showWalletPage(name);
+}
+/** From the profile chooser: the test profile and the page of its wallet `name` on Wallets. */
+async function showWalletPage(name: string) {
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText(name, { selector: ".wallet-card strong" })).closest("button")!);
+  await screen.findByRole("button", { name: "Delete this wallet" });
+}
+/** The danger button of Delete this wallet's confirmation. */
+const deleteButton = async () => (await screen.findAllByRole("button", { name: "Delete this wallet" })).find(button => button.classList.contains("button-danger"))!;
+/** The open flow's own Cancel. */
+const flowCancel = () => screen.getAllByRole("button", { name: "Cancel" }).find(button => button.closest(".flow-actions"))!;
+/** On a wallet's page: Delete this wallet, Continue past its review, then the confirmation's danger button. */
+async function deleteFromPage() {
+  fireEvent.click(await screen.findByRole("button", { name: "Delete this wallet" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
+  fireEvent.click(await deleteButton());
+}
+/** Makes every keystore removal wait; the returned function lets the waiting ones finish. */
+function holdKeystoreRemovals(): () => void {
+  const waiting: (() => void)[] = [];
+  stores.remove.mockImplementation(() => new Promise<void>(resolve => { waiting.push(resolve); }));
+  return () => { for (const finish of waiting.splice(0)) finish(); };
+}
+/** Waits until a keystore removal has started. */
+const removalStarted = () => vi.waitFor(() => expect(stores.remove).toHaveBeenCalled());
+
+test("Delete this wallet deletes nothing before its extra confirmation, and Cancel on either step deletes nothing", async () => {
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openWalletPage("Watched");
+  const saves = mocks.save.mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "Delete this wallet" }));
+  expect(await screen.findByText(REVIEW_TRACKED)).toBeTruthy();
+  fireEvent.click(flowCancel());
+  fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Delete this wallet" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
+  expect(await screen.findByText("Delete Watched now? This cannot be undone.")).toBeTruthy();
+  fireEvent.click(flowCancel());
+  expect(await screen.findByText("Watched", { selector: ".wallet-card strong" })).toBeTruthy();
+  expect(stores.remove).not.toHaveBeenCalled();
+  expect(mocks.save.mock.calls.slice(saves).filter(([state]) => state.userProfiles[0].wallets.length !== 1)).toEqual([]);
+});
+
+test("deleting a tracked wallet locks every open key, as its review says, another wallet's key included", async () => {
+  loadWallets(heldAndTracked());
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openWalletPage("Tracked");
+  openNewWallet(net, "held", Mnemonic.generate(), { index: 0 });
+  expect(accountFor("held")).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "Delete this wallet" }));
+  expect(await screen.findByText(REVIEW_TRACKED)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+  fireEvent.click(await deleteButton());
+  await screen.findByText("Wallet deleted.");
+  expect(accountFor("held")).toBeUndefined();
+  expect(anyOpen()).toBe(false);
+  expect(stores.remove.mock.calls).toEqual([["profile", "tracked"]]);
+});
+
+test("with two wallets only the chosen one is deleted, and the wallet in use moves to the one left", async () => {
+  loadWallets(heldAndTracked());
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openWalletPage("Main");
+  await deleteFromPage();
+  await screen.findByText("Wallet deleted.");
+  expect(stores.remove.mock.calls).toEqual([["profile", "held"]]);
+  const last = mocks.save.mock.calls.at(-1)![0].userProfiles[0];
+  expect(last.wallets.map((wallet: { id: string }) => wallet.id)).toEqual(["tracked"]);
+  expect(last.selectedWalletId).toBe("tracked");
+});
+
+test("an index-0 wallet whose address another wallet keeps as its first address: the review says the address stays, and the other wallet keeps it", async () => {
+  const phrase = Mnemonic.generate();
+  const first = keyOf(phrase, 0);
+  loadWallets([{ id: "main", name: "Main", kind: "phrase", ...first, index: 0, createdAt }, { id: "main-1", name: "Main 1", kind: "phrase", ...keyOf(phrase, 1), index: 1, firstAddress: first.address, createdAt }]);
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openWalletPage("Main");
+  fireEvent.click(screen.getByRole("button", { name: "Delete this wallet" }));
+  expect(await screen.findByText(REVIEW_PHRASE)).toBeTruthy();
+  expect(screen.getByText("Its address stays in this profile: 1 other wallet from the same recovery phrase keeps it as its first address.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+  fireEvent.click(await deleteButton());
+  await screen.findByText("Wallet deleted.");
+  expect(mocks.save.mock.calls.at(-1)![0].userProfiles[0].wallets).toEqual([expect.objectContaining({ id: "main-1", firstAddress: first.address })]);
+});
+
+/** Loads Main, a phrase wallet with a kept vote selection, and Tracked; the check of that selection fails, so its warning names no wallet. */
+async function loadFailingVoteCheck() {
+  const [held, tracked] = recordedAddresses();
+  const validators = [...(await loadWalletData(net, [])).validators];
+  const selection = choose(net, VoteSnapshot.fromValidators(net.chain, net.height, validators), held, "diversity", 20, 0);
+  votes.readSnapshot.mockRejectedValue(new NodeUnavailable("no relay answered"));
+  loadWallets([{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt, selection: keepSelection(selection) }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt }]);
+}
+
+test("while a keystore removal waits the deletion cannot be left: the sidebar and top bar are inert, and navigation, Add wallet, Switch profile and the vote warning do nothing", async () => {
+  await loadFailingVoteCheck();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  const finish = holdKeystoreRemovals();
+  await openWalletPage("Tracked");
+  await screen.findByRole("button", { name: "Review a new selection" });
+  await deleteFromPage();
+  await removalStarted();
+  expect(document.querySelector("#wallet-navigation")?.hasAttribute("inert")).toBe(true);
+  expect(document.querySelector(".topbar")?.hasAttribute("inert")).toBe(true);
+  // jsdom does not enforce inert: each control is pressed, and each leaves the deletion on screen.
+  fireEvent.click(screen.getByRole("button", { name: "Review a new selection" }));
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Overview" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(within(document.querySelector<HTMLElement>(".wallet-popover")!).getByRole("button", { name: /Add wallet/ }));
+  if (!document.querySelector(".wallet-popover")) fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(within(document.querySelector<HTMLElement>(".wallet-popover")!).getByRole("button", { name: /Switch profile/ }));
+  expect(screen.getByRole("heading", { name: "Delete this wallet", level: 1 })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Deleting…" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /^Track an address/ })).toBeNull();
+  finish();
+  expect(await screen.findByText("Wallet deleted.")).toBeTruthy();
+  expect(screen.getByText("Test profile", { selector: ".breadcrumb span" })).toBeTruthy();
+  expect(document.querySelector(".topbar")?.hasAttribute("inert")).toBe(false);
+});
+
+test("the auto-lock period passing while a keystore removal waits leaves the deletion and its outcome on screen", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    loadWallets(heldAndTracked());
+    mocks.open.mockReturnValue(new Promise(() => {}));
+    const finish = holdKeystoreRemovals();
+    await openWalletPage("Tracked");
+    openNewWallet(net, "held", Mnemonic.generate(), { index: 0 });
+    window.dispatchEvent(new Event("pointerdown"));
+    await deleteFromPage();
+    await removalStarted();
+    await vi.advanceTimersByTimeAsync(lockMs(5) + 1000);
+    expect(screen.getByRole("button", { name: "Deleting…" })).toBeTruthy();
+    expect(screen.queryByText("Wallet keys locked after inactivity")).toBeNull();
+    finish();
+    expect(await screen.findByText("Wallet deleted.")).toBeTruthy();
+  } finally { vi.useRealTimers(); }
+});
+
+/** A flow beside the app that asks the inactivity lock to keep or close its screen (onLock.ts). */
+function Asking({ ask }: { ask: "keep" | "close" | null }) {
+  useOnLock(ask);
+  return null;
+}
+
+test.each(["keep", "close"] as const)("a deletion is refused while a flow asks the lock to %s its screen, when it opens and when it starts", async ask => {
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const { rerender } = render(<><App /><Asking ask={ask} /></>);
+  await showWalletPage("Watched");
+  fireEvent.click(screen.getByRole("button", { name: "Delete this wallet" }));
+  expect(await screen.findByText(REFUSE)).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Delete this wallet", level: 1 })).toBeNull();
+  // Opened while nothing asks, and asked once the flow is open: the deletion itself refuses.
+  rerender(<><App /><Asking ask={null} /></>);
+  fireEvent.click(screen.getByRole("button", { name: "Delete this wallet" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
+  rerender(<><App /><Asking ask={ask} /></>);
+  fireEvent.click(await deleteButton());
+  expect((await screen.findByRole("alert")).textContent).toBe(REFUSE);
+  expect(stores.remove).not.toHaveBeenCalled();
+  expect(mocks.save.mock.calls.some(([state]) => state.userProfiles[0].wallets.length === 0)).toBe(false);
+});
+
+test("a deleted wallet leaves the read data at once: Overview's picker no longer lists it before the next read", async () => {
+  loadWallets(heldAndTracked());
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByText(/^Read at block/);
+  const picker = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: /^Showing All wallets/ }));
+    return within(screen.getByRole("group", { name: "Wallets" })).getAllByRole("button").map(button => button.querySelector("strong")?.textContent);
+  };
+  expect(await picker()).toEqual(["All wallets", "Main", "Tracked"]);
+  // Every later read waits, so only the deletion itself changes what the pages show.
+  vi.spyOn(net, "refresh").mockReturnValue(new Promise(() => {}));
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
+  await deleteFromPage();
+  await screen.findByText("Wallet deleted.");
+  fireEvent.click(screen.getByRole("button", { name: /Done/ }));
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Overview" }));
+  expect(await picker()).toEqual(["All wallets", "Tracked"]);
+});
+
+test("a Pin of a new identity pressed while a keystore removal waits is dropped, and the old identity stays pinned", async () => {
+  const pinned = "00".repeat(32);
+  const [address] = recordedAddresses();
+  loadWallets([{ id: "wallet", name: "Watched", kind: "watch", address, createdAt }], [], { ...defaultNetwork, nethash: pinned });
+  mocks.open.mockRejectedValue(new NetworkMismatch(`another network: network hash ${net.chain.nethash}, expected ${pinned}`, { reason: "nethash", expected: pinned, actual: net.chain.nethash }));
+  const finish = holdKeystoreRemovals();
+  await openWalletPage("Watched");
+  await screen.findByRole("button", { name: "Review the new identity" });
+  await deleteFromPage();
+  await removalStarted();
+  fireEvent.click(screen.getByRole("button", { name: "Review the new identity" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Pin the new identity" }));
+  // Pin's Retry reconnects, and the node is refused again.
+  await vi.waitFor(() => expect(mocks.open).toHaveBeenCalledTimes(2));
+  finish();
+  await screen.findByText("Wallet deleted.");
+  expect(mocks.save.mock.calls.length).toBeGreaterThan(0);
+  expect(mocks.save.mock.calls.filter(([state]) => state.userProfiles[0].network.nethash !== pinned)).toEqual([]);
+  expect(await screen.findByRole("button", { name: "Review the new identity" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Pin the new identity" })).toBeNull();
+});
+
+test("a contact with the deleted wallet's address stays in every later save", async () => {
+  const [address] = recordedAddresses();
+  const contact = { id: "friend", name: "Friend", address, note: "" };
+  loadWallets([{ id: "wallet", name: "Watched", kind: "watch", address, createdAt }], [contact]);
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openWalletPage("Watched");
+  const saves = mocks.save.mock.calls.length;
+  await deleteFromPage();
+  await screen.findByText("Wallet deleted.");
+  const later = mocks.save.mock.calls.slice(saves).map(([state]) => state.userProfiles[0]);
+  expect(later.length).toBeGreaterThan(0);
+  for (const profile of later) expect(profile.contacts).toEqual([contact]);
+  expect(later.at(-1).wallets).toEqual([]);
+});
+
+test("the confirmation of a phrase wallet whose words this device can show offers Show recovery phrase, which opens its reveal", async () => {
+  const [held, other] = recordedAddresses();
+  loadWallets([{ id: "main", name: "Main", kind: "phrase", address: held, index: 0, createdAt }, { id: "spare", name: "Spare", kind: "phrase", address: other, index: 0, createdAt }]);
+  stores.load.mockImplementation(async (_profile: string, walletId: string) => walletId === "main" ? "keystore text" : null);
+  persist.on = true;
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openWalletPage("Spare");
+  fireEvent.click(screen.getByRole("button", { name: "Delete this wallet" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
+  await screen.findByText("Delete Spare now? This cannot be undone.");
+  await vi.waitFor(() => expect(stores.load).toHaveBeenCalledWith("profile", "spare"));
+  expect(screen.queryByRole("button", { name: "Show recovery phrase" })).toBeNull();
+  fireEvent.click(flowCancel());
+  fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Delete this wallet" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
+  expect(await screen.findByText("Not sure you wrote it down? Cancel, then show its words with its password from the wallet's page or its line in Settings.")).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "Show recovery phrase" }));
+  expect(await screen.findByLabelText(/^Password of Main/)).toBeTruthy();
+  expect(stores.remove).not.toHaveBeenCalled();
+});
+
+/** Opens Watched's Delete this wallet up to its danger button, holds a key whose release throws when `fails`, and confirms. */
+async function deleteWithHeldKey(fails: boolean) {
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openWalletPage("Watched");
+  fireEvent.click(screen.getByRole("button", { name: "Delete this wallet" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
+  const confirm = await deleteButton();
+  const held = openNewWallet(net, "held", Mnemonic.generate(), { index: 0 });
+  const failure = new Error("the key could not be wiped");
+  const release = vi.spyOn(held, "release");
+  if (fails) release.mockImplementation(() => { throw failure; });
+  // Fake timers catch the release error that keys.ts throws again on a task of its own.
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(confirm);
+    expect(anyOpen()).toBe(false);
+    if (fails) expect(() => vi.advanceTimersByTime(0)).toThrow(failure);
+    else vi.advanceTimersByTime(0);
+  } finally { vi.useRealTimers(); release.mockRestore(); held.release(); }
+  await screen.findByText("Wallet deleted.");
+  expect(stores.remove.mock.calls).toEqual([["profile", "wallet"]]);
+}
+
+test("a key that cannot be released does not stop Delete this wallet, and the holder is told once to restart", async () => {
+  await deleteWithHeldKey(true);
+  const notices = screen.getAllByText(NOT_RELEASED);
+  expect(notices).toHaveLength(1);
+  expect(notices[0].closest("[role=alert]")).not.toBeNull();
+});
+
+test("Delete this wallet with every key released says nothing about a restart", async () => {
+  await deleteWithHeldKey(false);
+  expect(screen.queryByText(NOT_RELEASED)).toBeNull();
 });

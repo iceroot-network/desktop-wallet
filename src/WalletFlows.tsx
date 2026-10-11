@@ -16,7 +16,7 @@ export type SetupStep = "choose" | "create" | "watch" | "import";
 export type WalletAction =
   | { kind: "setup"; initial: SetupStep }
   | { kind: "contact"; contact?: Contact }
-  | { kind: "renameWallet" | "removeWallet"; wallet: WalletReference }
+  | { kind: "renameWallet"; wallet: WalletReference }
   | { kind: "removeContact"; contact: Contact }
   | { kind: "reset" };
 export type WalletChange =
@@ -31,7 +31,7 @@ export type WalletChange =
   | { kind: "renameWallet"; id: string; name: string }
   /** A wallet's alert rule, or none with null (alerts.ts). */
   | { kind: "setAlerts"; id: string; alerts: AlertRule | null }
-  | { kind: "removeWallet" | "removeContact"; id: string }
+  | { kind: "removeContact"; id: string }
   | { kind: "reset" };
 
 /** A wallet action that no case of `save` handles; the type check proves there is none. */
@@ -65,7 +65,8 @@ function NewPhraseWords({ words, onReveal }: { words: readonly string[]; onRevea
 }
 
 /**
- * Adding a wallet (create, import or watch), contacts, renames and removals.
+ * Adding a wallet (create, import or watch), contacts, renames, contact removals and clearing all
+ * data. Deleting a wallet has its own flow (DeleteWalletFlows.tsx).
  *
  * Create and import derive the key with keys.ts, keep it open for the session, and save only the
  * address, its public key, its index and, above index 0, the phrase's first address: the phrase
@@ -99,9 +100,9 @@ export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network
   // Creating or importing holds a recovery phrase until the wallet is saved: the inactivity lock
   // closes the flow, which drops it (onLock.ts).
   useOnLock(isSetup && !completed && (mode === "create" || mode === "import") ? "close" : null);
-  const title = isSetup ? "Add a wallet" : isContact ? (action.contact ? "Edit contact" : "Add contact") : isRename ? "Rename wallet" : action.kind === "removeWallet" ? "Remove wallet" : action.kind === "removeContact" ? "Remove contact" : "Clear local data";
-  const selectedName = action.kind === "removeWallet" ? action.wallet.name : action.kind === "removeContact" ? action.contact.name : "All profiles";
-  const resultTitle = isSetup ? (mode === "watch" ? "Address saved." : "Wallet ready.") : isContact ? "Contact saved." : isRename ? "Wallet renamed." : action.kind === "removeWallet" ? "Wallet removed." : "Contact removed.";
+  const title = isSetup ? "Add a wallet" : isContact ? (action.contact ? "Edit contact" : "Add contact") : isRename ? "Rename wallet" : action.kind === "removeContact" ? "Remove contact" : "Clear local data";
+  const selectedName = action.kind === "removeContact" ? action.contact.name : "All profiles";
+  const resultTitle = isSetup ? (mode === "watch" ? "Address saved." : "Wallet ready.") : isContact ? "Contact saved." : isRename ? "Wallet renamed." : "Contact removed.";
   const steps = isSetup ? [
     { id: "type", title: "Wallet type", summary: mode === "create" ? "Create a wallet" : mode === "watch" ? "Track an address" : mode === "import" ? "Import a wallet" : "Choose how to begin" },
     { id: "details", title: "Details", summary: name || "Name your wallet" },
@@ -160,7 +161,6 @@ export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network
           if (!name.trim()) return;
           change = { kind: "renameWallet", id: action.wallet.id, name: name.trim() };
           break;
-        case "removeWallet": change = { kind: "removeWallet", id: action.wallet.id }; break;
         case "removeContact": change = { kind: "removeContact", id: action.contact.id }; break;
         case "reset": change = { kind: "reset" }; break;
         default: throw unhandledAction(action);
@@ -176,9 +176,7 @@ export function WalletActionFlow({ action, onSave, onExit, net }: { net: Network
   }
 
   const importProblem = mode === "import" && phrase.trim() ? phraseProblem(phrase) : null;
-  const removalNote = action.kind === "removeWallet"
-    ? action.wallet.kind === "phrase" ? "Its name and address are removed from this profile and its key is released. The funds stay on the network; only its recovery phrase can open it again." : "The wallet's name and address are removed from this profile."
-    : "This contact and its address note will be removed from this profile.";
+  const removalNote = "This contact and its address note will be removed from this profile.";
   return <Flow title={title} steps={steps} current={step} onStep={busy || completed ? undefined : next => { setStep(next); setError(""); }} onExit={busy ? undefined : onExit} outcome={completed ? "success" : undefined}>
     {completed ? <div className="flow-result" role="status"><span className="flow-result-icon"><Check size={32} /></span><h3>{resultTitle}</h3><p>{destructive ? `${selectedName} was removed from this profile.` : isSetup ? (mode === "watch" ? "The address is saved. It can be read, never signed for." : "The wallet is open for this session. Next time, enter its recovery phrase when you sign.") : "Your changes are saved on this device."}</p><div className="flow-actions"><button className="button button-primary" onClick={onExit}>Done <ArrowRight size={16} /></button></div></div> : isSetup && step === 0 ? <div className="setup-options flow-options">
       {!net && <p className="flow-note setup-offline" role="status"><WifiOff size={15} /> Connect to the network to add a wallet. Its address is made for the network it is saved on.</p>}

@@ -87,6 +87,16 @@ function anotherChain(pinned: string): NetworkMismatch {
   return new NetworkMismatch(`another network: network hash ${net.chain.nethash}, expected ${pinned}`, { reason: "nethash", expected: pinned, actual: net.chain.nethash });
 }
 
+/** The danger button of Delete this wallet's confirmation. */
+const deleteButton = async () => (await screen.findAllByRole("button", { name: "Delete this wallet" })).find(button => button.classList.contains("button-danger"))!;
+
+/** On a wallet's page: Delete this wallet, Continue past its review, then the confirmation's danger button. */
+async function deleteFromPage() {
+  fireEvent.click(await screen.findByRole("button", { name: "Delete this wallet" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
+  fireEvent.click(await deleteButton());
+}
+
 test("a node that does not answer shows Not connected without a Retry, never a balance, and the wallet connects by itself once it answers", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
@@ -870,7 +880,7 @@ test("a tracked address alone shows Send and Receive nowhere: overview, wallet b
 
   fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
   fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
-  await screen.findByRole("button", { name: "Remove wallet" });
+  await screen.findByRole("button", { name: "Delete this wallet" });
   expect(screen.queryAllByRole("button", { name: /^(Send|Receive)$/ })).toEqual([]);
   cleanup();
 
@@ -1354,9 +1364,8 @@ test("removing a wallet takes its kept-selection warnings off the banner, and le
 
   fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
   fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
-  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
-  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
-  await screen.findByText("Wallet removed.");
+  await deleteFromPage();
+  await screen.findByText("Wallet deleted.");
   // Before the next connection: Main's warnings are gone, and Savings, which can sign, keeps its own.
   expect(banner().queryAllByText(/^Main: /)).toEqual([]);
   expect(banner().getAllByText(/^Savings: /).length).toBeGreaterThan(0);
@@ -1376,9 +1385,8 @@ test("a removed wallet's kept-selection warnings stay off the banner when the ch
 
   fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
   fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
-  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
-  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
-  await screen.findByText("Wallet removed.");
+  await deleteFromPage();
+  await screen.findByText("Wallet deleted.");
   expect(screen.queryByText("Your vote has not changed.")).toBeNull();
 
   await act(async () => answer(later));
@@ -1400,9 +1408,8 @@ test("the kept-selection warning offers no new selection once the profile holds 
 
   fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
   fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
-  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
-  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
-  await screen.findByText("Wallet removed.");
+  await deleteFromPage();
+  await screen.findByText("Wallet deleted.");
   expect(within(screen.getByRole("navigation", { name: "Main navigation" })).queryByRole("button", { name: "Voting" })).toBeNull();
   const banner = within(screen.getByText("Your vote has not changed.").closest<HTMLElement>("[role=note]")!);
   expect(banner.queryByRole("button", { name: "Review a new selection" })).toBeNull();
@@ -2139,8 +2146,7 @@ test("removing a profile's last wallet does not bring the reminder", async () =>
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
     fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
     fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
-    fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
-    fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+    await deleteFromPage();
     fireEvent.click(await screen.findByRole("button", { name: /Done/ }));
     await vi.advanceTimersByTimeAsync(3000);
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -2230,10 +2236,8 @@ test("removing a wallet removes its keystore before the metadata that names it",
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
   fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
-  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
-  const confirm = (await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!;
-  fireEvent.click(confirm);
-  await screen.findByText("Wallet removed.");
+  await deleteFromPage();
+  await screen.findByText("Wallet deleted.");
   expect(stores.remove).toHaveBeenCalledWith("profile", "wallet");
   expect(stores.remove.mock.invocationCallOrder[0]).toBeLessThan(saveOrder(state => state.userProfiles[0].wallets.length === 0));
 });
@@ -2248,8 +2252,7 @@ test("an identity pinned while another change is being saved is stored with that
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
   fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
-  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
-  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+  await deleteFromPage();
   await vi.waitFor(() => expect(finishRemoval).toBeDefined());
   const removal = mocks.save.mock.calls.length - 1;
 
@@ -2258,7 +2261,7 @@ test("an identity pinned while another change is being saved is stored with that
   await new Promise(resolve => setTimeout(resolve, 0));
   finishRemoval!();
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-  await screen.findByText("Wallet removed.");
+  await screen.findByText("Wallet deleted.");
   const later = mocks.save.mock.calls.slice(removal + 1).map(([state]) => state.userProfiles[0]);
   expect(later).toContainEqual(expect.objectContaining({ network: { ...defaultNetwork, nethash: net.chain.nethash } }));
   // No save after the removal brings the removed wallet back.
@@ -2334,15 +2337,14 @@ test("a wallet removal whose keystore is removed while the identity is pinned ke
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
   fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
-  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
-  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+  await deleteFromPage();
   await vi.waitFor(() => expect(finishKeystore).toBeDefined());
 
   // The identity is pinned and saved before the removal's own save.
   answer();
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   finishKeystore!();
-  await screen.findByText("Wallet removed.");
+  await screen.findByText("Wallet deleted.");
   const later = savesFromPin(net.chain.nethash);
   expect(later).toContainEqual(expect.objectContaining({ wallets: [] }));
   expect(later.filter(profile => profile.network.nethash !== net.chain.nethash)).toEqual([]);
@@ -2390,13 +2392,12 @@ test("a keystore that cannot be removed leaves the wallet and its metadata in pl
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
   fireEvent.click((await screen.findByText("Main wallet", { selector: ".wallet-card strong" })).closest("button")!);
-  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
-  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+  await deleteFromPage();
   // The removal has run its course once its failure is shown; only then can no save have followed.
   await screen.findByText("The keystore file is in use.");
   expect(stores.remove).toHaveBeenCalledExactlyOnceWith("profile", "wallet");
   expect(mocks.save.mock.calls.some(([state]) => state.userProfiles[0].wallets.length === 0)).toBe(false);
-  expect(screen.queryByText("Wallet removed.")).toBeNull();
+  expect(screen.queryByText("Wallet deleted.")).toBeNull();
   fireEvent.click(screen.getAllByRole("button", { name: "Cancel" }).find(button => button.closest(".flow-actions"))!);
   expect(await screen.findByText("Main wallet", { selector: ".wallet-card strong" })).toBeTruthy();
 });
@@ -2413,8 +2414,7 @@ test("a wallet whose keystore went but whose metadata could not be saved is said
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
   fireEvent.click((await screen.findByText("Main wallet", { selector: ".wallet-card strong" })).closest("button")!);
-  fireEvent.click(await screen.findByRole("button", { name: "Remove wallet" }));
-  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+  await deleteFromPage();
 
   const alert = await screen.findByText(/could not be saved/);
   expect(stores.remove).toHaveBeenCalledExactlyOnceWith("profile", "wallet");
@@ -2668,7 +2668,7 @@ async function openWalletPage(name = "Main") {
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
   fireEvent.click((await screen.findByText(name, { selector: ".wallet-card strong" })).closest("button")!);
-  await screen.findByRole("button", { name: "Remove wallet" });
+  await screen.findByRole("button", { name: "Delete this wallet" });
 }
 
 /** Every word of a recovery phrase on the page, in every pane, hidden ones included. */
@@ -3024,7 +3024,7 @@ test("the Wallets section shows no address or balance, in privacy mode or not", 
     // Control: the same checks find Main's address and balance, or their masks, on its page.
     fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
     fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
-    const band = (await screen.findByRole("button", { name: "Remove wallet" })).closest(".wallet-detail-band")!;
+    const band = (await screen.findByRole("button", { name: "Delete this wallet" })).closest(".wallet-detail-band")!;
     await vi.waitFor(() => expect(band.textContent).toContain(hideBalances ? "••••" : formatAmount(net, 0n)));
     expect(band.textContent).toContain(hideBalances ? "••••••••••••" : addresses[0]);
     cleanup();
@@ -3188,13 +3188,26 @@ async function renameTo(name: string) {
   return within(await screen.findByRole("region", { name: "Wallets" }));
 }
 
-/** Confirms the open removal flow and returns to Settings with Done. */
-async function confirmRemoval() {
-  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
-  await screen.findByText("Wallet removed.");
+/** On Delete this wallet's confirmation: confirms, and returns to Settings with Done. */
+async function finishDeletion() {
+  fireEvent.click(await deleteButton());
+  await screen.findByText("Wallet deleted.");
   fireEvent.click(screen.getByRole("button", { name: /Done/ }));
   return within(await screen.findByRole("region", { name: "Wallets" }));
 }
+
+/** On the open Delete this wallet: Continue past its review, confirm, and return to Settings with Done. */
+async function confirmDeletion() {
+  fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
+  return finishDeletion();
+}
+
+/** What a line's Delete wallet says it does, by the line's wallet. */
+const DELETE_LINE = {
+  phrase: "Shows what is deleted and asks to confirm, then deletes it from this profile and any copy of its recovery phrase kept on this device. Every open wallet key is locked. The funds stay on the network; only its recovery phrase opens it again.",
+  address: "Shows what is deleted and asks to confirm, then deletes it from this profile. Every open wallet key is locked. The funds stay on the network; its recovery phrase opens it again.",
+  watch: "Shows what is deleted and asks to confirm, then deletes this tracked wallet from this profile. Every open wallet key is locked.",
+};
 
 test("Rename on a line renames that wallet only, the one in use or not, nested ones included, and returns to Settings", async () => {
   loadSettingsProfile([mainNested()]);
@@ -3213,59 +3226,62 @@ test("Rename on a line renames that wallet only, the one in use or not, nested o
   expect(list.getByRole("heading", { level: 4, name: "Second address" })).toBeTruthy();
 });
 
-test("Remove on a tracked line confirms first, removes that address and its keystore entry, and returns to Settings", async () => {
+test("Delete wallet on a tracked line opens Delete this wallet, deletes that wallet and its keystore entry once confirmed, and returns to Settings", async () => {
   loadSettingsProfile();
   mocks.open.mockReturnValue(new Promise(() => {}));
   let list = await openSettings();
-  const remove = list.getByRole("button", { name: "Remove, Watched", description: "Asks to confirm, then removes its name and address from this profile." });
+  const remove = list.getByRole("button", { name: "Delete wallet, Watched", description: DELETE_LINE.watch });
   expect(remove.querySelector("svg")?.classList.contains("lucide-trash-2")).toBe(true);
   fireEvent.click(remove);
-  expect(await screen.findByText("Remove Watched?")).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Delete this wallet", level: 1 })).toBeTruthy();
+  expect(screen.getByText("Watched", { selector: "dd strong" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+  expect(await screen.findByText("Delete Watched now? This cannot be undone.")).toBeTruthy();
   expect(stores.remove).not.toHaveBeenCalled();
-  list = await confirmRemoval();
+  list = await finishDeletion();
   expect(stores.remove.mock.calls).toEqual([["profile", "watched"]]);
   expect(list.queryByRole("heading", { name: /^Watched/ })).toBeNull();
   expect(lastSavedWallets()).toEqual([["main", "Main"], ["spare", "Spare"]]);
 });
 
-test("Remove on a nested line removes that address only, and removing the line in use moves it to the first wallet left", async () => {
+test("Delete wallet on a nested line deletes that address only, and deleting the line in use moves it to the first wallet left", async () => {
   loadSettingsProfile([mainNested()]);
   mocks.open.mockReturnValue(new Promise(() => {}));
   let list = await openSettings();
-  expect(list.getByRole("button", { name: "Remove, Main 1", description: "Asks to confirm, then removes this address from this profile. The funds stay on the network; its recovery phrase opens it again." })).toBeTruthy();
-  expect(list.getByRole("button", { name: "Remove, Main", description: "Asks to confirm, then removes it from this profile and deletes any copy of its recovery phrase kept on this device. The funds stay on the network; only its recovery phrase opens it again." })).toBeTruthy();
-  fireEvent.click(list.getByRole("button", { name: "Remove, Main 1" }));
-  list = await confirmRemoval();
+  expect(list.getByRole("button", { name: "Delete wallet, Main 1", description: DELETE_LINE.address })).toBeTruthy();
+  expect(list.getByRole("button", { name: "Delete wallet, Main", description: DELETE_LINE.phrase })).toBeTruthy();
+  fireEvent.click(list.getByRole("button", { name: "Delete wallet, Main 1" }));
+  list = await confirmDeletion();
   expect(stores.remove.mock.calls).toEqual([["profile", "main-1"]]);
   expect(lastSavedWallets()).toEqual([["main", "Main"], ["spare", "Spare"], ["watched", "Watched"]]);
 
-  // Spare in use, second of Main, Spare and Watched: its removal moves the status to Main, not Watched.
+  // Spare in use, second of Main, Spare and Watched: its deletion moves the status to Main, not Watched.
   fireEvent.click(list.getByRole("button", { name: "Use, Spare" }));
   await vi.waitFor(() => expect(savedSelection("spare")).toBe(true));
-  fireEvent.click(list.getByRole("button", { name: "Remove, Spare" }));
-  list = await confirmRemoval();
+  fireEvent.click(list.getByRole("button", { name: "Delete wallet, Spare" }));
+  list = await confirmDeletion();
   expect(list.getByRole("heading", { level: 3, name: "Main, In use" })).toBeTruthy();
   expect(list.getByRole("button", { name: "Track, Watched" })).toBeTruthy();
 });
 
-test("Remove on a line removes that line's wallet when two wallets share its name", async () => {
+test("Delete wallet on a line deletes that line's wallet when two wallets share its name", async () => {
   loadSettingsProfile([{ id: "twin", name: "Main", kind: "phrase", ...keyOf(Mnemonic.generate(), 0), index: 0, createdAt: "2026-01-01" }]);
   mocks.open.mockReturnValue(new Promise(() => {}));
   let list = await openSettings();
-  const removes = list.getAllByRole("button", { name: "Remove, Main" });
+  const removes = list.getAllByRole("button", { name: "Delete wallet, Main" });
   expect(removes).toHaveLength(2);
   fireEvent.click(removes[1]);
-  list = await confirmRemoval();
+  list = await confirmDeletion();
   expect(stores.remove.mock.calls).toEqual([["profile", "twin"]]);
   expect(lastSavedWallets()).toEqual([["main", "Main"], ["spare", "Spare"], ["watched", "Watched"]]);
 });
 
-test("removing a phrase's index-0 wallet removes only its own keystore, and its other address then leads its own line", async () => {
+test("deleting a phrase's index-0 wallet removes only its own keystore, and its other address then leads its own line", async () => {
   loadSettingsProfile([mainNested()]);
   mocks.open.mockReturnValue(new Promise(() => {}));
   let list = await openSettings();
-  fireEvent.click(list.getByRole("button", { name: "Remove, Main" }));
-  list = await confirmRemoval();
+  fireEvent.click(list.getByRole("button", { name: "Delete wallet, Main" }));
+  list = await confirmDeletion();
   expect(stores.remove.mock.calls).toEqual([["profile", "main"]]);
   const line = list.getByRole("heading", { level: 3, name: /^Main 1/ }).closest<HTMLElement>(".settings-wallets-line")!;
   expect(within(line).getByText("Address index 1")).toBeTruthy();
@@ -3289,18 +3305,19 @@ test("after a line's rename, focus returns to that line's heading, a nested line
   await vi.waitFor(() => expect(document.activeElement).toBe(list.getByRole("heading", { level: 4, name: "Second address" })));
 });
 
-test("after a line's removal, focus goes to the Wallets heading, and to the page heading once no wallet is left", async () => {
+test("after a line's deletion, focus goes to the Wallets heading, and to the page heading once no wallet is left", async () => {
   mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "main",
     wallets: [{ id: "main", name: "Main", kind: "phrase", ...keyOf(mainPhrase(), 0), index: 0, createdAt: "2026-01-01" }, mainNested()], contacts: [] }] });
   mocks.open.mockReturnValue(new Promise(() => {}));
   let list = await openSettings();
   // The phrase's index-0 wallet, with its other address left.
-  fireEvent.click(list.getByRole("button", { name: "Remove, Main" }));
-  list = await confirmRemoval();
+  fireEvent.click(list.getByRole("button", { name: "Delete wallet, Main" }));
+  list = await confirmDeletion();
   await vi.waitFor(() => expect(document.activeElement).toBe(list.getByRole("heading", { level: 2, name: "Wallets" })));
   // The last wallet: no section is left, and the page heading takes focus, not the page itself.
-  fireEvent.click(list.getByRole("button", { name: "Remove, Main 1" }));
-  fireEvent.click((await screen.findAllByRole("button", { name: "Remove wallet" })).find(button => button.classList.contains("button-danger"))!);
+  fireEvent.click(list.getByRole("button", { name: "Delete wallet, Main 1" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
+  fireEvent.click(await deleteButton());
   fireEvent.click(await screen.findByRole("button", { name: /Done/ }));
   const heading = await screen.findByRole("heading", { level: 1, name: "Settings" });
   expect(screen.queryByRole("region", { name: "Wallets" })).toBeNull();

@@ -324,3 +324,23 @@ test("the toast wraps a long alert instead of overflowing", async () => {
   act(() => newestReader().handlers.onAlerts([incoming(1)]));
   expect(declared(loadSheet("styles.css"), document.querySelector(".toast")!, "overflow-wrap")).toContain("anywhere");
 });
+
+test("deleting a wallet takes its listed alerts off the Notifications page at once, and its review says its alerts stop", async () => {
+  const [, address] = recordedAddresses();
+  loadProfile([{ ...tracked(), alerts: RULE }, { id: "second", name: "Second", kind: "watch", address, createdAt: "2026-01-01", alerts: RULE }]);
+  await openNotifications();
+  const second = `8 dRT from ${SENDER} to Second ${address}`;
+  act(() => newestReader().handlers.onAlerts([incoming(1), { ...incoming(8), key: "t8:second", walletId: "second", to: [address] }]));
+  expect(entries()).toEqual([`Received${second}`, `Received${words(1)}`]);
+
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Delete this wallet" }));
+  expect(await screen.findByText("Its alerts stop, and its notification settings are deleted with it.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+  fireEvent.click((await screen.findAllByRole("button", { name: "Delete this wallet" })).find(button => button.classList.contains("button-danger"))!);
+  fireEvent.click(await screen.findByRole("button", { name: /Done/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+  await screen.findByRole("heading", { name: "Notifications", level: 1 });
+  expect(entries()).toEqual([`Received${second}`]);
+});

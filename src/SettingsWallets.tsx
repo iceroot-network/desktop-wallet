@@ -6,20 +6,23 @@ import type { WalletReference } from "./storage";
 import "./settings-wallets.css";
 
 /**
- * What Remove does, by the kind of wallet it removes. Removal also deletes the wallet's own keystore
- * (App.tsx, `applyWalletChange`), which only a recovery-phrase wallet at index 0 can have.
+ * What Delete wallet does, by the kind of wallet it deletes. It opens Delete this wallet, which
+ * locks every open key and deletes the wallet's own keystore before the metadata that names it
+ * (`deleteWalletsNow` in App.tsx, walletDeletion.ts); only a recovery-phrase wallet at index 0 can
+ * have a keystore. No description says that the address leaves: another wallet, a contact or
+ * another profile may hold it.
  */
-const REMOVE_DESCRIPTION: Record<WalletReference["kind"], string> = {
-  phrase: "Asks to confirm, then removes it from this profile and deletes any copy of its recovery phrase kept on this device. The funds stay on the network; only its recovery phrase opens it again.",
-  watch: "Asks to confirm, then removes its name and address from this profile.",
+const DELETE_DESCRIPTION: Record<WalletReference["kind"], string> = {
+  phrase: "Shows what is deleted and asks to confirm, then deletes it from this profile and any copy of its recovery phrase kept on this device. Every open wallet key is locked. The funds stay on the network; only its recovery phrase opens it again.",
+  watch: "Shows what is deleted and asks to confirm, then deletes this tracked wallet from this profile. Every open wallet key is locked.",
 };
 
 /**
- * What Remove does on a recovery-phrase wallet above address index 0. A keystore is saved only when a
- * profile's first wallet is created, at index 0 (App.tsx, `finishWalletSetup`): removing an address
- * above it deletes no stored recovery phrase, so this description names none.
+ * What Delete wallet does on a recovery-phrase wallet above address index 0. A keystore is saved
+ * only when a profile's first wallet is created, at index 0 (App.tsx, `finishWalletSetup`):
+ * deleting an address above it deletes no stored recovery phrase, so this description names none.
  */
-const REMOVE_ADDRESS_DESCRIPTION = "Asks to confirm, then removes this address from this profile. The funds stay on the network; its recovery phrase opens it again.";
+const DELETE_ADDRESS_DESCRIPTION = "Shows what is deleted and asks to confirm, then deletes it from this profile. Every open wallet key is locked. The funds stay on the network; its recovery phrase opens it again.";
 
 /** How each kind of wallet reference is labelled. */
 export const KIND_LABEL: Record<WalletReference["kind"], string> = { phrase: "Wallet", watch: "Tracked" };
@@ -77,7 +80,7 @@ export type SettingsWalletsProps = {
   readonly onSend: (id: string) => void;
   /** Opens the rename of this wallet. */
   readonly onRename: (wallet: WalletReference) => void;
-  /** Opens the removal of this wallet, which asks to confirm. */
+  /** Opens Delete this wallet for this wallet, which shows what is deleted and asks to confirm. */
   readonly onRemove: (wallet: WalletReference) => void;
   /**
    * The wallet whose line opened the flow that just closed, or null: its heading takes focus, or
@@ -107,7 +110,7 @@ type LineActions = Omit<SettingsWalletsProps, "wallets"> & {
  * recovery-phrase wallet not in use offers Use, and a tracked address Track. A recovery-phrase
  * wallet then offers Receive and Send, as `readIds` and `sendable` allow, and Recovery phrase when
  * `offered` holds its own id; a recovery-phrase wallet and a tracked address offer Rename; every
- * line ends with Remove. Every button acts on this line's wallet, and none shows an address. When
+ * line ends with Delete wallet. Every button acts on this line's wallet, and none shows an address. When
  * Receive or Send goes while it holds focus, as `readIds` and `sendable` change, the line's heading
  * takes focus.
  */
@@ -155,8 +158,8 @@ function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4
         description="Asks for this wallet's password, then shows its words on this screen only. If this device cannot read its stored copy, it says so instead." onClick={() => actions.onShowPhrase(wallet)} />}
       <DescribedButton label="Rename" name={`Rename, ${wallet.name}`} icon={Tag}
         description="Gives it another name in this profile. Nothing else changes." onClick={() => actions.onRename(wallet)} />
-      <DescribedButton label="Remove" name={`Remove, ${wallet.name}`} icon={Trash2} className="button button-ghost danger-text"
-        description={wallet.kind === "phrase" && indexOf(wallet) > 0 ? REMOVE_ADDRESS_DESCRIPTION : REMOVE_DESCRIPTION[wallet.kind]} onClick={() => actions.onRemove(wallet)} />
+      <DescribedButton label="Delete wallet" name={`Delete wallet, ${wallet.name}`} icon={Trash2} className="button button-ghost danger-text"
+        description={wallet.kind === "phrase" && indexOf(wallet) > 0 ? DELETE_ADDRESS_DESCRIPTION : DELETE_DESCRIPTION[wallet.kind]} onClick={() => actions.onRemove(wallet)} />
     </ul>
   </div>;
 }

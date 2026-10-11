@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { deleteWallets, type DeletionSteps } from "./walletDeletion";
+import { deleteWallets, stillListed, type DeletionSteps } from "./walletDeletion";
 
 /** Steps that record what they do, in order; `fail` names the steps that reject, with what. */
 function recorded(fail: Partial<Record<string, unknown>> = {}, leftovers = false) {
@@ -87,4 +87,17 @@ test("a deletion that stopped at a failed save finishes when run again, since a 
   const again = recorded();
   expect(await deleteWallets([...outcome.unsaved, ...outcome.kept], again.steps)).toEqual({ deleted: ["a", "b"], unsaved: [], kept: [] });
   expect(again.log).toEqual(["release a,b", "keystore a", "save a", "keystore b", "save b"]);
+});
+
+/** Two profiles: the open one lists a and b, the other one c. */
+const LISTING = { userProfiles: [{ id: "open", wallets: [{ id: "a" }, { id: "b" }] }, { id: "other", wallets: [{ id: "c" }] }] };
+
+test("a deletion asks only for wallets the profile still lists, and at least one", () => {
+  expect(stillListed(LISTING, "open", ["a"])).toBe(true);
+  expect(stillListed(LISTING, "open", ["b", "a"])).toBe(true);
+  expect(stillListed(LISTING, "open", [])).toBe(false);
+  // A wallet of another profile, one no profile lists, and a profile that is gone.
+  expect(stillListed(LISTING, "open", ["a", "c"])).toBe(false);
+  expect(stillListed(LISTING, "open", ["gone"])).toBe(false);
+  expect(stillListed(LISTING, "missing", ["a"])).toBe(false);
 });

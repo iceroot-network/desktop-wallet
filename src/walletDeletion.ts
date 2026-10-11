@@ -33,6 +33,15 @@ export type DeletionOutcome = {
   readonly leftoverError?: { readonly reason: unknown };
 };
 
+/** The profiles of an app state, as far as a deletion reads them: their ids and their wallets' ids. */
+type Listing = { readonly userProfiles: readonly { readonly id: string; readonly wallets: readonly { readonly id: string }[] }[] };
+
+/** Whether every id is a wallet `profileId` lists in `state`, and there is at least one. */
+export function stillListed(state: Listing, profileId: string, walletIds: readonly string[]): boolean {
+  const listed = new Set(state.userProfiles.find(profile => profile.id === profileId)?.wallets.map(wallet => wallet.id));
+  return walletIds.length > 0 && walletIds.every(id => listed.has(id));
+}
+
 /** Deletes `walletIds` in list order through `steps`, and says what was and was not deleted. */
 export async function deleteWallets(walletIds: readonly string[], steps: DeletionSteps): Promise<DeletionOutcome> {
   steps.releaseKeys(walletIds);

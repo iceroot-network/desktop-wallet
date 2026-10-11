@@ -25,7 +25,7 @@ import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./W
 import { WalletGovernance } from "./GovernancePage";
 import { WalletVoting } from "./VotingPage";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, isNodeFailure, type NetworkSetting } from "./network";
-import { lockAll, releaseWallet, subscribeReleaseFailures } from "./keys";
+import { lockAll, subscribeReleaseFailures } from "./keys";
 import { removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
 import { usePhraseOffer } from "./phraseOffer";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
@@ -42,12 +42,13 @@ import { WalletActionFlow } from "./WalletFlows";
 import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
 import { AccountsPage, AddAddressFlow } from "./AccountsPage";
 import { ShowPhraseFlow } from "./ShowPhraseFlow";
-import type { PhraseGroup } from "./accounts";
+import { firstAddressOf, indexOf, type PhraseGroup } from "./accounts";
 import { KIND_LABEL, SettingsWallets, initials, type SettingsWalletsProps } from "./SettingsWallets";
 import { NotificationsPage } from "./NotificationsPage";
 import { TrackWalletFlow } from "./TrackWalletFlow";
 import { ClearSettingsFlow, type SettingReset } from "./ClearSettingsFlow";
-import { deleteWallets } from "./walletDeletion";
+import { deleteWallets, stillListed, type DeletionOutcome } from "./walletDeletion";
+import { DeleteWalletFlow } from "./DeleteWalletFlows";
 
 type Profile = WalletReference;
 type WalletView = {
@@ -63,7 +64,7 @@ function viewFor(profile: UserProfile | null, theme: AppState["theme"]): WalletV
 }
 
 /** A flow opened from a wallet's row in Settings, for that row's own wallet. */
-type RowFlow = { kind: "renameWallet" | "removeWallet"; wallet: WalletReference } | { kind: "showPhrase"; wallet: WalletReference };
+type RowFlow = { kind: "renameWallet" | "deleteWallet" | "showPhrase"; wallet: WalletReference };
 
 type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "voting" | "settings" | "connection" | "link" | "accounts" | "notifications";
 
@@ -210,6 +211,15 @@ export default function App() {
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const loadSucceeded = useRef(false);
   const skipInitialSave = useRef(true);
+  // From the moment a deletion starts until its outcome shows, updateState, navigate, openSetup and
+  // switchProfile return early, and the sidebar and top bar are inert, so its screen stays and says
+  // what was and was not deleted. The identity banner stays live: its Retry reconnects, and a
+  // connect may pin the identity on first contact meanwhile, while a Pin of a new identity goes
+  // through updateState and is dropped, so the old identity stays pinned. Every save is built from
+  // the newest state (persistState). Closing, reloading or ending the app is not stopped
+  // (walletDeletion.ts).
+  const [deleting, setDeleting] = useState(false);
+  const deletingNow = useRef(false);
 
   useEffect(() => {
     const query = window.matchMedia("(max-width: 800px)");
@@ -258,6 +268,9 @@ export default function App() {
   const selected = state.profiles.find(profile => profile.id === state.selectedWalletId) ?? state.profiles[0] ?? null;
   // Only a wallet from a recovery phrase signs; a tracked address is read, never signed for.
   const canSign = state.profiles.some(profile => profile.kind === "phrase");
+  // Whether this device offers to show the recovery phrase of the wallet being deleted, as the
+  // wallet's page and its line do (phraseOffer.ts).
+  const deletionOffer = usePhraseOffer(activeProfile?.id ?? "", action?.kind === "deleteWallet" ? [action.wallet] : []);
   // A profile that opens without a wallet is asked whether to add one, once a day on this device
   // and at most once while the app runs: a moment after it opens, never over an open flow, and not
   // once a setup flow was opened, which answers the question. Removing a profile's last wallet
@@ -283,7 +296,7 @@ export default function App() {
   const connection = useSyncExternalStore(connectionStore.subscribe, connectionStore.getSnapshot);
   const networkLabel = "Devnet";
   function updateState(updater: (current: WalletView) => WalletView) {
-    if (persisting) return;
+    if (persisting || deletingNow.current) return;
     if (!loadSucceeded.current || loadFailed || !activeProfileId) return;
     setAppState(current => {
       const profile = current.userProfiles.find(item => item.id === activeProfileId);
@@ -454,6 +467,9 @@ export default function App() {
   // meanwhile.
   const failedWallet = alertFailure && state.profiles.find(wallet => wallet.id === alertFailure.walletId);
   const alertError = alertFailure && failedWallet?.alerts ? readErrorText(alertFailure, failedWallet.name) : "";
+  // The page lists only the alerts of wallets the profile still holds, so a wallet's alerts leave
+  // with it.
+  const listedAlerts = shownAlerts.filter(alert => state.profiles.some(wallet => wallet.id === alert.walletId));
 
   /**
    * After a confirmed transaction: read again at once, never compute a balance locally. The read is
@@ -502,7 +518,7 @@ export default function App() {
     return kept.map(setting => DEVICE_RESETS[setting].label);
   }
   function closeLocalData() { setAction(null); setLocalDataFocus(true); }
-  function navigate(next: Page) { rowFlow.current = null; setRowFocus(null); setNavHint(null); setBackgroundPreview(null); setAction(null); setPage(next); setSidebarOpen(false); setWalletMenu(false); setNetworkMenu(false); }
+  function navigate(next: Page) { if (deletingNow.current) return; rowFlow.current = null; setRowFocus(null); setNavHint(null); setBackgroundPreview(null); setAction(null); setPage(next); setSidebarOpen(false); setWalletMenu(false); setNetworkMenu(false); }
   /**
    * Makes the wallet `id` the one in use, then opens `next` when given. Refused while a save is in
    * progress, when `updateState` would drop the change: nothing changes and no page opens.
@@ -534,7 +550,7 @@ export default function App() {
     setRowFocus(null);
   }, [rowFocus, page, action, state.profiles.length]);
   // Offline, setup opens at its chooser, which says why its options wait for the network.
-  function openSetup(initial: SetupStep = "choose") { setWalletMenu(false); setAction({ kind: "setup", initial: net ? initial : "choose" }); }
+  function openSetup(initial: SetupStep = "choose") { if (deletingNow.current) return; setWalletMenu(false); setAction({ kind: "setup", initial: net ? initial : "choose" }); }
   function openContact(contact?: Contact) { if (!net) { setToast("Connect to the devnet first"); return; } setAction({ kind: "contact", contact }); }
   /**
    * Saves a state after every save queued before it, then shows it. Given a function, it builds
@@ -584,24 +600,42 @@ export default function App() {
         const { alerts: _previous, ...rest } = wallet;
         return change.alerts ? { ...rest, alerts: change.alerts } : rest;
       }) };
-      if (change.kind === "removeWallet") next = { ...next, wallets: next.wallets.filter(wallet => wallet.id !== change.id), selectedWalletId: next.selectedWalletId === change.id ? next.wallets.find(wallet => wallet.id !== change.id)?.id ?? null : next.selectedWalletId };
       if (change.kind === "removeContact") next = { ...next, contacts: next.contacts.filter(contact => contact.id !== change.id) };
       return next;
     };
     const saved = (latest: AppState): AppState => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === profileId ? changed(profile) : profile) });
-    if (change.kind === "removeWallet") {
-      const outcome = await deleteWallets([change.id], { releaseKeys: ids => ids.forEach(releaseWallet), removeKeystore: id => removeKeystore(profileId, id), saveWithout: () => persistState(saved) });
-      if (outcome.keystoreError) throw outcome.keystoreError.reason;
-      if (outcome.metadataError) {
-        // The keystore is gone: the wallet stays listed, but its password no longer opens it, and the
-        // next signing asks for its recovery phrase.
-        const phraseWallet = activeProfile.wallets.some(wallet => wallet.id === change.id && wallet.kind === "phrase");
-        if (!phraseWallet) throw outcome.metadataError.reason;
-        throw new Error(`${errorText(outcome.metadataError.reason, "Your changes could not be saved")} Any keystore of this wallet is already removed, so only its recovery phrase opens it now. Remove the wallet again to finish.`);
-      }
-      return;
-    }
     await persistState(saved);
+  }
+  /**
+   * Opens a deletion with `open`, unless a flow that signs or holds a secret is open (onLock.ts):
+   * then nothing opens and the holder is told.
+   */
+  function openDeletion<T extends LocalDataAction>(next: T, open: (next: T) => void = setAction) {
+    if (askedOnLock("close") || askedOnLock("keep")) { setToast(DELETION_REFUSED); return; }
+    open(next);
+  }
+  /**
+   * Deletes exactly the wallets the holder confirmed (walletDeletion.ts), each still a wallet of the
+   * open profile in the newest state. Refused while a flow that signs or holds a secret is open
+   * (onLock.ts): such a flow may hold the wallet's keystore text and could still open it. Every open
+   * key is released first, as clearing all data does, so the inactivity lock finds none and leaves
+   * the deletion's screen as it is. What was deleted leaves the read data at once.
+   */
+  async function deleteWalletsNow(walletIds: readonly string[]): Promise<DeletionOutcome> {
+    if (!activeProfile || deletingNow.current || askedOnLock("close") || askedOnLock("keep")) throw new Error(DELETION_REFUSED);
+    const profileId = activeProfile.id;
+    if (!stillListed(latestState.current, profileId, walletIds)) throw new Error("The wallet list changed since this screen opened. Nothing was deleted.");
+    deletingNow.current = true; setDeleting(true);
+    try {
+      const outcome = await deleteWallets(walletIds, {
+        releaseKeys: () => lockAll(),
+        removeKeystore: id => removeKeystore(profileId, id),
+        saveWithout: id => persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === profileId ? profileWithout(profile, id) : profile) })),
+      });
+      const gone = new Set(outcome.deleted);
+      if (gone.size) setData(current => current && { ...current, wallets: current.wallets.filter(wallet => !gone.has(wallet.ref.id)), unreadable: current.unreadable.filter(item => !gone.has(item.ref.id)) });
+      return outcome;
+    } finally { deletingNow.current = false; setDeleting(false); }
   }
   async function saveAppearance(avatarId: string | null, backgroundId: string, backgroundMotion: boolean) {
     if (!activeProfile) return;
@@ -667,7 +701,7 @@ export default function App() {
   }
   function returnToProfile(profileId: string) { setWalletSetup(null); setActiveProfileId(profileId); navigate("overview"); }
 
-  function switchProfile() { setReminding(false); setCreationNotice(""); lockAll(); setNet(null); setData(null); setAction(null); setWalletMenu(false); setNetworkMenu(false); setActiveProfileId(null); navigate("overview"); }
+  function switchProfile() { if (deletingNow.current) return; setReminding(false); setCreationNotice(""); lockAll(); setNet(null); setData(null); setAction(null); setWalletMenu(false); setNetworkMenu(false); setActiveProfileId(null); navigate("overview"); }
 
   if (loadFailed) return <div className="load-failure" data-theme={state.theme}><Brand /><div className="load-failure-card"><LockKeyhole size={28} /><span className="eyebrow">LOCAL DATA ERROR</span><h1>Wallet data could not be opened.</h1><p>{storageError}</p><p>Your existing local file has been left untouched. The wallet is locked until the read error is resolved.</p><button className="button button-primary" onClick={() => window.location.reload()}>Try again</button></div></div>;
   if (!ready) return <div className="boot-screen" data-theme={state.theme}><Brand /><div className="loading-state"><div className="spinner" />Opening your wallet…</div></div>;
@@ -732,7 +766,7 @@ export default function App() {
     setNavHint(current => current && { ...current, top: rect.top + rect.height / 2, left: rect.right + 13 });
   }
   const hint = { onHint: showNavHint, onHintEnd: () => setNavHint(null) };
-  const sidebar = <aside id="wallet-navigation" className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}${labelsShown ? " is-expanded" : ""}`} inert={persisting || (reminding && withoutWallets) || (compactWindow && !sidebarOpen)} aria-hidden={compactWindow && !sidebarOpen ? true : undefined}>
+  const sidebar = <aside id="wallet-navigation" className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}${labelsShown ? " is-expanded" : ""}`} inert={persisting || deleting || (reminding && withoutWallets) || (compactWindow && !sidebarOpen)} aria-hidden={compactWindow && !sidebarOpen ? true : undefined}>
     <div className="sidebar-top"><Brand compact={!labelsShown} /><button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button></div>
     <button className="network-select" type="button" onClick={() => setNetworkMenu(!networkMenu)} aria-expanded={networkMenu} aria-label={`${networkName(activeProfile?.network.kind ?? "devnet")}, choose network`} title="Choose network">
       <span className="network-avatar"><Globe2 size={18} /></span><span><strong>IceRoot</strong><small>Devnet</small></span><ChevronDown size={15} />
@@ -770,7 +804,7 @@ export default function App() {
     {navHint && <span className="nav-hint" style={{ top: navHint.top, left: navHint.left }} aria-hidden="true">{navHint.label}</span>}
     {sidebarOpen && <button className="mobile-scrim" onClick={() => setSidebarOpen(false)} aria-label="Close menu" />}
     <div className="app-main" inert={reminding && withoutWallets}>
-      <header className="topbar" inert={persisting}>
+      <header className="topbar" inert={persisting || deleting}>
         <div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu" aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button><ConnectionRow snapshot={connection} showBlock={devMode} onOpen={() => navigate("connection")} /><div className="breadcrumb"><span>{state.profileName}</span><ChevronRight size={13} /><span>{titles[page].title}</span></div></div>
         <div className="topbar-actions">
           <button className="icon-button top-help" onClick={() => navigate("settings")} title="About the wallet" aria-label="About the wallet"><CircleHelp size={18} /></button>
@@ -790,9 +824,10 @@ export default function App() {
             await applyWalletChange({ kind: "addWallet", wallet, keepSelection: true });
             setAction(null);
             setToast(`Tracking ${wallet.name}. Alerts are on.`);
-          }} onExit={() => setAction(null)} /> : action?.kind === "clearSettings" ? <ClearSettingsFlow resets={Object.values(DEVICE_RESETS)} onClear={clearSettings} onExit={closeLocalData} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
+          }} onExit={() => setAction(null)} /> : action?.kind === "deleteWallet" ? <DeleteWalletFlow key={`deleteWallet-${action.wallet.id}`} wallet={action.wallet} kindLabel={KIND_LABEL[action.wallet.kind]} privateMode={state.hideBalances} sharedFirstAddress={sharingFirstAddress(state.profiles, action.wallet)}
+            phraseOffered={deletionOffer.has(action.wallet.id)} onShowPhrase={() => setAction({ kind: "showPhrase", wallet: action.wallet })} onDelete={deleteWalletsNow} onExit={() => setAction(null)} /> : action?.kind === "clearSettings" ? <ClearSettingsFlow resets={Object.values(DEVICE_RESETS)} onClear={clearSettings} onExit={closeLocalData} /> : action ? <WalletActionFlow key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
           {page === "overview" && noWallet(walletProps ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} />, overviewCopy)}
-          {page === "wallets" && <Wallets profileId={activeProfile.id} data={data} net={checkedNet} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => setAction({ kind: "removeWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} />}
+          {page === "wallets" && <Wallets profileId={activeProfile.id} data={data} net={checkedNet} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} />}
           {page === "assets" && noWallet(walletProps ? <WalletAssets {...walletProps} /> : <Assets />, assetsCopy)}
           {page === "activity" && noWallet(walletProps ? <WalletActivity {...walletProps} /> : <ActivityPage />, activityCopy)}
           {page === "send" && flowNet && <SendFlow key={selected?.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />}
@@ -802,14 +837,14 @@ export default function App() {
           {page === "voting" && flowProps && <WalletVoting key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
           {page === "link" && flowProps && <LinkFlow key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onExit={() => navigate("overview")} />}
           {page === "accounts" && <AccountsPage wallets={state.profiles} hideBalances={state.hideBalances} net={net} onAdd={group => setAction({ kind: "addAddress", group })} />}
-          {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={shownAlerts} error={alertError} privacy={state.hideBalances}
+          {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={listedAlerts} error={alertError} privacy={state.hideBalances}
             kindLabel={wallet => KIND_LABEL[wallet.kind]} onTrack={() => setAction({ kind: "track" })} onSave={(id, alerts) => applyWalletChange({ kind: "setAlerts", id, alerts })} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} />}
           {page === "settings" && <Settings profileId={activeProfile.id} state={state} lockMinutes={lockMinutes} onLockMinutes={chooseLockMinutes} onAppearance={() => setAction({ kind: "appearance" })} onChange={updateState} onExport={exportLocalData} onClearSettings={() => setAction({ kind: "clearSettings" })} onReset={() => setAction({ kind: "reset" })} onSwitchProfile={switchProfile}
             localDataFocus={localDataFocus} onLocalDataFocused={() => setLocalDataFocus(false)}
             wallets={{ selectedId: selected?.id ?? null, onChoose: id => chooseWallet(id), readIds: checkedNet && data ? new Set(data.wallets.map(wallet => wallet.ref.id)) : null,
               sendable: flowNet !== null, onReceive: id => chooseWallet(id, "receive"), onSend: id => chooseWallet(id, "send"),
-              onRename: wallet => openRowFlow({ kind: "renameWallet", wallet }), onRemove: wallet => openRowFlow({ kind: "removeWallet", wallet }),
+              onRename: wallet => openRowFlow({ kind: "renameWallet", wallet }), onRemove: wallet => openDeletion({ kind: "deleteWallet", wallet }, openRowFlow),
               focusId: rowFocus, onFocusTaken: () => setRowFocus(null), onShowPhrase: wallet => openRowFlow({ kind: "showPhrase", wallet }) }} />}
         </>}
       </div></main>
@@ -914,7 +949,7 @@ function Wallets({ profileId, data, net, state, selected, onSetup, onSelect, onC
     return wallets.length ? formatAmount(net, wallets.reduce((total, wallet) => total + wallet.balance, 0n)) : "No wallet balance";
   };
   const pageProps = net && data ? { net, data, selectedWalletId: selected?.id ?? "", onSelectWallet: onSelect, hideBalances: state.hideBalances } : null;
-  if (view === "detail" && selected) return <div className="wallet-detail-shell"><div className="wallet-detail-band"><button className="wallet-back" onClick={() => setView("list")}><ArrowLeft size={15} /> My wallets</button><div className="wallet-detail-band-main"><span className="wallet-avatar large">{initials(selected.name)}</span><div><span className="eyebrow">{KIND_LABEL[selected.kind].toUpperCase()}</span><h2>{selected.name}</h2><div className="wallet-band-address"><code>{state.hideBalances ? "••••••••••••" : selected.address}</code><button className="icon-button" onClick={() => onCopy(selected.address, "Address reference copied")} aria-label="Copy address reference"><Copy size={15} /></button></div><strong>{displayBalance(selected.id)}</strong></div><div className="wallet-band-actions"><span className="wallet-band-status"><span className="tiny-dot" /> Devnet</span>{state.profiles.some(profile => profile.kind === "phrase") && <><button onClick={() => onNavigate("receive")}><ArrowDownLeft size={16} /> Receive</button><button onClick={() => onNavigate("send")}><ArrowUpRight size={16} /> Send</button></>}{offered.has(selected.id) && <button onClick={() => onShowPhrase(selected)} title="Show recovery phrase" aria-label="Show recovery phrase"><FileKey size={17} /></button>}<button onClick={() => onRename(selected)} title="Rename wallet" aria-label="Rename wallet"><Settings2 size={17} /></button><button onClick={() => onDelete(selected)} title="Remove wallet" aria-label="Remove wallet"><Trash2 size={17} /></button></div></div></div>
+  if (view === "detail" && selected) return <div className="wallet-detail-shell"><div className="wallet-detail-band"><button className="wallet-back" onClick={() => setView("list")}><ArrowLeft size={15} /> My wallets</button><div className="wallet-detail-band-main"><span className="wallet-avatar large">{initials(selected.name)}</span><div><span className="eyebrow">{KIND_LABEL[selected.kind].toUpperCase()}</span><h2>{selected.name}</h2><div className="wallet-band-address"><code>{state.hideBalances ? "••••••••••••" : selected.address}</code><button className="icon-button" onClick={() => onCopy(selected.address, "Address reference copied")} aria-label="Copy address reference"><Copy size={15} /></button></div><strong>{displayBalance(selected.id)}</strong></div><div className="wallet-band-actions"><span className="wallet-band-status"><span className="tiny-dot" /> Devnet</span>{state.profiles.some(profile => profile.kind === "phrase") && <><button onClick={() => onNavigate("receive")}><ArrowDownLeft size={16} /> Receive</button><button onClick={() => onNavigate("send")}><ArrowUpRight size={16} /> Send</button></>}{offered.has(selected.id) && <button onClick={() => onShowPhrase(selected)} title="Show recovery phrase" aria-label="Show recovery phrase"><FileKey size={17} /></button>}<button onClick={() => onRename(selected)} title="Rename wallet" aria-label="Rename wallet"><Settings2 size={17} /></button><button onClick={() => onDelete(selected)} title="Delete this wallet" aria-label="Delete this wallet"><Trash2 size={17} /></button></div></div></div>
     <div className="wallet-detail-body"><div className="wallet-detail-primary"><nav className="wallet-tabs" aria-label="Wallet sections">{(["activity", "governance", "assets"] as const).map(item => <button key={item} aria-pressed={tab === item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{walletTabLabel(item, selected.kind)}</button>)}</nav><div className="wallet-tab-content" key={tab}>{tab === "activity" ? (pageProps ? <WalletActivity {...pageProps} /> : <p>Connect to read history.</p>) : tab === "governance" ? (selected.kind === "phrase"
       ? <div className="wallet-tab-empty"><ListChecks size={23} /><strong>Voting</strong><p>Review your vote and your validator actions.</p><button className="text-link" onClick={() => onNavigate("voting")}>Open Voting <ArrowRight size={14} /></button></div>
       : <div className="wallet-tab-empty"><Vote size={23} /><strong>Validators</strong><p>Review this wallet's vote. A tracked wallet cannot vote.</p><button className="text-link" onClick={() => onNavigate("governance")}>View Validators <ArrowRight size={14} /></button></div>) : pageProps ? <WalletAssets {...pageProps} /> : <p>Connect to read balances.</p>}</div><div className="wallet-detail-meta"><div><span>TYPE</span><strong>{KIND_LABEL[selected.kind]}</strong></div><div><span>CREATED</span><strong>{new Date(selected.createdAt).toLocaleDateString()}</strong></div><div><span>NETWORK</span><strong>Devnet</strong></div></div></div><aside className="wallet-detail-side" aria-label="Your wallets">{state.profiles.map(profile => <button key={profile.id} className={selected.id === profile.id ? "active" : ""} onClick={() => onSelect(profile.id)}><span className="wallet-avatar">{initials(profile.name)}</span><strong>{profile.name}</strong></button>)}<button className="wallet-side-add" onClick={() => onSetup()}><Plus size={18} /> Add wallet</button></aside></div>
@@ -943,8 +978,22 @@ function Contacts({ contacts, privateMode, onAdd, onEdit, onDelete, onCopy }: { 
 /** The auto-lock periods as Settings offers them. */
 const LOCK_CHOICES: Readonly<Record<LockMinutes, string>> = { 1: "1 minute", 5: "5 minutes", 15: "15 minutes", 30: "30 minutes" };
 
-/** The flows the Local data panel opens (ClearSettingsFlow.tsx). */
-type LocalDataAction = { kind: "clearSettings" };
+/** The flows the Local data panel opens, and the deletion of one wallet (ClearSettingsFlow.tsx, DeleteWalletFlows.tsx). */
+type LocalDataAction = { kind: "clearSettings" } | { kind: "deleteWallet"; wallet: WalletReference };
+
+/** Why a deletion did not start: a flow that signs or holds a recovery phrase is open. */
+const DELETION_REFUSED = "Finish or close the open signing or recovery-phrase step first. Nothing was deleted.";
+
+/** `profile` without the wallet `walletId`; a deleted selection moves to the first wallet left, or to none. */
+function profileWithout(profile: UserProfile, walletId: string): UserProfile {
+  const wallets = profile.wallets.filter(wallet => wallet.id !== walletId);
+  return { ...profile, wallets, selectedWalletId: profile.selectedWalletId === walletId ? wallets[0]?.id ?? null : profile.selectedWalletId };
+}
+
+/** How many other wallets keep `wallet`'s address as their phrase's first address (accounts.ts). */
+function sharingFirstAddress(wallets: readonly WalletReference[], wallet: WalletReference): number {
+  return wallet.kind === "phrase" && indexOf(wallet) === 0 ? wallets.filter(other => other.id !== wallet.id && firstAddressOf(other) === wallet.address).length : 0;
+}
 
 /**
  * What Clear settings returns each device preference to, in the words the app uses for it. A

@@ -24,8 +24,8 @@
 // is opened only when its header holds exactly the preset's parameters or a set this wallet wrote
 // before (`WRITTEN_PARAMS`), so an edited file cannot make an unlock cost more, and a change of
 // preset leaves earlier keystores openable. The app releases every handle when the holder locks the
-// wallets, switches profile, closes the window, and after the device's auto-lock period without
-// input (autoLock.ts, lifecycle.ts), and a single handle when its wallet is removed.
+// wallets, switches profile, closes the window or deletes a wallet, and after the device's auto-lock
+// period without input (autoLock.ts, lifecycle.ts, and `deleteWalletsNow` in App.tsx).
 // On the SDK's native plugin the desktop preset applies; moving a keystore to it takes `reencrypt`
 // after an unlock.
 //
