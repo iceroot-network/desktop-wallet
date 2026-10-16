@@ -1925,6 +1925,11 @@ test("a wallet's Voting tab opens Voting for a wallet from a recovery phrase, an
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  // Voting has the ballot box icon and Validators a server icon, in the sidebar and on a wallet's tab.
+  const governance = within(await screen.findByRole("group", { name: "Governance" }));
+  expect([governance.getByRole("button", { name: "Voting" }), governance.getByRole("button", { name: "Validators" })].map(button => button.querySelector("svg")?.getAttribute("class")))
+    .toEqual([expect.stringContaining("lucide-vote"), expect.stringContaining("lucide-server")]);
+  const tabIcon = () => document.querySelector(".wallet-tab-empty svg")?.getAttribute("class");
   const openTab = async (wallet: string, tab: string) => {
     fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
     fireEvent.click((await screen.findByText(wallet, { selector: ".wallet-card strong" })).closest("button")!);
@@ -1935,6 +1940,7 @@ test("a wallet's Voting tab opens Voting for a wallet from a recovery phrase, an
 
   await openTab("Main", "Voting");
   expect(screen.getByText("Review your vote.")).toBeTruthy();
+  expect(tabIcon()).toEqual(expect.stringContaining("lucide-vote"));
   fireEvent.click(screen.getByRole("button", { name: "Open Voting" }));
   await screen.findByRole("heading", { name: "Voting", level: 1 });
   expect(screen.getByText("Choose the validators your vote supports, reviewed before you sign.")).toBeTruthy();
@@ -1943,6 +1949,7 @@ test("a wallet's Voting tab opens Voting for a wallet from a recovery phrase, an
   expect(screen.getByText("Review this wallet's vote. A tracked wallet cannot vote.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Open Voting" })).toBeNull();
   expect(screen.getByText("Validators", { selector: ".wallet-tab-empty strong" })).toBeTruthy();
+  expect(tabIcon()).toEqual(expect.stringContaining("lucide-server"));
   fireEvent.click(screen.getByRole("button", { name: "View Validators" }));
   await screen.findByRole("heading", { name: "Validators", level: 1 });
 });
