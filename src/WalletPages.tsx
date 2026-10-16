@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react";
-import type { Network, TxRecord } from "@iceroot-network/sdk";
+import type { Network, TxRecord, ValidatorInfo } from "@iceroot-network/sdk";
 import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
 import { notFinalText } from "./session";
@@ -48,12 +48,19 @@ export function WalletPanel<F>({ heading, walletId, body, ...props }: WalletPage
 
 /**
  * The selected wallet's current vote as the node reported it in the last read: each validator by
- * name, through `safeText`, with its share. Read-only; Voting and Governance both show it.
+ * name, through `safeText`, with its share, and below them the full address that `validators`, the
+ * network's validator list, holds for that name, through `safeText` and never shortened, in privacy
+ * mode too. A name the list no longer holds shows no address. Read-only; Voting and Governance
+ * both show it.
  */
-export function CurrentVote({ view }: { view: WalletView | undefined }) {
+export function CurrentVote({ view, validators }: { view: WalletView | undefined; validators: readonly ValidatorInfo[] }) {
   if (!view) return <p>Select a wallet that can be read on this network.</p>;
+  const addresses = new Map(validators.map(validator => [validator.name, validator.address]));
   return view.info.vote.length
-    ? <ul className="vote-current">{view.info.vote.map(entry => <li key={entry.validator}><strong>{safeText(entry.validator)}</strong><span>{formatShare(entry.basisPoints)}</span></li>)}</ul>
+    ? <ul className="vote-current">{view.info.vote.map(entry => {
+      const address = addresses.get(entry.validator);
+      return <li key={entry.validator}><strong>{safeText(entry.validator)}</strong><span>{formatShare(entry.basisPoints)}</span>{address !== undefined && <code>{safeText(address)}</code>}</li>;
+    })}</ul>
     : <p>This wallet does not vote.</p>;
 }
 

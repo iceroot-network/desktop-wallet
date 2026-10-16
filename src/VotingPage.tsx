@@ -127,7 +127,7 @@ function VotingBody(props: VotingProps & { operation: Operation | null; onOperat
   </TransactionFlow>;
 
   return <div className="panel-body">
-      <CurrentVote view={view} />
+      <CurrentVote view={view} validators={data.validators} />
       {kept && <div className="vote-check" aria-label="Check of your kept selection">
         <p>Last selection: {MODE_NAMES[kept.mode]}, {kept.entries.length} validators, at height {kept.height}.</p>
         {flagged && (flagged.length ? <><ul className="vote-flagged">{flagged.map(line => <li key={line}>{safeText(line)}</li>)}</ul><p>Your vote stays as it is until you sign a new one.</p></> : <p>Every pick still meets its criteria.</p>)}

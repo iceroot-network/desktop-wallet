@@ -28,3 +28,7 @@
 .vote-current li { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
 .vote-check { font-size: 13px; }
 .vote-flagged { margin: 8px 0; padding-left: 18px; color: var(--ir-color-warning, var(--text)); }
+
+/* The current vote: each name and share on one line, the validator's full address on its own line below. */
+.vote-current li { flex-wrap: wrap; row-gap: 2px; }
+.vote-current li > code { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; font-size: 11px; color: var(--muted); }

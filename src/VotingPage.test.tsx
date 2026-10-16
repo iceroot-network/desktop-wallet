@@ -110,6 +110,15 @@ test("a validator's account where validators may not vote is told when it can vo
   } finally { if (real) rules.mayVote.mockImplementation(real); }
 });
 
+test("the current vote shows the full address the validator list holds for each voted name", async () => {
+  const [first] = validators;
+  await setup(data => ({ ...data, wallets: data.wallets.map(view => ({ ...view, info: { ...view.info, vote: [{ validator: first.name, basisPoints: 10_000 }] } })) }));
+  const panel = within(screen.getByRole("heading", { name: "This wallet's vote", level: 2 }).closest("section")!);
+  const [item] = panel.getAllByRole("listitem");
+  expect([item.querySelector("strong")?.textContent, item.querySelector("code")?.textContent]).toEqual([first.name, first.address]);
+  await vi.waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Read validators again" }).disabled).toBe(false));
+});
+
 test("keeps the selection of the confirmed vote", async () => {
   const { onSelection } = await setup();
   fireEvent.click(await screen.findByRole("button", { name: "Choose a vote" }));
