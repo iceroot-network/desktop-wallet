@@ -1950,7 +1950,7 @@ test("a wallet's Voting tab opens Voting for a wallet from a recovery phrase, an
   expect(screen.queryByRole("button", { name: "Open Voting" })).toBeNull();
   expect(screen.getByText("Validators", { selector: ".wallet-tab-empty strong" })).toBeTruthy();
   expect(tabIcon()).toEqual(expect.stringContaining("lucide-server"));
-  fireEvent.click(screen.getByRole("button", { name: "View Validators" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open Validators" }));
   await screen.findByRole("heading", { name: "Validators", level: 1 });
 });
 
