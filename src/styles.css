@@ -96,7 +96,9 @@ h1, h2, h3, p { overflow-wrap: break-word; }
 /* Icon-only hints live outside the scrolling nav, fixed to the viewport, so overflow cannot clip them. */
 .nav-hint { position: fixed; z-index: 90; transform: translateY(-50%); padding: 8px 12px; color: #e8f7fc; border: 1px solid #ffffff10; background: #193544; border-radius: 9px; box-shadow: 0 6px 22px #0004; font-size: 12px; font-weight: 600; white-space: nowrap; pointer-events: none; animation: fade-in .15s ease both; }
 /* An item's description, in its own box below the item, fixed to the viewport like the hints; it appears without animation and wraps. */
-.nav-description { position: fixed; z-index: 90; max-width: min(18rem, calc(100vw - 32px)); padding: 8px 12px; color: #e8f7fc; border: 1px solid #ffffff10; background: #193544; border-radius: 9px; box-shadow: 0 6px 22px #0004; font-size: 12px; font-weight: 500; line-height: 1.45; white-space: normal; overflow-wrap: anywhere; pointer-events: none; }
+.nav-description { position: fixed; z-index: 90; max-width: min(18rem, calc(100vw - 32px)); padding: 8px 12px; color: #e8f7fc; border: 1px solid #ffffff10; background: #193544; border-radius: 9px; box-shadow: 0 6px 22px #0004; font-size: 12px; font-weight: 500; line-height: 1.45; white-space: normal; overflow-wrap: anywhere; }
+/* The box takes the pointer, which moves onto it from the item: this unpainted strip covers the 8 px gap above the box (DESCRIPTION_GAP_PX in App.tsx) and its 1 px top border. */
+.nav-description::before { content: ""; position: absolute; bottom: 100%; left: -1px; right: -1px; height: 9px; }
 .nav-indicator { position: absolute; left: -13px; top: 17px; width: 3px; height: 12px; border-radius: 0 3px 3px 0; background: #8adff2; }
 .sidebar-bottom { display: flex; flex-direction: column; gap: 4px; margin-top: auto; padding: 14px 0 18px; }
 .sidebar-version { margin-top: 15px; text-align: center; color: #577887; font: 500 9px/1 var(--mono); }

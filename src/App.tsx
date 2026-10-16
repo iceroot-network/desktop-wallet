@@ -947,27 +947,35 @@ const DESCRIPTION_GAP_PX = 8;
  * `role="tooltip"` element that stays in the page with `hidden` until it shows. It shows in its
  * own box below the item, apart from the hint, `DESCRIPTION_DELAY_MS` after a mouse pointer rests
  * on the item or keyboard focus reaches it, never from touch or a pen and never from the focus a
- * click gives. It hides when the pointer leaves, when focus leaves while the pointer is elsewhere,
- * and on Escape or a press outside the item. It appears without animation. The box is rendered in
- * the document's body and fixed to the viewport below the item, so neither the scrolling nav nor
- * the sidebar can clip it. As with the hint, a scroll of the nav moves it with a focused item and
- * hides it once the item leaves the nav's visible area or when focus is elsewhere, and a resize
- * hides it.
+ * click gives. The box is part of the item for hovering: the pointer can move from the item onto
+ * it across the gap between them (a strip of the box covers it, styles.css) and back. It hides
+ * once the pointer has left both, when focus leaves while the pointer rests on neither, and on
+ * Escape or a press outside the item, the box included. It appears without animation. The box is
+ * rendered in the document's body and fixed to the viewport below the item, so neither the
+ * scrolling nav nor the sidebar can clip it. As with the hint, a scroll of the nav moves it with a
+ * focused item and hides it once the item leaves the nav's visible area or when focus is
+ * elsewhere, and a resize hides it.
  */
 function NavButton({ item, hintText = item.label, active, onClick, onHint, onHintEnd }: { item: NavItem; hintText?: string; active: boolean; onClick: () => void; onHint: (target: HTMLElement, label: string) => void; onHintEnd: () => void }) {
   const Icon = item.icon;
   const planned = !item.page;
   const descriptionId = useId();
   const button = useRef<HTMLButtonElement>(null);
+  const box = useRef<HTMLSpanElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Whether a mouse pointer rests on the item, and on its box. A box that hides under the pointer
+  // leaves the pointer on neither.
   const hovered = useRef(false);
+  const onBox = useRef(false);
   const [pending, setPending] = useState(false);
   const [shownAt, setShownAt] = useState<{ top: number; left: number } | null>(null);
   const cancel = useCallback(() => {
     if (timer.current !== null) { clearTimeout(timer.current); timer.current = null; }
     setPending(false);
   }, []);
-  const hide = useCallback(() => { cancel(); setShownAt(null); }, [cancel]);
+  const hide = useCallback(() => { cancel(); onBox.current = false; setShownAt(null); }, [cancel]);
+  /** Whether `target`, which the pointer moved onto, is the item or its box. */
+  const inside = (target: EventTarget | null) => target instanceof Node && (button.current?.contains(target) === true || box.current?.contains(target) === true);
   function start() {
     if (!item.description || timer.current !== null) return;
     setPending(true);
@@ -1002,12 +1010,14 @@ function NavButton({ item, hintText = item.label, active, onClick, onHint, onHin
       aria-describedby={item.description ? descriptionId : undefined}
       onMouseEnter={event => onHint(event.currentTarget, hintText)} onMouseLeave={onHintEnd}
       onPointerEnter={event => { if (event.pointerType !== "mouse") return; hovered.current = true; start(); }}
-      onPointerLeave={event => { if (event.pointerType !== "mouse") return; hovered.current = false; hide(); }}
+      onPointerLeave={event => { if (event.pointerType !== "mouse") return; hovered.current = false; if (!inside(event.relatedTarget)) hide(); }}
       onFocus={event => { onHint(event.currentTarget, hintText); if (keyboardFocused(event.currentTarget)) start(); }}
-      onBlur={() => { onHintEnd(); if (!hovered.current) hide(); }}>
+      onBlur={() => { onHintEnd(); if (!hovered.current && !onBox.current) hide(); }}>
       <Icon size={18} strokeWidth={active ? 2 : 1.75} /><span>{item.label}</span>{active && <span className="nav-indicator" />}
     </button>
-    {item.description && createPortal(<span role="tooltip" id={descriptionId} className="nav-description" hidden={shownAt === null} style={shownAt ?? undefined}>{item.description}</span>, document.body)}
+    {item.description && createPortal(<span ref={box} role="tooltip" id={descriptionId} className="nav-description" hidden={shownAt === null} style={shownAt ?? undefined}
+      onPointerEnter={event => { if (event.pointerType === "mouse") onBox.current = true; }}
+      onPointerLeave={event => { if (event.pointerType !== "mouse") return; onBox.current = false; if (!inside(event.relatedTarget)) hide(); }}>{item.description}</span>, document.body)}
   </>;
 }
 

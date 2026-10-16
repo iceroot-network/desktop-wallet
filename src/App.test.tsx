@@ -14,6 +14,7 @@ import { STATUS_WORDS, formatAmount, loadWalletData } from "./walletData";
 import { markReminded } from "./NoWallet";
 import { choose, keepSelection } from "./voteModes";
 import { blockEvent, recordedAddresses, recordedNetwork, switchableNetwork } from "./test/replay";
+import { loadSheet, reachable } from "./test/stylesheets";
 
 // The app opens its network with openNetwork and keeps its state with storage.ts; both are
 // replaced here: the network by the recorded devnet, the state file by a stub.
@@ -1056,6 +1057,59 @@ test("Proposal's description follows the focused item as the nav scrolls, and hi
     fireEvent(window, new Event("resize"));
     expect(shown()).toBeNull();
   } finally { placed.mockRestore(); visible.mockRestore(); proposal.end(); }
+});
+
+test("Proposal's description can be hovered: it stays while the pointer moves between the item and the box, and hides once the pointer has left both, or on Escape", async () => {
+  const proposal = await proposalItem("keyboard");
+  try {
+    const { item, advance, shown } = proposal;
+    const box = document.getElementById(item.getAttribute("aria-describedby") ?? "")!;
+    /** The pointer moves from `from` onto `to`. */
+    const move = (from: Element, to: Element) => {
+      fireEvent.pointerOut(from, { pointerType: "mouse", relatedTarget: to });
+      fireEvent.pointerOver(to, { pointerType: "mouse", relatedTarget: from });
+    };
+    fireEvent.pointerEnter(item, { pointerType: "mouse" });
+    advance(DESCRIPTION_DELAY_MS);
+    move(item, box);
+    expect(shown()?.textContent).toBe(PROPOSAL_DESCRIPTION);
+    move(box, item);
+    expect(shown()).not.toBeNull();
+    move(item, box);
+    expect(shown()).not.toBeNull();
+    move(box, document.body);
+    expect(shown()).toBeNull();
+
+    // Escape hides it while the pointer rests on the box. The pointer then rests on neither, so a
+    // description that keyboard focus shows hides when focus leaves.
+    fireEvent.pointerEnter(item, { pointerType: "mouse" });
+    advance(DESCRIPTION_DELAY_MS);
+    move(item, box);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(shown()).toBeNull();
+    fireEvent.focus(item);
+    advance(DESCRIPTION_DELAY_MS);
+    expect(shown()).not.toBeNull();
+    fireEvent.blur(item);
+    expect(shown()).toBeNull();
+  } finally { proposal.end(); }
+});
+
+test("Proposal's description takes the pointer, and a strip above it covers the gap from the item", () => {
+  const sheet = loadSheet("styles.css");
+  const box = document.createElement("span");
+  box.className = "nav-description";
+  document.body.append(box);
+  try {
+    // Control: the reader finds a value styles.css declares on the box.
+    expect(reachable([sheet], box, "position", "screen")).toEqual(["fixed"]);
+    expect(reachable([sheet], box, "pointer-events", "screen")).not.toContain("none");
+    // The strip ends at the box's top edge inside its 1 px border, and reaches 8 px above the box,
+    // to the item's bottom edge.
+    const strips = Array.from(sheet.cssRules).filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule && rule.selectorText === ".nav-description::before");
+    expect(strips.map(rule => ["content", "position", "bottom", "left", "right", "height"].map(property => rule.style.getPropertyValue(property))))
+      .toEqual([["\"\"", "absolute", "100%", "-1px", "-1px", "9px"]]);
+  } finally { box.remove(); sheet.ownerNode?.remove(); }
 });
 
 test("Profile shows the selected wallet's validator, and nothing while a failed read waits for its check", async () => {
