@@ -1954,6 +1954,24 @@ test("a wallet's Voting tab opens Voting for a wallet from a recovery phrase, an
   await screen.findByRole("heading", { name: "Validators", level: 1 });
 });
 
+const KEPT_VOTE = "Your vote stays as it is until you sign a new one.";
+/**
+ * The notes that hold the kept-vote banner's sentence. Voting's own check of a kept selection shows
+ * the same sentence outside any note.
+ */
+const keptVoteNotes = () => screen.queryAllByText(KEPT_VOTE).flatMap(sentence => sentence.closest<HTMLElement>("[role=note]") ?? []);
+/** The kept-vote banner: the one note that holds its sentence. */
+function keptVoteBannerNow() {
+  const notes = keptVoteNotes();
+  expect(notes).toHaveLength(1);
+  return within(notes[0]);
+}
+/** The kept-vote banner, once it shows. */
+async function keptVoteBanner() {
+  await screen.findAllByText(KEPT_VOTE);
+  return keptVoteBannerNow();
+}
+
 /**
  * Loads a profile with the phrase wallet Main, whose kept vote selection has a pick that resigned
  * since, and the tracked wallet Tracked. Returns the resigned pick.
@@ -1976,10 +1994,13 @@ test("a kept selection with a pick that no longer meets its criteria opens Votin
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
 
-  const banner = within((await screen.findByText("Your vote has not changed.")).closest<HTMLElement>("[role=note]")!);
+  const banner = await keptVoteBanner();
   expect(banner.getByText(new RegExp(`^Main: ${gone}: `))).toBeTruthy();
   fireEvent.click(banner.getByRole("button", { name: "Review a new selection" }));
   await screen.findByRole("heading", { name: "Voting", level: 1 });
+  // Voting's own check shows the same sentence; the banner is still the one note that holds it.
+  await vi.waitFor(() => expect(screen.getAllByText(KEPT_VOTE)).toHaveLength(2));
+  expect(keptVoteNotes()).toHaveLength(1);
 });
 
 /**
@@ -2004,8 +2025,8 @@ test("removing a wallet takes its kept-selection warnings off the banner, and le
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  await screen.findByText("Your vote has not changed.");
-  const banner = () => within(screen.getByText("Your vote has not changed.").closest<HTMLElement>("[role=note]")!);
+  await keptVoteBanner();
+  const banner = keptVoteBannerNow;
   expect(banner().getAllByText(/^Main: /).length).toBeGreaterThan(0);
   expect(banner().getAllByText(/^Savings: /).length).toBeGreaterThan(0);
 
@@ -2034,10 +2055,10 @@ test("a removed wallet's kept-selection warnings stay off the banner when the ch
   fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
   await deleteFromPage();
   await screen.findByText("Wallet deleted.");
-  expect(screen.queryByText("Your vote has not changed.")).toBeNull();
+  expect(keptVoteNotes()).toEqual([]);
 
   await act(async () => answer(later));
-  const banner = within((await screen.findByText("Your vote has not changed.")).closest<HTMLElement>("[role=note]")!);
+  const banner = await keptVoteBanner();
   expect(banner.queryAllByText(/^Main: /)).toEqual([]);
   expect(banner.getAllByText(/^Savings: /).length).toBeGreaterThan(0);
   expect(mocks.open).toHaveBeenCalledTimes(1);
@@ -2058,7 +2079,7 @@ test("the kept-selection warning offers no new selection once the profile holds 
   await deleteFromPage();
   await screen.findByText("Wallet deleted.");
   expect(within(screen.getByRole("navigation", { name: "Main navigation" })).queryByRole("button", { name: "Voting" })).toBeNull();
-  const banner = within(screen.getByText("Your vote has not changed.").closest<HTMLElement>("[role=note]")!);
+  const banner = keptVoteBannerNow();
   expect(banner.queryByRole("button", { name: "Review a new selection" })).toBeNull();
 });
 
