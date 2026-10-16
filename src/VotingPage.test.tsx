@@ -74,6 +74,12 @@ test("a Diversity vote shows every pick with its reasons, and 'Draw again' build
   expect(snapshot.read).toHaveBeenCalledTimes(1);
 });
 
+test("the vote flow is titled as the button that opens it", async () => {
+  await setup();
+  fireEvent.click(await screen.findByRole("button", { name: "Choose a vote" }));
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Choose a vote");
+});
+
 test("keeps the selection of the confirmed vote", async () => {
   const { onSelection } = await setup();
   fireEvent.click(await screen.findByRole("button", { name: "Choose a vote" }));

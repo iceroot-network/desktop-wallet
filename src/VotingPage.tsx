@@ -14,7 +14,7 @@ import type { WalletReference } from "./storage";
 type Operation = "vote";
 
 const OPERATION_TITLES: Record<Operation, string> = {
-  vote: "Vote for validators",
+  vote: "Choose a vote",
 };
 
 /**
