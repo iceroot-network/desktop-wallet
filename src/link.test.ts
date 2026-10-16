@@ -103,7 +103,7 @@ test("refuses a watch-only wallet, a future message, and text that is not the ex
   expect(checkLink(net, message.replaceAll("\n", "\r\n"), wallet)).toMatchObject({ ok: false, reason: "format", text: expect.stringMatching(/Windows line endings/) });
   expect(checkLink(net, ` ${message}`, wallet)).toMatchObject({ ok: false, reason: "format" });
   expect(checkLink(net, message.replace("Issued at: ", "Issued at:  "), wallet)).toMatchObject({ ok: false, reason: "field" });
-  expect(checkLink(net, "Sign this, please", wallet)).toMatchObject({ ok: false, reason: "format" });
+  expect(checkLink(net, "Sign this, please", wallet)).toMatchObject({ ok: false, reason: "format", text: "Do not sign: this is not an account link or revocation message. Copy the whole message from the validator portal's link wizard, exactly as it is shown." });
   expect(checkLink(net, 7 as unknown as string, wallet)).toMatchObject({ ok: false, reason: "not-text" });
 
   // A wallet saved without its public key is checked by its address alone.

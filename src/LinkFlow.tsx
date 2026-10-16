@@ -148,7 +148,7 @@ export function LinkFlow(props: WalletPageProps & { profileId: string; selected:
       <WalletSelect {...props} />
       {!wallet && <p className="flow-note">Add a wallet first.</p>}
       {wallet && !reviewing && !signed && <>
-        <p className="flow-intro">Paste the link or revocation message from the portal's link wizard, or open the file it saved. The message is checked against {wallet.name} and this network before anything is signed.</p>
+        <p className="flow-intro">Paste the link or revocation message from the validator portal's link wizard, or open the file it saved. The message is checked against {wallet.name} and this network before anything is signed.</p>
         <label className="field"><span>Link message</span><textarea rows={11} autoComplete="off" autoCapitalize="off" spellCheck={false} value={message} onChange={event => edit(event.target.value)} /></label>
         <label className="field"><span>Or open the message file</span><input type="file" accept=".txt,text/plain" onChange={event => { void openFile(event.target.files?.[0]); event.target.value = ""; }} /></label>
         {check && !check.ok && <p className="flow-error" role="alert">{check.text}</p>}
@@ -175,7 +175,7 @@ export function LinkFlow(props: WalletPageProps & { profileId: string; selected:
         <div className="flow-actions"><button className="button button-secondary" onClick={() => { setCheck(null); setConfirmed(false); }}>Back</button><button className="button button-primary" disabled={!confirmed || (locked && keystore === undefined)} onClick={() => void sign()}>Sign the {noun}</button></div>
       </div>}
       {signed && <div className="transfer-review">
-        <p className="flow-intro">The signed {noun} record. Give it to the portal's link wizard exactly as it is: copy it, or save it as a file.</p>
+        <p className="flow-intro">The signed {noun} record. Give it to the validator portal's link wizard exactly as it is: copy it, or save it as a file.</p>
         <pre className="signed-record" aria-label="Signed record" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}><code>{signed.json}</code></pre>
         <div className="flow-actions"><button className="button button-secondary" onClick={copy}>Copy the record</button><button className="button button-secondary" onClick={save}>Save the record</button><button className="button button-primary" onClick={props.onExit}>Done</button></div>
       </div>}

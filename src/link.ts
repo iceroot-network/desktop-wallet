@@ -107,7 +107,7 @@ function refusalText(reason: LinkRefusalReason, source: ProfileSource, message: 
       if (typeof message === "string" && /\n$/.test(message)) {
         return "Do not sign: this message ends with an extra line break. Use the message exactly as the link wizard gave it.";
       }
-      return "Do not sign: this is not an account link or revocation message. Copy the whole message from the portal's link wizard, exactly as it is shown.";
+      return "Do not sign: this is not an account link or revocation message. Copy the whole message from the validator portal's link wizard, exactly as it is shown.";
     case "field":
       return "Do not sign: a line of this message is not in the link format.";
     case "network":

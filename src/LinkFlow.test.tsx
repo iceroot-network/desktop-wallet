@@ -53,6 +53,7 @@ test("shows every line of a checked message, signs only after the holder confirm
   const before = requests.length;
   const sign = vi.spyOn(Link, "sign");
   render(view());
+  expect(screen.getByText("Paste the link or revocation message from the validator portal's link wizard, or open the file it saved. The message is checked against Wallet and this network before anything is signed.").className).toBe("flow-intro");
 
   paste(message);
   fireEvent.click(screen.getByRole("button", { name: "Check the message" }));
@@ -69,6 +70,7 @@ test("shows every line of a checked message, signs only after the holder confirm
   fireEvent.click(button);
 
   const shown = await screen.findByLabelText("Signed record");
+  expect(screen.getByText("The signed link record. Give it to the validator portal's link wizard exactly as it is: copy it, or save it as a file.").className).toBe("flow-intro");
   expect(sign).toHaveBeenCalledTimes(1);
   const json = shown.textContent ?? "";
   expect(json).toBe(Link.toJson(Link.fromJson(json)));

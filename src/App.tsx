@@ -144,7 +144,7 @@ const titles: Record<Page, { title: string; sub: string }> = {
   voting: { title: "Voting", sub: "Choose the validators your vote supports, reviewed before you sign." },
   settings: { title: "Settings", sub: "Preferences, privacy, local data, and wallets." },
   connection: { title: "Connection", sub: "How this wallet reaches the IceRoot network." },
-  link: { title: "Account link", sub: "Sign a link message from the portal's link wizard." },
+  link: { title: "Account link", sub: "Sign a link message from the validator portal's link wizard." },
   accounts: { title: "Accounts", sub: "The addresses your recovery phrases hold, and the next one to add." },
   notifications: { title: "Notifications", sub: "Alerts for transfers of your wallets and the wallets you track." },
   register: { title: "Registration", sub: "Register a wallet's account as a validator, reviewed before you sign." },
