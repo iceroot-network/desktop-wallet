@@ -1974,16 +1974,16 @@ async function keptVoteBanner() {
 
 /**
  * Loads a profile with the phrase wallet Main, whose kept vote selection has a pick that resigned
- * since, and the tracked wallet Tracked. Returns the resigned pick.
+ * since, and the tracked wallet Tracked, with `selectedWalletId` in use. Returns the resigned pick.
  */
-async function loadStaleSelection(): Promise<string> {
+async function loadStaleSelection(selectedWalletId = "held"): Promise<string> {
   const [held, tracked] = recordedAddresses();
   const validators = [...(await loadWalletData(net, [])).validators];
   const selection = choose(net, VoteSnapshot.fromValidators(net.chain, net.height, validators), held, "diversity", 20, 0);
   const gone = selection.entries[0].validator;
   const later = validators.map(validator => validator.name === gone ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator);
   votes.readSnapshot.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, later));
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "held",
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId,
     wallets: [{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt: "2026-01-01", selection: keepSelection(selection) }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt: "2026-01-01" }], contacts: [] }] });
   return gone;
 }
@@ -1996,7 +1996,7 @@ test("a kept selection with a pick that no longer meets its criteria opens Votin
 
   const banner = await keptVoteBanner();
   expect(banner.getByText(new RegExp(`^Main: ${gone}: `))).toBeTruthy();
-  fireEvent.click(banner.getByRole("button", { name: "Review a new selection" }));
+  fireEvent.click(banner.getByRole("button", { name: "Open Voting" }));
   await screen.findByRole("heading", { name: "Voting", level: 1 });
   // Voting's own check shows the same sentence; the banner is still the one note that holds it.
   await vi.waitFor(() => expect(screen.getAllByText(KEPT_VOTE)).toHaveLength(2));
@@ -2005,9 +2005,10 @@ test("a kept selection with a pick that no longer meets its criteria opens Votin
 
 /**
  * Loads a profile with the phrase wallets Main and Savings, each with a kept vote selection whose
- * first pick resigned since. Returns the validators as they are now, which the check also reads.
+ * first pick resigned since, with `selectedWalletId` in use. Returns the validators as they are
+ * now, which the check also reads.
  */
-async function loadTwoStaleSelections(): Promise<VoteSnapshot> {
+async function loadTwoStaleSelections(selectedWalletId = "main"): Promise<VoteSnapshot> {
   const [main, savings] = recordedAddresses();
   const validators = [...(await loadWalletData(net, [])).validators];
   const snapshot = VoteSnapshot.fromValidators(net.chain, net.height, validators);
@@ -2015,7 +2016,7 @@ async function loadTwoStaleSelections(): Promise<VoteSnapshot> {
   const gone = new Set([mainKept.entries[0].validator, savingsKept.entries[0].validator]);
   const later = VoteSnapshot.fromValidators(net.chain, net.height, validators.map(validator => gone.has(validator.name) ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator));
   votes.readSnapshot.mockResolvedValue(later);
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "main",
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId,
     wallets: [{ id: "main", name: "Main", kind: "phrase", address: main, index: 0, createdAt: "2026-01-01", selection: keepSelection(mainKept) }, { id: "savings", name: "Savings", kind: "phrase", address: savings, index: 0, createdAt: "2026-01-01", selection: keepSelection(savingsKept) }], contacts: [] }] });
   return later;
 }
@@ -2037,7 +2038,7 @@ test("removing a wallet takes its kept-selection warnings off the banner, and le
   // Before the next connection: Main's warnings are gone, and Savings, which can sign, keeps its own.
   expect(banner().queryAllByText(/^Main: /)).toEqual([]);
   expect(banner().getAllByText(/^Savings: /).length).toBeGreaterThan(0);
-  expect(banner().getByRole("button", { name: "Review a new selection" })).toBeTruthy();
+  expect(banner().getByRole("button", { name: "Open Voting" })).toBeTruthy();
   expect(mocks.open).toHaveBeenCalledTimes(1);
 });
 
@@ -2072,7 +2073,7 @@ test("the kept-selection warning offers no new selection once the profile holds 
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  await screen.findByRole("button", { name: "Review a new selection" });
+  expect((await keptVoteBanner()).getByRole("button", { name: "Open Voting" })).toBeTruthy();
 
   fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
   fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
@@ -2080,7 +2081,69 @@ test("the kept-selection warning offers no new selection once the profile holds 
   await screen.findByText("Wallet deleted.");
   expect(within(screen.getByRole("navigation", { name: "Main navigation" })).queryByRole("button", { name: "Voting" })).toBeNull();
   const banner = keptVoteBannerNow();
-  expect(banner.queryByRole("button", { name: "Review a new selection" })).toBeNull();
+  expect(banner.queryByRole("button", { name: "Open Voting" })).toBeNull();
+});
+
+/** The wallet the Wallet selector of the open page shows. */
+const selectedInPage = () => document.querySelector<HTMLSelectElement>(".wallet-select select")?.value;
+
+test("the kept-vote banner's Open Voting opens Voting on the one wallet its warnings name", async () => {
+  await loadStaleSelection("tracked");
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click((await keptVoteBanner()).getByRole("button", { name: "Open Voting" }));
+  await screen.findByRole("heading", { name: "Voting", level: 1 });
+  expect(selectedInPage()).toBe("held");
+  // Main's own check of its kept selection shows.
+  expect(await screen.findByLabelText("Check of your kept selection")).toBeTruthy();
+});
+
+test("the kept-vote banner's Open Voting keeps the wallet in use when its warnings name two wallets, or a failed check names none", async () => {
+  await loadTwoStaleSelections("savings");
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  const banner = await keptVoteBanner();
+  expect([banner.getAllByText(/^Main: /).length > 0, banner.getAllByText(/^Savings: /).length > 0]).toEqual([true, true]);
+  fireEvent.click(banner.getByRole("button", { name: "Open Voting" }));
+  await screen.findByRole("heading", { name: "Voting", level: 1 });
+  expect(selectedInPage()).toBe("savings");
+  cleanup();
+
+  await loadStaleSelection("tracked");
+  votes.readSnapshot.mockRejectedValue(new NodeUnavailable("no relay answered"));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click((await keptVoteBanner()).getByRole("button", { name: "Open Voting" }));
+  await screen.findByRole("heading", { name: "Voting", level: 1 });
+  expect(selectedInPage()).toBe("tracked");
+  expect(screen.getByText("This wallet holds no key. Select a wallet from a recovery phrase to vote.")).toBeTruthy();
+});
+
+test("while a save runs, the kept-vote banner's Open Voting changes neither the wallet in use nor the page", async () => {
+  await loadStaleSelection("tracked");
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await keptVoteBanner();
+  // A rename of Tracked, the wallet in use, whose save waits.
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText("Tracked", { selector: ".wallet-card strong" })).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Rename wallet" }));
+  fireEvent.change(await screen.findByLabelText(/^Wallet name/), { target: { value: "Renamed" } });
+  let finishRename: (() => void) | undefined;
+  mocks.save.mockImplementation(state => !finishRename && state.userProfiles[0].wallets.some((wallet: { name: string }) => wallet.name === "Renamed") ? new Promise<void>(resolve => { finishRename = resolve; }) : Promise.resolve());
+  fireEvent.click(screen.getByRole("button", { name: /Save name/ }));
+  await vi.waitFor(() => expect(finishRename).toBeDefined());
+
+  // The banner names Main alone; pressed while the rename's save runs, it changes nothing.
+  fireEvent.click(keptVoteBannerNow().getByRole("button", { name: "Open Voting" }));
+  expect(screen.queryByRole("heading", { name: "Voting", level: 1 })).toBeNull();
+  finishRename!();
+  await screen.findByText("Wallet renamed.");
+  expect(screen.queryByRole("heading", { name: "Voting", level: 1 })).toBeNull();
+  expect(savedSelection("held")).toBe(false);
 });
 
 test("Settings explains the connection states in its Security panel", async () => {

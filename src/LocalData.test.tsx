@@ -307,13 +307,13 @@ test("while a keystore removal waits the deletion cannot be left: the sidebar an
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   const finish = holdKeystoreRemovals();
   await openWalletPage("Tracked");
-  await screen.findByRole("button", { name: "Review a new selection" });
+  await screen.findByRole("button", { name: "Open Voting" });
   await deleteFromPage();
   await removalStarted();
   expect(document.querySelector("#wallet-navigation")?.hasAttribute("inert")).toBe(true);
   expect(document.querySelector(".topbar")?.hasAttribute("inert")).toBe(true);
   // jsdom does not enforce inert: each control is pressed, and each leaves the deletion on screen.
-  fireEvent.click(screen.getByRole("button", { name: "Review a new selection" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open Voting" }));
   fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Overview" }));
   fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
   fireEvent.click(within(document.querySelector<HTMLElement>(".wallet-popover")!).getByRole("button", { name: /Add wallet/ }));
