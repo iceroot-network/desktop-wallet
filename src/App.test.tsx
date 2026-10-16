@@ -1779,6 +1779,26 @@ test("Voting's Wallet selector keeps focus when it selects another wallet, and t
   expect(screen.getByRole<HTMLInputElement>("radio", { name: /^Diversity/ }).checked).toBe(true);
 });
 
+test.each(["Registration", "Resignation"])("%s is left for Overview once the profile holds no wallet that can sign", async name => {
+  if (name === "Resignation") heldIsValidator(net, (await loadWalletData(net, [])).validators[0].name);
+  loadHeldProfile();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(await within(await screen.findByRole("group", { name: "My validator" })).findByRole("button", { name }));
+  await screen.findByRole("heading", { name, level: 1 });
+
+  // No screen removes the last wallet that can sign while this page is open: a deletion starts on
+  // Wallets or Settings, which open in its place. So the profile the app loaded is left with its
+  // tracked address alone, in place, and the next render, which opening the wallet menu brings,
+  // reads it.
+  const loaded: { userProfiles: { wallets: { kind: string }[] }[] } = await mocks.load.mock.results[0].value;
+  const wallets = loaded.userProfiles[0].wallets;
+  wallets.splice(0, wallets.length, ...wallets.filter(wallet => wallet.kind !== "phrase"));
+  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  expect(await screen.findByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
+});
+
 test("Validators lists the validators and offers no vote or validator action", async () => {
   loadHeldProfile();
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
