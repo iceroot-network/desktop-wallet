@@ -2,8 +2,9 @@
 // validator action asks here, so the offers never disagree.
 //
 // Every condition comes from the network: the capabilities `validator-registration` and
-// `validator-resignation`, and whether a validator's account may vote (`VoteRules.of(net)`).
-// Nothing here is a constant. What the account is comes from the node (`AccountInfo`: its
+// `validator-resignation`, whether a validator's account may vote (`VoteRules.of(net)`), and the
+// blocks a temporary resignation lasts before its revoke (`net.rules.resignation`). Nothing here is
+// a constant. What the account is comes from the node (`AccountInfo`: its
 // validator name, vote and second key) and from the network's validator list (`ValidatorInfo`:
 // name, address and status). A validator the list does not show under the account's own address
 // is offered nothing.
@@ -86,6 +87,11 @@ export function resignationState(rules: ValidatorRules, wallet: WalletReference 
   if (!own) return { kinds: [], block: "unlisted", own: undefined };
   if (own.status === "resigned-permanent") return { kinds: [], block: "resigned-permanent", own };
   return { kinds: own.status === "resigned-temporary" ? ["revoke", "permanent"] : ["temporary", "permanent"], block: null, own };
+}
+
+/** The blocks a temporary resignation lasts before the network accepts its revoke, or null where the network sets none. */
+export function revokeWait(net: Pick<Network, "rules">): number | null {
+  return net.rules.resignation.blocksBeforeRevoke;
 }
 
 /** An item of the sidebar's My validator group that has a page and applies only to some wallets. */

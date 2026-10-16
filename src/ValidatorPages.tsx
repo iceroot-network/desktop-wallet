@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import type { Resignation } from "@iceroot-network/sdk";
 import { prepareRegistration, prepareResignation } from "./session";
-import { ownValidator, registrationBlock, resignationState, validatorRules, type RegistrationBlock, type ResignationBlock, type ValidatorRules } from "./validator";
+import { ownValidator, registrationBlock, resignationState, revokeWait, validatorRules, type RegistrationBlock, type ResignationBlock, type ValidatorRules } from "./validator";
 import { SECOND_KEY_TEXT } from "./vote";
 import { STATUS_WORDS, safeText, type WalletData, type WalletView } from "./walletData";
 import { TransactionFlow } from "./TransactionFlow";
@@ -55,6 +55,14 @@ function resignationText(block: ResignationBlock, name: string | undefined): str
     case "unlisted": return `This account has the validator name ${safeText(name ?? "")}, but the network's validator list does not show it under this account's address, so no resignation is offered.`;
     case "resigned-permanent": return "Nothing more can be resigned or revoked.";
   }
+}
+
+/** When the network accepts a revoke, from the blocks it makes a temporary resignation last, or null where it sets none. */
+function revokeText(wait: number | null): string | null {
+  if (wait === null) return null;
+  if (wait === 0) return "The network accepts a revoke only while it sees the validator's node running.";
+  if (wait === 1) return "The network accepts a revoke 1 block or more after the resignation, and only while it sees the validator's node running.";
+  return `The network accepts a revoke ${wait} blocks or more after the resignation, and only while it sees the validator's node running.`;
 }
 
 type ValidatorPageProps = WalletPageProps & { profileId: string; selected: WalletReference | null; onChanged: () => Promise<void> };
@@ -113,9 +121,11 @@ export function ValidatorRegister(props: ValidatorPageProps) {
  * list, under the account's own name and address, and the network's capability. `build` asks
  * again with the latest read, also on a rebuild after a taken nonce, so a kind the latest read no
  * longer allows is not built. The network refuses a revoke while it has not seen the validator's
- * node running, and session.ts words that refusal. A resignation for good needs a confirmation that
- * `build` checks, so no draft exists without it, and its review repeats that it cannot be undone.
- * The confirmation survives "Edit details" and is cleared on leaving and on every new choice.
+ * node running, and session.ts words that refusal; the revoke's Details step says how many blocks
+ * the network makes a temporary resignation last first, from its rules. A resignation for good
+ * needs a confirmation that `build` checks, so no draft exists without it, and its review repeats
+ * that it cannot be undone. The confirmation survives "Edit details" and is cleared on leaving and
+ * on every new choice.
  */
 export function ValidatorResign(props: ValidatorPageProps) {
   const { net, data, selected } = props;
@@ -127,6 +137,7 @@ export function ValidatorResign(props: ValidatorPageProps) {
   const view = data.wallets.find(wallet => wallet.ref.id === selected?.id);
   const state = resignationState(rules, selected, view, data.validators);
   const close = () => { setKind(null); setSure(false); };
+  const waitNote = revokeText(revokeWait(net));
   if (kind && selected) return <TransactionFlow title={RESIGNATION_TITLES[kind]} net={net} profileId={props.profileId} wallet={selected}
     build={async from => {
       const now = latest.current;
@@ -139,6 +150,7 @@ export function ValidatorResign(props: ValidatorPageProps) {
     review={() => kind === "permanent" ? <p className="flow-note" role="note">{RESIGNATION_TEXT.permanent}</p> : null}
     onConfirmed={() => props.onChanged()} onExit={close}>
     <p className="flow-intro">{RESIGNATION_TEXT[kind]}</p>
+    {kind === "revoke" && waitNote !== null && <p className="flow-note">{waitNote}</p>}
     {kind === "permanent" && <label className="choice"><input type="checkbox" checked={sure} onChange={event => setSure(event.target.checked)} /><span>I understand that a permanent resignation cannot be revoked.</span></label>}
   </TransactionFlow>;
   return <div><section className="panel">

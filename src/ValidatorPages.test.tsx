@@ -308,6 +308,31 @@ test("a resignation for good refused for its nonce is built again with its confi
   expect(signedLines()).toEqual([...built.drafts[1].summary.lines]);
 });
 
+test("the revoke's Details step says how long the network makes it wait, from the network's rules", async () => {
+  const { ref, data } = await phraseWallet();
+  const rules = net.rules;
+  const notes: [number | null, string | null][] = [
+    [106, "The network accepts a revoke 106 blocks or more after the resignation, and only while it sees the validator's node running."],
+    [1, "The network accepts a revoke 1 block or more after the resignation, and only while it sees the validator's node running."],
+    [0, "The network accepts a revoke only while it sees the validator's node running."],
+    [null, null],
+  ];
+  expect(rules.resignation.blocksBeforeRevoke).toBe(106);
+  for (const [wait, note] of notes) {
+    const read = vi.spyOn(net, "rules", "get").mockReturnValue({ ...rules, resignation: { blocksBeforeRevoke: wait } });
+    show(ValidatorResign, asValidator(data, "resigned-temporary"), ref);
+    fireEvent.click(screen.getByRole("button", { name: "Revoke the resignation" }));
+    const shown = screen.queryAllByText(/^The network accepts a revoke /).map(each => each.textContent);
+    expect([wait, shown]).toEqual([wait, note === null ? [] : [note]]);
+    cleanup();
+    read.mockRestore();
+  }
+  // Only the revoke says so.
+  show(ValidatorResign, asValidator(data, "active"), ref);
+  fireEvent.click(screen.getByRole("button", { name: "Resign for now" }));
+  expect(screen.queryByText(/^The network accepts a revoke /)).toBeNull();
+});
+
 test("a resignation is built only while the latest read still allows its kind", async () => {
   const { ref, data } = await phraseWallet();
   const page = show(ValidatorResign, asValidator(data, "active"), ref);

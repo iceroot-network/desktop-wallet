@@ -1,7 +1,7 @@
 import { beforeAll, expect, test } from "vitest";
 import type { Capability, Network, ValidatorInfo } from "@iceroot-network/sdk";
 import { VoteRules } from "@iceroot-network/sdk/vote";
-import { ownValidator, registrationBlock, resignationState, validatorItems, validatorRules, type ValidatorRules } from "./validator";
+import { ownValidator, registrationBlock, resignationState, revokeWait, validatorItems, validatorRules, type ValidatorRules } from "./validator";
 import { loadWalletData, type WalletData, type WalletView } from "./walletData";
 import type { WalletReference } from "./storage";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
@@ -98,4 +98,10 @@ test("the sidebar's items apply when one wallet of the profile qualifies, and no
   expect([...validatorItems(() => devnet(), [tracked], read(own(), listed("active")))]).toEqual([]);
   expect([...validatorItems(() => devnet(["validator-resignation"]), [phrase], read(own(), listed("active")))]).toEqual([]);
   expect([...validatorItems(() => { throw new Error("rules unreadable"); }, [phrase], read(own(), listed("active")))]).toEqual([]);
+});
+
+test("the revoke's wait is the network's", () => {
+  expect(revokeWait(net)).toBe(106);
+  expect(revokeWait({ rules: { ...net.rules, resignation: { blocksBeforeRevoke: 7 } } })).toBe(7);
+  expect(revokeWait({ rules: { ...net.rules, resignation: { blocksBeforeRevoke: null } } })).toBeNull();
 });
