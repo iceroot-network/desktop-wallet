@@ -94,6 +94,7 @@ test("a tracked wallet is told which wallet can vote, and offered no vote", asyn
   const data = await loadWalletData(net, [wallet]);
   render(<WalletVoting net={net} data={data} profileId="profile" selectedWalletId="tracked" onSelectWallet={() => {}} selected={wallet} onChanged={async () => {}} onSelection={async () => {}} />);
   await vi.waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Read validators again" }).disabled).toBe(false));
+  expect(screen.getByRole("heading", { name: "This wallet's vote", level: 2 })).toBeTruthy();
   expect(screen.getByText("This wallet holds no key. Select a wallet from a recovery phrase to vote.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Choose a vote" })).toBeNull();
 });
@@ -149,7 +150,7 @@ test("a vote open for one wallet closes once another wallet is selected, and its
   fireEvent.click(screen.getByRole("radio", { name: /^Manual/ }));
   select(1);
   expect(screen.queryByRole("radio", { name: /^Manual/ })).toBeNull();
-  expect(screen.getByRole("heading", { name: "Your vote", level: 2 })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "This wallet's vote", level: 2 })).toBeTruthy();
   // Selected again, the first wallet opens no vote by itself, and a new vote starts from the first mode.
   select(0);
   expect(screen.queryByRole("radio", { name: /^Manual/ })).toBeNull();

@@ -21,8 +21,8 @@ async function trackedWallet(): Promise<{ wallet: WalletReference; data: WalletD
   return { wallet, data: await loadWalletData(net, [wallet]) };
 }
 
-/** The "Your vote" panel. */
-const yourVote = () => within(screen.getByRole("heading", { name: "Your vote" }).closest("section")!);
+/** The "This wallet's vote" panel. */
+const yourVote = () => within(screen.getByRole("heading", { name: "This wallet's vote" }).closest("section")!);
 
 test("a tracked wallet's vote shows as the node reports it, read-only, with no way to Voting when the profile cannot sign", async () => {
   const { wallet, data } = await trackedWallet();

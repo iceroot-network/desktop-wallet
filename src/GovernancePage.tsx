@@ -15,7 +15,7 @@ import type { WalletReference } from "./storage";
 export function WalletGovernance(props: WalletPageProps & { selected: WalletReference | null; onVoting?: () => void }) {
   const { net, data, selected } = props;
   return <div>
-    <section className="panel"><div className="panel-head"><h2>Your vote</h2><WalletSelect {...props} /></div><div className="panel-body">
+    <section className="panel"><div className="panel-head"><h2>This wallet's vote</h2><WalletSelect {...props} /></div><div className="panel-body">
       {selected ? <CurrentVote view={data.wallets.find(wallet => wallet.ref.id === selected.id)} /> : <p>No wallet yet, so there is no vote to show. Create or import a wallet to vote.</p>}
       {props.onVoting && <div className="flow-actions"><button className="button button-secondary" onClick={props.onVoting}>Open Voting</button></div>}
     </div></section>

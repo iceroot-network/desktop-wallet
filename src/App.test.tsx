@@ -1899,7 +1899,7 @@ test("Validators shows the selected wallet's vote, and offers Voting only to a p
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   fireEvent.click(within(await screen.findByRole("group", { name: "Governance" })).getByRole("button", { name: "Validators" }));
   // The tracked address alone: its vote, and no way to Voting.
-  const tracked = within((await screen.findByRole("heading", { name: "Your vote" })).closest("section")!);
+  const tracked = within((await screen.findByRole("heading", { name: "This wallet's vote" })).closest("section")!);
   expect(tracked.getAllByRole("listitem").length).toBeGreaterThan(0);
   expect(screen.queryByRole("button", { name: "Open Voting" })).toBeNull();
   cleanup();

@@ -32,7 +32,7 @@ const OPERATION_TITLES: Record<Operation, string> = {
  * wallet, below the Wallet selector (WalletPanel).
  */
 export function WalletVoting(props: VotingProps) {
-  return <WalletPanel<Operation> {...props} heading="Your vote" walletId={props.selected?.id}
+  return <WalletPanel<Operation> {...props} heading="This wallet's vote" walletId={props.selected?.id}
     body={(operation, onOperation) => <VotingBody {...props} operation={operation} onOperation={onOperation} />} />;
 }
 
