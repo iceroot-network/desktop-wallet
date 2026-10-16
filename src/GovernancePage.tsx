@@ -1,4 +1,4 @@
-import { STATUS_WORDS, formatAmount, safeText, uptime } from "./walletData";
+import { STATUS_WORDS, formatAmount, productionText, safeText } from "./walletData";
 import { CurrentVote, WalletSelect, type WalletPageProps } from "./WalletPages";
 import type { WalletReference } from "./storage";
 
@@ -20,10 +20,7 @@ export function WalletGovernance(props: WalletPageProps & { selected: WalletRefe
       {props.onVoting && <div className="flow-actions"><button className="button button-secondary" onClick={props.onVoting}>Open Voting</button></div>}
     </div></section>
     <section className="panel"><div className="panel-head"><h2>Validator directory</h2><span>{data.validators.length}</span></div>
-      {data.validators.map(validator => {
-        const production = uptime(validator);
-        return <div className="validator-row" key={validator.name}><strong>{validator.rank === undefined ? "" : `${validator.rank}. `}{safeText(validator.name)}</strong><code>{safeText(validator.address)}</code><span>{STATUS_WORDS[validator.status]}</span><span>{props.hideBalances ? "••••" : formatAmount(net, validator.voteWeight)}</span><span>{production === null ? "No slots yet" : `${production}% of slots produced`} · {String(validator.production.produced)} blocks</span></div>;
-      })}
+      {data.validators.map(validator => <div className="validator-row" key={validator.name}><strong>{validator.rank === undefined ? "" : `${validator.rank}. `}{safeText(validator.name)}</strong><code>{safeText(validator.address)}</code><span>{STATUS_WORDS[validator.status]}</span><span>Vote weight {props.hideBalances ? "••••" : formatAmount(net, validator.voteWeight)}</span><span>Lifetime block production {productionText(validator)}</span></div>)}
     </section>
   </div>;
 }

@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import type { Network, ValidatorStatus } from "@iceroot-network/sdk";
 import { WalletGovernance } from "./GovernancePage";
 import { formatShare } from "./vote";
-import { loadWalletData, safeText, type WalletData } from "./walletData";
+import { formatAmount, loadWalletData, safeText, uptime, type WalletData } from "./walletData";
 import type { WalletReference } from "./storage";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
 import { loadSheet, reachable } from "./test/stylesheets";
@@ -106,4 +106,21 @@ test("the directory words each validator's status", async () => {
   const rows = [...container.querySelectorAll(".validator-row")];
   expect(rows.map(row => row.querySelector("span")?.textContent)).toEqual(words.map(([, word]) => word));
   expect(rows.map(row => row.textContent).join(" ")).not.toMatch(/resigned-|(?<!on )standby/);
+});
+
+test("the directory labels each validator's vote weight and lifetime block production, in both forms and in privacy mode", async () => {
+  const { wallet, data } = await trackedWallet();
+  const [first, second] = data.validators;
+  // The first has never had a slot; the second has produced and missed some.
+  const spread = { ...data, validators: [{ ...first, production: { produced: 0n, missed: 0n } }, { ...second, production: { produced: 98n, missed: 2n } }] };
+  expect(uptime(spread.validators[1])).toBe(98);
+  const figures = () => [...document.querySelectorAll(".validator-row")].map(row => [...row.querySelectorAll("span")].slice(1).map(span => span.textContent));
+  render(<WalletGovernance net={net} data={spread} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
+  expect(figures()).toEqual([
+    [`Vote weight ${formatAmount(net, first.voteWeight)}`, "Lifetime block production No slots yet · 0 blocks"],
+    [`Vote weight ${formatAmount(net, second.voteWeight)}`, "Lifetime block production 98% of slots produced · 98 blocks"],
+  ]);
+  cleanup();
+  render(<WalletGovernance net={net} data={spread} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} hideBalances />);
+  expect(figures().map(([weight]) => weight)).toEqual(["Vote weight ••••", "Vote weight ••••"]);
 });
