@@ -138,7 +138,7 @@ function VotingBody(props: VotingProps & { operation: Operation | null; onOperat
         <button className="button button-secondary" disabled={reading} onClick={() => void read()}>Read validators again</button>
         {canVote && <button className="button button-primary" disabled={!snapshot || reading} onClick={() => start("vote")}>Choose a vote</button>}
       </div>
-      {selected && selected.kind !== "phrase" && <p className="flow-note">Only a wallet opened with its recovery phrase can vote.</p>}
+      {selected && selected.kind !== "phrase" && <p className="flow-note">This wallet holds no key. Select a wallet from a recovery phrase to vote.</p>}
       {signing && !mayVote(net, voter) && <p className="flow-note">A validator's account cannot vote on this network.</p>}
   </div>;
 }

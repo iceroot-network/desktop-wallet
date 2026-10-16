@@ -8,7 +8,7 @@ import { lockAll, openNewWallet } from "./keys";
 import { readWallets } from "./lifecycle";
 import { loadWalletData, type WalletData } from "./walletData";
 import type { WalletReference } from "./storage";
-import { recordedNetwork } from "./test/replay";
+import { recordedAddresses, recordedNetwork } from "./test/replay";
 
 // `readSnapshot` (VoteSnapshot.fromNode) looks up each validator's first block, which the
 // recording does not hold; the snapshot of the recorded validator list stands in for it.
@@ -78,6 +78,17 @@ test("the vote flow is titled as the button that opens it", async () => {
   await setup();
   fireEvent.click(await screen.findByRole("button", { name: "Choose a vote" }));
   expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Choose a vote");
+});
+
+test("a tracked wallet is told which wallet can vote, and offered no vote", async () => {
+  snapshot.read.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, validators));
+  const [address] = recordedAddresses();
+  const wallet: WalletReference = { id: "tracked", name: "Tracked", kind: "watch", address, createdAt: "2026-01-01" };
+  const data = await loadWalletData(net, [wallet]);
+  render(<WalletVoting net={net} data={data} profileId="profile" selectedWalletId="tracked" onSelectWallet={() => {}} selected={wallet} onChanged={async () => {}} onSelection={async () => {}} />);
+  await vi.waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Read validators again" }).disabled).toBe(false));
+  expect(screen.getByText("This wallet holds no key. Select a wallet from a recovery phrase to vote.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Choose a vote" })).toBeNull();
 });
 
 test("keeps the selection of the confirmed vote", async () => {

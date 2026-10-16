@@ -1852,7 +1852,7 @@ test("Voting's Wallet selector keeps focus when it selects another wallet, and t
   exitFlow();
 
   selectKeepingFocus("tracked");
-  expect(screen.getByText("Only a wallet opened with its recovery phrase can vote.")).toBeTruthy();
+  expect(screen.getByText("This wallet holds no key. Select a wallet from a recovery phrase to vote.")).toBeTruthy();
   selectKeepingFocus("held");
   fireEvent.click(await enabledButton("Choose a vote"));
   expect(screen.getByRole<HTMLInputElement>("radio", { name: /^Diversity/ }).checked).toBe(true);
