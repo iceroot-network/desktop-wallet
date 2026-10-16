@@ -253,26 +253,33 @@ test("the review keeps the addresses of the snapshot its draft was built from on
   await screen.findByText("Diversity: 20 validators");
   const before = pickAddresses();
   expect(before.every(([, address]) => typeof address === "string" && address.length > 0)).toBe(true);
+  /** The height of the snapshot the draft on screen was built from, as its review states it. */
+  const draftHeight = () => /at height (\d+):/.exec(screen.getByText(/^Validator data from the node at height /).textContent ?? "")?.[1];
+  expect(draftHeight()).toBe(String(first.height));
 
-  // A newer snapshot in which the first pick's name holds the address of a validator that was not picked.
-  const [[name, address]] = before;
-  const other = first.records.find(record => !before.some(([picked]) => picked === record.name));
-  expect(other).toBeDefined();
-  if (!other || !name || !address) return;
-  const swapped = validators.map(validator => validator.name === name ? { ...validator, address: other.address } : validator.name === other.name ? { ...validator, address } : validator);
-  snapshot.read.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, swapped));
+  // A newer snapshot, one block later, in which each name holds the address of the next listed
+  // validator: every address is still unique, and none is where it was.
+  const rotated = validators.map((validator, index) => ({ ...validator, address: validators[(index + 1) % validators.length].address }));
+  const newer = VoteSnapshot.fromValidators(net.chain, net.height + 1n, rotated);
+  const moved = addressesOf(newer);
+  expect([...addressesOf(first)].every(([name, address]) => moved.has(name) && moved.get(name) !== address)).toBe(true);
+  // Answered inside act, so the newer snapshot has reached the page before the review is checked.
+  let answer: (value: VoteSnapshot) => void = () => {};
+  snapshot.read.mockImplementationOnce(() => new Promise<VoteSnapshot>(resolve => { answer = resolve; }));
   const { net: later } = await recordedNetwork();
   view.rerender(page(later));
   await vi.waitFor(() => expect(snapshot.read).toHaveBeenCalledTimes(2));
-  await act(async () => {});
+  await act(async () => answer(newer));
   expect(pickAddresses()).toEqual(before);
 
-  // Control: the page now holds the newer snapshot, whose Manual list shows the name under its new address.
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  await chooseVote();
-  fireEvent.click(screen.getByRole("radio", { name: /^Manual/ }));
-  const row = [...document.querySelectorAll("fieldset.vote-manual label.choice")].find(each => each.querySelector("strong")?.textContent === name);
-  expect(row?.querySelector("code")?.textContent).toBe(other.address);
+  // Control, in the same review and with no further read: "Draw again" builds from the snapshot the
+  // page holds now. Its review states the newer height, and each pick shows its newer address.
+  fireEvent.click(screen.getByRole("button", { name: "Draw again" }));
+  await vi.waitFor(() => expect(draftHeight()).toBe(String(newer.height)));
+  const rebuilt = pickAddresses();
+  expect(rebuilt).toHaveLength(20);
+  expect(rebuilt).toEqual(rebuilt.map(([name]) => [name, moved.get(name ?? "") ?? "a listed address"]));
+  expect(snapshot.read).toHaveBeenCalledTimes(2);
 });
 
 test("the addresses in Manual and in the review show whole and wrap on any screen", async () => {
