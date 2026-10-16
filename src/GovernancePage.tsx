@@ -5,8 +5,9 @@ import type { WalletReference } from "./storage";
 /**
  * The network's validators in rank order, from the wallet data of the last block read. Names and
  * addresses come from the chain and are shown through `safeText`, each address in full. The page
- * builds no transaction (it imports nothing from session.ts): votes and validator actions are on
- * the Voting page (VotingPage.tsx).
+ * builds no transaction (it imports nothing from session.ts): votes are on the Voting page
+ * (VotingPage.tsx), and registration and resignation on the My validator group's pages
+ * (ValidatorPages.tsx).
  *
  * Above them, the selected wallet's current vote, read-only, for any wallet the network can read.
  * The app passes `onVoting`, which opens Voting, only while the profile holds a wallet that can sign.

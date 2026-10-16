@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Draft, Resignation } from "@iceroot-network/sdk";
+import type { Draft } from "@iceroot-network/sdk";
 import type { Selection, VoteSnapshot } from "@iceroot-network/sdk/vote";
 import { MODES, MODE_NAMES, MODE_TEXT, keepSelection, pickRange, planVote, readKeptSelection, readSnapshot, reviewLines, stalePicks, type Mode } from "./voteModes";
 import { mayVote, voterFor } from "./vote";
-import { registrationBlock, resignationState, validatorRules } from "./validator";
-import { prepareRegistration, prepareResignation, prepareVote, type Sender } from "./session";
+import { prepareVote, type Sender } from "./session";
 import { errorText } from "./network";
 import { identityChecked, newestOnly } from "./lifecycle";
 import { safeText } from "./walletData";
@@ -12,24 +11,14 @@ import { TransactionFlow } from "./TransactionFlow";
 import { CurrentVote, WalletSelect, type WalletPageProps } from "./WalletPages";
 import type { WalletReference } from "./storage";
 
-type Operation = "vote" | "register" | Resignation;
+type Operation = "vote";
 
 const OPERATION_TITLES: Record<Operation, string> = {
   vote: "Vote for validators",
-  register: "Register as a validator",
-  temporary: "Resign for now",
-  permanent: "Resign for good",
-  revoke: "Revoke the resignation",
-};
-
-const RESIGNATION_TEXT: Record<Resignation, string> = {
-  temporary: "The validator stops producing blocks and leaves its seat. It can revoke the resignation later.",
-  permanent: "The validator stops for good. This cannot be undone.",
-  revoke: "The validator returns from its temporary resignation and can be voted into a seat again.",
 };
 
 /**
- * Votes and validator actions of the selected wallet.
+ * The selected wallet's vote.
  *
  * The page reads a vote snapshot once per visit. A vote is chosen in one of the four modes of the
  * vote library, or by hand (the fifth choice), and signed through the review screen, which shows
@@ -51,7 +40,6 @@ export function WalletVoting(props: WalletPageProps & { profileId: string; selec
   const range = pickRange(net);
   const [count, setCount] = useState(range.min);
   const [names, setNames] = useState<string[]>([]);
-  const [registrationName, setRegistrationName] = useState("");
   // Read by `build` at call time: "Draw again" raises it and builds again.
   const draw = useRef(0);
   // The selection each vote draft was built from, so the review shows the picks of exactly the
@@ -66,9 +54,6 @@ export function WalletVoting(props: WalletPageProps & { profileId: string; selec
   const voter = view ? voterFor(view.info, data.validators) : "ordinary";
   const signing = selected?.kind === "phrase" && view !== undefined;
   const canVote = signing && net.capabilities.has("vote") && mayVote(net, voter);
-  const rules = validatorRules(net);
-  const canRegister = registrationBlock(rules, selected, view) === null;
-  const resignations = resignationState(rules, selected, view, data.validators).kinds;
   const kept = selected?.selection ? readKeptSelection(selected.selection) : null;
   const flagged = useMemo(() => kept && snapshot ? stalePicks(kept, snapshot) : null, [selected?.selection, snapshot]);
   const manualChoices = useMemo(() => [...(snapshot?.records ?? [])].sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || a.name.localeCompare(b.name)), [snapshot]);
@@ -91,8 +76,6 @@ export function WalletVoting(props: WalletPageProps & { profileId: string; selec
 
   /** Builds the draft of the current operation for `from`, the wallet's public key or address. */
   async function build(from: Sender): Promise<Draft> {
-    if (operation === "register") return prepareRegistration(net, from, registrationName);
-    if (operation !== "vote" && operation !== null) return prepareResignation(net, from, operation);
     if (!snapshot || !selected) throw new Error("Read the validators first.");
     const choice = mode === "manual" ? { mode, names } : { mode, count, draw: draw.current };
     const plan = planVote(net, snapshot, selected.address, choice, view?.info.vote ?? [], voter);
@@ -102,7 +85,6 @@ export function WalletVoting(props: WalletPageProps & { profileId: string; selec
   }
 
   function review(draft: Draft, rebuild: () => void) {
-    if (operation === "register") return <p className="flow-note">The fee includes the network's registration surcharge.</p>;
     if (operation !== "vote") return null;
     const selection = selections.current.get(draft) ?? null;
     if (!selection) return <p className="flow-intro">{names.length ? `Signing replaces your current vote with these ${names.length} validators, shared evenly.` : "Signing withdraws your vote."}</p>;
@@ -134,8 +116,6 @@ export function WalletVoting(props: WalletPageProps & { profileId: string; selec
         ? <fieldset className="vote-manual"><legend>{names.length} chosen. Leave all unchecked to withdraw your vote.</legend>{manualChoices.map(record => <label key={record.name} className="choice"><input type="checkbox" checked={names.includes(record.name)} onChange={event => setNames(event.target.checked ? [...names, record.name] : names.filter(name => name !== record.name))} /><span><strong>{safeText(record.name)}</strong> {record.rank === null ? "No rank" : `Rank ${record.rank}`}</span></label>)}</fieldset>
         : <label className="field"><span>Number of validators ({range.min} to {range.max})</span><input type="number" min={range.min} max={range.max} value={count} onChange={event => { setCount(Math.min(range.max, Math.max(range.min, Math.floor(Number(event.target.value)) || range.min))); draw.current = 0; }} /></label>}
     </>}
-    {operation === "register" && <label className="field"><span>Validator name</span><input value={registrationName} onChange={event => setRegistrationName(event.target.value)} autoComplete="off" spellCheck={false} /><small>The network decides which names it accepts; the review shows the fee.</small></label>}
-    {operation !== "vote" && operation !== "register" && <p className="flow-intro">{RESIGNATION_TEXT[operation]}</p>}
   </TransactionFlow>;
 
   return <div>
@@ -152,8 +132,6 @@ export function WalletVoting(props: WalletPageProps & { profileId: string; selec
       <div className="flow-actions">
         <button className="button button-secondary" disabled={reading} onClick={() => void read()}>Read validators again</button>
         {canVote && <button className="button button-primary" disabled={!snapshot || reading} onClick={() => start("vote")}>Choose a vote</button>}
-        {canRegister && <button className="button button-secondary" onClick={() => start("register")}>Register as a validator</button>}
-        {resignations.map(kind => <button key={kind} className="button button-secondary" onClick={() => start(kind)}>{OPERATION_TITLES[kind]}</button>)}
       </div>
       {selected && selected.kind !== "phrase" && <p className="flow-note">Only a wallet opened with its recovery phrase can vote.</p>}
       {signing && !mayVote(net, voter) && <p className="flow-note">A validator's account cannot vote on this network.</p>}

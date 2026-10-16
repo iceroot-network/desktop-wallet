@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Mnemonic, NodeUnavailable, type Draft, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
+import { Mnemonic, NodeUnavailable, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
 import { WalletVoting } from "./VotingPage";
 import { lockAll, openNewWallet } from "./keys";
@@ -14,16 +14,6 @@ import { recordedNetwork } from "./test/replay";
 // recording does not hold; the snapshot of the recorded validator list stands in for it.
 const snapshot = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock("./voteModes", async original => ({ ...await original<typeof import("./voteModes")>(), readSnapshot: snapshot.read }));
-// Each registration draft the page builds, unchanged, so a test can compare the review with it.
-const registrations = vi.hoisted(() => ({ built: [] as Draft[] }));
-vi.mock("./session", async original => {
-  const session = await original<typeof import("./session")>();
-  return { ...session, prepareRegistration: async (...args: Parameters<typeof session.prepareRegistration>) => {
-    const draft = await session.prepareRegistration(...args);
-    registrations.built.push(draft);
-    return draft;
-  } };
-});
 
 let net: Network;
 let validators: ValidatorInfo[];
@@ -33,13 +23,13 @@ beforeAll(async () => {
 });
 afterEach(() => { cleanup(); lockAll(); vi.clearAllMocks(); });
 
-async function setup() {
+/** Renders Voting for a new wallet from a recovery phrase, with its read data changed by `change` when given. */
+async function setup(change: (data: WalletData) => WalletData = data => data) {
   snapshot.read.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, validators));
   const account = openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
   const wallet: WalletReference = { id: "wallet", name: "Wallet", kind: "phrase", address: account.address, publicKey: account.publicKey, index: 0, createdAt: "2026-01-01" };
-  const data: WalletData = await loadWalletData(net, [wallet]);
+  const data: WalletData = change(await loadWalletData(net, [wallet]));
   const onSelection = vi.fn(async () => {});
-  registrations.built.length = 0;
   render(<WalletVoting net={net} data={data} profileId="profile" selectedWalletId="wallet" onSelectWallet={() => {}} selected={wallet} onChanged={async () => {}} onSelection={onSelection} />);
   return { onSelection, address: account.address };
 }
@@ -102,16 +92,18 @@ test("a vote's result left while a failed read waits for the identity check read
   }
 });
 
-test("a wallet that does not vote is offered registration, and its review shows exactly the draft it signs, from the wallet's full address", async () => {
-  const { address } = await setup();
-  fireEvent.click(await screen.findByRole("button", { name: "Register as a validator" }));
-  fireEvent.change(screen.getByLabelText(/^Validator name/), { target: { value: "newcomer" } });
-  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
-  const signed = await screen.findByRole("list", { name: "What you sign" });
+test("Voting offers no validator action, also to a validator's wallet", async () => {
+  const actions = [/^Register as a validator$/, /^Resign for/, /^Revoke the resignation$/];
+  // A wallet that does not vote and is no validator.
+  await setup();
+  await screen.findByRole("button", { name: "Choose a vote" });
+  for (const name of actions) expect(screen.queryByRole("button", { name })).toBeNull();
+  cleanup(); lockAll();
 
-  expect(registrations.built).toHaveLength(1);
-  const [draft] = registrations.built;
-  expect(within(signed).getAllByRole("listitem").map(item => item.textContent)).toEqual([...draft.summary.lines]);
-  expect(draft.summary.from).toBe(address);
-  expect(screen.getByText("From", { selector: "dt" }).closest("div")?.querySelector("dd code")?.textContent).toBe(address);
+  // The account as the first listed validator, under its own address, active.
+  const [first] = validators;
+  await setup(data => ({ ...data, wallets: data.wallets.map(view => ({ ...view, info: { ...view.info, validatorName: first.name } })),
+    validators: data.validators.map(each => each.name === first.name ? { ...each, address: data.wallets[0].info.address, status: "active" as const } : each) }));
+  await screen.findByRole("button", { name: "Choose a vote" });
+  for (const name of actions) expect(screen.queryByRole("button", { name })).toBeNull();
 });

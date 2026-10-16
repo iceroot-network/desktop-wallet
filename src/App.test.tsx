@@ -1468,9 +1468,10 @@ test("a wallet's Voting tab opens Voting for a wallet from a recovery phrase, an
   };
 
   await openTab("Main", "Voting");
-  expect(screen.getByText("Review your vote and your validator actions.")).toBeTruthy();
+  expect(screen.getByText("Review your vote.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Open Voting" }));
   await screen.findByRole("heading", { name: "Voting", level: 1 });
+  expect(screen.getByText("Choose the validators your vote supports, reviewed before you sign.")).toBeTruthy();
 
   await openTab("Tracked", "Validators");
   expect(screen.getByText("Review this wallet's vote. A tracked wallet cannot vote.")).toBeTruthy();
