@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { Keys, Link, Mnemonic, NetworkMismatch, NodeUnavailable, Refused, type Network, type WatchEvent } from "@iceroot-network/sdk";
 import { armor, encrypt } from "@iceroot-network/sdk/keystore";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
-import App from "./App";
+import App, { DESCRIPTION_GAP_PX } from "./App";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
 import { DESCRIPTION_DELAY_MS } from "./DescribedButton";
 import { anyOpen, lockAll, openNewWallet, subscribeLocks } from "./keys";
@@ -14,7 +14,7 @@ import { STATUS_WORDS, formatAmount, loadWalletData } from "./walletData";
 import { markReminded } from "./NoWallet";
 import { choose, keepSelection } from "./voteModes";
 import { blockEvent, recordedAddresses, recordedNetwork, switchableNetwork } from "./test/replay";
-import { loadSheet, reachable } from "./test/stylesheets";
+import { loadSheet, reachable, reaches } from "./test/stylesheets";
 
 // The app opens its network with openNetwork and keeps its state with storage.ts; both are
 // replaced here: the network by the recorded devnet, the state file by a stub.
@@ -1107,6 +1107,43 @@ test("Proposal's description can be hovered: it stays while the pointer moves be
   } finally { proposal.end(); }
 });
 
+/** The selectors of the list `list`, split at its commas outside brackets and parentheses. */
+function selectorsOf(list: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let at = 0; at < list.length; at += 1) {
+    const char = list[at];
+    if (char === "(" || char === "[") depth += 1;
+    else if (char === ")" || char === "]") depth -= 1;
+    else if (char === "," && depth === 0) { parts.push(list.slice(start, at)); start = at + 1; }
+  }
+  return [...parts, list.slice(start)].map(part => part.trim());
+}
+
+/**
+ * The values that every rule of `sheet` that can apply on screen declares for `property` on the
+ * `::before` pseudo-element of `element`: rules with a selector that ends in `::before` (or
+ * `:before`) and whose rest matches `element`, at the top level, in `@media` rules that reach the
+ * screen, and in other conditional groups.
+ */
+function declaredBefore(sheet: CSSStyleSheet, element: Element, property: string): string[] {
+  const values: string[] = [];
+  const targets = (selector: string) => {
+    const rest = /^(.*?)::?before$/i.exec(selector)?.[1];
+    return rest !== undefined && element.matches(rest || "*");
+  };
+  const visit = (rules: CSSRuleList) => {
+    for (const rule of Array.from(rules)) {
+      if (rule instanceof CSSStyleRule) { if (selectorsOf(rule.selectorText).some(targets)) values.push(rule.style.getPropertyValue(property)); }
+      else if (rule instanceof CSSMediaRule) { if (reaches(rule.media, "screen")) visit(rule.cssRules); }
+      else if (rule instanceof CSSGroupingRule) visit(rule.cssRules);
+    }
+  };
+  visit(sheet.cssRules);
+  return values.filter(Boolean);
+}
+
 test("Proposal's description takes the pointer, and a strip above it covers the gap from the item", () => {
   const sheet = loadSheet("styles.css");
   const box = document.createElement("span");
@@ -1116,11 +1153,17 @@ test("Proposal's description takes the pointer, and a strip above it covers the 
     // Control: the reader finds a value styles.css declares on the box.
     expect(reachable([sheet], box, "position", "screen")).toEqual(["fixed"]);
     expect(reachable([sheet], box, "pointer-events", "screen")).not.toContain("none");
-    // The strip ends at the box's top edge inside its 1 px border, and reaches 8 px above the box,
-    // to the item's bottom edge.
-    const strips = Array.from(sheet.cssRules).filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule && rule.selectorText === ".nav-description::before");
-    expect(strips.map(rule => ["content", "position", "bottom", "left", "right", "height"].map(property => rule.style.getPropertyValue(property))))
-      .toEqual([["\"\"", "absolute", "100%", "-1px", "-1px", "9px"]]);
+    // Control: the strip's reader finds a value that a rule for every element's `::before` declares
+    // inside an `@media` rule.
+    expect(declaredBefore(sheet, box, "animation-iteration-count")).toEqual(["1"]);
+    // The strip ends at the box's top edge inside its top border, and reaches the gap above the
+    // box, to the item's bottom edge.
+    const border = reachable([sheet], box, "border-top-width", "screen");
+    expect(border).toEqual([expect.stringMatching(/^\d+px$/)]);
+    expect(["content", "position", "bottom", "left", "right", "height"].map(property => declaredBefore(sheet, box, property)))
+      .toEqual([["\"\""], ["absolute"], ["100%"], ["-1px"], ["-1px"], [`${DESCRIPTION_GAP_PX + Number.parseInt(border[0], 10)}px`]]);
+    // The strip takes the pointer as the box does.
+    expect(declaredBefore(sheet, box, "pointer-events")).not.toContain("none");
   } finally { box.remove(); sheet.ownerNode?.remove(); }
 });
 

@@ -938,7 +938,7 @@ function IdentityBanner({ error, recovery, change, confirming, onRetry, onReview
 }
 
 /** The room between an item and its description's box below it. */
-const DESCRIPTION_GAP_PX = 8;
+export const DESCRIPTION_GAP_PX = 8;
 
 /**
  * A sidebar item. `hintText`: what the hint shows, the item's label unless given.
