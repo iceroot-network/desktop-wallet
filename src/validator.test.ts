@@ -81,3 +81,9 @@ test("a listed validator of the account's name under another address is not the 
   expect(ownValidator(validator().info, listed("active", other))).toBeUndefined();
   expect(ownValidator(validator().info, listed("active"))).toMatchObject({ name: recorded.name, address: own().info.address });
 });
+
+test("an account with a second key is offered nothing", () => {
+  const second = withInfo({ validatorName: recorded.name, secondPublicKey: recorded.publicKey });
+  expect(registrationBlock(devnet(), phrase, withInfo({ secondPublicKey: recorded.publicKey }))).toBe("second-key");
+  expect(resignationState(devnet(), phrase, second, listed("active"))).toMatchObject({ kinds: [], block: "second-key", own: undefined });
+});

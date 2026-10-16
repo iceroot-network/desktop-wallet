@@ -4,12 +4,13 @@
 // Every condition comes from the network: the capabilities `validator-registration` and
 // `validator-resignation`, and whether a validator's account may vote (`VoteRules.of(net)`).
 // Nothing here is a constant. What the account is comes from the node (`AccountInfo`: its
-// validator name and vote) and from the network's validator list (`ValidatorInfo`: name, address
-// and status). A validator the list does not show under the account's own address is offered
-// nothing.
+// validator name, vote and second key) and from the network's validator list (`ValidatorInfo`:
+// name, address and status). A validator the list does not show under the account's own address
+// is offered nothing.
 
 import type { AccountInfo, Capabilities, Network, Resignation, ValidatorInfo } from "@iceroot-network/sdk";
 import { VoteRules } from "@iceroot-network/sdk/vote";
+import { hasSecondKey } from "./vote";
 import type { WalletView } from "./walletData";
 import type { WalletReference } from "./storage";
 
@@ -21,13 +22,18 @@ export function validatorRules(net: Network): ValidatorRules {
   return { capabilities: net.capabilities, validatorsMayVote: VoteRules.of(net).validatorsMayVote };
 }
 
-/** Why a wallet cannot sign a validator transaction here: it holds no key (a tracked address), or the network cannot read it. */
-export type SignerBlock = "no-key" | "unread";
+/**
+ * Why a wallet cannot sign a validator transaction here: it holds no key (a tracked address), the
+ * network cannot read it, or its account has a second key, which this wallet cannot sign with
+ * (TransactionFlow.tsx refuses such a draft at its review).
+ */
+export type SignerBlock = "no-key" | "unread" | "second-key";
 
 /** The account a wallet signs for, or why it cannot sign. */
 function signer(wallet: WalletReference | null, view: WalletView | undefined): { readonly block: SignerBlock } | { readonly info: AccountInfo } {
   if (wallet?.kind !== "phrase") return { block: "no-key" };
   if (view === undefined) return { block: "unread" };
+  if (hasSecondKey(view.info)) return { block: "second-key" };
   return { info: view.info };
 }
 

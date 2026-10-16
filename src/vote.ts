@@ -33,6 +33,15 @@ export function voterFor(info: AccountInfo, validators: readonly ValidatorInfo[]
   return own?.status === "resigned-permanent" ? "ordinary" : "validator";
 }
 
+/**
+ * Whether the node reports a second public key for the account. A transaction of such an account
+ * needs that key too, which this wallet cannot sign with: TransactionFlow.tsx refuses such a draft
+ * at its review.
+ */
+export function hasSecondKey(info: AccountInfo): boolean {
+  return info.secondPublicKey !== undefined;
+}
+
 /** Whether the rules let this voter vote at all: false for a validator account on IceRoot. */
 export function mayVote(net: Network, voter: Voter): boolean {
   return !validateVote([], VoteRules.of(net), voter).some((problem) => problem.reason === "validator-account");
