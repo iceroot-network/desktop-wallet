@@ -879,11 +879,14 @@ test("outside dev mode Proposal is shown disabled and Profile opens its page, ea
 });
 
 const PROPOSAL_DESCRIPTION = "Validator proposals are made in the validator portal.";
+/** The engine's own `Element.prototype.matches`, which each Proposal test starts from and leaves in place. */
+const MATCHES = Element.prototype.matches;
 
 /**
  * Opens the default profile and returns its Proposal item, then runs the rest of the test on fake
  * timers, with `:focus-visible` matching as `focus` says: "keyboard" for keyboard focus, "mouse"
- * for the focus a click gives.
+ * for the focus a click gives. `end` restores the engine's `matches` and real timers; every test
+ * calls it in a `finally`, so no patched prototype outlives the test.
  */
 async function proposalItem(focus: "keyboard" | "mouse" = "keyboard") {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
@@ -891,19 +894,21 @@ async function proposalItem(focus: "keyboard" | "mouse" = "keyboard") {
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   await screen.findByText(/^Read at block/);
   const item = within(screen.getByRole("group", { name: "My validator" })).getByRole("button", { name: "Proposal" });
-  const original = Element.prototype.matches;
-  vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
-    return selector === ":focus-visible" ? focus === "keyboard" : original.call(this, selector);
+  expect(Element.prototype.matches).toBe(MATCHES);
+  const matches = vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
+    return selector === ":focus-visible" ? focus === "keyboard" : MATCHES.call(this, selector);
   });
   vi.useFakeTimers();
   const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
   const shown = () => screen.queryByRole("tooltip");
-  return { item, advance, shown };
+  const end = () => { matches.mockRestore(); vi.useRealTimers(); };
+  return { item, advance, shown, end };
 }
 
 test("the disabled Proposal item is described in a box below it, 500 ms after a resting mouse pointer, without changing anything", async () => {
+  const proposal = await proposalItem();
   try {
-    const { item, advance, shown } = await proposalItem();
+    const { item, advance, shown } = proposal;
     // The description is the item's accessible description at all times, and hidden until it shows.
     const tooltip = document.getElementById(item.getAttribute("aria-describedby") ?? "");
     expect([tooltip?.getAttribute("role"), tooltip?.textContent, tooltip?.hidden]).toEqual(["tooltip", PROPOSAL_DESCRIPTION, true]);
@@ -940,12 +945,13 @@ test("the disabled Proposal item is described in a box below it, 500 ms after a 
     // No other item has a description.
     const described = [...document.querySelectorAll("#wallet-navigation button[aria-describedby]")].map(button => button.getAttribute("aria-label"));
     expect(described).toEqual(["Proposal"]);
-  } finally { vi.useRealTimers(); }
+  } finally { proposal.end(); }
 });
 
 test("keyboard focus on Proposal shows its description after 500 ms, the focus of a click does not", async () => {
+  const keyboard = await proposalItem("keyboard");
   try {
-    const { item, advance, shown } = await proposalItem("keyboard");
+    const { item, advance, shown } = keyboard;
     fireEvent.focus(item);
     advance(DESCRIPTION_DELAY_MS - 1);
     expect(shown()).toBeNull();
@@ -953,14 +959,15 @@ test("keyboard focus on Proposal shows its description after 500 ms, the focus o
     expect(shown()?.textContent).toBe(PROPOSAL_DESCRIPTION);
     fireEvent.blur(item);
     expect(shown()).toBeNull();
-  } finally { vi.useRealTimers(); }
-  cleanup(); vi.restoreAllMocks();
+  } finally { keyboard.end(); }
+  cleanup();
+  const mouse = await proposalItem("mouse");
   try {
-    const { item, advance, shown } = await proposalItem("mouse");
+    const { item, advance, shown } = mouse;
     fireEvent.focus(item);
     advance(DESCRIPTION_DELAY_MS * 2);
     expect(shown()).toBeNull();
-  } finally { vi.useRealTimers(); }
+  } finally { mouse.end(); }
 });
 
 test("Profile shows the selected wallet's validator, and nothing while a failed read waits for its check", async () => {
