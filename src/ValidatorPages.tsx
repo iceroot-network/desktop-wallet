@@ -113,32 +113,40 @@ export function ValidatorRegister(props: ValidatorPageProps) {
  * list, under the account's own name and address, and the network's capability. `build` asks
  * again with the latest read, also on a rebuild after a taken nonce, so a kind the latest read no
  * longer allows is not built. The network refuses a revoke while it has not seen the validator's
- * node running, and session.ts words that refusal.
+ * node running, and session.ts words that refusal. A resignation for good needs a confirmation that
+ * `build` checks, so no draft exists without it, and its review repeats that it cannot be undone.
+ * The confirmation survives "Edit details" and is cleared on leaving and on every new choice.
  */
 export function ValidatorResign(props: ValidatorPageProps) {
   const { net, data, selected } = props;
   const [kind, setKind] = useState<Resignation | null>(null);
+  const [sure, setSure] = useState(false);
   const rules = validatorRules(net);
-  const latest = useRef<LatestRead>({ rules, data });
-  latest.current = { rules, data };
+  const latest = useRef<LatestRead & { readonly sure: boolean }>({ rules, data, sure });
+  latest.current = { rules, data, sure };
   const view = data.wallets.find(wallet => wallet.ref.id === selected?.id);
   const state = resignationState(rules, selected, view, data.validators);
+  const close = () => { setKind(null); setSure(false); };
   if (kind && selected) return <TransactionFlow title={RESIGNATION_TITLES[kind]} net={net} profileId={props.profileId} wallet={selected}
     build={async from => {
       const now = latest.current;
       const nowView = now.data.wallets.find(wallet => wallet.ref.id === selected.id);
       if (!resignationState(now.rules, selected, nowView, now.data.validators).kinds.includes(kind)) throw new Error("This validator's status changed since you chose. Cancel and choose again.");
+      // Nothing is built for a resignation for good until the holder confirmed it.
+      if (kind === "permanent" && !now.sure) throw new Error("Confirm that the resignation is permanent before reviewing it.");
       return prepareResignation(net, from, kind);
     }}
-    onConfirmed={() => props.onChanged()} onExit={() => setKind(null)}>
+    review={() => kind === "permanent" ? <p className="flow-note" role="note">{RESIGNATION_TEXT.permanent}</p> : null}
+    onConfirmed={() => props.onChanged()} onExit={close}>
     <p className="flow-intro">{RESIGNATION_TEXT[kind]}</p>
+    {kind === "permanent" && <label className="choice"><input type="checkbox" checked={sure} onChange={event => setSure(event.target.checked)} /><span>I understand that a permanent resignation cannot be revoked.</span></label>}
   </TransactionFlow>;
   return <div><section className="panel">
     <div className="panel-head"><h2>This wallet's validator</h2><WalletSelect {...props} /></div>
     <div className="panel-body">
       {state.own && <p>{`This wallet's validator: ${safeText(state.own.name)}, ${STATUS_WORDS[state.own.status]}.`}</p>}
       {state.block === null
-        ? <div className="flow-actions">{state.kinds.map(each => <button key={each} className="button button-secondary" onClick={() => setKind(each)}>{RESIGNATION_TITLES[each]}</button>)}</div>
+        ? <div className="flow-actions">{state.kinds.map(each => <button key={each} className="button button-secondary" onClick={() => { setSure(false); setKind(each); }}>{RESIGNATION_TITLES[each]}</button>)}</div>
         : <p className="flow-note">{resignationText(state.block, view?.info.validatorName)}</p>}
     </div>
   </section></div>;

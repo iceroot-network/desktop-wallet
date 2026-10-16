@@ -242,6 +242,7 @@ test("each resignation shows what it does, and its review shows exactly the draf
     fireEvent.click(screen.getByRole("button", { name: button }));
     expect([kind, screen.getByRole("heading", { name: button }).textContent]).toEqual([kind, button]);
     expect([kind, screen.getByText(text, { selector: ".flow-intro" }).textContent]).toEqual([kind, text]);
+    if (kind === "permanent") fireEvent.click(screen.getByRole("checkbox", { name: CONFIRM }));
     fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
     await screen.findByRole("list", { name: "What you sign" });
     expect(built.kinds).toEqual([kind]);
@@ -249,6 +250,62 @@ test("each resignation shows what it does, and its review shows exactly the draf
     expect(fromShown()).toBe(ref.address);
     cleanup();
   }
+});
+
+const CONFIRM = "I understand that a permanent resignation cannot be revoked.";
+const UNCONFIRMED = "Confirm that the resignation is permanent before reviewing it.";
+const FOR_GOOD = "The validator can no longer win a seat. This cannot be undone.";
+
+test("a resignation for good is built only once confirmed, and its review repeats that it cannot be undone", async () => {
+  const { ref, data } = await phraseWallet();
+  show(ValidatorResign, asValidator(data, "active"), ref);
+  fireEvent.click(screen.getByRole("button", { name: "Resign for good" }));
+  const box = () => screen.getByRole("checkbox", { name: CONFIRM });
+  expect(box()).toHaveProperty("checked", false);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(UNCONFIRMED);
+  expect(built.kinds).toEqual([]);
+  expect(screen.queryByRole("list", { name: "What you sign" })).toBeNull();
+
+  fireEvent.click(box());
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const signed = await screen.findByRole("list", { name: "What you sign" });
+  expect(built.kinds).toEqual(["permanent"]);
+  const notice = screen.getByRole("note");
+  expect(notice.textContent).toBe(FOR_GOOD);
+  expect(notice.compareDocumentPosition(signed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+  // Edit details keeps the confirmation; leaving and choosing again asks for it anew.
+  fireEvent.click(screen.getByRole("button", { name: "Edit details" }));
+  expect(box()).toHaveProperty("checked", true);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(screen.getByRole("button", { name: "Resign for good" }));
+  expect(box()).toHaveProperty("checked", false);
+});
+
+test("a resignation for now asks no confirmation, and its review has no notice", async () => {
+  const { ref, data } = await phraseWallet();
+  show(ValidatorResign, asValidator(data, "active"), ref);
+  fireEvent.click(screen.getByRole("button", { name: "Resign for now" }));
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("list", { name: "What you sign" });
+  expect(screen.queryByRole("note")).toBeNull();
+});
+
+test("a resignation for good refused for its nonce is built again with its confirmation, and reviewed again", async () => {
+  const { nonce, reach } = await heldNonceNetwork();
+  reach();
+  const { ref, data } = await phraseWallet(nonce);
+  show(ValidatorResign, asValidator(data, "active"), ref, nonce);
+  fireEvent.click(screen.getByRole("button", { name: "Resign for good" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: CONFIRM }));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
+  await screen.findByText("The account sent another transaction since this was prepared. This is a new draft: review it again.");
+  expect(built.kinds).toEqual(["permanent", "permanent"]);
+  expect(screen.getByRole("note").textContent).toBe(FOR_GOOD);
+  expect(signedLines()).toEqual([...built.drafts[1].summary.lines]);
 });
 
 test("a resignation is built only while the latest read still allows its kind", async () => {
