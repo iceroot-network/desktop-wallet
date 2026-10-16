@@ -25,6 +25,7 @@ import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./W
 import { WalletGovernance } from "./GovernancePage";
 import { WalletVoting } from "./VotingPage";
 import { ValidatorRegister, ValidatorResign } from "./ValidatorPages";
+import { ValidatorProfile } from "./ValidatorProfile";
 import { validatorItems, validatorRules, type ValidatorItem } from "./validator";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, isNodeFailure, type NetworkSetting } from "./network";
 import { lockAll, subscribeReleaseFailures } from "./keys";
@@ -68,7 +69,7 @@ function viewFor(profile: UserProfile | null, theme: AppState["theme"]): WalletV
 /** A flow opened from a wallet's row in Settings, for that row's own wallet. */
 type RowFlow = { kind: "renameWallet" | "deleteWallet" | "showPhrase"; wallet: WalletReference };
 
-type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "voting" | "settings" | "connection" | "link" | "accounts" | "notifications" | "register" | "resign";
+type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "voting" | "settings" | "connection" | "link" | "accounts" | "notifications" | "register" | "resign" | "validatorProfile";
 
 /** Why the inactivity lock ended a wallet creation, after `minutes` without input. */
 function creationStopped(minutes: LockMinutes): string {
@@ -112,7 +113,7 @@ const navSections: { label: string; named?: true; items: NavItem[] }[] = [
     { page: "register", label: "Registration", icon: UserPlus, needsKey: true, offer: "register" },
     { page: "resign", label: "Resignation", icon: UserMinus, needsKey: true, offer: "resign" },
     { label: "Proposal", icon: Megaphone, standard: true },
-    { label: "Profile", icon: IdCard, standard: true }
+    { page: "validatorProfile", label: "Profile", icon: IdCard, standard: true }
   ] },
   { label: "Network", items: [
     { label: "Peers", icon: NetworkIcon }
@@ -143,7 +144,8 @@ const titles: Record<Page, { title: string; sub: string }> = {
   accounts: { title: "Accounts", sub: "The addresses your recovery phrases hold, and the next one to add." },
   notifications: { title: "Notifications", sub: "Alerts for transfers of your wallets and the wallets you track." },
   register: { title: "Registration", sub: "Register a wallet's account as a validator, reviewed before you sign." },
-  resign: { title: "Resignation", sub: "Resign your validator for now or for good, or revoke a resignation, reviewed before you sign." }
+  resign: { title: "Resignation", sub: "Resign your validator for now or for good, or revoke a resignation, reviewed before you sign." },
+  validatorProfile: { title: "Profile", sub: "What the network holds about this wallet's validator." }
 };
 
 function uid(): string { return crypto.randomUUID(); }
@@ -869,6 +871,7 @@ export default function App() {
           {page === "receive" && (walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} onSetup={openSetup} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
           {page === "governance" && walletProps && <WalletGovernance {...walletProps} selected={selected} onVoting={canSign ? () => navigate("voting") : undefined} />}
+          {page === "validatorProfile" && walletProps && <ValidatorProfile {...walletProps} selected={selected} />}
           {page === "voting" && flowProps && <WalletVoting key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
           {page === "register" && flowProps && <ValidatorRegister key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} />}
           {page === "resign" && flowProps && <ValidatorResign key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} />}

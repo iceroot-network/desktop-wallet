@@ -844,23 +844,58 @@ test("outside dev mode the sidebar groups its pages under Wallet, Operations, Go
   expect(groupItems("My validator")).toEqual(["Proposal", "Profile"]);
 });
 
-test("outside dev mode Proposal and Profile are shown disabled, with their icons and their group's name in their hints", async () => {
+test("outside dev mode Proposal is shown disabled and Profile opens its page, each with its icon and its group's name in its hint", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   await screen.findByText(/^Read at block/);
   const group = within(screen.getByRole("group", { name: "My validator" }));
   const hint = () => document.querySelector(".nav-hint")?.textContent;
+  const crumbs = () => [...document.querySelectorAll(".breadcrumb > span")].map(span => span.textContent);
   for (const [name, icon] of [["Proposal", "svg.lucide-megaphone"], ["Profile", "svg.lucide-id-card"]]) {
     const item = group.getByRole("button", { name });
-    expect([name, item.getAttribute("aria-disabled"), item.querySelector(icon) !== null]).toEqual([name, "true", true]);
+    expect([name, item.querySelector(icon) !== null]).toEqual([name, true]);
     fireEvent.mouseEnter(item);
     expect(hint()).toBe(`My validator: ${name}`);
     fireEvent.mouseLeave(item);
-    fireEvent.click(item);
-    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
-    expect([...document.querySelectorAll(".breadcrumb > span")].map(span => span.textContent)).toEqual(["Test profile", "Overview"]);
   }
+  const proposal = group.getByRole("button", { name: "Proposal" });
+  expect(proposal.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(proposal);
+  expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
+  expect(crumbs()).toEqual(["Test profile", "Overview"]);
+
+  const profile = group.getByRole("button", { name: "Profile" });
+  expect(profile.getAttribute("aria-disabled")).toBeNull();
+  fireEvent.click(profile);
+  expect(await screen.findByRole("heading", { name: "Profile", level: 1 })).toBeTruthy();
+  expect(screen.getByText("What the network holds about this wallet's validator.")).toBeTruthy();
+  expect(crumbs()).toEqual(["Test profile", "My validator", "Profile"]);
+  // The tracked address of this profile is no validator.
+  expect(screen.getByRole("heading", { name: "This wallet's validator", level: 2 })).toBeTruthy();
+  expect(screen.getByText("This wallet's account is not a validator.")).toBeTruthy();
+  expect(group.getByRole("button", { name: "Proposal" }).getAttribute("aria-disabled")).toBe("true");
+});
+
+test("Profile shows the selected wallet's validator, and nothing while a failed read waits for its check", async () => {
+  const { net: live, node, report, fail, nav } = await heldProfileOnSwitchableNode();
+  const [validator] = (await loadWalletData(live, [])).validators;
+  heldIsValidator(live, validator.name);
+  report(blockEvent());
+  fireEvent.click(nav.getByRole("button", { name: "Profile" }));
+  await screen.findByRole("heading", { name: "Profile", level: 1 });
+  const [held] = recordedAddresses();
+  expect(await screen.findByText(held, { selector: "dl.flow-facts code" })).toBeTruthy();
+  expect(screen.getByRole("combobox")).toBeTruthy();
+
+  await fail();
+  expect(document.querySelector("dl.flow-facts")).toBeNull();
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(screen.queryByText("This wallet's account is not a validator.")).toBeNull();
+  expect(screen.queryByRole("heading", { name: "This wallet's validator", level: 2 })).toBeNull();
+  node.state = "up";
+  report(blockEvent());
+  expect(await screen.findByText(held, { selector: "dl.flow-facts code" })).toBeTruthy();
 });
 
 /** Loads one profile holding a recovery-phrase wallet and a tracked address. */

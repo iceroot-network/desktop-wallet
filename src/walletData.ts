@@ -118,3 +118,9 @@ export function uptime(validator: ValidatorInfo): number | null {
   const assigned = validator.production.produced + validator.production.missed;
   return assigned === 0n ? null : Number((validator.production.produced * 10_000n) / assigned) / 100;
 }
+
+/** A validator's lifetime production as the pages word it: its share of assigned slots (`uptime`) and its produced blocks. */
+export function productionText(validator: ValidatorInfo): string {
+  const production = uptime(validator);
+  return `${production === null ? "No slots yet" : `${production}% of slots produced`} · ${String(validator.production.produced)} blocks`;
+}

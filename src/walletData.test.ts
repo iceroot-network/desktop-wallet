@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "vitest";
 import { Address, Mnemonic, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
-import { STATUS_WORDS, addressProblem, formatAmount, historyOf, loadWalletData, safeText, uptime } from "./walletData";
+import { STATUS_WORDS, addressProblem, formatAmount, historyOf, loadWalletData, productionText, safeText, uptime } from "./walletData";
 import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
 
 let net: Network;
@@ -89,4 +89,13 @@ test("escapes chain text exactly as the SDK escapes the lines of what is signed"
 
 test("words each validator status as the pages show it", () => {
   expect(STATUS_WORDS).toEqual({ active: "active", standby: "on standby", "resigned-temporary": "resigned for now", "resigned-permanent": "resigned for good" });
+});
+
+test("words a validator's lifetime production from its produced blocks and assigned slots", async () => {
+  const [validator] = (await loadWalletData(net, [])).validators;
+  const at = (produced: bigint, missed: bigint): ValidatorInfo => ({ ...validator, production: { ...validator.production, produced, missed } });
+  expect(productionText(at(98n, 2n))).toBe("98% of slots produced · 98 blocks");
+  expect(productionText(at(1204n, 0n))).toBe("100% of slots produced · 1204 blocks");
+  expect(productionText(at(0n, 0n))).toBe("No slots yet · 0 blocks");
+  expect(productionText(at(0n, 3n))).toBe("0% of slots produced · 0 blocks");
 });
