@@ -1107,6 +1107,30 @@ test("Proposal's description can be hovered: it stays while the pointer moves be
   } finally { proposal.end(); }
 });
 
+test("a press inside Proposal's description keeps it shown, while a press elsewhere and Escape hide it", async () => {
+  const proposal = await proposalItem("keyboard");
+  try {
+    const { item, advance, shown } = proposal;
+    const box = document.getElementById(item.getAttribute("aria-describedby") ?? "")!;
+    fireEvent.pointerEnter(item, { pointerType: "mouse" });
+    advance(DESCRIPTION_DELAY_MS);
+    fireEvent.pointerOut(item, { pointerType: "mouse", relatedTarget: box });
+    fireEvent.pointerOver(box, { pointerType: "mouse", relatedTarget: item });
+    fireEvent.pointerDown(box);
+    expect(shown()?.textContent).toBe(PROPOSAL_DESCRIPTION);
+    fireEvent.pointerDown(document.body);
+    expect(shown()).toBeNull();
+
+    // Shown again by keyboard focus: a press inside keeps it, Escape hides it.
+    fireEvent.focus(item);
+    advance(DESCRIPTION_DELAY_MS);
+    fireEvent.pointerDown(box);
+    expect(shown()).not.toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(shown()).toBeNull();
+  } finally { proposal.end(); }
+});
+
 /** The selectors of the list `list`, split at its commas outside brackets and parentheses. */
 function selectorsOf(list: string): string[] {
   const parts: string[] = [];

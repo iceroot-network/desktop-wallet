@@ -950,9 +950,9 @@ export const DESCRIPTION_GAP_PX = 8;
  * click gives. The box is part of the item for hovering: the pointer can move from the item onto
  * it across the gap between them (a strip of the box covers it, styles.css) and back. It hides
  * once the pointer has left both, when focus leaves while the pointer rests on neither, and on
- * Escape or a press outside the item, the box included. It appears without animation. The box is
- * rendered in the document's body and fixed to the viewport below the item, so neither the
- * scrolling nav nor the sidebar can clip it. As with the hint, a scroll of the nav moves it with a
+ * Escape or a press outside both; a press inside the box keeps it. It appears without animation.
+ * The box is rendered in the document's body and fixed to the viewport below the item, so neither
+ * the scrolling nav nor the sidebar can clip it. As with the hint, a scroll of the nav moves it with a
  * focused item and hides it once the item leaves the nav's visible area or when focus is
  * elsewhere, and a resize hides it.
  */
@@ -1004,7 +1004,7 @@ function NavButton({ item, hintText = item.label, active, onClick, onHint, onHin
     window.addEventListener("resize", hide);
     return () => { nav?.removeEventListener("scroll", follow); window.removeEventListener("resize", hide); };
   }, [open, hide]);
-  useDismiss(open, hide, button);
+  useDismiss(open, hide, button, box);
   return <>
     <button ref={button} className={`nav-link${active ? " active" : ""}${planned ? " is-planned" : ""}`} onClick={planned ? undefined : onClick} aria-disabled={planned || undefined} aria-label={item.label} aria-current={active ? "page" : undefined}
       aria-describedby={item.description ? descriptionId : undefined}
