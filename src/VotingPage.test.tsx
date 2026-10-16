@@ -314,3 +314,24 @@ test("Manual says which validators it lists, directly under its legend, and the 
   const shown = screen.getByText(note);
   expect([shown.className, shown.previousElementSibling?.tagName, shown.parentElement?.className]).toEqual(["flow-note", "LEGEND", "vote-manual"]);
 });
+
+test("Manual shows a resigned validator without a rank by its status, and a ranked one by its rank", async () => {
+  const [first, second] = validators;
+  const later = validators.map(validator => validator.name === first.name ? { ...validator, status: "resigned-temporary" as const, rank: undefined }
+    : validator.name === second.name ? { ...validator, status: "resigned-permanent" as const, rank: undefined } : validator);
+  const source = VoteSnapshot.fromValidators(net.chain, net.height, later);
+  const ranked = source.records.find(record => record.rank !== null);
+  expect(ranked).toBeDefined();
+  await setup();
+  snapshot.read.mockResolvedValue(source);
+  await vi.waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Read validators again" }).disabled).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "Read validators again" }));
+  await chooseVote();
+  fireEvent.click(screen.getByRole("radio", { name: /^Manual/ }));
+  /** The words after the name in the row of `name`. */
+  const standing = (name: string) => {
+    const row = [...document.querySelectorAll("fieldset.vote-manual label.choice")].find(each => each.querySelector("strong")?.textContent === name);
+    return [...(row?.querySelector("span")?.childNodes ?? [])].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join("").trim();
+  };
+  expect([standing(first.name), standing(second.name), standing(ranked?.name ?? "")]).toEqual(["resigned for now", "resigned for good", `Rank ${ranked?.rank}`]);
+});

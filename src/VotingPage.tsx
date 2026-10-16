@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Draft } from "@iceroot-network/sdk";
-import type { Selection, VoteSnapshot } from "@iceroot-network/sdk/vote";
+import type { Selection, ValidatorRecord, VoteSnapshot } from "@iceroot-network/sdk/vote";
 import { MODES, MODE_NAMES, MODE_TEXT, keepSelection, pickRange, planVote, readKeptSelection, readSnapshot, reviewLines, stalePicks, type Mode } from "./voteModes";
 import { mayVote, voterFor } from "./vote";
 import { prepareVote, type Sender } from "./session";
 import { errorText } from "./network";
 import { identityChecked, newestOnly } from "./lifecycle";
-import { safeText } from "./walletData";
+import { STATUS_WORDS, safeText } from "./walletData";
 import { TransactionFlow } from "./TransactionFlow";
 import { CurrentVote, WalletPanel, type WalletPageProps } from "./WalletPages";
 import type { WalletReference } from "./storage";
@@ -16,6 +16,12 @@ type Operation = "vote";
 const OPERATION_TITLES: Record<Operation, string> = {
   vote: "Choose a vote",
 };
+
+/** A Manual row's standing: its rank, or for a resigned validator without one, its status in words. */
+function standing(record: ValidatorRecord): string {
+  if (record.rank !== null) return `Rank ${record.rank}`;
+  return record.status === "resigned-temporary" || record.status === "resigned-permanent" ? STATUS_WORDS[record.status] : "No rank";
+}
 
 /**
  * The selected wallet's vote.
@@ -130,7 +136,7 @@ function VotingBody(props: VotingProps & { operation: Operation | null; onOperat
         <label className="choice"><input type="radio" name="vote-mode" checked={mode === "manual"} onChange={() => setMode("manual")} /><span><strong>Manual</strong> Choose the validators yourself; the vote is shared evenly.</span></label>
       </fieldset>
       {mode === "manual"
-        ? <fieldset className="vote-manual"><legend>{names.length} chosen. Leave all unchecked to withdraw your vote.</legend><p className="flow-note">Only the validators a vote may name now are listed; Validators lists them all.</p>{manualChoices.map(record => <label key={record.name} className="choice"><input type="checkbox" checked={names.includes(record.name)} onChange={event => setNames(event.target.checked ? [...names, record.name] : names.filter(name => name !== record.name))} /><span><strong>{safeText(record.name)}</strong> {record.rank === null ? "No rank" : `Rank ${record.rank}`}<code>{safeText(record.address)}</code></span></label>)}</fieldset>
+        ? <fieldset className="vote-manual"><legend>{names.length} chosen. Leave all unchecked to withdraw your vote.</legend><p className="flow-note">Only the validators a vote may name now are listed; Validators lists them all.</p>{manualChoices.map(record => <label key={record.name} className="choice"><input type="checkbox" checked={names.includes(record.name)} onChange={event => setNames(event.target.checked ? [...names, record.name] : names.filter(name => name !== record.name))} /><span><strong>{safeText(record.name)}</strong> {standing(record)}<code>{safeText(record.address)}</code></span></label>)}</fieldset>
         : <label className="field"><span>Number of validators ({range.min} to {range.max})</span><input type="number" min={range.min} max={range.max} value={count} onChange={event => { setCount(Math.min(range.max, Math.max(range.min, Math.floor(Number(event.target.value)) || range.min))); draw.current = 0; }} /></label>}
     </>}
   </TransactionFlow>;
