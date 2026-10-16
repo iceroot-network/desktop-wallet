@@ -421,7 +421,9 @@ export default function App() {
   const shownWarnings = voteWarnings.filter(warning => !warning.walletId || state.profiles.some(wallet => wallet.id === warning.walletId));
   // The banner's "Open Voting" opens Voting on the one wallet the shown warnings name, when they name
   // exactly one and none is a failed check's (which names no wallet), through `chooseWallet`, which
-  // changes nothing while a save runs; otherwise it opens Voting on the wallet in use.
+  // changes nothing while a save runs; otherwise it opens Voting on the wallet in use. On Voting
+  // itself the banner offers no "Open Voting": selecting another wallet there closes the vote flow
+  // open for the wallet in use (WalletPanel), and the page's Wallet selector reaches that wallet.
   const warnedIds = new Set(shownWarnings.map(warning => warning.walletId));
   const warnedWallet = warnedIds.size === 1 && !warnedIds.has("") ? [...warnedIds][0] : null;
 
@@ -860,7 +862,7 @@ export default function App() {
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
       <main className="content" data-page={page}><div key={page} className="page-frame">
         {!action && page !== "send" && page !== "link" && <div className="page-heading"><div><h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile?.network.kind ?? "devnet"} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}{page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}</div>}
-        {shownWarnings.length > 0 && <div className="error-banner" role="note"><div>{shownWarnings.map((warning, index) => <p key={index}>{warning.text}</p>)}<p>Your vote stays as it is until you sign a new one.</p>{canSign && <button onClick={() => warnedWallet ? chooseWallet(warnedWallet, "voting") : navigate("voting")}>Open Voting</button>}</div></div>}
+        {shownWarnings.length > 0 && <div className="error-banner" role="note"><div>{shownWarnings.map((warning, index) => <p key={index}>{warning.text}</p>)}<p>Your vote stays as it is until you sign a new one.</p>{canSign && page !== "voting" && <button onClick={() => warnedWallet ? chooseWallet(warnedWallet, "voting") : navigate("voting")}>Open Voting</button>}</div></div>}
         {networkError && <IdentityBanner error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => setConfirmingIdentity(true)} onKeep={() => setConfirmingIdentity(false)}
           onPin={served => { updateState(current => ({ ...current, network: { kind: "devnet", relay: current.network.relay, nethash: served } })); setRetry(value => value + 1); }} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}

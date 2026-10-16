@@ -2146,6 +2146,37 @@ test("while a save runs, the kept-vote banner's Open Voting changes neither the 
   expect(savedSelection("held")).toBe(false);
 });
 
+test("on Voting the kept-vote banner keeps its sentence and offers no Open Voting, so a vote flow open for another wallet stays", async () => {
+  // Main, in use, keeps no selection; Savings keeps one whose first pick resigned since, so the
+  // banner names Savings alone.
+  const [main, savings] = recordedAddresses();
+  const validators = [...(await loadWalletData(net, [])).validators];
+  const savingsKept = choose(net, VoteSnapshot.fromValidators(net.chain, net.height, validators), savings, "diversity", 20, 0);
+  const gone = savingsKept.entries[0].validator;
+  votes.readSnapshot.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, validators.map(validator => validator.name === gone ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator)));
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "main",
+    wallets: [{ id: "main", name: "Main", kind: "phrase", address: main, index: 0, createdAt: "2026-01-01" }, { id: "savings", name: "Savings", kind: "phrase", address: savings, index: 0, createdAt: "2026-01-01", selection: keepSelection(savingsKept) }], contacts: [] }] });
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  // Off Voting, the banner offers Open Voting on Savings.
+  const banner = await keptVoteBanner();
+  expect(banner.getByText(new RegExp(`^Savings: ${gone}: `))).toBeTruthy();
+  expect(banner.queryAllByText(/^Main: /)).toEqual([]);
+  expect(banner.getByRole("button", { name: "Open Voting" })).toBeTruthy();
+
+  fireEvent.click(within(screen.getByRole("group", { name: "Governance" })).getByRole("button", { name: "Voting" }));
+  fireEvent.click(await enabledButton("Choose a vote"));
+  fireEvent.click(screen.getByRole("radio", { name: /^Manual/ }));
+  // On Voting, Open Voting would select Savings and close Main's vote flow: the banner keeps its
+  // warning and its sentence, without the button.
+  const onVoting = keptVoteBannerNow();
+  expect(onVoting.getByText(new RegExp(`^Savings: ${gone}: `))).toBeTruthy();
+  expect(onVoting.getByText(KEPT_VOTE)).toBeTruthy();
+  expect(onVoting.queryByRole("button", { name: "Open Voting" })).toBeNull();
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: /^Manual/ }).checked).toBe(true);
+});
+
 test("Settings explains the connection states in its Security panel", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
