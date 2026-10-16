@@ -1,7 +1,7 @@
 import { beforeAll, expect, test } from "vitest";
 import type { Capability, Network, ValidatorInfo } from "@iceroot-network/sdk";
 import { VoteRules } from "@iceroot-network/sdk/vote";
-import { registrationBlock, resignationState, validatorRules, type ValidatorRules } from "./validator";
+import { ownValidator, registrationBlock, resignationState, validatorRules, type ValidatorRules } from "./validator";
 import { loadWalletData, type WalletData, type WalletView } from "./walletData";
 import type { WalletReference } from "./storage";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
@@ -73,4 +73,11 @@ test("resignations follow the validator's status in the list; an account with a 
   expect(resignationState(devnet(), phrase, validator(), listed("resigned-permanent"))).toMatchObject({ kinds: [], block: "resigned-permanent", own: { status: "resigned-permanent" } });
   expect(resignationState(devnet(), phrase, validator(), [])).toMatchObject({ kinds: [], block: "unlisted", own: undefined });
   expect(resignationState(devnet(), phrase, own(), listed("active"))).toMatchObject({ kinds: [], block: "not-validator", own: undefined });
+});
+
+test("a listed validator of the account's name under another address is not the account's", () => {
+  const other = data.validators.find(each => each.address !== own().info.address)!.address;
+  expect(resignationState(devnet(), phrase, validator(), listed("active", other))).toMatchObject({ kinds: [], block: "unlisted", own: undefined });
+  expect(ownValidator(validator().info, listed("active", other))).toBeUndefined();
+  expect(ownValidator(validator().info, listed("active"))).toMatchObject({ name: recorded.name, address: own().info.address });
 });

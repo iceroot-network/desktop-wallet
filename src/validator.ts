@@ -4,8 +4,9 @@
 // Every condition comes from the network: the capabilities `validator-registration` and
 // `validator-resignation`, and whether a validator's account may vote (`VoteRules.of(net)`).
 // Nothing here is a constant. What the account is comes from the node (`AccountInfo`: its
-// validator name and vote) and from the network's validator list (`ValidatorInfo`: name and
-// status).
+// validator name and vote) and from the network's validator list (`ValidatorInfo`: name, address
+// and status). A validator the list does not show under the account's own address is offered
+// nothing.
 
 import type { AccountInfo, Capabilities, Network, Resignation, ValidatorInfo } from "@iceroot-network/sdk";
 import { VoteRules } from "@iceroot-network/sdk/vote";
@@ -48,10 +49,14 @@ export function registrationBlock(rules: ValidatorRules, wallet: WalletReference
   return null;
 }
 
-/** The account's validator in the network's list: the entry with the account's validator name, or undefined. */
+/**
+ * The account's validator in the network's list: the entry with the account's validator name and
+ * the account's own address, or undefined. An entry of that name under another address is not the
+ * account's.
+ */
 export function ownValidator(info: AccountInfo, validators: readonly ValidatorInfo[]): ValidatorInfo | undefined {
   const name = info.validatorName;
-  return name === undefined ? undefined : validators.find(validator => validator.name === name);
+  return name === undefined ? undefined : validators.find(validator => validator.name === name && validator.address === info.address);
 }
 
 /** Why a wallet has no resignation to send. */
@@ -64,7 +69,7 @@ export type ResignationState = { readonly kinds: readonly Resignation[]; readonl
  * For now or for good while the validator is active or on standby; the revoke or for good while it
  * is resigned for now; nothing once it resigned for good. Nothing for a wallet that cannot sign, a
  * network without resignations, an account that is no validator, or a validator the list does not
- * show.
+ * show under the account's address.
  */
 export function resignationState(rules: ValidatorRules, wallet: WalletReference | null, view: WalletView | undefined, validators: readonly ValidatorInfo[]): ResignationState {
   const account = signer(wallet, view);
