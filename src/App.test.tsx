@@ -7,6 +7,7 @@ import { armor, encrypt } from "@iceroot-network/sdk/keystore";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
 import App from "./App";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
+import { DESCRIPTION_DELAY_MS } from "./DescribedButton";
 import { anyOpen, lockAll, openNewWallet, subscribeLocks } from "./keys";
 import { defaultNetwork } from "./network";
 import { STATUS_WORDS, formatAmount, loadWalletData } from "./walletData";
@@ -875,6 +876,91 @@ test("outside dev mode Proposal is shown disabled and Profile opens its page, ea
   expect(screen.getByRole("heading", { name: "This wallet's validator", level: 2 })).toBeTruthy();
   expect(screen.getByText("This wallet's account is not a validator.")).toBeTruthy();
   expect(group.getByRole("button", { name: "Proposal" }).getAttribute("aria-disabled")).toBe("true");
+});
+
+const PROPOSAL_DESCRIPTION = "Validator proposals are made in the validator portal.";
+
+/**
+ * Opens the default profile and returns its Proposal item, then runs the rest of the test on fake
+ * timers, with `:focus-visible` matching as `focus` says: "keyboard" for keyboard focus, "mouse"
+ * for the focus a click gives.
+ */
+async function proposalItem(focus: "keyboard" | "mouse" = "keyboard") {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByText(/^Read at block/);
+  const item = within(screen.getByRole("group", { name: "My validator" })).getByRole("button", { name: "Proposal" });
+  const original = Element.prototype.matches;
+  vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
+    return selector === ":focus-visible" ? focus === "keyboard" : original.call(this, selector);
+  });
+  vi.useFakeTimers();
+  const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+  const shown = () => screen.queryByRole("tooltip");
+  return { item, advance, shown };
+}
+
+test("the disabled Proposal item is described in a box below it, 500 ms after a resting mouse pointer, without changing anything", async () => {
+  try {
+    const { item, advance, shown } = await proposalItem();
+    // The description is the item's accessible description at all times, and hidden until it shows.
+    const tooltip = document.getElementById(item.getAttribute("aria-describedby") ?? "");
+    expect([tooltip?.getAttribute("role"), tooltip?.textContent, tooltip?.hidden]).toEqual(["tooltip", PROPOSAL_DESCRIPTION, true]);
+    expect(DESCRIPTION_DELAY_MS).toBe(500);
+
+    // A mouse fires both kinds of events: the hint follows the mouse events, the description the pointer events.
+    fireEvent.mouseEnter(item);
+    fireEvent.pointerEnter(item, { pointerType: "mouse" });
+    expect(document.querySelector(".nav-hint")?.textContent).toBe("My validator: Proposal");
+    advance(DESCRIPTION_DELAY_MS - 1);
+    expect(shown()).toBeNull();
+    advance(1);
+    expect(shown()?.textContent).toBe(PROPOSAL_DESCRIPTION);
+    // Its own box, apart from the hint.
+    expect(shown()?.closest(".nav-hint")).toBeNull();
+    fireEvent.pointerLeave(item, { pointerType: "mouse" });
+    expect(shown()).toBeNull();
+
+    // Escape hides it; touch never shows it.
+    fireEvent.pointerEnter(item, { pointerType: "mouse" });
+    advance(DESCRIPTION_DELAY_MS);
+    expect(shown()).not.toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(shown()).toBeNull();
+    fireEvent.pointerLeave(item, { pointerType: "mouse" });
+    fireEvent.pointerEnter(item, { pointerType: "touch" });
+    advance(DESCRIPTION_DELAY_MS * 2);
+    expect(shown()).toBeNull();
+
+    // The item stays disabled: a click opens nothing.
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(item);
+    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
+    // No other item has a description.
+    const described = [...document.querySelectorAll("#wallet-navigation button[aria-describedby]")].map(button => button.getAttribute("aria-label"));
+    expect(described).toEqual(["Proposal"]);
+  } finally { vi.useRealTimers(); }
+});
+
+test("keyboard focus on Proposal shows its description after 500 ms, the focus of a click does not", async () => {
+  try {
+    const { item, advance, shown } = await proposalItem("keyboard");
+    fireEvent.focus(item);
+    advance(DESCRIPTION_DELAY_MS - 1);
+    expect(shown()).toBeNull();
+    advance(1);
+    expect(shown()?.textContent).toBe(PROPOSAL_DESCRIPTION);
+    fireEvent.blur(item);
+    expect(shown()).toBeNull();
+  } finally { vi.useRealTimers(); }
+  cleanup(); vi.restoreAllMocks();
+  try {
+    const { item, advance, shown } = await proposalItem("mouse");
+    fireEvent.focus(item);
+    advance(DESCRIPTION_DELAY_MS * 2);
+    expect(shown()).toBeNull();
+  } finally { vi.useRealTimers(); }
 });
 
 test("Profile shows the selected wallet's validator, and nothing while a failed read waits for its check", async () => {

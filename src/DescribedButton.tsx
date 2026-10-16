@@ -13,7 +13,7 @@ const EDGE_GAP_PX = 16;
  * Whether `element` has focus from the keyboard, as `:focus-visible` tells. An engine that does not
  * know `:focus-visible` throws on it: its focus counts as keyboard focus.
  */
-function keyboardFocused(element: Element): boolean {
+export function keyboardFocused(element: Element): boolean {
   try { return element.matches(":focus-visible"); } catch { return true; }
 }
 

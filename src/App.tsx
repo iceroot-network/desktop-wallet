@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import type { FormEvent, ReactNode } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check,
@@ -52,6 +53,8 @@ import { TrackWalletFlow } from "./TrackWalletFlow";
 import { ClearSettingsFlow, type SettingReset } from "./ClearSettingsFlow";
 import { deleteWallets, listsNoWallet, stillListed, type DeletionOutcome } from "./walletDeletion";
 import { DeleteAllWalletsFlow, DeleteWalletFlow } from "./DeleteWalletFlows";
+import { DESCRIPTION_DELAY_MS, keyboardFocused } from "./DescribedButton";
+import { useDismiss } from "./useDismiss";
 
 type Profile = WalletReference;
 type WalletView = {
@@ -85,8 +88,9 @@ const LOCK_NOTICE = "Wallet keys locked after inactivity";
 // only in dev mode unless it is `standard`, which shows it for every profile. An item that
 // `needsKey` appears only once the profile holds a wallet that can sign. An item with an `offer`
 // appears only while validator.ts offers it to a wallet of the profile, from a read through a
-// checked connection, and while its page is open.
-type NavItem = { label: string; icon: LucideIcon; page?: Page; needsKey?: boolean; offer?: ValidatorItem; standard?: true };
+// checked connection, and while its page is open. An item's `description` is its accessible
+// description, shown in its own box below it (NavButton).
+type NavItem = { label: string; icon: LucideIcon; page?: Page; needsKey?: boolean; offer?: ValidatorItem; standard?: true; description?: string };
 // A `named` section's name comes before each item's label in the item's hint, and between the
 // profile name and the page title in the breadcrumb of the item's page. Accessible names stay the
 // item's label alone.
@@ -112,7 +116,7 @@ const navSections: { label: string; named?: true; items: NavItem[] }[] = [
   { label: "My validator", named: true, items: [
     { page: "register", label: "Registration", icon: UserPlus, needsKey: true, offer: "register" },
     { page: "resign", label: "Resignation", icon: UserMinus, needsKey: true, offer: "resign" },
-    { label: "Proposal", icon: Megaphone, standard: true },
+    { label: "Proposal", icon: Megaphone, standard: true, description: "Validator proposals are made in the validator portal." },
     { page: "validatorProfile", label: "Profile", icon: IdCard, standard: true }
   ] },
   { label: "Network", items: [
@@ -932,14 +936,59 @@ function IdentityBanner({ error, recovery, change, confirming, onRetry, onReview
   </div></div>;
 }
 
-/** `hintText`: what the hint shows, the item's label unless given. */
+/** The room between an item and its description's box below it. */
+const DESCRIPTION_GAP_PX = 8;
+
+/**
+ * A sidebar item. `hintText`: what the hint shows, the item's label unless given.
+ *
+ * An item with a `description` has it as its accessible description at all times, read from a
+ * `role="tooltip"` element that stays in the page with `hidden` until it shows. It shows in its
+ * own box below the item, apart from the hint, `DESCRIPTION_DELAY_MS` after a mouse pointer rests
+ * on the item or keyboard focus reaches it, never from touch or a pen and never from the focus a
+ * click gives. It hides when the pointer leaves, when focus leaves while the pointer is elsewhere,
+ * and on Escape or a press outside the item. It appears without animation. The box is rendered in
+ * the document's body and fixed to the viewport where the item was when it showed, so neither the
+ * scrolling nav nor the sidebar can clip it.
+ */
 function NavButton({ item, hintText = item.label, active, onClick, onHint, onHintEnd }: { item: NavItem; hintText?: string; active: boolean; onClick: () => void; onHint: (target: HTMLElement, label: string) => void; onHintEnd: () => void }) {
   const Icon = item.icon;
   const planned = !item.page;
-  return <button className={`nav-link${active ? " active" : ""}${planned ? " is-planned" : ""}`} onClick={planned ? undefined : onClick} aria-disabled={planned || undefined} aria-label={item.label} aria-current={active ? "page" : undefined}
-    onMouseEnter={event => onHint(event.currentTarget, hintText)} onFocus={event => onHint(event.currentTarget, hintText)} onMouseLeave={onHintEnd} onBlur={onHintEnd}>
-    <Icon size={18} strokeWidth={active ? 2 : 1.75} /><span>{item.label}</span>{active && <span className="nav-indicator" />}
-  </button>;
+  const descriptionId = useId();
+  const button = useRef<HTMLButtonElement>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hovered = useRef(false);
+  const [pending, setPending] = useState(false);
+  const [shownAt, setShownAt] = useState<{ top: number; left: number } | null>(null);
+  const cancel = useCallback(() => {
+    if (timer.current !== null) { clearTimeout(timer.current); timer.current = null; }
+    setPending(false);
+  }, []);
+  const hide = useCallback(() => { cancel(); setShownAt(null); }, [cancel]);
+  function start() {
+    if (!item.description || timer.current !== null) return;
+    setPending(true);
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      setPending(false);
+      const rect = button.current?.getBoundingClientRect();
+      if (rect) setShownAt({ top: rect.bottom + DESCRIPTION_GAP_PX, left: rect.left });
+    }, DESCRIPTION_DELAY_MS);
+  }
+  useEffect(() => () => { if (timer.current !== null) clearTimeout(timer.current); }, []);
+  useDismiss(shownAt !== null || pending, hide, button);
+  return <>
+    <button ref={button} className={`nav-link${active ? " active" : ""}${planned ? " is-planned" : ""}`} onClick={planned ? undefined : onClick} aria-disabled={planned || undefined} aria-label={item.label} aria-current={active ? "page" : undefined}
+      aria-describedby={item.description ? descriptionId : undefined}
+      onMouseEnter={event => onHint(event.currentTarget, hintText)} onMouseLeave={onHintEnd}
+      onPointerEnter={event => { if (event.pointerType !== "mouse") return; hovered.current = true; start(); }}
+      onPointerLeave={event => { if (event.pointerType !== "mouse") return; hovered.current = false; hide(); }}
+      onFocus={event => { onHint(event.currentTarget, hintText); if (keyboardFocused(event.currentTarget)) start(); }}
+      onBlur={() => { onHintEnd(); if (!hovered.current) hide(); }}>
+      <Icon size={18} strokeWidth={active ? 2 : 1.75} /><span>{item.label}</span>{active && <span className="nav-indicator" />}
+    </button>
+    {item.description && createPortal(<span role="tooltip" id={descriptionId} className="nav-description" hidden={shownAt === null} style={shownAt ?? undefined}>{item.description}</span>, document.body)}
+  </>;
 }
 
 /** `showActions`: off while the page itself offers to add a wallet, so the offer is made once. */
