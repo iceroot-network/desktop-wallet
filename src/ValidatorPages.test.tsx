@@ -109,6 +109,20 @@ test("a wallet that does not vote is offered registration, and its review shows 
   expect(screen.getByText("The fee includes the network's registration surcharge.")).toBeTruthy();
 });
 
+test("where validators may not vote, the Registration Details step says the account cannot vote until its validator resigns for good", async () => {
+  const note = "Once registered, this account cannot vote on this network until its validator resigns for good.";
+  const { ref, data } = await phraseWallet();
+  show(ValidatorRegister, data, ref);
+  fireEvent.click(screen.getByRole("button", { name: "Register as a validator" }));
+  expect(screen.queryByText(note)).toBeNull();
+  cleanup();
+
+  rules.given = on => ({ capabilities: on.capabilities, validatorsMayVote: VoteRules.ICEROOT.validatorsMayVote });
+  show(ValidatorRegister, data, ref);
+  fireEvent.click(screen.getByRole("button", { name: "Register as a validator" }));
+  expect(screen.getByText(note, { selector: ".flow-note" })).toBeTruthy();
+});
+
 test("each wallet that cannot register is told why, and is offered no registration", async () => {
   const { ref, data } = await phraseWallet();
   const cases: [string, WalletData, WalletReference, ((on: Network) => ValidatorRules) | null, string][] = [

@@ -103,6 +103,7 @@ export function ValidatorRegister(props: ValidatorPageProps) {
     review={() => <p className="flow-note">The fee includes the network's registration surcharge.</p>}
     onConfirmed={() => props.onChanged()} onExit={() => setOpen(false)}>
     <p className="flow-intro">Registering records a validator name for this account. The validator produces blocks only while its node runs and it holds a seat, and seats go to the validators with the most vote weight. Votes for it and a revoke of its resignation are accepted only while the network sees the validator's node running.</p>
+    {!rules.validatorsMayVote && <p className="flow-note">Once registered, this account cannot vote on this network until its validator resigns for good.</p>}
     <label className="field"><span>Validator name</span><input value={name} onChange={event => setName(event.target.value)} autoComplete="off" spellCheck={false} /><small>The network decides which names it accepts; the review shows the fee.</small></label>
   </TransactionFlow>;
   return <div><section className="panel">
