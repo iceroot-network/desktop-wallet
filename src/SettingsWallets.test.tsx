@@ -76,7 +76,7 @@ test("each line's kind tells its address index, the wallet itself at index 0", (
 test("the section lists every line as rendered: top lines as level-3 headings, nested ones as level 4 in lists of their own", () => {
   const { section } = renderList();
   expect(within(section).getByRole("heading", { level: 2, name: "Wallets" })).toBeTruthy();
-  expect(within(section).getByText("Send, Receive, Voting and Account link start from the wallet in use when it comes from a recovery phrase. A tracked address is read only.")).toBeTruthy();
+  expect(within(section).getByText("Send, Receive, Voting, Registration, Resignation and Account link start from the wallet in use when it comes from a recovery phrase. A tracked address is read only.")).toBeTruthy();
   const top = within(section).getAllByRole("heading", { level: 3 }).map(heading => heading.firstChild?.textContent);
   expect(top).toEqual(["G5", "B0", "A0", "I3", "O3", "T", "T2"]);
   expect(within(section).getAllByRole("heading", { level: 4 }).map(heading => heading.firstChild?.textContent)).toEqual(["G7", "A1", "A2"]);

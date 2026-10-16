@@ -193,7 +193,7 @@ export function SettingsWallets({ wallets, ...props }: SettingsWalletsProps) {
   const actions: LineActions = { ...props, headings, onChoose: id => { chosen.current = id; onChoose(id); } };
   return <section className="panel settings-panel settings-wallets" aria-labelledby={headingId}>
     <div className="panel-head"><h2 id={headingId} ref={sectionHeading} tabIndex={-1}>Wallets</h2></div>
-    <p className="settings-copy">Send, Receive, Voting and Account link start from the wallet in use when it comes from a recovery phrase. A tracked address is read only.</p>
+    <p className="settings-copy">Send, Receive, Voting, Registration, Resignation and Account link start from the wallet in use when it comes from a recovery phrase. A tracked address is read only.</p>
     <ul role="list" className="settings-wallets-list">
       {settingsLines(wallets).map(line => <li key={line.wallet.id}>
         <WalletLine line={line} level={3} actions={actions} />
