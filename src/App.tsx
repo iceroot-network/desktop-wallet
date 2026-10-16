@@ -876,9 +876,10 @@ export default function App() {
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
           {page === "governance" && walletProps && <WalletGovernance {...walletProps} selected={selected} onVoting={canSign ? () => navigate("voting") : undefined} />}
           {page === "validatorProfile" && walletProps && <ValidatorProfile {...walletProps} selected={selected} />}
-          {page === "voting" && flowProps && <WalletVoting key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
-          {page === "register" && flowProps && <ValidatorRegister key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} />}
-          {page === "resign" && flowProps && <ValidatorResign key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} />}
+          {/* Send and Account link start over for each wallet through their key. Voting, Registration and Resignation start over below their Wallet selector, which keeps focus (WalletPanel, WalletPages.tsx). */}
+          {page === "voting" && flowProps && <WalletVoting {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
+          {page === "register" && flowProps && <ValidatorRegister {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} />}
+          {page === "resign" && flowProps && <ValidatorResign {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} />}
           {page === "link" && flowProps && <LinkFlow key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onExit={() => navigate("overview")} />}
           {page === "accounts" && <AccountsPage wallets={state.profiles} hideBalances={state.hideBalances} net={net} onAdd={group => setAction({ kind: "addAddress", group })} />}
           {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={listedAlerts} error={alertError} privacy={state.hideBalances}

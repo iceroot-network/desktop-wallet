@@ -77,7 +77,17 @@ type Page = typeof ValidatorRegister;
 function show(Page: Page, data: WalletData, selected: WalletReference | null, on: Network = net) {
   const props = { net: on, data, profileId: "profile", selectedWalletId: selected?.id ?? "", onSelectWallet: () => {}, selected, onChanged: async () => {} };
   const view = render(<Page {...props} />);
-  return { ...view, again: (next: WalletData) => view.rerender(<Page {...props} data={next} />) };
+  return { ...view, again: (next: WalletData) => view.rerender(<Page {...props} data={next} />),
+    choose: (wallet: WalletReference) => view.rerender(<Page {...props} selectedWalletId={wallet.id} selected={wallet} />) };
+}
+
+/** Two new wallets from recovery phrases, their keys open, read through `net`: accounts that are no validators and do not vote. */
+async function twoPhraseWallets(): Promise<{ refs: WalletReference[]; data: WalletData }> {
+  const refs = ["first", "second"].map((id): WalletReference => {
+    const account = openNewWallet(net, id, Mnemonic.generate(), { index: 0 });
+    return { id, name: id, kind: "phrase", address: account.address, publicKey: account.publicKey, index: 0, createdAt: "2026-01-01" };
+  });
+  return { refs, data: await loadWalletData(net, refs) };
 }
 
 /** The lines of what the review signs. */
@@ -169,6 +179,21 @@ test("a registration is built only while the latest read allows it", async () =>
   expect((await screen.findByRole("alert")).textContent).toBe(`This account is registered as the validator ${recorded.name}.`);
   expect(built.names).toEqual([]);
   expect(screen.queryByRole("list", { name: "What you sign" })).toBeNull();
+});
+
+test("a registration open for one wallet closes once another wallet is selected, and its typed name starts over for each wallet", async () => {
+  const { refs: [first, second], data } = await twoPhraseWallets();
+  const page = show(ValidatorRegister, data, first);
+  fireEvent.click(screen.getByRole("button", { name: "Register as a validator" }));
+  fireEvent.change(screen.getByLabelText(/^Validator name/), { target: { value: "carried" } });
+  page.choose(second);
+  expect(screen.queryByLabelText(/^Validator name/)).toBeNull();
+  expect(screen.getByRole("heading", { name: "This wallet's validator", level: 2 })).toBeTruthy();
+  // Selected again, the first wallet opens no registration by itself, and a new one has no name.
+  page.choose(first);
+  expect(screen.queryByLabelText(/^Validator name/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Register as a validator" }));
+  expect(screen.getByLabelText<HTMLInputElement>(/^Validator name/).value).toBe("");
 });
 
 /**
@@ -295,6 +320,21 @@ test("a resignation for good is built only once confirmed, and its review repeat
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   fireEvent.click(screen.getByRole("button", { name: "Resign for good" }));
   expect(box()).toHaveProperty("checked", false);
+});
+
+test("a resignation open for one wallet closes once another wallet is selected, and its confirmation starts over for each wallet", async () => {
+  const { refs: [first, second], data } = await twoPhraseWallets();
+  const page = show(ValidatorResign, asValidator(data, "active"), first);
+  fireEvent.click(screen.getByRole("button", { name: "Resign for good" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: CONFIRM }));
+  page.choose(second);
+  expect(screen.queryByRole("checkbox", { name: CONFIRM })).toBeNull();
+  expect(screen.getByRole("heading", { name: "This wallet's validator", level: 2 })).toBeTruthy();
+  // Selected again, the first wallet opens no resignation by itself, and a new one is not confirmed.
+  page.choose(first);
+  expect(screen.queryByRole("checkbox", { name: CONFIRM })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Resign for good" }));
+  expect(screen.getByRole("checkbox", { name: CONFIRM })).toHaveProperty("checked", false);
 });
 
 test("a resignation for now asks no confirmation, and its review has no notice", async () => {

@@ -5,7 +5,7 @@ import { ownValidator, registrationBlock, resignationState, revokeWait, validato
 import { SECOND_KEY_TEXT } from "./vote";
 import { STATUS_WORDS, safeText, type WalletData, type WalletView } from "./walletData";
 import { TransactionFlow } from "./TransactionFlow";
-import { WalletSelect, type WalletPageProps } from "./WalletPages";
+import { WalletPanel, type WalletPageProps } from "./WalletPages";
 import type { WalletReference } from "./storage";
 
 const RESIGNATION_TITLES: Readonly<Record<Resignation, string>> = {
@@ -79,11 +79,17 @@ type LatestRead = { readonly rules: ValidatorRules; readonly data: WalletData };
  * Once started, the flow stays open whatever the next read says, so a confirmed registration keeps
  * its result on screen. `build` asks validator.ts again with the latest read, also when a taken
  * nonce rebuilds the draft after "Sign and submit", so nothing is built for a wallet the latest
- * read no longer lets register.
+ * read no longer lets register. The typed name starts over for each wallet, below the Wallet
+ * selector (WalletPanel).
  */
 export function ValidatorRegister(props: ValidatorPageProps) {
-  const { net, data, selected } = props;
-  const [open, setOpen] = useState(false);
+  return <WalletPanel<true> {...props} heading="This wallet's validator" walletId={props.selected?.id}
+    body={(flow, onFlow) => <RegisterBody {...props} open={flow !== null} setOpen={open => onFlow(open || null)} />} />;
+}
+
+/** Registration for the selected wallet: its panel's body, or the registration while `open`. */
+function RegisterBody(props: ValidatorPageProps & { open: boolean; setOpen: (open: boolean) => void }) {
+  const { net, data, selected, open, setOpen } = props;
   const [name, setName] = useState("");
   const rules = validatorRules(net);
   // Written on every render and read when `build` runs: a `build` created by an earlier render
@@ -106,14 +112,11 @@ export function ValidatorRegister(props: ValidatorPageProps) {
     {!rules.validatorsMayVote && <p className="flow-note">Once registered, this account cannot vote on this network until its validator resigns for good.</p>}
     <label className="field"><span>Validator name</span><input value={name} onChange={event => setName(event.target.value)} autoComplete="off" spellCheck={false} /><small>The network decides which names it accepts; the review shows the fee.</small></label>
   </TransactionFlow>;
-  return <div><section className="panel">
-    <div className="panel-head"><h2>This wallet's validator</h2><WalletSelect {...props} /></div>
-    <div className="panel-body">
+  return <div className="panel-body">
       {block === null
         ? <div className="flow-actions"><button className="button button-primary" onClick={() => setOpen(true)}>Register as a validator</button></div>
         : <p className="flow-note">{registrationText(block, view, data)}</p>}
-    </div>
-  </section></div>;
+  </div>;
 }
 
 /**
@@ -126,11 +129,16 @@ export function ValidatorRegister(props: ValidatorPageProps) {
  * the network makes a temporary resignation last first, from its rules. A resignation for good
  * needs a confirmation that `build` checks, so no draft exists without it, and its review repeats
  * that it cannot be undone. The confirmation survives "Edit details" and is cleared on leaving and
- * on every new choice.
+ * on every new choice, and it starts over for each wallet, below the Wallet selector (WalletPanel).
  */
 export function ValidatorResign(props: ValidatorPageProps) {
-  const { net, data, selected } = props;
-  const [kind, setKind] = useState<Resignation | null>(null);
+  return <WalletPanel<Resignation> {...props} heading="This wallet's validator" walletId={props.selected?.id}
+    body={(kind, setKind) => <ResignBody {...props} kind={kind} setKind={setKind} />} />;
+}
+
+/** Resignation for the selected wallet: its panel's body, or the resignation `kind` chosen for it. */
+function ResignBody(props: ValidatorPageProps & { kind: Resignation | null; setKind: (kind: Resignation | null) => void }) {
+  const { net, data, selected, kind, setKind } = props;
   const [sure, setSure] = useState(false);
   const rules = validatorRules(net);
   const latest = useRef<LatestRead & { readonly sure: boolean }>({ rules, data, sure });
@@ -154,13 +162,10 @@ export function ValidatorResign(props: ValidatorPageProps) {
     {kind === "revoke" && waitNote !== null && <p className="flow-note">{waitNote}</p>}
     {kind === "permanent" && <label className="choice"><input type="checkbox" checked={sure} onChange={event => setSure(event.target.checked)} /><span>I understand that a permanent resignation cannot be revoked.</span></label>}
   </TransactionFlow>;
-  return <div><section className="panel">
-    <div className="panel-head"><h2>This wallet's validator</h2><WalletSelect {...props} /></div>
-    <div className="panel-body">
+  return <div className="panel-body">
       {state.own && <p>{`This wallet's validator: ${safeText(state.own.name)}, ${STATUS_WORDS[state.own.status]}.`}</p>}
       {state.block === null
         ? <div className="flow-actions">{state.kinds.map(each => <button key={each} className="button button-secondary" onClick={() => { setSure(false); setKind(each); }}>{RESIGNATION_TITLES[each]}</button>)}</div>
         : <p className="flow-note">{resignationText(state.block, view?.info.validatorName)}</p>}
-    </div>
-  </section></div>;
+  </div>;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import type { Network, TxRecord } from "@iceroot-network/sdk";
 import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
@@ -18,6 +18,32 @@ const hidden = "••••";
 export function WalletSelect(props: WalletPageProps) {
   if (props.data.wallets.length < 2) return null;
   return <label className="wallet-select">Wallet<select value={props.selectedWalletId} onChange={event => props.onSelectWallet(event.target.value)}>{props.data.wallets.map(wallet => <option key={wallet.ref.id} value={wallet.ref.id}>{wallet.ref.name}</option>)}</select></label>;
+}
+
+/**
+ * A panel of the selected wallet `walletId`, headed by `heading` and the Wallet selector, whose body
+ * can open a flow in the panel's place. `body` renders the body, given the flow open for the wallet
+ * (null for none) and a way to open or close one.
+ *
+ * The body starts over for each wallet: it is keyed by the wallet's id, so nothing typed, ticked,
+ * read or built for one wallet is kept for another. The heading and its selector are outside that
+ * key and stay while the wallet changes, so the selector keeps focus. An open flow belongs to the
+ * wallet it was opened for: selecting another wallet closes it, and selecting that wallet again
+ * does not open it again. While a flow is open, the heading and the selector are not shown.
+ */
+export function WalletPanel<F>({ heading, walletId, body, ...props }: WalletPageProps & {
+  heading: string;
+  walletId: string | undefined;
+  body: (flow: F | null, onFlow: (flow: F | null) => void) => ReactNode;
+}) {
+  const [flow, setFlow] = useState<{ walletId: string | undefined; value: F } | null>(null);
+  if (flow !== null && flow.walletId !== walletId) setFlow(null);
+  const open = flow !== null && flow.walletId === walletId ? flow.value : null;
+  const onFlow = (next: F | null) => setFlow(next === null ? null : { walletId, value: next });
+  return <div><section className={open === null ? "panel" : undefined}>
+    {open === null && <div className="panel-head"><h2>{heading}</h2><WalletSelect {...props} /></div>}
+    <Fragment key={walletId}>{body(open, onFlow)}</Fragment>
+  </section></div>;
 }
 
 /**

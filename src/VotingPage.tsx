@@ -8,7 +8,7 @@ import { errorText } from "./network";
 import { identityChecked, newestOnly } from "./lifecycle";
 import { safeText } from "./walletData";
 import { TransactionFlow } from "./TransactionFlow";
-import { CurrentVote, WalletSelect, type WalletPageProps } from "./WalletPages";
+import { CurrentVote, WalletPanel, type WalletPageProps } from "./WalletPages";
 import type { WalletReference } from "./storage";
 
 type Operation = "vote";
@@ -28,14 +28,22 @@ const OPERATION_TITLES: Record<Operation, string> = {
  *
  * The choice itself is `planVote` (voteModes.ts), a pure function the browser and mobile wallets
  * call the same way; this component only holds the form and the snapshot. Names and addresses
- * from the chain are shown through `safeText`.
+ * from the chain are shown through `safeText`. The form and the snapshot start over for each
+ * wallet, below the Wallet selector (WalletPanel).
  */
-export function WalletVoting(props: WalletPageProps & { profileId: string; selected: WalletReference | null; onChanged: () => Promise<void>; onSelection: (walletId: string, kept?: string) => Promise<void> }) {
-  const { net, data, selected } = props;
+export function WalletVoting(props: VotingProps) {
+  return <WalletPanel<Operation> {...props} heading="Your vote" walletId={props.selected?.id}
+    body={(operation, onOperation) => <VotingBody {...props} operation={operation} onOperation={onOperation} />} />;
+}
+
+type VotingProps = WalletPageProps & { profileId: string; selected: WalletReference | null; onChanged: () => Promise<void>; onSelection: (walletId: string, kept?: string) => Promise<void> };
+
+/** Voting for the selected wallet: its panel's body, or `operation`, the flow open for it. */
+function VotingBody(props: VotingProps & { operation: Operation | null; onOperation: (operation: Operation | null) => void }) {
+  const { net, data, selected, operation, onOperation } = props;
   const [snapshot, setSnapshot] = useState<VoteSnapshot | null>(null);
   const [reading, setReading] = useState(false);
   const [snapshotError, setSnapshotError] = useState("");
-  const [operation, setOperation] = useState<Operation | null>(null);
   const [mode, setMode] = useState<Mode | "manual">("diversity");
   const range = pickRange(net);
   const [count, setCount] = useState(range.min);
@@ -71,7 +79,7 @@ export function WalletVoting(props: WalletPageProps & { profileId: string; selec
 
   function start(next: Operation) {
     draw.current = 0;
-    setOperation(next);
+    onOperation(next);
   }
 
   /** Builds the draft of the current operation for `from`, the wallet's public key or address. */
@@ -106,7 +114,7 @@ export function WalletVoting(props: WalletPageProps & { profileId: string; selec
     await props.onChanged();
   }
 
-  if (operation && selected) return <TransactionFlow title={OPERATION_TITLES[operation]} net={net} profileId={props.profileId} wallet={selected} build={build} review={review} onConfirmed={confirmed} onExit={() => { setOperation(null); read(); }}>
+  if (operation && selected) return <TransactionFlow title={OPERATION_TITLES[operation]} net={net} profileId={props.profileId} wallet={selected} build={build} review={review} onConfirmed={confirmed} onExit={() => { onOperation(null); read(); }}>
     {operation === "vote" && <>
       <fieldset className="vote-modes"><legend>How should the wallet choose?</legend>
         {MODES.map(each => <label key={each} className="choice"><input type="radio" name="vote-mode" checked={mode === each} onChange={() => { setMode(each); draw.current = 0; }} /><span><strong>{MODE_NAMES[each]}</strong> {MODE_TEXT[each]}</span></label>)}
@@ -118,10 +126,7 @@ export function WalletVoting(props: WalletPageProps & { profileId: string; selec
     </>}
   </TransactionFlow>;
 
-  return <div>
-    <section className="panel">
-      <div className="panel-head"><h2>Your vote</h2><WalletSelect {...props} /></div>
-      <div className="panel-body">
+  return <div className="panel-body">
       <CurrentVote view={view} />
       {kept && <div className="vote-check" aria-label="Check of your kept selection">
         <p>Last selection: {MODE_NAMES[kept.mode]}, {kept.entries.length} validators, at height {kept.height}.</p>
@@ -135,7 +140,5 @@ export function WalletVoting(props: WalletPageProps & { profileId: string; selec
       </div>
       {selected && selected.kind !== "phrase" && <p className="flow-note">Only a wallet opened with its recovery phrase can vote.</p>}
       {signing && !mayVote(net, voter) && <p className="flow-note">A validator's account cannot vote on this network.</p>}
-      </div>
-    </section>
   </div>;
 }

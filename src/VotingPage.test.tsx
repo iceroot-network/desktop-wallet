@@ -34,6 +34,22 @@ async function setup(change: (data: WalletData) => WalletData = data => data) {
   return { onSelection, address: account.address };
 }
 
+/**
+ * Renders Voting for two new wallets from recovery phrases, the first one selected. `select` shows
+ * the page with the wallet at `index` selected, as the app does once its Wallet selector changes.
+ */
+async function setupTwo() {
+  snapshot.read.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, validators));
+  const wallets = ["first", "second"].map((id): WalletReference => {
+    const account = openNewWallet(net, id, Mnemonic.generate(), { index: 0 });
+    return { id, name: id, kind: "phrase", address: account.address, publicKey: account.publicKey, index: 0, createdAt: "2026-01-01" };
+  });
+  const data = await loadWalletData(net, wallets);
+  const page = (selected: WalletReference) => <WalletVoting net={net} data={data} profileId="profile" selectedWalletId={selected.id} onSelectWallet={() => {}} selected={selected} onChanged={async () => {}} onSelection={async () => {}} />;
+  const view = render(page(wallets[0]));
+  return { select: (index: number) => view.rerender(page(wallets[index])) };
+}
+
 /** The validators of the picks on the review screen, in order. */
 const picks = () => within(screen.getByRole("list", { name: "Picks" })).getAllByRole("listitem").filter(item => item.parentElement?.getAttribute("aria-label") === "Picks").map(item => item.querySelector("strong")?.textContent);
 
@@ -90,6 +106,20 @@ test("a vote's result left while a failed read waits for the identity check read
     // Checked again, for the tests that follow.
     await readWallets(net, []);
   }
+});
+
+test("a vote open for one wallet closes once another wallet is selected, and its choices start over for each wallet", async () => {
+  const { select } = await setupTwo();
+  fireEvent.click(await screen.findByRole("button", { name: "Choose a vote" }));
+  fireEvent.click(screen.getByRole("radio", { name: /^Manual/ }));
+  select(1);
+  expect(screen.queryByRole("radio", { name: /^Manual/ })).toBeNull();
+  expect(screen.getByRole("heading", { name: "Your vote", level: 2 })).toBeTruthy();
+  // Selected again, the first wallet opens no vote by itself, and a new vote starts from the first mode.
+  select(0);
+  expect(screen.queryByRole("radio", { name: /^Manual/ })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Choose a vote" }));
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: /^Diversity/ }).checked).toBe(true);
 });
 
 test("Voting offers no validator action, also to a validator's wallet", async () => {

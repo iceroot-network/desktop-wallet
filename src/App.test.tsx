@@ -1655,6 +1655,76 @@ test("an open validator page keeps its item when the next read no longer offers 
   expect(groupItems("My validator")).toEqual(["Resignation", "Proposal", "Profile"]);
 });
 
+/**
+ * Focuses the page's Wallet selector and selects the wallet `id` with it: the selector stays the
+ * same element, keeps focus and shows that wallet.
+ */
+function selectKeepingFocus(id: string) {
+  const select = screen.getByRole<HTMLSelectElement>("combobox");
+  act(() => { select.focus(); });
+  expect(document.activeElement).toBe(select);
+  fireEvent.change(select, { target: { value: id } });
+  expect([screen.getByRole("combobox") === select, document.activeElement === select, select.value]).toEqual([true, true, id]);
+}
+
+/** The button `name` once it is enabled. */
+const enabledButton = (name: string) => vi.waitFor(() => {
+  const button = screen.getByRole<HTMLButtonElement>("button", { name });
+  expect(button.disabled).toBe(false);
+  return button;
+});
+
+test("Registration's Wallet selector keeps focus when it selects another wallet, and a typed name stays with no other wallet", async () => {
+  loadHeldProfile();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(await within(await screen.findByRole("group", { name: "My validator" })).findByRole("button", { name: "Registration" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Register as a validator" }));
+  fireEvent.change(screen.getByLabelText(/^Validator name/), { target: { value: "carried" } });
+  exitFlow();
+
+  selectKeepingFocus("tracked");
+  expect(screen.getByText("This wallet holds no key. Select a wallet from a recovery phrase to register.")).toBeTruthy();
+  selectKeepingFocus("held");
+  fireEvent.click(screen.getByRole("button", { name: "Register as a validator" }));
+  expect(screen.getByLabelText<HTMLInputElement>(/^Validator name/).value).toBe("");
+});
+
+test("Resignation's Wallet selector keeps focus when it selects another wallet", async () => {
+  const [validator] = (await loadWalletData(net, [])).validators;
+  heldIsValidator(net, validator.name);
+  loadHeldProfile();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(await within(await screen.findByRole("group", { name: "My validator" })).findByRole("button", { name: "Resignation" }));
+  await screen.findByRole("button", { name: "Resign for good" });
+
+  selectKeepingFocus("tracked");
+  expect(screen.getByText("This wallet holds no key. Select a wallet from a recovery phrase to resign.")).toBeTruthy();
+  selectKeepingFocus("held");
+  expect(screen.getByRole("button", { name: "Resign for good" })).toBeTruthy();
+});
+
+test("Voting's Wallet selector keeps focus when it selects another wallet, and the vote's choices stay with no other wallet", async () => {
+  loadHeldProfile();
+  votes.readSnapshot.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, [...(await loadWalletData(net, [])).validators]));
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("group", { name: "Governance" })).getByRole("button", { name: "Voting" }));
+  fireEvent.click(await enabledButton("Choose a vote"));
+  fireEvent.click(screen.getByRole("radio", { name: /^Manual/ }));
+  exitFlow();
+
+  selectKeepingFocus("tracked");
+  expect(screen.getByText("Only a wallet opened with its recovery phrase can vote.")).toBeTruthy();
+  selectKeepingFocus("held");
+  fireEvent.click(await enabledButton("Choose a vote"));
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: /^Diversity/ }).checked).toBe(true);
+});
+
 test("Validators lists the validators and offers no vote or validator action", async () => {
   loadHeldProfile();
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
