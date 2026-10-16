@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Draft } from "@iceroot-network/sdk";
 import type { Selection, ValidatorRecord, VoteSnapshot } from "@iceroot-network/sdk/vote";
 import { MODES, MODE_NAMES, MODE_TEXT, keepSelection, pickRange, planVote, readKeptSelection, readSnapshot, reviewLines, stalePicks, type Mode } from "./voteModes";
-import { mayVote, voterFor } from "./vote";
+import { SECOND_KEY_TEXT, hasSecondKey, mayVote, voterFor } from "./vote";
 import { prepareVote, type Sender } from "./session";
 import { errorText } from "./network";
 import { identityChecked, newestOnly } from "./lifecycle";
@@ -71,7 +71,10 @@ function VotingBody(props: VotingProps & { operation: Operation | null; onOperat
   const view = data.wallets.find(wallet => wallet.ref.id === selected?.id);
   const voter = view ? voterFor(view.info, data.validators) : "ordinary";
   const signing = selected?.kind === "phrase" && view !== undefined;
-  const canVote = signing && net.capabilities.has("vote") && mayVote(net, voter);
+  // An account with a second key is offered no vote, as on the My validator pages; TransactionFlow
+  // still refuses such a draft at its review.
+  const secondKey = signing && hasSecondKey(view.info);
+  const canVote = signing && !secondKey && net.capabilities.has("vote") && mayVote(net, voter);
   const kept = selected?.selection ? readKeptSelection(selected.selection) : null;
   const flagged = useMemo(() => kept && snapshot ? stalePicks(kept, snapshot) : null, [selected?.selection, snapshot]);
   const manualChoices = useMemo(() => [...(snapshot?.records ?? [])].sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || a.name.localeCompare(b.name)), [snapshot]);
@@ -155,6 +158,7 @@ function VotingBody(props: VotingProps & { operation: Operation | null; onOperat
         {canVote && <button className="button button-primary" disabled={!snapshot || reading} onClick={() => start("vote")}>Choose a vote</button>}
       </div>
       {selected && selected.kind !== "phrase" && <p className="flow-note">This wallet holds no key. Select a wallet from a recovery phrase to vote.</p>}
+      {secondKey && <p className="flow-note">{SECOND_KEY_TEXT}</p>}
       {signing && !mayVote(net, voter) && <p className="flow-note">A validator's account cannot vote on this network until its validator resigns for good.</p>}
   </div>;
 }

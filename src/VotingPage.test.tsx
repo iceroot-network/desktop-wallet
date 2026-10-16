@@ -356,3 +356,18 @@ test("above the vote modes, a note says what a node's snapshot lacks, and none s
   expect(screen.getByRole("group", { name: "How should the wallet choose?" })).toBeTruthy();
   expect(screen.queryByText(note)).toBeNull();
 });
+
+test("an account with a second key is told why it cannot vote here, and offered no vote", async () => {
+  const sentence = "This account has a second key. This wallet cannot sign with a second key yet.";
+  const [recorded] = validators;
+  await setup(data => ({ ...data, wallets: data.wallets.map(view => ({ ...view, info: { ...view.info, secondPublicKey: recorded.publicKey } })) }));
+  await vi.waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Read validators again" }).disabled).toBe(false));
+  expect(screen.getByText(sentence).className).toBe("flow-note");
+  expect(screen.queryByRole("button", { name: "Choose a vote" })).toBeNull();
+  cleanup(); lockAll();
+
+  // Control: the same wallet without a second key is offered the vote, with no such note.
+  await setup();
+  await chooseVote();
+  expect(screen.queryByText(sentence)).toBeNull();
+});
