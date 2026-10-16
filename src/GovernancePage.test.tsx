@@ -74,6 +74,12 @@ test("each voted validator's address shows whole and wraps on any screen", async
     for (let node: Element | null = address; node && node !== container; node = node.parentElement) elements.push(node);
     const declared = (...properties: string[]) => elements.flatMap(element => properties.flatMap(property => reachable(sheets, element, property, "screen")));
     expect(reachable(sheets, address, "overflow-wrap", "screen")).toContain("anywhere");
+    // On a line of its own: the whole width of its item's flex row, which wraps.
+    const item = address.parentElement!;
+    expect(item.tagName).toBe("LI");
+    expect(reachable(sheets, item, "display", "screen")).toContain("flex");
+    expect(reachable(sheets, item, "flex-wrap", "screen")).toContain("wrap");
+    expect(reachable(sheets, address, "flex-basis", "screen")).toContain("100%");
     expect(declared("overflow-wrap", "word-wrap").filter(value => value !== "anywhere")).toEqual([]);
     expect(declared("white-space").filter(value => !["normal", "pre-wrap", "pre-line", "break-spaces"].includes(value))).toEqual([]);
     expect(declared("text-wrap", "text-wrap-mode").filter(value => !["wrap", "balance", "pretty", "stable"].includes(value))).toEqual([]);
