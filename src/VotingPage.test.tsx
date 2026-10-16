@@ -304,3 +304,13 @@ test("the addresses in Manual and in the review show whole and wrap on any scree
   expect(picked).toHaveLength(20);
   for (const address of picked) expectWraps(address);
 }, 60_000);
+
+test("Manual says which validators it lists, directly under its legend, and the mode choices do not", async () => {
+  const note = "Only the validators a vote may name now are listed; Validators lists them all.";
+  await setup();
+  await chooseVote();
+  expect(screen.queryByText(note)).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: /^Manual/ }));
+  const shown = screen.getByText(note);
+  expect([shown.className, shown.previousElementSibling?.tagName, shown.parentElement?.className]).toEqual(["flow-note", "LEGEND", "vote-manual"]);
+});
