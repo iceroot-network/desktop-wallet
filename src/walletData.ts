@@ -10,7 +10,7 @@
 // lines of what is signed (invisible format characters, spaces other than the ASCII space, runs of
 // spaces), which is more than the older copy in the SDK's browser wallet guide.
 
-import { Address, Amount, balanceOf, type AccountInfo, type Network, type TxRecord, type ValidatorInfo } from "@iceroot-network/sdk";
+import { Address, Amount, balanceOf, type AccountInfo, type Network, type TxRecord, type ValidatorInfo, type ValidatorStatus } from "@iceroot-network/sdk";
 
 /** A wallet of the profile to read, as storage.ts keeps it. */
 export type WalletRef = { readonly id: string; readonly name: string; readonly address: string };
@@ -101,6 +101,14 @@ export function addressProblem(net: Network, text: string): string | null {
   const check = Address.check(text.trim(), net);
   return check.ok ? null : `This is not an address of the connected network (${check.reason}).`;
 }
+
+/** A validator's status as the pages word it. */
+export const STATUS_WORDS: Readonly<Record<ValidatorStatus, string>> = {
+  active: "active",
+  standby: "on standby",
+  "resigned-temporary": "resigned for now",
+  "resigned-permanent": "resigned for good",
+};
 
 /**
  * A validator's produced blocks against its assigned slots, in percent with two decimals, or null

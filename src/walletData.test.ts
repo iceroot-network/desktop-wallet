@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "vitest";
 import { Address, Mnemonic, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
-import { addressProblem, formatAmount, historyOf, loadWalletData, safeText, uptime } from "./walletData";
+import { STATUS_WORDS, addressProblem, formatAmount, historyOf, loadWalletData, safeText, uptime } from "./walletData";
 import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
 
 let net: Network;
@@ -85,4 +85,8 @@ test("escapes chain text exactly as the SDK escapes the lines of what is signed"
   } finally {
     account.release();
   }
+});
+
+test("words each validator status as the pages show it", () => {
+  expect(STATUS_WORDS).toEqual({ active: "active", standby: "on standby", "resigned-temporary": "resigned for now", "resigned-permanent": "resigned for good" });
 });

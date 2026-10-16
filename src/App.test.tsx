@@ -9,7 +9,7 @@ import App from "./App";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
 import { anyOpen, lockAll, openNewWallet, subscribeLocks } from "./keys";
 import { defaultNetwork } from "./network";
-import { formatAmount, loadWalletData } from "./walletData";
+import { STATUS_WORDS, formatAmount, loadWalletData } from "./walletData";
 import { markReminded } from "./NoWallet";
 import { choose, keepSelection } from "./voteModes";
 import { blockEvent, recordedAddresses, recordedNetwork, switchableNetwork } from "./test/replay";
@@ -833,7 +833,9 @@ test("outside dev mode the sidebar groups its pages under Wallet, Operations and
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   const nav = await screen.findByRole("navigation", { name: "Main navigation" });
-  // Network holds only the planned Peers, so it shows in dev mode alone.
+  await screen.findByText(/^Read at block/);
+  // Network holds only the planned Peers, so it shows in dev mode alone. A tracked address alone has
+  // nothing to register or resign, so the My validator group does not show.
   expect(within(nav).getAllByRole("group").map(group => group.getAttribute("aria-label"))).toEqual(["Wallet", "Operations", "Governance"]);
 });
 
@@ -918,7 +920,8 @@ test("even in dev mode, a tracked address alone shows neither Accounts nor Votin
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
     const nav = within(await screen.findByRole("navigation", { name: "Main navigation" }));
     expect(nav.getByRole("button", { name: "Multisig" })).toBeTruthy();
-    for (const name of ["Accounts", "Voting", "Staking"]) expect(nav.queryByRole("button", { name })).toBeNull();
+    await screen.findByText(/^Read at block/);
+    for (const name of ["Accounts", "Voting", "Staking", "Registration", "Resignation"]) expect(nav.queryByRole("button", { name })).toBeNull();
   } finally { window.localStorage.clear(); markReminded(); }
 });
 
@@ -1206,7 +1209,8 @@ test("even in dev mode the sidebar has no Security section and no risk legend", 
     render(<App />);
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
     const nav = await screen.findByRole("navigation", { name: "Main navigation" });
-    expect(within(nav).getAllByRole("group").map(group => group.getAttribute("aria-label"))).toEqual(["Wallet", "Operations", "Governance", "Network"]);
+    await within(nav).findByRole("group", { name: "My validator" });
+    expect(within(nav).getAllByRole("group").map(group => group.getAttribute("aria-label"))).toEqual(["Wallet", "Operations", "Governance", "My validator", "Network"]);
     expect(screen.queryByText(/risk legend/i)).toBeNull();
   } finally { window.localStorage.clear(); }
 });
@@ -1237,6 +1241,145 @@ test("a wallet from a recovery phrase brings Voting into the Governance group, w
     expect(items("Network")).toEqual(["Peers"]);
     expect(screen.queryByRole("button", { name: "Staking" })).toBeNull();
   } finally { window.localStorage.clear(); markReminded(); }
+});
+
+/** The accessible names of the items of the sidebar group `name`, in order. */
+function groupItems(name: string): (string | null)[] {
+  return within(screen.getByRole("group", { name })).getAllByRole("button").map(button => button.getAttribute("aria-label"));
+}
+
+/**
+ * Makes the held wallet's account, as `on` reads it, the validator `name`: the account carries
+ * that validator name, and the list's entry of that name holds the held wallet's address.
+ */
+function heldIsValidator(on: Network, name: string) {
+  const [held] = recordedAddresses();
+  const get = on.accounts.get.bind(on.accounts);
+  vi.spyOn(on.accounts, "get").mockImplementation(async address => { const info = await get(address); return address === held ? { ...info, validatorName: name } : info; });
+  const list = on.validators.list.bind(on.validators);
+  vi.spyOn(on.validators, "list").mockImplementation(async options => { const page = await list(options); return { ...page, items: page.items.map(each => each.name === name ? { ...each, address: held } : each) }; });
+}
+
+/**
+ * Opens the profile of `loadHeldProfile` on a node that can go down, with the block watch driven
+ * by the test. Given `hold`, the first wallet read waits for it.
+ */
+async function heldProfileOnSwitchableNode(hold?: Promise<void>) {
+  const switchable = await switchableNetwork();
+  const { net: live } = switchable;
+  let handler: ((event: WatchEvent) => void) | undefined;
+  vi.spyOn(live, "watch").mockImplementation((_filter, next) => { handler = next; return () => {}; });
+  if (hold) {
+    const refresh = live.refresh.bind(live);
+    vi.spyOn(live, "refresh").mockImplementationOnce(async () => { await hold; return refresh(); });
+  }
+  loadHeldProfile();
+  mocks.open.mockResolvedValue({ net: live, nethash: live.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  await vi.waitFor(() => expect(handler).toBeDefined());
+  const report = (event: WatchEvent) => act(() => handler!(event));
+  /** A read fails as one through a node that does not answer. */
+  const fail = async () => {
+    switchable.node.state = "down";
+    report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
+    await screen.findByText(NOT_CONNECTED);
+  };
+  return { ...switchable, report, fail, nav: within(screen.getByRole("navigation", { name: "Main navigation" })) };
+}
+
+test("a wallet from a recovery phrase that is no validator brings Registration into the My validator group", async () => {
+  loadHeldProfile();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  const group = await screen.findByRole("group", { name: "My validator" });
+  expect(within(screen.getByRole("navigation", { name: "Main navigation" })).getAllByRole("group").map(each => each.getAttribute("aria-label"))).toEqual(["Wallet", "Operations", "Governance", "My validator"]);
+  expect(groupItems("My validator")).toEqual(["Registration"]);
+  const label = within(group).getByText("My validator", { selector: ".nav-label" });
+  expect([label.tagName, label.getAttribute("aria-hidden"), label.closest("button")]).toEqual(["SPAN", "true", null]);
+  const item = within(group).getByRole("button", { name: "Registration" });
+  expect(item.querySelector("svg.lucide-user-plus")).not.toBeNull();
+  fireEvent.click(item);
+  expect(await screen.findByRole("heading", { name: "Registration", level: 1 })).toBeTruthy();
+  expect(screen.getByText("Register a wallet's account as a validator, reviewed before you sign.")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "This wallet's validator", level: 2 })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Register as a validator" })).toBeTruthy();
+});
+
+test("Registration opens on a tracked selection with why it cannot register, and offers it once a wallet from a recovery phrase is chosen", async () => {
+  loadHeldProfile("tracked");
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(within(await screen.findByRole("group", { name: "My validator" })).getByRole("button", { name: "Registration" }));
+  expect(await screen.findByText("This wallet holds no key. Select a wallet from a recovery phrase to register.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Register as a validator" })).toBeNull();
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "held" } });
+  expect(await screen.findByRole("button", { name: "Register as a validator" })).toBeTruthy();
+});
+
+test("Registration shows only once a read checked against the pinned identity answers, and leaves while a failed read waits for its check", async () => {
+  let answer!: () => void;
+  const answered = new Promise<void>(resolve => { answer = resolve; });
+  const { node, report, fail, nav } = await heldProfileOnSwitchableNode(answered);
+  // The first read has not answered: the group has no item yet.
+  expect(nav.getByRole("group", { name: "Governance" })).toBeTruthy();
+  expect(nav.queryByRole("group", { name: "My validator" })).toBeNull();
+  answer();
+  expect(await nav.findByRole("button", { name: "Registration" })).toBeTruthy();
+
+  await fail();
+  expect(nav.queryByRole("button", { name: "Registration" })).toBeNull();
+  node.state = "up";
+  report(blockEvent());
+  expect(await nav.findByRole("button", { name: "Registration" })).toBeTruthy();
+});
+
+test("an open Registration page keeps its item while a failed read waits for its check, and offers no registration until a checked read answers", async () => {
+  const { node, report, fail, nav } = await heldProfileOnSwitchableNode();
+  fireEvent.click(await nav.findByRole("button", { name: "Registration" }));
+  await screen.findByRole("button", { name: "Register as a validator" });
+
+  await fail();
+  expect(nav.getByRole("button", { name: "Registration" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Register as a validator" })).toBeNull();
+  node.state = "up";
+  report(blockEvent());
+  expect(await screen.findByRole("button", { name: "Register as a validator" })).toBeTruthy();
+});
+
+test("a validator's wallet brings Resignation into the My validator group instead of Registration", async () => {
+  const [validator] = (await loadWalletData(net, [])).validators;
+  heldIsValidator(net, validator.name);
+  loadHeldProfile();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  const group = await screen.findByRole("group", { name: "My validator" });
+  expect(groupItems("My validator")).toEqual(["Resignation"]);
+  const item = within(group).getByRole("button", { name: "Resignation" });
+  expect(item.querySelector("svg.lucide-user-minus")).not.toBeNull();
+  fireEvent.click(item);
+  expect(await screen.findByRole("heading", { name: "Resignation", level: 1 })).toBeTruthy();
+  expect(screen.getByText("Resign your validator for now or for good, or revoke a resignation, reviewed before you sign.")).toBeTruthy();
+  expect(screen.getByText(/^This wallet's validator: /).textContent).toBe(`This wallet's validator: ${validator.name}, ${STATUS_WORDS[validator.status]}.`);
+  expect(screen.getByRole("button", { name: "Resign for good" })).toBeTruthy();
+});
+
+test("an open validator page keeps its item when the next read no longer offers it, until another page opens", async () => {
+  const { net: live, report, nav } = await heldProfileOnSwitchableNode();
+  fireEvent.click(await nav.findByRole("button", { name: "Registration" }));
+  await screen.findByRole("button", { name: "Register as a validator" });
+  const [validator] = (await loadWalletData(live, [])).validators;
+  heldIsValidator(live, validator.name);
+  report(blockEvent());
+  await screen.findByText(`This account is registered as the validator ${validator.name}.`);
+  expect(groupItems("My validator")).toEqual(["Registration", "Resignation"]);
+  fireEvent.click(nav.getByRole("button", { name: "Overview" }));
+  await screen.findByRole("heading", { name: "Overview", level: 1 });
+  expect(groupItems("My validator")).toEqual(["Resignation"]);
 });
 
 test("Validators lists the validators and offers no vote or validator action", async () => {

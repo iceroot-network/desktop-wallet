@@ -11,7 +11,7 @@
 import type { AccountInfo, Capabilities, Network, Resignation, ValidatorInfo } from "@iceroot-network/sdk";
 import { VoteRules } from "@iceroot-network/sdk/vote";
 import { hasSecondKey } from "./vote";
-import type { WalletView } from "./walletData";
+import type { WalletData, WalletView } from "./walletData";
 import type { WalletReference } from "./storage";
 
 /** What the checks read of the network: its capabilities and whether validators may vote. */
@@ -86,4 +86,30 @@ export function resignationState(rules: ValidatorRules, wallet: WalletReference 
   if (!own) return { kinds: [], block: "unlisted", own: undefined };
   if (own.status === "resigned-permanent") return { kinds: [], block: "resigned-permanent", own };
   return { kinds: own.status === "resigned-temporary" ? ["revoke", "permanent"] : ["temporary", "permanent"], block: null, own };
+}
+
+/** An item of the sidebar's My validator group that has a page and applies only to some wallets. */
+export type ValidatorItem = "register" | "resign";
+
+/**
+ * The My validator items that apply to at least one wallet of the profile, from one read.
+ * `readRules` is called here, inside the catch: the sidebar renders on every page and App.tsx has
+ * no error boundary above it, so a rules read that throws offers no item instead of unmounting a
+ * page that never asked for validator rules. `VoteRules.of`'s own height check cannot fire through
+ * a Network, whose next height is kept within 1 to 4294967295; a refusal of the WebAssembly call
+ * that reads the rules still can.
+ */
+export function validatorItems(readRules: () => ValidatorRules, wallets: readonly WalletReference[], data: WalletData): ReadonlySet<ValidatorItem> {
+  try {
+    const rules = readRules();
+    const items = new Set<ValidatorItem>();
+    for (const wallet of wallets) {
+      const view = data.wallets.find(each => each.ref.id === wallet.id);
+      if (registrationBlock(rules, wallet, view) === null) items.add("register");
+      if (resignationState(rules, wallet, view, data.validators).kinds.length > 0) items.add("resign");
+    }
+    return items;
+  } catch {
+    return new Set();
+  }
 }

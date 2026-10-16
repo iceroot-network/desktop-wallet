@@ -1,7 +1,7 @@
 import { beforeAll, expect, test } from "vitest";
 import type { Capability, Network, ValidatorInfo } from "@iceroot-network/sdk";
 import { VoteRules } from "@iceroot-network/sdk/vote";
-import { ownValidator, registrationBlock, resignationState, validatorRules, type ValidatorRules } from "./validator";
+import { ownValidator, registrationBlock, resignationState, validatorItems, validatorRules, type ValidatorRules } from "./validator";
 import { loadWalletData, type WalletData, type WalletView } from "./walletData";
 import type { WalletReference } from "./storage";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
@@ -86,4 +86,16 @@ test("an account with a second key is offered nothing", () => {
   const second = withInfo({ validatorName: recorded.name, secondPublicKey: recorded.publicKey });
   expect(registrationBlock(devnet(), phrase, withInfo({ secondPublicKey: recorded.publicKey }))).toBe("second-key");
   expect(resignationState(devnet(), phrase, second, listed("active"))).toMatchObject({ kinds: [], block: "second-key", own: undefined });
+});
+
+test("the sidebar's items apply when one wallet of the profile qualifies, and none when the rules cannot be read", () => {
+  const tracked: WalletReference = { ...phrase, id: "t", kind: "watch" };
+  const read = (view: WalletView, validators: readonly ValidatorInfo[]): WalletData => ({ ...data, wallets: [view], validators });
+  expect([...validatorItems(() => devnet(), [phrase], read(own(), listed("active")))]).toEqual(["register"]);
+  expect([...validatorItems(() => devnet(), [phrase], read(validator(), listed("active")))]).toEqual(["resign"]);
+  expect([...validatorItems(() => devnet(), [phrase], read(validator(), listed("resigned-permanent")))]).toEqual([]);
+  expect([...validatorItems(() => devnet(), [tracked, phrase], read(own(), listed("active")))]).toEqual(["register"]);
+  expect([...validatorItems(() => devnet(), [tracked], read(own(), listed("active")))]).toEqual([]);
+  expect([...validatorItems(() => devnet(["validator-resignation"]), [phrase], read(own(), listed("active")))]).toEqual([]);
+  expect([...validatorItems(() => { throw new Error("rules unreadable"); }, [phrase], read(own(), listed("active")))]).toEqual([]);
 });

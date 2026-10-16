@@ -5,7 +5,7 @@ import {
   ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download, FileKey,
   Globe2, KeyRound, Layers3, LayoutDashboard, Link2, ListChecks, LockKeyhole, Menu, Network as NetworkIcon,
   PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Rows3, Search, Settings2, ShieldCheck, Signature, Trash2,
-  Users, Vote, Wallet2, WalletMinimal, X
+  UserMinus, UserPlus, Users, Vote, Wallet2, WalletMinimal, X
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { AssetIllustration, IceLandscape } from "./Illustrations";
@@ -24,6 +24,8 @@ import { clearDeviceSettings, readSetting, writeSetting, type DeviceSetting } fr
 import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
 import { WalletGovernance } from "./GovernancePage";
 import { WalletVoting } from "./VotingPage";
+import { ValidatorRegister, ValidatorResign } from "./ValidatorPages";
+import { validatorItems, validatorRules, type ValidatorItem } from "./validator";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, isNodeFailure, type NetworkSetting } from "./network";
 import { lockAll, subscribeReleaseFailures } from "./keys";
 import { removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
@@ -66,7 +68,7 @@ function viewFor(profile: UserProfile | null, theme: AppState["theme"]): WalletV
 /** A flow opened from a wallet's row in Settings, for that row's own wallet. */
 type RowFlow = { kind: "renameWallet" | "deleteWallet" | "showPhrase"; wallet: WalletReference };
 
-type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "voting" | "settings" | "connection" | "link" | "accounts" | "notifications";
+type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "voting" | "settings" | "connection" | "link" | "accounts" | "notifications" | "register" | "resign";
 
 /** Why the inactivity lock ended a wallet creation, after `minutes` without input. */
 function creationStopped(minutes: LockMinutes): string {
@@ -79,8 +81,10 @@ const LOCK_NOTICE = "Wallet keys locked after inactivity";
 
 
 // An item without a page is a planned feature: it appears only in dev mode, with a disabled look.
-// An item that `needsKey` appears only once the profile holds a wallet that can sign.
-type NavItem = { label: string; icon: LucideIcon; page?: Page; needsKey?: boolean };
+// An item that `needsKey` appears only once the profile holds a wallet that can sign. An item with
+// an `offer` appears only while validator.ts offers it to a wallet of the profile, from a read
+// through a checked connection, and while its page is open.
+type NavItem = { label: string; icon: LucideIcon; page?: Page; needsKey?: boolean; offer?: ValidatorItem };
 const navSections: { label: string; items: NavItem[] }[] = [
   { label: "Wallet", items: [
     { page: "overview", label: "Overview", icon: LayoutDashboard },
@@ -99,6 +103,10 @@ const navSections: { label: string; items: NavItem[] }[] = [
   { label: "Governance", items: [
     { page: "voting", label: "Voting", icon: ListChecks, needsKey: true },
     { page: "governance", label: "Validators", icon: Vote }
+  ] },
+  { label: "My validator", items: [
+    { page: "register", label: "Registration", icon: UserPlus, needsKey: true, offer: "register" },
+    { page: "resign", label: "Resignation", icon: UserMinus, needsKey: true, offer: "resign" }
   ] },
   { label: "Network", items: [
     { label: "Peers", icon: NetworkIcon }
@@ -127,7 +135,9 @@ const titles: Record<Page, { title: string; sub: string }> = {
   connection: { title: "Connection", sub: "How this wallet reaches the IceRoot network." },
   link: { title: "Account link", sub: "Sign a link message from the portal's link wizard." },
   accounts: { title: "Accounts", sub: "The addresses your recovery phrases hold, and the next one to add." },
-  notifications: { title: "Notifications", sub: "Alerts for transfers of your wallets and the wallets you track." }
+  notifications: { title: "Notifications", sub: "Alerts for transfers of your wallets and the wallets you track." },
+  register: { title: "Registration", sub: "Register a wallet's account as a validator, reviewed before you sign." },
+  resign: { title: "Resignation", sub: "Resign your validator for now or for good, or revoke a resignation, reviewed before you sign." }
 };
 
 function uid(): string { return crypto.randomUUID(); }
@@ -289,7 +299,7 @@ export default function App() {
   }, [activeProfileId, walletCount, action, reminding]);
   // A signing page is left when the profile no longer holds a wallet that can sign, and so is
   // Accounts, which lists only such wallets.
-  useEffect(() => { if (!canSign && (page === "send" || page === "receive" || page === "voting" || page === "link" || page === "accounts")) setPage("overview"); }, [canSign, page]);
+  useEffect(() => { if (!canSign && (page === "send" || page === "receive" || page === "voting" || page === "link" || page === "accounts" || page === "register" || page === "resign")) setPage("overview"); }, [canSign, page]);
   // The link to the chain, as the lifecycle below reports it (connection.ts): the chip and the
   // Connection page read it.
   const [connectionStore] = useState(() => createConnection());
@@ -738,6 +748,9 @@ export default function App() {
   if (checkedNet && data) lastRead.current = { net: checkedNet, data, pinned };
   const pageProps = (pageNet: Network, pageData: WalletData) => ({ net: pageNet, data: pageData, selectedWalletId: selected?.id ?? "", onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })), hideBalances: state.hideBalances, heldIds: new Set(state.profiles.filter(profile => profile.kind === "phrase").map(profile => profile.id)) });
   const walletProps = checkedNet && data ? pageProps(checkedNet, data) : null;
+  // The My validator items that apply to a wallet of the profile, from the last read through a
+  // checked connection; none without one.
+  const offered: ReadonlySet<ValidatorItem> = walletProps ? validatorItems(() => validatorRules(walletProps.net), state.profiles, walletProps.data) : new Set();
   // Except a flow that submitted a transaction or signed a record: it keeps its screen, on the last
   // checked connection and the last data read through a checked one, also once a check found
   // another chain and the connection was dropped, and until a new connection's first read answers.
@@ -787,7 +800,7 @@ export default function App() {
     {networkMenu && <NetworkOptions current={activeProfile?.network.kind ?? "devnet"} onClose={() => setNetworkMenu(false)} />}
     <nav aria-label="Main navigation" onScroll={followNavHint}>
       {navSections.map(section => {
-        const items = section.items.filter(item => (item.page || devMode) && (canSign || !item.needsKey));
+        const items = section.items.filter(item => (item.page || devMode) && (canSign || !item.needsKey) && (!item.offer || offered.has(item.offer) || page === item.page));
         return items.length > 0 && <div key={section.label} className="nav-section" role="group" aria-label={section.label}>
           <span className="nav-label" aria-hidden="true">{section.label}</span>
           {items.map(item => <NavButton key={item.label} item={item} active={page === item.page} onClick={() => item.page && navigate(item.page)} {...hint} />)}
@@ -849,6 +862,8 @@ export default function App() {
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
           {page === "governance" && walletProps && <WalletGovernance {...walletProps} selected={selected} onVoting={canSign ? () => navigate("voting") : undefined} />}
           {page === "voting" && flowProps && <WalletVoting key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} onSelection={saveSelection} />}
+          {page === "register" && flowProps && <ValidatorRegister key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} />}
+          {page === "resign" && flowProps && <ValidatorResign key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onChanged={refreshData} />}
           {page === "link" && flowProps && <LinkFlow key={selected?.id} {...flowProps} profileId={activeProfile.id} selected={selected} onExit={() => navigate("overview")} />}
           {page === "accounts" && <AccountsPage wallets={state.profiles} hideBalances={state.hideBalances} net={net} onAdd={group => setAction({ kind: "addAddress", group })} />}
           {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={listedAlerts} error={alertError} privacy={state.hideBalances}

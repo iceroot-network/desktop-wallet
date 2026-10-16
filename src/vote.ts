@@ -42,6 +42,9 @@ export function hasSecondKey(info: AccountInfo): boolean {
   return info.secondPublicKey !== undefined;
 }
 
+/** Why nothing is offered to an account with a second key: the sentence TransactionFlow.tsx refuses such a draft with. */
+export const SECOND_KEY_TEXT = "This account has a second key. This wallet cannot sign with a second key yet.";
+
 /** Whether the rules let this voter vote at all: false for a validator account on IceRoot. */
 export function mayVote(net: Network, voter: Voter): boolean {
   return !validateVote([], VoteRules.of(net), voter).some((problem) => problem.reason === "validator-account");
