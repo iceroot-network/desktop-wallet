@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Mnemonic, NodeUnavailable, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
 import { WalletVoting } from "./VotingPage";
@@ -9,6 +9,20 @@ import { readWallets } from "./lifecycle";
 import { loadWalletData, type WalletData } from "./walletData";
 import type { WalletReference } from "./storage";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
+import { loadSheet, reachable } from "./test/stylesheets";
+
+/** The part of Node's `fs` module used here (the project has no Node types). */
+interface NodeFs {
+  readdirSync(path: URL, options: { recursive: true }): string[];
+}
+// Imported by a name held in a variable, which the type checker accepts without type declarations.
+const fsModule: string = "node:fs";
+const fs: NodeFs = await import(/* @vite-ignore */ fsModule);
+/** The src directory, which holds this file. Built from a variable: Vite rewrites a literal one. */
+const here: string = "./";
+const src = new URL(here, import.meta.url);
+/** Every stylesheet under src/, since the build puts them all into the one sheet every page loads. */
+const sheets = fs.readdirSync(src, { recursive: true }).map(path => path.split("\\").join("/")).filter(path => path.endsWith(".css")).sort().map(file => loadSheet(file));
 
 // `readSnapshot` (VoteSnapshot.fromNode) looks up each validator's first block, which the
 // recording does not hold; the snapshot of the recorded validator list stands in for it.
@@ -30,14 +44,17 @@ beforeAll(async () => {
 });
 afterEach(() => { cleanup(); lockAll(); vi.clearAllMocks(); });
 
-/** Renders Voting for a new wallet from a recovery phrase, with its read data changed by `change` when given. */
-async function setup(change: (data: WalletData) => WalletData = data => data) {
+/**
+ * Renders Voting for a new wallet from a recovery phrase, with its read data changed by `change`
+ * when given, in privacy mode with `hideBalances`.
+ */
+async function setup(change: (data: WalletData) => WalletData = data => data, hideBalances = false) {
   snapshot.read.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, validators));
   const account = openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
   const wallet: WalletReference = { id: "wallet", name: "Wallet", kind: "phrase", address: account.address, publicKey: account.publicKey, index: 0, createdAt: "2026-01-01" };
   const data: WalletData = change(await loadWalletData(net, [wallet]));
   const onSelection = vi.fn(async () => {});
-  render(<WalletVoting net={net} data={data} profileId="profile" selectedWalletId="wallet" onSelectWallet={() => {}} selected={wallet} onChanged={async () => {}} onSelection={onSelection} />);
+  render(<WalletVoting net={net} data={data} profileId="profile" selectedWalletId="wallet" onSelectWallet={() => {}} selected={wallet} onChanged={async () => {}} onSelection={onSelection} hideBalances={hideBalances} />);
   return { onSelection, address: account.address };
 }
 
@@ -182,3 +199,108 @@ test("Voting offers no validator action, also to a validator's wallet", async ()
   await screen.findByRole("button", { name: "Choose a vote" });
   for (const name of actions) expect(screen.queryByRole("button", { name })).toBeNull();
 });
+
+/** Each name of `source` with its full address. */
+const addressesOf = (source: VoteSnapshot) => new Map(source.records.map(record => [record.name, record.address]));
+/** Each pick of the review screen as [its name, the address under it or null]. */
+const pickAddresses = () => [...document.querySelectorAll("ol.vote-picks > li")].map(item => [item.querySelector("strong")?.textContent, item.querySelector(":scope > code")?.textContent ?? null]);
+/** Clicks "Choose a vote" once the validators are read. */
+async function chooseVote() {
+  await vi.waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Choose a vote" }).disabled).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "Choose a vote" }));
+}
+
+test("Manual lists each validator with the full address of its record, also in privacy mode", async () => {
+  const expected = addressesOf(VoteSnapshot.fromValidators(net.chain, net.height, validators));
+  for (const hideBalances of [false, true]) {
+    await setup(undefined, hideBalances);
+    await chooseVote();
+    fireEvent.click(screen.getByRole("radio", { name: /^Manual/ }));
+    const rows = [...document.querySelectorAll("fieldset.vote-manual label.choice")];
+    expect(rows.length).toBe(expected.size);
+    expect(new Map(rows.map(row => [row.querySelector("strong")?.textContent, row.querySelector("code")?.textContent]))).toEqual(expected);
+    cleanup(); lockAll();
+  }
+});
+
+test("the review shows under each pick the full address its name has in the snapshot, also in privacy mode, and signs the same lines", async () => {
+  const expected = addressesOf(VoteSnapshot.fromValidators(net.chain, net.height, validators));
+  for (const hideBalances of [false, true]) {
+    await setup(undefined, hideBalances);
+    await chooseVote();
+    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+    await screen.findByText("Diversity: 20 validators");
+    const shown = pickAddresses();
+    expect(shown).toHaveLength(20);
+    expect(shown).toEqual(shown.map(([name]) => [name, expected.get(name ?? "") ?? "a listed address"]));
+    // What is signed names the validators only, as before.
+    const signed = within(screen.getByRole("list", { name: "What you sign" })).getAllByRole("listitem").map(item => item.textContent ?? "");
+    expect(signed.some(line => [...expected.values()].some(address => line.includes(address)))).toBe(false);
+    cleanup(); lockAll();
+  }
+});
+
+test("the review keeps the addresses of the snapshot its draft was built from once a newer snapshot is read", async () => {
+  const first = VoteSnapshot.fromValidators(net.chain, net.height, validators);
+  snapshot.read.mockResolvedValue(first);
+  const account = openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  const wallet: WalletReference = { id: "wallet", name: "Wallet", kind: "phrase", address: account.address, publicKey: account.publicKey, index: 0, createdAt: "2026-01-01" };
+  const data = await loadWalletData(net, [wallet]);
+  const page = (given: Network) => <WalletVoting net={given} data={data} profileId="profile" selectedWalletId="wallet" onSelectWallet={() => {}} selected={wallet} onChanged={async () => {}} onSelection={async () => {}} />;
+  const view = render(page(net));
+  await chooseVote();
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByText("Diversity: 20 validators");
+  const before = pickAddresses();
+  expect(before.every(([, address]) => typeof address === "string" && address.length > 0)).toBe(true);
+
+  // A newer snapshot in which the first pick's name holds the address of a validator that was not picked.
+  const [[name, address]] = before;
+  const other = first.records.find(record => !before.some(([picked]) => picked === record.name));
+  expect(other).toBeDefined();
+  if (!other || !name || !address) return;
+  const swapped = validators.map(validator => validator.name === name ? { ...validator, address: other.address } : validator.name === other.name ? { ...validator, address } : validator);
+  snapshot.read.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, swapped));
+  const { net: later } = await recordedNetwork();
+  view.rerender(page(later));
+  await vi.waitFor(() => expect(snapshot.read).toHaveBeenCalledTimes(2));
+  await act(async () => {});
+  expect(pickAddresses()).toEqual(before);
+
+  // Control: the page now holds the newer snapshot, whose Manual list shows the name under its new address.
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await chooseVote();
+  fireEvent.click(screen.getByRole("radio", { name: /^Manual/ }));
+  const row = [...document.querySelectorAll("fieldset.vote-manual label.choice")].find(each => each.querySelector("strong")?.textContent === name);
+  expect(row?.querySelector("code")?.textContent).toBe(other.address);
+});
+
+test("the addresses in Manual and in the review show whole and wrap on any screen", async () => {
+  await setup();
+  await chooseVote();
+  fireEvent.click(screen.getByRole("radio", { name: /^Manual/ }));
+  const container = document.body;
+  const expectWraps = (address: Element) => {
+    const elements: Element[] = [];
+    for (let node: Element | null = address; node && node !== container; node = node.parentElement) elements.push(node);
+    const declared = (...properties: string[]) => elements.flatMap(element => properties.flatMap(property => reachable(sheets, element, property, "screen")));
+    expect(reachable(sheets, address, "overflow-wrap", "screen")).toContain("anywhere");
+    // On a line of its own.
+    expect(reachable(sheets, address, "display", "screen")).toContain("block");
+    expect(declared("overflow-wrap", "word-wrap").filter(value => value !== "anywhere")).toEqual([]);
+    expect(declared("white-space").filter(value => !["normal", "pre-wrap", "pre-line", "break-spaces"].includes(value))).toEqual([]);
+    expect(declared("text-wrap", "text-wrap-mode").filter(value => !["wrap", "balance", "pretty", "stable"].includes(value))).toEqual([]);
+    expect(declared("text-overflow").filter(value => value !== "clip")).toEqual([]);
+    expect(declared("line-clamp", "-webkit-line-clamp").filter(value => value !== "none")).toEqual([]);
+  };
+  const manual = [...document.querySelectorAll("fieldset.vote-manual code")];
+  expect(manual.length).toBeGreaterThan(0);
+  for (const address of manual) expectWraps(address);
+
+  fireEvent.click(screen.getByRole("radio", { name: /^Diversity/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByText("Diversity: 20 validators");
+  const picked = [...document.querySelectorAll("ol.vote-picks > li > code")];
+  expect(picked).toHaveLength(20);
+  for (const address of picked) expectWraps(address);
+}, 60_000);

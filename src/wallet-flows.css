@@ -98,3 +98,5 @@
 .vote-picks > li > div { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
 .vote-picks small { color: var(--muted); }
 .vote-picks ul { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; }
+/* Each validator's full address on a line of its own, under its name in Manual and under each pick of the review. */
+.vote-manual code, .vote-picks > li > code { display: block; overflow-wrap: anywhere; }

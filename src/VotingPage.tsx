@@ -53,6 +53,10 @@ function VotingBody(props: VotingProps & { operation: Operation | null; onOperat
   // The selection each vote draft was built from, so the review shows the picks of exactly the
   // draft on screen, and the confirmed one is kept. A manual vote maps to null.
   const selections = useRef(new WeakMap<Draft, Selection | null>());
+  // The address each name has in the snapshot a vote draft was built from, kept with the draft as
+  // its selection is: the review shows it under each pick. A newer snapshot read while the review
+  // shows changes nothing there. The vote itself names validators only.
+  const pickAddresses = useRef(new WeakMap<Draft, ReadonlyMap<string, string>>());
   // The newest snapshot read wins: "Read validators again" while a read is on its way, or a read
   // that answers after the page changed network, never shows an older snapshot.
   const reads = useRef(newestOnly());
@@ -89,19 +93,24 @@ function VotingBody(props: VotingProps & { operation: Operation | null; onOperat
     const plan = planVote(net, snapshot, selected.address, choice, view?.info.vote ?? [], voter);
     const draft = await prepareVote(net, from, plan.entries);
     selections.current.set(draft, plan.selection);
+    pickAddresses.current.set(draft, new Map(snapshot.records.map(record => [record.name, record.address])));
     return draft;
   }
 
   function review(draft: Draft, rebuild: () => void) {
     if (operation !== "vote") return null;
     const selection = selections.current.get(draft) ?? null;
+    const addresses = pickAddresses.current.get(draft);
     if (!selection) return <p className="flow-intro">{names.length ? `Signing replaces your current vote with these ${names.length} validators, shared evenly.` : "Signing withdraws your vote."}</p>;
     return <div className="vote-review">
       <h3>{MODE_NAMES[selection.mode]}: {selection.entries.length} validators</h3>
       {selection.topUpNotice && <p className="flow-note" role="note">{safeText(selection.topUpNotice)}</p>}
       {selection.sizeNotice && <p className="flow-note" role="note">{safeText(selection.sizeNotice)}</p>}
       {selection.snapshotSource === "relay-approximate" && <p className="flow-note">Validator data from the node at height {String(selection.snapshotHeight)}: production counts are lifetime figures, and no declarations or payouts are known yet.</p>}
-      <ol className="vote-picks" aria-label="Picks">{reviewLines(selection).map(pick => <li key={pick.validator}><div><strong>{safeText(pick.validator)}</strong><span>{pick.share}</span><small>{pick.source}</small></div><ul aria-label={`Why ${safeText(pick.validator)}`}>{pick.reasons.map((reason, index) => <li key={index}>{safeText(reason)}</li>)}</ul></li>)}</ol>
+      <ol className="vote-picks" aria-label="Picks">{reviewLines(selection).map(pick => {
+        const address = addresses?.get(pick.validator);
+        return <li key={pick.validator}><div><strong>{safeText(pick.validator)}</strong><span>{pick.share}</span><small>{pick.source}</small></div>{address !== undefined && <code>{safeText(address)}</code>}<ul aria-label={`Why ${safeText(pick.validator)}`}>{pick.reasons.map((reason, index) => <li key={index}>{safeText(reason)}</li>)}</ul></li>;
+      })}</ol>
       <div className="flow-actions"><button className="button button-secondary" onClick={() => { draw.current += 1; rebuild(); }}>Draw again</button></div>
       <p className="flow-intro">Signing replaces your current vote with these {selection.entries.length} validators.</p>
     </div>;
@@ -121,7 +130,7 @@ function VotingBody(props: VotingProps & { operation: Operation | null; onOperat
         <label className="choice"><input type="radio" name="vote-mode" checked={mode === "manual"} onChange={() => setMode("manual")} /><span><strong>Manual</strong> Choose the validators yourself; the vote is shared evenly.</span></label>
       </fieldset>
       {mode === "manual"
-        ? <fieldset className="vote-manual"><legend>{names.length} chosen. Leave all unchecked to withdraw your vote.</legend>{manualChoices.map(record => <label key={record.name} className="choice"><input type="checkbox" checked={names.includes(record.name)} onChange={event => setNames(event.target.checked ? [...names, record.name] : names.filter(name => name !== record.name))} /><span><strong>{safeText(record.name)}</strong> {record.rank === null ? "No rank" : `Rank ${record.rank}`}</span></label>)}</fieldset>
+        ? <fieldset className="vote-manual"><legend>{names.length} chosen. Leave all unchecked to withdraw your vote.</legend>{manualChoices.map(record => <label key={record.name} className="choice"><input type="checkbox" checked={names.includes(record.name)} onChange={event => setNames(event.target.checked ? [...names, record.name] : names.filter(name => name !== record.name))} /><span><strong>{safeText(record.name)}</strong> {record.rank === null ? "No rank" : `Rank ${record.rank}`}<code>{safeText(record.address)}</code></span></label>)}</fieldset>
         : <label className="field"><span>Number of validators ({range.min} to {range.max})</span><input type="number" min={range.min} max={range.max} value={count} onChange={event => { setCount(Math.min(range.max, Math.max(range.min, Math.floor(Number(event.target.value)) || range.min))); draw.current = 0; }} /></label>}
     </>}
   </TransactionFlow>;
