@@ -14,6 +14,13 @@ import { recordedAddresses, recordedNetwork } from "./test/replay";
 // recording does not hold; the snapshot of the recorded validator list stands in for it.
 const snapshot = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock("./voteModes", async original => ({ ...await original<typeof import("./voteModes")>(), readSnapshot: snapshot.read }));
+// Whether the rules let the account vote: the real check unless a test says otherwise.
+const rules = vi.hoisted(() => ({ mayVote: vi.fn() }));
+vi.mock("./vote", async original => {
+  const real = await original<typeof import("./vote")>();
+  rules.mayVote.mockImplementation(real.mayVote);
+  return { ...real, mayVote: rules.mayVote };
+});
 
 let net: Network;
 let validators: ValidatorInfo[];
@@ -89,6 +96,17 @@ test("a tracked wallet is told which wallet can vote, and offered no vote", asyn
   await vi.waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Read validators again" }).disabled).toBe(false));
   expect(screen.getByText("This wallet holds no key. Select a wallet from a recovery phrase to vote.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Choose a vote" })).toBeNull();
+});
+
+test("a validator's account where validators may not vote is told when it can vote again, and offered no vote", async () => {
+  const real = rules.mayVote.getMockImplementation();
+  rules.mayVote.mockReturnValue(false);
+  try {
+    await setup();
+    await vi.waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Read validators again" }).disabled).toBe(false));
+    expect(screen.getByText("A validator's account cannot vote on this network until its validator resigns for good.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Choose a vote" })).toBeNull();
+  } finally { if (real) rules.mayVote.mockImplementation(real); }
 });
 
 test("keeps the selection of the confirmed vote", async () => {

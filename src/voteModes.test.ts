@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "vitest";
 import { Mnemonic, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
-import { MAX_PICKS, NotEnoughValidators, VoteSnapshot } from "@iceroot-network/sdk/vote";
+import { MAX_PICKS, NotEnoughValidators, ValidatorCannotVote, VoteRules, VoteSnapshot, select } from "@iceroot-network/sdk/vote";
 import { MODES, choose, keepSelection, pickRange, planVote, readKeptSelection, reviewLines, selectionProblem, stalePicks } from "./voteModes";
 import { voteProblem } from "./vote";
 import { loadWalletData } from "./walletData";
@@ -90,4 +90,13 @@ test("turns the library's refusals into sentences", () => {
   } catch (error) {
     expect(selectionProblem(error)).toMatch(/^Only \d+ validators can be picked now/);
   }
+});
+
+test("tells a validator's account when it can vote again", () => {
+  // Where validators may not vote, the library refuses a selection for a listed validator's account.
+  const [validator] = validators;
+  let refusal: unknown;
+  try { select(snapshotOf(validators), { mode: "diversity", account: validator.address, rules: VoteRules.ICEROOT, count: 20, draw: 0 }); } catch (error) { refusal = error; }
+  expect(refusal).toBeInstanceOf(ValidatorCannotVote);
+  expect(selectionProblem(refusal)).toBe("A validator's account cannot vote on this network until its validator resigns for good.");
 });

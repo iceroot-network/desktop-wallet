@@ -101,7 +101,7 @@ export function selectionProblem(error: unknown): string {
       case "DoesNotFit":
         return "Not enough picks fit in one vote under the network's rules.";
       case "ValidatorCannotVote":
-        return "A validator's account cannot vote on this network.";
+        return "A validator's account cannot vote on this network until its validator resigns for good.";
       case "InvalidPickCount":
       case "BreaksRules":
       case "InvalidSnapshot":
