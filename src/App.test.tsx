@@ -1308,6 +1308,36 @@ test("a wallet from a recovery phrase that is no validator brings Registration i
   expect(screen.getByRole("button", { name: "Register as a validator" })).toBeTruthy();
 });
 
+test("the My validator items name their group in their hints and in the breadcrumb of their pages; other items keep their label alone", async () => {
+  loadHeldProfile();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  const item = within(await screen.findByRole("group", { name: "My validator" })).getByRole("button", { name: "Registration" });
+  const voting = within(screen.getByRole("group", { name: "Governance" })).getByRole("button", { name: "Voting" });
+  const hint = () => document.querySelector(".nav-hint")?.textContent;
+  // Labels are hidden, so a resting pointer or keyboard focus shows the hint.
+  fireEvent.mouseEnter(item);
+  expect(hint()).toBe("My validator: Registration");
+  fireEvent.mouseLeave(item);
+  expect(hint()).toBeUndefined();
+  fireEvent.focus(item);
+  expect(hint()).toBe("My validator: Registration");
+  fireEvent.blur(item);
+  fireEvent.mouseEnter(voting);
+  expect(hint()).toBe("Voting");
+  fireEvent.mouseLeave(voting);
+  expect(item.getAttribute("aria-label")).toBe("Registration");
+
+  const crumbs = () => [...document.querySelectorAll(".breadcrumb > span")].map(span => span.textContent);
+  fireEvent.click(item);
+  await screen.findByRole("heading", { name: "Registration", level: 1 });
+  expect(crumbs()).toEqual(["Test profile", "My validator", "Registration"]);
+  fireEvent.click(within(screen.getByRole("group", { name: "Governance" })).getByRole("button", { name: "Validators" }));
+  await screen.findByRole("heading", { name: "Validators", level: 1 });
+  expect(crumbs()).toEqual(["Test profile", "Validators"]);
+});
+
 test("Registration opens on a tracked selection with why it cannot register, and offers it once a wallet from a recovery phrase is chosen", async () => {
   loadHeldProfile("tracked");
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });

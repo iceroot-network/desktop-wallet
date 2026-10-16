@@ -85,7 +85,10 @@ const LOCK_NOTICE = "Wallet keys locked after inactivity";
 // an `offer` appears only while validator.ts offers it to a wallet of the profile, from a read
 // through a checked connection, and while its page is open.
 type NavItem = { label: string; icon: LucideIcon; page?: Page; needsKey?: boolean; offer?: ValidatorItem };
-const navSections: { label: string; items: NavItem[] }[] = [
+// A `named` section's name comes before each item's label in the item's hint, and between the
+// profile name and the page title in the breadcrumb of the item's page. Accessible names stay the
+// item's label alone.
+const navSections: { label: string; named?: true; items: NavItem[] }[] = [
   { label: "Wallet", items: [
     { page: "overview", label: "Overview", icon: LayoutDashboard },
     { page: "wallets", label: "Wallets", icon: Wallet2 },
@@ -104,7 +107,7 @@ const navSections: { label: string; items: NavItem[] }[] = [
     { page: "voting", label: "Voting", icon: ListChecks, needsKey: true },
     { page: "governance", label: "Validators", icon: Vote }
   ] },
-  { label: "My validator", items: [
+  { label: "My validator", named: true, items: [
     { page: "register", label: "Registration", icon: UserPlus, needsKey: true, offer: "register" },
     { page: "resign", label: "Resignation", icon: UserMinus, needsKey: true, offer: "resign" }
   ] },
@@ -792,6 +795,8 @@ export default function App() {
     setNavHint(current => current && { ...current, top: rect.top + rect.height / 2, left: rect.right + 13 });
   }
   const hint = { onHint: showNavHint, onHintEnd: () => setNavHint(null) };
+  // The named section whose item opens this page, for the breadcrumb.
+  const pageSection = navSections.find(section => section.named && section.items.some(item => item.page === page));
   const sidebar = <aside id="wallet-navigation" className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}${labelsShown ? " is-expanded" : ""}`} inert={persisting || deleting || (reminding && withoutWallets) || (compactWindow && !sidebarOpen)} aria-hidden={compactWindow && !sidebarOpen ? true : undefined}>
     <div className="sidebar-top"><Brand compact={!labelsShown} /><button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button></div>
     <button className="network-select" type="button" onClick={() => setNetworkMenu(!networkMenu)} aria-expanded={networkMenu} aria-label={`${networkName(activeProfile?.network.kind ?? "devnet")}, choose network`} title="Choose network">
@@ -803,7 +808,7 @@ export default function App() {
         const items = section.items.filter(item => (item.page || devMode) && (canSign || !item.needsKey) && (!item.offer || offered.has(item.offer) || page === item.page));
         return items.length > 0 && <div key={section.label} className="nav-section" role="group" aria-label={section.label}>
           <span className="nav-label" aria-hidden="true">{section.label}</span>
-          {items.map(item => <NavButton key={item.label} item={item} active={page === item.page} onClick={() => item.page && navigate(item.page)} {...hint} />)}
+          {items.map(item => <NavButton key={item.label} item={item} hintText={section.named ? `${section.label}: ${item.label}` : item.label} active={page === item.page} onClick={() => item.page && navigate(item.page)} {...hint} />)}
         </div>;
       })}
     </nav>
@@ -831,7 +836,7 @@ export default function App() {
     {sidebarOpen && <button className="mobile-scrim" onClick={() => setSidebarOpen(false)} aria-label="Close menu" />}
     <div className="app-main" inert={reminding && withoutWallets}>
       <header className="topbar" inert={persisting || deleting}>
-        <div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu" aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button><ConnectionRow snapshot={connection} showBlock={devMode} onOpen={() => navigate("connection")} /><div className="breadcrumb"><span>{state.profileName}</span><ChevronRight size={13} /><span>{titles[page].title}</span></div></div>
+        <div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu" aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button><ConnectionRow snapshot={connection} showBlock={devMode} onOpen={() => navigate("connection")} /><div className="breadcrumb"><span>{state.profileName}</span><ChevronRight size={13} />{pageSection && <><span>{pageSection.label}</span><ChevronRight size={13} /></>}<span>{titles[page].title}</span></div></div>
         <div className="topbar-actions">
           <button className="icon-button top-help" onClick={() => navigate("settings")} title="About the wallet" aria-label="About the wallet"><CircleHelp size={18} /></button>
           <button className="account-pill" onClick={() => { setWalletMenu(!walletMenu); }} aria-expanded={walletMenu} aria-label="Open profile and wallets"><Avatar avatarId={state.avatarId} name={state.profileName} /><strong>{state.profileName}</strong><ChevronDown size={14} /></button>
@@ -921,11 +926,12 @@ function IdentityBanner({ error, recovery, change, confirming, onRetry, onReview
   </div></div>;
 }
 
-function NavButton({ item, active, onClick, onHint, onHintEnd }: { item: NavItem; active: boolean; onClick: () => void; onHint: (target: HTMLElement, label: string) => void; onHintEnd: () => void }) {
+/** `hintText`: what the hint shows, the item's label unless given. */
+function NavButton({ item, hintText = item.label, active, onClick, onHint, onHintEnd }: { item: NavItem; hintText?: string; active: boolean; onClick: () => void; onHint: (target: HTMLElement, label: string) => void; onHintEnd: () => void }) {
   const Icon = item.icon;
   const planned = !item.page;
   return <button className={`nav-link${active ? " active" : ""}${planned ? " is-planned" : ""}`} onClick={planned ? undefined : onClick} aria-disabled={planned || undefined} aria-label={item.label} aria-current={active ? "page" : undefined}
-    onMouseEnter={event => onHint(event.currentTarget, item.label)} onFocus={event => onHint(event.currentTarget, item.label)} onMouseLeave={onHintEnd} onBlur={onHintEnd}>
+    onMouseEnter={event => onHint(event.currentTarget, hintText)} onFocus={event => onHint(event.currentTarget, hintText)} onMouseLeave={onHintEnd} onBlur={onHintEnd}>
     <Icon size={18} strokeWidth={active ? 2 : 1.75} /><span>{item.label}</span>{active && <span className="nav-indicator" />}
   </button>;
 }
