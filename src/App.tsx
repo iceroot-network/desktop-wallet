@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check,
   ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download, FileKey,
-  Globe2, KeyRound, Layers3, LayoutDashboard, Link2, ListChecks, LockKeyhole, Menu, Network as NetworkIcon,
+  Globe2, IdCard, KeyRound, Layers3, LayoutDashboard, Link2, ListChecks, LockKeyhole, Megaphone, Menu, Network as NetworkIcon,
   PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Rows3, Search, Settings2, ShieldCheck, Signature, Trash2,
   UserMinus, UserPlus, Users, Vote, Wallet2, WalletMinimal, X
 } from "lucide-react";
@@ -80,11 +80,12 @@ const REMIND_AFTER_MS = 1500;
 const LOCK_NOTICE = "Wallet keys locked after inactivity";
 
 
-// An item without a page is a planned feature: it appears only in dev mode, with a disabled look.
-// An item that `needsKey` appears only once the profile holds a wallet that can sign. An item with
-// an `offer` appears only while validator.ts offers it to a wallet of the profile, from a read
-// through a checked connection, and while its page is open.
-type NavItem = { label: string; icon: LucideIcon; page?: Page; needsKey?: boolean; offer?: ValidatorItem };
+// An item without a page is a planned feature: it has a disabled look and no action, and appears
+// only in dev mode unless it is `standard`, which shows it for every profile. An item that
+// `needsKey` appears only once the profile holds a wallet that can sign. An item with an `offer`
+// appears only while validator.ts offers it to a wallet of the profile, from a read through a
+// checked connection, and while its page is open.
+type NavItem = { label: string; icon: LucideIcon; page?: Page; needsKey?: boolean; offer?: ValidatorItem; standard?: true };
 // A `named` section's name comes before each item's label in the item's hint, and between the
 // profile name and the page title in the breadcrumb of the item's page. Accessible names stay the
 // item's label alone.
@@ -109,7 +110,9 @@ const navSections: { label: string; named?: true; items: NavItem[] }[] = [
   ] },
   { label: "My validator", named: true, items: [
     { page: "register", label: "Registration", icon: UserPlus, needsKey: true, offer: "register" },
-    { page: "resign", label: "Resignation", icon: UserMinus, needsKey: true, offer: "resign" }
+    { page: "resign", label: "Resignation", icon: UserMinus, needsKey: true, offer: "resign" },
+    { label: "Proposal", icon: Megaphone, standard: true },
+    { label: "Profile", icon: IdCard, standard: true }
   ] },
   { label: "Network", items: [
     { label: "Peers", icon: NetworkIcon }
@@ -805,7 +808,7 @@ export default function App() {
     {networkMenu && <NetworkOptions current={activeProfile?.network.kind ?? "devnet"} onClose={() => setNetworkMenu(false)} />}
     <nav aria-label="Main navigation" onScroll={followNavHint}>
       {navSections.map(section => {
-        const items = section.items.filter(item => (item.page || devMode) && (canSign || !item.needsKey) && (!item.offer || offered.has(item.offer) || page === item.page));
+        const items = section.items.filter(item => (item.page || item.standard || devMode) && (canSign || !item.needsKey) && (!item.offer || offered.has(item.offer) || page === item.page));
         return items.length > 0 && <div key={section.label} className="nav-section" role="group" aria-label={section.label}>
           <span className="nav-label" aria-hidden="true">{section.label}</span>
           {items.map(item => <NavButton key={item.label} item={item} hintText={section.named ? `${section.label}: ${item.label}` : item.label} active={page === item.page} onClick={() => item.page && navigate(item.page)} {...hint} />)}

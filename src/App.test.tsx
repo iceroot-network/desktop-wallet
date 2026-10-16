@@ -828,15 +828,39 @@ test("the connection chip opens the relay, the pinned identity, the height and t
   expect(fact("Last error")).toBe("None");
 });
 
-test("outside dev mode the sidebar groups its pages under Wallet, Operations and Governance", async () => {
+test("outside dev mode the sidebar groups its pages under Wallet, Operations, Governance and My validator", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   const nav = await screen.findByRole("navigation", { name: "Main navigation" });
-  await screen.findByText(/^Read at block/);
+  const groups = () => within(nav).getAllByRole("group").map(group => group.getAttribute("aria-label"));
   // Network holds only the planned Peers, so it shows in dev mode alone. A tracked address alone has
-  // nothing to register or resign, so the My validator group does not show.
-  expect(within(nav).getAllByRole("group").map(group => group.getAttribute("aria-label"))).toEqual(["Wallet", "Operations", "Governance"]);
+  // nothing to register or resign: My validator holds Proposal and Profile only, before and after
+  // the read.
+  expect(groups()).toEqual(["Wallet", "Operations", "Governance", "My validator"]);
+  expect(groupItems("My validator")).toEqual(["Proposal", "Profile"]);
+  await screen.findByText(/^Read at block/);
+  expect(groups()).toEqual(["Wallet", "Operations", "Governance", "My validator"]);
+  expect(groupItems("My validator")).toEqual(["Proposal", "Profile"]);
+});
+
+test("outside dev mode Proposal and Profile are shown disabled, with their icons and their group's name in their hints", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await screen.findByText(/^Read at block/);
+  const group = within(screen.getByRole("group", { name: "My validator" }));
+  const hint = () => document.querySelector(".nav-hint")?.textContent;
+  for (const [name, icon] of [["Proposal", "svg.lucide-megaphone"], ["Profile", "svg.lucide-id-card"]]) {
+    const item = group.getByRole("button", { name });
+    expect([name, item.getAttribute("aria-disabled"), item.querySelector(icon) !== null]).toEqual([name, "true", true]);
+    fireEvent.mouseEnter(item);
+    expect(hint()).toBe(`My validator: ${name}`);
+    fireEvent.mouseLeave(item);
+    fireEvent.click(item);
+    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
+    expect([...document.querySelectorAll(".breadcrumb > span")].map(span => span.textContent)).toEqual(["Test profile", "Overview"]);
+  }
 });
 
 /** Loads one profile holding a recovery-phrase wallet and a tracked address. */
@@ -922,6 +946,7 @@ test("even in dev mode, a tracked address alone shows neither Accounts nor Votin
     expect(nav.getByRole("button", { name: "Multisig" })).toBeTruthy();
     await screen.findByText(/^Read at block/);
     for (const name of ["Accounts", "Voting", "Staking", "Registration", "Resignation"]) expect(nav.queryByRole("button", { name })).toBeNull();
+    expect(groupItems("My validator")).toEqual(["Proposal", "Profile"]);
   } finally { window.localStorage.clear(); markReminded(); }
 });
 
@@ -1296,7 +1321,7 @@ test("a wallet from a recovery phrase that is no validator brings Registration i
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   const group = await screen.findByRole("group", { name: "My validator" });
   expect(within(screen.getByRole("navigation", { name: "Main navigation" })).getAllByRole("group").map(each => each.getAttribute("aria-label"))).toEqual(["Wallet", "Operations", "Governance", "My validator"]);
-  expect(groupItems("My validator")).toEqual(["Registration"]);
+  expect(groupItems("My validator")).toEqual(["Registration", "Proposal", "Profile"]);
   const label = within(group).getByText("My validator", { selector: ".nav-label" });
   expect([label.tagName, label.getAttribute("aria-hidden"), label.closest("button")]).toEqual(["SPAN", "true", null]);
   const item = within(group).getByRole("button", { name: "Registration" });
@@ -1354,17 +1379,19 @@ test("Registration shows only once a read checked against the pinned identity an
   let answer!: () => void;
   const answered = new Promise<void>(resolve => { answer = resolve; });
   const { node, report, fail, nav } = await heldProfileOnSwitchableNode(answered);
-  // The first read has not answered: the group has no item yet.
+  // The first read has not answered: the group holds only the items every profile has.
   expect(nav.getByRole("group", { name: "Governance" })).toBeTruthy();
-  expect(nav.queryByRole("group", { name: "My validator" })).toBeNull();
+  expect(groupItems("My validator")).toEqual(["Proposal", "Profile"]);
   answer();
-  expect(await nav.findByRole("button", { name: "Registration" })).toBeTruthy();
+  await nav.findByRole("button", { name: "Registration" });
+  expect(groupItems("My validator")).toEqual(["Registration", "Proposal", "Profile"]);
 
   await fail();
-  expect(nav.queryByRole("button", { name: "Registration" })).toBeNull();
+  expect(groupItems("My validator")).toEqual(["Proposal", "Profile"]);
   node.state = "up";
   report(blockEvent());
-  expect(await nav.findByRole("button", { name: "Registration" })).toBeTruthy();
+  await nav.findByRole("button", { name: "Registration" });
+  expect(groupItems("My validator")).toEqual(["Registration", "Proposal", "Profile"]);
 });
 
 test("an open Registration page keeps its item while a failed read waits for its check, and offers no registration until a checked read answers", async () => {
@@ -1373,7 +1400,7 @@ test("an open Registration page keeps its item while a failed read waits for its
   await screen.findByRole("button", { name: "Register as a validator" });
 
   await fail();
-  expect(nav.getByRole("button", { name: "Registration" })).toBeTruthy();
+  expect(groupItems("My validator")).toEqual(["Registration", "Proposal", "Profile"]);
   expect(screen.queryByRole("button", { name: "Register as a validator" })).toBeNull();
   node.state = "up";
   report(blockEvent());
@@ -1388,7 +1415,7 @@ test("a validator's wallet brings Resignation into the My validator group instea
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   const group = await screen.findByRole("group", { name: "My validator" });
-  expect(groupItems("My validator")).toEqual(["Resignation"]);
+  expect(groupItems("My validator")).toEqual(["Resignation", "Proposal", "Profile"]);
   const item = within(group).getByRole("button", { name: "Resignation" });
   expect(item.querySelector("svg.lucide-user-minus")).not.toBeNull();
   fireEvent.click(item);
@@ -1406,10 +1433,10 @@ test("an open validator page keeps its item when the next read no longer offers 
   heldIsValidator(live, validator.name);
   report(blockEvent());
   await screen.findByText(`This account is registered as the validator ${validator.name}.`);
-  expect(groupItems("My validator")).toEqual(["Registration", "Resignation"]);
+  expect(groupItems("My validator")).toEqual(["Registration", "Resignation", "Proposal", "Profile"]);
   fireEvent.click(nav.getByRole("button", { name: "Overview" }));
   await screen.findByRole("heading", { name: "Overview", level: 1 });
-  expect(groupItems("My validator")).toEqual(["Resignation"]);
+  expect(groupItems("My validator")).toEqual(["Resignation", "Proposal", "Profile"]);
 });
 
 test("Validators lists the validators and offers no vote or validator action", async () => {
