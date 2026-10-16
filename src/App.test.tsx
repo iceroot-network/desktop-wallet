@@ -1092,6 +1092,18 @@ test("Proposal's description can be hovered: it stays while the pointer moves be
     expect(shown()).not.toBeNull();
     fireEvent.blur(item);
     expect(shown()).toBeNull();
+
+    // Shown by keyboard focus, it stays when focus leaves while the pointer rests on the box, and
+    // hides once the pointer leaves the box.
+    fireEvent.focus(item);
+    advance(DESCRIPTION_DELAY_MS);
+    expect(shown()).not.toBeNull();
+    fireEvent.pointerEnter(item, { pointerType: "mouse" });
+    move(item, box);
+    fireEvent.blur(item);
+    expect(shown()).not.toBeNull();
+    move(box, document.body);
+    expect(shown()).toBeNull();
   } finally { proposal.end(); }
 });
 
