@@ -335,3 +335,24 @@ test("Manual shows a resigned validator without a rank by its status, and a rank
   };
   expect([standing(first.name), standing(second.name), standing(ranked?.name ?? "")]).toEqual(["resigned for now", "resigned for good", `Rank ${ranked?.rank}`]);
 });
+
+test("above the vote modes, a note says what a node's snapshot lacks, and none shows for an indexer's", async () => {
+  const note = "This node reports lifetime production only, and no declarations or payouts. So Diversity spreads by rank band alone, Reliability uses lifetime production, and Maximum Rewards and Support Newcomers top up from Diversity.";
+  const source = VoteSnapshot.fromValidators(net.chain, net.height, validators);
+  expect(source.source).toBe("relay-approximate");
+  await setup();
+  await chooseVote();
+  const shown = screen.getByText(note);
+  // Inside the mode choices, under their legend and above the first mode.
+  expect([shown.className, shown.parentElement?.className, shown.previousElementSibling?.tagName, shown.nextElementSibling?.querySelector("strong")?.textContent]).toEqual(["flow-note", "vote-modes", "LEGEND", "Diversity"]);
+  cleanup(); lockAll();
+
+  await setup();
+  snapshot.read.mockResolvedValue({ ...source, source: "indexer" });
+  await vi.waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Read validators again" }).disabled).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "Read validators again" }));
+  await vi.waitFor(() => expect(snapshot.read).toHaveBeenCalledTimes(3));
+  await chooseVote();
+  expect(screen.getByRole("group", { name: "How should the wallet choose?" })).toBeTruthy();
+  expect(screen.queryByText(note)).toBeNull();
+});

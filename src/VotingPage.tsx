@@ -132,6 +132,7 @@ function VotingBody(props: VotingProps & { operation: Operation | null; onOperat
   if (operation && selected) return <TransactionFlow title={OPERATION_TITLES[operation]} net={net} profileId={props.profileId} wallet={selected} build={build} review={review} onConfirmed={confirmed} onExit={() => { onOperation(null); read(); }}>
     {operation === "vote" && <>
       <fieldset className="vote-modes"><legend>How should the wallet choose?</legend>
+        {snapshot?.source === "relay-approximate" && <p className="flow-note">This node reports lifetime production only, and no declarations or payouts. So Diversity spreads by rank band alone, Reliability uses lifetime production, and Maximum Rewards and Support Newcomers top up from Diversity.</p>}
         {MODES.map(each => <label key={each} className="choice"><input type="radio" name="vote-mode" checked={mode === each} onChange={() => { setMode(each); draw.current = 0; }} /><span><strong>{MODE_NAMES[each]}</strong> {MODE_TEXT[each]}</span></label>)}
         <label className="choice"><input type="radio" name="vote-mode" checked={mode === "manual"} onChange={() => setMode("manual")} /><span><strong>Manual</strong> Choose the validators yourself; the vote is shared evenly.</span></label>
       </fieldset>
