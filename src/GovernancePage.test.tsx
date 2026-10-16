@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { Network } from "@iceroot-network/sdk";
+import type { Network, ValidatorStatus } from "@iceroot-network/sdk";
 import { WalletGovernance } from "./GovernancePage";
 import { formatShare } from "./vote";
 import { loadWalletData, safeText, type WalletData } from "./walletData";
@@ -96,4 +96,14 @@ test("a profile without a wallet is told there is no vote to show", async () => 
   expect(yourVote().getByText("No wallet yet, so there is no vote to show. Create or import a wallet to vote.")).toBeTruthy();
   expect(yourVote().queryByRole("listitem")).toBeNull();
   expect(screen.getByRole("heading", { name: "Validator directory" })).toBeTruthy();
+});
+
+test("the directory words each validator's status", async () => {
+  const { wallet, data } = await trackedWallet();
+  const words: [ValidatorStatus, string][] = [["active", "active"], ["standby", "on standby"], ["resigned-temporary", "resigned for now"], ["resigned-permanent", "resigned for good"]];
+  const spread = { ...data, validators: data.validators.slice(0, words.length).map((validator, index) => ({ ...validator, status: words[index][0] })) };
+  const { container } = render(<WalletGovernance net={net} data={spread} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
+  const rows = [...container.querySelectorAll(".validator-row")];
+  expect(rows.map(row => row.querySelector("span")?.textContent)).toEqual(words.map(([, word]) => word));
+  expect(rows.map(row => row.textContent).join(" ")).not.toMatch(/resigned-|(?<!on )standby/);
 });
