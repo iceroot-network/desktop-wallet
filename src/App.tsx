@@ -948,8 +948,10 @@ const DESCRIPTION_GAP_PX = 8;
  * on the item or keyboard focus reaches it, never from touch or a pen and never from the focus a
  * click gives. It hides when the pointer leaves, when focus leaves while the pointer is elsewhere,
  * and on Escape or a press outside the item. It appears without animation. The box is rendered in
- * the document's body and fixed to the viewport where the item was when it showed, so neither the
- * scrolling nav nor the sidebar can clip it.
+ * the document's body and fixed to the viewport below the item, so neither the scrolling nav nor
+ * the sidebar can clip it. As with the hint, a scroll of the nav moves it with a focused item and
+ * hides it once the item leaves the nav's visible area or when focus is elsewhere, and a resize
+ * hides it.
  */
 function NavButton({ item, hintText = item.label, active, onClick, onHint, onHintEnd }: { item: NavItem; hintText?: string; active: boolean; onClick: () => void; onHint: (target: HTMLElement, label: string) => void; onHintEnd: () => void }) {
   const Icon = item.icon;
@@ -976,7 +978,24 @@ function NavButton({ item, hintText = item.label, active, onClick, onHint, onHin
     }, DESCRIPTION_DELAY_MS);
   }
   useEffect(() => () => { if (timer.current !== null) clearTimeout(timer.current); }, []);
-  useDismiss(shownAt !== null || pending, hide, button);
+  const open = shownAt !== null || pending;
+  // The box holds viewport coordinates, which a scroll of the nav or a resize makes stale.
+  useEffect(() => {
+    if (!open) return;
+    const nav = button.current?.closest("nav") ?? null;
+    function follow() {
+      const target = button.current;
+      if (!target || !nav || document.activeElement !== target) { hide(); return; }
+      const rect = target.getBoundingClientRect();
+      const bounds = nav.getBoundingClientRect();
+      if (rect.bottom < bounds.top || rect.top > bounds.bottom) { hide(); return; }
+      setShownAt(current => current && { top: rect.bottom + DESCRIPTION_GAP_PX, left: rect.left });
+    }
+    nav?.addEventListener("scroll", follow);
+    window.addEventListener("resize", hide);
+    return () => { nav?.removeEventListener("scroll", follow); window.removeEventListener("resize", hide); };
+  }, [open, hide]);
+  useDismiss(open, hide, button);
   return <>
     <button ref={button} className={`nav-link${active ? " active" : ""}${planned ? " is-planned" : ""}`} onClick={planned ? undefined : onClick} aria-disabled={planned || undefined} aria-label={item.label} aria-current={active ? "page" : undefined}
       aria-describedby={item.description ? descriptionId : undefined}

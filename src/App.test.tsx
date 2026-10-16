@@ -1013,6 +1013,51 @@ test("Proposal's description sits 8 px below the item, never shows once the poin
   } finally { placed.mockRestore(); proposal.end(); }
 });
 
+test("Proposal's description follows the focused item as the nav scrolls, and hides once the item leaves the nav, when no focus holds it, or on a resize", async () => {
+  const proposal = await proposalItem("keyboard");
+  const { item, advance, shown } = proposal;
+  const nav = screen.getByRole("navigation", { name: "Main navigation" });
+  let top = 200;
+  const placed = vi.spyOn(item, "getBoundingClientRect").mockImplementation(() => boxAt(top, 16));
+  const visible = vi.spyOn(nav, "getBoundingClientRect").mockReturnValue(boxAt(100, 0, 500));
+  try {
+    // Keyboard focus: a scroll during the delay neither shows the box early nor cancels it, and the
+    // box stays 8 px below the item while the item stays in the nav's visible area.
+    act(() => { item.focus(); });
+    advance(200);
+    fireEvent.scroll(nav);
+    expect(shown()).toBeNull();
+    advance(DESCRIPTION_DELAY_MS - 200);
+    expect(shown()?.style.top).toBe("254px");
+    top = 120;
+    fireEvent.scroll(nav);
+    expect([shown()?.style.top, shown()?.style.left]).toEqual(["174px", "16px"]);
+    // Scrolled out of the nav's visible area, it hides, and stays hidden when the item comes back.
+    top = 40;
+    fireEvent.scroll(nav);
+    expect(shown()).toBeNull();
+    top = 200;
+    fireEvent.scroll(nav);
+    expect(shown()).toBeNull();
+    act(() => { item.blur(); });
+
+    // Shown by a resting pointer, without focus, a scroll hides it, as it ends the hover hint.
+    fireEvent.pointerEnter(item, { pointerType: "mouse" });
+    advance(DESCRIPTION_DELAY_MS);
+    expect(shown()).not.toBeNull();
+    fireEvent.scroll(nav);
+    expect(shown()).toBeNull();
+    fireEvent.pointerLeave(item, { pointerType: "mouse" });
+
+    // A resize hides it, as it clears the hint.
+    act(() => { item.focus(); });
+    advance(DESCRIPTION_DELAY_MS);
+    expect(shown()).not.toBeNull();
+    fireEvent(window, new Event("resize"));
+    expect(shown()).toBeNull();
+  } finally { placed.mockRestore(); visible.mockRestore(); proposal.end(); }
+});
+
 test("Profile shows the selected wallet's validator, and nothing while a failed read waits for its check", async () => {
   const { net: live, node, report, fail, nav } = await heldProfileOnSwitchableNode();
   const [validator] = (await loadWalletData(live, [])).validators;
