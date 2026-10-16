@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Draft, Resignation } from "@iceroot-network/sdk";
 import type { Selection, VoteSnapshot } from "@iceroot-network/sdk/vote";
 import { MODES, MODE_NAMES, MODE_TEXT, keepSelection, pickRange, planVote, readKeptSelection, readSnapshot, reviewLines, stalePicks, type Mode } from "./voteModes";
-import { mayVote, voteLimits, voterFor } from "./vote";
+import { mayVote, voterFor } from "./vote";
+import { registrationBlock, resignationState, validatorRules } from "./validator";
 import { prepareRegistration, prepareResignation, prepareVote, type Sender } from "./session";
 import { errorText } from "./network";
 import { identityChecked, newestOnly } from "./lifecycle";
@@ -65,11 +66,9 @@ export function WalletVoting(props: WalletPageProps & { profileId: string; selec
   const voter = view ? voterFor(view.info, data.validators) : "ordinary";
   const signing = selected?.kind === "phrase" && view !== undefined;
   const canVote = signing && net.capabilities.has("vote") && mayVote(net, voter);
-  const own = view?.info.validatorName === undefined ? undefined : data.validators.find(validator => validator.name === view.info.validatorName);
-  // From the IceRoot genesis a validator cannot vote, so an account that votes cannot register.
-  const canRegister = signing && net.capabilities.has("validator-registration") && view.info.validatorName === undefined && (voteLimits(net).validatorsMayVote || view.info.vote.length === 0);
-  const resignations: Resignation[] = !signing || !own || !net.capabilities.has("validator-resignation") ? []
-    : own.status === "resigned-permanent" ? [] : own.status === "resigned-temporary" ? ["revoke", "permanent"] : ["temporary", "permanent"];
+  const rules = validatorRules(net);
+  const canRegister = registrationBlock(rules, selected, view) === null;
+  const resignations = resignationState(rules, selected, view, data.validators).kinds;
   const kept = selected?.selection ? readKeptSelection(selected.selection) : null;
   const flagged = useMemo(() => kept && snapshot ? stalePicks(kept, snapshot) : null, [selected?.selection, snapshot]);
   const manualChoices = useMemo(() => [...(snapshot?.records ?? [])].sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || a.name.localeCompare(b.name)), [snapshot]);

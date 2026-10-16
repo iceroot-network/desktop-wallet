@@ -1,0 +1,78 @@
+// What a wallet may do as a validator: register, or resign and revoke. Every screen that offers a
+// validator action asks here, so the offers never disagree.
+//
+// Every condition comes from the network: the capabilities `validator-registration` and
+// `validator-resignation`, and whether a validator's account may vote (`VoteRules.of(net)`).
+// Nothing here is a constant. What the account is comes from the node (`AccountInfo`: its
+// validator name and vote) and from the network's validator list (`ValidatorInfo`: name and
+// status).
+
+import type { AccountInfo, Capabilities, Network, Resignation, ValidatorInfo } from "@iceroot-network/sdk";
+import { VoteRules } from "@iceroot-network/sdk/vote";
+import type { WalletView } from "./walletData";
+import type { WalletReference } from "./storage";
+
+/** What the checks read of the network: its capabilities and whether validators may vote. */
+export type ValidatorRules = { readonly capabilities: Pick<Capabilities, "has">; readonly validatorsMayVote: boolean };
+
+/** The network's validator rules at its next block. */
+export function validatorRules(net: Network): ValidatorRules {
+  return { capabilities: net.capabilities, validatorsMayVote: VoteRules.of(net).validatorsMayVote };
+}
+
+/** Why a wallet cannot sign a validator transaction here: it holds no key (a tracked address), or the network cannot read it. */
+export type SignerBlock = "no-key" | "unread";
+
+/** The account a wallet signs for, or why it cannot sign. */
+function signer(wallet: WalletReference | null, view: WalletView | undefined): { readonly block: SignerBlock } | { readonly info: AccountInfo } {
+  if (wallet?.kind !== "phrase") return { block: "no-key" };
+  if (view === undefined) return { block: "unread" };
+  return { info: view.info };
+}
+
+/** Why a wallet cannot register now. */
+export type RegistrationBlock = SignerBlock | "unsupported" | "validator" | "votes";
+
+/**
+ * Null when the wallet can register now, else why not. An account with a validator name is offered
+ * no registration, also after it resigned for good: no local rule says such an account may
+ * register again. Where the network's rules forbid validators to vote, an account that votes
+ * cannot register.
+ */
+export function registrationBlock(rules: ValidatorRules, wallet: WalletReference | null, view: WalletView | undefined): RegistrationBlock | null {
+  const account = signer(wallet, view);
+  if ("block" in account) return account.block;
+  if (!rules.capabilities.has("validator-registration")) return "unsupported";
+  if (account.info.validatorName !== undefined) return "validator";
+  if (!rules.validatorsMayVote && account.info.vote.length > 0) return "votes";
+  return null;
+}
+
+/** The account's validator in the network's list: the entry with the account's validator name, or undefined. */
+export function ownValidator(info: AccountInfo, validators: readonly ValidatorInfo[]): ValidatorInfo | undefined {
+  const name = info.validatorName;
+  return name === undefined ? undefined : validators.find(validator => validator.name === name);
+}
+
+/** Why a wallet has no resignation to send. */
+export type ResignationBlock = SignerBlock | "unsupported" | "not-validator" | "unlisted" | "resigned-permanent";
+
+/** The resignations a wallet may send now, in the order the page offers them, or why none, with the account's own validator. */
+export type ResignationState = { readonly kinds: readonly Resignation[]; readonly block: ResignationBlock | null; readonly own: ValidatorInfo | undefined };
+
+/**
+ * For now or for good while the validator is active or on standby; the revoke or for good while it
+ * is resigned for now; nothing once it resigned for good. Nothing for a wallet that cannot sign, a
+ * network without resignations, an account that is no validator, or a validator the list does not
+ * show.
+ */
+export function resignationState(rules: ValidatorRules, wallet: WalletReference | null, view: WalletView | undefined, validators: readonly ValidatorInfo[]): ResignationState {
+  const account = signer(wallet, view);
+  if ("block" in account) return { kinds: [], block: account.block, own: undefined };
+  if (!rules.capabilities.has("validator-resignation")) return { kinds: [], block: "unsupported", own: undefined };
+  if (account.info.validatorName === undefined) return { kinds: [], block: "not-validator", own: undefined };
+  const own = ownValidator(account.info, validators);
+  if (!own) return { kinds: [], block: "unlisted", own: undefined };
+  if (own.status === "resigned-permanent") return { kinds: [], block: "resigned-permanent", own };
+  return { kinds: own.status === "resigned-temporary" ? ["revoke", "permanent"] : ["temporary", "permanent"], block: null, own };
+}
