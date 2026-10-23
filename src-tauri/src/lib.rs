@@ -717,9 +717,9 @@ pub fn run() {
         // Node requests of the SDK (`src/network.ts`), limited to the URLs that
         // `capabilities/main.json` allows. Desktop only: the browser wallet uses the page's fetch.
         .plugin(tauri_plugin_http::init())
-        // Pages of the IceRoot website, handed to the default browser and limited to the URLs that
-        // `capabilities/website.json` allows. Without the plugin's click script: a link opens only
-        // when the page calls `openUrl` for it.
+        // No capability file grants an `opener:` permission, so the ACL refuses every call the
+        // page makes to this plugin's commands. Without the plugin's click script, a link click
+        // does not reach it either.
         .plugin(
             tauri_plugin_opener::Builder::new()
                 .open_js_links_on_click(false)

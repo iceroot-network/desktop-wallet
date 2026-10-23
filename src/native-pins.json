@@ -151,8 +151,7 @@
         ],
         "security": {
           "capabilities": [
-            "main",
-            "website"
+            "main"
           ],
           "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; form-action 'none'",
           "devCsp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' http://127.0.0.1:5173; style-src 'self' 'unsafe-inline' http://127.0.0.1:5173; img-src 'self' data: http://127.0.0.1:5173; font-src 'self' data: http://127.0.0.1:5173; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:5173 ws://127.0.0.1:5173; object-src 'none'; base-uri 'self'; form-action 'none'"
@@ -192,23 +191,6 @@
           "allow": [
             {
               "url": "http://127.0.0.1:6003/api/*"
-            }
-          ]
-        }
-      ]
-    },
-    "website.json": {
-      "$schema": "../gen/schemas/desktop-schema.json",
-      "identifier": "website",
-      "windows": [
-        "main"
-      ],
-      "permissions": [
-        {
-          "identifier": "opener:allow-open-url",
-          "allow": [
-            {
-              "url": "https://iceroot.com/"
             }
           ]
         }
@@ -516,7 +498,6 @@
       "src-tauri/Cargo.toml",
       "src-tauri/build.rs",
       "src-tauri/capabilities/main.json",
-      "src-tauri/capabilities/website.json",
       "src-tauri/src/lib.rs",
       "src-tauri/src/main.rs",
       "src-tauri/tauri.conf.json"
