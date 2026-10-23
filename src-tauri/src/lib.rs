@@ -1,4 +1,4 @@
-//! The desktop wallet's native side: the profile metadata file and the HTTP and opener plugins.
+//! The desktop wallet's native side: the profile metadata file and the HTTP plugin.
 //!
 //! Desktop only. `app-state.json` in the app data directory holds profiles, wallet references
 //! (addresses, public keys, address indices and, on a phrase wallet above index 0, the first
@@ -717,14 +717,6 @@ pub fn run() {
         // Node requests of the SDK (`src/network.ts`), limited to the URLs that
         // `capabilities/main.json` allows. Desktop only: the browser wallet uses the page's fetch.
         .plugin(tauri_plugin_http::init())
-        // No capability file grants an `opener:` permission, so the ACL refuses every call the
-        // page makes to this plugin's commands. Without the plugin's click script, a link click
-        // does not reach it either.
-        .plugin(
-            tauri_plugin_opener::Builder::new()
-                .open_js_links_on_click(false)
-                .build(),
-        )
         // Answers Deny to every permission request the webview passes to the app-level
         // handler; which kinds reach it depends on the platform backend. A choice the
         // webview already stored applies without a request reaching this handler.

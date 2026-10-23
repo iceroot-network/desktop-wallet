@@ -26,7 +26,6 @@
       "tauri = { version = \"=2.12.4\", features = [] }",
       "tempfile = \"3\"",
       "tauri-plugin-http = \"=2.7.0\"",
-      "tauri-plugin-opener = \"=2.5.5\"",
       ""
     ],
     "src-tauri/build.rs": [
@@ -109,7 +108,6 @@
         "@iceroot-network/sdk": "file:vendor/iceroot-network-sdk-0.1.0.tgz",
         "@tauri-apps/api": "2.12.0",
         "@tauri-apps/plugin-http": "2.7.0",
-        "@tauri-apps/plugin-opener": "2.5.5",
         "lucide-react": "^1.48.0",
         "react": "^19.3.0",
         "react-dom": "^19.3.0"
@@ -201,8 +199,8 @@
     ".github/scripts/README.md": "0bd8fad52b7d7a44c799b2b4cddb3a14a1880ac92e59c84f745f8a1d9d2edd6f",
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
     ".github/workflows/production.yml": "13f6c8f83cd80fb6175433235fea093b2d407c3203b7b697c87fb43dfb9174ef",
-    "package-lock.json": "deb5d047b2b51e202c72acd9f6d8c159553847d2f6b8800f036fce6634144c3c",
-    "src-tauri/Cargo.lock": "65095c094763da214fa43958a3ee3d15aa9e6d2fa8693761d147ec3ab45cb50f"
+    "package-lock.json": "a8dd46800f26db07559f6963d05f67bdc4c402753796ba772cb92fd445a8c103",
+    "src-tauri/Cargo.lock": "db34a6686f9864266bbdb052e7cd772329904976543b535dcb07a3670622fc48"
   },
   "rust": {
     "appSources": [
@@ -215,11 +213,6 @@
       "pub fn run() {",
       "    tauri::Builder::default()",
       "        .plugin(tauri_plugin_http::init())",
-      "        .plugin(",
-      "            tauri_plugin_opener::Builder::new()",
-      "                .open_js_links_on_click(false)",
-      "                .build(),",
-      "        )",
       "        .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)",
       "        .manage(PersistenceLock(Mutex::new(())))",
       "        .invoke_handler(tauri::generate_handler![",
@@ -373,7 +366,6 @@
         "tauri",
         "tauri-build",
         "tauri-plugin-http",
-        "tauri-plugin-opener",
         "tempfile"
       ]
     },
@@ -399,7 +391,6 @@
       "tauri-plugin 2.6.3 74be5dd4bed9afbd145e5716b5fa2ec28cbc29c34ffa61c258c9273d896c8020",
       "tauri-plugin-fs 2.5.2 de22eef34fd78c0da050e748710edd50bf127e651d02ea1b2bfada1523cc5c51",
       "tauri-plugin-http 2.7.0 fa402aca4e2ec043f4ced841b74f24b2b8c5bf8c16e2ae2fa494b651da765e07",
-      "tauri-plugin-opener 2.5.5 60d60366174b745b4ef5824b8bbc1c457fd08f0ce101ff643c0a49181a9f4e91",
       "tauri-runtime 2.12.2 7c55766d99cea69055904d1735b93c2049302b2e09effd462120deb5581d78e9",
       "tauri-runtime-wry 2.12.2 8d61892587aea2a85245bcaec98c6fe46268874c0a0deae5535fb71ca7b93eae",
       "tauri-utils 2.10.2 362ab21cd4cc713f2a02b1a9b5688198b1541cfb6907c4281e9190e0f0ef4aa3",
