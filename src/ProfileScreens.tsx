@@ -8,7 +8,7 @@ import { BackgroundMotionToggle, BackgroundPicker, WalletBackdrop, backgroundNam
 import { Flow } from "./Flow";
 import { IceLandscape } from "./Illustrations";
 import type { UserProfile } from "./storage";
-import { PRIVACY_NOTICE_URL, TERMS_OF_USE_URL, WebsiteLink } from "./WebsiteLink";
+import { ConsentDocumentButton } from "./ConsentDocument";
 import "./profile-flows.css";
 
 /** `banner`, when given, shows above the screen's content: an app-wide notice, such as an alert. */
@@ -118,8 +118,6 @@ export function Onboarding({ theme, banner, onFinish, onBack }: { theme: "light"
   const network = defaultNetwork;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const showOpenError = (url: string) => setError(`Could not open your browser. Visit ${url} to read it.`);
-  const clearOpenError = () => setError("");
 
   function changeStep(next: number) { if (!busy) { setError(""); setStep(next); } }
   function advance(event: FormEvent) { event.preventDefault(); if (profileName.trim()) changeStep(1); }
@@ -143,7 +141,7 @@ export function Onboarding({ theme, banner, onFinish, onBack }: { theme: "light"
           <p className="profile-flow-lead">Your profile name stays on this device.</p>
           <label className="field"><span>Profile name</span><input required maxLength={80} value={profileName} onChange={event => setProfileName(event.target.value)} placeholder="A name or nickname" autoComplete="off" /></label>
           <div className="profile-flow-actions"><button className="button button-ghost" type="button" onClick={onBack}><ArrowLeft size={16} /> Profiles</button><button className="button button-primary" type="submit" disabled={!profileName.trim()}>Continue <ArrowRight size={16} /></button></div>
-          <p className="profile-consent">By continuing, you agree to IceRoot's <WebsiteLink href={TERMS_OF_USE_URL} onOpen={clearOpenError} onError={showOpenError}>Terms of Use</WebsiteLink> and <WebsiteLink href={PRIVACY_NOTICE_URL} onOpen={clearOpenError} onError={showOpenError}>Privacy Notice</WebsiteLink>.</p>
+          <p className="profile-consent">By continuing, you agree to IceRoot's <ConsentDocumentButton name="Terms of Use" /> and <ConsentDocumentButton name="Privacy Notice" />.</p>
           {error && <p className="onboarding-error" role="alert">{error}</p>}
         </form>}
         {step === 1 && <>
