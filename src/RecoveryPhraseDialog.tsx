@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { RefObject } from "react";
-import { createPortal } from "react-dom";
+import { InfoDialog } from "./InfoDialog";
 import "./profile-flows.css";
 
 /**
@@ -26,53 +26,23 @@ export function RecoveryPhraseLink({ variant }: { variant: RecoveryPhraseVariant
   </>;
 }
 
-/**
- * A modal dialog in a layer of its own on the document body, so no transform or overflow of the
- * flow around its link confines it. While it is open every other element of the body is inert;
- * closing it, or its page going away, takes inert off only the elements it made inert, so what was
- * inert before it opened stays inert. Focus starts on its title and returns to the link. Escape,
- * like "Got it", closes it wherever focus is.
- */
+/** The recovery phrase's text, on the shared dialog layer (InfoDialog.tsx); "Got it" closes it. */
 function RecoveryPhraseDialog({ variant, theme, returnFocus, onClose }: { variant: RecoveryPhraseVariant; theme: string | undefined; returnFocus: RefObject<HTMLButtonElement | null>; onClose: () => void }) {
-  const titleId = useId();
-  const layer = useRef<HTMLDivElement>(null);
-  const title = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
-    const behind = Array.from(document.body.children).filter(element => element !== layer.current && !element.hasAttribute("inert"));
-    for (const element of behind) element.setAttribute("inert", "");
-    title.current?.focus({ preventScroll: true });
-    return () => {
-      for (const element of behind) element.removeAttribute("inert");
-      const link = returnFocus.current;
-      if (link?.isConnected && !link.closest("[inert]")) link.focus();
-    };
-  }, [returnFocus]);
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
-    document.addEventListener("keydown", escape);
-    return () => document.removeEventListener("keydown", escape);
-  }, [onClose]);
-  return createPortal(<div ref={layer} className="modal-backdrop" data-theme={theme}>
-    <section className="modal recovery-phrase-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-      <div className="modal-body">
-        <div className="modal-heading"><h2 id={titleId} ref={title} tabIndex={-1}>What is a recovery phrase?</h2></div>
-        {variant === "keystore" ? <>
-          <p>Your recovery phrase, also called a seed phrase, is a list of 24 words, in a fixed order, that gives you access to and control of your IceRoot wallet. Your wallet's keys are created from it, so the words restore the wallet on another device, after it is removed from this device, or if you forget your password.</p>
-          <p>The password you set in the Password step only unlocks the encrypted copy of your recovery phrase kept on this device. It does not replace the words.</p>
-          <p>Anyone who has these words has full control of your wallet, on any device and without your password. For example, they can:</p>
-        </> : <>
-          <p>Your recovery phrase, also called a seed phrase, is a list of 24 words, in a fixed order, that gives you access to and control of your IceRoot wallet. Your wallet's keys are created from it. This wallet does not keep your recovery phrase, so you enter it each time you sign after this session, on this device or another.</p>
-          <p>Anyone who has these words has full control of your wallet, on any device. For example, they can:</p>
-        </>}
-        <ul>
-          <li>Send all your funds to any address</li>
-          <li>Approve transactions in your name</li>
-          <li>Open the other addresses created from this phrase</li>
-          <li>Resign your validator for good, if your account is one</li>
-        </ul>
-        <p>Keep the words on paper, in order, and offline. Never share them, and never enter them on a website. IceRoot cannot recover them.</p>
-        <div className="modal-actions"><button type="button" className="button button-primary" onClick={onClose}>Got it</button></div>
-      </div>
-    </section>
-  </div>, document.body);
+  return <InfoDialog title="What is a recovery phrase?" closeLabel="Got it" className="recovery-phrase-dialog" theme={theme} returnFocus={returnFocus} onClose={onClose}>
+    {variant === "keystore" ? <>
+      <p>Your recovery phrase, also called a seed phrase, is a list of 24 words, in a fixed order, that gives you access to and control of your IceRoot wallet. Your wallet's keys are created from it, so the words restore the wallet on another device, after it is removed from this device, or if you forget your password.</p>
+      <p>The password you set in the Password step only unlocks the encrypted copy of your recovery phrase kept on this device. It does not replace the words.</p>
+      <p>Anyone who has these words has full control of your wallet, on any device and without your password. For example, they can:</p>
+    </> : <>
+      <p>Your recovery phrase, also called a seed phrase, is a list of 24 words, in a fixed order, that gives you access to and control of your IceRoot wallet. Your wallet's keys are created from it. This wallet does not keep your recovery phrase, so you enter it each time you sign after this session, on this device or another.</p>
+      <p>Anyone who has these words has full control of your wallet, on any device. For example, they can:</p>
+    </>}
+    <ul>
+      <li>Send all your funds to any address</li>
+      <li>Approve transactions in your name</li>
+      <li>Open the other addresses created from this phrase</li>
+      <li>Resign your validator for good, if your account is one</li>
+    </ul>
+    <p>Keep the words on paper, in order, and offline. Never share them, and never enter them on a website. IceRoot cannot recover them.</p>
+  </InfoDialog>;
 }
