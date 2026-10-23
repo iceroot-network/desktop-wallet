@@ -725,6 +725,10 @@ pub fn run() {
                 .open_js_links_on_click(false)
                 .build(),
         )
+        // Answers Deny to every permission request the webview passes to the app-level
+        // handler; which kinds reach it depends on the platform backend. A choice the
+        // webview already stored applies without a request reaching this handler.
+        .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
         .manage(PersistenceLock(Mutex::new(())))
         .invoke_handler(tauri::generate_handler![
             load_app_state,
