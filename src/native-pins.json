@@ -116,7 +116,7 @@
         "react-dom": "^19.3.0"
       },
       "devDependencies": {
-        "@tauri-apps/cli": "^2.11.1",
+        "@tauri-apps/cli": "2.11.5",
         "@testing-library/react": "^16.3.3",
         "@types/react": "^19.0.0",
         "@types/react-dom": "^19.0.0",
@@ -220,7 +220,7 @@
     ".github/scripts/README.md": "0bd8fad52b7d7a44c799b2b4cddb3a14a1880ac92e59c84f745f8a1d9d2edd6f",
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
     ".github/workflows/production.yml": "13f6c8f83cd80fb6175433235fea093b2d407c3203b7b697c87fb43dfb9174ef",
-    "package-lock.json": "dbe899a3038845afb6eed2a1967309c19f7726267ba9d01b65afd42c03fac3f5",
+    "package-lock.json": "f6ae51469eed3b9a5c3923c2efa34453e70a324670c15379266fb8f287a33e30",
     "src-tauri/Cargo.lock": "c0c74369f2b85c4e7669c8d29da537c8195e96953321c080630022eb4cdc3dec"
   },
   "rust": {
