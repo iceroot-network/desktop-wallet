@@ -200,7 +200,7 @@
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
     ".github/workflows/production.yml": "659d9a132a074c03bc6253d67f57cf1f5b69f824f3b78b043b23ca6bf9168361",
     "package-lock.json": "a8dd46800f26db07559f6963d05f67bdc4c402753796ba772cb92fd445a8c103",
-    "src-tauri/Cargo.lock": "5d88dfc125245a78f9355a98e97e356c7ab297b928fa1ee9a8b7098ccf26df9d"
+    "src-tauri/Cargo.lock": "96c032b0c19bc49fec38dea0d6c04aed9387fdc98d08eb9f61c1351d77a794bf"
   },
   "rust": {
     "appSources": [
