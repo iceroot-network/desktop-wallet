@@ -48,3 +48,26 @@ test("the CSP lets the SDK's WebAssembly compile, and nothing else run", () => {
     expect(sources(csp, "connect-src")).not.toContain(new URL(DEVNET_RELAY).origin);
   }
 });
+
+test("the Permissions-Policy header denies the features of tauri-runtime's permission kinds, and leaves the clipboard write", () => {
+  const { app } = JSON.parse(configText) as { app: { security: { headers?: Record<string, unknown> } } };
+  const policy = app.security.headers?.["Permissions-Policy"];
+  // Tauri joins a list's members with ", " into the one header it adds to every page it serves.
+  expect(Array.isArray(policy)).toBe(true);
+  const members = (Array.isArray(policy) ? policy : []).map(String);
+  // Each member denies its feature to every origin, the pages' own included.
+  expect(members.filter(member => !/^[a-z][a-z0-9-]*=\(\)$/.test(member))).toEqual([]);
+  const denied = members.map(member => member.slice(0, -"=()".length));
+  // The features of the permission kinds tauri-runtime defines for run()'s handler, which answers Deny
+  // (which kinds a webview passes on depends on the platform): camera, microphone, location, clipboard
+  // reads, display capture, MIDI, the sensors, protected media, local fonts, window placement and autoplay.
+  expect(denied).toEqual(
+    expect.arrayContaining([
+      "accelerometer", "ambient-light-sensor", "autoplay", "camera", "clipboard-read", "display-capture",
+      "encrypted-media", "geolocation", "gyroscope", "local-fonts", "magnetometer", "microphone", "midi",
+      "window-management"
+    ])
+  );
+  // The copy buttons write with navigator.clipboard.writeText.
+  expect(denied).not.toContain("clipboard-write");
+});

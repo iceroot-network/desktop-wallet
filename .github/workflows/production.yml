@@ -47,7 +47,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          file=src/nativeGuard.v3.test.ts
+          file=src/nativeGuard.v4.test.ts
           report="$RUNNER_TEMP/vitest-native-guard.json"
           npx vitest run "$file" --reporter=default --reporter=json --outputFile.json="$report"
           node -e '
@@ -90,7 +90,7 @@ jobs:
               r.numTotalTests === n && r.numPassedTests === n && r.numFailedTests === 0 && r.numPendingTests === 0 && r.numTodoTests === 0;
             console.log((ok ? "" : "::error::") + file + ": " + r.numPassedTests + " of " + r.numTotalTests + " tests passed in " + r.testResults.length + " file(s), expected " + n);
             process.exit(ok ? 0 : 1);
-          ' "$report" "$file" 4
+          ' "$report" "$file" 5
       - name: Verify shared design tokens, fonts, and adapters
         run: node src/design-system/verify.mjs wallet
       - run: npm run build
