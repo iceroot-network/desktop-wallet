@@ -717,6 +717,28 @@ pub fn run() {
         // Node requests of the SDK (`src/network.ts`), limited to the URLs that
         // `capabilities/main.json` allows. Desktop only: the browser wallet uses the page's fetch.
         .plugin(tauri_plugin_http::init())
+        // Tauri asks each plugin, in order, about every navigation of a registered webview and
+        // cancels it at the first `false`. This plugin answers true only for the app's pages:
+        // the dev server's address while `tauri::is_dev()` holds, otherwise the bundled pages
+        // (tauri://localhost, or http://tauri.localhost on Windows); and for blob: addresses,
+        // which the file downloads use.
+        .plugin(
+            tauri::plugin::Builder::<_, ()>::new("app-pages")
+                .on_navigation(|_, url| {
+                    let origin = url.origin().ascii_serialization();
+                    let own = if tauri::is_dev() {
+                        origin == "http://127.0.0.1:5173"
+                    } else if std::env::consts::OS == "windows" {
+                        origin == "http://tauri.localhost"
+                    } else {
+                        url.scheme() == "tauri"
+                            && matches!(url.host_str(), Some("localhost"))
+                            && url.port().is_none()
+                    };
+                    own || url.scheme() == "blob"
+                })
+                .build(),
+        )
         // Answers Deny to every permission request the webview passes to the app-level
         // handler; which kinds reach it depends on the platform backend. A choice the
         // webview already stored applies without a request reaching this handler.
