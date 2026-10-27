@@ -1465,4 +1465,101 @@ mod tests {
         assert!(!root.path().join(KEYSTORE_DIR_NAME).exists());
         delete_all_keystores(root.path()).expect("removing all again is fine");
     }
+
+    /// The Permissions-Policy header of the bundled pages, built as Tauri builds it. Tauri's
+    /// build reads tauri.conf.json with `read_from` and deserializes it into `Config`
+    /// (tauri-codegen-2.7.3 src/lib.rs:82-95); the tauri protocol starts every page response
+    /// with `add_configured_headers` (tauri-2.12.4 src/protocol/tauri.rs:166-169), which joins a
+    /// list's members with ", " (tauri-utils-2.10.2 src/config.rs:2758-2793, :2835-2838). Each
+    /// listed feature is denied to every origin; clipboard-write is not listed, as the copy
+    /// buttons use it.
+    #[test]
+    fn the_bundled_pages_get_exactly_the_permissions_policy_header() {
+        let (raw, _) = tauri::utils::config::parse::read_from(
+            tauri::utils::platform::Target::current(),
+            Path::new("."),
+        )
+        .expect("the Tauri configuration");
+        let config: tauri::utils::config::Config =
+            serde_json::from_value(raw).expect("the Tauri configuration as Tauri reads it");
+        let response = tauri::utils::config::HeaderAddition::add_configured_headers(
+            tauri::http::Response::builder(),
+            config.app.security.headers.as_ref(),
+        )
+        .body(())
+        .expect("a response with the configured headers");
+        let denied = [
+            "accelerometer",
+            "all-screens-capture",
+            "ambient-light-sensor",
+            "autoplay",
+            "bluetooth",
+            "browsing-topics",
+            "camera",
+            "captured-surface-control",
+            "clipboard-read",
+            "compute-pressure",
+            "controlled-frame",
+            "cross-origin-isolated",
+            "deferred-fetch",
+            "deferred-fetch-minimal",
+            "digital-credentials-create",
+            "digital-credentials-get",
+            "direct-sockets",
+            "direct-sockets-multicast",
+            "display-capture",
+            "encrypted-media",
+            "fullscreen",
+            "gamepad",
+            "geolocation",
+            "gyroscope",
+            "hid",
+            "identity-credentials-get",
+            "idle-detection",
+            "keyboard-map",
+            "language-detector",
+            "language-model",
+            "local-fonts",
+            "magnetometer",
+            "microphone",
+            "midi",
+            "on-device-speech-recognition",
+            "otp-credentials",
+            "payment",
+            "picture-in-picture",
+            "private-state-token-issuance",
+            "private-state-token-redemption",
+            "publickey-credentials-create",
+            "publickey-credentials-get",
+            "rewriter",
+            "screen-wake-lock",
+            "serial",
+            "shared-storage",
+            "shared-storage-select-url",
+            "smart-card",
+            "speaker-selection",
+            "storage-access",
+            "sub-apps",
+            "summarizer",
+            "sync-xhr",
+            "translator",
+            "unload",
+            "usb",
+            "usb-unrestricted",
+            "web-app-installation",
+            "web-printing",
+            "web-share",
+            "webnn",
+            "window-management",
+            "writer",
+            "xr-spatial-tracking",
+        ];
+        let expected = denied.map(|feature| format!("{feature}=()")).join(", ");
+        let headers: Vec<_> = response
+            .headers()
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.to_str().ok()))
+            .collect();
+        assert_eq!(headers, [("permissions-policy", Some(expected.as_str()))]);
+    }
 }
