@@ -63,6 +63,33 @@ export type ConnectExtras = {
 };
 
 /**
+ * The request options a node request may carry into the HTTP plugin: the ones the SDK gives its
+ * transport for each relay request (the method, headers and body, the abort signal, `redirect`
+ * and `maxRedirections: 0`). Desktop only.
+ */
+const NODE_REQUEST_OPTIONS: readonly string[] = ["method", "headers", "body", "signal", "redirect", "maxRedirections"];
+
+/** The HTTP plugin's client options besides the redirect limit. A node request carries none of them. */
+const PLUGIN_CLIENT_OPTIONS: readonly string[] = ["proxy", "danger", "connectTimeout"];
+
+/**
+ * The transport inside Tauri: the HTTP plugin's `fetch`, handed a copy of the request's own
+ * enumerable options with `maxRedirections` 0. Before the plugin is called it refuses a request
+ * that names an option outside `NODE_REQUEST_OPTIONS` as an enumerable key, its own or inherited,
+ * that has one of `PLUGIN_CLIENT_OPTIONS` on its options or their prototypes, or that sets a
+ * redirect limit other than 0. The SDK reports a refusal as `NodeUnavailable`, which `errorText`
+ * words as the network being unavailable.
+ */
+export async function nodeTransport(input: string | URL | Request, init: RequestInit = {}): Promise<Response> {
+  const named: string[] = [];
+  for (const name in init) named.push(name);
+  const refused = new Set([...named.filter(name => !NODE_REQUEST_OPTIONS.includes(name)), ...PLUGIN_CLIENT_OPTIONS.filter(name => name in init)]);
+  if (refused.size > 0) throw new TypeError(`the node transport refuses the request option ${[...refused].join(", ")}`);
+  if (Reflect.get(init, "maxRedirections") !== 0) throw new TypeError("the node transport refuses a redirect limit other than 0");
+  return tauriFetch(input, { ...init, maxRedirections: 0 });
+}
+
+/**
  * Loads the SDK's WebAssembly module and connects. `connect` reads the chain the node serves and
  * refuses one whose identity differs from `setting.nethash` with `NetworkMismatch`; without a
  * pinned identity it pins the node's, which the caller stores in the profile (lifecycle.ts,
@@ -74,13 +101,13 @@ export async function openNetwork(setting: NetworkSetting, extras: ConnectExtras
   await init();
   const net = await connect(
     profiles.devnet({ relays: [setting.relay], nethash: setting.nethash }),
-    // Desktop only: inside Tauri, node requests leave from Rust through the HTTP plugin, so the
-    // webview's `connect-src` needs no node origin. Outside Tauri (the browser preview of
-    // `npm run dev`, and Node in tests) the SDK's default transport, the page's `fetch`, is used.
-    // Never pass `globalThis.fetch` itself: the SDK calls the transport as a method, and a
-    // browser's `fetch` refuses to run with another `this` ("Illegal invocation").
+    // Desktop only: inside Tauri, node requests leave from Rust through the HTTP plugin, by way of
+    // `nodeTransport`, so the webview's `connect-src` needs no node origin. Outside Tauri (the
+    // browser preview of `npm run dev`, and Node in tests) the SDK's default transport, the page's
+    // `fetch`, is used. Never pass `globalThis.fetch` itself: the SDK calls the transport as a
+    // method, and a browser's `fetch` refuses to run with another `this` ("Illegal invocation").
     {
-      ...(isTauri() ? { transport: tauriFetch } : {}),
+      ...(isTauri() ? { transport: nodeTransport } : {}),
       ...(extras.headers ? { headers: extras.headers } : {}),
     },
   );

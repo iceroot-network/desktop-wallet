@@ -1,8 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { BadResponse, IceRootError, NetworkMismatch, NodeUnavailable, RateLimited, Refused, Timeout } from "@iceroot-network/sdk";
 import { InvalidPassword, Malformed, OutOfMemory, ParamsOutOfRange, WrongPasswordOrCorrupt } from "@iceroot-network/sdk/keystore";
-import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
-import { changedIdentity, defaultNetwork, errorText, isNetworkChanged, isNodeFailure, openNetwork } from "./network";
+import { changedIdentity, defaultNetwork, errorText, isNetworkChanged, isNodeFailure, nodeTransport, openNetwork } from "./network";
 
 const mocks = vi.hoisted(() => ({ tauri: false, connect: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => mocks.tauri }));
@@ -15,7 +14,7 @@ test("sends node requests through Rust inside Tauri, and through the SDK's own f
 
   mocks.tauri = true;
   expect(await openNetwork(defaultNetwork)).toMatchObject({ nethash: "ab".repeat(32) });
-  expect(mocks.connect.mock.calls[0][1]).toEqual({ transport: tauriFetch });
+  expect(mocks.connect.mock.calls[0][1]).toEqual({ transport: nodeTransport });
 
   // Not `globalThis.fetch` itself: a browser's fetch refuses to run as another object's method.
   mocks.tauri = false;
