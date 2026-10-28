@@ -1,4 +1,4 @@
-//! The desktop wallet's native side: the profile metadata file and the HTTP plugin.
+//! The desktop wallet's native side: the profile metadata file, the keystores and the node requests.
 //!
 //! Desktop only. `app-state.json` in the app data directory holds profiles, wallet references
 //! (addresses, public keys, address indices and, on a phrase wallet above index 0, the first
@@ -8,6 +8,10 @@
 //! the SDK under that password) in a file of its own under `keystores/` in the app's local data
 //! directory. `save_keystore` checks both ids and the text form and never replaces a file. No
 //! phrase, password or key is written by these commands.
+//!
+//! `node_request` sends the SDK's node requests to the one devnet relay from Rust, so the webview's
+//! `connect-src` needs no node origin. The page names the method, the target below the relay, two
+//! headers and the body; the client takes no proxy and follows no redirect.
 //!
 //! Elsewhere: the browser wallet keeps the same kind of metadata in its extension storage and its
 //! identity metadata next to the encrypted vault (browser-wallet.md, step 5); the mobile wallet in
@@ -27,8 +31,8 @@ use tauri::Manager;
 
 const STATE_FILE_NAME: &str = "app-state.json";
 const MAX_STATE_BYTES: u64 = 1_048_576;
-/// The only relay a profile may name: the one `capabilities/main.json` lets the HTTP plugin reach
-/// (`DEVNET_RELAY` in `src/network.ts`). A new relay is added in all three places.
+/// The only relay a profile may name, and the one `node_request` sends to (`DEVNET_RELAY` in
+/// `src/network.ts`). A new relay is added in both places.
 const DEVNET_RELAY: &str = "http://127.0.0.1:6003/api";
 /// The largest address index of a derivation path: 2^31 - 1.
 const MAX_ADDRESS_INDEX: u32 = 2_147_483_647;
@@ -867,9 +871,6 @@ async fn node_request(request: NodeRequest) -> Result<NodeAnswer, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        // Node requests of the SDK (`src/network.ts`), limited to the URLs that
-        // `capabilities/main.json` allows. Desktop only: the browser wallet uses the page's fetch.
-        .plugin(tauri_plugin_http::init())
         // Tauri asks each plugin, in order, about every navigation of a registered webview and
         // cancels it at the first `false`. This plugin answers true only for the app's pages:
         // the dev server's address while `tauri::is_dev()` holds, otherwise the bundled pages

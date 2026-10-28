@@ -9,7 +9,8 @@ Guards that a later guard replaced, kept unchanged:
 - `focusRing.v2.guard.test.ts.txt`, which paired an `!important` removal with a ring that is not `!important` and did not count an `outline` shorthand without a line style as a removal, was replaced by `src/focusRing.v3.guard.test.ts`;
 - `walletPagesStyle.test.ts.txt`, which read `wallet-pages.css` as text, so it did not see the first rule of an `@media` block or a rule after a comment, and which checked the page sources rather than the rendered markup, was replaced by `src/walletPagesStyle.v2.test.ts`;
 - `nativeGuard.v2.test.ts.txt`, which could not allow the webview permission handler in `run()` while the pins forbid its name, and required an exact version only for the opener plugin, was replaced by `nativeGuard.v3.test.ts.txt`;
-- `nativeGuard.v3.test.ts.txt`, which refused every response header in `tauri.conf.json`, was replaced by `src/nativeGuard.v4.test.ts`, which requires the Permissions-Policy header there.
+- `nativeGuard.v3.test.ts.txt`, which refused every response header in `tauri.conf.json`, was replaced by `src/nativeGuard.v4.test.ts`, which requires the Permissions-Policy header there;
+- `httpPluginGuard.test.ts.txt`, which let `src/network.ts` name the Tauri HTTP plugin's module, was replaced by `src/httpPluginGuard.v2.test.ts`, which holds that no source names it and that the app installs, builds, registers and grants no HTTP plugin.
 
 The check of the relay URL against `src/network.ts` stays only in `src/config.test.ts`.
 

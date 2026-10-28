@@ -4,7 +4,7 @@ import { InvalidPassword, Malformed, OutOfMemory, ParamsOutOfRange, WrongPasswor
 import { changedIdentity, defaultNetwork, errorText, isNetworkChanged, isNodeFailure, nodeTransport, openNetwork } from "./network";
 
 const mocks = vi.hoisted(() => ({ tauri: false, connect: vi.fn() }));
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => mocks.tauri }));
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => mocks.tauri, invoke: vi.fn() }));
 vi.mock("@iceroot-network/sdk", async original => ({ ...await original<typeof import("@iceroot-network/sdk")>(), init: async () => {}, connect: mocks.connect }));
 
 afterEach(() => { mocks.tauri = false; mocks.connect.mockReset(); });

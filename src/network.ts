@@ -4,8 +4,8 @@
 // returns: balances, history, validators, the rules and fees of the next block, and the drafts.
 // Nothing about the network is a constant in this app; the relay URL is the only setting.
 //
-// Desktop only: the Tauri HTTP plugin as transport, its permission in
-// `src-tauri/capabilities/main.json`, and the one local relay `DEVNET_RELAY`. The rest is portable.
+// Desktop only: the app's `node_request` command as transport (src-tauri/src/lib.rs), and the one
+// local relay `DEVNET_RELAY`. The rest is portable.
 //
 // What the SDK refuses of a relay, in every wallet: an answer larger than 8 MiB, a Retry-After
 // of more than a minute (the SDK asks the next relay instead), a relay of the profile that serves
@@ -25,8 +25,7 @@
 //   `connect` refuses a header that HTTP does not allow with `InvalidArgument`, naming the header
 //   and never its value: trim the pasted token and check it when the holder saves the settings.
 
-import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { init, connect, profiles, IceRootError, type Network, type ProfileSource } from "@iceroot-network/sdk";
 
 /**
@@ -42,10 +41,10 @@ export type NetworkSetting = {
 };
 
 /**
- * The local devnet relay. Desktop only: the Tauri HTTP plugin may reach only the URLs that
- * `src-tauri/capabilities/main.json` allows, and `storage.ts` and `src-tauri/src/lib.rs` accept
- * only this relay, so a new relay is added in all three places (`config.test.ts` checks that
- * they agree). The mobile wallet names its hosted HTTPS endpoint instead.
+ * The local devnet relay. Desktop only: `node_request` in `src-tauri/src/lib.rs` sends node requests
+ * only to this relay, and `storage.ts` and lib.rs's state check accept only it, so a new relay is
+ * added here and in lib.rs (`config.test.ts` checks that they agree). The mobile wallet names its
+ * hosted HTTPS endpoint instead.
  */
 export const DEVNET_RELAY = "http://127.0.0.1:6003/api";
 
@@ -63,30 +62,43 @@ export type ConnectExtras = {
 };
 
 /**
- * The request options a node request may carry into the HTTP plugin: the ones the SDK gives its
- * transport for each relay request (the method, headers and body, the abort signal, `redirect`
- * and `maxRedirections: 0`). Desktop only.
+ * The request options a node request may carry: the ones the SDK gives its transport for each relay
+ * request (the method, headers and body, the abort signal, `redirect` and `maxRedirections: 0`).
+ * Desktop only.
  */
 const NODE_REQUEST_OPTIONS: readonly string[] = ["method", "headers", "body", "signal", "redirect", "maxRedirections"];
 
-/** The HTTP plugin's client options besides the redirect limit. A node request carries none of them. */
-const PLUGIN_CLIENT_OPTIONS: readonly string[] = ["proxy", "danger", "connectTimeout"];
+/** The statuses whose answer has no body; `Response` refuses one for them. */
+const NO_BODY_STATUSES: readonly number[] = [204, 205, 304];
+
+/** A node request as the app's `node_request` command takes it (src-tauri/src/lib.rs). */
+type NodeRequest = { method: string; target: string; headers: [string, string][]; body: string | null };
+/** A node's answer as the command returns it: the status, the headers and the body's bytes. */
+type NodeAnswer = { status: number; headers: [string, string][]; body: number[] };
 
 /**
- * The transport inside Tauri: the HTTP plugin's `fetch`, handed a copy of the request's own
- * enumerable options with `maxRedirections` 0. Before the plugin is called it refuses a request
- * that names an option outside `NODE_REQUEST_OPTIONS` as an enumerable key, its own or inherited,
- * that has one of `PLUGIN_CLIENT_OPTIONS` on its options or their prototypes, or that sets a
- * redirect limit other than 0. The SDK reports a refusal as `NodeUnavailable`, which `errorText`
- * words as the network being unavailable.
+ * The transport inside Tauri: each node request goes to the app's `node_request` command, which
+ * sends it from Rust to `DEVNET_RELAY` with a client the page cannot configure (no proxy, no
+ * redirect), and the node's answer comes back to the SDK as a `Response`. Only the method, the
+ * target below the relay, the headers and a text body cross to the command; `signal`, `redirect`
+ * and `maxRedirections` are the SDK's own and stay here. Before the command is called it refuses
+ * a request that names an option outside `NODE_REQUEST_OPTIONS` as an enumerable key, its own or
+ * inherited, whose URL is not below the relay, or whose body is not text. The SDK reports a
+ * refusal, and a request the command refuses or cannot send, as `NodeUnavailable`, which
+ * `errorText` words as the network being unavailable.
  */
 export async function nodeTransport(input: string | URL | Request, init: RequestInit = {}): Promise<Response> {
   const named: string[] = [];
   for (const name in init) named.push(name);
-  const refused = new Set([...named.filter(name => !NODE_REQUEST_OPTIONS.includes(name)), ...PLUGIN_CLIENT_OPTIONS.filter(name => name in init)]);
-  if (refused.size > 0) throw new TypeError(`the node transport refuses the request option ${[...refused].join(", ")}`);
-  if (Reflect.get(init, "maxRedirections") !== 0) throw new TypeError("the node transport refuses a redirect limit other than 0");
-  return tauriFetch(input, { ...init, maxRedirections: 0 });
+  const refused = named.filter(name => !NODE_REQUEST_OPTIONS.includes(name));
+  if (refused.length > 0) throw new TypeError(`the node transport refuses the request option ${refused.join(", ")}`);
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : "";
+  if (!url.startsWith(`${DEVNET_RELAY}/`)) throw new TypeError("the node transport refuses a URL outside the relay");
+  const body = init.body ?? null;
+  if (body !== null && typeof body !== "string") throw new TypeError("the node transport refuses a body that is not text");
+  const request: NodeRequest = { method: init.method ?? "GET", target: url.slice(DEVNET_RELAY.length), headers: [...new Headers(init.headers)], body };
+  const answer = await invoke<NodeAnswer>("node_request", { request });
+  return new Response(NO_BODY_STATUSES.includes(answer.status) ? null : new Uint8Array(answer.body), { status: answer.status, headers: answer.headers });
 }
 
 /**
@@ -101,11 +113,12 @@ export async function openNetwork(setting: NetworkSetting, extras: ConnectExtras
   await init();
   const net = await connect(
     profiles.devnet({ relays: [setting.relay], nethash: setting.nethash }),
-    // Desktop only: inside Tauri, node requests leave from Rust through the HTTP plugin, by way of
-    // `nodeTransport`, so the webview's `connect-src` needs no node origin. Outside Tauri (the
-    // browser preview of `npm run dev`, and Node in tests) the SDK's default transport, the page's
-    // `fetch`, is used. Never pass `globalThis.fetch` itself: the SDK calls the transport as a
-    // method, and a browser's `fetch` refuses to run with another `this` ("Illegal invocation").
+    // Desktop only: inside Tauri, node requests leave from Rust through the app's `node_request`
+    // command, by way of `nodeTransport`, so the webview's `connect-src` needs no node origin.
+    // Outside Tauri (the browser preview of `npm run dev`, and Node in tests) the SDK's default
+    // transport, the page's `fetch`, is used. Never pass `globalThis.fetch` itself: the SDK calls
+    // the transport as a method, and a browser's `fetch` refuses to run with another `this`
+    // ("Illegal invocation").
     {
       ...(isTauri() ? { transport: nodeTransport } : {}),
       ...(extras.headers ? { headers: extras.headers } : {}),

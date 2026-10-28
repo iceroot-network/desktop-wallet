@@ -28,7 +28,6 @@
       "serde_json = \"1\"",
       "tauri = { version = \"=2.12.4\", features = [] }",
       "tempfile = \"3\"",
-      "tauri-plugin-http = \"=2.7.0\"",
       ""
     ],
     "src-tauri/build.rs": [
@@ -110,7 +109,6 @@
         "@fontsource/hanken-grotesk": "^5.3.0",
         "@iceroot-network/sdk": "file:vendor/iceroot-network-sdk-0.1.0.tgz",
         "@tauri-apps/api": "2.12.0",
-        "@tauri-apps/plugin-http": "2.7.0",
         "lucide-react": "^1.48.0",
         "react": "^19.3.0",
         "react-dom": "^19.3.0"
@@ -254,15 +252,7 @@
       ],
       "permissions": [
         "core:app:default",
-        "core:window:default",
-        {
-          "identifier": "http:default",
-          "allow": [
-            {
-              "url": "http://127.0.0.1:6003/api/*"
-            }
-          ]
-        }
+        "core:window:default"
       ]
     }
   },
@@ -270,8 +260,8 @@
     ".github/scripts/README.md": "0bd8fad52b7d7a44c799b2b4cddb3a14a1880ac92e59c84f745f8a1d9d2edd6f",
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
     ".github/workflows/production.yml": "61423647f174b74f0a4196f6b5a52222dcd635cb9813db7ee3f035615adc70d9",
-    "package-lock.json": "a8dd46800f26db07559f6963d05f67bdc4c402753796ba772cb92fd445a8c103",
-    "src-tauri/Cargo.lock": "8c6d327321bfe65fbe15dab5c7c0860007576c30c8ba71579f1205761d91caf7"
+    "package-lock.json": "420da2a0525961e2549a14c037adbb569668ae93d959594db4dee37c65deb64a",
+    "src-tauri/Cargo.lock": "b0a0650c4368b4d5c85c8426ff08cf773cce875405e507a14c9deaf2f7e31332"
   },
   "rust": {
     "appSources": [
@@ -283,7 +273,6 @@
     "run": [
       "pub fn run() {",
       "    tauri::Builder::default()",
-      "        .plugin(tauri_plugin_http::init())",
       "        .plugin(",
       "            tauri::plugin::Builder::<_, ()>::new(\"app-pages\")",
       "                .on_navigation(|_, url| {",
@@ -465,7 +454,6 @@
         "serde_json",
         "tauri",
         "tauri-build",
-        "tauri-plugin-http",
         "tempfile"
       ]
     },
@@ -488,9 +476,6 @@
       "tauri-build 2.7.3 641dd5fd297c99ab92717b0428cca5b9c6f960b2ac96ca131b3eebc9d70b8ddc",
       "tauri-codegen 2.7.3 a6585c5b536c00f039d12ce70a9755172d5423bbcfd3969863baa70314c3e02f",
       "tauri-macros 2.7.3 e2e83a0cfa1bae376e8fbbdc0b1692707aed50cd6072ce85cae4789af5d6c19f",
-      "tauri-plugin 2.6.3 74be5dd4bed9afbd145e5716b5fa2ec28cbc29c34ffa61c258c9273d896c8020",
-      "tauri-plugin-fs 2.5.2 de22eef34fd78c0da050e748710edd50bf127e651d02ea1b2bfada1523cc5c51",
-      "tauri-plugin-http 2.7.0 fa402aca4e2ec043f4ced841b74f24b2b8c5bf8c16e2ae2fa494b651da765e07",
       "tauri-runtime 2.12.2 7c55766d99cea69055904d1735b93c2049302b2e09effd462120deb5581d78e9",
       "tauri-runtime-wry 2.12.2 8d61892587aea2a85245bcaec98c6fe46268874c0a0deae5535fb71ca7b93eae",
       "tauri-utils 2.10.2 362ab21cd4cc713f2a02b1a9b5688198b1541cfb6907c4281e9190e0f0ef4aa3",
