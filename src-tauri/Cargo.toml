@@ -17,6 +17,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "=2.7.3", features = [] }
 
 [dependencies]
+# The node requests' client (`node_request` in src/lib.rs): plain HTTP to the local relay, with
+# no proxy and no redirect. Its default features (TLS, HTTP/2, system proxies) stay off.
+reqwest = { version = "=0.12.28", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "=2.12.4", features = [] }

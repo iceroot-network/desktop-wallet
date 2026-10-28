@@ -21,6 +21,9 @@
       "tauri-build = { version = \"=2.7.3\", features = [] }",
       "",
       "[dependencies]",
+      "# The node requests' client (`node_request` in src/lib.rs): plain HTTP to the local relay, with",
+      "# no proxy and no redirect. Its default features (TLS, HTTP/2, system proxies) stay off.",
+      "reqwest = { version = \"=0.12.28\", default-features = false }",
       "serde = { version = \"1\", features = [\"derive\"] }",
       "serde_json = \"1\"",
       "tauri = { version = \"=2.12.4\", features = [] }",
@@ -268,7 +271,7 @@
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
     ".github/workflows/production.yml": "61423647f174b74f0a4196f6b5a52222dcd635cb9813db7ee3f035615adc70d9",
     "package-lock.json": "a8dd46800f26db07559f6963d05f67bdc4c402753796ba772cb92fd445a8c103",
-    "src-tauri/Cargo.lock": "5c421122e1209f4ee79c94114dd50fcf36ad8014d592936d69baa01e8c0a7367"
+    "src-tauri/Cargo.lock": "8c6d327321bfe65fbe15dab5c7c0860007576c30c8ba71579f1205761d91caf7"
   },
   "rust": {
     "appSources": [
@@ -307,13 +310,15 @@
       "            load_keystore,",
       "            remove_keystore,",
       "            remove_profile_keystores,",
-      "            remove_all_keystores",
+      "            remove_all_keystores,",
+      "            node_request",
       "        ])",
       "        .run(tauri::generate_context!())",
       "        .expect(\"error while running IceRoot Wallet\");",
       "}"
     ],
     "crateRoots": [
+      "reqwest",
       "tauri",
       "tauri_build",
       "tauri_plugin_http",
@@ -455,6 +460,7 @@
       "name": "iceroot-wallet",
       "version": "0.1.0",
       "dependencies": [
+        "reqwest",
         "serde",
         "serde_json",
         "tauri",

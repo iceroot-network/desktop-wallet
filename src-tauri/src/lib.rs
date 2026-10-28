@@ -711,6 +711,159 @@ fn remove_all_keystores(
     delete_all_keystores(&keystore_root(&app)?)
 }
 
+/// The request headers a node request may carry, in lower case: the ones the SDK sends to a relay.
+const NODE_HEADERS: [&str; 2] = ["accept", "content-type"];
+/// The largest body a node request sends or reads: the SDK's own limit for an answer, 8 MiB.
+const MAX_NODE_BODY_BYTES: usize = 8 * 1024 * 1024;
+/// How long one node request may take, connecting and reading the answer included. The SDK stops
+/// waiting after 15 seconds; this ends the request it leaves behind.
+const NODE_REQUEST_SECONDS: u64 = 30;
+
+/// A node request as `nodeTransport` in `src/network.ts` sends it: the method, the target below the
+/// relay (a path and query), the request headers and the body. Read with `deny_unknown_fields`, so
+/// any other field, such as a proxy or another address, fails to deserialize.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodeRequest {
+    method: String,
+    target: String,
+    headers: Vec<(String, String)>,
+    #[serde(default)]
+    body: Option<String>,
+}
+
+/// A node's answer: its status, each header whose value is text, and its body.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct NodeAnswer {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+/// Whether `byte` may appear in a node request's target: a letter, a digit, one of the unreserved
+/// `-._~`, the path and query separators `/?&=`, or `%`, which starts a percent-encoded byte.
+fn node_target_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"-._~/?&=%".contains(&byte)
+}
+
+/// The address of a node request: `relay` followed by `target`. The target starts with `/`, holds
+/// only the bytes `node_target_byte` allows and no `%2F` or `%5C` in either letter case (an encoded
+/// `/` or `\`, which the URL parser keeps as segment text), and the address reads the same once
+/// parsed, so no `.` or `..` segment, plain or percent-encoded, leaves the relay's path.
+fn node_address(relay: &str, target: &str) -> Result<reqwest::Url, String> {
+    let refused = || format!("The node request's target {target:?} is not a path below the relay.");
+    let lower = target.to_ascii_lowercase();
+    if !target.starts_with('/')
+        || !target.bytes().all(node_target_byte)
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+    {
+        return Err(refused());
+    }
+    let text = format!("{relay}{target}");
+    match reqwest::Url::parse(&text) {
+        Ok(address) if address.as_str() == text => Ok(address),
+        _ => Err(refused()),
+    }
+}
+
+/// The request headers of a node request: each one of `NODE_HEADERS`, named in any letter case, at
+/// most once, with a value HTTP allows.
+fn node_headers(headers: &[(String, String)]) -> Result<reqwest::header::HeaderMap, String> {
+    let mut map = reqwest::header::HeaderMap::new();
+    for (name, value) in headers {
+        let lower = name.to_ascii_lowercase();
+        let Some(known) = NODE_HEADERS.into_iter().find(|known| *known == lower) else {
+            return Err(format!(
+                "The node request may not carry the header {name:?}."
+            ));
+        };
+        if map.contains_key(known) {
+            return Err(format!(
+                "The node request carries the header {known} twice."
+            ));
+        }
+        let value = reqwest::header::HeaderValue::from_str(value).map_err(|_| {
+            format!("The node request's header {known} has a value HTTP does not allow.")
+        })?;
+        map.insert(known, value);
+    }
+    Ok(map)
+}
+
+/// Sends one node request to `relay` and reads the answer. The page names only the method (GET
+/// without a body, or POST), the target below the relay, the headers of `NODE_HEADERS` and the body.
+/// The client is built here for this request alone: it takes no proxy, from the caller, the
+/// environment or the system settings (`no_proxy`), follows no redirect, and gives up after
+/// `NODE_REQUEST_SECONDS`. A body over `MAX_NODE_BODY_BYTES`, in either direction, and an answer
+/// whose status is outside 200 to 599, are refused.
+async fn send_node_request(relay: &str, request: NodeRequest) -> Result<NodeAnswer, String> {
+    let method = match (request.method.as_str(), &request.body) {
+        ("GET", None) => reqwest::Method::GET,
+        ("POST", _) => reqwest::Method::POST,
+        _ => {
+            return Err("The node request's method is neither GET without a body nor POST.".into())
+        }
+    };
+    if request
+        .body
+        .as_ref()
+        .is_some_and(|body| body.len() > MAX_NODE_BODY_BYTES)
+    {
+        return Err("The node request's body is larger than 8 MiB.".into());
+    }
+    let address = node_address(relay, &request.target)?;
+    let headers = node_headers(&request.headers)?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(NODE_REQUEST_SECONDS))
+        .build()
+        .map_err(|error| format!("Could not set up the node request: {error}"))?;
+    let mut sending = client.request(method, address).headers(headers);
+    if let Some(body) = request.body {
+        sending = sending.body(body);
+    }
+    let mut response = sending
+        .send()
+        .await
+        .map_err(|error| format!("The node request failed: {error}"))?;
+    let status = response.status().as_u16();
+    if !(200..=599).contains(&status) {
+        return Err(format!("The node answered with the status {status}."));
+    }
+    let headers = response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
+        })
+        .collect();
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("Could not read the node's answer: {error}"))?
+    {
+        if body.len() + chunk.len() > MAX_NODE_BODY_BYTES {
+            return Err("The node's answer is larger than 8 MiB.".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(NodeAnswer {
+        status,
+        headers,
+        body,
+    })
+}
+
+/// Sends a node request of the SDK to the devnet relay (`nodeTransport` in `src/network.ts`) and
+/// returns the node's answer: `send_node_request` with `DEVNET_RELAY`.
+#[tauri::command]
+async fn node_request(request: NodeRequest) -> Result<NodeAnswer, String> {
+    send_node_request(DEVNET_RELAY, request).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -751,7 +904,8 @@ pub fn run() {
             load_keystore,
             remove_keystore,
             remove_profile_keystores,
-            remove_all_keystores
+            remove_all_keystores,
+            node_request
         ])
         .run(tauri::generate_context!())
         .expect("error while running IceRoot Wallet");
@@ -1561,5 +1715,242 @@ mod tests {
             .map(|(name, value)| (name.as_str(), value.to_str().ok()))
             .collect();
         assert_eq!(headers, [("permissions-policy", Some(expected.as_str()))]);
+    }
+
+    /// A node request as the SDK sends one: `method` to `target`, accepting JSON.
+    fn node_request_to(method: &str, target: &str, body: Option<&str>) -> NodeRequest {
+        NodeRequest {
+            method: method.into(),
+            target: target.into(),
+            headers: vec![("Accept".into(), "application/json".into())],
+            body: body.map(Into::into),
+        }
+    }
+
+    /// A relay on a free local address that answers one request with `answer`, and a handle that gives
+    /// the request it received, as text, once it has answered.
+    fn relay_answering(answer: Vec<u8>) -> (String, std::thread::JoinHandle<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free local address");
+        let relay = format!("http://{}/api", listener.local_addr().expect("the address"));
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("the node request");
+            let mut received = Vec::new();
+            let mut buffer = [0; 4_096];
+            let mut wanted = None;
+            while wanted.is_none_or(|length| received.len() < length) {
+                let read = stream.read(&mut buffer).expect("the request");
+                assert!(read > 0, "the request ended early");
+                received.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&received).to_ascii_lowercase();
+                if let Some(head) = text.find("\r\n\r\n") {
+                    let length = text[..head]
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .map_or(0, |value| value.trim().parse::<usize>().expect("a length"));
+                    wanted = Some(head + 4 + length);
+                }
+            }
+            // A client that stops reading early closes the connection; the request is kept either way.
+            let _ = stream.write_all(&answer);
+            String::from_utf8_lossy(&received).into_owned()
+        });
+        (relay, served)
+    }
+
+    #[test]
+    fn a_node_request_takes_only_targets_below_the_relay() {
+        for target in [
+            "/node/configuration/crypto",
+            "/node/status",
+            "/delegates?page=1&limit=100",
+            "/wallets/dYjwUwXfF71ueVynCw9wBeYDvhm9mYZFXW/transactions?page=1&limit=25&orderBy=timestamp%3Adesc&transform=true",
+            "/transactions",
+        ] {
+            assert_eq!(
+                node_address(DEVNET_RELAY, target).map(String::from),
+                Ok(format!("{DEVNET_RELAY}{target}")),
+                "{target}"
+            );
+        }
+        for target in [
+            "",
+            "node/status",
+            "/../x",
+            "/a/../../x",
+            "/%2e%2e/x",
+            "/%2E%2E/x",
+            "/a%2Fb",
+            "/a%2fb",
+            "/a%5Cb",
+            "/a%5cb",
+            "/./x",
+            "/a#b",
+            "/a b",
+            "/a\\b",
+            "/a@b",
+            "/a:b",
+            "//127.0.0.2:6003/x",
+            "/a\r\nHost: x",
+            "/\u{0130}",
+        ] {
+            assert!(node_address(DEVNET_RELAY, target).is_err(), "{target:?}");
+        }
+    }
+
+    #[test]
+    fn a_node_request_carries_only_the_sdk_headers() {
+        let headers = node_headers(&[
+            ("Accept".into(), "application/json".into()),
+            ("content-type".into(), "application/json".into()),
+        ])
+        .expect("the SDK's headers");
+        assert_eq!(headers.len(), 2);
+        assert_eq!(headers["accept"], "application/json");
+        assert_eq!(headers["content-type"], "application/json");
+        let refused: [Vec<(String, String)>; 6] = [
+            vec![("Host".into(), "example.com".into())],
+            vec![("Proxy-Authorization".into(), "Basic eDp5".into())],
+            vec![("Cookie".into(), "a=b".into())],
+            vec![("Authorization".into(), "Bearer x".into())],
+            vec![("accept".into(), "a".into()), ("Accept".into(), "b".into())],
+            vec![("accept".into(), "a\r\nHost: x".into())],
+        ];
+        for headers in refused {
+            assert!(node_headers(&headers).is_err(), "{headers:?}");
+        }
+    }
+
+    #[test]
+    fn a_node_request_with_another_field_is_refused() {
+        let base = serde_json::json!({
+            "method": "GET",
+            "target": "/node/status",
+            "headers": [["accept", "application/json"]]
+        });
+        assert!(serde_json::from_value::<NodeRequest>(base.clone()).is_ok());
+        for (field, value) in [
+            ("proxy", serde_json::json!({ "all": "http://127.0.0.1:9" })),
+            ("url", serde_json::json!("http://127.0.0.1:9/")),
+            ("maxRedirections", serde_json::json!(3)),
+            ("connectTimeout", serde_json::json!(1)),
+        ] {
+            let mut request = base.clone();
+            request[field] = value;
+            assert!(
+                serde_json::from_value::<NodeRequest>(request).is_err(),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_node_request_is_refused_before_any_connection() {
+        // Each case is refused before the client connects: the message names what is refused, and
+        // is never the failed send's.
+        let relay = "http://127.0.0.1:9/api";
+        let cases = [
+            (
+                node_request_to("PUT", "/transactions", Some("{}")),
+                "method",
+            ),
+            (node_request_to("get", "/node/status", None), "method"),
+            (node_request_to("GET", "/node/status", Some("{}")), "method"),
+            (node_request_to("GET", "/../x", None), "target"),
+            (
+                NodeRequest {
+                    headers: vec![("Host".into(), "example.com".into())],
+                    ..node_request_to("GET", "/node/status", None)
+                },
+                "header",
+            ),
+            (
+                node_request_to(
+                    "POST",
+                    "/transactions",
+                    Some(&"x".repeat(MAX_NODE_BODY_BYTES + 1)),
+                ),
+                "body",
+            ),
+        ];
+        for (request, what) in cases {
+            let refused =
+                tauri::async_runtime::block_on(send_node_request(relay, request)).expect_err(what);
+            assert!(refused.contains(what), "{what}: {refused}");
+            assert!(
+                !refused.starts_with("The node request failed"),
+                "{what}: {refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_node_request_reaches_the_relay_and_its_answer_comes_back() {
+        let (relay, served) = relay_answering(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Block-Height: 7\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"data\":{}}".to_vec(),
+        );
+        let request = NodeRequest {
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            ..node_request_to("POST", "/transactions", Some("{\"transactions\":[]}"))
+        };
+        let answer =
+            tauri::async_runtime::block_on(send_node_request(&relay, request)).expect("the answer");
+        assert_eq!(answer.status, 200);
+        assert!(answer
+            .headers
+            .contains(&("x-block-height".to_string(), "7".to_string())));
+        assert_eq!(answer.body, b"{\"data\":{}}");
+        let received = served.join().expect("the relay");
+        // The request line in origin form, as a client that uses no proxy writes it.
+        assert!(
+            received.starts_with("POST /api/transactions HTTP/1.1\r\n"),
+            "{received}"
+        );
+        assert!(
+            received
+                .to_ascii_lowercase()
+                .contains("\r\ncontent-type: application/json\r\n"),
+            "{received}"
+        );
+        assert!(
+            received.ends_with("\r\n\r\n{\"transactions\":[]}"),
+            "{received}"
+        );
+    }
+
+    #[test]
+    fn a_redirect_comes_back_as_the_answer_and_is_not_followed() {
+        // Following the redirect would mean a connection to 127.0.0.1:9.
+        let (relay, served) = relay_answering(
+            b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        );
+        let answer = tauri::async_runtime::block_on(send_node_request(
+            &relay,
+            node_request_to("GET", "/node/status", None),
+        ))
+        .expect("the redirect itself");
+        assert_eq!(answer.status, 302);
+        assert!(answer.headers.contains(&(
+            "location".to_string(),
+            "http://127.0.0.1:9/elsewhere".to_string()
+        )));
+        served.join().expect("the relay");
+    }
+
+    #[test]
+    fn an_answer_larger_than_the_limit_is_refused() {
+        let mut answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            MAX_NODE_BODY_BYTES + 1
+        )
+        .into_bytes();
+        answer.resize(answer.len() + MAX_NODE_BODY_BYTES + 1, b'0');
+        let (relay, served) = relay_answering(answer);
+        let refused = tauri::async_runtime::block_on(send_node_request(
+            &relay,
+            node_request_to("GET", "/node/status", None),
+        ))
+        .expect_err("an answer over the limit");
+        assert_eq!(refused, "The node's answer is larger than 8 MiB.");
+        served.join().expect("the relay");
     }
 }
