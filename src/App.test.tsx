@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Keys, Link, Mnemonic, NetworkMismatch, NodeUnavailable, Refused, type Network, type WatchEvent } from "@iceroot-network/sdk";
+import { Keys, Link, Mnemonic, NetworkMismatch, NodeUnavailable, type Network, type WatchEvent } from "@iceroot-network/sdk";
 import { armor, encrypt } from "@iceroot-network/sdk/keystore";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
 import App, { DESCRIPTION_GAP_PX } from "./App";
@@ -230,17 +230,17 @@ test("a failed read on a live connection shows Not connected without a Retry", a
 });
 
 test("a failed read on a live connection that is not the node's keeps its own sentence and says the wallet keeps trying, without a Retry", async () => {
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  const refresh = vi.spyOn(net, "refresh").mockRejectedValue(new Refused("the node refused the request (HTTP 422)", { status: 422 }));
-  try {
-    render(<App />);
-    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-    // The failure's sentence has no final period, so the banner adds one before its own.
-    const banner = (await screen.findByText(/^Could not read the (wallets|network): the node refused the request \(HTTP 422\)\. The wallet keeps trying\.$/)).closest<HTMLElement>("[role=alert]")!;
-    expect(within(banner).queryByRole("button")).toBeNull();
-    expect(screen.queryByText("Not connected")).toBeNull();
-    expect(mocks.open).toHaveBeenCalledTimes(1);
-  } finally { refresh.mockRestore(); }
+  // The node refuses the watched wallet's account as its API refuses a wallet id it cannot read.
+  const [address] = recordedAddresses();
+  const { net: refusing } = await recordedNetwork({ unprocessable: `/wallets/${address}` });
+  mocks.open.mockResolvedValue({ net: refusing, nethash: refusing.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  // The failure's sentence has no final period, so the banner adds one before its own.
+  const banner = (await screen.findByText("Could not read the wallets: the node refused the request with HTTP 422. The wallet keeps trying.")).closest<HTMLElement>("[role=alert]")!;
+  expect(within(banner).queryByRole("button")).toBeNull();
+  expect(screen.queryByText("Not connected")).toBeNull();
+  expect(mocks.open).toHaveBeenCalledTimes(1);
 });
 
 test("a connect that fails for another reason keeps its own sentence and says the wallet keeps trying, without a Retry, and is tried again", async () => {

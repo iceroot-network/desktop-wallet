@@ -75,6 +75,19 @@ function freshAccount(address: string): Response {
   return new Response(JSON.stringify({ data: { address, balance: "0", nonce: "0", attributes: {}, votingFor: {} } }), { status: 200, headers: json });
 }
 
+/** An answer one byte larger than the most the SDK reads of an answer, 8 MiB. */
+function oversizedAnswer(): Response {
+  return new Response(new Uint8Array(8 * 1024 * 1024 + 1), { status: 200, headers: json });
+}
+
+/**
+ * The node's refusal of a wallet id it cannot read, such as one of an address's length that is not
+ * an address of the network: HTTP 422 with its API's error body.
+ */
+function unprocessableAnswer(): Response {
+  return new Response(JSON.stringify({ statusCode: 422, error: "Unprocessable Entity", message: "Wallet not valid" }), { status: 422, headers: json });
+}
+
 /** How the replayed node differs from the recording. */
 export type ReplayOptions = {
   /** How it answers a submission. */
@@ -84,6 +97,10 @@ export type ReplayOptions = {
    * `recordedCryptoConfiguration()`, such as one with a milestone after the recorded height.
    */
   readonly configuration?: Record<string, unknown>;
+  /** A target, such as `/wallets/{address}`, it answers with a body larger than 8 MiB. */
+  readonly oversized?: string;
+  /** A wallet lookup, `/wallets/{id}`, it refuses as its API refuses a wallet id it cannot read. */
+  readonly unprocessable?: string;
 };
 
 /**
@@ -108,6 +125,8 @@ export function replayTransport(options: ReplayOptions = {}) {
     if (method === "GET" && target === "/node/configuration/crypto" && options.configuration) {
       return new Response(JSON.stringify({ data: options.configuration }), { status: 200, headers: json });
     }
+    if (method === "GET" && target === options.oversized) return oversizedAnswer();
+    if (method === "GET" && target === options.unprocessable) return unprocessableAnswer();
     const lookup = /^\/transactions\/([0-9a-f]{64})(\?|$)/.exec(target);
     if (method === "GET" && lookup && accepted.has(lookup[1])) return confirmedAnswer(lookup[1]);
     const answer = answers.get(`${method} ${target}`);
