@@ -26,6 +26,8 @@
 // preset leaves earlier keystores openable. The app releases every handle when the holder locks the
 // wallets, switches profile, closes the window or deletes a wallet, and after the device's auto-lock
 // period without input (autoLock.ts, lifecycle.ts, and `deleteWalletsNow` in App.tsx).
+// The SDK advises releasing a key as soon as the operation is done; this wallet keeps a wallet's
+// key open for the session by design, until one of the events above.
 // On the SDK's native plugin the desktop preset applies; moving a keystore to it takes `reencrypt`
 // after an unlock.
 //
@@ -409,7 +411,8 @@ export function anyOpen(): boolean {
 }
 
 /**
- * The canonical form of an address of this network, for a watch-only wallet or a contact.
+ * The canonical form of an address of this network, for a watch-only wallet or a contact: what
+ * the SDK's `net.keys.watch` does, without needing a connection.
  * Throws with a sentence for text that is not an address of the connected network.
  */
 export function watchAddress(source: ProfileSource, text: string): string {

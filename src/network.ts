@@ -179,7 +179,8 @@ export function errorText(error: unknown, fallback: string): string {
       case "Timeout":
       case "BadResponse":
         // BadResponse includes an answer the SDK refuses to read: larger than 8 MiB, about another
-        // record than the one asked for, or a chain configuration it does not load.
+        // record than the one asked for, or a chain configuration it does not load. On the desktop
+        // `node_request` refuses an answer over 8 MiB first, and the SDK reports NodeUnavailable.
         return "The network is unavailable. Try again in a moment.";
       case "RateLimited": {
         // The SDK honours a relay's Retry-After for at most a minute and then asks the next relay;

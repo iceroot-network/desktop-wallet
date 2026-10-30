@@ -4,8 +4,10 @@
 //   1. Details: `prepareTransfer`, `prepareVote`, `prepareRegistration` or `prepareResignation`
 //      build a draft. No key is needed: the sender is its public key (or its address, once the
 //      account has sent a transaction). The builder reads the sender's nonce and the fee floor from
-//      the node and checks the draft against every rule of the next block, so nothing here is a
-//      constant.
+//      the node and checks the draft against the transaction rules of the next block's milestone
+//      and its fee floor. The node applies the state rules when the transaction arrives (balance,
+//      the nonce against pooled transactions, a name already taken, the resignation rules). Nothing
+//      here is a constant.
 //   2. Review: the screen shows exactly the draft (`draft.summary.lines`, `draft.fee` with
 //      `feeNote`, `draft.summary.total`); nothing is signed yet.
 //   3. Result: the key is opened only now; the reviewed draft is signed, submitted and followed
@@ -125,7 +127,8 @@ export function prepareVote(net: Network, from: Sender, entries: readonly VoteEn
 
 /**
  * The Details step of a validator registration. The registration surcharge is part of
- * `draft.fee`, and the builder refuses a name the network does not accept (`InvalidName`).
+ * `draft.fee`. The builder refuses a name of a form the network does not accept (`InvalidName`);
+ * whether the name is still free is the node's check.
  */
 export function prepareRegistration(net: Network, from: Sender, name: string): Promise<Draft> {
   return net.build.registerValidator({ from, name: name.trim() });
