@@ -92,12 +92,19 @@ test("words a relay's limits in the wallet's own sentences, never in the node's 
   expect(refused).toBeInstanceOf(Refused);
   expect(refused.details).toEqual({ status: 422, message: "Wallet not valid" });
   expect(errorText(refused, "Could not read the account")).toBe("Could not read the account: the node refused the request with HTTP 422");
+  // A server error from the only relay is the node failing, not a refusal of the request.
+  const failed = await replayedError({ serverError: LOOKUP });
+  expect(failed).toBeInstanceOf(Refused);
+  expect(failed.details).toEqual({ status: 500, message: "An internal server error occurred" });
+  expect(errorText(failed, "Could not read the account")).toBe("The network is unavailable. Try again in a moment.");
 });
 
 test("tells a node that does not answer from every other failure", async () => {
   const tooLarge = await replayedError({ oversized: LOOKUP });
   const refused = await replayedError({ unprocessable: LOOKUP });
-  for (const error of [new NodeUnavailable("no relay answered"), new Timeout("the request ran out of time"), tooLarge, new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 30 })]) {
+  // The SDK raises the only relay's server error as `Refused` with the HTTP status.
+  const failed = await replayedError({ serverError: LOOKUP });
+  for (const error of [new NodeUnavailable("no relay answered"), new Timeout("the request ran out of time"), tooLarge, failed, new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 30 })]) {
     expect(isNodeFailure(error)).toBe(true);
   }
   // The app's own save command rejects with its error text as a plain string.

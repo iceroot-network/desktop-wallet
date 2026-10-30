@@ -229,6 +229,22 @@ test("a failed read on a live connection shows Not connected without a Retry", a
   } finally { refresh.mockRestore(); }
 });
 
+test("a read the only relay fails with a server error on a live connection shows Not connected without a Retry", async () => {
+  // The node answers the watched wallet's account with its API's HTTP 500, which the SDK raises as
+  // a refusal with that status.
+  const [address] = recordedAddresses();
+  const { net: failing } = await recordedNetwork({ serverError: `/wallets/${address}` });
+  mocks.open.mockResolvedValue({ net: failing, nethash: failing.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  const banner = (await screen.findByText(NOT_CONNECTED)).closest<HTMLElement>("[role=alert]")!;
+  expect(within(banner).getByText("Not connected")).toBeTruthy();
+  expect(within(banner).queryByRole("button")).toBeNull();
+  expect(screen.queryByText(/HTTP 500/)).toBeNull();
+  await screen.findByRole("button", { name: /^Connection status: ?Reconnecting$/ });
+  expect(mocks.open).toHaveBeenCalledTimes(1);
+});
+
 test("a failed read on a live connection that is not the node's keeps its own sentence and says the wallet keeps trying, without a Retry", async () => {
   // The node refuses the watched wallet's account as its API refuses a wallet id it cannot read.
   const [address] = recordedAddresses();

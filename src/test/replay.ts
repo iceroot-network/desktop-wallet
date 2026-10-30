@@ -88,6 +88,14 @@ function unprocessableAnswer(): Response {
   return new Response(JSON.stringify({ statusCode: 422, error: "Unprocessable Entity", message: "Wallet not valid" }), { status: 422, headers: json });
 }
 
+/**
+ * The node's answer to a request it could not serve: HTTP 500 with its API's error body, whose
+ * message names no cause.
+ */
+function serverErrorAnswer(): Response {
+  return new Response(JSON.stringify({ statusCode: 500, error: "Internal Server Error", message: "An internal server error occurred" }), { status: 500, headers: json });
+}
+
 /** How the replayed node differs from the recording. */
 export type ReplayOptions = {
   /** How it answers a submission. */
@@ -101,6 +109,8 @@ export type ReplayOptions = {
   readonly oversized?: string;
   /** A wallet lookup, `/wallets/{id}`, it refuses as its API refuses a wallet id it cannot read. */
   readonly unprocessable?: string;
+  /** A target, such as `/wallets/{address}`, it answers as its API answers a request it could not serve. */
+  readonly serverError?: string;
 };
 
 /**
@@ -127,6 +137,7 @@ export function replayTransport(options: ReplayOptions = {}) {
     }
     if (method === "GET" && target === options.oversized) return oversizedAnswer();
     if (method === "GET" && target === options.unprocessable) return unprocessableAnswer();
+    if (method === "GET" && target === options.serverError) return serverErrorAnswer();
     const lookup = /^\/transactions\/([0-9a-f]{64})(\?|$)/.exec(target);
     if (method === "GET" && lookup && accepted.has(lookup[1])) return confirmedAnswer(lookup[1]);
     const answer = answers.get(`${method} ${target}`);

@@ -162,7 +162,13 @@ export function changedIdentity(error: unknown): { readonly pinned: string; read
  * connected; any other failure keeps its own sentence, since the node is not what failed.
  */
 export function isNodeFailure(error: unknown): boolean {
-  return error instanceof IceRootError && (error.code === "NodeUnavailable" || error.code === "Timeout" || error.code === "BadResponse" || error.code === "RateLimited");
+  return error instanceof IceRootError && (error.code === "NodeUnavailable" || error.code === "Timeout" || error.code === "BadResponse" || error.code === "RateLimited" || isServerError(error));
+}
+
+/** `Refused` with an HTTP status of 500 or more: the SDK's error when the only relay failed itself. */
+function isServerError(error: IceRootError): boolean {
+  const status = error.details["status"];
+  return error.code === "Refused" && typeof status === "number" && status >= 500;
 }
 
 /**
@@ -174,6 +180,7 @@ export function isNodeFailure(error: unknown): boolean {
  */
 export function errorText(error: unknown, fallback: string): string {
   if (error instanceof IceRootError) {
+    if (isServerError(error)) return "The network is unavailable. Try again in a moment.";
     switch (error.code) {
       case "NodeUnavailable":
       case "Timeout":
