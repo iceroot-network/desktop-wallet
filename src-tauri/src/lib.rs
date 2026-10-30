@@ -14,9 +14,8 @@
 //! headers and the body; the client takes no proxy and follows no redirect.
 //!
 //! Elsewhere: the browser wallet keeps the same kind of metadata in its extension storage and its
-//! identity metadata next to the encrypted vault (browser-wallet.md, step 5); the mobile wallet in
-//! its preferences, with the hosted endpoint's token (mobile-wallet.md, step 1.4). Neither needs
-//! this file or these commands.
+//! identity metadata next to the encrypted vault; the mobile wallet in its preferences, with the
+//! hosted endpoint's token. Neither needs this file or these commands.
 
 use std::{
     collections::HashSet,
@@ -44,7 +43,8 @@ const KEYSTORE_DIR_NAME: &str = "keystores";
 /// The SDK keystore's text form: `irks:` and unpadded base64url.
 const KEYSTORE_PREFIX: &str = "irks:";
 /// The longest keystore text accepted, as `MAX_KEYSTORE_CHARS` in `src/keystores.ts` (a test checks
-/// the two agree). The SDK publishes no maximum; `src/keys.test.ts` checks a 24-word keystore fits.
+/// the two agree). The SDK's keystore format allows up to 1,366 characters after the prefix; this
+/// wallet writes only its own keystores, and `src/keys.test.ts` checks that a 24-word one fits.
 const MAX_KEYSTORE_CHARS: usize = 1_024;
 
 struct PersistenceLock(Mutex<()>);
@@ -299,9 +299,9 @@ fn validate_alert_rule(rule: &AlertRule) -> bool {
 
 /// The devnet setting with the allowed relay and, when pinned, a lowercase 64-digit network hash.
 ///
-/// Desktop only: the relay must be `DEVNET_RELAY`, the one the HTTP permission allows. A mobile
-/// wallet checks against its hosted HTTPS endpoint instead (mobile-wallet.md, step 1.4); keeping
-/// this local relay there would lock it to an address a phone cannot reach.
+/// Desktop only: the relay must be `DEVNET_RELAY`, the one `node_request` sends to. A mobile wallet
+/// checks against its hosted HTTPS endpoint instead; keeping this local relay there would lock it
+/// to an address a phone cannot reach.
 fn validate_network(setting: &NetworkSetting) -> bool {
     setting.kind == "devnet"
         && setting.relay == DEVNET_RELAY

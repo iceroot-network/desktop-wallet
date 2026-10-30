@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Core window APIs for the locally bundled IceRoot wallet interface. The SDK's node requests leave from Rust through the app's own node_request command, which sends them only to the local devnet relay (DEVNET_RELAY in src/network.ts and src-tauri/src/lib.rs; src/config.test.ts checks that they agree) and needs no permission here. Desktop only: the browser wallet sends node requests from its page, with the devnet origin in its connect-src (browser-wallet.md, step 2), and the mobile wallet allows its hosted HTTPS devnet endpoint in its own capability file (mobile-wallet.md, step 1.3).",
+  "description": "Core window APIs for the locally bundled IceRoot wallet interface. The SDK's node requests leave from Rust through the app's own node_request command, which sends them only to the local devnet relay (DEVNET_RELAY in src/network.ts and src-tauri/src/lib.rs; src/config.test.ts checks that they agree) and needs no permission here. Desktop only: the browser wallet sends node requests from its page, with the devnet origin in its connect-src, and the mobile wallet allows its hosted HTTPS devnet endpoint in its own capability file.",
   "windows": ["main"],
   "permissions": [
     "core:app:default",
