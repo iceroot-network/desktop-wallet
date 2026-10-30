@@ -218,8 +218,13 @@ export function errorText(error: unknown, fallback: string): string {
       case "UnsupportedPayload":
         return "The stored keystore could not be read. Nothing was opened.";
       default:
-        return `${fallback}: ${error.message}`;
+        return `${fallback}: ${asSentence(error.message)}`;
     }
   }
   return error instanceof Error && error.message ? error.message : `${fallback}.`;
+}
+
+/** `text` ending as a sentence: a full stop added unless it ends with one, a question or an exclamation mark. */
+function asSentence(text: string): string {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
 }

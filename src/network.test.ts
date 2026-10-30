@@ -43,7 +43,7 @@ test("recognises a reset devnet and says what went wrong in a sentence", () => {
   expect(errorText(otherRules, "Could not sign")).toBe("This transaction was prepared under other network rules than the connected network's. Prepare it again.");
   expect(errorText(reset, "Could not connect")).toBe("The devnet was reset: it now has another identity.");
   expect(errorText(new NodeUnavailable("no relay answered"), "Could not connect")).toBe("The network is unavailable. Try again in a moment.");
-  expect(errorText(new IceRootError("InvalidName", "names are 1 to 20 characters"), "Could not register")).toBe("Could not register: names are 1 to 20 characters");
+  expect(errorText(new IceRootError("InvalidName", "names are 1 to 20 characters"), "Could not register")).toBe("Could not register: names are 1 to 20 characters.");
   expect(errorText(new Error("This recovery phrase belongs to another wallet."), "Could not sign")).toBe("This recovery phrase belongs to another wallet.");
   expect(errorText("thrown text", "Could not sign")).toBe("Could not sign.");
 });
@@ -91,7 +91,7 @@ test("words a relay's limits in the wallet's own sentences, never in the node's 
   const refused = await replayedError({ unprocessable: LOOKUP });
   expect(refused).toBeInstanceOf(Refused);
   expect(refused.details).toEqual({ status: 422, message: "Wallet not valid" });
-  expect(errorText(refused, "Could not read the account")).toBe("Could not read the account: the node refused the request with HTTP 422");
+  expect(errorText(refused, "Could not read the account")).toBe("Could not read the account: the node refused the request with HTTP 422.");
   // A server error from the only relay is the node failing, not a refusal of the request.
   const failed = await replayedError({ serverError: LOOKUP });
   expect(failed).toBeInstanceOf(Refused);
