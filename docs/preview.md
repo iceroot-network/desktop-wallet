@@ -31,6 +31,6 @@ This release connects to a devnet through the IceRoot TypeScript SDK. Every figu
 - **Proposal** is shown in the sidebar by default and remains disabled until its page exists. Dev mode also shows the other planned features, Multisig and Peers.
 - **Stalled** means that no new block arrived for three block times while the node still answers. The protocol's own stall, on missing finality, waits for a devnet with finality.
 
-The native HTTP permission reaches only the local devnet relay, `http://127.0.0.1:6003/api`. Another relay, such as a hosted devnet endpoint, is added to the permission in `src-tauri/capabilities/main.json` and to the accepted network settings in `src/network.ts`, `src/storage.ts` and `src-tauri/src/lib.rs`. The WebAssembly content security policy needs a check on the oldest supported macOS WebKit before a native release.
+Node requests leave from Rust through the app's `node_request` command, which reaches only the local devnet relay, `http://127.0.0.1:6003/api`. Another relay, such as a hosted devnet endpoint, is added to the accepted network settings in `src/network.ts`, `src/storage.ts` and `src-tauri/src/lib.rs`, where `node_request` takes its relay. The WebAssembly content security policy needs a check on the oldest supported macOS WebKit before a native release.
 
 [Back to the desktop wallet](../README.md)

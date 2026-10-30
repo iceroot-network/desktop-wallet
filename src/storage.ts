@@ -213,7 +213,7 @@ function validSelection(selectedWalletId: unknown, wallets: WalletReference[]): 
  * relay below and, once pinned, `nethash` as 64 lowercase hex digits. Any other value, a word
  * included, is refused and never replaced (rules.md, rule 14).
  *
- * Desktop only: the relay must be `DEVNET_RELAY`, the one the Tauri HTTP permission allows
+ * Desktop only: the relay must be `DEVNET_RELAY`, the one `node_request` sends to
  * (network.ts; `validate_network` in `src-tauri/src/lib.rs` checks it again). A mobile wallet
  * checks against its hosted HTTPS endpoint instead; keeping this check there would lock it to a
  * local relay a phone cannot reach.

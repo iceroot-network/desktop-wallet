@@ -147,7 +147,7 @@ test("refuses a network stored as a word as it reads and as it saves, and leaves
   }
 });
 
-test("accepts only the relay the native HTTP permission allows", async () => {
+test("accepts only the relay node_request sends to", async () => {
   const state = profileWith([]);
   state.userProfiles[0].network = { kind: "devnet", relay: "http://203.0.113.1:6003/api" };
   await expect(saveAppState(state)).rejects.toThrow("Invalid user profile");
