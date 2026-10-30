@@ -170,6 +170,22 @@ test("a vote's result left while a failed read waits for the identity check read
   }
 });
 
+test("the validators are read once per visit: a vote chosen and cancelled reads them no more", async () => {
+  // A read lists the validators through the page's network, as `readSnapshot` does, and the
+  // recorded list is one page: the replay's listing requests count the reads.
+  const { net: shown, requests } = await recordedNetwork();
+  snapshot.read.mockImplementation(async (given: Network) => VoteSnapshot.fromValidators(given.chain, given.height, (await given.validators.list({ page: 1, limit: 100 })).items));
+  const account = openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  const wallet: WalletReference = { id: "wallet", name: "Wallet", kind: "phrase", address: account.address, publicKey: account.publicKey, index: 0, createdAt: "2026-01-01" };
+  const data = await loadWalletData(net, [wallet]);
+  render(<WalletVoting net={shown} data={data} profileId="profile" selectedWalletId="wallet" onSelectWallet={() => {}} selected={wallet} onChanged={async () => {}} onSelection={async () => {}} />);
+  await chooseVote();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await vi.waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Read validators again" }).disabled).toBe(false));
+  // The read on arrival only, counted at the replay and at the read itself.
+  expect([requests.filter(request => request.startsWith("GET /delegates?")).length, snapshot.read.mock.calls.length]).toEqual([1, 1]);
+});
+
 test("a vote open for one wallet closes once another wallet is selected, and its choices start over for each wallet", async () => {
   const { select } = await setupTwo();
   fireEvent.click(await screen.findByRole("button", { name: "Choose a vote" }));

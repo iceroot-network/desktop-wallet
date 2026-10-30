@@ -132,7 +132,7 @@ function VotingBody(props: VotingProps & { operation: Operation | null; onOperat
     await props.onChanged();
   }
 
-  if (operation && selected) return <TransactionFlow title={OPERATION_TITLES[operation]} net={net} profileId={props.profileId} wallet={selected} build={build} review={review} onConfirmed={confirmed} onExit={() => { onOperation(null); read(); }}>
+  if (operation && selected) return <TransactionFlow title={OPERATION_TITLES[operation]} net={net} profileId={props.profileId} wallet={selected} build={build} review={review} onConfirmed={confirmed} onExit={() => onOperation(null)}>
     {operation === "vote" && <>
       <fieldset className="vote-modes"><legend>How should the wallet choose?</legend>
         {snapshot?.source === "relay-approximate" && <p className="flow-note">This node reports lifetime production only, and no declarations or payouts. So Diversity spreads by rank band alone, Reliability uses lifetime production, and Maximum Rewards and Support Newcomers top up from Diversity.</p>}
