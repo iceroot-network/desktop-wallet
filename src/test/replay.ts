@@ -20,10 +20,12 @@ const recorded = recording as Recording;
 export const RELAY = "http://127.0.0.1:6003/api";
 
 /**
- * How the replayed node answers a submission: as it accepted one, or as it refused a taken nonce.
- * An accepted transaction is then found in a block at once (see `confirmedAnswer`).
+ * How the replayed node answers a submission: as it accepted one, as it refused a taken nonce, or
+ * as the chain's pool refuses a vote naming a validator whose node it has not seen running
+ * (`offline`, see `offlineRefusal`). An accepted transaction is then found in a block at once (see
+ * `confirmedAnswer`).
  */
-export type SubmitAnswer = "accepted" | "nonce";
+export type SubmitAnswer = "accepted" | "nonce" | "offline";
 
 /** The ids of the transactions of a submission request, in order. */
 function submittedIds(request: string): string[] {
@@ -34,6 +36,7 @@ function submittedIds(request: string): string[] {
 /**
  * The recorded answer to a submission like `kind`, with the recorded transaction's id replaced by
  * the id of the transaction just submitted: a node answers with the ids it accepted or refused.
+ * `offline` takes the recorded refusal and gives it the chain's message (`offlineRefusal`).
  */
 function submissionAnswer(kind: SubmitAnswer, request: string): Response {
   const template = recorded.submissions.find(submission => {
@@ -43,7 +46,26 @@ function submissionAnswer(kind: SubmitAnswer, request: string): Response {
   if (!template) throw new Error(`the recording has no ${kind} submission`);
   const [oldId] = submittedIds(template.request);
   const [newId] = submittedIds(request);
-  return new Response(template.body.replaceAll(oldId, newId), { status: template.status, headers: template.headers });
+  const body = template.body.replaceAll(oldId, newId);
+  return new Response(kind === "offline" ? offlineRefusal(body, request) : body, { status: template.status, headers: template.headers });
+}
+
+/**
+ * The recorded refusal `body`, which names the submitted id, with the message the chain's pool
+ * gives under the same type, `ERR_APPLY`, to a vote naming a validator whose node it has not seen
+ * running: "<transaction> cannot be applied: <name> is not operating a node on the network", the
+ * transaction written as "<sender>#<nonce> <last 8 hex digits of its id> Vote v<version>" and the
+ * name being the vote's first.
+ */
+function offlineRefusal(body: string, request: string): string {
+  type Submitted = { id: string; senderId: string; nonce: string; version: number; asset?: { votes?: Record<string, number> } };
+  const [transaction] = (JSON.parse(request) as { transactions: Submitted[] }).transactions;
+  const [name] = Object.keys(transaction.asset?.votes ?? {});
+  if (!name) throw new Error("the chain refuses this way only a vote that names a validator");
+  const answer = JSON.parse(body) as { errors: Record<string, { type: string; message: string }> };
+  const refusal = answer.errors[transaction.id];
+  refusal.message = `${transaction.senderId}#${transaction.nonce} ${transaction.id.slice(-8)} Vote v${transaction.version} cannot be applied: ${name} is not operating a node on the network`;
+  return JSON.stringify(answer);
 }
 
 const json = { "content-type": "application/json; charset=utf-8" };

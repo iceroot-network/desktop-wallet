@@ -284,9 +284,15 @@ export function isStaleNonce(result: SendResult): boolean {
   return result.state === "rejected" && result.reason === "nonce";
 }
 
-/** Whether the node refused a vote naming a validator whose node it has not seen running. */
+/**
+ * Whether the node refused a vote or a revoke because it has not seen a validator's node running.
+ * The chain's pool answers `ERR_APPLY` with "<transaction> cannot be applied: <name> is not
+ * operating a node on the network", which the SDK reads as reason `invalid`; `ERR_OFFLINE` is the
+ * code the protocol reference names for it (docs/protocol.md).
+ */
 export function isOfflineValidator(result: SendResult): boolean {
-  return result.state === "rejected" && result.nodeCode === "ERR_OFFLINE";
+  if (result.state !== "rejected") return false;
+  return result.nodeCode === "ERR_OFFLINE" || (result.nodeCode === "ERR_APPLY" && result.message.endsWith(" is not operating a node on the network"));
 }
 
 /**

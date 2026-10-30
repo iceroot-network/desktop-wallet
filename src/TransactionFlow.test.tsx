@@ -351,3 +351,17 @@ test("a refusal for a validator not seen running is worded for the operation tha
     expect(screen.getAllByText(/stopped running|not seen this validator running/)).toHaveLength(1);
   }
 });
+
+test("the chain's own refusal of a vote for a validator it has not seen running gets the vote's sentence too", async () => {
+  // The replayed node refuses the vote as the chain's pool does: ERR_APPLY with "<transaction> cannot
+  // be applied: genesis_1 is not operating a node on the network", not ERR_OFFLINE.
+  const { net, wallet, requests } = await setup("offline");
+  const build = (from: Sender) => prepareVote(net, from, [{ validator: "genesis_1", basisPoints: 10_000 }]);
+  render(<TransactionFlow title="Vote" net={net} profileId="profile" wallet={wallet} build={build} onConfirmed={() => {}} onExit={() => {}}>Vote</TransactionFlow>);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
+  await screen.findByText(/^A validator named in this vote stopped running/);
+  // The node's own words show above it.
+  expect(screen.getByText(/^The network refused the transaction \(invalid\)\. The node said: ERR_APPLY, ".* is not operating a node on the network"$/)).toBeTruthy();
+  expect(submissions(requests)).toBe(1);
+});

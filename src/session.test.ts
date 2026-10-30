@@ -238,6 +238,18 @@ test("reads a refusal with ERR_OFFLINE as a validator not seen running, and word
   expect(offlineText({ kind: "transfer", to: [] })).toBeNull();
 });
 
+test("reads the chain's refusal of a vote for a validator it has not seen running as that refusal, and no other ERR_APPLY", async () => {
+  // The chain's pool refuses it with ERR_APPLY and its own text, which the SDK reads as `invalid`.
+  const { net: refusing } = await recordedNetwork({ submit: "offline" });
+  const from = newAccount();
+  const result = await send(refusing, await prepareVote(refusing, from.publicKey, [{ validator: "genesis_1", basisPoints: 10_000 }]), from);
+  expect(result).toMatchObject({ state: "rejected", reason: "invalid", nodeCode: "ERR_APPLY", message: `${from.address}#1 ${result.id.slice(-8)} Vote v3 cannot be applied: genesis_1 is not operating a node on the network` });
+  expect(isOfflineValidator(result)).toBe(true);
+  // A vote refused for another reason under the same code is not that refusal: only the node's words show.
+  const other = { state: "rejected", id: result.id, reason: "invalid", nodeCode: "ERR_APPLY", message: `${from.address}#1 ${result.id.slice(-8)} Vote v3 cannot be applied: Failed to apply transaction, because 'genesis_1' is not a delegate` } as const;
+  expect(isOfflineValidator(other)).toBe(false);
+});
+
 test("tells dropped, not yet included and failed waits apart", async () => {
   // Waits the replay cannot give quickly (a transaction missing for three blocks, a minute
   // without a block) are answered here in the form the SDK returns them.
