@@ -240,8 +240,8 @@ export type FollowedWallets = {
  * error the handler gets a sentence and the error itself, which tells a node that did not answer
  * from any other failure (network.ts, `isNodeFailure`) and from a node that now serves another
  * chain (network.ts, `isNetworkChanged`), and the pages must stop showing the last data: it is no
- * longer current. A failed read is reported even when a newer read started since: the failure
- * leaves the identity unchecked (`identityChecked`) whatever the newer read answered.
+ * longer current. No read starts while one runs: blocks and `refresh` calls during a read are
+ * covered by one more read after it, and such a `refresh` settles with that read.
  *
  * A node that comes back at the height it had, or a devnet reset that starts again lower, reports
  * no block for a while. So after a failed read or poll the chain identity is checked again by
@@ -283,12 +283,24 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
       (error: unknown) => { checking = false; if (!stopped) failed(error, "Could not read the network"); },
     );
   };
-  // A failure is reported as the read fails, not through `reads`, which drops a superseded read's.
+  // A failure is reported as the read fails. No read starts while one runs, so none is superseded.
   const read = () => readWallets(net, refs).catch((error: unknown) => {
     if (!stopped) failed(error, "Could not read the wallets");
     throw error;
   });
-  const reload = () => reads.run(read, answered, () => {});
+  // At most one read in flight and one waiting. A block event or `refresh` during a read asks for
+  // the read after it; every caller settles with the read that covers its call.
+  let running: Promise<void> | null = null;
+  let queued: Promise<void> | null = null;
+  const reload = (): Promise<void> => {
+    if (stopped) return Promise.resolve();
+    if (!running) {
+      running = reads.run(read, answered, () => {}).finally(() => { running = null; });
+      return running;
+    }
+    queued ??= running.then(() => { queued = null; return reload(); });
+    return queued;
+  };
   void reload();
   const unwatch = net.watch({}, (event) => {
     if (event.type === "block") void reload();

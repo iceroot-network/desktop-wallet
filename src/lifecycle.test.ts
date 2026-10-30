@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { Mnemonic, NetworkMismatch, NodeUnavailable, RateLimited, Timeout, connect, profiles, type Network, type ValidatorInfo, type WatchEvent } from "@iceroot-network/sdk";
+import { Mnemonic, NetworkMismatch, NodeUnavailable, RateLimited, Timeout, connect, init, profiles, type Network, type Transport, type ValidatorInfo, type WatchEvent } from "@iceroot-network/sdk";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
 import { checkKeptSelections, connectProfile, followWallets, identityChecked, identitySettled, keepConnecting, keptSelectionWarnings, newestOnly, reconnectDelay, retriesConnect, startInactivityLock } from "./lifecycle";
 import { anyOpen, lockAll, lockCount, openNewWallet } from "./keys";
@@ -173,6 +173,77 @@ test("follows the wallets until stopped", async () => {
   await vi.waitFor(() => expect(received).toHaveLength(1));
   stop();
   expect(received[0].wallets[0].ref.address).toBe(address);
+});
+
+/**
+ * A network connected through the replay whose account answers (`GET /wallets/{address}`) can be
+ * held: from `hold` until `release` each one waits, and `heldAnswers` counts the waiting ones.
+ * `requests` is the replay's list of what the SDK asked for.
+ */
+async function holdingNetwork() {
+  await init();
+  const { transport, requests } = replayTransport();
+  let gate: Promise<void> | undefined;
+  let open = () => {};
+  let held = 0;
+  const holding: Transport = async (input, options) => {
+    const answer = await transport(input, options);
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (gate && /^\/wallets\/[^/?]+$/.test(url.slice(RELAY.length))) {
+      held += 1;
+      await gate;
+      held -= 1;
+    }
+    return answer;
+  };
+  const net = await connect(profiles.devnet({ relays: [RELAY] }), { transport: holding, rateLimit: false });
+  return {
+    net,
+    requests,
+    hold: () => { gate = new Promise(resolve => { open = resolve; }); },
+    release: () => { gate = undefined; open(); },
+    heldAnswers: () => held,
+  };
+}
+
+test("keeps at most one wallet read in flight and one waiting, however many blocks arrive during a read", async () => {
+  const { net: followed, requests, hold, release, heldAnswers } = await holdingNetwork();
+  let report: ((event: WatchEvent) => void) | undefined;
+  vi.spyOn(followed, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  // Twelve wallets: the two accounts the recording holds and ten addresses of one new phrase.
+  const addresses = recordedAddresses();
+  const phrase = Mnemonic.generate();
+  for (let index = 0; addresses.length < 12; index += 1) {
+    const account = followed.keys.fromPhrase(phrase, { index });
+    addresses.push(account.address);
+    account.release();
+  }
+  const onData = vi.fn();
+  const onError = vi.fn();
+  const { refresh, stop } = followWallets(followed, addresses.map((address, index) => ({ id: `w${index}`, name: `W${index}`, address })), { onData, onError });
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
+  // A wallet read asks for the node's status first, so the status requests count the reads.
+  const statusRequests = () => requests.filter(request => request === "GET /node/status").length;
+  const atFirstAnswer = statusRequests();
+  const readsStarted = () => statusRequests() - atFirstAnswer;
+
+  // Twenty blocks arrive while the first of them is read: that read's account answers are held.
+  hold();
+  for (let block = 0; block < 20; block += 1) report!(blockEvent());
+  await vi.waitFor(() => {
+    expect(readsStarted()).toBeGreaterThan(0);
+    expect(heldAnswers()).toBe(12 * readsStarted());
+  });
+  expect(readsStarted()).toBe(1);
+  // A refresh meanwhile starts no read either: it settles with the read after the held one.
+  const refreshed = refresh().then(() => onData.mock.calls.length);
+  expect(readsStarted()).toBe(1);
+  release();
+  expect(await refreshed).toBe(3);
+  expect(readsStarted()).toBe(2);
+  expect(onData.mock.lastCall?.[0].wallets).toHaveLength(12);
+  expect(onError).not.toHaveBeenCalled();
+  stop();
 });
 
 test("reports a failed read with its sentence and the error itself", async () => {
@@ -411,10 +482,10 @@ test("a poll that fails while a read runs makes that read's answer wait for the 
   stop();
 });
 
-test("a read that fails after a newer one answered is reported, and the identity is checked again without waiting for a block", async () => {
+test("a read that fails while the next block's read waits is reported, and the identity is checked again without waiting for a block", async () => {
   vi.useFakeTimers();
   const { net: followed, node, report, configuration, onData, onError, stop } = await followSwitchable();
-  // The read one block starts is held at its first request, and the next block's read answers.
+  // The read one block starts is held at its first request; the next block's read waits for it.
   const refresh = followed.refresh.bind(followed);
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
@@ -422,17 +493,19 @@ test("a read that fails after a newer one answered is reported, and the identity
   report(blockEvent());
   await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(1));
   report(blockEvent());
-  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(2));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(reading).toHaveBeenCalledTimes(1);
 
-  // The node goes away before the held read goes on, so it fails after the newer read answered.
+  // The node goes away before the held read goes on: it fails, and so does the read that waited.
   node.state = "down";
   release();
-  await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
   expect(onError).toHaveBeenLastCalledWith("The network is unavailable. Try again in a moment.", expect.any(NodeUnavailable));
+  expect(reading).toHaveBeenCalledTimes(2);
   expect(identityChecked(followed)).toBe(false);
   node.state = "up";
   await vi.advanceTimersByTimeAsync(2_000);
-  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(3));
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(2));
   expect(configuration).toHaveBeenCalledTimes(1);
   expect(identityChecked(followed)).toBe(true);
   stop();
