@@ -19,9 +19,9 @@
 //
 // Portable: steps 1 to 3 and `newestOnly`, with a browser wallet page's own storage for the pin.
 // Desktop only: step 4 releases the session keys of keys.ts. In the browser wallet the sandbox
-// holds a key for one operation only, and the identity page keeps its own idle lock of the vault
-// (browser-wallet.md, step 5); the mobile wallet releases the native plugin's keys after each
-// signing and when the app goes to the background or locks (mobile-wallet.md, step 5).
+// holds a key for one operation only, and the identity page keeps its own idle lock of the vault;
+// the mobile wallet releases the native plugin's keys after each
+// signing and when the app goes to the background or locks.
 
 import { IceRootError, type Network } from "@iceroot-network/sdk";
 import { anyOpen, lockAll } from "./keys";

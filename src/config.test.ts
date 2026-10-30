@@ -1,8 +1,8 @@
 // Desktop only: the native configuration must agree with network.ts. The relay is written in
 // two places (network.ts, and lib.rs's state check and node_request command), and the WebAssembly
 // module needs its CSP source; a mismatch fails only at run time inside the app, so it is checked
-// here. The browser wallet checks its manifest's CSP instead (browser-wallet.md, step 2), and the
-// mobile wallet its own capability file with the hosted endpoint.
+// here. The browser wallet checks its manifest's CSP instead, and the mobile wallet its own
+// capability file with the hosted endpoint.
 
 import { expect, test } from "vitest";
 import { DEVNET_RELAY } from "./network";
@@ -26,7 +26,7 @@ test("the capability grants nothing of the HTTP plugin: node requests leave thro
 
 test("the capability grants the window and the app, and nothing of the SDK's native plugin", () => {
   // The wallet runs the SDK's WebAssembly entry, which needs no permission of the native plugin.
-  // On the plugin (desktop-wallet.md, steps 1 and 3), a wallet grants `iceroot:default`, which
+  // On the plugin (quickstart/tauri.md), a wallet grants `iceroot:default`, which
   // leaves `keystore_decrypt` out, and adds `iceroot:allow-keystore-decrypt` only with a backup
   // screen that shows the phrase.
   const capability = JSON.parse(capabilityText) as { permissions: (string | { identifier: string })[] };

@@ -15,15 +15,13 @@
 // Porting:
 // - Browser wallet (MV3 extension): the wallet page calls `init` with the URL of the `.wasm` file
 //   it ships and `connect` without a transport, so requests use the page's own `fetch`; the devnet
-//   origin goes into the page's `connect-src` (browser-wallet.md, step 2 "Content Security
-//   Policies", and step 6 "The live devnet wallet" for `openDevnet` with the token in `headers`).
-//   The sandbox and the service worker never connect.
+//   origin goes into the page's `connect-src`. The sandbox and the service worker never connect.
 // - Mobile wallet (Tauri): the same file on the SDK's native plugin, `@iceroot-network/sdk/tauri`,
 //   which sends every request from Rust, so `connect` takes no transport. It connects to the hosted
 //   HTTPS devnet endpoint (devnet.md, "The hosted devnet endpoint"), with its access token in
-//   `headers` (mobile-wallet.md, step 1.4 and step 2); a phone never reaches the local relay here.
-//   `connect` refuses a header that HTTP does not allow with `InvalidArgument`, naming the header
-//   and never its value: trim the pasted token and check it when the holder saves the settings.
+//   `headers`; a phone never reaches the local relay here. `connect` refuses a header that HTTP
+//   does not allow with `InvalidArgument`, naming the header and never its value: trim the pasted
+//   token and check it when the holder saves the settings.
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { init, connect, profiles, IceRootError, type Network, type ProfileSource } from "@iceroot-network/sdk";
@@ -198,7 +196,7 @@ export function errorText(error: unknown, fallback: string): string {
         return "The devnet was reset: it now has another identity.";
       case "WrongPasswordOrCorrupt":
         // Also a changed keystore: the SDK cannot tell the two apart, by design, and its guide says
-        // to say "Wrong password" and nothing more (desktop-wallet.md, step 3).
+        // to say "Wrong password" and nothing more (keystore.md, its table of refusals).
         return "Wrong password.";
       case "ParamsOutOfRange":
         return "This keystore asks for more memory or work than this wallet allows, so it was not opened.";

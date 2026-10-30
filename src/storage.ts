@@ -9,10 +9,10 @@
 // holds no secret.
 //
 // Porting: the browser wallet keeps its settings in its own extension storage, and its identity
-// metadata (scheme, account, index, public key) next to its encrypted vault (browser-wallet.md,
-// step 5); the mobile wallet keeps them in its preferences, with the hosted endpoint's token
-// (mobile-wallet.md, step 1.4). Each keeps the same kind of references and the pinned identity,
-// and a key only in the SDK's keystore format once it adopts it (keystore.md).
+// metadata (scheme, account, index, public key) next to its encrypted vault; the mobile wallet
+// keeps them in its preferences, with the hosted endpoint's token.
+// Each keeps the same kind of references and the pinned identity, and a key only in the SDK's
+// keystore format once it adopts it (keystore.md).
 
 import { defaultNetwork, type NetworkSetting } from "./network";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -215,8 +215,8 @@ function validSelection(selectedWalletId: unknown, wallets: WalletReference[]): 
  *
  * Desktop only: the relay must be `DEVNET_RELAY`, the one the Tauri HTTP permission allows
  * (network.ts; `validate_network` in `src-tauri/src/lib.rs` checks it again). A mobile wallet
- * checks against its hosted HTTPS endpoint instead (mobile-wallet.md, step 1.4); keeping this
- * check there would lock it to a local relay a phone cannot reach.
+ * checks against its hosted HTTPS endpoint instead; keeping this check there would lock it to a
+ * local relay a phone cannot reach.
  */
 function validNetwork(value: unknown): boolean {
   if (!isRecord(value) || !exactKeys(value, ["kind", "relay", ...(Object.hasOwn(value, "nethash") ? ["nethash"] : [])])) return false;

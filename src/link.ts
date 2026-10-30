@@ -23,10 +23,10 @@
 // Porting:
 // - Browser wallet (MV3 extension): the same calls. `checkLink` runs on the identity page with the
 //   selected identity's saved address and public key before the approval screen; `signLink` runs in
-//   the sandbox with a key derived for that one call and released after it (browser-wallet.md,
-//   step 4, `withAccount`). The message comes from a paste or a file on the identity page, as
-//   here, never from a website's provider request: the provider's `signMessage` stays plain text
-//   and the SDK refuses link text there. `IceRootSdk.Link` is the same object in classic scripts.
+//   the sandbox with a key derived for that one call and released after it. The message comes from
+//   a paste or a file on the identity page, as here, never from a website's provider request: the
+//   provider's `signMessage` stays plain text and the SDK refuses link text there.
+//   `IceRootSdk.Link` is the same object in classic scripts.
 // - Mobile wallet (Tauri): the same flow in one context, as here. `checkLink` needs no key and
 //   runs on the main entry. The native plugin's entry (`@iceroot-network/sdk/tauri`) has no `Link`
 //   yet, so a key the plugin holds cannot sign a link until the SDK adds it there; until then the

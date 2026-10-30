@@ -4,11 +4,11 @@
 // A node failure throws: the pages show an error, never sample or cached data as if it were
 // current. Amounts stay `bigint` base units until `formatAmount` turns them into text.
 //
-// Porting: the same calls serve the browser wallet's page (`wallet.js`, browser-wallet.md, step 6)
-// and the mobile wallet's domain layer (mobile-wallet.md, step 2). Only where the list of wallets
-// comes from differs. Take `safeText` as it is here: it escapes what the SDK now escapes in the
-// lines of what is signed (invisible format characters, spaces other than the ASCII space, runs of
-// spaces), which is more than the older copy in the SDK's browser wallet guide.
+// Porting: the same calls serve the browser wallet's page (`wallet.js`)
+// and the mobile wallet's domain layer. Only where the list of wallets comes from differs. Take
+// `safeText` as it is here: it escapes what the SDK now escapes in the lines of what is signed
+// (invisible format characters, spaces other than the ASCII space, runs of spaces), which is more
+// than the older copy in the SDK's browser wallet guide.
 
 import { Address, Amount, balanceOf, type AccountInfo, type Network, type TxRecord, type ValidatorInfo, type ValidatorStatus } from "@iceroot-network/sdk";
 

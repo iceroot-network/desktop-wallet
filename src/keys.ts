@@ -31,16 +31,15 @@
 //
 // Porting:
 // - Browser wallet (MV3 extension): keys exist only in the sandbox page, for one operation:
-//   `deriveAccount`, sign, `release` (browser-wallet.md, step 4 "The sandbox", `withAccount`). The
-//   phrase comes from its encrypted vault, which moves to the SDK's keystore with the web preset
-//   (keystore.md). The wallet page never holds an `Account`, so it needs no session map. Existing
-//   12-word vaults use the `legacy-passphrase` scheme (browser-wallet.md, step 5 "The identity page
-//   and the vault"); the desktop wallet never had such identities and never offers the scheme.
+//   `deriveAccount`, sign, `release`. The phrase comes from its encrypted vault, which moves to the
+//   SDK's keystore with the web preset (keystore.md). The wallet page never holds an `Account`, so
+//   it needs no session map. Existing
+//   12-word vaults use the `legacy-passphrase` scheme; the desktop wallet never had such identities
+//   and never offers the scheme.
 // - Mobile wallet (Tauri): on the SDK's native plugin, the phrase is kept only as a keystore with
 //   the mobile preset, and an account opens with `net.keys.fromKeystore`, checked against the
-//   saved address as `openWallet` checks it (mobile-wallet.md, step 5 "Keys"). The create and
-//   import controls come with the app's architecture review of the plugin as its key vault; until
-//   then only `watchAddress` applies.
+//   saved address as `openWallet` checks it. The create and import controls come with the app's
+//   architecture review of the plugin as its key vault; until then only `watchAddress` applies.
 
 import { Address, Keys, Mnemonic, type Account, type ProfileSource } from "@iceroot-network/sdk";
 import { armor, decrypt, encrypt, inspect, MAX_PASSWORD_BYTES, PRESETS, type KeystoreParams } from "@iceroot-network/sdk/keystore";
