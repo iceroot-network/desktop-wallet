@@ -3,12 +3,12 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
 import { usePhraseOffer } from "./phraseOffer";
 import type { WalletReference } from "./storage";
+import { KEYSTORE } from "./test/keystore";
 
 // Keystore reads are replaced, so each test decides what each wallet's read answers, and when.
 const stores = vi.hoisted(() => ({ load: vi.fn(), persist: true }));
 vi.mock("./keystores", async original => ({ ...await original<typeof import("./keystores")>(), loadKeystore: stores.load, keystoresPersist: () => stores.persist }));
 
-const KEYSTORE = "irks:c2VhbGVkLXBocmFzZS10ZXh0";
 const created = "2026-01-01";
 const main: WalletReference = { id: "main", name: "Main", kind: "phrase", address: "addr-main", index: 0, createdAt: created };
 const mainNested: WalletReference = { id: "main-1", name: "Main 1", kind: "phrase", address: "addr-main-1", index: 1, firstAddress: "addr-main", createdAt: created };
