@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { Address, Chain, Draft, Mnemonic, NetworkMismatch, Timeout, profiles, type Account, type Network, type TxWaitResult } from "@iceroot-network/sdk";
+import { Address, Chain, Draft, Mnemonic, NetworkMismatch, NodeUnavailable, Timeout, profiles, type Account, type IceRootError, type Network, type TxWaitResult } from "@iceroot-network/sdk";
 import { errorText } from "./network";
 import { feeNote, isOfflineValidator, isStaleNonce, memoBytes, offlineText, prepareTransfer, prepareVote, restoreSigned, resultText, reviewDraft, send, senderOf, signDraft, submitSigned, transferLimits } from "./session";
 import { RELAY, recordedCryptoConfiguration, recordedNetwork, recordedAddresses } from "./test/replay";
@@ -12,11 +12,16 @@ afterEach(() => { account?.release(); vi.restoreAllMocks(); });
 /** A new account: the replayed node has never seen it, so its nonce is 0 and its first draft carries 1. */
 const newAccount = () => (account = net.keys.fromPhrase(Mnemonic.generate()));
 
-/** The wait for a block, which polls the node: answered here as the devnet answered it. */
-function waitAnswers(result: Partial<TxWaitResult> | Error) {
+/**
+ * The wait for a block, which polls the node, answered here for the id it waits for in the SDK's
+ * own shapes: a dropped result with its id, a confirmed one with its record and confirmations, or
+ * one of the SDK's errors, which the wait throws.
+ */
+function waitAnswers(answer: (id: string) => TxWaitResult | IceRootError) {
   return vi.spyOn(net.transactions, "wait").mockImplementation(async id => {
+    const result = answer(id);
     if (result instanceof Error) throw result;
-    return { id, confirmations: 1n, ...result } as TxWaitResult;
+    return result;
   });
 }
 
@@ -238,17 +243,23 @@ test("tells dropped, not yet included and failed waits apart", async () => {
   // without a block) are answered here in the form the SDK returns them.
   const from = newAccount();
   const draft = await prepareVote(net, from.publicKey, []);
-  waitAnswers({ state: "dropped" } as Partial<TxWaitResult>);
+  waitAnswers(id => ({ state: "dropped", id }));
   const dropped = await send(net, draft, from);
   expect(dropped.state).toBe("dropped");
   // The relay's report, not a fact of the chain: the history comes first.
   expect(resultText(net, dropped)).toBe("The network reports the transaction dropped: it is in no block and no longer waiting. Check the history, then review it again to send it.");
   vi.restoreAllMocks();
-  waitAnswers(new Timeout("still pending"));
+  // The SDK's wait gives up after 60 seconds or ten blocks, whichever is longer (80 seconds on
+  // this devnet), while the transaction still waits in the pool.
+  waitAnswers(id => new Timeout(`transaction ${id} was not confirmed within 80000 ms`, { id, state: "pending" }));
   const later = await send(net, draft, from);
   expect(later.state).toBe("not-yet");
   expect(resultText(net, later)).toContain("Check the history later");
   vi.restoreAllMocks();
-  waitAnswers(new Error("disconnected"));
+  // A poll that no relay answers, as the SDK reports it.
+  waitAnswers(id => {
+    const url = `${RELAY}/transactions/${id}?transform=true`;
+    return new NodeUnavailable(`GET ${url} failed: disconnected`, { url });
+  });
   await expect(send(net, draft, from)).rejects.toThrow("disconnected");
 });
