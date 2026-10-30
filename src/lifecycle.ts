@@ -187,10 +187,10 @@ export function identitySettled(net: Network): Promise<void> {
  * configuration again, which refuses a node that now serves another chain with `NetworkMismatch`
  * (network.ts, `changedIdentity`). Reads with no failure before them ask nothing more.
  */
-export async function readWallets(net: Network, refs: readonly WalletRef[]): Promise<WalletData> {
+export async function readWallets(net: Network, refs: readonly WalletRef[], options: { readonly afterWatch?: boolean } = {}): Promise<WalletData> {
   let data: WalletData;
   try {
-    data = await loadWalletData(net, refs);
+    data = await loadWalletData(net, refs, options);
   } catch (error) {
     countFailure(net, error);
     throw error;
@@ -284,32 +284,36 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
     );
   };
   // A failure is reported as the read fails. No read starts while one runs, so none is superseded.
-  const read = () => readWallets(net, refs).catch((error: unknown) => {
+  const read = (afterWatch: boolean) => readWallets(net, refs, { afterWatch }).catch((error: unknown) => {
     if (!stopped) failed(error, "Could not read the wallets");
     throw error;
   });
   // At most one read in flight and one waiting. A block event or `refresh` during a read asks for
-  // the read after it; every caller settles with the read that covers its call.
+  // the read after it; every caller settles with the read that covers its call. A read for block
+  // events only takes the height the watch's poll has just read (walletData.ts, `loadWalletData`);
+  // one that also covers a `refresh` or a check asks the node.
   let running: Promise<void> | null = null;
   let queued: Promise<void> | null = null;
-  const reload = (): Promise<void> => {
+  let queuedAfterWatch = true;
+  const reload = (afterWatch = false): Promise<void> => {
     if (stopped) return Promise.resolve();
     if (!running) {
-      running = reads.run(read, answered, () => {}).finally(() => { running = null; });
+      running = reads.run(() => read(afterWatch), answered, () => {}).finally(() => { running = null; });
       return running;
     }
-    queued ??= running.then(() => { queued = null; return reload(); });
+    queuedAfterWatch = queued ? queuedAfterWatch && afterWatch : afterWatch;
+    queued ??= running.then(() => { queued = null; return reload(queuedAfterWatch); });
     return queued;
   };
   void reload();
   const unwatch = net.watch({}, (event) => {
-    if (event.type === "block") void reload();
+    if (event.type === "block") void reload(true);
     if (event.type === "error") {
       countFailure(net, event.error);
       failed(event.error, "Could not read the network");
     }
   });
-  return { refresh: reload, stop: () => { stopped = true; clearTimeout(next); reads.stop(); unwatch(); } };
+  return { refresh: () => reload(), stop: () => { stopped = true; clearTimeout(next); reads.stop(); unwatch(); } };
 }
 
 /** A wallet whose kept vote selection is checked: its id and name, and the text storage.ts keeps. */

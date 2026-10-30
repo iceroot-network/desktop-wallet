@@ -40,12 +40,11 @@ export type WalletData = {
  * network (a devnet that was reset with another address format) is listed in `unreadable`
  * instead of failing the whole read.
  */
-export async function loadWalletData(net: Network, refs: readonly WalletRef[]): Promise<WalletData> {
+export async function loadWalletData(net: Network, refs: readonly WalletRef[], options: { readonly afterWatch?: boolean } = {}): Promise<WalletData> {
   // Reads the node's status: the height the pages show ("Read at block N"), which `net.rules` and
-  // the fees of the next draft follow. The SDK caches no reads, so nothing else needs refreshing.
-  // One request per call: on a `net.watch` block event the watch has just read the status, so a
-  // wallet on a slow link may skip it there and use `net.height`.
-  const status = await net.refresh();
+  // the fees of the next draft follow. After a `net.watch` block event the watch's poll has just
+  // refreshed the network, so its height stands; every other read asks the node.
+  const height = options.afterWatch ? net.height : (await net.refresh()).height;
   const readable: WalletRef[] = [];
   const unreadable: { ref: WalletRef; problem: string }[] = [];
   for (const ref of refs) {
@@ -66,7 +65,7 @@ export async function loadWalletData(net: Network, refs: readonly WalletRef[]): 
     validators.push(...listing.items);
     if (!listing.hasNext) break;
   }
-  return { wallets, unreadable, validators, height: status.height };
+  return { wallets, unreadable, validators, height };
 }
 
 /** One page of a wallet's history, newest first. One transfer is one record, however many recipients it pays. */

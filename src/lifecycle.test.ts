@@ -222,10 +222,11 @@ test("keeps at most one wallet read in flight and one waiting, however many bloc
   const onError = vi.fn();
   const { refresh, stop } = followWallets(followed, addresses.map((address, index) => ({ id: `w${index}`, name: `W${index}`, address })), { onData, onError });
   await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
-  // A wallet read asks for the node's status first, so the status requests count the reads.
-  const statusRequests = () => requests.filter(request => request === "GET /node/status").length;
-  const atFirstAnswer = statusRequests();
-  const readsStarted = () => statusRequests() - atFirstAnswer;
+  // Every wallet read asks for each wallet's account once, so the first wallet's account requests
+  // count the reads.
+  const accountRequests = () => requests.filter(request => request === `GET /wallets/${addresses[0]}`).length;
+  const atFirstAnswer = accountRequests();
+  const readsStarted = () => accountRequests() - atFirstAnswer;
 
   // Twenty blocks arrive while the first of them is read: that read's account answers are held.
   hold();
@@ -242,6 +243,68 @@ test("keeps at most one wallet read in flight and one waiting, however many bloc
   expect(await refreshed).toBe(3);
   expect(readsStarted()).toBe(2);
   expect(onData.mock.lastCall?.[0].wallets).toHaveLength(12);
+  expect(onError).not.toHaveBeenCalled();
+  stop();
+});
+
+test("takes a block's height from the watch, and asks the node for it on the first read and on refresh", async () => {
+  const { net: followed, requests } = await recordedNetwork();
+  let report: ((event: WatchEvent) => void) | undefined;
+  vi.spyOn(followed, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  const statusRequests = () => requests.filter(request => request === "GET /node/status").length;
+  const atConnect = statusRequests();
+  const [address] = recordedAddresses();
+  const onData = vi.fn();
+  const onError = vi.fn();
+  const { refresh, stop } = followWallets(followed, [{ id: "w", name: "W", address }], { onData, onError });
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
+  expect(statusRequests()).toBe(atConnect + 1);
+
+  // The watch reports a block once its poll has read the node's status: the read takes that height.
+  report!(blockEvent());
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(2));
+  expect(statusRequests()).toBe(atConnect + 1);
+  expect(onData.mock.lastCall?.[0].height).toBe(followed.height);
+
+  // A refresh asks the node.
+  await refresh();
+  expect(onData).toHaveBeenCalledTimes(3);
+  expect(statusRequests()).toBe(atConnect + 2);
+  expect(onError).not.toHaveBeenCalled();
+  stop();
+});
+
+test("a read that waits for blocks only takes the watch's height, and one that also covers a refresh asks the node", async () => {
+  const { net: followed, requests, hold, release, heldAnswers } = await holdingNetwork();
+  let report: ((event: WatchEvent) => void) | undefined;
+  vi.spyOn(followed, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  const statusRequests = () => requests.filter(request => request === "GET /node/status").length;
+  const [address] = recordedAddresses();
+  const onData = vi.fn();
+  const onError = vi.fn();
+  const { refresh, stop } = followWallets(followed, [{ id: "w", name: "W", address }], { onData, onError });
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
+  const atFirstAnswer = statusRequests();
+
+  // Two blocks during a held read: the read after it covers blocks only.
+  hold();
+  report!(blockEvent());
+  await vi.waitFor(() => expect(heldAnswers()).toBe(1));
+  report!(blockEvent());
+  release();
+  await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(3));
+  expect(statusRequests()).toBe(atFirstAnswer);
+
+  // A block and a refresh during a held read: the read after it asks the node.
+  hold();
+  report!(blockEvent());
+  await vi.waitFor(() => expect(heldAnswers()).toBe(1));
+  report!(blockEvent());
+  const refreshed = refresh();
+  release();
+  await refreshed;
+  expect(onData).toHaveBeenCalledTimes(5);
+  expect(statusRequests()).toBe(atFirstAnswer + 1);
   expect(onError).not.toHaveBeenCalled();
   stop();
 });
@@ -462,11 +525,11 @@ test("a poll that fails while a read runs makes that read's answer wait for the 
   const { stop } = followWallets(followed, [{ id: "w", name: "W", address }], { onData, onError });
   await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
 
-  // The read a block starts is held at its first request.
-  const refresh = followed.refresh.bind(followed);
+  // The read a block starts is held at its account request.
+  const get = followed.accounts.get.bind(followed.accounts);
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
-  const reading = vi.spyOn(followed, "refresh").mockImplementationOnce(async () => { await held; return refresh(); });
+  const reading = vi.spyOn(followed.accounts, "get").mockImplementationOnce(async address => { await held; return get(address); });
   report!(blockEvent());
   await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(1));
   // A poll fails meanwhile, and the node comes back as a reset devnet before the read goes on.
@@ -485,11 +548,11 @@ test("a poll that fails while a read runs makes that read's answer wait for the 
 test("a read that fails while the next block's read waits is reported, and the identity is checked again without waiting for a block", async () => {
   vi.useFakeTimers();
   const { net: followed, node, report, configuration, onData, onError, stop } = await followSwitchable();
-  // The read one block starts is held at its first request; the next block's read waits for it.
-  const refresh = followed.refresh.bind(followed);
+  // The read one block starts is held at its account request; the next block's read waits for it.
+  const get = followed.accounts.get.bind(followed.accounts);
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
-  const reading = vi.spyOn(followed, "refresh").mockImplementationOnce(async () => { await held; return refresh(); });
+  const reading = vi.spyOn(followed.accounts, "get").mockImplementationOnce(async address => { await held; return get(address); });
   report(blockEvent());
   await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(1));
   report(blockEvent());

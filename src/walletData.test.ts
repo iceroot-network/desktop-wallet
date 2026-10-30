@@ -23,6 +23,16 @@ test("reads each wallet's balance in base units and every page of validators", a
   expect(data.unreadable).toEqual([]);
 });
 
+test("asks the node for its height, unless the watch has just read it", async () => {
+  const statusRequests = () => requests.filter(request => request === "GET /node/status").length;
+  const refs = [{ id: "w", name: "W", address: recordedAddresses()[0] }];
+  const before = statusRequests();
+  expect((await loadWalletData(net, refs)).height).toBe(net.height);
+  expect(statusRequests()).toBe(before + 1);
+  expect((await loadWalletData(net, refs, { afterWatch: true })).height).toBe(net.height);
+  expect(statusRequests()).toBe(before + 1);
+});
+
 test("reads an address the chain has never seen as an empty account", async () => {
   const account = net.keys.fromPhrase(Mnemonic.generate());
   const data = await loadWalletData(net, [{ id: "new", name: "New", address: account.address }]);
