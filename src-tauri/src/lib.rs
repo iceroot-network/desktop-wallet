@@ -719,9 +719,10 @@ fn remove_all_keystores(
 const NODE_HEADERS: [&str; 2] = ["accept", "content-type"];
 /// The largest body a node request sends or reads: the SDK's own limit for an answer, 8 MiB.
 const MAX_NODE_BODY_BYTES: usize = 8 * 1024 * 1024;
-/// How long one node request may take, connecting and reading the answer included. The SDK stops
-/// waiting after 15 seconds; this ends the request it leaves behind.
-const NODE_REQUEST_SECONDS: u64 = 30;
+/// How long one node request may take, connecting and reading the answer included: less than the
+/// SDK's wait for it (`NODE_TIMEOUT_MS` in `src/network.ts`, which `src/nodeTimeout.test.ts`
+/// compares), so a request has ended, sent or not, before the SDK reports it failed.
+const NODE_REQUEST_SECONDS: u64 = 12;
 
 /// A node request as `nodeTransport` in `src/network.ts` sends it: the method, the target below the
 /// relay (a path and query), the request headers and the body. Read with `deny_unknown_fields`, so

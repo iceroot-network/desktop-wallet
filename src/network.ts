@@ -46,6 +46,12 @@ export type NetworkSetting = {
  */
 export const DEVNET_RELAY = "http://127.0.0.1:6003/api";
 
+/**
+ * How long the SDK waits for one node request: its default, written out because
+ * `NODE_REQUEST_SECONDS` in src-tauri/src/lib.rs stays at least two seconds below it.
+ */
+export const NODE_TIMEOUT_MS = 15_000;
+
 export const defaultNetwork: NetworkSetting = { kind: "devnet", relay: DEVNET_RELAY };
 
 /** What `openNetwork` may add to every request. */
@@ -120,6 +126,7 @@ export async function openNetwork(setting: NetworkSetting, extras: ConnectExtras
     {
       ...(isTauri() ? { transport: nodeTransport } : {}),
       ...(extras.headers ? { headers: extras.headers } : {}),
+      timeoutMs: NODE_TIMEOUT_MS,
     },
   );
   return { net, nethash: net.chain.nethash };

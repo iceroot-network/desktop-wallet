@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { BadResponse, IceRootError, NetworkMismatch, NodeUnavailable, RateLimited, Refused, Timeout } from "@iceroot-network/sdk";
 import { InvalidPassword, Malformed, OutOfMemory, ParamsOutOfRange, WrongPasswordOrCorrupt } from "@iceroot-network/sdk/keystore";
-import { changedIdentity, defaultNetwork, errorText, isNetworkChanged, isNodeFailure, nodeTransport, openNetwork } from "./network";
+import { NODE_TIMEOUT_MS, changedIdentity, defaultNetwork, errorText, isNetworkChanged, isNodeFailure, nodeTransport, openNetwork } from "./network";
 import { RELAY, recordedAddresses, recordedNetwork, type ReplayOptions } from "./test/replay";
 
 const mocks = vi.hoisted(() => ({ tauri: false, connect: vi.fn() }));
@@ -15,17 +15,17 @@ test("sends node requests through Rust inside Tauri, and through the SDK's own f
 
   mocks.tauri = true;
   expect(await openNetwork(defaultNetwork)).toMatchObject({ nethash: "ab".repeat(32) });
-  expect(mocks.connect.mock.calls[0][1]).toEqual({ transport: nodeTransport });
+  expect(mocks.connect.mock.calls[0][1]).toEqual({ transport: nodeTransport, timeoutMs: NODE_TIMEOUT_MS });
 
   // Not `globalThis.fetch` itself: a browser's fetch refuses to run as another object's method.
   mocks.tauri = false;
   await openNetwork({ ...defaultNetwork, nethash: "cd".repeat(32) });
-  expect(mocks.connect.mock.calls[1][1]).toEqual({});
+  expect(mocks.connect.mock.calls[1][1]).toEqual({ timeoutMs: NODE_TIMEOUT_MS });
   expect(mocks.connect.mock.calls[1][0].chain.nethash).toBe("cd".repeat(32));
 
   // A hosted endpoint's token goes with every request; the desktop's local relay needs none.
   await openNetwork(defaultNetwork, { headers: { authorization: "Bearer token" } });
-  expect(mocks.connect.mock.calls[2][1]).toEqual({ headers: { authorization: "Bearer token" } });
+  expect(mocks.connect.mock.calls[2][1]).toEqual({ headers: { authorization: "Bearer token" }, timeoutMs: NODE_TIMEOUT_MS });
 });
 
 test("recognises a reset devnet and says what went wrong in a sentence", () => {
