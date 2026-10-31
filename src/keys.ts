@@ -151,7 +151,11 @@ export const MIN_PASSWORD_CHARS = 12;
 /** Why `password` cannot protect a new keystore, or null when it can. */
 export function passwordProblem(password: string): string | null {
   if ([...password].length < MIN_PASSWORD_CHARS) return `Use at least ${MIN_PASSWORD_CHARS} characters.`;
-  if (new TextEncoder().encode(password).length > MAX_PASSWORD_BYTES) return `Use a shorter password: at most ${MAX_PASSWORD_BYTES} bytes.`;
+  // Measured on a copy that is wiped at once: a password's UTF-8 bytes are a secret too.
+  const bytes = new TextEncoder().encode(password);
+  const tooLong = bytes.length > MAX_PASSWORD_BYTES;
+  bytes.fill(0);
+  if (tooLong) return `Use a shorter password: at most ${MAX_PASSWORD_BYTES} bytes.`;
   return null;
 }
 

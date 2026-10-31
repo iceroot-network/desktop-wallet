@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, test, vi, type Mock } from "vitest";
 import { Account, Keys, Mnemonic, profiles, type Network } from "@iceroot-network/sdk";
 import { encrypt, armor, inspect } from "@iceroot-network/sdk/keystore";
-import { accountFor, anyOpen, deriveAccount, keystorePhrase, legacyPhraseProblem, lockAll, lockCount, openKeystoreWallet, openNewWallet, openNextAddress, openWallet, phraseFirstAddress, phraseProblem, releaseWallet, sealNewWallet, subscribeLocks, subscribeReleaseFailures, watchAddress } from "./keys";
+import { accountFor, anyOpen, deriveAccount, keystorePhrase, legacyPhraseProblem, lockAll, lockCount, openKeystoreWallet, openNewWallet, openNextAddress, openWallet, passwordProblem, phraseFirstAddress, phraseProblem, releaseWallet, sealNewWallet, subscribeLocks, subscribeReleaseFailures, watchAddress } from "./keys";
 import { MAX_KEYSTORE_CHARS } from "./keystores";
 import { RELAY, recordedNetwork } from "./test/replay";
 
@@ -733,4 +733,18 @@ test("refuses a short or too long password before any key derivation", () => {
   const phrase = Mnemonic.generate();
   expect(() => sealNewWallet(net, phrase, "short")).toThrow("Use at least 12 characters.");
   expect(() => sealNewWallet(net, phrase, "é".repeat(513))).toThrow("at most 1024 bytes");
+});
+
+test("the password check wipes the UTF-8 copy it measures, whether it takes the password or refuses it", () => {
+  const encode = vi.spyOn(TextEncoder.prototype, "encode");
+  try {
+    // 12 characters, the fewest a new keystore takes, so the check goes on to measure the bytes.
+    expect(passwordProblem("twelve chars")).toBeNull();
+    // 1,025 bytes: one more than the SDK takes for a password.
+    expect(passwordProblem("x".repeat(1025))).toBe("Use a shorter password: at most 1024 bytes.");
+    // The copy each answer was measured on holds only zeros once the check has answered.
+    const copies = encode.mock.results.flatMap(result => (result.type === "return" ? [result.value] : []));
+    expect(copies.map(copy => copy.length)).toEqual([12, 1025]);
+    expect(copies.map(allZero)).toEqual([true, true]);
+  } finally { encode.mockRestore(); }
 });
