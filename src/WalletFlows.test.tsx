@@ -382,6 +382,28 @@ test("imports at an address index and releases the key when saving fails", async
   expected.release(); first.release();
 });
 
+test("an import's address index is held at 2^31 - 1, the largest a derivation path takes, and the wallet is derived there", async () => {
+  const { net } = await recordedNetwork();
+  // The largest address index of a derivation path (MAX_ADDRESS_INDEX in src-tauri/src/lib.rs).
+  const last = 2 ** 31 - 1;
+  const phrase = Mnemonic.generate();
+  const expected = net.keys.fromPhrase(phrase, { account: 0, index: last });
+  const onSave = vi.fn(async (_change: WalletChange) => {});
+  render(<WalletActionFlow action={{ kind: "setup", initial: "import" }} net={net} onSave={onSave} onExit={() => {}} />);
+  fireEvent.change(screen.getByLabelText(/^Wallet name/), { target: { value: "Imported" } });
+  fireEvent.change(screen.getByLabelText(/^Recovery phrase/), { target: { value: phrase } });
+  const field = screen.getByLabelText<HTMLInputElement>(/^Address index/);
+  // One above it: the field holds the largest index, not the typed one, and states its bound.
+  fireEvent.change(field, { target: { value: String(last + 1) } });
+  expect(field.value).toBe(String(last));
+  expect(field.max).toBe(String(last));
+  // Saved, the wallet is the phrase's key at that index.
+  fireEvent.click(screen.getByRole("button", { name: /Save wallet/ }));
+  await screen.findByText("Wallet ready.");
+  expect(onSave.mock.calls[0][0]).toMatchObject({ kind: "addWallet", wallet: { kind: "phrase", index: last, address: expected.address, publicKey: expected.publicKey } });
+  expected.release();
+});
+
 test("tracks only an address of the connected network", async () => {
   const { net } = await recordedNetwork();
   const onSave = vi.fn(async (_change: WalletChange) => {});
