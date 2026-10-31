@@ -86,7 +86,11 @@ function VotingBody(props: VotingProps & { operation: Operation | null; onOperat
     if (!identityChecked(net)) return;
     setReading(true); setSnapshotError("");
     reads.current.run(() => readSnapshot(net),
-      fresh => { setSnapshot(fresh); setReading(false); },
+      fresh => {
+        setSnapshot(fresh);
+        setNames(current => current.filter(name => fresh.records.some(record => record.name === name)));
+        setReading(false);
+      },
       reason => { setSnapshot(null); setSnapshotError(errorText(reason, "The validators could not be read")); setReading(false); });
   }
   useEffect(() => { read(); }, [net]);

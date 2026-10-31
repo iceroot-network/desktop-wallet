@@ -380,6 +380,46 @@ test("Manual shows a resigned validator without a rank by its status, and a rank
   expect([standing(first.name), standing(second.name), standing(ranked?.name ?? "")]).toEqual(["resigned for now", "resigned for good", `Rank ${ranked?.rank}`]);
 });
 
+test("a new read of the validators keeps only the Manual picks its snapshot lists", async () => {
+  const [gone, stays] = validators;
+  await setup();
+  await chooseVote();
+  fireEvent.click(screen.getByRole("radio", { name: /^Manual/ }));
+  /** The checkbox of the Manual row of `name`, if Manual lists it. */
+  const box = (name: string) => [...document.querySelectorAll("fieldset.vote-manual label.choice")].find(row => row.querySelector("strong")?.textContent === name)?.querySelector("input");
+  /** Manual's legend, which counts the picks. */
+  const legend = () => document.querySelector("fieldset.vote-manual legend")?.textContent;
+  /** Leaves the vote, reads the validators again and opens the vote once more, in Manual as before. */
+  async function readAgain() {
+    const reads = snapshot.read.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Read validators again" }).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Read validators again" }));
+    await vi.waitFor(() => expect(snapshot.read).toHaveBeenCalledTimes(reads + 1));
+    await chooseVote();
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: /^Manual/ }).checked).toBe(true);
+  }
+  fireEvent.click(box(gone.name)!);
+  expect(legend()).toMatch(/^1 chosen\./);
+
+  // A newer snapshot without that pick: the node lists its validator without a version, as once
+  // the chain's record of running nodes has expired its entry, and the SDK leaves out a validator
+  // that has not resigned and has no version.
+  const newer = VoteSnapshot.fromValidators(net.chain, net.height, validators.map(validator => validator.name === gone.name ? { ...validator, version: undefined } : validator));
+  expect([gone.name, stays.name].map(name => newer.records.some(record => record.name === name))).toEqual([false, true]);
+  snapshot.read.mockResolvedValue(newer);
+  await readAgain();
+  expect(box(gone.name)).toBeUndefined();
+  expect(legend()).toMatch(/^0 chosen\./);
+
+  // A pick the newer snapshot lists stays chosen across a read.
+  fireEvent.click(box(stays.name)!);
+  expect(legend()).toMatch(/^1 chosen\./);
+  await readAgain();
+  expect(box(stays.name)?.checked).toBe(true);
+  expect(legend()).toMatch(/^1 chosen\./);
+});
+
 test("above the vote modes, a note says what a node's snapshot lacks, and none shows for an indexer's", async () => {
   const note = "This node reports lifetime production only, and no declarations or payouts. So Diversity spreads by rank band alone, Reliability uses lifetime production, and Maximum Rewards and Support Newcomers top up from Diversity.";
   const source = VoteSnapshot.fromValidators(net.chain, net.height, validators);
