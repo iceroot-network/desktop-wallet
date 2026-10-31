@@ -135,6 +135,26 @@ function votingAccount(answer: Answer | undefined, vote: readonly VoteEntry[]): 
   return new Response(JSON.stringify(body), { status: answer.status, headers: answer.headers });
 }
 
+/**
+ * The recorded validator list, `answer`, with its second validator under the first one's address,
+ * as a relay that lists one address twice.
+ */
+function repeatedAddressList(answer: Answer | undefined): Response {
+  if (!answer) throw new Error("the recording holds no validator list at this target");
+  const body = JSON.parse(answer.body) as { data: { address: string }[] };
+  body.data[1].address = body.data[0].address;
+  return new Response(JSON.stringify(body), { status: answer.status, headers: answer.headers });
+}
+
+/**
+ * A node's answer to a listing with nothing on it, at `target`: as its API writes an empty list, one
+ * page with no next or previous page, whose first and last links are page 1.
+ */
+function emptyPage(target: string): Response {
+  const first = target.replace(/([?&]page=)\d+/, (_, key: string) => `${key}1`);
+  return new Response(JSON.stringify({ meta: { totalCountIsEstimate: false, count: 0, pageCount: 1, totalCount: 0, next: null, previous: null, self: target, first, last: first }, data: [] }), { status: 200, headers: json });
+}
+
 /** How the replayed node differs from the recording. */
 export type ReplayOptions = {
   /** How it answers a submission. */
@@ -155,6 +175,13 @@ export type ReplayOptions = {
    * address (`votingAccount`).
    */
   readonly votes?: Readonly<Record<string, readonly VoteEntry[]>>;
+  /**
+   * Whether it lists the second recorded validator under the first one's address, as a relay that
+   * lists one address twice (`repeatedAddressList`). The registrations and each validator's blocks,
+   * which a vote snapshot's read (`VoteSnapshot.fromNode`) also lists and the recording does not
+   * hold, are then empty pages, so that read ends with the validator list.
+   */
+  readonly repeatedAddress?: boolean;
 };
 
 /**
@@ -182,6 +209,11 @@ export function replayTransport(options: ReplayOptions = {}) {
     if (method === "GET" && target === options.oversized) return oversizedAnswer();
     if (method === "GET" && target === options.unprocessable) return unprocessableAnswer();
     if (method === "GET" && target === options.serverError) return serverErrorAnswer();
+    if (method === "GET" && options.repeatedAddress) {
+      if (target.startsWith("/delegates?")) return repeatedAddressList(answers.get(`${method} ${target}`));
+      // The registrations (transaction type 2) and a validator's blocks.
+      if (/^\/transactions\?(.*&)?type=2(&|$)/.test(target) || /^\/delegates\/[^/?]+\/blocks\?/.test(target)) return emptyPage(target);
+    }
     const lookup = /^\/transactions\/([0-9a-f]{64})(\?|$)/.exec(target);
     if (method === "GET" && lookup && accepted.has(lookup[1])) return confirmedAnswer(lookup[1]);
     const answer = answers.get(`${method} ${target}`);

@@ -2,11 +2,11 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Mnemonic, NodeUnavailable, type Network, type ValidatorInfo, type VoteEntry } from "@iceroot-network/sdk";
-import { VoteSnapshot } from "@iceroot-network/sdk/vote";
+import { InvalidSnapshot, VoteSnapshot } from "@iceroot-network/sdk/vote";
 import { WalletVoting } from "./VotingPage";
 import { choose, keepSelection } from "./voteModes";
 import { lockAll, openNewWallet } from "./keys";
-import { readWallets } from "./lifecycle";
+import { checkKeptSelections, readWallets } from "./lifecycle";
 import { loadWalletData, type WalletData } from "./walletData";
 import type { WalletReference } from "./storage";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
@@ -168,6 +168,35 @@ test("checks a kept selection only while the account votes for exactly its valid
   // While it votes for exactly those validators, the check reports the pick that resigned.
   view.rerender(page(kept.vote));
   expect(within(screen.getByLabelText("Check of your kept selection")).getByText(new RegExp(`^${gone}: `))).toBeTruthy();
+});
+
+/**
+ * A network whose relay lists one validator address twice (the replay's `repeatedAddress`), read
+ * through the real `readSnapshot`, and a new wallet that keeps a selection of the recorded validators.
+ */
+async function repeatedAddressSetup() {
+  snapshot.read.mockImplementation((await vi.importActual<typeof import("./voteModes")>("./voteModes")).readSnapshot);
+  const { net: relayed } = await recordedNetwork({ repeatedAddress: true });
+  const account = openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  const kept = choose(net, VoteSnapshot.fromValidators(net.chain, net.height, validators), account.address, "diversity", 20, 0);
+  const wallet: WalletReference = { id: "wallet", name: "Wallet", kind: "phrase", address: account.address, publicKey: account.publicKey, index: 0, createdAt: "2026-01-01", selection: keepSelection(kept) };
+  return { relayed, wallet };
+}
+
+test("a snapshot that fails its own validation is a failed read, which the page shows also with a kept selection", async () => {
+  const { relayed, wallet } = await repeatedAddressSetup();
+  const data = await loadWalletData(net, [wallet]);
+  render(<WalletVoting net={relayed} data={data} profileId="profile" selectedWalletId="wallet" onSelectWallet={() => {}} selected={wallet} onChanged={async () => {}} onSelection={async () => {}} />);
+  const [first] = validators;
+  expect((await screen.findByRole("alert")).textContent).toBe(`The validators could not be read: the snapshot lists address ${first.address} twice.`);
+  expect(screen.getByRole("heading", { name: "This wallet's vote", level: 2 })).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Choose a vote" }).disabled).toBe(true);
+});
+
+test("the check of kept selections fails as a read on a snapshot that fails its own validation", async () => {
+  const { relayed, wallet } = await repeatedAddressSetup();
+  // The new account votes for nobody, so no kept selection is checked: the refusal is the read's.
+  await expect(checkKeptSelections(relayed, [wallet])).rejects.toBeInstanceOf(InvalidSnapshot);
 });
 
 test("a vote's result left while a failed read waits for the identity check reads the validators no more", async () => {

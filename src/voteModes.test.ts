@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "vitest";
-import { Mnemonic, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
+import { InvalidArgument, Mnemonic, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
 import { MAX_PICKS, NotEnoughValidators, ValidatorCannotVote, VoteRules, VoteSnapshot, select } from "@iceroot-network/sdk/vote";
 import { MODES, choose, keepSelection, pickRange, planVote, readKeptSelection, reviewLines, selectionProblem, stalePicks } from "./voteModes";
 import { voteProblem } from "./vote";
@@ -81,6 +81,17 @@ test("refuses kept text it did not write", () => {
   expect(readKeptSelection(JSON.stringify({ mode: "diversity", height: "1", entries: entries.slice(1) }))).not.toBeNull();
   expect(readKeptSelection(JSON.stringify({ mode: "fastest", height: "1", entries: [] }))).toBeNull();
   expect(readKeptSelection(JSON.stringify({ mode: "diversity", height: "1", entries: [{ validator: "a", source: "mode", step: 0 }] }))).toBeNull();
+});
+
+test("reads a kept pick's step only within the vote library's range", () => {
+  const kept = (step: number) => JSON.stringify({ mode: "diversity", height: "1", entries: [{ validator: validators[0].name, source: "mode", step }] });
+  expect(readKeptSelection(kept(4_294_967_296))).toBeNull();
+  const largest = readKeptSelection(kept(4_294_967_295));
+  expect(largest?.entries[0].step).toBe(4_294_967_295);
+  // The library's range: `check` reads the largest step, and refuses the next one.
+  const snapshot = snapshotOf(validators);
+  expect(() => stalePicks(largest!, snapshot)).not.toThrow();
+  expect(() => stalePicks({ ...largest!, entries: [{ ...largest!.entries[0], step: 4_294_967_296 }] }, snapshot)).toThrow(InvalidArgument);
 });
 
 test("turns the library's refusals into sentences", () => {

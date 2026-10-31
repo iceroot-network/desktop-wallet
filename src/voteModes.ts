@@ -31,8 +31,12 @@ export const MODE_TEXT: Record<Mode, string> = {
  * node's request allowance. Validators whose node the node has not seen running are left out,
  * since a node refuses a vote naming them.
  */
-export function readSnapshot(net: Network): Promise<VoteSnapshot> {
-  return VoteSnapshot.fromNode(net);
+export async function readSnapshot(net: Network): Promise<VoteSnapshot> {
+  const snapshot = await VoteSnapshot.fromNode(net);
+  // `fromNode` returns what the relay sent without validating it; `check` and `select` validate
+  // and throw `InvalidSnapshot`. Refused here, a bad snapshot is a failed read, never a render error.
+  VoteSnapshot.validate(snapshot);
+  return snapshot;
 }
 
 /**
@@ -147,7 +151,8 @@ export function readKeptSelection(text: string): KeptSelection | null {
       const { validator, source, step } = entry as Record<string, unknown>;
       return typeof validator === "string" && validator.length > 0 && validator.length <= 64
         && (source === "mode" || source === "top-up" || source === "holder")
-        && Number.isSafeInteger(step) && (step as number) >= 1;
+        // A pick's step is a u32 in the vote library: a larger one makes `check` throw.
+        && Number.isSafeInteger(step) && (step as number) >= 1 && (step as number) <= 4_294_967_295;
     });
     return valid ? (value as KeptSelection) : null;
   } catch {
