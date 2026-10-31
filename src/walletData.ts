@@ -10,7 +10,7 @@
 // (invisible format characters, spaces other than the ASCII space, runs of spaces), which is more
 // than the older copy in the SDK's browser wallet guide.
 
-import { Address, Amount, balanceOf, type AccountInfo, type Network, type TxRecord, type ValidatorInfo, type ValidatorStatus } from "@iceroot-network/sdk";
+import { Address, Amount, BadResponse, balanceOf, type AccountInfo, type Network, type TxRecord, type ValidatorInfo, type ValidatorStatus } from "@iceroot-network/sdk";
 
 /** A wallet of the profile to read, as storage.ts keeps it. */
 export type WalletRef = { readonly id: string; readonly name: string; readonly address: string };
@@ -59,13 +59,33 @@ export async function loadWalletData(net: Network, refs: readonly WalletRef[], o
       return { ref, info, balance: balanceOf(info) };
     }),
   );
-  const validators: ValidatorInfo[] = [];
-  for (let page = 1; ; page += 1) {
-    const listing = await net.validators.list({ page, limit: 100 });
-    validators.push(...listing.items);
-    if (!listing.hasNext) break;
-  }
+  const validators = await readDirectory(net);
   return { wallets, unreadable, validators, height };
+}
+
+/** The page size of the directory read: the node API's largest, as the SDK's own reader asks. */
+const DIRECTORY_PAGE = 100;
+/** The most validators the directory read takes: as many as the SDK's vote snapshot reads. */
+const MAX_DIRECTORY = 2_000;
+
+/**
+ * Every registered validator in the order the node lists them, with each guard of the SDK's own
+ * every-page reader (`allPages`): a page with more items than asked for is refused
+ * (`page-too-long`), the first entry of each name is kept, the read ends at the last page or at a
+ * page that adds no new name, and more than `MAX_DIRECTORY` validators are refused (`too-many`).
+ * Both refusals are `BadResponse`, so a relay cannot keep the read going: every page adds a name,
+ * so at most 2,001 pages are asked for.
+ */
+async function readDirectory(net: Network): Promise<ValidatorInfo[]> {
+  const byName = new Map<string, ValidatorInfo>();
+  for (let page = 1; ; page += 1) {
+    const listing = await net.validators.list({ page, limit: DIRECTORY_PAGE });
+    if (listing.items.length > DIRECTORY_PAGE) throw new BadResponse(`a page of validators has more than ${DIRECTORY_PAGE} items`, { reason: "page-too-long", page });
+    const before = byName.size;
+    for (const item of listing.items) if (!byName.has(item.name)) byName.set(item.name, item);
+    if (byName.size > MAX_DIRECTORY) throw new BadResponse(`the node lists more than ${MAX_DIRECTORY} validators`, { reason: "too-many", limit: MAX_DIRECTORY });
+    if (!listing.hasNext || byName.size === before) return [...byName.values()];
+  }
 }
 
 /** One page of a wallet's history, newest first. One transfer is one record, however many recipients it pays. */
