@@ -137,7 +137,7 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
     {shown?.map(record => <details className="tx-detail" key={record.id}>
       <summary>{record.details.kind} · {DIRECTION[record.direction ?? "other"]} · {record.block ? `confirmed in block ${record.block.height} · ${notFinalText(props.net)}` : "pending"}</summary>
       <dl className="tx-facts">
-        <div><dt>Transaction</dt><dd><code>{record.id}</code></dd></div>
+        <div><dt>Transaction</dt><dd><code>{safeText(record.id)}</code></dd></div>
         <div><dt>Sender</dt><dd><code>{safeText(record.sender)}</code></dd></div>
         <div><dt>Fee</dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, record.fee)}</dd></div>
         {record.memo && <div><dt>Memo</dt><dd>{safeText(record.memo)}</dd></div>}
