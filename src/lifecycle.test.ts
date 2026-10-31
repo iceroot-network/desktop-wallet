@@ -638,19 +638,39 @@ test("reports the picks of a kept selection that no longer meet their criteria, 
   const account = net.keys.fromPhrase(Mnemonic.generate());
   const selection = choose(net, snapshotOf(validators), account.address, "diversity", 20, 0);
   account.release();
-  const wallets = [{ id: "a", name: "Savings", selection: keepSelection(selection) }, { id: "b", name: "Spending" }];
-  expect(keptSelectionWarnings(wallets, snapshotOf(validators))).toEqual([]);
+  const wallets = [{ id: "a", name: "Savings", address: account.address, selection: keepSelection(selection) }, { id: "b", name: "Spending", address: recordedAddresses()[1] }];
+  // Savings's account votes for exactly the validators of its kept selection.
+  const votes = new Map([["a", selection.entries.map(entry => entry.validator)]]);
+  expect(keptSelectionWarnings(wallets, snapshotOf(validators), votes)).toEqual([]);
 
   const gone = selection.entries[0].validator;
   const later = validators.map(validator => validator.name === gone ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator);
-  const warnings = keptSelectionWarnings(wallets, snapshotOf(later));
+  const warnings = keptSelectionWarnings(wallets, snapshotOf(later), votes);
   expect(warnings).toEqual([{ walletId: "a", text: expect.stringMatching(new RegExp(`^Savings: ${gone}: `)) }]);
 
   // No kept selection: no snapshot is read at all.
   const { net: quiet, requests } = await recordedNetwork();
   const before = requests.length;
-  expect(await checkKeptSelections(quiet, [{ id: "b", name: "Spending" }])).toEqual([]);
+  expect(await checkKeptSelections(quiet, [{ id: "b", name: "Spending", address: recordedAddresses()[1] }])).toEqual([]);
   expect(requests.length).toBe(before);
+});
+
+test("reports a kept selection only while the account votes for exactly its validators", async () => {
+  const validators: ValidatorInfo[] = [...(await loadWalletData(net, [])).validators];
+  const snapshotOf = (list: readonly ValidatorInfo[]) => VoteSnapshot.fromValidators(net.chain, net.height, list);
+  const [address] = recordedAddresses();
+  const selection = choose(net, snapshotOf(validators), address, "diversity", 20, 0);
+  const gone = selection.entries[0].validator;
+  const later = snapshotOf(validators.map(validator => validator.name === gone ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator));
+  const wallets = [{ id: "a", name: "Savings", address, selection: keepSelection(selection) }];
+  const names = selection.entries.map(entry => entry.validator);
+  const other = validators.find(validator => !names.includes(validator.name))!.name;
+  const warned = (vote: readonly string[]) => keptSelectionWarnings(wallets, later, new Map([["a", vote]]));
+  // The account votes for nobody, as after a devnet reset, or for other validators: the kept
+  // selection is not its vote, so nothing is reported.
+  for (const vote of [[], names.slice(1), [...names, other], [...names.slice(1), other]]) expect(warned(vote)).toEqual([]);
+  // The same validators in another order are the same vote.
+  expect(warned([...names].reverse())).toEqual([{ walletId: "a", text: expect.stringMatching(new RegExp(`^Savings: ${gone}: `)) }]);
 });
 
 test("releases every key after the inactivity period, or at once when the page goes away", () => {

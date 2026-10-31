@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Mnemonic, NodeUnavailable, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
+import { Mnemonic, NodeUnavailable, type Network, type ValidatorInfo, type VoteEntry } from "@iceroot-network/sdk";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
 import { WalletVoting } from "./VotingPage";
+import { choose, keepSelection } from "./voteModes";
 import { lockAll, openNewWallet } from "./keys";
 import { readWallets } from "./lifecycle";
 import { loadWalletData, type WalletData } from "./walletData";
@@ -147,6 +148,26 @@ test("keeps the selection of the confirmed vote", async () => {
   const [walletId, kept] = onSelection.mock.calls[0] as unknown as [string, string];
   expect(walletId).toBe("wallet");
   expect((JSON.parse(kept) as { entries: { validator: string }[] }).entries.map(entry => entry.validator)).toEqual(shown);
+});
+
+test("checks a kept selection only while the account votes for exactly its validators", async () => {
+  const account = openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  const kept = choose(net, VoteSnapshot.fromValidators(net.chain, net.height, validators), account.address, "diversity", 20, 0);
+  const gone = kept.entries[0].validator;
+  snapshot.read.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, validators.map(validator => validator.name === gone ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator)));
+  const wallet: WalletReference = { id: "wallet", name: "Wallet", kind: "phrase", address: account.address, publicKey: account.publicKey, index: 0, createdAt: "2026-01-01", selection: keepSelection(kept) };
+  const data = await loadWalletData(net, [wallet]);
+  const page = (vote: readonly VoteEntry[]) => <WalletVoting net={net} data={{ ...data, wallets: data.wallets.map(view => ({ ...view, info: { ...view.info, vote } })) }} profileId="profile" selectedWalletId="wallet" onSelectWallet={() => {}} selected={wallet} onChanged={async () => {}} onSelection={async () => {}} />;
+  // The account votes for nobody, as after a devnet reset, or for all of the kept validators but
+  // one: the kept selection is not its vote, so it is not checked.
+  const view = render(page([]));
+  await vi.waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Read validators again" }).disabled).toBe(false));
+  expect(screen.queryByLabelText("Check of your kept selection")).toBeNull();
+  view.rerender(page(kept.vote.slice(1)));
+  expect(screen.queryByLabelText("Check of your kept selection")).toBeNull();
+  // While it votes for exactly those validators, the check reports the pick that resigned.
+  view.rerender(page(kept.vote));
+  expect(within(screen.getByLabelText("Check of your kept selection")).getByText(new RegExp(`^${gone}: `))).toBeTruthy();
 });
 
 test("a vote's result left while a failed read waits for the identity check reads the validators no more", async () => {

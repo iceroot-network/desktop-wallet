@@ -5,7 +5,7 @@ import { MODES, MODE_NAMES, MODE_TEXT, keepSelection, pickRange, planVote, readK
 import { SECOND_KEY_TEXT, hasSecondKey, mayVote, voterFor } from "./vote";
 import { prepareVote, type Sender } from "./session";
 import { errorText } from "./network";
-import { identityChecked, newestOnly } from "./lifecycle";
+import { identityChecked, newestOnly, sameNames } from "./lifecycle";
 import { STATUS_WORDS, safeText } from "./walletData";
 import { TransactionFlow } from "./TransactionFlow";
 import { CurrentVote, WalletPanel, type WalletPageProps } from "./WalletPages";
@@ -29,8 +29,9 @@ function standing(record: ValidatorRecord): string {
  * The page reads a vote snapshot once per visit. A vote is chosen in one of the four modes of the
  * vote library, or by hand (the fifth choice), and signed through the review screen, which shows
  * every pick with its source and reasons. After a confirmed vote the wallet keeps the selection,
- * and each later visit checks it against a fresh snapshot: picks that no longer meet their
- * criteria are reported, never replaced.
+ * and while the selection's validators are still exactly the ones the account votes for, each
+ * later visit checks it against a fresh snapshot: picks that no longer meet their criteria are
+ * reported, never replaced.
  *
  * The choice itself is `planVote` (voteModes.ts), a pure function the browser and mobile wallets
  * call the same way; this component only holds the form and the snapshot. Names and addresses
@@ -147,7 +148,7 @@ function VotingBody(props: VotingProps & { operation: Operation | null; onOperat
 
   return <div className="panel-body">
       <CurrentVote view={view} validators={data.validators} />
-      {kept && <div className="vote-check" aria-label="Check of your kept selection">
+      {kept && view && sameNames(kept.entries.map(entry => entry.validator), view.info.vote.map(entry => entry.validator)) && <div className="vote-check" aria-label="Check of your kept selection">
         <p>Last selection: {MODE_NAMES[kept.mode]}, {kept.entries.length} validators, at height {kept.height}.</p>
         {flagged && (flagged.length ? <><ul className="vote-flagged">{flagged.map(line => <li key={line}>{safeText(line)}</li>)}</ul><p>Your vote stays as it is until you sign a new one.</p></> : <p>Every pick still meets its criteria.</p>)}
       </div>}

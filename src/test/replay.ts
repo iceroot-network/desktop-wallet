@@ -7,7 +7,7 @@
 // can use this file in their own tests; a plain-JS project drops the types and loads the recording
 // with an import attribute (README, "Checks").
 
-import { connect, init, profiles, type Network, type Transport, type WatchEvent } from "@iceroot-network/sdk";
+import { connect, init, profiles, type Network, type Transport, type VoteEntry, type WatchEvent } from "@iceroot-network/sdk";
 import recording from "./devnet-answers.json";
 
 type Answer = { method: string; target: string; status: number; headers: Record<string, string>; body: string };
@@ -118,6 +118,23 @@ function serverErrorAnswer(): Response {
   return new Response(JSON.stringify({ statusCode: 500, error: "Internal Server Error", message: "An internal server error occurred" }), { status: 500, headers: json });
 }
 
+/**
+ * The recorded answer for an account, `answer`, with `vote` in place of the account's own vote,
+ * written as the chain writes one: larger shares first, then by name, each share as a percentage
+ * with the part of the balance it carries, rounded down; what those parts leave of the balance
+ * goes one unit each to the first entries.
+ */
+function votingAccount(answer: Answer | undefined, vote: readonly VoteEntry[]): Response {
+  if (!answer) throw new Error("the recording holds no account at this address");
+  const body = JSON.parse(answer.body) as { data: { balance: string; votingFor: unknown } };
+  const balance = BigInt(body.data.balance);
+  const ordered = [...vote].sort((a, b) => b.basisPoints - a.basisPoints || (a.validator < b.validator ? -1 : a.validator > b.validator ? 1 : 0));
+  const shares = ordered.map(entry => balance * BigInt(entry.basisPoints) / 10_000n);
+  const left = balance - shares.reduce((sum, share) => sum + share, 0n);
+  body.data.votingFor = Object.fromEntries(ordered.map((entry, index) => [entry.validator, { percent: entry.basisPoints / 100, votes: String(shares[index] + (BigInt(index) < left ? 1n : 0n)) }]));
+  return new Response(JSON.stringify(body), { status: answer.status, headers: answer.headers });
+}
+
 /** How the replayed node differs from the recording. */
 export type ReplayOptions = {
   /** How it answers a submission. */
@@ -133,6 +150,11 @@ export type ReplayOptions = {
   readonly unprocessable?: string;
   /** A target, such as `/wallets/{address}`, it answers as its API answers a request it could not serve. */
   readonly serverError?: string;
+  /**
+   * Recorded accounts it answers as voting for the given entries instead of their own vote, by
+   * address (`votingAccount`).
+   */
+  readonly votes?: Readonly<Record<string, readonly VoteEntry[]>>;
 };
 
 /**
@@ -163,8 +185,10 @@ export function replayTransport(options: ReplayOptions = {}) {
     const lookup = /^\/transactions\/([0-9a-f]{64})(\?|$)/.exec(target);
     if (method === "GET" && lookup && accepted.has(lookup[1])) return confirmedAnswer(lookup[1]);
     const answer = answers.get(`${method} ${target}`);
-    if (answer) return new Response(answer.body, { status: answer.status, headers: answer.headers });
     const account = /^\/wallets\/([^/?]+)$/.exec(target);
+    const vote = method === "GET" && account ? options.votes?.[decodeURIComponent(account[1])] : undefined;
+    if (vote) return votingAccount(answer, vote);
+    if (answer) return new Response(answer.body, { status: answer.status, headers: answer.headers });
     return method === "GET" && account ? freshAccount(decodeURIComponent(account[1])) : notFound();
   };
   return { transport, requests };

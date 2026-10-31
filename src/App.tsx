@@ -405,8 +405,9 @@ export default function App() {
     connectionStore.failed("reconnecting", message);
   }
 
-  // Step 3, once per connection: report the picks of each kept vote selection that no longer meet
-  // their criteria. The vote itself is never changed here.
+  // Step 3, once per connection: for each kept vote selection whose validators are still exactly
+  // the ones the account votes for, report the picks that no longer meet their criteria. The vote
+  // itself is never changed here.
   useEffect(() => {
     let cancelled = false;
     setVoteWarnings([]);

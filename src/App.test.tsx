@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Keys, Link, Mnemonic, NetworkMismatch, NodeUnavailable, type Network, type WatchEvent } from "@iceroot-network/sdk";
+import { Keys, Link, Mnemonic, NetworkMismatch, NodeUnavailable, type Network, type VoteEntry, type WatchEvent } from "@iceroot-network/sdk";
 import { armor, encrypt } from "@iceroot-network/sdk/keystore";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
 import App, { DESCRIPTION_GAP_PX } from "./App";
@@ -1990,7 +1990,8 @@ async function keptVoteBanner() {
 
 /**
  * Loads a profile with the phrase wallet Main, whose kept vote selection has a pick that resigned
- * since, and the tracked wallet Tracked, with `selectedWalletId` in use. Returns the resigned pick.
+ * since, and the tracked wallet Tracked, with `selectedWalletId` in use. Main's account votes for
+ * exactly the kept validators (`net` answers so). Returns the resigned pick.
  */
 async function loadStaleSelection(selectedWalletId = "held"): Promise<string> {
   const [held, tracked] = recordedAddresses();
@@ -1999,6 +2000,7 @@ async function loadStaleSelection(selectedWalletId = "held"): Promise<string> {
   const gone = selection.entries[0].validator;
   const later = validators.map(validator => validator.name === gone ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator);
   votes.readSnapshot.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, later));
+  ({ net } = await recordedNetwork({ votes: { [held]: selection.vote } }));
   mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId,
     wallets: [{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt: "2026-01-01", selection: keepSelection(selection) }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt: "2026-01-01" }], contacts: [] }] });
   return gone;
@@ -2021,10 +2023,11 @@ test("a kept selection with a pick that no longer meets its criteria opens Votin
 
 /**
  * Loads a profile with the phrase wallets Main and Savings, each with a kept vote selection whose
- * first pick resigned since, with `selectedWalletId` in use. Returns the validators as they are
- * now, which the check also reads.
+ * first pick resigned since, with `selectedWalletId` in use. Each account votes for exactly its kept
+ * validators, or Main's for `mainVote` when given (`net` answers so). Returns the validators as they
+ * are now, which the check also reads.
  */
-async function loadTwoStaleSelections(selectedWalletId = "main"): Promise<VoteSnapshot> {
+async function loadTwoStaleSelections(selectedWalletId = "main", mainVote?: readonly VoteEntry[]): Promise<VoteSnapshot> {
   const [main, savings] = recordedAddresses();
   const validators = [...(await loadWalletData(net, [])).validators];
   const snapshot = VoteSnapshot.fromValidators(net.chain, net.height, validators);
@@ -2032,6 +2035,7 @@ async function loadTwoStaleSelections(selectedWalletId = "main"): Promise<VoteSn
   const gone = new Set([mainKept.entries[0].validator, savingsKept.entries[0].validator]);
   const later = VoteSnapshot.fromValidators(net.chain, net.height, validators.map(validator => gone.has(validator.name) ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator));
   votes.readSnapshot.mockResolvedValue(later);
+  ({ net } = await recordedNetwork({ votes: { [main]: mainVote ?? mainKept.vote, [savings]: savingsKept.vote } }));
   mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId,
     wallets: [{ id: "main", name: "Main", kind: "phrase", address: main, index: 0, createdAt: "2026-01-01", selection: keepSelection(mainKept) }, { id: "savings", name: "Savings", kind: "phrase", address: savings, index: 0, createdAt: "2026-01-01", selection: keepSelection(savingsKept) }], contacts: [] }] });
   return later;
@@ -2163,13 +2167,14 @@ test("while a save runs, the kept-vote banner's Open Voting changes neither the 
 });
 
 test("on Voting the kept-vote banner keeps its sentence and offers no Open Voting, so a vote flow open for another wallet stays", async () => {
-  // Main, in use, keeps no selection; Savings keeps one whose first pick resigned since, so the
-  // banner names Savings alone.
+  // Main, in use, keeps no selection; Savings keeps one whose first pick resigned since, and its
+  // account votes for exactly those validators, so the banner names Savings alone.
   const [main, savings] = recordedAddresses();
   const validators = [...(await loadWalletData(net, [])).validators];
   const savingsKept = choose(net, VoteSnapshot.fromValidators(net.chain, net.height, validators), savings, "diversity", 20, 0);
   const gone = savingsKept.entries[0].validator;
   votes.readSnapshot.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, validators.map(validator => validator.name === gone ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator)));
+  ({ net } = await recordedNetwork({ votes: { [savings]: savingsKept.vote } }));
   mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "main",
     wallets: [{ id: "main", name: "Main", kind: "phrase", address: main, index: 0, createdAt: "2026-01-01" }, { id: "savings", name: "Savings", kind: "phrase", address: savings, index: 0, createdAt: "2026-01-01", selection: keepSelection(savingsKept) }], contacts: [] }] });
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
@@ -2191,6 +2196,22 @@ test("on Voting the kept-vote banner keeps its sentence and offers no Open Votin
   expect(onVoting.getByText(KEPT_VOTE)).toBeTruthy();
   expect(onVoting.queryByRole("button", { name: "Open Voting" })).toBeNull();
   expect(screen.getByRole<HTMLInputElement>("radio", { name: /^Manual/ }).checked).toBe(true);
+});
+
+test("a kept selection its account no longer votes for, as after a devnet reset, gives no warning", async () => {
+  // Main's account votes for nobody now; Savings's votes for exactly its kept selection, so the
+  // banner shows once the check has read both accounts.
+  await loadTwoStaleSelections("main", []);
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  const banner = await keptVoteBanner();
+  expect(banner.getAllByText(/^Savings: /).length).toBeGreaterThan(0);
+  expect(banner.queryAllByText(/^Main: /)).toEqual([]);
+  // Voting on Main, which it shows as voting for nobody, checks no kept selection either.
+  fireEvent.click(within(screen.getByRole("group", { name: "Governance" })).getByRole("button", { name: "Voting" }));
+  expect(await screen.findByText("This wallet does not vote.")).toBeTruthy();
+  expect(screen.queryByLabelText("Check of your kept selection")).toBeNull();
 });
 
 test("Settings explains the connection states in its Security panel", async () => {
