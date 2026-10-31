@@ -420,6 +420,32 @@ test("a new read of the validators keeps only the Manual picks its snapshot list
   expect(legend()).toMatch(/^1 chosen\./);
 });
 
+test("a Manual vote's review counts the validators the draft on screen names, and none withdraws", async () => {
+  const [first, second] = validators;
+  // The account votes for the first validator, so a vote for none is a withdrawal.
+  await setup(data => ({ ...data, wallets: data.wallets.map(view => ({ ...view, info: { ...view.info, vote: [{ validator: first.name, basisPoints: 10_000 }] } })) }));
+  await chooseVote();
+  fireEvent.click(screen.getByRole("radio", { name: /^Manual/ }));
+  /** The checkbox of the Manual row of `name`. */
+  const box = (name: string) => [...document.querySelectorAll("fieldset.vote-manual label.choice")].find(row => row.querySelector("strong")?.textContent === name)?.querySelector("input");
+  /** What is signed, one line each. */
+  const signed = () => within(screen.getByRole("list", { name: "What you sign" })).getAllByRole("listitem").map(item => item.textContent ?? "");
+  fireEvent.click(box(first.name)!);
+  fireEvent.click(box(second.name)!);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByText("Signing replaces your current vote with these 2 validators, shared evenly.");
+  expect(signed().filter(line => line.startsWith("Vote ")).length).toBe(2);
+
+  // With both picks unchecked, the draft withdraws the vote.
+  fireEvent.click(screen.getByRole("button", { name: "Edit details" }));
+  fireEvent.click(box(first.name)!);
+  fireEvent.click(box(second.name)!);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByText("Signing withdraws your vote.");
+  expect(signed().filter(line => line.startsWith("Vote ")).length).toBe(0);
+  expect(signed()).toContain("Withdraw the current vote");
+});
+
 test("above the vote modes, a note says what a node's snapshot lacks, and none shows for an indexer's", async () => {
   const note = "This node reports lifetime production only, and no declarations or payouts. So Diversity spreads by rank band alone, Reliability uses lifetime production, and Maximum Rewards and Support Newcomers top up from Diversity.";
   const source = VoteSnapshot.fromValidators(net.chain, net.height, validators);

@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { Address, Chain, Draft, Mnemonic, NetworkMismatch, NodeUnavailable, Timeout, profiles, type Account, type IceRootError, type Network, type TxWaitResult } from "@iceroot-network/sdk";
 import { errorText } from "./network";
-import { feeNote, isOfflineValidator, isStaleNonce, memoBytes, offlineText, prepareTransfer, prepareVote, restoreSigned, resultText, reviewDraft, send, senderOf, signDraft, submitSigned, transferLimits } from "./session";
+import { feeNote, isOfflineValidator, isStaleNonce, memoBytes, offlineText, prepareTransfer, prepareVote, recipientCount, restoreSigned, resultText, reviewDraft, send, senderOf, signDraft, submitSigned, transferLimits } from "./session";
 import { RELAY, recordedCryptoConfiguration, recordedNetwork, recordedAddresses } from "./test/replay";
 
 let net: Network;
@@ -74,6 +74,21 @@ test("builds a vote and a withdrawal", async () => {
   expect(draft.summary.kind).toBe("vote");
   expect(draft.summary.lines[0]).toContain("genesis_1");
   expect((await prepareVote(net, from, [])).summary.kind).toBe("vote");
+});
+
+test("counts the recipients a draft pays from its own transfer, and none for a vote", async () => {
+  const from = newAccount();
+  const [first, second] = recordedAddresses();
+  const three = await prepareTransfer(net, from.publicKey, [
+    { recipient: first, amount: "1" },
+    { recipient: second, amount: "2" },
+    { recipient: from.address, amount: "3" },
+  ], "");
+  expect(recipientCount(three)).toBe(3);
+  // The same draft read back from its bytes (`reviewDraft`) gives the same count.
+  expect(recipientCount(reviewDraft(net, three.serialize()))).toBe(3);
+  expect(recipientCount(await prepareTransfer(net, from.publicKey, [{ recipient: second, amount: "1" }], ""))).toBe(1);
+  expect(recipientCount(await prepareVote(net, from.publicKey, [{ validator: "genesis_1", basisPoints: 10_000 }]))).toBe(0);
 });
 
 test("signs, submits and follows the transaction into a block, never 'final' on a network without finality", async () => {

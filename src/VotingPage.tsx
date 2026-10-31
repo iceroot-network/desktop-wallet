@@ -115,7 +115,8 @@ function VotingBody(props: VotingProps & { operation: Operation | null; onOperat
     if (operation !== "vote") return null;
     const selection = selections.current.get(draft) ?? null;
     const addresses = pickAddresses.current.get(draft);
-    if (!selection) return <p className="flow-intro">{names.length ? `Signing replaces your current vote with these ${names.length} validators, shared evenly.` : "Signing withdraws your vote."}</p>;
+    const picked = draft.summary.operation.kind === "vote" ? draft.summary.operation.entries.length : 0;
+    if (!selection) return <p className="flow-intro">{picked ? `Signing replaces your current vote with these ${picked} validators, shared evenly.` : "Signing withdraws your vote."}</p>;
     return <div className="vote-review">
       <h3>{MODE_NAMES[selection.mode]}: {selection.entries.length} validators</h3>
       {selection.topUpNotice && <p className="flow-note" role="note">{safeText(selection.topUpNotice)}</p>}

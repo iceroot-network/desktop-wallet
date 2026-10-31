@@ -120,6 +120,11 @@ export async function prepareTransfer(net: Network, from: Sender, entries: reado
   return net.build.transfer({ from, to, memo: memo.trim() });
 }
 
+/** How many recipients a draft's transfer pays (`summary.operation.to`); 0 for another operation. */
+export function recipientCount(draft: Draft): number {
+  return draft.summary.operation.kind === "transfer" ? draft.summary.operation.to.length : 0;
+}
+
 /** The Details step of a vote. No entries withdraws the account's vote. */
 export function prepareVote(net: Network, from: Sender, entries: readonly VoteEntry[]): Promise<Draft> {
   return net.build.vote({ from, entries });

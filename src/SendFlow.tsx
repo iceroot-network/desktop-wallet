@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ArrowRight, ArrowUpRight, BookOpen, Plus, Wallet2, X } from "lucide-react";
 import type { Network } from "@iceroot-network/sdk";
 import type { Contact, WalletReference } from "./storage";
-import { memoBytes, prepareTransfer, transferLimits } from "./session";
+import { memoBytes, prepareTransfer, recipientCount, transferLimits } from "./session";
 import { formatAmount } from "./walletData";
 import { TransactionFlow } from "./TransactionFlow";
 import "./wallet-flows.css";
@@ -40,7 +40,7 @@ export function SendFlow({ profileId, selected, contacts, privateMode, net, bala
     profileId={profileId}
     wallet={selected}
     build={from => prepareTransfer(net, from, entries, memo)}
-    review={draft => <div className="transfer-total"><span className="flow-symbol"><ArrowUpRight size={24} /></span><span className="eyebrow">TRANSFER AMOUNT</span><strong>{formatAmount(net, draft.summary.amount)}</strong><span>{entries.length} {entries.length === 1 ? "recipient" : "recipients"} · one transaction</span></div>}
+    review={draft => { const count = recipientCount(draft); return <div className="transfer-total"><span className="flow-symbol"><ArrowUpRight size={24} /></span><span className="eyebrow">TRANSFER AMOUNT</span><strong>{formatAmount(net, draft.summary.amount)}</strong><span>{count} {count === 1 ? "recipient" : "recipients"} · one transaction</span></div>; }}
     onConfirmed={onChanged}
     onExit={onExit}
     resultActions={onActivity && <button className="button button-secondary" onClick={onActivity}>View activity <ArrowRight size={16} /></button>}>
