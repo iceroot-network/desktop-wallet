@@ -2,7 +2,9 @@ name: Desktop wallet production builds
 
 on:
   push:
-    branches: [prod]
+    branches: [dev, prod]
+  pull_request:
+    branches: [dev]
 
 permissions:
   contents: read
@@ -14,7 +16,7 @@ concurrency:
 
 jobs:
   production-merge:
-    if: github.event.created == false
+    if: github.ref == 'refs/heads/prod' && github.event.created == false
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -34,6 +36,7 @@ jobs:
 
   verify:
     needs: production-merge
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' || needs.production-merge.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -91,6 +94,8 @@ jobs:
             console.log((ok ? "" : "::error::") + file + ": " + r.numPassedTests + " of " + r.numTotalTests + " tests passed in " + r.testResults.length + " file(s), expected " + n);
             process.exit(ok ? 0 : 1);
           ' "$report" "$file" 5
+      - name: Run the whole test suite
+        run: npm test -- --no-file-parallelism
       - name: Verify shared design tokens, fonts, and adapters
         run: node src/design-system/verify.mjs wallet
       - run: npm run build
@@ -141,7 +146,7 @@ jobs:
 
   macos-release:
     needs: [verify, signing-status]
-    if: needs.signing-status.outputs.macos == 'true'
+    if: github.ref == 'refs/heads/prod' && needs.signing-status.outputs.macos == 'true'
     runs-on: macos-14
     timeout-minutes: 45
     steps:
@@ -195,7 +200,7 @@ jobs:
 
   windows-release:
     needs: [verify, signing-status]
-    if: needs.signing-status.outputs.windows == 'true'
+    if: github.ref == 'refs/heads/prod' && needs.signing-status.outputs.windows == 'true'
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
@@ -253,7 +258,7 @@ jobs:
 
   linux-release:
     needs: [verify, signing-status]
-    if: needs.signing-status.outputs.linux == 'true'
+    if: github.ref == 'refs/heads/prod' && needs.signing-status.outputs.linux == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:

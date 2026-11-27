@@ -19,9 +19,8 @@
 // export condition) and the tests (the `node` condition) load.
 //
 // A text scan of names, not of the property: it does not see a name put together at run time, or
-// a module that reaches the plugin under another name. The version before this one
-// (docs/retired-guards/httpPluginGuard.test.ts.txt) let src/network.ts name the plugin's module,
-// whose `fetch` the wallet then used.
+// a module that reaches the plugin under another name. An earlier version let src/network.ts name
+// the plugin's module, whose `fetch` the wallet then used.
 
 import { expect, test } from "vitest";
 
