@@ -146,6 +146,7 @@ export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profile
     </form> : returning ? null : <div className="flow-form">
       {words ? <>
         <p className="flow-intro">This is your wallet's <RecoveryPhraseLink variant="keystore" />. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it.</p>
+        {wallet.address === undefined && <p className="flow-note">This keystore is not matched to a saved wallet; check the address after you import the words.</p>}
         <PhraseCard words={words} />
         <p className="flow-note">The words hide when you go back, when the wallets lock, when you switch to another window or when printing starts. Showing them again asks for the password.</p>
       </> : <p className="flow-note" role="status">Hidden because this window lost focus or was hidden, printing started, or the wallets locked. Enter the password to show the words again.</p>}

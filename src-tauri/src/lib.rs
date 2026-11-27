@@ -810,7 +810,7 @@ fn id_from_hex(text: &str) -> Option<String> {
 
 /// The keystores under `root/keystores/` that `referenced` (profile id, wallet id) does not name,
 /// sorted. Symlinks, and names that are not the app's own, are skipped. A missing directory is none.
-fn list_orphan_keystores(
+fn find_orphan_keystores(
     root: &Path,
     referenced: &HashSet<(String, String)>,
 ) -> Result<Vec<OrphanKeystore>, String> {
@@ -880,7 +880,15 @@ fn start_over(
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| "The system clock is before 1970.".to_string())?
         .as_secs();
-    let moved = set_state_file_aside(dir, &utc_stamp(secs))?;
+    start_over_in(dir, &path, &utc_stamp(secs))
+}
+
+/// The body of `start_over`: wallet data that opens is never set aside.
+fn start_over_in(dir: &Path, state_file: &Path, stamp: &str) -> Result<String, String> {
+    if read_state(state_file).is_ok() {
+        return Err("The wallet data opens, so nothing was set aside.".to_string());
+    }
+    let moved = set_state_file_aside(dir, stamp)?;
     Ok(moved
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -909,7 +917,7 @@ fn list_orphan_keystores(
                 .collect()
         })
         .unwrap_or_default();
-    list_orphan_keystores(&keystore_root(&app)?, &referenced)
+    find_orphan_keystores(&keystore_root(&app)?, &referenced)
 }
 
 /// The request headers a node request may carry, in lower case: the ones the SDK sends to a relay.
@@ -2213,6 +2221,41 @@ mod tests {
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
+    #[test]
+    fn start_over_leaves_wallet_data_that_opens_in_place() {
+        let root = tempfile::tempdir().unwrap();
+        let state_file = root.path().join(STATE_FILE_NAME);
+        let valid = serde_json::to_vec(&AppState::default()).unwrap();
+        fs::write(&state_file, &valid).unwrap();
+        assert!(start_over_in(root.path(), &state_file, "20261127T105000Z").is_err());
+        assert_eq!(fs::read(&state_file).unwrap(), valid);
+        let names: Vec<_> = fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec![STATE_FILE_NAME.to_string()]);
+    }
+
+    #[test]
+    fn start_over_sets_a_refused_state_file_aside() {
+        let root = tempfile::tempdir().unwrap();
+        let state_file = root.path().join(STATE_FILE_NAME);
+        fs::write(&state_file, b"not a wallet file").unwrap();
+        let name = start_over_in(root.path(), &state_file, "20261127T105000Z").unwrap();
+        assert_eq!(name, "app-state.rejected-20261127T105000Z.json");
+        assert!(!state_file.exists());
+    }
+
+    #[test]
+    fn a_directory_named_as_the_state_file_is_refused_and_left_as_it_is() {
+        let root = tempfile::tempdir().unwrap();
+        let state_file = root.path().join(STATE_FILE_NAME);
+        fs::create_dir(&state_file).unwrap();
+        assert!(set_state_file_aside(root.path(), "20261127T105000Z").is_err());
+        assert!(fs::symlink_metadata(&state_file).unwrap().is_dir());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_symlinked_state_file_is_refused_and_left_as_it_is() {
@@ -2242,14 +2285,14 @@ mod tests {
         )
         .unwrap();
         let referenced: HashSet<_> = [("p1".to_string(), "w1".to_string())].into();
-        let orphans = list_orphan_keystores(root.path(), &referenced).unwrap();
+        let orphans = find_orphan_keystores(root.path(), &referenced).unwrap();
         let ids: Vec<_> = orphans
             .iter()
             .map(|o| (o.profile_id.as_str(), o.wallet_id.as_str()))
             .collect();
         assert_eq!(ids, vec![("p-2", "w_3"), ("p1", "w2")]);
         assert!(
-            list_orphan_keystores(root.path(), &HashSet::new())
+            find_orphan_keystores(root.path(), &HashSet::new())
                 .unwrap()
                 .len()
                 == 3
@@ -2259,7 +2302,7 @@ mod tests {
     #[test]
     fn no_keystore_directory_means_no_orphans() {
         let root = tempfile::tempdir().unwrap();
-        assert!(list_orphan_keystores(root.path(), &HashSet::new())
+        assert!(find_orphan_keystores(root.path(), &HashSet::new())
             .unwrap()
             .is_empty());
     }
@@ -2278,7 +2321,7 @@ mod tests {
             dir.join(format!("w-{}.irks", hex_name("w9"))),
         )
         .unwrap();
-        let orphans = list_orphan_keystores(root.path(), &HashSet::new()).unwrap();
+        let orphans = find_orphan_keystores(root.path(), &HashSet::new()).unwrap();
         assert_eq!(orphans.len(), 1);
         assert_eq!(orphans[0].wallet_id, "w1");
     }
