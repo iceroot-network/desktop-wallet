@@ -27,10 +27,16 @@ export function backgroundName(value?: string | null): string {
   return backgroundOptions.find(option => option.id === backgroundId(value))?.label ?? "Roots";
 }
 
+function reducedMotionQuery(): MediaQueryList | null {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return null;
+  return window.matchMedia("(prefers-reduced-motion: reduce)");
+}
+
 function useReducedMotion() {
-  const [reducedMotion, setReducedMotion] = useState(() => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const [reducedMotion, setReducedMotion] = useState(() => reducedMotionQuery()?.matches ?? false);
   useEffect(() => {
-    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const query = reducedMotionQuery();
+    if (!query) return;
     const update = () => setReducedMotion(query.matches);
     update();
     query.addEventListener("change", update);
