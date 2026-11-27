@@ -715,6 +715,203 @@ fn remove_all_keystores(
     delete_all_keystores(&keystore_root(&app)?)
 }
 
+// Recovery from a refused `app-state.json`: setting the file aside without deleting it, and listing
+// the keystores that no account points to, so a holder can still show their phrase. Nothing here
+// reads, writes or removes a keystore: the rename touches the state file alone, and the listing
+// only reads directory names.
+
+/// A keystore on disk, named by the profile and wallet ids its path spells in hex.
+#[derive(Serialize, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "camelCase")]
+struct OrphanKeystore {
+    profile_id: String,
+    wallet_id: String,
+}
+
+/// `YYYYMMDDTHHMMSSZ` for a time in seconds since the Unix epoch (UTC).
+fn utc_stamp(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rest = secs % 86_400;
+    // Civil date from a day count (proleptic Gregorian, days since 1970-01-01).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
+/// Renames `app-state.json` in `dir` to `app-state.rejected-<stamp>.json` (then `-2`, `-3` and so
+/// on when that name is taken) and returns the new name. The file is never deleted and no existing
+/// file is replaced: the new name is created as a second link to the same file, which fails when
+/// the name exists, and only then is the old name dropped. A symlink or anything that is not a
+/// regular file is refused. Files in `keystores/` are not touched.
+fn set_state_file_aside(dir: &Path, stamp: &str) -> Result<PathBuf, String> {
+    let source = dir.join(STATE_FILE_NAME);
+    match fs::symlink_metadata(&source) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => {
+            return Err(
+                "The wallet data file is not a regular file, so it was left as it is.".into(),
+            )
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err("There is no wallet data file to set aside.".into())
+        }
+        Err(error) => return Err(format!("Could not check the wallet data file: {error}")),
+    }
+    let base = STATE_FILE_NAME.trim_end_matches(".json");
+    for attempt in 1..=1000u32 {
+        let name = if attempt == 1 {
+            format!("{base}.rejected-{stamp}.json")
+        } else {
+            format!("{base}.rejected-{stamp}-{attempt}.json")
+        };
+        let target = dir.join(name);
+        match fs::hard_link(&source, &target) {
+            Ok(()) => {
+                return match fs::remove_file(&source) {
+                    Ok(()) => Ok(target),
+                    Err(error) => {
+                        // Both names now hold the data: drop the second, so nothing is half done.
+                        let _ = fs::remove_file(&target);
+                        Err(format!("Could not set the wallet data file aside: {error}"))
+                    }
+                };
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Could not set the wallet data file aside: {error}")),
+        }
+    }
+    Err("Could not find a free name to set the wallet data file aside under.".into())
+}
+
+/// The inverse of `hex_name`: an id that passes `validate_id`, or None.
+fn id_from_hex(text: &str) -> Option<String> {
+    if text.len() % 2 != 0 || !text.is_ascii() {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).ok())
+        .collect();
+    let id = String::from_utf8(bytes?).ok()?;
+    (validate_id(&id) && hex_name(&id) == text).then_some(id)
+}
+
+/// The keystores under `root/keystores/` that `referenced` (profile id, wallet id) does not name,
+/// sorted. Symlinks, and names that are not the app's own, are skipped. A missing directory is none.
+fn list_orphan_keystores(
+    root: &Path,
+    referenced: &HashSet<(String, String)>,
+) -> Result<Vec<OrphanKeystore>, String> {
+    let base = root.join(KEYSTORE_DIR_NAME);
+    let mut found = Vec::new();
+    for profile_dir in entries(&base)? {
+        let Some(profile_id) = profile_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("p-"))
+            .and_then(id_from_hex)
+        else {
+            continue;
+        };
+        if !fs::symlink_metadata(&profile_dir).is_ok_and(|meta| meta.is_dir()) {
+            continue;
+        }
+        for file in entries(&profile_dir)? {
+            let Some(wallet_id) = file
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix("w-"))
+                .and_then(|name| name.strip_suffix(".irks"))
+                .and_then(id_from_hex)
+            else {
+                continue;
+            };
+            if !fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()) {
+                continue;
+            }
+            if !referenced.contains(&(profile_id.clone(), wallet_id.clone())) {
+                found.push(OrphanKeystore {
+                    profile_id: profile_id.clone(),
+                    wallet_id,
+                });
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+fn entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    match fs::read_dir(dir) {
+        Ok(read) => read
+            .map(|entry| entry.map(|e| e.path()))
+            .collect::<Result<_, _>>()
+            .map_err(|error| format!("Could not list the keystores: {error}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(format!("Could not list the keystores: {error}")),
+    }
+}
+
+/// "Start over" after a refused `app-state.json`: the file is set aside under a new name, never
+/// deleted; `keystores/` is not touched. Returns the new file name.
+#[tauri::command]
+fn start_over(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+) -> Result<String, String> {
+    let _guard = keystore_guard(&lock)?;
+    let path = state_path(&app)?;
+    let dir = path
+        .parent()
+        .ok_or("Could not find local app data directory.")?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "The system clock is before 1970.".to_string())?
+        .as_secs();
+    let moved = set_state_file_aside(dir, &utc_stamp(secs))?;
+    Ok(moved
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default())
+}
+
+/// The keystores no account of the current `app-state.json` points to. A file that is refused
+/// names none, so then every keystore is listed.
+#[tauri::command]
+fn list_orphan_keystores(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+) -> Result<Vec<OrphanKeystore>, String> {
+    let _guard = keystore_guard(&lock)?;
+    let referenced: HashSet<(String, String)> = read_state(&state_path(&app)?)
+        .map(|state| {
+            state
+                .user_profiles
+                .iter()
+                .flat_map(|profile| {
+                    profile
+                        .wallets
+                        .iter()
+                        .map(|wallet| (profile.id.clone(), wallet.id.clone()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    list_orphan_keystores(&keystore_root(&app)?, &referenced)
+}
+
 /// The request headers a node request may carry, in lower case: the ones the SDK sends to a relay.
 const NODE_HEADERS: [&str; 2] = ["accept", "content-type"];
 /// The largest body a node request sends or reads: the SDK's own limit for an answer, 8 MiB.
@@ -907,6 +1104,8 @@ pub fn run() {
             remove_keystore,
             remove_profile_keystores,
             remove_all_keystores,
+            start_over,
+            list_orphan_keystores,
             node_request
         ])
         .run(tauri::generate_context!())
@@ -1954,5 +2153,133 @@ mod tests {
         .expect_err("an answer over the limit");
         assert_eq!(refused, "The node's answer is larger than 8 MiB.");
         served.join().expect("the relay");
+    }
+
+    fn put_keystore(root: &Path, profile: &str, wallet: &str, text: &str) {
+        let dir = root
+            .join(KEYSTORE_DIR_NAME)
+            .join(format!("p-{}", hex_name(profile)));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("w-{}.irks", hex_name(wallet))), text).unwrap();
+    }
+
+    #[test]
+    fn the_stamp_is_utc_and_sortable() {
+        assert_eq!(utc_stamp(0), "19700101T000000Z");
+        assert_eq!(utc_stamp(1_795_776_600), "20261127T105000Z");
+        // A leap day.
+        assert_eq!(utc_stamp(1_709_164_800), "20240229T000000Z");
+    }
+
+    #[test]
+    fn setting_the_state_file_aside_renames_it_and_keeps_the_keystores() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join(STATE_FILE_NAME), b"old state").unwrap();
+        put_keystore(root.path(), "p1", "w1", "irks:Ab");
+        let moved = set_state_file_aside(root.path(), "20261127T105000Z").unwrap();
+        assert_eq!(
+            moved.file_name().unwrap(),
+            "app-state.rejected-20261127T105000Z.json"
+        );
+        assert_eq!(fs::read(&moved).unwrap(), b"old state");
+        assert!(!root.path().join(STATE_FILE_NAME).exists());
+        let kept = root
+            .path()
+            .join(KEYSTORE_DIR_NAME)
+            .join(format!("p-{}", hex_name("p1")))
+            .join(format!("w-{}.irks", hex_name("w1")));
+        assert_eq!(fs::read(kept).unwrap(), b"irks:Ab");
+    }
+
+    #[test]
+    fn setting_the_state_file_aside_never_replaces_an_earlier_one() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("app-state.rejected-20261127T105000Z.json");
+        fs::write(&first, b"earlier").unwrap();
+        fs::write(root.path().join(STATE_FILE_NAME), b"later").unwrap();
+        let moved = set_state_file_aside(root.path(), "20261127T105000Z").unwrap();
+        assert_eq!(
+            moved.file_name().unwrap(),
+            "app-state.rejected-20261127T105000Z-2.json"
+        );
+        assert_eq!(fs::read(&first).unwrap(), b"earlier");
+        assert_eq!(fs::read(&moved).unwrap(), b"later");
+    }
+
+    #[test]
+    fn a_missing_state_file_is_an_error_and_creates_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(set_state_file_aside(root.path(), "20261127T105000Z").is_err());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_state_file_is_refused_and_left_as_it_is() {
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = root.path().join("elsewhere");
+        fs::write(&elsewhere, b"x").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.path().join(STATE_FILE_NAME)).unwrap();
+        assert!(set_state_file_aside(root.path(), "20261127T105000Z").is_err());
+        assert!(fs::symlink_metadata(root.path().join(STATE_FILE_NAME))
+            .unwrap()
+            .is_symlink());
+        assert_eq!(fs::read(&elsewhere).unwrap(), b"x");
+    }
+
+    #[test]
+    fn orphans_are_the_keystores_no_account_names() {
+        let root = tempfile::tempdir().unwrap();
+        put_keystore(root.path(), "p1", "w1", "irks:Ab");
+        put_keystore(root.path(), "p1", "w2", "irks:Cd");
+        put_keystore(root.path(), "p-2", "w_3", "irks:Ef");
+        // Not the app's own names: skipped.
+        let base = root.path().join(KEYSTORE_DIR_NAME);
+        fs::write(base.join("notes.txt"), b"x").unwrap();
+        fs::write(
+            base.join(format!("p-{}", hex_name("p1"))).join("w-zz.irks"),
+            b"x",
+        )
+        .unwrap();
+        let referenced: HashSet<_> = [("p1".to_string(), "w1".to_string())].into();
+        let orphans = list_orphan_keystores(root.path(), &referenced).unwrap();
+        let ids: Vec<_> = orphans
+            .iter()
+            .map(|o| (o.profile_id.as_str(), o.wallet_id.as_str()))
+            .collect();
+        assert_eq!(ids, vec![("p-2", "w_3"), ("p1", "w2")]);
+        assert!(
+            list_orphan_keystores(root.path(), &HashSet::new())
+                .unwrap()
+                .len()
+                == 3
+        );
+    }
+
+    #[test]
+    fn no_keystore_directory_means_no_orphans() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(list_orphan_keystores(root.path(), &HashSet::new())
+            .unwrap()
+            .is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_keystore_is_not_listed() {
+        let root = tempfile::tempdir().unwrap();
+        put_keystore(root.path(), "p1", "w1", "irks:Ab");
+        let dir = root
+            .path()
+            .join(KEYSTORE_DIR_NAME)
+            .join(format!("p-{}", hex_name("p1")));
+        std::os::unix::fs::symlink(
+            dir.join(format!("w-{}.irks", hex_name("w1"))),
+            dir.join(format!("w-{}.irks", hex_name("w9"))),
+        )
+        .unwrap();
+        let orphans = list_orphan_keystores(root.path(), &HashSet::new()).unwrap();
+        assert_eq!(orphans.len(), 1);
+        assert_eq!(orphans[0].wallet_id, "w1");
     }
 }

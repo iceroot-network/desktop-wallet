@@ -300,6 +300,8 @@
       "            remove_keystore,",
       "            remove_profile_keystores,",
       "            remove_all_keystores,",
+      "            start_over,",
+      "            list_orphan_keystores,",
       "            node_request",
       "        ])",
       "        .run(tauri::generate_context!())",

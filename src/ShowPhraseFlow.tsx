@@ -35,7 +35,7 @@ function unattended(): boolean {
  * derivation is still heard; a submit after which focus was lost shows the hidden state. The
  * inactivity lock closes the flow (onLock.ts, "close"). Nothing here is written anywhere.
  */
-export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profileId: string; wallet: WalletReference; network: NetworkSetting; onExit: () => void }) {
+export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profileId: string; wallet: Pick<WalletReference, "id" | "name"> & Partial<Pick<WalletReference, "index" | "address">>; network: NetworkSetting; onExit: () => void }) {
   const [step, setStep] = useState(0);
   // The keystore text: undefined while it is read, null when there is none or it cannot be read.
   const [keystore, setKeystore] = useState<string | null | undefined>(undefined);
@@ -111,7 +111,7 @@ export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profile
       if (!mounted.current) return;
       // A hidden window can hold the paint past the inactivity lock: nothing shows after a lock.
       if (lockCount() !== locksBefore) throw new Error(LOCKED_BEFORE);
-      const opened = keystorePhrase(source, keystore, password, { index: wallet.index ?? 0, address: wallet.address });
+      const opened = keystorePhrase(source, keystore, password, wallet.address === undefined ? undefined : { index: wallet.index ?? 0, address: wallet.address });
       // Hidden instead when focus was lost meanwhile, heard (`focusLost`) or not heard yet (`unattended`).
       setWords(focusLost.current || unattended() ? null : opened);
       setStep(1);

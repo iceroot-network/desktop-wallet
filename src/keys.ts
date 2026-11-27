@@ -221,17 +221,21 @@ export function openKeystoreWallet(source: ProfileSource, walletId: string, keys
  * strings, which cannot be wiped, so the caller drops them as soon as they are hidden. No key stays
  * open, and an open key of the wallet is left as it is. One Argon2id run blocks this thread.
  */
-export function keystorePhrase(source: ProfileSource, keystore: string, password: string, place: { readonly index: number; readonly address: string }): readonly string[] {
+export function keystorePhrase(source: ProfileSource, keystore: string, password: string, place?: { readonly index: number; readonly address: string }): readonly string[] {
   checkKeystoreHeader(keystore);
   const { phrase } = decrypt(keystore, secretBytes(password), { maxMemoryKib: MAX_MEMORY_KIB });
   try {
-    // The SDK wipes the copy it is given; the proof key is released at once.
-    const proof = Keys.fromPhrase(phrase.slice(), source, { account: 0, index: place.index });
-    const proven = proof.address === place.address;
-    const failures: unknown[] = [];
-    release(proof, failures);
-    reportFailures(failures);
-    if (!proven) throw new Error("This keystore belongs to another wallet.");
+    // With no `place` (a keystore no saved wallet names) there is no address to prove: the words
+    // are those the password opens, and the screen says they were not matched to a wallet.
+    if (place) {
+      // The SDK wipes the copy it is given; the proof key is released at once.
+      const proof = Keys.fromPhrase(phrase.slice(), source, { account: 0, index: place.index });
+      const proven = proof.address === place.address;
+      const failures: unknown[] = [];
+      release(proof, failures);
+      reportFailures(failures);
+      if (!proven) throw new Error("This keystore belongs to another wallet.");
+    }
     return new TextDecoder().decode(phrase).split(" ");
   } finally { phrase.fill(0); }
 }

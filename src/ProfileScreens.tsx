@@ -34,7 +34,7 @@ const welcomePoints = [
   { icon: ArrowRightLeft, title: "Migrate in, move on", line: "Certified arrivals, recorded exits. The record continues." }
 ];
 
-export function ProfileChooser({ theme, banner, profiles, error, onSelect, onCreate, onRename, onRemove }: { theme: "light" | "dark"; banner?: ReactNode; profiles: UserProfile[]; error: string | null; onSelect: (profile: UserProfile) => void; onCreate: () => void; onRename: (id: string, name: string) => void | Promise<void>; onRemove: (id: string) => void | Promise<void> }) {
+export function ProfileChooser({ theme, banner, profiles, error, onSelect, onCreate, onOrphans, onRename, onRemove }: { theme: "light" | "dark"; banner?: ReactNode; profiles: UserProfile[]; error: string | null; onSelect: (profile: UserProfile) => void; onCreate: () => void; onOrphans?: () => void; onRename: (id: string, name: string) => void | Promise<void>; onRemove: (id: string) => void | Promise<void> }) {
   const [action, setAction] = useState<{ kind: "rename" | "remove"; profile: UserProfile } | null>(null);
   const [step, setStep] = useState(1);
   const [draft, setDraft] = useState("");
@@ -104,6 +104,7 @@ export function ProfileChooser({ theme, banner, profiles, error, onSelect, onCre
       {!profiles.length && <ul className="welcome-points">{welcomePoints.map(point => <li key={point.title}><span className="welcome-point-icon" aria-hidden="true"><point.icon size={17} /></span><span><strong>{point.title}</strong><small>{point.line}</small></span></li>)}</ul>}
       {profiles.length > 0 && <div className="profile-choices">{profiles.map(profile => <div className="profile-choice" key={profile.id}><button className="profile-choice-open" onClick={() => onSelect(profile)}><Avatar avatarId={profile.avatarId} name={profile.name} className="profile-preview-avatar" /><span><strong>{profile.name}</strong><small>Devnet · {profile.wallets.length} {profile.wallets.length === 1 ? "wallet" : "wallets"}</small></span><ArrowRight size={17} /></button><div className="profile-choice-actions"><button className="icon-button" aria-label={`Rename ${profile.name}`} title="Rename profile" onClick={() => startAction("rename", profile)}><Settings2 size={16} /></button><button className="icon-button" aria-label={`Remove ${profile.name}`} title="Remove profile" onClick={() => startAction("remove", profile)}><Trash2 size={16} /></button></div></div>)}</div>}
       <button className="button button-primary onboarding-primary" onClick={onCreate}><Plus size={16} /> Create profile</button>
+      {onOrphans && <button className="button button-ghost" onClick={onOrphans}>Show unused keystores</button>}
       {!profiles.length && <p className="onboarding-fine">Keys are opened in memory to add a wallet or to sign, and released when the wallets lock. A wallet created with a password keeps its recovery phrase on this device, encrypted under that password.</p>}
       {error && <p className="onboarding-error" role="alert">{error}</p>}
     </section></OnboardingFrame>;

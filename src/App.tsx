@@ -4,7 +4,7 @@ import type { FormEvent, ReactNode } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check,
   ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download, FileKey,
-  Globe2, IdCard, KeyRound, Layers3, LayoutDashboard, Link2, LockKeyhole, Megaphone, Menu, Network as NetworkIcon,
+  Globe2, IdCard, KeyRound, Layers3, LayoutDashboard, Link2, Megaphone, Menu, Network as NetworkIcon,
   PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Rows3, Search, Server, Settings2, ShieldCheck, Signature, Trash2,
   UserMinus, UserPlus, Users, Vote, Wallet2, WalletMinimal, X
 } from "lucide-react";
@@ -30,7 +30,7 @@ import { ValidatorProfile } from "./ValidatorProfile";
 import { validatorItems, validatorRules, type ValidatorItem } from "./validator";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, isNodeFailure, type NetworkSetting } from "./network";
 import { lockAll, subscribeReleaseFailures } from "./keys";
-import { removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
+import { listOrphanKeystores, removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
 import { usePhraseOffer } from "./phraseOffer";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
 import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
@@ -46,6 +46,7 @@ import { WalletActionFlow } from "./WalletFlows";
 import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
 import { AccountsPage, AddAddressFlow } from "./AccountsPage";
 import { ShowPhraseFlow } from "./ShowPhraseFlow";
+import { LocalDataRecovery, OrphanKeystores } from "./LocalDataRecovery";
 import { firstAddressOf, indexOf, type PhraseGroup } from "./accounts";
 import { KIND_LABEL, SettingsWallets, initials, type SettingsWalletsProps } from "./SettingsWallets";
 import { NotificationsPage } from "./NotificationsPage";
@@ -164,6 +165,9 @@ export default function App() {
   const [walletSetup, setWalletSetup] = useState<{ profileId: string; stage: "welcome" | "create"; notice?: string; from?: "shell" } | null>(null);
   const [ready, setReady] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
+  // How many keystore files no saved wallet names, and whether their screen is open (LocalDataRecovery.tsx).
+  const [orphanCount, setOrphanCount] = useState(0);
+  const [showOrphans, setShowOrphans] = useState(false);
   const [persisting, setPersisting] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
   const [page, setPage] = useState<Page>("overview");
@@ -255,6 +259,12 @@ export default function App() {
     window.addEventListener("resize", clearHint);
     return () => window.removeEventListener("resize", clearHint);
   }, []);
+  useEffect(() => {
+    if (!ready || loadFailed || activeProfileId) return;
+    let cancelled = false;
+    listOrphanKeystores().then(list => { if (!cancelled) setOrphanCount(list.length); }, () => {});
+    return () => { cancelled = true; };
+  }, [ready, loadFailed, activeProfileId, showOrphans]);
   useEffect(() => {
     loadAppState().then(saved => { loadSucceeded.current = true; setAppState(saved); }).catch(error => {
       setStorageError(`Could not load local wallet data: ${String(error)}`);
@@ -746,16 +756,17 @@ export default function App() {
 
   function switchProfile() { if (deletingNow.current) return; setReminding(false); setCreationNotice(""); lockAll(); setNet(null); setData(null); setAction(null); setWalletMenu(false); setNetworkMenu(false); setActiveProfileId(null); navigate("overview"); }
 
-  if (loadFailed) return <div className="load-failure" data-theme={state.theme}><Brand /><div className="load-failure-card"><LockKeyhole size={28} /><span className="eyebrow">LOCAL DATA ERROR</span><h1>Wallet data could not be opened.</h1><p>{storageError}</p><p>Your existing local file has been left untouched. The wallet is locked until the read error is resolved.</p><button className="button button-primary" onClick={() => window.location.reload()}>Try again</button></div></div>;
+  if (loadFailed) return <LocalDataRecovery theme={state.theme} error={storageError} />;
   if (!ready) return <div className="boot-screen" data-theme={state.theme}><Brand /><div className="loading-state"><div className="spinner" />Opening your wallet…</div></div>;
   const setupProfile = walletSetup && appState.userProfiles.find(profile => profile.id === walletSetup.profileId);
   if (!activeProfile && walletSetup && setupProfile) return walletSetup.stage === "welcome"
     ? <WalletWelcome theme={state.theme} banner={releaseNotice} name={setupProfile.name} notice={walletSetup.notice} onCreate={() => setWalletSetup({ profileId: walletSetup.profileId, stage: "create", from: walletSetup.from })}
         onImport={() => { openNewProfile(setupProfile.id, "Profile ready. Import your wallet."); setAction({ kind: "setup", initial: "import" }); }} onSkip={() => { markReminded(); openNewProfile(setupProfile.id, "Profile ready. Welcome to IceRoot."); }} />
     : <CreateWalletFlow theme={state.theme} banner={releaseNotice} backgroundId={setupProfile.backgroundId} backgroundMotion={setupProfile.backgroundMotion} network={setupProfile.network} onFinish={(wallet, keystore) => finishWalletSetup(setupProfile.id, wallet, keystore)} onExit={() => walletSetup.from === "shell" ? returnToProfile(setupProfile.id) : setWalletSetup({ ...walletSetup, stage: "welcome" })} />;
+  if (!activeProfile && showOrphans) return <OrphanKeystores theme={state.theme} onClose={() => setShowOrphans(false)} />;
   if (!activeProfile) return creatingProfile
     ? <Onboarding theme={state.theme} banner={releaseNotice} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
-    : <ProfileChooser theme={state.theme} banner={releaseNotice} profiles={appState.userProfiles} error={storageError} onSelect={profile => setActiveProfileId(profile.id)} onCreate={() => setCreatingProfile(true)}
+    : <ProfileChooser theme={state.theme} banner={releaseNotice} profiles={appState.userProfiles} error={storageError} onSelect={profile => setActiveProfileId(profile.id)} onCreate={() => setCreatingProfile(true)} onOrphans={orphanCount > 0 ? () => setShowOrphans(true) : undefined}
         onRename={(id, name) => persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === id ? { ...profile, name } : profile) }))}
         onRemove={async id => { await removeProfileKeystores(id); await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.filter(profile => profile.id !== id) })); }} />;
 
