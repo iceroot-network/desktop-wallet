@@ -40,8 +40,7 @@ import type { WalletReference } from "./storage";
  * page again, with `restoreSigned` and `submitSigned`. The sandbox reads the draft with a profile
  * alone, so its fee is `unverified`: `feeNote`, given no network there, shows it as an amount,
  * never as the network's minimum. The mobile wallet keeps the three steps in one context, as here,
- * and signs with the account the native plugin opened from its keystore (mobile-wallet.md, steps 3
- * and 5).
+ * and signs with the account the native plugin opened from its keystore.
  */
 export function TransactionFlow({ title, net, profileId, wallet, build, children, review, onConfirmed, onExit, resultActions }: {
   title: string;

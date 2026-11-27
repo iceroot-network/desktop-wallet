@@ -1,13 +1,12 @@
-import { useEffect, useState } from "react";
-import type { Network, TxRecord } from "@iceroot-network/sdk";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
+import type { Network, TxRecord, ValidatorInfo } from "@iceroot-network/sdk";
 import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
 import { notFinalText } from "./session";
 import { formatShare } from "./vote";
 import { formatAmount, historyOf, safeText, type WalletData, type WalletView } from "./walletData";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
-import type { WalletReference } from "./storage";
-import "./demo-pages.css";
+import "./wallet-pages.css";
 
 /** What every page of a connected profile reads: the network, the wallet data and the selection. */
 /** `heldIds`: the wallets from a recovery phrase. The portfolio total counts only these and Receive offers only these; a tracked address is neither. */
@@ -18,17 +17,50 @@ const hidden = "••••";
 
 export function WalletSelect(props: WalletPageProps) {
   if (props.data.wallets.length < 2) return null;
-  return <label className="demo-wallet-select">Wallet<select value={props.selectedWalletId} onChange={event => props.onSelectWallet(event.target.value)}>{props.data.wallets.map(wallet => <option key={wallet.ref.id} value={wallet.ref.id}>{wallet.ref.name}</option>)}</select></label>;
+  return <label className="wallet-select">Wallet<select value={props.selectedWalletId} onChange={event => props.onSelectWallet(event.target.value)}>{props.data.wallets.map(wallet => <option key={wallet.ref.id} value={wallet.ref.id}>{wallet.ref.name}</option>)}</select></label>;
+}
+
+/**
+ * A panel of the selected wallet `walletId`, headed by `heading` and the Wallet selector, whose body
+ * can open a flow in the panel's place. `body` renders the body, given the flow open for the wallet
+ * (null for none) and a way to open or close one.
+ *
+ * The body starts over for each wallet: it is keyed by the wallet's id, so nothing typed, ticked,
+ * read or built for one wallet is kept for another. The heading and its selector are outside that
+ * key and stay while the wallet changes, so the selector keeps focus. An open flow belongs to the
+ * wallet it was opened for: selecting another wallet closes it, and selecting that wallet again
+ * does not open it again. While a flow is open, the heading and the selector are not shown.
+ */
+export function WalletPanel<F>({ heading, walletId, body, ...props }: WalletPageProps & {
+  heading: string;
+  walletId: string | undefined;
+  body: (flow: F | null, onFlow: (flow: F | null) => void) => ReactNode;
+}) {
+  const [flow, setFlow] = useState<{ walletId: string | undefined; value: F } | null>(null);
+  if (flow !== null && flow.walletId !== walletId) setFlow(null);
+  const open = flow !== null && flow.walletId === walletId ? flow.value : null;
+  const onFlow = (next: F | null) => setFlow(next === null ? null : { walletId, value: next });
+  return <div><section className={open === null ? "panel" : undefined}>
+    {open === null && <div className="panel-head"><h2>{heading}</h2><WalletSelect {...props} /></div>}
+    <Fragment key={walletId}>{body(open, onFlow)}</Fragment>
+  </section></div>;
 }
 
 /**
  * The selected wallet's current vote as the node reported it in the last read: each validator by
- * name, through `safeText`, with its share. Read-only; Voting and Governance both show it.
+ * name, through `safeText`, with its share, and below them the full address that `validators`, the
+ * network's validator list, holds for that name, through `safeText` and never shortened, in privacy
+ * mode too. A name the list no longer holds shows no address. Read-only; Voting and Governance
+ * both show it.
  */
-export function CurrentVote({ view, selected }: { view: WalletView | undefined; selected: WalletReference | null }) {
-  if (!view) return <p>{selected?.kind === "workspace" ? "This preview entry has no address." : "Select a wallet that can be read on this network."}</p>;
+export function CurrentVote({ view, validators }: { view: WalletView | undefined; validators: readonly ValidatorInfo[] }) {
+  if (!view) return <p>Select a wallet that can be read on this network.</p>;
+  const addresses = new Map(validators.map(validator => [validator.name, validator.address]));
   return view.info.vote.length
-    ? <ul className="vote-current">{view.info.vote.map(entry => <li key={entry.validator}><strong>{safeText(entry.validator)}</strong><span>{formatShare(entry.basisPoints)}</span></li>)}</ul>
+    ? <ul className="vote-current">{view.info.vote.map(entry => {
+      const address = addresses.get(entry.validator);
+      return <li key={entry.validator}><strong>{safeText(entry.validator)}</strong><span>{formatShare(entry.basisPoints)}</span>{address !== undefined && <code>{safeText(address)}</code>}</li>;
+    })}</ul>
     : <p>This wallet does not vote.</p>;
 }
 
@@ -59,7 +91,7 @@ export function WalletOverview(props: WalletPageProps & { onSend: () => void; on
 export function WalletAssets(props: WalletPageProps) {
   const wallet = walletFor(props);
   // Today's devnet has one asset, ROOT; other assets arrive with the "assets" capability.
-  return <section className="panel"><div className="panel-head"><h2>Assets</h2><WalletSelect {...props} /></div><div className="demo-asset-row"><strong>{props.net.token.symbol}</strong><span>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</span></div></section>;
+  return <section className="panel"><div className="panel-head"><h2>Assets</h2><WalletSelect {...props} /></div><div className="asset-row"><strong>{props.net.token.symbol}</strong><span>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</span></div></section>;
 }
 
 export function WalletReceive(props: WalletPageProps) {
@@ -102,10 +134,10 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
     {error && <p role="alert">{error} <button className="text-link" onClick={() => setRetry(retry + 1)}>Retry</button></p>}
     {!error && !records && wallet && <p role="status">Reading the history…</p>}
     {records?.length === 0 && <p>No transactions {page === 1 ? "yet" : "on this page"}.</p>}
-    {shown?.map(record => <details className="demo-detail" key={record.id}>
+    {shown?.map(record => <details className="tx-detail" key={record.id}>
       <summary>{record.details.kind} · {DIRECTION[record.direction ?? "other"]} · {record.block ? `confirmed in block ${record.block.height} · ${notFinalText(props.net)}` : "pending"}</summary>
-      <dl className="demo-facts">
-        <div><dt>Transaction</dt><dd><code>{record.id}</code></dd></div>
+      <dl className="tx-facts">
+        <div><dt>Transaction</dt><dd><code>{safeText(record.id)}</code></dd></div>
         <div><dt>Sender</dt><dd><code>{safeText(record.sender)}</code></dd></div>
         <div><dt>Fee</dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, record.fee)}</dd></div>
         {record.memo && <div><dt>Memo</dt><dd>{safeText(record.memo)}</dd></div>}

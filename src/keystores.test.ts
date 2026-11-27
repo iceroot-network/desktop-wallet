@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { init } from "@iceroot-network/sdk";
+import { inspect } from "@iceroot-network/sdk/keystore";
 import { MAX_KEYSTORE_CHARS, keystoresPersist, loadKeystore, removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
 // The Rust side, as text through Vite's `?raw` import, to check both ceilings agree.
 import rustText from "../src-tauri/src/lib.rs?raw";
+import { KEYSTORE as keystore } from "./test/keystore";
 
 // Keystores go through Tauri's `invoke` in the native app and stay in memory in the browser
 // preview; `invoke` is replaced here, and localStorage is stubbed to catch any write.
 const bridge = vi.hoisted(() => ({ native: false, invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => bridge.native, invoke: bridge.invoke }));
 
-const keystore = `irks:${"Ab-_09".repeat(20)}`;
 const setItem = vi.fn();
 
 beforeEach(() => {
@@ -82,4 +84,9 @@ test("the browser preview keeps keystores in memory only, never in localStorage"
 test("the TypeScript and Rust ceilings agree", () => {
   expect(MAX_KEYSTORE_CHARS).toBe(1024);
   expect(rustText).toContain("const MAX_KEYSTORE_CHARS: usize = 1_024;");
+});
+
+test("the keystore these tests save is one the SDK reads: 24 words under the web preset", async () => {
+  await init();
+  expect(inspect(keystore)).toMatchObject({ version: 1, kdf: "argon2id", memoryKib: 65536, iterations: 4, parallelism: 4, payloadKind: "bip39-entropy", payloadLength: 32 });
 });

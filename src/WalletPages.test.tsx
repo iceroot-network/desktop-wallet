@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { connect, init, profiles, type Transport } from "@iceroot-network/sdk";
 import { WalletActivity, WalletOverview, WalletReceive } from "./WalletPages";
-import { formatAmount, loadWalletData } from "./walletData";
+import { addressProblem, formatAmount, historyOf, loadWalletData, safeText } from "./walletData";
 import type { WalletReference } from "./storage";
-import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
+import { RELAY, recordedAddresses, recordedHistories, recordedNetwork, replayTransport } from "./test/replay";
 
 afterEach(cleanup);
 
@@ -17,6 +18,70 @@ test("Activity marks every transaction in a block as not final", async () => {
   const summaries = await screen.findAllByText(/confirmed in block \d+/);
   expect(summaries.length).toBeGreaterThan(0);
   for (const summary of summaries) expect(summary.textContent).toMatch(/confirmed in block \d+ · Not final: this network has no finality\.$/);
+});
+
+test("an expanded transfer shows its sender's whole address, as the node reported it", async () => {
+  const { net } = await recordedNetwork();
+  const [address] = recordedHistories();
+  const wallet: WalletReference = { id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" };
+  const data = await loadWalletData(net, [wallet]);
+  const { records } = await historyOf(net, address);
+  const transfers = records.flatMap((record, index) => record.details.kind === "transfer" ? [{ record, index }] : []);
+  expect(transfers.length).toBeGreaterThan(0);
+
+  const { container } = render(<WalletActivity net={net} data={data} selectedWalletId="wallet" onSelectWallet={() => {}} />);
+  await screen.findAllByText(/confirmed in block \d+/);
+  const transactions = container.querySelectorAll("details");
+  expect(transactions.length).toBe(records.length);
+  for (const { record, index } of transfers) {
+    const transaction = transactions[index];
+    fireEvent.click(within(transaction).getByText(/confirmed in block \d+/));
+    expect(transaction.open).toBe(true);
+    // The node's sender is a whole address of the network, so the text is compared with all of it.
+    expect(addressProblem(net, record.sender)).toBeNull();
+    const sender = within(transaction).getByText("Sender").nextElementSibling;
+    expect(sender?.textContent).toBe(record.sender);
+    expect(sender?.querySelector("code")?.textContent).toBe(record.sender);
+  }
+});
+
+/**
+ * A network connected through the replay whose relay lists the first record of a history's first
+ * page under `id` in place of its recorded id.
+ */
+async function relayListing(id: string) {
+  await init();
+  const { transport } = replayTransport();
+  const relay: Transport = async (input, options) => {
+    const answer = await transport(input, options);
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (!/^\/wallets\/[^/?]+\/transactions\?page=1&/.test(url.slice(RELAY.length))) return answer;
+    const body = JSON.parse(await answer.text()) as { data: { id: string }[] };
+    body.data[0].id = id;
+    return new Response(JSON.stringify(body), { status: answer.status, headers: answer.headers });
+  };
+  return connect(profiles.devnet({ relays: [RELAY] }), { transport: relay, rateLimit: false });
+}
+
+test("Activity escapes a listed transaction id as safeText does", async () => {
+  const [address] = recordedHistories();
+  const { net: recorded } = await recordedNetwork();
+  const [listed] = (await historyOf(recorded, address)).records;
+  // U+202E in the middle of the recorded id: shown as it is, it reverses the text after it.
+  const [head, tail] = [listed.id.slice(0, 32), listed.id.slice(32)];
+  const id = `${head}${String.fromCodePoint(0x202e)}${tail}`;
+  const net = await relayListing(id);
+  // The SDK hands a listed id on as the relay wrote it.
+  expect((await historyOf(net, address)).records[0].id).toBe(id);
+
+  const wallet: WalletReference = { id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" };
+  const data = await loadWalletData(net, [wallet]);
+  const { container } = render(<WalletActivity net={net} data={data} selectedWalletId="wallet" onSelectWallet={() => {}} />);
+  await screen.findAllByText(/confirmed in block \d+/);
+  const shown = within(container.querySelectorAll("details")[0]).getByText("Transaction").nextElementSibling;
+  // U+202E as its six-character escape: a backslash, the letter u and 202E.
+  expect(shown?.textContent).toBe(`${head}\\u202E${tail}`);
+  expect(shown?.querySelector("code")?.textContent).toBe(safeText(id));
 });
 
 /** The amount the portfolio card shows. */

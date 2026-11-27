@@ -12,16 +12,17 @@
 //      before an answer is used, and `identityChecked` is false until it did; `identitySettled`
 //      waits for it. `followWallets` makes that check by itself, without waiting for a block, and
 //      reads again once it passes.
-//   3. `checkKeptSelections`: once per connection, report the picks of each kept vote selection
-//      that no longer meet their criteria. Nothing is recast.
+//   3. `checkKeptSelections`: once per connection, for each kept vote selection whose validators
+//      are still exactly the ones the account votes for, report the picks that no longer meet
+//      their criteria. Nothing is recast.
 //   4. `startInactivityLock`: release every key after a period without input, and when the page
 //      goes away.
 //
 // Portable: steps 1 to 3 and `newestOnly`, with a browser wallet page's own storage for the pin.
 // Desktop only: step 4 releases the session keys of keys.ts. In the browser wallet the sandbox
-// holds a key for one operation only, and the identity page keeps its own idle lock of the vault
-// (browser-wallet.md, step 5); the mobile wallet releases the native plugin's keys after each
-// signing and when the app goes to the background or locks (mobile-wallet.md, step 5).
+// holds a key for one operation only, and the identity page keeps its own idle lock of the vault;
+// the mobile wallet releases the native plugin's keys after each
+// signing and when the app goes to the background or locks.
 
 import { IceRootError, type Network } from "@iceroot-network/sdk";
 import { anyOpen, lockAll } from "./keys";
@@ -187,10 +188,10 @@ export function identitySettled(net: Network): Promise<void> {
  * configuration again, which refuses a node that now serves another chain with `NetworkMismatch`
  * (network.ts, `changedIdentity`). Reads with no failure before them ask nothing more.
  */
-export async function readWallets(net: Network, refs: readonly WalletRef[]): Promise<WalletData> {
+export async function readWallets(net: Network, refs: readonly WalletRef[], options: { readonly afterWatch?: boolean } = {}): Promise<WalletData> {
   let data: WalletData;
   try {
-    data = await loadWalletData(net, refs);
+    data = await loadWalletData(net, refs, options);
   } catch (error) {
     countFailure(net, error);
     throw error;
@@ -240,8 +241,8 @@ export type FollowedWallets = {
  * error the handler gets a sentence and the error itself, which tells a node that did not answer
  * from any other failure (network.ts, `isNodeFailure`) and from a node that now serves another
  * chain (network.ts, `isNetworkChanged`), and the pages must stop showing the last data: it is no
- * longer current. A failed read is reported even when a newer read started since: the failure
- * leaves the identity unchecked (`identityChecked`) whatever the newer read answered.
+ * longer current. No read starts while one runs: blocks and `refresh` calls during a read are
+ * covered by one more read after it, and such a `refresh` settles with that read.
  *
  * A node that comes back at the height it had, or a devnet reset that starts again lower, reports
  * no block for a while. So after a failed read or poll the chain identity is checked again by
@@ -283,44 +284,78 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
       (error: unknown) => { checking = false; if (!stopped) failed(error, "Could not read the network"); },
     );
   };
-  // A failure is reported as the read fails, not through `reads`, which drops a superseded read's.
-  const read = () => readWallets(net, refs).catch((error: unknown) => {
+  // A failure is reported as the read fails. No read starts while one runs, so none is superseded.
+  const read = (afterWatch: boolean) => readWallets(net, refs, { afterWatch }).catch((error: unknown) => {
     if (!stopped) failed(error, "Could not read the wallets");
     throw error;
   });
-  const reload = () => reads.run(read, answered, () => {});
+  // At most one read in flight and one waiting. A block event or `refresh` during a read asks for
+  // the read after it; every caller settles with the read that covers its call. A read for block
+  // events only takes the height the watch's poll has just read (walletData.ts, `loadWalletData`);
+  // one that also covers a `refresh` or a check asks the node.
+  let running: Promise<void> | null = null;
+  let queued: Promise<void> | null = null;
+  let queuedAfterWatch = true;
+  const reload = (afterWatch = false): Promise<void> => {
+    if (stopped) return Promise.resolve();
+    if (!running) {
+      running = reads.run(() => read(afterWatch), answered, () => {}).finally(() => { running = null; });
+      return running;
+    }
+    queuedAfterWatch = queued ? queuedAfterWatch && afterWatch : afterWatch;
+    queued ??= running.then(() => { queued = null; return reload(queuedAfterWatch); });
+    return queued;
+  };
   void reload();
   const unwatch = net.watch({}, (event) => {
-    if (event.type === "block") void reload();
+    if (event.type === "block") void reload(true);
     if (event.type === "error") {
       countFailure(net, event.error);
       failed(event.error, "Could not read the network");
     }
   });
-  return { refresh: reload, stop: () => { stopped = true; clearTimeout(next); reads.stop(); unwatch(); } };
+  return { refresh: () => reload(), stop: () => { stopped = true; clearTimeout(next); reads.stop(); unwatch(); } };
 }
 
-/** A wallet whose kept vote selection is checked: its id and name, and the text storage.ts keeps. */
-export type KeptWallet = { readonly id: string; readonly name: string; readonly selection?: string };
+/**
+ * A wallet whose kept vote selection is checked: its id, name and address, and the text
+ * storage.ts keeps.
+ */
+export type KeptWallet = { readonly id: string; readonly name: string; readonly address: string; readonly selection?: string };
+
+/**
+ * Whether two lists name the same validators, in any order. A list that names a validator twice is
+ * never the same as another, as with `sameVote` (vote.ts).
+ */
+export function sameNames(a: readonly string[], b: readonly string[]): boolean {
+  const named = new Set(a);
+  return named.size === a.length && new Set(b).size === b.length && a.length === b.length && b.every((name) => named.has(name));
+}
 
 /**
  * Step 3, without the network: the picks of each wallet's kept selection that no longer meet their
- * criteria in `snapshot`, as sentences that name the wallet. Chain text is made safe to show.
+ * criteria in `snapshot`, as sentences that name the wallet, for the wallets whose account votes for
+ * exactly the selection's validators (`votes`: the names each account votes for, by wallet id).
+ * Chain text is made safe to show.
  */
-export function keptSelectionWarnings(wallets: readonly KeptWallet[], snapshot: VoteSnapshot): { readonly walletId: string; readonly text: string }[] {
+export function keptSelectionWarnings(wallets: readonly KeptWallet[], snapshot: VoteSnapshot, votes: ReadonlyMap<string, readonly string[]>): { readonly walletId: string; readonly text: string }[] {
   return wallets.flatMap((wallet) => {
     const kept = wallet.selection ? readKeptSelection(wallet.selection) : null;
-    return kept ? stalePicks(kept, snapshot).map((text) => ({ walletId: wallet.id, text: `${wallet.name}: ${safeText(text)}` })) : [];
+    // A kept selection speaks for the vote only while the account votes for exactly its names.
+    return kept && sameNames(kept.entries.map(entry => entry.validator), votes.get(wallet.id) ?? []) ? stalePicks(kept, snapshot).map((text) => ({ walletId: wallet.id, text: `${wallet.name}: ${safeText(text)}` })) : [];
   });
 }
 
 /**
- * Step 3. Reads one fresh vote snapshot, only when a wallet keeps a selection, and returns the
- * warnings of `keptSelectionWarnings`. Throws the node's error; the vote itself is never changed.
+ * Step 3. Reads the account of each wallet that keeps a selection and one fresh vote snapshot,
+ * only when a wallet keeps one, and returns the warnings of `keptSelectionWarnings`. Throws the
+ * node's error; the vote itself is never changed.
  */
 export async function checkKeptSelections(net: Network, wallets: readonly KeptWallet[]): Promise<{ readonly walletId: string; readonly text: string }[]> {
-  if (!wallets.some((wallet) => wallet.selection && readKeptSelection(wallet.selection))) return [];
-  return keptSelectionWarnings(wallets, await readSnapshot(net));
+  const keeping = wallets.filter((wallet) => wallet.selection && readKeptSelection(wallet.selection));
+  if (keeping.length === 0) return [];
+  const votes = new Map(await Promise.all(keeping.map(async wallet => [wallet.id, (await net.accounts.get(wallet.address)).vote.map(entry => entry.validator)] as const)));
+  return keptSelectionWarnings(wallets, await readSnapshot(net), votes);
 }
 
 /** A running inactivity lock (`startInactivityLock`). */

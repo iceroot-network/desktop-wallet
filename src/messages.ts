@@ -18,9 +18,8 @@
 // Porting:
 // - Browser wallet (MV3 extension): the service worker runs `checkSignIn` with the requesting
 //   page's origin when a request arrives, and the sandbox runs `signSignIn` with a key derived for
-//   that one call (browser-wallet.md, step 3 "The service worker" and step 4 "The sandbox", its
-//   `parseSignIn` and `signSignIn`). A website provider offers `connect` and `signMessage` only,
-//   takes the message as text, and signs a sign-in only through `signSignIn` (rules.md, rule 6).
+//   that one call. A website provider offers `connect` and `signMessage` only, takes the message as
+//   text, and signs a sign-in only through `signSignIn` (rules.md, rule 6).
 // - Mobile wallet (Tauri): the same calls on the native plugin's entry,
 //   `@iceroot-network/sdk/tauri`, awaited; there `SignIn.sign` runs its checks in Rust.
 

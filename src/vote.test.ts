@@ -1,7 +1,8 @@
 import { beforeAll, expect, test } from "vitest";
 import type { AccountInfo, Network, ValidatorInfo } from "@iceroot-network/sdk";
-import { evenVote, formatShare, mayVote, sameVote, voteLimits, voteProblem, voterFor } from "./vote";
-import { recordedNetwork } from "./test/replay";
+import { evenVote, formatShare, hasSecondKey, mayVote, sameVote, voteLimits, voteProblem, voterFor } from "./vote";
+import { loadWalletData } from "./walletData";
+import { recordedAddresses, recordedNetwork } from "./test/replay";
 
 let net: Network;
 beforeAll(async () => { ({ net } = await recordedNetwork()); });
@@ -37,4 +38,13 @@ test("counts a validator's account as a validator until it resigns for good", ()
   expect(voterFor(info("genesis_1"), validator("resigned-permanent"))).toBe("ordinary");
   // The devnet lets validators vote; IceRoot from its genesis does not (the vote library's rules).
   expect(mayVote(net, "validator")).toBe(true);
+});
+
+test("an account has a second key once the node reports one", async () => {
+  const [, address] = recordedAddresses();
+  const info = await net.accounts.get(address);
+  const [validator] = (await loadWalletData(net, [])).validators;
+  expect(info.secondPublicKey).toBeUndefined();
+  expect(hasSecondKey(info)).toBe(false);
+  expect(hasSecondKey({ ...info, secondPublicKey: validator.publicKey })).toBe(true);
 });

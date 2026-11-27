@@ -1,0 +1,18 @@
+/* The Notifications page: its wallet rows, the rule settings and the alert list. Full addresses
+   wrap and are never cut short. */
+.notifications-page { display: grid; gap: 24px; }
+.notifications-empty { display: grid; justify-items: start; gap: 12px; padding: 24px 26px; }
+.notifications-empty h2, .notifications-empty p { margin: 0; }
+.notifications-empty p { color: var(--muted); font-size: 13px; line-height: 1.55; }
+.notifications-none { margin: 0; padding: 0 26px 24px; color: var(--muted); font-size: 13px; }
+.notification-wallets, .alert-list { list-style: none; margin: 0; padding: 0 26px 24px; display: grid; gap: 16px; }
+.notification-wallet { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; }
+.notification-wallet > button { grid-column: 2; grid-row: 1 / span 4; }
+.notification-wallet code, .notification-wallet span, .alert-list span { min-width: 0; overflow-wrap: anywhere; }
+.notification-wallet small, .notification-wallet span { color: var(--muted); font-size: 12px; }
+.alert-settings { display: grid; gap: 16px; padding-top: 16px; }
+.alert-settings h3 { margin: 0; font-size: 14px; }
+.alert-settings > .segmented { justify-self: start; }
+.alert-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 0; border: 0; }
+.alert-range legend { padding: 0; margin-bottom: 9px; font-size: 12px; font-weight: 600; }
+.alert-list li { display: grid; gap: 4px; }

@@ -1,0 +1,37 @@
+import type { ReactNode } from "react";
+import { ownValidator } from "./validator";
+import { STATUS_WORDS, formatAmount, productionText, safeText } from "./walletData";
+import { WalletSelect, type WalletPageProps } from "./WalletPages";
+import type { WalletReference } from "./storage";
+import "./wallet-flows.css";
+
+/**
+ * Profile: what the network holds about the selected wallet's validator, read-only. The validator
+ * is the list entry with the account's validator name under the account's own address
+ * (validator.ts, `ownValidator`); an entry of that name under another address is not shown. Names
+ * and the address come from the chain through `safeText`, the address in full. Privacy mode hides
+ * the address and the vote weight. The page builds nothing and signs nothing (it imports nothing
+ * from session.ts), so a tracked wallet shows its validator too.
+ */
+export function ValidatorProfile(props: WalletPageProps & { selected: WalletReference | null }) {
+  const { net, data, selected } = props;
+  const view = data.wallets.find(wallet => wallet.ref.id === selected?.id);
+  const own = view ? ownValidator(view.info, data.validators) : undefined;
+  let body: ReactNode;
+  if (!selected) body = <p className="flow-note">No wallet yet, so there is no validator to show. Create, import or track a wallet first.</p>;
+  else if (!view) body = <p className="flow-note">Select a wallet that can be read on this network.</p>;
+  else if (view.info.validatorName === undefined) body = <p className="flow-note">This wallet's account is not a validator.</p>;
+  else if (!own) body = <p className="flow-note">{`This account has the validator name ${safeText(view.info.validatorName)}, but the network's validator list does not show it under this account's address.`}</p>;
+  else body = <dl className="flow-facts">
+    <div><dt>Name</dt><dd>{safeText(own.name)}</dd></div>
+    <div><dt>Address</dt><dd><code>{props.hideBalances ? "••••••••••••" : safeText(own.address)}</code></dd></div>
+    <div><dt>Status</dt><dd>{STATUS_WORDS[own.status]}</dd></div>
+    <div><dt>Rank</dt><dd>{own.rank === undefined ? "No rank" : String(own.rank)}</dd></div>
+    <div><dt>Vote weight</dt><dd>{props.hideBalances ? "••••" : formatAmount(net, own.voteWeight)}</dd></div>
+    <div><dt>Lifetime block production</dt><dd>{productionText(own)}</dd></div>
+  </dl>;
+  return <div><section className="panel">
+    <div className="panel-head"><h2>This wallet's validator</h2><WalletSelect {...props} /></div>
+    <div className="panel-body">{body}</div>
+  </section></div>;
+}

@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { Address, Chain, Draft, Mnemonic, NetworkMismatch, Timeout, profiles, type Account, type Network, type TxWaitResult } from "@iceroot-network/sdk";
+import { Address, Chain, Draft, Mnemonic, NetworkMismatch, NodeUnavailable, Timeout, profiles, type Account, type IceRootError, type Network, type TxWaitResult } from "@iceroot-network/sdk";
 import { errorText } from "./network";
-import { feeNote, isOfflineValidator, isStaleNonce, memoBytes, offlineText, prepareTransfer, prepareVote, restoreSigned, resultText, reviewDraft, send, senderOf, signDraft, submitSigned, transferLimits } from "./session";
+import { feeNote, isOfflineValidator, isStaleNonce, memoBytes, offlineText, prepareTransfer, prepareVote, recipientCount, restoreSigned, resultText, reviewDraft, send, senderOf, signDraft, submitSigned, transferLimits } from "./session";
 import { RELAY, recordedCryptoConfiguration, recordedNetwork, recordedAddresses } from "./test/replay";
 
 let net: Network;
@@ -12,11 +12,16 @@ afterEach(() => { account?.release(); vi.restoreAllMocks(); });
 /** A new account: the replayed node has never seen it, so its nonce is 0 and its first draft carries 1. */
 const newAccount = () => (account = net.keys.fromPhrase(Mnemonic.generate()));
 
-/** The wait for a block, which polls the node: answered here as the devnet answered it. */
-function waitAnswers(result: Partial<TxWaitResult> | Error) {
+/**
+ * The wait for a block, which polls the node, answered here for the id it waits for in the SDK's
+ * own shapes: a dropped result with its id, a confirmed one with its record and confirmations, or
+ * one of the SDK's errors, which the wait throws.
+ */
+function waitAnswers(answer: (id: string) => TxWaitResult | IceRootError) {
   return vi.spyOn(net.transactions, "wait").mockImplementation(async id => {
+    const result = answer(id);
     if (result instanceof Error) throw result;
-    return { id, confirmations: 1n, ...result } as TxWaitResult;
+    return result;
   });
 }
 
@@ -47,14 +52,14 @@ test("builds for a saved wallet from its kept public key, never from a key that 
   // A wallet saved without its public key builds from its address.
   expect(senderOf(net, { address: account.address })).toBe(account.address);
   const other = net.keys.fromPhrase(Mnemonic.generate());
-  expect(() => senderOf(net, { address: account.address, publicKey: other.publicKey })).toThrow("does not match its address");
+  expect(() => senderOf(net, { address: account.address, publicKey: other.publicKey })).toThrow("This wallet's public key does not match its address. Delete the wallet and import it again.");
   other.release();
 });
 
 test("names the row of a wrong address or amount before asking the node", async () => {
   const from = newAccount().publicKey;
   const [address] = recordedAddresses();
-  await expect(prepareTransfer(net, from, [{ recipient: address, amount: "1" }, { recipient: "DEMO-1", amount: "1" }], "")).rejects.toThrow("Check the address of recipient 2");
+  await expect(prepareTransfer(net, from, [{ recipient: address, amount: "1" }, { recipient: "NOT-AN-ADDRESS-1", amount: "1" }], "")).rejects.toThrow("Check the address of recipient 2");
   await expect(prepareTransfer(net, from, [{ recipient: address, amount: "0.000000001" }], "")).rejects.toThrow(`Enter the amount of recipient 1 in ${net.token.symbol}, with at most 8 decimal places.`);
   await expect(prepareTransfer(net, from, [{ recipient: address, amount: "-1" }], "")).rejects.toThrow("recipient 1");
   const tooLong = "雪".repeat(net.rules.memo.maxBytes / 3 + 1);
@@ -69,6 +74,21 @@ test("builds a vote and a withdrawal", async () => {
   expect(draft.summary.kind).toBe("vote");
   expect(draft.summary.lines[0]).toContain("genesis_1");
   expect((await prepareVote(net, from, [])).summary.kind).toBe("vote");
+});
+
+test("counts the recipients a draft pays from its own transfer, and none for a vote", async () => {
+  const from = newAccount();
+  const [first, second] = recordedAddresses();
+  const three = await prepareTransfer(net, from.publicKey, [
+    { recipient: first, amount: "1" },
+    { recipient: second, amount: "2" },
+    { recipient: from.address, amount: "3" },
+  ], "");
+  expect(recipientCount(three)).toBe(3);
+  // The same draft read back from its bytes (`reviewDraft`) gives the same count.
+  expect(recipientCount(reviewDraft(net, three.serialize()))).toBe(3);
+  expect(recipientCount(await prepareTransfer(net, from.publicKey, [{ recipient: second, amount: "1" }], ""))).toBe(1);
+  expect(recipientCount(await prepareVote(net, from.publicKey, [{ validator: "genesis_1", basisPoints: 10_000 }]))).toBe(0);
 });
 
 test("signs, submits and follows the transaction into a block, never 'final' on a network without finality", async () => {
@@ -233,22 +253,40 @@ test("reads a refusal with ERR_OFFLINE as a validator not seen running, and word
   expect(offlineText({ kind: "transfer", to: [] })).toBeNull();
 });
 
+test("reads the chain's refusal of a vote for a validator it has not seen running as that refusal, and no other ERR_APPLY", async () => {
+  // The chain's pool refuses it with ERR_APPLY and its own text, which the SDK reads as `invalid`.
+  const { net: refusing } = await recordedNetwork({ submit: "offline" });
+  const from = newAccount();
+  const result = await send(refusing, await prepareVote(refusing, from.publicKey, [{ validator: "genesis_1", basisPoints: 10_000 }]), from);
+  expect(result).toMatchObject({ state: "rejected", reason: "invalid", nodeCode: "ERR_APPLY", message: `${from.address}#1 ${result.id.slice(-8)} Vote v3 cannot be applied: genesis_1 is not operating a node on the network` });
+  expect(isOfflineValidator(result)).toBe(true);
+  // A vote refused for another reason under the same code is not that refusal: only the node's words show.
+  const other = { state: "rejected", id: result.id, reason: "invalid", nodeCode: "ERR_APPLY", message: `${from.address}#1 ${result.id.slice(-8)} Vote v3 cannot be applied: Failed to apply transaction, because 'genesis_1' is not a delegate` } as const;
+  expect(isOfflineValidator(other)).toBe(false);
+});
+
 test("tells dropped, not yet included and failed waits apart", async () => {
   // Waits the replay cannot give quickly (a transaction missing for three blocks, a minute
   // without a block) are answered here in the form the SDK returns them.
   const from = newAccount();
   const draft = await prepareVote(net, from.publicKey, []);
-  waitAnswers({ state: "dropped" } as Partial<TxWaitResult>);
+  waitAnswers(id => ({ state: "dropped", id }));
   const dropped = await send(net, draft, from);
   expect(dropped.state).toBe("dropped");
   // The relay's report, not a fact of the chain: the history comes first.
   expect(resultText(net, dropped)).toBe("The network reports the transaction dropped: it is in no block and no longer waiting. Check the history, then review it again to send it.");
   vi.restoreAllMocks();
-  waitAnswers(new Timeout("still pending"));
+  // The SDK's wait gives up after 60 seconds or ten blocks, whichever is longer (80 seconds on
+  // this devnet), while the transaction still waits in the pool.
+  waitAnswers(id => new Timeout(`transaction ${id} was not confirmed within 80000 ms`, { id, state: "pending" }));
   const later = await send(net, draft, from);
   expect(later.state).toBe("not-yet");
   expect(resultText(net, later)).toContain("Check the history later");
   vi.restoreAllMocks();
-  waitAnswers(new Error("disconnected"));
+  // A poll that no relay answers, as the SDK reports it.
+  waitAnswers(id => {
+    const url = `${RELAY}/transactions/${id}?transform=true`;
+    return new NodeUnavailable(`GET ${url} failed: disconnected`, { url });
+  });
   await expect(send(net, draft, from)).rejects.toThrow("disconnected");
 });

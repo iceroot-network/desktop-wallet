@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ArrowRight, ArrowUpRight, BookOpen, Plus, Wallet2, X } from "lucide-react";
 import type { Network } from "@iceroot-network/sdk";
 import type { Contact, WalletReference } from "./storage";
-import { memoBytes, prepareTransfer, transferLimits } from "./session";
+import { memoBytes, prepareTransfer, recipientCount, transferLimits } from "./session";
 import { formatAmount } from "./walletData";
 import { TransactionFlow } from "./TransactionFlow";
 import "./wallet-flows.css";
@@ -28,7 +28,7 @@ export function SendFlow({ profileId, selected, contacts, privateMode, net, bala
   const symbol = net.token.symbol;
 
   if (!selected) return <section className="simple-empty-page"><span className="simple-empty-icon"><Wallet2 size={27} /></span><h2>No wallet yet</h2><p>Create or import a wallet to send.</p></section>;
-  if (selected.kind !== "phrase") return <section className="simple-empty-page"><span className="simple-empty-icon"><Wallet2 size={27} /></span><h2>{selected.name} cannot send</h2><p>{selected.kind === "watch" ? "This wallet tracks an address without its key. To send from it, remove it and import its recovery phrase as a wallet." : "This entry comes from the earlier preview and has no key. Remove it, then create or import a wallet."}</p></section>;
+  if (selected.kind !== "phrase") return <section className="simple-empty-page"><span className="simple-empty-icon"><Wallet2 size={27} /></span><h2>{selected.name} cannot send</h2><p>This wallet tracks an address without its key. To send from it, delete it and import its recovery phrase as a wallet.</p></section>;
 
   const entries = mode === "single" ? [single] : rows;
   const memoTooLong = memoBytes(memo.trim()) > maxMemoBytes;
@@ -40,7 +40,7 @@ export function SendFlow({ profileId, selected, contacts, privateMode, net, bala
     profileId={profileId}
     wallet={selected}
     build={from => prepareTransfer(net, from, entries, memo)}
-    review={draft => <div className="transfer-total"><span className="flow-symbol"><ArrowUpRight size={24} /></span><span className="eyebrow">TRANSFER AMOUNT</span><strong>{formatAmount(net, draft.summary.amount)}</strong><span>{entries.length} {entries.length === 1 ? "recipient" : "recipients"} · one transaction</span></div>}
+    review={draft => { const count = recipientCount(draft); return <div className="transfer-total"><span className="flow-symbol"><ArrowUpRight size={24} /></span><span className="eyebrow">TRANSFER AMOUNT</span><strong>{formatAmount(net, draft.summary.amount)}</strong><span>{count} {count === 1 ? "recipient" : "recipients"} · one transaction</span></div>; }}
     onConfirmed={onChanged}
     onExit={onExit}
     resultActions={onActivity && <button className="button button-secondary" onClick={onActivity}>View activity <ArrowRight size={16} /></button>}>

@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "vitest";
-import { Mnemonic, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
-import { MAX_PICKS, NotEnoughValidators, VoteSnapshot } from "@iceroot-network/sdk/vote";
+import { InvalidArgument, Mnemonic, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
+import { MAX_PICKS, NotEnoughValidators, ValidatorCannotVote, VoteRules, VoteSnapshot, select } from "@iceroot-network/sdk/vote";
 import { MODES, choose, keepSelection, pickRange, planVote, readKeptSelection, reviewLines, selectionProblem, stalePicks } from "./voteModes";
 import { voteProblem } from "./vote";
 import { loadWalletData } from "./walletData";
@@ -83,6 +83,17 @@ test("refuses kept text it did not write", () => {
   expect(readKeptSelection(JSON.stringify({ mode: "diversity", height: "1", entries: [{ validator: "a", source: "mode", step: 0 }] }))).toBeNull();
 });
 
+test("reads a kept pick's step only within the vote library's range", () => {
+  const kept = (step: number) => JSON.stringify({ mode: "diversity", height: "1", entries: [{ validator: validators[0].name, source: "mode", step }] });
+  expect(readKeptSelection(kept(4_294_967_296))).toBeNull();
+  const largest = readKeptSelection(kept(4_294_967_295));
+  expect(largest?.entries[0].step).toBe(4_294_967_295);
+  // The library's range: `check` reads the largest step, and refuses the next one.
+  const snapshot = snapshotOf(validators);
+  expect(() => stalePicks(largest!, snapshot)).not.toThrow();
+  expect(() => stalePicks({ ...largest!, entries: [{ ...largest!.entries[0], step: 4_294_967_296 }] }, snapshot)).toThrow(InvalidArgument);
+});
+
 test("turns the library's refusals into sentences", () => {
   expect(() => choose(net, snapshotOf(validators.slice(0, 5)), address, "diversity", 20, 0)).toThrow(NotEnoughValidators);
   try {
@@ -90,4 +101,13 @@ test("turns the library's refusals into sentences", () => {
   } catch (error) {
     expect(selectionProblem(error)).toMatch(/^Only \d+ validators can be picked now/);
   }
+});
+
+test("tells a validator's account when it can vote again", () => {
+  // Where validators may not vote, the library refuses a selection for a listed validator's account.
+  const [validator] = validators;
+  let refusal: unknown;
+  try { select(snapshotOf(validators), { mode: "diversity", account: validator.address, rules: VoteRules.ICEROOT, count: 20, draw: 0 }); } catch (error) { refusal = error; }
+  expect(refusal).toBeInstanceOf(ValidatorCannotVote);
+  expect(selectionProblem(refusal)).toBe("A validator's account cannot vote on this network until its validator resigns for good.");
 });

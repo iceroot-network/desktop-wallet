@@ -10,14 +10,18 @@
 .profile-flow-actions { display: flex; justify-content: space-between; align-items: center; gap: 14px; margin-top: 36px; }
 .profile-flow-actions .button { min-height: 44px; }
 .profile-consent { margin: 18px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; text-align: right; }
-.profile-consent a { border-radius: 3px; color: var(--ir-color-accent-text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
-.profile-consent a:hover { text-decoration-thickness: 2px; }
-.profile-consent a:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.profile-consent-link { padding: 0; border: 0; border-radius: 3px; background: none; color: var(--ir-color-accent-text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.profile-consent-link:hover { text-decoration-thickness: 2px; }
+.profile-consent-link:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.profile-consent-link:active:not(:disabled) { transform: none; }
 .recovery-phrase-link { padding: 0; border: 0; border-radius: 3px; background: none; color: var(--ir-color-accent-text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
 .recovery-phrase-link:hover { text-decoration-thickness: 2px; }
 .recovery-phrase-link:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
 .recovery-phrase-link:active:not(:disabled) { transform: none; }
+/* Read by screen readers only: what the recovery phrase link opens. */
+.recovery-phrase-link-hint { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .modal.recovery-phrase-dialog { max-width: 520px; }
+.modal.consent-document-dialog { max-width: 520px; }
 .recovery-phrase-dialog p, .recovery-phrase-dialog ul { margin: 0 0 14px; color: var(--muted); font-size: 13px; line-height: 1.65; }
 .recovery-phrase-dialog ul { padding-left: 20px; }
 .profile-flow-review { margin: 28px 0 0; padding: 0; }
@@ -39,8 +43,6 @@
 .welcome-point-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 11px; background: var(--accent-soft); color: var(--accent); }
 .welcome-points strong { display: block; color: var(--text); font-size: 13px; font-weight: 600; }
 .welcome-points small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 1.5; }
-.profile-demo-entry { margin-top: 14px; }
-.profile-demo-entry p { margin: 9px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .profile-appearance-intro { display: flex; align-items: center; gap: 20px; margin-bottom: 28px; }
 .profile-selected-avatar { width: 76px; height: 76px; border-radius: var(--ir-radius-shell); font-size: 25px; }
 .profile-appearance-intro h2 { font-size: 29px; margin-bottom: 7px; }

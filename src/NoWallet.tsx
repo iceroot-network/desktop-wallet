@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
+import { readSetting, writeSetting } from "./deviceSettings";
 import "./no-wallet.css";
 
 /** The copy of one page's card, and, where the page offers it, of tracking a wallet instead. */
@@ -47,8 +48,6 @@ export function NoWalletOverlay({ name, copy, notice, onCreate, onImport, onTrac
   </div>;
 }
 
-const reminderKey = "iceroot.wallet.preview.wallet-reminder";
-
 /** Today on this device, as YYYY-MM-DD in local time. */
 function today(): string {
   const now = new Date();
@@ -57,12 +56,12 @@ function today(): string {
 
 /** Whether the reminder to add a wallet has not been shown on this device today. */
 export function reminderDue(): boolean {
-  try { return window.localStorage.getItem(reminderKey) !== today(); } catch { return false; }
+  try { return readSetting("walletReminder") !== today(); } catch { return false; }
 }
 
 /** Counts the reminder as shown today, as skipping the welcome step does. */
 export function markReminded() {
-  try { window.localStorage.setItem(reminderKey, today()); } catch { return; }
+  try { writeSetting("walletReminder", today()); } catch { return; }
 }
 
 /**

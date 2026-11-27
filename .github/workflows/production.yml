@@ -43,6 +43,54 @@ jobs:
           node-version: '22.21.1'
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - name: Run the native guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          file=src/nativeGuard.v4.test.ts
+          report="$RUNNER_TEMP/vitest-native-guard.json"
+          npx vitest run "$file" --reporter=default --reporter=json --outputFile.json="$report"
+          node -e '
+            const [report, file, want] = process.argv.slice(1);
+            const r = JSON.parse(require("fs").readFileSync(report, "utf8"));
+            const n = Number(want);
+            const ok = r.success === true && r.testResults.length === 1 && r.testResults[0].name.endsWith("/" + file) &&
+              r.numTotalTests === n && r.numPassedTests === n && r.numFailedTests === 0 && r.numPendingTests === 0 && r.numTodoTests === 0;
+            console.log((ok ? "" : "::error::") + file + ": " + r.numPassedTests + " of " + r.numTotalTests + " tests passed in " + r.testResults.length + " file(s), expected " + n);
+            process.exit(ok ? 0 : 1);
+          ' "$report" "$file" 38
+      - name: Run the version pairs test
+        shell: bash
+        run: |
+          set -euo pipefail
+          file=src/tauriVersionPairs.test.ts
+          report="$RUNNER_TEMP/vitest-version-pairs.json"
+          npx vitest run "$file" --reporter=default --reporter=json --outputFile.json="$report"
+          node -e '
+            const [report, file, want] = process.argv.slice(1);
+            const r = JSON.parse(require("fs").readFileSync(report, "utf8"));
+            const n = Number(want);
+            const ok = r.success === true && r.testResults.length === 1 && r.testResults[0].name.endsWith("/" + file) &&
+              r.numTotalTests === n && r.numPassedTests === n && r.numFailedTests === 0 && r.numPendingTests === 0 && r.numTodoTests === 0;
+            console.log((ok ? "" : "::error::") + file + ": " + r.numPassedTests + " of " + r.numTotalTests + " tests passed in " + r.testResults.length + " file(s), expected " + n);
+            process.exit(ok ? 0 : 1);
+          ' "$report" "$file" 5
+      - name: Run the configuration test
+        shell: bash
+        run: |
+          set -euo pipefail
+          file=src/config.test.ts
+          report="$RUNNER_TEMP/vitest-config.json"
+          npx vitest run "$file" --reporter=default --reporter=json --outputFile.json="$report"
+          node -e '
+            const [report, file, want] = process.argv.slice(1);
+            const r = JSON.parse(require("fs").readFileSync(report, "utf8"));
+            const n = Number(want);
+            const ok = r.success === true && r.testResults.length === 1 && r.testResults[0].name.endsWith("/" + file) &&
+              r.numTotalTests === n && r.numPassedTests === n && r.numFailedTests === 0 && r.numPendingTests === 0 && r.numTodoTests === 0;
+            console.log((ok ? "" : "::error::") + file + ": " + r.numPassedTests + " of " + r.numTotalTests + " tests passed in " + r.testResults.length + " file(s), expected " + n);
+            process.exit(ok ? 0 : 1);
+          ' "$report" "$file" 5
       - name: Verify shared design tokens, fonts, and adapters
         run: node src/design-system/verify.mjs wallet
       - run: npm run build

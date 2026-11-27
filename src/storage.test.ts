@@ -55,7 +55,7 @@ test("keeps each wallet kind to its own fields", async () => {
     { id: "w", name: "Watch", kind: "watch", address: "dAddress", index: 0, createdAt: "2026-01-01" },
     { id: "w", name: "Watch", kind: "watch", address: "dAddress", publicKey: `02${"ab".repeat(32)}`, createdAt: "2026-01-01" },
     { id: "w", name: "Signing", kind: "phrase", address: "dAddress", publicKey: `02${"AB".repeat(32)}`, createdAt: "2026-01-01" },
-    { id: "w", name: "Preview", kind: "workspace", address: "dAddress", createdAt: "2026-01-01" },
+    Object.assign<WalletReference, { kind: string }>({ id: "w", name: "Preview", kind: "watch", address: "dAddress", createdAt: "2026-01-01" }, { kind: "workspace" }),
     { id: "w", name: "Signing", kind: "phrase", address: "dAddress", index: 2 ** 31, createdAt: "2026-01-01" },
     { id: "w", name: "Signing", kind: "phrase", address: "dAddress", selection: "x".repeat(20_000), createdAt: "2026-01-01" },
   ];
@@ -78,7 +78,7 @@ test("keeps a first address only on a phrase wallet above index 0, never its own
     { ...next, firstAddress: "" },
     Object.assign({ ...next }, { firstAddress: 5 }),
     { id: "w", name: "Tracked", kind: "watch", address: "dAddress", firstAddress: "dFirst", createdAt: "2026-01-01" },
-    { id: "w", name: "Preview", kind: "workspace", address: "", firstAddress: "dFirst", createdAt: "2026-01-01" },
+    Object.assign<WalletReference, { kind: string }>({ id: "w", name: "Preview", kind: "watch", address: "", firstAddress: "dFirst", createdAt: "2026-01-01" }, { kind: "workspace" }),
   ];
   for (const wallet of cases) await expect(saveAppState(profileWith([wallet]))).rejects.toThrow("Invalid wallet reference");
   expect(saved).toBeNull();
@@ -89,19 +89,65 @@ test("keeps a first address only on a phrase wallet above index 0, never its own
   expect(saved).toBe(original);
 });
 
-test("loads the preview's network preference and entries without changing the stored file", async () => {
-  const old = profileWith([{ id: "entry", name: "Preview entry", kind: "workspace", address: "", createdAt: "2026-01-01" }]);
-  Object.assign(old.userProfiles[0], { network: "testnet", avatarId: "avatar-02", contacts: [{ id: "contact", name: "Contact", address: "reference", note: "Keep" }] });
-  saved = JSON.stringify(old);
+test("refuses a wallet of a kind it does not know as it reads and as it saves, and leaves the file as it is", async () => {
+  const watch: WalletReference = { id: "entry", name: "Entry", kind: "watch", address: "dAddress", createdAt: "2026-01-01" };
+  // The control: the same wallet as a tracked address loads.
+  saved = JSON.stringify(profileWith([watch]));
+  expect((await loadAppState()).userProfiles[0].wallets[0]).toEqual(watch);
+  // Only the kind differs; then a keyless entry with no address.
+  const changes: { kind: string; address?: string }[] = [{ kind: "workspace" }, { kind: "workspace", address: "" }];
+  for (const change of changes) {
+    const entry = Object.assign<WalletReference, { kind: string; address?: string }>({ ...watch }, change);
+    saved = JSON.stringify(profileWith([entry]));
+    const original = saved;
+    await expect(loadAppState()).rejects.toThrow("Invalid wallet reference");
+    expect(saved).toBe(original);
+    saved = null;
+    await expect(saveAppState(profileWith([entry]))).rejects.toThrow("Invalid wallet reference");
+    expect(saved).toBeNull();
+    bridge.native = true;
+    await expect(saveAppState(profileWith([entry]))).rejects.toThrow("Invalid wallet reference");
+    expect(bridge.invoke).not.toHaveBeenCalled();
+    bridge.native = false;
+  }
+});
+
+test("refuses a file of the first metadata version as it reads it, and leaves it as it is", async () => {
+  saved = JSON.stringify(profileWith([]));
+  await expect(loadAppState()).resolves.toMatchObject({ version: 2 });
+  saved = JSON.stringify({ version: 1, currency: "EUR", hideBalances: true, selectedWalletId: null, profiles: [], contacts: [] });
   const original = saved;
-  const loaded = await loadAppState();
-  expect(loaded.userProfiles[0].network).toEqual(defaultNetwork);
-  expect(loaded.userProfiles[0].wallets[0]).toMatchObject({ kind: "workspace", address: "" });
-  expect(loaded.userProfiles[0].contacts[0].note).toBe("Keep");
+  await expect(loadAppState()).rejects.toThrow("Unsupported or invalid wallet metadata");
   expect(saved).toBe(original);
 });
 
-test("accepts only the relay the native HTTP permission allows", async () => {
+test("refuses a network stored as a word as it reads and as it saves, and leaves the file as it is", async () => {
+  const old = profileWith([]);
+  Object.assign(old.userProfiles[0], { avatarId: "avatar-02", contacts: [{ id: "contact", name: "Contact", address: "reference", note: "Keep" }] });
+  saved = JSON.stringify(old);
+  // The same file with the devnet setting loads, with its avatar and contact note.
+  const loaded = await loadAppState();
+  expect(loaded.userProfiles[0].network).toEqual(old.userProfiles[0].network);
+  expect(loaded.userProfiles[0].avatarId).toBe("avatar-02");
+  expect(loaded.userProfiles[0].contacts[0].note).toBe("Keep");
+  for (const word of ["mainnet", "testnet", { mainnet: null }]) {
+    const stored = profileWith([]);
+    Object.assign(stored.userProfiles[0], { network: word });
+    saved = JSON.stringify(stored);
+    const original = saved;
+    await expect(loadAppState()).rejects.toThrow("Invalid user profile");
+    expect(saved).toBe(original);
+    saved = null;
+    await expect(saveAppState(stored)).rejects.toThrow("Invalid user profile");
+    expect(saved).toBeNull();
+    bridge.native = true;
+    await expect(saveAppState(stored)).rejects.toThrow("Invalid user profile");
+    expect(bridge.invoke).not.toHaveBeenCalled();
+    bridge.native = false;
+  }
+});
+
+test("accepts only the relay node_request sends to", async () => {
   const state = profileWith([]);
   state.userProfiles[0].network = { kind: "devnet", relay: "http://203.0.113.1:6003/api" };
   await expect(saveAppState(state)).rejects.toThrow("Invalid user profile");

@@ -1,4 +1,4 @@
-//! The desktop wallet's native side: the profile metadata file and the HTTP and opener plugins.
+//! The desktop wallet's native side: the profile metadata file, the keystores and the node requests.
 //!
 //! Desktop only. `app-state.json` in the app data directory holds profiles, wallet references
 //! (addresses, public keys, address indices and, on a phrase wallet above index 0, the first
@@ -9,10 +9,13 @@
 //! directory. `save_keystore` checks both ids and the text form and never replaces a file. No
 //! phrase, password or key is written by these commands.
 //!
+//! `node_request` sends the SDK's node requests to the one devnet relay from Rust, so the webview's
+//! `connect-src` needs no node origin. The page names the method, the target below the relay, two
+//! headers and the body; the client takes no proxy and follows no redirect.
+//!
 //! Elsewhere: the browser wallet keeps the same kind of metadata in its extension storage and its
-//! identity metadata next to the encrypted vault (browser-wallet.md, step 5); the mobile wallet in
-//! its preferences, with the hosted endpoint's token (mobile-wallet.md, step 1.4). Neither needs
-//! this file or these commands.
+//! identity metadata next to the encrypted vault; the mobile wallet in its preferences, with the
+//! hosted endpoint's token. Neither needs this file or these commands.
 
 use std::{
     collections::HashSet,
@@ -27,10 +30,8 @@ use tauri::Manager;
 
 const STATE_FILE_NAME: &str = "app-state.json";
 const MAX_STATE_BYTES: u64 = 1_048_576;
-const LEGACY_PROFILE_ID: &str = "legacy-v1-profile";
-const LEGACY_CREATED_AT: &str = "1970-01-01T00:00:00.000Z";
-/// The only relay a profile may name: the one `capabilities/main.json` lets the HTTP plugin reach
-/// (`DEVNET_RELAY` in `src/network.ts`). A new relay is added in all three places.
+/// The only relay a profile may name, and the one `node_request` sends to (`DEVNET_RELAY` in
+/// `src/network.ts`). A new relay is added in both places.
 const DEVNET_RELAY: &str = "http://127.0.0.1:6003/api";
 /// The largest address index of a derivation path: 2^31 - 1.
 const MAX_ADDRESS_INDEX: u32 = 2_147_483_647;
@@ -42,7 +43,8 @@ const KEYSTORE_DIR_NAME: &str = "keystores";
 /// The SDK keystore's text form: `irks:` and unpadded base64url.
 const KEYSTORE_PREFIX: &str = "irks:";
 /// The longest keystore text accepted, as `MAX_KEYSTORE_CHARS` in `src/keystores.ts` (a test checks
-/// the two agree). The SDK publishes no maximum; `src/keys.test.ts` checks a 24-word keystore fits.
+/// the two agree). The SDK's keystore format allows up to 1,366 characters after the prefix; this
+/// wallet writes only its own keystores, and `src/keys.test.ts` checks that a 24-word one fits.
 const MAX_KEYSTORE_CHARS: usize = 1_024;
 
 struct PersistenceLock(Mutex<()>);
@@ -55,24 +57,10 @@ enum Currency {
     Eur,
 }
 
-/// The network a profile connects to (`NetworkSetting` in `src/network.ts`). Files written by the
-/// preview hold "mainnet" or "testnet", a preference that connected nowhere; they load as the
-/// devnet setting and are never written again.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
-enum Network {
-    Devnet(NetworkSetting),
-    Legacy(LegacyNetwork),
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum LegacyNetwork {
-    Mainnet,
-    Testnet,
-}
-
-/// A devnet: its relay and, after the first contact, its pinned identity (public, not a secret).
+/// The network a profile connects to (`NetworkSetting` in `src/network.ts`): a devnet, its relay
+/// and, after the first contact, its pinned identity (public, not a secret). Read as this struct
+/// with `deny_unknown_fields`, so a string or an unknown field fails to deserialize;
+/// `validate_network` then checks the kind, the relay and the network hash.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct NetworkSetting {
@@ -82,16 +70,6 @@ struct NetworkSetting {
     nethash: Option<String>,
 }
 
-impl Default for Network {
-    fn default() -> Self {
-        Self::Devnet(NetworkSetting {
-            kind: "devnet".into(),
-            relay: DEVNET_RELAY.into(),
-            nethash: None,
-        })
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Theme {
@@ -99,21 +77,52 @@ enum Theme {
     Dark,
 }
 
-impl Default for Theme {
-    fn default() -> Self {
-        Self::Dark
-    }
-}
-
 /// `Phrase`: a signing wallet whose key comes from its recovery phrase: from its keystore and
 /// password when it has one (`save_keystore`), otherwise from the phrase entered each session.
-/// `Watch`: an address only. `Workspace`: an entry of the preview, with no key and no address.
+/// `Watch`: an address only.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum WalletKind {
     Phrase,
-    Workspace,
     Watch,
+}
+
+/// Which transfers of a wallet raise an alert (`AlertRule` in `src/storage.ts`).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum AlertDirection {
+    Incoming,
+    Outgoing,
+    Both,
+}
+
+/// A wallet's alert rule (`AlertRule` in `src/storage.ts`): transfers in `direction` whose amount in
+/// base units, as decimal text, is within the inclusive bounds. At least one bound is set.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AlertRule {
+    direction: AlertDirection,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    min_units: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    max_units: Option<String>,
+}
+
+/// A field that, when present, holds a value: `null` is refused, as `src/storage.ts` refuses it.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -139,6 +148,13 @@ struct WalletReference {
     /// `Phrase` wallets: the last vote selection signed, as `src/voteModes.ts` keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selection: Option<String>,
+    /// `Phrase` and `Watch` wallets: the rule of the transfers that raise an alert.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    alerts: Option<AlertRule>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -162,7 +178,7 @@ struct UserProfile {
     #[serde(default)]
     background_motion: bool,
     created_at: String,
-    network: Network,
+    network: NetworkSetting,
     currency: Currency,
     hide_balances: bool,
     selected_wallet_id: Option<String>,
@@ -186,27 +202,6 @@ impl Default for AppState {
             user_profiles: Vec::new(),
         }
     }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct LegacyAppState {
-    version: u8,
-    #[serde(default)]
-    profile_name: Option<String>,
-    #[serde(default = "legacy_network")]
-    network: Network,
-    #[serde(default)]
-    theme: Theme,
-    currency: Currency,
-    hide_balances: bool,
-    selected_wallet_id: Option<String>,
-    profiles: Vec<WalletReference>,
-    contacts: Vec<Contact>,
-}
-
-fn legacy_network() -> Network {
-    Network::Legacy(LegacyNetwork::Mainnet)
 }
 
 #[derive(Deserialize)]
@@ -280,27 +275,42 @@ fn validate_address(address: &str) -> bool {
         && !address.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// The devnet setting with the allowed relay and, when pinned, a lowercase 64-digit network hash.
-/// A preview preference ("mainnet" or "testnet") is converted when the file is read, so it is
-/// never valid in the state that is saved.
-///
-/// Desktop only: the relay must be `DEVNET_RELAY`, the one the HTTP permission allows. A mobile
-/// wallet checks against its hosted HTTPS endpoint instead (mobile-wallet.md, step 1.4); keeping
-/// this local relay there would lock it to an address a phone cannot reach.
-fn validate_network(network: &Network) -> bool {
-    match network {
-        Network::Devnet(setting) => {
-            setting.kind == "devnet"
-                && setting.relay == DEVNET_RELAY
-                && setting.nethash.as_ref().is_none_or(|hash| {
-                    hash.len() == 64
-                        && hash
-                            .bytes()
-                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-                })
-        }
-        Network::Legacy(_) => false,
+/// Base units as decimal text with no sign and no leading zero, up to 2^128 - 1.
+fn parse_units(text: &str) -> Option<u128> {
+    let canonical = !text.is_empty()
+        && text.bytes().all(|byte| byte.is_ascii_digit())
+        && (text == "0" || !text.starts_with('0'));
+    if canonical {
+        text.parse().ok()
+    } else {
+        None
     }
+}
+
+fn validate_alert_rule(rule: &AlertRule) -> bool {
+    let min = rule.min_units.as_deref().map(parse_units);
+    let max = rule.max_units.as_deref().map(parse_units);
+    match (min, max) {
+        (None, None) | (Some(None), _) | (_, Some(None)) => false,
+        (Some(Some(low)), Some(Some(high))) => low <= high,
+        _ => true,
+    }
+}
+
+/// The devnet setting with the allowed relay and, when pinned, a lowercase 64-digit network hash.
+///
+/// Desktop only: the relay must be `DEVNET_RELAY`, the one `node_request` sends to. A mobile wallet
+/// checks against its hosted HTTPS endpoint instead; keeping this local relay there would lock it
+/// to an address a phone cannot reach.
+fn validate_network(setting: &NetworkSetting) -> bool {
+    setting.kind == "devnet"
+        && setting.relay == DEVNET_RELAY
+        && setting.nethash.as_ref().is_none_or(|hash| {
+            hash.len() == 64
+                && hash
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
 }
 
 fn validate_references(
@@ -319,6 +329,10 @@ fn validate_references(
         }
         if !validate_text(&wallet.name, 80, false, false)
             || !validate_text(&wallet.created_at, 64, false, false)
+            || wallet
+                .alerts
+                .as_ref()
+                .is_some_and(|rule| !validate_alert_rule(rule))
         {
             return Err("A wallet reference has invalid metadata.".into());
         }
@@ -348,13 +362,11 @@ fn validate_references(
                     return Err("A signing wallet has an invalid address or index.".into());
                 }
             }
-            WalletKind::Watch if !validate_address(&wallet.address) || signing_fields => {
-                return Err("A watch-only reference has an invalid address.".into());
+            WalletKind::Watch => {
+                if !validate_address(&wallet.address) || signing_fields {
+                    return Err("A watch-only reference has an invalid address.".into());
+                }
             }
-            WalletKind::Workspace if !wallet.address.is_empty() || signing_fields => {
-                return Err("A local workspace cannot have a chain address.".into());
-            }
-            _ => {}
         }
     }
     if let Some(id) = selected_wallet_id {
@@ -415,83 +427,16 @@ fn validate_state(state: &AppState) -> Result<(), String> {
     Ok(())
 }
 
-fn migrate_legacy(legacy: LegacyAppState) -> Result<AppState, String> {
-    if legacy.version != 1 {
-        return Err("Unsupported wallet metadata version.".into());
-    }
-    if let Some(name) = legacy.profile_name.as_deref() {
-        if !validate_text(name, 80, false, false) {
-            return Err("Legacy profile name is invalid.".into());
-        }
-    }
-    validate_references(
-        &legacy.profiles,
-        &legacy.contacts,
-        legacy.selected_wallet_id.as_deref(),
-    )?;
-
-    let should_import = legacy.profile_name.is_some()
-        || !legacy.profiles.is_empty()
-        || !legacy.contacts.is_empty()
-        || legacy.network != Network::Legacy(LegacyNetwork::Mainnet)
-        || legacy.currency != Currency::Usd
-        || legacy.hide_balances;
-    let user_profiles = if should_import {
-        let created_at = legacy
-            .profiles
-            .first()
-            .map(|wallet| wallet.created_at.clone())
-            .unwrap_or_else(|| LEGACY_CREATED_AT.into());
-        vec![UserProfile {
-            id: LEGACY_PROFILE_ID.into(),
-            name: legacy
-                .profile_name
-                .unwrap_or_else(|| "Imported profile".into()),
-            avatar_id: None,
-            background_id: default_background(),
-            background_motion: false,
-            created_at,
-            network: Network::default(),
-            currency: legacy.currency,
-            hide_balances: legacy.hide_balances,
-            selected_wallet_id: legacy.selected_wallet_id,
-            wallets: legacy.profiles,
-            contacts: legacy.contacts,
-        }]
-    } else {
-        Vec::new()
-    };
-    let state = AppState {
-        version: 2,
-        theme: legacy.theme,
-        user_profiles,
-    };
-    validate_state(&state)?;
-    Ok(state)
-}
-
 fn decode_state(data: &[u8]) -> Result<AppState, String> {
     let marker: VersionMarker = serde_json::from_slice(data)
         .map_err(|error| format!("Wallet metadata is invalid: {error}"))?;
-    match marker.version {
-        1 => {
-            let legacy: LegacyAppState = serde_json::from_slice(data)
-                .map_err(|error| format!("Wallet metadata is invalid: {error}"))?;
-            migrate_legacy(legacy)
-        }
-        2 => {
-            let mut state: AppState = serde_json::from_slice(data)
-                .map_err(|error| format!("Wallet metadata is invalid: {error}"))?;
-            for profile in &mut state.user_profiles {
-                if matches!(profile.network, Network::Legacy(_)) {
-                    profile.network = Network::default();
-                }
-            }
-            validate_state(&state)?;
-            Ok(state)
-        }
-        _ => Err("Unsupported wallet metadata version.".into()),
+    if marker.version != 2 {
+        return Err("Unsupported wallet metadata version.".into());
     }
+    let state: AppState = serde_json::from_slice(data)
+        .map_err(|error| format!("Wallet metadata is invalid: {error}"))?;
+    validate_state(&state)?;
+    Ok(state)
 }
 
 fn state_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
@@ -770,20 +715,189 @@ fn remove_all_keystores(
     delete_all_keystores(&keystore_root(&app)?)
 }
 
+/// The request headers a node request may carry, in lower case: the ones the SDK sends to a relay.
+const NODE_HEADERS: [&str; 2] = ["accept", "content-type"];
+/// The largest body a node request sends or reads: the SDK's own limit for an answer, 8 MiB.
+const MAX_NODE_BODY_BYTES: usize = 8 * 1024 * 1024;
+/// How long one node request may take, connecting and reading the answer included: less than the
+/// SDK's wait for it (`NODE_TIMEOUT_MS` in `src/network.ts`, which `src/nodeTimeout.test.ts`
+/// compares), so a request has ended, sent or not, before the SDK reports it failed.
+const NODE_REQUEST_SECONDS: u64 = 12;
+
+/// A node request as `nodeTransport` in `src/network.ts` sends it: the method, the target below the
+/// relay (a path and query), the request headers and the body. Read with `deny_unknown_fields`, so
+/// any other field, such as a proxy or another address, fails to deserialize.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodeRequest {
+    method: String,
+    target: String,
+    headers: Vec<(String, String)>,
+    #[serde(default)]
+    body: Option<String>,
+}
+
+/// A node's answer: its status, each header whose value is text, and its body.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct NodeAnswer {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+/// Whether `byte` may appear in a node request's target: a letter, a digit, one of the unreserved
+/// `-._~`, the path and query separators `/?&=`, or `%`, which starts a percent-encoded byte.
+fn node_target_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"-._~/?&=%".contains(&byte)
+}
+
+/// The address of a node request: `relay` followed by `target`. The target starts with `/`, holds
+/// only the bytes `node_target_byte` allows and no `%2F` or `%5C` in either letter case (an encoded
+/// `/` or `\`, which the URL parser keeps as segment text), and the address reads the same once
+/// parsed, so no `.` or `..` segment, plain or percent-encoded, leaves the relay's path.
+fn node_address(relay: &str, target: &str) -> Result<reqwest::Url, String> {
+    let refused = || format!("The node request's target {target:?} is not a path below the relay.");
+    let lower = target.to_ascii_lowercase();
+    if !target.starts_with('/')
+        || !target.bytes().all(node_target_byte)
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+    {
+        return Err(refused());
+    }
+    let text = format!("{relay}{target}");
+    match reqwest::Url::parse(&text) {
+        Ok(address) if address.as_str() == text => Ok(address),
+        _ => Err(refused()),
+    }
+}
+
+/// The request headers of a node request: each one of `NODE_HEADERS`, named in any letter case, at
+/// most once, with a value HTTP allows.
+fn node_headers(headers: &[(String, String)]) -> Result<reqwest::header::HeaderMap, String> {
+    let mut map = reqwest::header::HeaderMap::new();
+    for (name, value) in headers {
+        let lower = name.to_ascii_lowercase();
+        let Some(known) = NODE_HEADERS.into_iter().find(|known| *known == lower) else {
+            return Err(format!(
+                "The node request may not carry the header {name:?}."
+            ));
+        };
+        if map.contains_key(known) {
+            return Err(format!(
+                "The node request carries the header {known} twice."
+            ));
+        }
+        let value = reqwest::header::HeaderValue::from_str(value).map_err(|_| {
+            format!("The node request's header {known} has a value HTTP does not allow.")
+        })?;
+        map.insert(known, value);
+    }
+    Ok(map)
+}
+
+/// Sends one node request to `relay` and reads the answer. The page names only the method (GET
+/// without a body, or POST), the target below the relay, the headers of `NODE_HEADERS` and the body.
+/// The client is built here for this request alone: it takes no proxy, from the caller, the
+/// environment or the system settings (`no_proxy`), follows no redirect, and gives up after
+/// `NODE_REQUEST_SECONDS`. A body over `MAX_NODE_BODY_BYTES`, in either direction, and an answer
+/// whose status is outside 200 to 599, are refused.
+async fn send_node_request(relay: &str, request: NodeRequest) -> Result<NodeAnswer, String> {
+    let method = match (request.method.as_str(), &request.body) {
+        ("GET", None) => reqwest::Method::GET,
+        ("POST", _) => reqwest::Method::POST,
+        _ => {
+            return Err("The node request's method is neither GET without a body nor POST.".into())
+        }
+    };
+    if request
+        .body
+        .as_ref()
+        .is_some_and(|body| body.len() > MAX_NODE_BODY_BYTES)
+    {
+        return Err("The node request's body is larger than 8 MiB.".into());
+    }
+    let address = node_address(relay, &request.target)?;
+    let headers = node_headers(&request.headers)?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(NODE_REQUEST_SECONDS))
+        .build()
+        .map_err(|error| format!("Could not set up the node request: {error}"))?;
+    let mut sending = client.request(method, address).headers(headers);
+    if let Some(body) = request.body {
+        sending = sending.body(body);
+    }
+    let mut response = sending
+        .send()
+        .await
+        .map_err(|error| format!("The node request failed: {error}"))?;
+    let status = response.status().as_u16();
+    if !(200..=599).contains(&status) {
+        return Err(format!("The node answered with the status {status}."));
+    }
+    let headers = response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
+        })
+        .collect();
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("Could not read the node's answer: {error}"))?
+    {
+        if body.len() + chunk.len() > MAX_NODE_BODY_BYTES {
+            return Err("The node's answer is larger than 8 MiB.".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(NodeAnswer {
+        status,
+        headers,
+        body,
+    })
+}
+
+/// Sends a node request of the SDK to the devnet relay (`nodeTransport` in `src/network.ts`) and
+/// returns the node's answer: `send_node_request` with `DEVNET_RELAY`.
+#[tauri::command]
+async fn node_request(request: NodeRequest) -> Result<NodeAnswer, String> {
+    send_node_request(DEVNET_RELAY, request).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        // Node requests of the SDK (`src/network.ts`), limited to the URLs that
-        // `capabilities/main.json` allows. Desktop only: the browser wallet uses the page's fetch.
-        .plugin(tauri_plugin_http::init())
-        // Pages of the IceRoot website, handed to the default browser and limited to the URLs that
-        // `capabilities/website.json` allows. Without the plugin's click script: a link opens only
-        // when the page calls `openUrl` for it.
+        // Tauri asks each plugin, in order, about every navigation of a registered webview and
+        // cancels it at the first `false`. This plugin answers true only for the app's pages:
+        // the dev server's address while `tauri::is_dev()` holds, otherwise the bundled pages
+        // (tauri://localhost, or http://tauri.localhost on Windows); and for blob: addresses,
+        // which the file downloads use.
         .plugin(
-            tauri_plugin_opener::Builder::new()
-                .open_js_links_on_click(false)
+            tauri::plugin::Builder::<_, ()>::new("app-pages")
+                .on_navigation(|_, url| {
+                    let origin = url.origin().ascii_serialization();
+                    let own = if tauri::is_dev() {
+                        origin == "http://127.0.0.1:5173"
+                    } else if std::env::consts::OS == "windows" {
+                        origin == "http://tauri.localhost"
+                    } else {
+                        url.scheme() == "tauri"
+                            && matches!(url.host_str(), Some("localhost"))
+                            && url.port().is_none()
+                    };
+                    own || url.scheme() == "blob"
+                })
                 .build(),
         )
+        // Answers Deny to every permission request the webview passes to the app-level
+        // handler; which kinds reach it depends on the platform backend. A choice the
+        // webview already stored applies without a request reaching this handler.
+        .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
         .manage(PersistenceLock(Mutex::new(())))
         .invoke_handler(tauri::generate_handler![
             load_app_state,
@@ -792,7 +906,8 @@ pub fn run() {
             load_keystore,
             remove_keystore,
             remove_profile_keystores,
-            remove_all_keystores
+            remove_all_keystores,
+            node_request
         ])
         .run(tauri::generate_context!())
         .expect("error while running IceRoot Wallet");
@@ -801,20 +916,6 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn workspace(id: &str) -> WalletReference {
-        WalletReference {
-            id: id.into(),
-            name: "Workspace".into(),
-            kind: WalletKind::Workspace,
-            address: String::new(),
-            created_at: "2026-09-25T00:00:00.000Z".into(),
-            index: None,
-            public_key: None,
-            first_address: None,
-            selection: None,
-        }
-    }
 
     fn phrase_wallet(id: &str) -> WalletReference {
         WalletReference {
@@ -827,6 +928,7 @@ mod tests {
             public_key: Some(format!("02{}", "ab".repeat(32))),
             first_address: None,
             selection: Some(r#"{"mode":"diversity","height":"80","entries":[]}"#.into()),
+            alerts: None,
         }
     }
 
@@ -838,7 +940,7 @@ mod tests {
             background_id: default_background(),
             background_motion: false,
             created_at: "2026-09-25T00:00:00.000Z".into(),
-            network: Network::default(),
+            network: devnet(None),
             currency: Currency::Usd,
             hide_balances: false,
             selected_wallet_id: None,
@@ -847,12 +949,12 @@ mod tests {
         }
     }
 
-    fn devnet(nethash: Option<&str>) -> Network {
-        Network::Devnet(NetworkSetting {
+    fn devnet(nethash: Option<&str>) -> NetworkSetting {
+        NetworkSetting {
             kind: "devnet".into(),
             relay: DEVNET_RELAY.into(),
             nethash: nethash.map(String::from),
-        })
+        }
     }
 
     #[test]
@@ -889,11 +991,10 @@ mod tests {
 
     #[test]
     fn invalid_devnet_settings_and_unknown_network_fields_are_refused() {
-        let other_relay = Network::Devnet(NetworkSetting {
-            kind: "devnet".into(),
+        let other_relay = NetworkSetting {
             relay: "http://203.0.113.1:6003/api".into(),
-            nethash: None,
-        });
+            ..devnet(None)
+        };
         let short_hash = devnet(Some("ab"));
         let uppercase_hash = devnet(Some(&"AB".repeat(32)));
         for network in [other_relay, short_hash, uppercase_hash] {
@@ -915,16 +1016,45 @@ mod tests {
     }
 
     #[test]
-    fn preview_network_preference_loads_as_devnet_and_is_never_saved() {
-        let mut profile = user_profile("p1");
-        profile.network = Network::Legacy(LegacyNetwork::Testnet);
+    fn a_network_stored_as_a_word_is_refused_and_its_file_left_as_it_is() {
         let state = AppState {
-            user_profiles: vec![profile],
+            user_profiles: vec![user_profile("p1")],
             ..AppState::default()
         };
-        assert!(validate_state(&state).is_err());
-        let loaded = decode_state(&serde_json::to_vec(&state).unwrap()).unwrap();
-        assert_eq!(loaded.user_profiles[0].network, Network::default());
+        let mut raw = serde_json::to_value(&state).unwrap();
+        // The control: with the devnet record the same file loads, so the network is the cause.
+        assert!(decode_state(&serde_json::to_vec(&raw).unwrap()).is_ok());
+        for (network, cause) in [
+            (
+                serde_json::json!("mainnet"),
+                "expected struct NetworkSetting",
+            ),
+            (
+                serde_json::json!("testnet"),
+                "expected struct NetworkSetting",
+            ),
+            (
+                serde_json::json!("devnet"),
+                "expected struct NetworkSetting",
+            ),
+            (
+                serde_json::json!({"mainnet": null}),
+                "unknown field `mainnet`",
+            ),
+            (
+                serde_json::json!({"testnet": null}),
+                "unknown field `testnet`",
+            ),
+        ] {
+            raw["userProfiles"][0]["network"] = network;
+            let text = serde_json::to_vec(&raw).unwrap();
+            let mut file = tempfile::NamedTempFile::new().expect("temporary file");
+            file.write_all(&text).expect("write fixture");
+            let error = read_state(file.path())
+                .expect_err("a network that is not the devnet record loaded");
+            assert!(error.contains(cause), "{error}");
+            assert_eq!(fs::read(file.path()).unwrap(), text);
+        }
     }
 
     #[test]
@@ -964,11 +1094,6 @@ mod tests {
                 selection: None,
                 ..phrase_wallet("w1")
             },
-            // A preview entry has no address.
-            WalletReference {
-                address: "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn".into(),
-                ..workspace("w1")
-            },
             // A first address belongs to a wallet above index 0: index 0 is its own.
             WalletReference {
                 index: Some(0),
@@ -1000,11 +1125,6 @@ mod tests {
                 first_address: Some("dFirstAddress".into()),
                 ..phrase_wallet("w1")
             },
-            // Nor has a preview entry.
-            WalletReference {
-                first_address: Some("dFirstAddress".into()),
-                ..workspace("w1")
-            },
         ];
         for wallet in cases {
             let mut profile = user_profile("p1");
@@ -1014,6 +1134,97 @@ mod tests {
                 ..AppState::default()
             };
             assert!(validate_state(&state).is_err());
+        }
+    }
+
+    /// The alert-rule cases that src/alertRules.test.ts also checks, read from
+    /// src/test/alert-rules.json when the test runs. Cargo runs each unit test in the package
+    /// root, so the path is relative to src-tauri.
+    fn alert_rule_cases() -> serde_json::Value {
+        let text = fs::read_to_string("../src/test/alert-rules.json")
+            .expect("the shared alert-rule cases");
+        serde_json::from_str(&text).expect("the shared alert-rule cases as JSON")
+    }
+
+    /// A profile file holding one wallet, a phrase wallet or a tracked address, with `rule` as its
+    /// `alerts`.
+    fn state_with_rule(rule: &serde_json::Value, tracked: bool) -> Vec<u8> {
+        let mut wallet = serde_json::to_value(phrase_wallet("w1")).unwrap();
+        if tracked {
+            wallet = serde_json::json!({"id": "w1", "name": "Tracked", "kind": "watch",
+                "address": "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn", "createdAt": "2026-09-25T00:00:00.000Z"});
+        }
+        wallet["alerts"] = rule.clone();
+        let mut state = serde_json::to_value(AppState {
+            user_profiles: vec![user_profile("p1")],
+            ..AppState::default()
+        })
+        .unwrap();
+        state["userProfiles"][0]["wallets"] = serde_json::json!([wallet]);
+        serde_json::to_vec(&state).unwrap()
+    }
+
+    #[test]
+    fn alert_rules_follow_the_shared_cases() {
+        let cases = alert_rule_cases();
+        for (list, accepted) in [("accepted", true), ("refused", false)] {
+            let rules = cases[list].as_array().expect("a list of rules");
+            assert!(!rules.is_empty(), "no {list} cases");
+            for rule in rules {
+                for tracked in [false, true] {
+                    let decoded = decode_state(&state_with_rule(rule, tracked));
+                    assert_eq!(decoded.is_ok(), accepted, "tracked {tracked}: {rule}");
+                    if let Ok(loaded) = decoded {
+                        let kept = serde_json::to_value(&loaded.user_profiles[0].wallets[0].alerts);
+                        assert_eq!(kept.unwrap(), *rule);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Closedness in this file's own cases, whatever the shared file holds: a rule with a key of its
+    /// own, or with a `null` bound, is refused on a phrase and a tracked wallet, while the same
+    /// wallet with a plain rule loads.
+    #[test]
+    fn an_alert_rule_with_an_unknown_key_or_a_null_bound_is_refused() {
+        let plain = serde_json::json!({"direction": "both", "minUnits": "1"});
+        let unknown_key =
+            serde_json::json!({"direction": "both", "minUnits": "1", "note": "never saved"});
+        let null_bound =
+            serde_json::json!({"direction": "both", "minUnits": null, "maxUnits": "5"});
+        for (rule, accepted) in [(plain, true), (unknown_key, false), (null_bound, false)] {
+            for tracked in [false, true] {
+                let decoded = decode_state(&state_with_rule(&rule, tracked));
+                assert_eq!(decoded.is_ok(), accepted, "tracked {tracked}: {rule}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_wallet_of_an_unknown_kind_is_refused_and_its_file_left_as_it_is() {
+        let state = AppState {
+            user_profiles: vec![user_profile("p1")],
+            ..AppState::default()
+        };
+        let mut raw = serde_json::to_value(&state).unwrap();
+        let tracked = "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn";
+        // The control: the same entry as a tracked address loads, so the kind is the only cause.
+        raw["userProfiles"][0]["wallets"] = serde_json::json!([{"id": "w1", "name": "Entry", "kind": "watch", "address": tracked, "createdAt": "2026-09-25T00:00:00.000Z"}]);
+        assert!(decode_state(&serde_json::to_vec(&raw).unwrap()).is_ok());
+        for (kind, address) in [
+            (serde_json::json!("workspace"), tracked),
+            (serde_json::json!("workspace"), ""),
+            (serde_json::json!({"workspace": null}), tracked),
+        ] {
+            raw["userProfiles"][0]["wallets"][0]["kind"] = kind;
+            raw["userProfiles"][0]["wallets"][0]["address"] = serde_json::json!(address);
+            let text = serde_json::to_vec(&raw).unwrap();
+            let mut file = tempfile::NamedTempFile::new().expect("temporary file");
+            file.write_all(&text).expect("write fixture");
+            let error = read_state(file.path()).expect_err("an entry of an unknown kind loaded");
+            assert!(error.contains("unknown variant `workspace`"), "{error}");
+            assert_eq!(fs::read(file.path()).unwrap(), text);
         }
     }
 
@@ -1028,10 +1239,20 @@ mod tests {
 
     #[test]
     fn rejects_unknown_fields_that_might_contain_secrets() {
+        assert!(serde_json::from_str::<AppState>(
+            r#"{"version":2,"theme":"light","userProfiles":[]}"#
+        )
+        .is_ok());
         let root = r#"{"version":2,"theme":"light","userProfiles":[],"mnemonic":"never persist"}"#;
         assert!(serde_json::from_str::<AppState>(root).is_err());
-        let nested = r#"{"version":2,"theme":"light","userProfiles":[{"id":"p1","name":"Operator","createdAt":"2026-09-25T00:00:00.000Z","network":"mainnet","currency":"USD","hideBalances":false,"selectedWalletId":null,"wallets":[],"contacts":[],"privateKey":"never persist"}]}"#;
-        assert!(serde_json::from_str::<AppState>(nested).is_err());
+        let valid = r#"{"version":2,"theme":"light","userProfiles":[{"id":"p1","name":"Operator","createdAt":"2026-09-25T00:00:00.000Z","network":{"kind":"devnet","relay":"http://127.0.0.1:6003/api"},"currency":"USD","hideBalances":false,"selectedWalletId":null,"wallets":[],"contacts":[]}]}"#;
+        // Without the unknown field the same profile parses, so the field is the only cause.
+        assert!(serde_json::from_str::<AppState>(valid).is_ok());
+        let nested = valid.replace(
+            r#""contacts":[]}"#,
+            r#""contacts":[],"privateKey":"never persist"}"#,
+        );
+        assert!(serde_json::from_str::<AppState>(&nested).is_err());
     }
 
     #[test]
@@ -1048,55 +1269,28 @@ mod tests {
     }
 
     #[test]
-    fn migrates_named_v1_without_changing_original_file() {
-        let legacy = r#"{"version":1,"profileName":"IceRoot Operator","network":"testnet","theme":"dark","currency":"EUR","hideBalances":true,"selectedWalletId":"w1","profiles":[{"id":"w1","name":"Watch","kind":"watch","address":"tice1abc123","createdAt":"2026-09-20T00:00:00.000Z"}],"contacts":[{"id":"c1","name":"Alex","address":"tice1friend","note":"colleague"}]}"#;
-        let mut file = tempfile::NamedTempFile::new().expect("temporary file");
-        file.write_all(legacy.as_bytes()).expect("write v1 fixture");
-        let state = read_state(file.path()).expect("v1 state should migrate in memory");
-        assert_eq!(state.version, 2);
-        assert_eq!(state.theme, Theme::Dark);
-        assert_eq!(state.user_profiles.len(), 1);
-        let profile = &state.user_profiles[0];
-        assert_eq!(profile.id, LEGACY_PROFILE_ID);
-        assert_eq!(profile.name, "IceRoot Operator");
-        assert!(profile.avatar_id.is_none());
-        assert_eq!(profile.background_id.as_deref(), Some("roots"));
-        assert!(!profile.background_motion);
-        assert_eq!(profile.created_at, "2026-09-20T00:00:00.000Z");
-        assert_eq!(profile.network, Network::default());
-        assert_eq!(profile.currency, Currency::Eur);
-        assert!(profile.hide_balances);
-        assert_eq!(profile.selected_wallet_id.as_deref(), Some("w1"));
-        assert_eq!(profile.wallets.len(), 1);
-        assert_eq!(profile.contacts.len(), 1);
-        assert_eq!(fs::read_to_string(file.path()).unwrap(), legacy);
-    }
-
-    #[test]
-    fn migrates_unnamed_v1_contacts_to_imported_profile() {
-        let legacy = r#"{"version":1,"currency":"USD","hideBalances":false,"selectedWalletId":null,"profiles":[],"contacts":[{"id":"c1","name":"Alex","address":"ice1friend","note":""}]}"#;
-        let state = decode_state(legacy.as_bytes()).expect("v1 state should migrate");
-        assert_eq!(state.user_profiles.len(), 1);
-        let profile = &state.user_profiles[0];
-        assert_eq!(profile.id, LEGACY_PROFILE_ID);
-        assert_eq!(profile.name, "Imported profile");
-        assert_eq!(profile.created_at, LEGACY_CREATED_AT);
-        assert_eq!(profile.contacts.len(), 1);
-    }
-
-    #[test]
-    fn empty_v1_migrates_to_empty_v2() {
-        let legacy = r#"{"version":1,"currency":"USD","hideBalances":false,"selectedWalletId":null,"profiles":[],"contacts":[]}"#;
-        let state = decode_state(legacy.as_bytes()).expect("v1 state should migrate");
-        assert_eq!(state.version, 2);
-        assert_eq!(state.theme, Theme::Dark);
-        assert!(state.user_profiles.is_empty());
+    fn a_version_1_file_is_refused_and_left_as_it_is() {
+        // The control: a version 2 file loads.
+        assert!(decode_state(br#"{"version":2,"theme":"dark","userProfiles":[]}"#).is_ok());
+        for legacy in [
+            r#"{"version":1,"profileName":"IceRoot Operator","network":"testnet","theme":"dark","currency":"EUR","hideBalances":true,"selectedWalletId":"w1","profiles":[{"id":"w1","name":"Watch","kind":"watch","address":"tice1abc123","createdAt":"2026-09-20T00:00:00.000Z"}],"contacts":[{"id":"c1","name":"Contact","address":"tice1friend","note":"colleague"}]}"#,
+            r#"{"version":1,"currency":"USD","hideBalances":false,"selectedWalletId":null,"profiles":[],"contacts":[{"id":"c1","name":"Contact","address":"ice1friend","note":""}]}"#,
+            r#"{"version":1,"currency":"USD","hideBalances":false,"selectedWalletId":null,"profiles":[],"contacts":[]}"#,
+        ] {
+            let mut file = tempfile::NamedTempFile::new().expect("temporary file");
+            file.write_all(legacy.as_bytes()).expect("write v1 fixture");
+            assert_eq!(
+                read_state(file.path()).err().as_deref(),
+                Some("Unsupported wallet metadata version.")
+            );
+            assert_eq!(fs::read_to_string(file.path()).unwrap(), legacy);
+        }
     }
 
     #[test]
     fn wallet_selection_cannot_cross_user_profiles() {
         let mut first = user_profile("p1");
-        first.wallets.push(workspace("w1"));
+        first.wallets.push(phrase_wallet("w1"));
         first.selected_wallet_id = Some("w1".into());
         let mut second = user_profile("p2");
         second.selected_wallet_id = Some("w1".into());
@@ -1105,7 +1299,7 @@ mod tests {
             ..AppState::default()
         };
         assert!(validate_state(&state).is_err());
-        state.user_profiles[1].wallets.push(workspace("w1"));
+        state.user_profiles[1].wallets.push(phrase_wallet("w1"));
         assert!(validate_state(&state).is_ok());
         assert_eq!(state.user_profiles[0].wallets.len(), 1);
         assert_eq!(state.user_profiles[1].wallets.len(), 1);
@@ -1127,7 +1321,7 @@ mod tests {
 
     #[test]
     fn old_v2_profiles_gain_default_appearance_without_changing_the_file() {
-        let old = r#"{"version":2,"theme":"dark","userProfiles":[{"id":"p1","name":"Operator","createdAt":"2026-09-25T00:00:00.000Z","network":"testnet","currency":"EUR","hideBalances":true,"selectedWalletId":"w1","wallets":[{"id":"w1","name":"Watch","kind":"watch","address":"tice1reference","createdAt":"2026-09-20T00:00:00.000Z"}],"contacts":[{"id":"c1","name":"Alex","address":"tice1friend","note":"Keep me"}]}]}"#;
+        let old = r#"{"version":2,"theme":"dark","userProfiles":[{"id":"p1","name":"Operator","createdAt":"2026-09-25T00:00:00.000Z","network":{"kind":"devnet","relay":"http://127.0.0.1:6003/api"},"currency":"EUR","hideBalances":true,"selectedWalletId":"w1","wallets":[{"id":"w1","name":"Watch","kind":"watch","address":"tice1reference","createdAt":"2026-09-20T00:00:00.000Z"}],"contacts":[{"id":"c1","name":"Contact","address":"tice1friend","note":"Keep me"}]}]}"#;
         let mut file = tempfile::NamedTempFile::new().expect("temporary file");
         file.write_all(old.as_bytes())
             .expect("write old v2 fixture");
@@ -1136,7 +1330,7 @@ mod tests {
         assert_eq!(profile.avatar_id, None);
         assert_eq!(profile.background_id.as_deref(), Some("roots"));
         assert!(!profile.background_motion);
-        assert_eq!(profile.network, Network::default());
+        assert_eq!(profile.network, devnet(None));
         assert_eq!(profile.currency, Currency::Eur);
         assert!(profile.hide_balances);
         assert_eq!(profile.selected_wallet_id.as_deref(), Some("w1"));
@@ -1426,5 +1620,339 @@ mod tests {
         delete_all_keystores(root.path()).expect("remove all");
         assert!(!root.path().join(KEYSTORE_DIR_NAME).exists());
         delete_all_keystores(root.path()).expect("removing all again is fine");
+    }
+
+    /// The Permissions-Policy header of the bundled pages, built as Tauri builds it. Tauri's
+    /// build reads tauri.conf.json with `read_from` and deserializes it into `Config`
+    /// (tauri-codegen-2.7.3 src/lib.rs:82-95); the tauri protocol starts every page response
+    /// with `add_configured_headers` (tauri-2.12.4 src/protocol/tauri.rs:166-169), which joins a
+    /// list's members with ", " (tauri-utils-2.10.2 src/config.rs:2758-2793, :2835-2838). Each
+    /// listed feature is denied to every origin; clipboard-write is not listed, as the copy
+    /// buttons use it.
+    #[test]
+    fn the_bundled_pages_get_exactly_the_permissions_policy_header() {
+        let (raw, _) = tauri::utils::config::parse::read_from(
+            tauri::utils::platform::Target::current(),
+            Path::new("."),
+        )
+        .expect("the Tauri configuration");
+        let config: tauri::utils::config::Config =
+            serde_json::from_value(raw).expect("the Tauri configuration as Tauri reads it");
+        let response = tauri::utils::config::HeaderAddition::add_configured_headers(
+            tauri::http::Response::builder(),
+            config.app.security.headers.as_ref(),
+        )
+        .body(())
+        .expect("a response with the configured headers");
+        let denied = [
+            "accelerometer",
+            "all-screens-capture",
+            "ambient-light-sensor",
+            "autoplay",
+            "bluetooth",
+            "browsing-topics",
+            "camera",
+            "captured-surface-control",
+            "clipboard-read",
+            "compute-pressure",
+            "controlled-frame",
+            "cross-origin-isolated",
+            "deferred-fetch",
+            "deferred-fetch-minimal",
+            "digital-credentials-create",
+            "digital-credentials-get",
+            "direct-sockets",
+            "direct-sockets-multicast",
+            "display-capture",
+            "encrypted-media",
+            "fullscreen",
+            "gamepad",
+            "geolocation",
+            "gyroscope",
+            "hid",
+            "identity-credentials-get",
+            "idle-detection",
+            "keyboard-map",
+            "language-detector",
+            "language-model",
+            "local-fonts",
+            "magnetometer",
+            "microphone",
+            "midi",
+            "on-device-speech-recognition",
+            "otp-credentials",
+            "payment",
+            "picture-in-picture",
+            "private-state-token-issuance",
+            "private-state-token-redemption",
+            "publickey-credentials-create",
+            "publickey-credentials-get",
+            "rewriter",
+            "screen-wake-lock",
+            "serial",
+            "shared-storage",
+            "shared-storage-select-url",
+            "smart-card",
+            "speaker-selection",
+            "storage-access",
+            "sub-apps",
+            "summarizer",
+            "sync-xhr",
+            "translator",
+            "unload",
+            "usb",
+            "usb-unrestricted",
+            "web-app-installation",
+            "web-printing",
+            "web-share",
+            "webnn",
+            "window-management",
+            "writer",
+            "xr-spatial-tracking",
+        ];
+        let expected = denied.map(|feature| format!("{feature}=()")).join(", ");
+        let headers: Vec<_> = response
+            .headers()
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.to_str().ok()))
+            .collect();
+        assert_eq!(headers, [("permissions-policy", Some(expected.as_str()))]);
+    }
+
+    /// A node request as the SDK sends one: `method` to `target`, accepting JSON.
+    fn node_request_to(method: &str, target: &str, body: Option<&str>) -> NodeRequest {
+        NodeRequest {
+            method: method.into(),
+            target: target.into(),
+            headers: vec![("Accept".into(), "application/json".into())],
+            body: body.map(Into::into),
+        }
+    }
+
+    /// A relay on a free local address that answers one request with `answer`, and a handle that gives
+    /// the request it received, as text, once it has answered.
+    fn relay_answering(answer: Vec<u8>) -> (String, std::thread::JoinHandle<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free local address");
+        let relay = format!("http://{}/api", listener.local_addr().expect("the address"));
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("the node request");
+            let mut received = Vec::new();
+            let mut buffer = [0; 4_096];
+            let mut wanted = None;
+            while wanted.is_none_or(|length| received.len() < length) {
+                let read = stream.read(&mut buffer).expect("the request");
+                assert!(read > 0, "the request ended early");
+                received.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&received).to_ascii_lowercase();
+                if let Some(head) = text.find("\r\n\r\n") {
+                    let length = text[..head]
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .map_or(0, |value| value.trim().parse::<usize>().expect("a length"));
+                    wanted = Some(head + 4 + length);
+                }
+            }
+            // A client that stops reading early closes the connection; the request is kept either way.
+            let _ = stream.write_all(&answer);
+            String::from_utf8_lossy(&received).into_owned()
+        });
+        (relay, served)
+    }
+
+    #[test]
+    fn a_node_request_takes_only_targets_below_the_relay() {
+        for target in [
+            "/node/configuration/crypto",
+            "/node/status",
+            "/delegates?page=1&limit=100",
+            "/wallets/dYjwUwXfF71ueVynCw9wBeYDvhm9mYZFXW/transactions?page=1&limit=25&orderBy=timestamp%3Adesc&transform=true",
+            "/transactions",
+        ] {
+            assert_eq!(
+                node_address(DEVNET_RELAY, target).map(String::from),
+                Ok(format!("{DEVNET_RELAY}{target}")),
+                "{target}"
+            );
+        }
+        for target in [
+            "",
+            "node/status",
+            "/../x",
+            "/a/../../x",
+            "/%2e%2e/x",
+            "/%2E%2E/x",
+            "/a%2Fb",
+            "/a%2fb",
+            "/a%5Cb",
+            "/a%5cb",
+            "/./x",
+            "/a#b",
+            "/a b",
+            "/a\\b",
+            "/a@b",
+            "/a:b",
+            "//127.0.0.2:6003/x",
+            "/a\r\nHost: x",
+            "/\u{0130}",
+        ] {
+            assert!(node_address(DEVNET_RELAY, target).is_err(), "{target:?}");
+        }
+    }
+
+    #[test]
+    fn a_node_request_carries_only_the_sdk_headers() {
+        let headers = node_headers(&[
+            ("Accept".into(), "application/json".into()),
+            ("content-type".into(), "application/json".into()),
+        ])
+        .expect("the SDK's headers");
+        assert_eq!(headers.len(), 2);
+        assert_eq!(headers["accept"], "application/json");
+        assert_eq!(headers["content-type"], "application/json");
+        let refused: [Vec<(String, String)>; 6] = [
+            vec![("Host".into(), "example.com".into())],
+            vec![("Proxy-Authorization".into(), "Basic eDp5".into())],
+            vec![("Cookie".into(), "a=b".into())],
+            vec![("Authorization".into(), "Bearer x".into())],
+            vec![("accept".into(), "a".into()), ("Accept".into(), "b".into())],
+            vec![("accept".into(), "a\r\nHost: x".into())],
+        ];
+        for headers in refused {
+            assert!(node_headers(&headers).is_err(), "{headers:?}");
+        }
+    }
+
+    #[test]
+    fn a_node_request_with_another_field_is_refused() {
+        let base = serde_json::json!({
+            "method": "GET",
+            "target": "/node/status",
+            "headers": [["accept", "application/json"]]
+        });
+        assert!(serde_json::from_value::<NodeRequest>(base.clone()).is_ok());
+        for (field, value) in [
+            ("proxy", serde_json::json!({ "all": "http://127.0.0.1:9" })),
+            ("url", serde_json::json!("http://127.0.0.1:9/")),
+            ("maxRedirections", serde_json::json!(3)),
+            ("connectTimeout", serde_json::json!(1)),
+        ] {
+            let mut request = base.clone();
+            request[field] = value;
+            assert!(
+                serde_json::from_value::<NodeRequest>(request).is_err(),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_node_request_is_refused_before_any_connection() {
+        // Each case is refused before the client connects: the message names what is refused, and
+        // is never the failed send's.
+        let relay = "http://127.0.0.1:9/api";
+        let cases = [
+            (
+                node_request_to("PUT", "/transactions", Some("{}")),
+                "method",
+            ),
+            (node_request_to("get", "/node/status", None), "method"),
+            (node_request_to("GET", "/node/status", Some("{}")), "method"),
+            (node_request_to("GET", "/../x", None), "target"),
+            (
+                NodeRequest {
+                    headers: vec![("Host".into(), "example.com".into())],
+                    ..node_request_to("GET", "/node/status", None)
+                },
+                "header",
+            ),
+            (
+                node_request_to(
+                    "POST",
+                    "/transactions",
+                    Some(&"x".repeat(MAX_NODE_BODY_BYTES + 1)),
+                ),
+                "body",
+            ),
+        ];
+        for (request, what) in cases {
+            let refused =
+                tauri::async_runtime::block_on(send_node_request(relay, request)).expect_err(what);
+            assert!(refused.contains(what), "{what}: {refused}");
+            assert!(
+                !refused.starts_with("The node request failed"),
+                "{what}: {refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_node_request_reaches_the_relay_and_its_answer_comes_back() {
+        let (relay, served) = relay_answering(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Block-Height: 7\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"data\":{}}".to_vec(),
+        );
+        let request = NodeRequest {
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            ..node_request_to("POST", "/transactions", Some("{\"transactions\":[]}"))
+        };
+        let answer =
+            tauri::async_runtime::block_on(send_node_request(&relay, request)).expect("the answer");
+        assert_eq!(answer.status, 200);
+        assert!(answer
+            .headers
+            .contains(&("x-block-height".to_string(), "7".to_string())));
+        assert_eq!(answer.body, b"{\"data\":{}}");
+        let received = served.join().expect("the relay");
+        // The request line in origin form, as a client that uses no proxy writes it.
+        assert!(
+            received.starts_with("POST /api/transactions HTTP/1.1\r\n"),
+            "{received}"
+        );
+        assert!(
+            received
+                .to_ascii_lowercase()
+                .contains("\r\ncontent-type: application/json\r\n"),
+            "{received}"
+        );
+        assert!(
+            received.ends_with("\r\n\r\n{\"transactions\":[]}"),
+            "{received}"
+        );
+    }
+
+    #[test]
+    fn a_redirect_comes_back_as_the_answer_and_is_not_followed() {
+        // Following the redirect would mean a connection to 127.0.0.1:9.
+        let (relay, served) = relay_answering(
+            b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        );
+        let answer = tauri::async_runtime::block_on(send_node_request(
+            &relay,
+            node_request_to("GET", "/node/status", None),
+        ))
+        .expect("the redirect itself");
+        assert_eq!(answer.status, 302);
+        assert!(answer.headers.contains(&(
+            "location".to_string(),
+            "http://127.0.0.1:9/elsewhere".to_string()
+        )));
+        served.join().expect("the relay");
+    }
+
+    #[test]
+    fn an_answer_larger_than_the_limit_is_refused() {
+        let mut answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            MAX_NODE_BODY_BYTES + 1
+        )
+        .into_bytes();
+        answer.resize(answer.len() + MAX_NODE_BODY_BYTES + 1, b'0');
+        let (relay, served) = relay_answering(answer);
+        let refused = tauri::async_runtime::block_on(send_node_request(
+            &relay,
+            node_request_to("GET", "/node/status", None),
+        ))
+        .expect_err("an answer over the limit");
+        assert_eq!(refused, "The node's answer is larger than 8 MiB.");
+        served.join().expect("the relay");
     }
 }

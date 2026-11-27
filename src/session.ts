@@ -4,8 +4,10 @@
 //   1. Details: `prepareTransfer`, `prepareVote`, `prepareRegistration` or `prepareResignation`
 //      build a draft. No key is needed: the sender is its public key (or its address, once the
 //      account has sent a transaction). The builder reads the sender's nonce and the fee floor from
-//      the node and checks the draft against every rule of the next block, so nothing here is a
-//      constant.
+//      the node and checks the draft against the transaction rules of the next block's milestone
+//      and its fee floor. The node applies the state rules when the transaction arrives (balance,
+//      the nonce against pooled transactions, a name already taken, the resignation rules). Nothing
+//      here is a constant.
 //   2. Review: the screen shows exactly the draft (`draft.summary.lines`, `draft.fee` with
 //      `feeNote`, `draft.summary.total`); nothing is signed yet.
 //   3. Result: the key is opened only now; the reviewed draft is signed, submitted and followed
@@ -35,14 +37,12 @@
 // - Browser wallet (MV3 extension): the wallet page calls the prepare functions with the
 //   identity's public key from its metadata, then `restoreSigned` and `submitSigned`; the sandbox
 //   page runs `reviewDraft` and `signDraft` with the profile, so its approval screen shows an
-//   `unverified` fee as an amount (browser-wallet.md, step 4 "The sandbox" and step 7 "Transfers
-//   and votes"). The wallet page, which is connected, may read the same bytes with `reviewDraft`
-//   and its `Network` to check the rules. The wallet page never holds a key.
+//   `unverified` fee as an amount. The wallet page, which is connected, may read the same bytes
+//   with `reviewDraft` and its `Network` to check the rules. The wallet page never holds a key.
 // - Mobile wallet (Tauri): the prepare functions give real fee quotes now, from the stored address
-//   or public key (mobile-wallet.md, step 3 "Quotes without keys"), on the native plugin's entry.
-//   Signing is one context, as here: `send` with the account the plugin opened from the keystore
-//   (step 5), so the fee reads `floor`. There `net.chain.rules` returns a promise, so `feeNote`
-//   awaits it.
+//   or public key, on the native plugin's entry. Signing is one context, as here: `send` with the
+//   account the plugin opened from the keystore, so the fee reads `floor`. There `net.chain.rules`
+//   returns a promise, so `feeNote` awaits it.
 
 import {
   Address,
@@ -79,7 +79,7 @@ export type Sender = Account | string;
 export function senderOf(net: Network, wallet: { readonly address: string; readonly publicKey?: string }): string {
   if (wallet.publicKey === undefined) return wallet.address;
   if (Address.fromPublicKey(wallet.publicKey, net).toString() !== wallet.address) {
-    throw new Error("This wallet's public key does not match its address. Remove the wallet and import it again.");
+    throw new Error("This wallet's public key does not match its address. Delete the wallet and import it again.");
   }
   return wallet.publicKey;
 }
@@ -120,6 +120,11 @@ export async function prepareTransfer(net: Network, from: Sender, entries: reado
   return net.build.transfer({ from, to, memo: memo.trim() });
 }
 
+/** How many recipients a draft's transfer pays (`summary.operation.to`); 0 for another operation. */
+export function recipientCount(draft: Draft): number {
+  return draft.summary.operation.kind === "transfer" ? draft.summary.operation.to.length : 0;
+}
+
 /** The Details step of a vote. No entries withdraws the account's vote. */
 export function prepareVote(net: Network, from: Sender, entries: readonly VoteEntry[]): Promise<Draft> {
   return net.build.vote({ from, entries });
@@ -127,7 +132,8 @@ export function prepareVote(net: Network, from: Sender, entries: readonly VoteEn
 
 /**
  * The Details step of a validator registration. The registration surcharge is part of
- * `draft.fee`, and the builder refuses a name the network does not accept (`InvalidName`).
+ * `draft.fee`. The builder refuses a name of a form the network does not accept (`InvalidName`);
+ * whether the name is still free is the node's check.
  */
 export function prepareRegistration(net: Network, from: Sender, name: string): Promise<Draft> {
   return net.build.registerValidator({ from, name: name.trim() });
@@ -283,9 +289,15 @@ export function isStaleNonce(result: SendResult): boolean {
   return result.state === "rejected" && result.reason === "nonce";
 }
 
-/** Whether the node refused a vote naming a validator whose node it has not seen running. */
+/**
+ * Whether the node refused a vote or a revoke because it has not seen a validator's node running.
+ * The chain's pool answers `ERR_APPLY` with "<transaction> cannot be applied: <name> is not
+ * operating a node on the network", which the SDK reads as reason `invalid`; `ERR_OFFLINE` is the
+ * code the protocol reference names for it (docs/protocol.md).
+ */
 export function isOfflineValidator(result: SendResult): boolean {
-  return result.state === "rejected" && result.nodeCode === "ERR_OFFLINE";
+  if (result.state !== "rejected") return false;
+  return result.nodeCode === "ERR_OFFLINE" || (result.nodeCode === "ERR_APPLY" && result.message.endsWith(" is not operating a node on the network"));
 }
 
 /**

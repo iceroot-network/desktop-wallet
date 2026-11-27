@@ -23,10 +23,10 @@
 // Porting:
 // - Browser wallet (MV3 extension): the same calls. `checkLink` runs on the identity page with the
 //   selected identity's saved address and public key before the approval screen; `signLink` runs in
-//   the sandbox with a key derived for that one call and released after it (browser-wallet.md,
-//   step 4, `withAccount`). The message comes from a paste or a file on the identity page, as
-//   here, never from a website's provider request: the provider's `signMessage` stays plain text
-//   and the SDK refuses link text there. `IceRootSdk.Link` is the same object in classic scripts.
+//   the sandbox with a key derived for that one call and released after it. The message comes from
+//   a paste or a file on the identity page, as here, never from a website's provider request: the
+//   provider's `signMessage` stays plain text and the SDK refuses link text there.
+//   `IceRootSdk.Link` is the same object in classic scripts.
 // - Mobile wallet (Tauri): the same flow in one context, as here. `checkLink` needs no key and
 //   runs on the main entry. The native plugin's entry (`@iceroot-network/sdk/tauri`) has no `Link`
 //   yet, so a key the plugin holds cannot sign a link until the SDK adds it there; until then the
@@ -45,7 +45,7 @@ export const MAX_MESSAGE_BYTES = 4096;
 /** The selected wallet's saved, public fields: what the message must name. */
 export type LinkWallet = {
   readonly name: string;
-  readonly kind: "phrase" | "watch" | "workspace";
+  readonly kind: "phrase" | "watch";
   readonly address: string;
   /** Lowercase hex, when the wallet was saved with it. */
   readonly publicKey?: string;
@@ -107,7 +107,7 @@ function refusalText(reason: LinkRefusalReason, source: ProfileSource, message: 
       if (typeof message === "string" && /\n$/.test(message)) {
         return "Do not sign: this message ends with an extra line break. Use the message exactly as the link wizard gave it.";
       }
-      return "Do not sign: this is not an account link or revocation message. Copy the whole message from the portal's link wizard, exactly as it is shown.";
+      return "Do not sign: this is not an account link or revocation message. Copy the whole message from the validator portal's link wizard, exactly as it is shown.";
     case "field":
       return "Do not sign: a line of this message is not in the link format.";
     case "network":
