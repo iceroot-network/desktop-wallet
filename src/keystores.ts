@@ -66,3 +66,21 @@ export async function removeAllKeystores(): Promise<void> {
   if (isTauri()) { await command("remove_all_keystores"); return; }
   previewKeystores.clear();
 }
+
+/** A keystore file that no wallet of the current wallet data names. */
+export type OrphanKeystore = { profileId: string; walletId: string };
+
+/** The keystore files no saved wallet names. None in the browser preview, which keeps no files. */
+export async function listOrphanKeystores(): Promise<OrphanKeystore[]> {
+  return isTauri() ? command<OrphanKeystore[]>("list_orphan_keystores") : [];
+}
+
+/**
+ * "Start over" after wallet data that was refused: the native side renames `app-state.json` to
+ * `app-state.rejected-<UTC time>.json`, never deleting or replacing a file, and leaves `keystores/`
+ * alone. Returns the new file name.
+ */
+export async function startOver(): Promise<string> {
+  if (!isTauri()) throw new Error("Only the desktop app keeps a wallet data file.");
+  return command<string>("start_over");
+}

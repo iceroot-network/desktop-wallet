@@ -35,7 +35,7 @@ function unattended(): boolean {
  * derivation is still heard; a submit after which focus was lost shows the hidden state. The
  * inactivity lock closes the flow (onLock.ts, "close"). Nothing here is written anywhere.
  */
-export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profileId: string; wallet: WalletReference; network: NetworkSetting; onExit: () => void }) {
+export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profileId: string; wallet: Pick<WalletReference, "id" | "name"> & Partial<Pick<WalletReference, "index" | "address">>; network: NetworkSetting; onExit: () => void }) {
   const [step, setStep] = useState(0);
   // The keystore text: undefined while it is read, null when there is none or it cannot be read.
   const [keystore, setKeystore] = useState<string | null | undefined>(undefined);
@@ -111,7 +111,7 @@ export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profile
       if (!mounted.current) return;
       // A hidden window can hold the paint past the inactivity lock: nothing shows after a lock.
       if (lockCount() !== locksBefore) throw new Error(LOCKED_BEFORE);
-      const opened = keystorePhrase(source, keystore, password, { index: wallet.index ?? 0, address: wallet.address });
+      const opened = keystorePhrase(source, keystore, password, wallet.address === undefined ? undefined : { index: wallet.index ?? 0, address: wallet.address });
       // Hidden instead when focus was lost meanwhile, heard (`focusLost`) or not heard yet (`unattended`).
       setWords(focusLost.current || unattended() ? null : opened);
       setStep(1);
@@ -146,6 +146,7 @@ export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profile
     </form> : returning ? null : <div className="flow-form">
       {words ? <>
         <p className="flow-intro">This is your wallet's <RecoveryPhraseLink variant="keystore" />. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it.</p>
+        {wallet.address === undefined && <p className="flow-note">This keystore is not matched to a saved wallet; check the address after you import the words.</p>}
         <PhraseCard words={words} />
         <p className="flow-note">The words hide when you go back, when the wallets lock, when you switch to another window or when printing starts. Showing them again asks for the password.</p>
       </> : <p className="flow-note" role="status">Hidden because this window lost focus or was hidden, printing started, or the wallets locked. Enter the password to show the words again.</p>}

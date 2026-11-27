@@ -34,3 +34,9 @@ This release connects to a devnet through the IceRoot TypeScript SDK. Every figu
 Node requests leave from Rust through the app's `node_request` command, which reaches only the local devnet relay, `http://127.0.0.1:6003/api`. Another relay, such as a hosted devnet endpoint, is added to the accepted network settings in `src/network.ts`, `src/storage.ts` and `src-tauri/src/lib.rs`, where `node_request` takes its relay. The WebAssembly content security policy needs a check on the oldest supported macOS WebKit before a native release.
 
 [Back to the desktop wallet](../README.md)
+
+## Known limitations
+
+- **A key stays open for the session after signing.** It is released on lock, profile switch, window close or the auto-lock period (up to 30 minutes), not after each signature. The post-quantum port is to release the key after each signing by default, or to offer "keep unlocked for N minutes" as an opt-in with a ceiling of five minutes.
+- **The account-link screen shows the signed record, raw signature included.** The record is copied or saved for the validator portal's wizard. The later change is to show the record's lines and a short hash of it, and to keep "Copy record" and "Save as file" without the inline raw signature, which will be about 5 KB with post-quantum signatures.
+- **Two versions of the HTTP client are compiled.** `node_request` uses `reqwest` 0.12.28, and the Tauri runtime brings in 0.13. Moving `node_request` to 0.13 with default features off (checking that `no_proxy`, `redirect::Policy::none` and `chunk` are unchanged) removes the second stack; until then 0.12 stays because its behavior is the one the command was reviewed against.
