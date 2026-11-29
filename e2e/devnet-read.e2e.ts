@@ -1,0 +1,121 @@
+// Read run against the first devnet: pick Custom, enter host:port, confirm the chain, follow a funded
+// account and see its balance, history, the newest blocks and the validators; a node of another
+// chain id is refused; the banners show. Needs E2E_RELAY and a funded address (see
+// scripts/e2e-devnet.sh). Sending waits for the post-quantum SDK and is not covered here.
+import { expect, test } from "@playwright/test";
+import { ALIAS_HOST, ask, checkNode, devnetFromEnv, finishProfileAndTrack, formatRoot, openPage, serveNode, startProfile } from "./devnet";
+
+const net = devnetFromEnv();
+
+test("the picker offers Mainnet (not live), Testnet (not available) and Custom", async ({ page }) => {
+  await serveNode(page, net);
+  await startProfile(page);
+  const choices = page.getByRole("radiogroup", { name: "Select network" });
+  await expect(choices.getByRole("radio", { name: /^Mainnet/ })).toBeDisabled();
+  await expect(choices.getByRole("radio", { name: /^Mainnet/ })).toContainText("Not live yet");
+  await expect(choices.getByRole("radio", { name: /^Testnet/ })).toBeDisabled();
+  await expect(choices.getByRole("radio", { name: /^Custom/ })).toBeEnabled();
+});
+
+test("Custom host:port shows the node's name, chain id and height before it is confirmed", async ({ page, request }) => {
+  await serveNode(page, net);
+  await startProfile(page);
+  await checkNode(page, net.relay, net.indexer);
+  const config = await ask(request, net.relay, "/network/configuration", {});
+  const look = page.getByRole("status", { name: "The node" });
+  await expect(look).toContainText(String(config.network));
+  await expect(look).toContainText(String(config.chain_id));
+  const height = Number((await look.locator("dd").nth(2).innerText()).replaceAll(",", ""));
+  const now = (await ask(request, net.relay, "/network/status", {})).current_block_identifier.index;
+  expect(height).toBeGreaterThan(0);
+  expect(Math.abs(now - height)).toBeLessThan(50);
+  await expect(look).toContainText(/following|synced|live/i);
+  await expect(page.getByText(/pinned on first connection/)).toBeVisible();
+});
+
+test("a followed funded account shows balance, history, newest blocks and validators of the devnet", async ({ page, request }) => {
+  await serveNode(page, net);
+  await startProfile(page);
+  await checkNode(page, net.relay, net.indexer);
+  await expect(page.getByRole("status", { name: "The node" })).toBeVisible();
+  await finishProfileAndTrack(page, net.address);
+
+  // Overview: balance equal to the node's, network panel, newest blocks, recent activity.
+  await openPage(page, "Overview");
+  const balance = await ask(request, net.relay, "/account/balance", { account_identifier: { address: net.address } });
+  const units: string = balance.balances[0].value;
+  expect(BigInt(units)).toBeGreaterThan(0n);
+  await expect(page.getByText(`${formatRoot(units)} ROOT`).first()).toBeVisible();
+  await expect(page.getByText(/^Block \d+ · \d+ transactions? · by tice1/).first()).toBeVisible();
+  await expect(page.getByText("Known to the chain")).toBeVisible();
+
+  // Assets: the account's facts.
+  await openPage(page, "Assets");
+  await expect(page.getByText(`${formatRoot(units)} ROOT`).first()).toBeVisible();
+  await expect(page.getByText("Authentication")).toBeVisible();
+
+  // Activity: as many rows as the indexer has for the address (first page), the funding among them.
+  await openPage(page, "Activity");
+  const history = await ask(request, net.indexer, "/search/transactions", { address: net.address, offset: 0, limit: 25 });
+  const rows = page.getByText(/ · (Sent|Received|To self) · confirmed in block \d+/);
+  await expect(rows).toHaveCount(Math.min(history.total_count, 25));
+  await expect(page.getByText(/genesis issue · Received · confirmed in block 1 /)).toBeVisible();
+  await expect(page.getByText(/Not final: this network has no finality\./).first()).toBeVisible();
+
+  // Validators: the directory has the node's count and shows addresses and status.
+  await openPage(page, "Validators");
+  const validators = await ask(request, net.relay, "/validator/list", { offset: 0, limit: 100 });
+  const entries: { address: string }[] = validators.validators;
+  expect(entries.length).toBeGreaterThan(0);
+  await expect(page.getByText("Validator directory")).toBeVisible();
+  await expect(page.getByText(entries[0]!.address)).toBeVisible();
+  await expect(page.locator(".validator-row")).toHaveCount(entries.length);
+  await expect(page.locator(".panel-head", { hasText: "Validator directory" }).locator("span")).toHaveText(String(entries.length));
+  await expect(page.getByText(/^Vote weight [\d,.]+ ROOT$/).first()).toBeVisible();
+});
+
+test("a node that now answers for another chain id is refused, with a plain sentence", async ({ page }) => {
+  const config = await (await page.request.post(`http://${net.relay}/api/network/configuration`, { data: { network_identifier: { blockchain: "iceroot", network: "devnet" } } })).json();
+  const chain = Number(config.chain_id);
+  // First connection: the chain id and genesis hash are pinned in the profile.
+  const first = await serveNode(page, net);
+  await startProfile(page);
+  await checkNode(page, net.relay, net.indexer);
+  await page.getByRole("button", { name: "Review" }).click();
+  await page.getByRole("button", { name: /^Create profile/ }).click();
+  await expect(page.getByText("Development network. Its tokens have no value.").first()).toBeVisible();
+  expect(first.length).toBeGreaterThan(0);
+
+  // Later: the same address answers for another chain id. A fresh page, so the old routes are gone.
+  const later = await page.context().newPage();
+  await serveNode(later, net, { chainId: { from: chain, to: chain + 1 } });
+  await later.goto("/");
+  await later.getByRole("button", { name: /Tester/ }).first().click();
+  await expect(later.getByRole("alert").filter({ hasText: `This node serves chain ${chain + 1}, not the pinned chain ${chain}. It was not used.` })).toBeVisible({ timeout: 20_000 });
+  await expect(later.getByRole("button", { name: /Connection status: Untrusted RPC/ })).toBeVisible();
+  // Nothing of the other chain is read for this profile.
+  await expect(later.getByText(/Read at block/)).toHaveCount(0);
+});
+
+test("the banners show: development network, and an unencrypted remote address", async ({ page }) => {
+  await serveNode(page, net);
+  await startProfile(page);
+  await checkNode(page, net.relay, net.indexer);
+  await expect(page.getByText("Development network. Its tokens have no value.")).toBeVisible();
+  await expect(page.getByText("This connection is not encrypted")).toHaveCount(0);
+  await page.getByRole("button", { name: "Change" }).click();
+
+  // The same node under a host name that is not this machine, over plain http.
+  const [, relayPort] = /:(\d+)$/.exec(net.relay)!;
+  const [, indexerPort] = /:(\d+)$/.exec(net.indexer)!;
+  await checkNode(page, `${ALIAS_HOST}:${relayPort}`, `${ALIAS_HOST}:${indexerPort}`);
+  await expect(page.getByText("This connection is not encrypted")).toBeVisible();
+  await expect(page.getByText("Development network. Its tokens have no value.")).toBeVisible();
+
+  // The banner stays on the pages once the profile is made.
+  await page.getByRole("button", { name: "Review" }).click();
+  await page.getByRole("button", { name: /^Create profile/ }).click();
+  await expect(page.getByText("Development network. Its tokens have no value.").first()).toBeVisible();
+  await expect(page.getByText("This connection is not encrypted").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: /choose network/ }).first()).toBeVisible();
+});

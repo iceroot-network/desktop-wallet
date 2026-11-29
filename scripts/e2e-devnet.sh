@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Devnet read run of the desktop wallet in a headless browser: Custom network, chain confirmation,
+# balance, history, blocks and validators of a funded account, a refused chain id, the banners.
+# Sending waits for the post-quantum SDK and is not part of this run.
+#
+#   scripts/e2e-devnet.sh RELAY [INDEXER]
+#
+#   RELAY     the devnet node's relay API as host:port (or http://host:port), for example 127.0.0.1:27669
+#   INDEXER   the indexer as host:port; default: the relay's port plus one
+#
+# The funded account is public: set E2E_ADDRESS to its address, or E2E_WALLETS to the devnet's
+# genesis wallets file (only the first account's address is read; no key or seed is read).
+# The browser driver (@playwright/test) is installed from e2e/package-lock.json on first use.
+# Set PLAYWRIGHT_CHROMIUM_EXECUTABLE to a system chromium when no Playwright browser is installed
+# (a chromium on the path is used otherwise). The app is served by `vite preview` on E2E_PORT
+# (default 4179) from a fresh `npm run build` made by this script, and the
+# preview server is started and stopped by the test runner. Nothing else is started.
+# Exit status: 0 all passed, 1 a test failed, 2 not run (input missing or node not reachable).
+set -u
+cd "$(dirname "$0")/.."
+
+relay="${1:-${E2E_RELAY:-}}"
+indexer="${2:-${E2E_INDEXER:-}}"
+if [ -z "$relay" ]; then
+  echo "usage: scripts/e2e-devnet.sh RELAY [INDEXER]   (host:port of the node's relay API)" >&2
+  exit 2
+fi
+relay="${relay#http://}"; relay="${relay%/}"; relay="${relay%/api}"
+if [ -z "$indexer" ]; then indexer="${relay%:*}:$(( ${relay##*:} + 1 ))"; fi
+indexer="${indexer#http://}"; indexer="${indexer%/}"; indexer="${indexer%/api}"
+if [ -z "${E2E_ADDRESS:-}" ] && [ -z "${E2E_WALLETS:-}" ]; then
+  echo "e2e-devnet: set E2E_ADDRESS (a funded public address) or E2E_WALLETS (the genesis wallets file)" >&2
+  exit 2
+fi
+if [ -z "${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-}" ]; then
+  # A Playwright browser is used when installed; otherwise the system chromium.
+  if ! ls "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"/chromium-* >/dev/null 2>&1; then
+    for candidate in chromium chromium-browser google-chrome; do
+      if path="$(command -v "$candidate")"; then export PLAYWRIGHT_CHROMIUM_EXECUTABLE="$path"; break; fi
+    done
+  fi
+fi
+
+body='{"network_identifier":{"blockchain":"iceroot","network":"devnet"}}'
+for node in "$relay/api/network/status" "$indexer/api/indexer/status"; do
+  code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' -X POST "http://$node" -H 'content-type: application/json' -d "$body")"
+  if [ "$code" != "200" ]; then
+    echo "e2e-devnet: http://$node answered $code; is the devnet up?" >&2
+    exit 2
+  fi
+done
+
+# The browser driver lives in e2e/ with its own lock file; the app's package files are not touched.
+if [ ! -d e2e/node_modules/@playwright/test ]; then (cd e2e && npm ci --no-audit --no-fund) || exit 2; fi
+npm run build || exit 2
+node_modules/.bin/tsc -p e2e || exit 2
+
+export E2E_RELAY="$relay" E2E_INDEXER="$indexer"
+(cd e2e && npx playwright test "${@:3}")
+status=$?
+[ "$status" -eq 0 ] || status=1
+exit "$status"
