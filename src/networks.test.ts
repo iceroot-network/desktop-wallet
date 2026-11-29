@@ -64,7 +64,6 @@ test("mainnet is shown and disabled, testnet is a placeholder until it has endpo
   const configured = { mainnet: null, testnet: { relay: "node.example.org:17669" } };
   expect(networkChoices(configured).find(choice => choice.id === "testnet")?.available).toBe(true);
   expect(testnetNetwork(configured)).toEqual({ kind: "testnet", relay: "http://node.example.org:17669/api" });
-  expect(networkChoices({ mainnet: null, testnet: null }, { legacy: true }).map(choice => choice.id)).toEqual(["mainnet", "testnet", "custom", "legacy"]);
 });
 
 test("loopback means this machine: localhost, 127.x.x.x and ::1", () => {

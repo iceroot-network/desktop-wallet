@@ -8,9 +8,13 @@
 //
 // Desktop and tests alike: the transport is a parameter of `HeartwoodReader`.
 
-import { AssetId, init, NetworkMismatch, type AccountInfo, type Network, type Page, type TxRecord, type ValidatorInfo } from "@iceroot-network/sdk";
-import { ChainError, HeartwoodReader, nodePost, type AccountState, type ChainConfiguration, type HistoryEntry, type Post, type RelayStatus, type ValidatorEntry } from "./heartwood";
+import type { AccountInfo, AssetId, Network, Page, TxRecord, ValidatorInfo } from "@iceroot-network/sdk";
+import { ChainError, HeartwoodReader, ROOT_TOKEN, nodePost, type AccountState, type ChainConfiguration, type HistoryEntry, type Post, type RelayStatus, type ValidatorEntry } from "./heartwood";
+import { NetworkMismatch } from "./iceRootErrors";
 import { indexerOf, type NodeBase } from "./networks";
+
+/** The network's own asset, ROOT, as the pages name an asset. */
+const ROOT_ASSET = "ROOT" as AssetId;
 
 /** What a Heartwood connection keeps besides the reader. */
 export type HeartwoodState = {
@@ -89,9 +93,6 @@ export async function openHeartwood(setting: HeartwoodSetting, post: Post = node
   checkPin(setting, look.config);
   // An indexer that cannot be read is a failure to connect: history and blocks come from it.
   if (look.indexerProblem !== null) throw new ChainError("unavailable", look.indexerProblem);
-  // The SDK's amount and address types need its WebAssembly module, which a network of the legacy
-  // API loads in `openNetwork`; it does nothing once loaded.
-  await init();
   const state: HeartwoodState = { reader, config: look.config, status: look.status };
   const net = buildNetwork(state, setting);
   states.set(net, state);
@@ -106,7 +107,7 @@ function accountInfo(state: AccountState): AccountInfo {
   const info = {
     address: state.address,
     nonce: state.nonce,
-    balances: [{ asset: AssetId.ROOT, amount: state.balance }],
+    balances: [{ asset: ROOT_ASSET, amount: state.balance }],
     vote: [],
     heartwood: state,
   };
@@ -182,7 +183,7 @@ function buildNetwork(state: HeartwoodState, setting: HeartwoodSetting): Network
   const net = {
     profile: { relays: [setting.relay] },
     chain: { nethash: config.genesisHash, chainId: config.chainId, name: config.name, hrp: config.hrp },
-    token: { assetId: AssetId.ROOT, name: config.token.symbol, symbol: config.token.symbol, decimals: config.token.decimals },
+    token: { assetId: ROOT_ASSET, name: ROOT_TOKEN.symbol, symbol: ROOT_TOKEN.symbol, decimals: ROOT_TOKEN.decimals },
     capabilities: { has: (capability: string) => capability === "finality" && finality(), list: () => (finality() ? ["finality"] : []) },
     configuration: { blockTime: config.blockTime },
     node: {

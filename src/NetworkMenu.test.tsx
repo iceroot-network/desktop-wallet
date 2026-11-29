@@ -11,7 +11,6 @@ test("the network is labelled by its configured name once connected, else by the
   expect(networkLabel(custom, "devnet")).toBe("Devnet");
   expect(networkLabel(custom)).toBe("Custom network");
   expect(networkLabel({ kind: "testnet" })).toBe("Testnet");
-  expect(networkLabel({ kind: "devnet" })).toBe("Devnet");
   expect(networkLabel(null)).toBe("Devnet");
 });
 

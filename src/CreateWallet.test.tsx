@@ -1,35 +1,67 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Keys } from "@iceroot-network/sdk";
 import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
-import { deriveAccount, lockAll } from "./keys";
-import { defaultNetwork, offlineProfile } from "./network";
+import { Mnemonic, init } from "@iceroot-network/sdk";
+import { lockAll } from "./keys";
 import type { WalletReference } from "./storage";
 import { wordsOnPage } from "./test/phraseOnPage";
 
-// Every phrase `newPhrase` made, in order: for each mount the phrase, then the Verify step's decoys.
-const made = vi.hoisted(() => ({ phrases: [] as string[] }));
-vi.mock("./keys", async original => {
-  const real = await original<typeof import("./keys")>();
-  return { ...real, newPhrase: () => { const phrase = real.newPhrase(); made.phrases.push(phrase); return phrase; } };
+// The plugin's side, as a recording fake: a new phrase is held under a number and its words are given once; sealing
+// takes the number (or the typed phrase) and a password and answers the public fields and a keystore text. The
+// real commands and their rules are tested natively; this file tests what the screen asks of them and shows. The
+// words are real phrases (made by the SDK, which only this test uses as a source of valid words).
+beforeAll(async () => { await init(); });
+const made = vi.hoisted(() => ({
+  phrases: [] as string[],
+  held: new Map<number, string>(),
+  next: 1,
+  sealed: [] as { profileId: string; words: string; password: string; how: "new" | "typed" }[],
+  discarded: [] as number[],
+  sealFailure: null as Error | null
+}));
+const addressOf = (words: string) => `tice1q${[...words].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) % 1_000_003, 7).toString(36)}`;
+vi.mock("./pqKeys", async original => {
+  const real = await original<typeof import("./pqKeys")>();
+  const seal = async (profileId: string, words: string, password: string, how: "new" | "typed") => {
+    if (made.sealFailure) throw made.sealFailure;
+    made.sealed.push({ profileId, words, password, how });
+    return { address: addressOf(words), publicKey: "ab".repeat(8), keystore: `irks:${made.sealed.length}` };
+  };
+  return {
+    ...real,
+    newPhrase: async () => {
+      if (prepare.failure) throw prepare.failure;
+      const words = Mnemonic.generate();
+      made.phrases.push(words);
+      const phrase = made.next++;
+      made.held.set(phrase, words);
+      return { phrase, words };
+    },
+    discardPhrase: async (phrase: number) => { made.discarded.push(phrase); made.held.delete(phrase); },
+    sealNew: async (profileId: string, phrase: number, password: string) => {
+      const words = made.held.get(phrase);
+      if (words === undefined) throw new Error("the plugin holds no such phrase");
+      const sealed = await seal(profileId, words, password, "new");
+      made.held.delete(phrase);
+      return sealed;
+    },
+    sealTyped: async (profileId: string, phrase: string, password: string) => seal(profileId, phrase.trim(), password, "typed"),
+    phraseProblem: async (text: string) => (text.trim().split(/\s+/).length === 24 ? null : "Use your 18, 21 or 24 word recovery phrase. Shorter phrases are not accepted.")
+  };
 });
 /** The words of the phrase the last mount made (its first call; the second made the decoys). */
 const madeWords = () => made.phrases[made.phrases.length - 2].split(" ");
 
-// The profile the phrase is made for, loaded for real unless a test makes it fail.
+// A phrase the plugin cannot make, as a test sets it.
 const prepare = vi.hoisted(() => ({ failure: null as Error | null }));
-vi.mock("./network", async original => {
-  const real = await original<typeof import("./network")>();
-  return { ...real, offlineProfile: (setting: Parameters<typeof real.offlineProfile>[0]) => prepare.failure ? Promise.reject(prepare.failure) : real.offlineProfile(setting) };
-});
 
 beforeEach(() => { vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })); });
 // The paint before sealing; a test can hold it to lock the wallets meanwhile.
 const paint = vi.hoisted(() => ({ hold: null as Promise<void> | null }));
 vi.mock("./afterPaint", () => ({ afterPaint: () => paint.hold ?? Promise.resolve() }));
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); prepare.failure = null; paint.hold = null; made.phrases = []; });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); prepare.failure = null; paint.hold = null; made.phrases = []; made.held = new Map(); made.sealed = []; made.discarded = []; made.sealFailure = null; });
 
 const PASSWORD = "correct horse battery";
 type Finish = (wallet: WalletReference, keystore: string) => Promise<void>;
@@ -129,7 +161,7 @@ test("the welcome step lets the holder add a wallet later", () => {
 
 test("shows the phrase, checks it, then protects it with a password before anything is saved", async () => {
   const onFinish = vi.fn<Finish>(async () => {});
-  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={onFinish} onExit={() => {}} />);
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={() => {}} />);
   const words = await backupWords();
   expect(words).toHaveLength(24);
   // The words shown are the new phrase's, which Verify checks and the password seals below.
@@ -160,18 +192,12 @@ test("shows the phrase, checks it, then protects it with a password before anyth
   await vi.waitFor(() => expect(onFinish).toHaveBeenCalledOnce(), { timeout: 10_000 });
 
   const [wallet, keystore] = onFinish.mock.calls[0];
-  const profile = await offlineProfile(defaultNetwork);
-  const expected = deriveAccount(profile, words.join(" "), { index: 0 });
-  expect(wallet).toMatchObject({ kind: "phrase", name: "Savings", index: 0, address: expected.address, publicKey: expected.publicKey });
-  expected.release();
+  // The plugin sealed the phrase it holds for this profile, once, with the typed password; the page named no parameter.
+  expect(made.sealed).toEqual([{ profileId: "profile-1", words: words.join(" "), password: PASSWORD, how: "new" }]);
+  expect(wallet).toMatchObject({ kind: "phrase", name: "Savings", index: 0, address: addressOf(words.join(" ")), publicKey: "ab".repeat(8) });
   expect(Object.keys(wallet).sort()).toEqual(["address", "createdAt", "id", "index", "kind", "name", "publicKey"]);
-  // The keystore opens to the same address with the password, and to nothing without it.
   // The text form only: no phrase word or password can be in it.
   expect(keystore).toMatch(/^irks:[A-Za-z0-9_-]+$/);
-  const opened = Keys.fromKeystore(keystore, PASSWORD, profile, { index: 0, maxMemoryKib: 65536 });
-  expect(opened.address).toBe(wallet.address);
-  opened.release();
-  expect(() => Keys.fromKeystore(keystore, "not the password", profile, { index: 0, maxMemoryKib: 65536 })).toThrow(expect.objectContaining({ code: "WrongPasswordOrCorrupt" }));
   expect(JSON.stringify(wallet)).not.toContain(words.slice(0, 2).join(" "));
 
   // Once sealed, the words are gone from the page and both password inputs are empty.
@@ -182,7 +208,7 @@ test("shows the phrase, checks it, then protects it with a password before anyth
 });
 
 test("the backup step starts covered: no word of the new phrase is on the page until its button is used", async () => {
-  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={vi.fn<Finish>()} onExit={() => {}} />);
   // While the phrase is prepared, its status stands in the card, with no button.
   expect(screen.getByText("Preparing a new recovery phrase…").closest("[role=status]")).not.toBeNull();
   expect(screen.queryByRole("button", { name: COVER })).toBeNull();
@@ -208,7 +234,7 @@ test("the backup step starts covered: no word of the new phrase is on the page u
 });
 
 test("I’ve written it down waits for the words to be shown, each time Backup opens, and nothing else reaches Verify", async () => {
-  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={vi.fn<Finish>()} onExit={() => {}} />);
   await screen.findByRole("button", { name: COVER });
   cannotLeaveBackup();
   const words = await backupWords();
@@ -240,7 +266,7 @@ test("I’ve written it down waits for the words to be shown, each time Backup o
 test("covered, the backup step's page is the same whatever the phrase: nothing of the words is on it", async () => {
   const pages: { covered: string; shown: string }[] = [];
   for (const _mount of [1, 2]) {
-    render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+    render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={vi.fn<Finish>()} onExit={() => {}} />);
     const cover = await screen.findByRole("button", { name: COVER });
     const covered = markup();
     fireEvent.click(cover);
@@ -256,7 +282,7 @@ test("covered, the backup step's page is the same whatever the phrase: nothing o
 });
 
 test("after I’ve written it down, the backup step that folds away holds no word", async () => {
-  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={vi.fn<Finish>()} onExit={() => {}} />);
   const words = await backupWords();
   confirmBackup();
   const leaving = document.querySelector(".flow-panel-content.is-leaving")!;
@@ -271,7 +297,7 @@ test("the backup step asks to save the recovery phrase, and its first mention op
   const writeText = vi.fn(async (_text: string) => {});
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   try {
-    render(<CreateWalletFlow theme="light" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+    render(<CreateWalletFlow theme="light" profileId="profile-1" onFinish={vi.fn<Finish>()} onExit={() => {}} />);
     const words = await backupWords();
     expect(screen.getByRole("heading", { level: 2, name: "Save your recovery phrase" })).toBeTruthy();
     const intro = document.querySelector(".profile-flow-lead")!;
@@ -315,7 +341,7 @@ test("the backup step asks to save the recovery phrase, and its first mention op
 
 test("refuses words in the wrong places, asks for no password, and saves nothing", async () => {
   const onFinish = vi.fn<Finish>(async () => {});
-  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={onFinish} onExit={() => {}} />);
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={() => {}} />);
   const words = await backupWords();
   confirmBackup();
 
@@ -335,7 +361,7 @@ test("refuses words in the wrong places, asks for no password, and saves nothing
 test("Back from Verify shows the same words, and Back from Backup leaves without saving", async () => {
   const onFinish = vi.fn<Finish>(async () => {});
   const onExit = vi.fn();
-  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={onFinish} onExit={onExit} />);
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={onExit} />);
   const words = await backupWords();
   confirmBackup();
   await screen.findByRole("group", { name: "Word bank" });
@@ -350,7 +376,7 @@ test("Back from Verify shows the same words, and Back from Backup leaves without
 
 test("after a failed save the sealed wallet is kept, and saving again asks for no password", async () => {
   const onFinish = vi.fn<Finish>().mockRejectedValueOnce(new Error("The disk is full.")).mockResolvedValue(undefined);
-  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={onFinish} onExit={() => {}} />);
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={() => {}} />);
   const words = await backupWords();
   confirmBackup();
   verifyWords(words);
@@ -377,7 +403,7 @@ test("after a failed save the sealed wallet is kept, and saving again asks for n
 
 test("a lock while the password waits for the paint seals nothing and saves nothing", async () => {
   const onFinish = vi.fn<Finish>(async () => {});
-  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={onFinish} onExit={() => {}} />);
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={() => {}} />);
   const words = await backupWords();
   confirmBackup();
   verifyWords(words);
@@ -398,7 +424,7 @@ test("a lock while the password waits for the paint seals nothing and saves noth
 
 test("a phrase that cannot be prepared shows why, and the backup cannot be confirmed", async () => {
   prepare.failure = new Error("The SDK could not load.");
-  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={vi.fn<Finish>()} onExit={() => {}} />);
   expect((await screen.findByRole("alert")).textContent).toBe("The SDK could not load.");
   expect(screen.queryByRole("list", { name: "Recovery phrase" })).toBeNull();
   expect(screen.queryByRole("button", { name: COVER })).toBeNull();
@@ -410,7 +436,7 @@ test("the backup step offers no copy of the phrase and no clipboard control, and
   const writeText = vi.fn(async (_text: string) => {});
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   try {
-    render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+    render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={vi.fn<Finish>()} onExit={() => {}} />);
     await backupWords();
     // A copy would leave the new phrase in the system clipboard, readable by any other program.
     expect(screen.queryByRole("button", { name: /copy/i })).toBeNull();
@@ -434,7 +460,7 @@ const CANCELLED = { copy: false, cut: false, menu: false, drag: false, save: fal
 const DONE = { copy: true, cut: true, menu: true, drag: true, save: true, print: true, saveOnMac: true };
 
 test("while the words show, copy, cut, the menu, a drag and the save and print keys are cancelled, and only then", async () => {
-  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={vi.fn<Finish>()} onExit={() => {}} />);
   // Covered, no word is on the page and nothing is cancelled.
   expect(carried(await screen.findByRole("button", { name: COVER }))).toEqual(DONE);
   const words = await backupWords();
@@ -542,7 +568,7 @@ test("the words of every step can be neither selected nor printed: each styleshe
   const unselectable = (element: Element) => { for (const property of ["user-select", "-webkit-user-select"]) nothingElse(element, property, "none", "screen"); };
   const unprinted = (element: Element, list: Element) => nothingElse(element, "visibility", "hidden", "print", list);
   try {
-    render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+    render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={vi.fn<Finish>()} onExit={() => {}} />);
     const words = await backupWords();
     // Backup: the card's grid (phrase-grid.css) keeps every word out of a selection, and print
     // leaves the list and the whole card out.
@@ -590,7 +616,7 @@ test("the words of every step can be neither selected nor printed: each styleshe
 
 test("after Back from the password step, returning finds empty fields and Create wallet disabled", async () => {
   const onFinish = vi.fn<Finish>(async () => {});
-  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={onFinish} onExit={() => {}} />);
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={() => {}} />);
   const words = await backupWords();
   confirmBackup();
   verifyWords(words);
@@ -610,7 +636,7 @@ test("after Back from the password step, returning finds empty fields and Create
 });
 
 test("says when the two passwords do not match", async () => {
-  render(<CreateWalletFlow theme="dark" network={defaultNetwork} onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={vi.fn<Finish>()} onExit={() => {}} />);
   const words = await backupWords();
   confirmBackup();
   verifyWords(words);

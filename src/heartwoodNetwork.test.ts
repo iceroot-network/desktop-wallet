@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { IceRootError, balanceOf } from "@iceroot-network/sdk";
+import { balanceOf } from "@iceroot-network/sdk";
+import { IceRootError } from "./iceRootErrors";
 import { ChainError } from "./heartwood";
 import { accountDetails, heartwoodOf, lookAtNode, openHeartwood, recordFinality } from "./heartwoodNetwork";
 import { changedIdentity, errorText, isNetworkChanged, isNodeFailure } from "./network";

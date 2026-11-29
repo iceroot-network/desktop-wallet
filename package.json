@@ -9,8 +9,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 127.0.0.1",
     "tauri": "tauri",
-    "test": "vitest run",
-    "test:devnet": "node scripts/devnet-test.mjs"
+    "test": "vitest run"
   },
   "dependencies": {
     "@fontsource/geist-mono": "^5.3.0",

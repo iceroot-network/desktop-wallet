@@ -1,0 +1,33 @@
+[package]
+name = "iceroot-sdk-core"
+description = "The core of the IceRoot SDK: network profiles, recovery phrases, amounts, the wallet derivation path, the sign-in message and the rules for plain message signatures"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+getrandom.workspace = true
+# The node API client's errors and values (asset ids), which the core turns into its own errors
+# and re-exports. No I/O and no HTTP: the client's `http` feature stays off here.
+iceroot-sdk-api.workspace = true
+hmac.workspace = true
+icu_normalizer.workspace = true
+pbkdf2.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+# In a browser, a worker or Node, randomness comes from crypto.getRandomValues.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
+
+[dev-dependencies]
+hex.workspace = true
+unicode-normalization.workspace = true

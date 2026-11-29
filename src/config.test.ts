@@ -5,7 +5,7 @@
 // capability file with the hosted endpoint.
 
 import { expect, test } from "vitest";
-import { DEVNET_RELAY } from "./network";
+import { PLUGIN_GRANTS } from "./pluginGrants";
 // The files as text, through Vite's `?raw` imports.
 import capabilityText from "../src-tauri/capabilities/main.json?raw";
 import configText from "../src-tauri/tauri.conf.json?raw";
@@ -24,18 +24,19 @@ test("the capability grants nothing of the HTTP plugin: node requests leave thro
   expect(identifiers.filter(identifier => identifier.toLowerCase().startsWith("http:"))).toEqual([]);
 });
 
-test("the capability grants the window and the app, and nothing of the SDK's native plugin", () => {
-  // The wallet runs the SDK's WebAssembly entry, which needs no permission of the native plugin.
-  // On the plugin (quickstart/tauri.md), a wallet grants `iceroot:default`, which
-  // leaves `keystore_decrypt` out, and adds `iceroot:allow-keystore-decrypt` only with a backup
-  // screen that shows the phrase.
-  const capability = JSON.parse(capabilityText) as { permissions: (string | { identifier: string })[] };
-  const granted = capability.permissions.map(permission => typeof permission === "string" ? permission : permission.identifier);
-  expect(granted).toEqual(["core:app:default", "core:window:default"]);
+
+test("the capability grants the window and the app, and exactly the plugin commands of the key flows", () => {
+  // An exact list, in order: a new grant is a reviewed change of this test and of native-pins.json. No
+  // `iceroot:default` (it holds every command), no set, no `deny-` entry, no scope, no other plugin.
+  const capability = JSON.parse(capabilityText) as { permissions: unknown[] };
+  expect(capability.permissions.every(permission => typeof permission === "string")).toBe(true);
+  expect(capability.permissions).toEqual(["core:app:default", "core:window:default", ...PLUGIN_GRANTS]);
 });
 
-test("the Rust state check and node_request accept the same relay, and node_request's client takes no proxy", () => {
-  expect(rustText).toContain(`const DEVNET_RELAY: &str = "${DEVNET_RELAY}";`);
+test("node_request sends only where a saved network names, and its client takes no proxy", () => {
+  // The legacy relay and its kind are gone: a node request goes only to an address a saved profile names.
+  expect(rustText).not.toContain("DEVNET_RELAY");
+  expect(rustText).not.toContain('"devnet" =>');
   // node_request sends to the address the request names, after the check of where it may go.
   expect(rustText).toContain("node_request_allowed(&request, &saved)?;");
   expect(rustText).toContain("send_node_request(&base, request).await");
@@ -44,14 +45,21 @@ test("the Rust state check and node_request accept the same relay, and node_requ
   expect(rustText).toMatch(/reqwest::Client::builder\(\)\s*\.no_proxy\(\)/);
 });
 
-test("the CSP lets the SDK's WebAssembly compile, and nothing else run", () => {
+test("the CSP lets nothing but the page's own scripts run: no WebAssembly compile, no eval", () => {
   const { app } = JSON.parse(configText) as { app: { security: { csp: string; devCsp: string } } };
   for (const csp of [app.security.csp, app.security.devCsp]) {
     const scripts = sources(csp, "script-src");
-    expect(scripts).toContain("'wasm-unsafe-eval'");
+    expect(scripts).not.toContain("'wasm-unsafe-eval'");
     expect(scripts).not.toContain("'unsafe-eval'");
     // Node requests leave from Rust through node_request, so the webview never reaches the relay.
-    expect(sources(csp, "connect-src")).not.toContain(new URL(DEVNET_RELAY).origin);
+    expect(sources(csp, "connect-src")).not.toContain("http://127.0.0.1:27669");
+    // The plugin's commands use the IPC the app already has: the post-quantum keys need no new source, and no
+    // page can send a request to a node or to any host. The list is exact: no prefix or pattern, so an added
+    // source, even one that starts like the dev server's address, fails here.
+    const dev = csp === app.security.devCsp ? ["http://127.0.0.1:5173", "ws://127.0.0.1:5173"] : [];
+    expect(sources(csp, "connect-src")).toEqual(["'self'", "ipc:", "http://ipc.localhost", ...dev]);
+    // The production policy holds no development address at all, in any directive.
+    if (csp === app.security.csp) expect(csp).not.toContain("127.0.0.1");
   }
 });
 

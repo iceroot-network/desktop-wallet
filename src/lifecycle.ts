@@ -24,7 +24,8 @@
 // the mobile wallet releases the native plugin's keys after each
 // signing and when the app goes to the background or locks.
 
-import { IceRootError, type Network } from "@iceroot-network/sdk";
+import type { Network } from "@iceroot-network/sdk";
+import { isIceRootError } from "./iceRootErrors";
 import { anyOpen, lockAll } from "./keys";
 import { errorText, isNetworkChanged, openNetwork, type NetworkSetting } from "./network";
 import { loadWalletData, safeText, type WalletData, type WalletRef } from "./walletData";
@@ -34,10 +35,10 @@ import type { VoteSnapshot } from "@iceroot-network/sdk/vote";
 /**
  * Step 1. Connects to the profile's network. Without a pinned identity, `pin` stores the one the
  * node serves, and the network is returned only once it is stored: nothing is read from a chain
- * the profile has not pinned. `headers` go with every request (network.ts).
+ * the profile has not pinned.
  */
-export async function connectProfile(setting: NetworkSetting, pin: (nethash: string, chainId?: string) => Promise<void>, options: { readonly headers?: Readonly<Record<string, string>> } = {}): Promise<Network> {
-  const { net, nethash, chainId } = await openNetwork(setting, options);
+export async function connectProfile(setting: NetworkSetting, pin: (nethash: string, chainId?: string) => Promise<void>): Promise<Network> {
+  const { net, nethash, chainId } = await openNetwork(setting);
   if (setting.nethash === undefined) await (chainId === undefined ? pin(nethash) : pin(nethash, chainId));
   return net;
 }
@@ -53,7 +54,7 @@ export const RECONNECT_MAX_MS = 30_000;
  * (network.ts, `changedIdentity`), and a relay of another chain would be read unattended.
  */
 export function retriesConnect(error: unknown): boolean {
-  return !(error instanceof IceRootError && error.code === "NetworkMismatch");
+  return !(isIceRootError(error) && error.code === "NetworkMismatch");
 }
 
 /**
@@ -63,7 +64,7 @@ export function retriesConnect(error: unknown): boolean {
  */
 export function reconnectDelay(failures: number, error: unknown): number {
   const backoff = Math.min(RECONNECT_MAX_MS, RECONNECT_FIRST_MS * 2 ** Math.max(0, failures - 1));
-  const asked = error instanceof IceRootError && error.code === "RateLimited" ? error.details["retryAfterSeconds"] : undefined;
+  const asked = isIceRootError(error) && error.code === "RateLimited" ? error.details["retryAfterSeconds"] : undefined;
   return typeof asked === "number" && Number.isInteger(asked) && asked > 0 && asked <= 60 ? Math.max(backoff, asked * 1000) : backoff;
 }
 
@@ -77,14 +78,13 @@ export function keepConnecting(
   setting: NetworkSetting,
   pin: (nethash: string, chainId?: string) => Promise<void>,
   handlers: { readonly onConnected: (net: Network) => void; readonly onFailed: (error: unknown, retrying: boolean) => void },
-  options: { readonly headers?: Readonly<Record<string, string>> } = {},
 ): () => void {
   let stopped = false;
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const pinWhileRunning = (nethash: string, chainId?: string) => (stopped ? Promise.resolve() : chainId === undefined ? pin(nethash) : pin(nethash, chainId));
   const attempt = () => {
-    connectProfile(setting, pinWhileRunning, options).then(
+    connectProfile(setting, pinWhileRunning).then(
       (net) => { if (!stopped) handlers.onConnected(net); },
       (error: unknown) => {
         if (stopped) return;
@@ -215,7 +215,7 @@ async function checkIdentity(net: Network): Promise<void> {
     } catch (error) {
       // Refused on the error code, whatever the reason: once a check is refused with
       // `NetworkMismatch`, an outcome read through `net` meanwhile is unknown.
-      if (error instanceof IceRootError && error.code === "NetworkMismatch") refuseAll(failures, error);
+      if (isIceRootError(error) && error.code === "NetworkMismatch") refuseAll(failures, error);
       throw error;
     }
     failures.checked = covered;

@@ -11,7 +11,7 @@ import { useDismiss } from "./useDismiss";
 export function networkLabel(setting: Pick<NetworkSetting, "kind"> | null, chainName?: string | null): string {
   if (chainName) return chainName.charAt(0).toUpperCase() + chainName.slice(1);
   if (!setting) return "Devnet";
-  return setting.kind === "devnet" ? "Devnet" : setting.kind === "testnet" ? "Testnet" : "Custom network";
+  return setting.kind === "testnet" ? "Testnet" : "Custom network";
 }
 
 /** The network list. The profile's network is marked; Mainnet is shown and cannot be chosen yet. */

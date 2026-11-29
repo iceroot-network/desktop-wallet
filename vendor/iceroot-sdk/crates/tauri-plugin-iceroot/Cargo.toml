@@ -1,0 +1,47 @@
+[package]
+name = "tauri-plugin-iceroot"
+description = "The IceRoot SDK as a Tauri 2 plugin: the vote library, the keystore, recovery phrases, post-quantum keys that never leave native Rust, and transfers to a profile's relay, behind the TypeScript interface of @iceroot-network/sdk/tauri"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+repository = "https://github.com/iceroot-network/sdk-rust"
+publish = false
+# Tauri's plugin build script hands the plugin's permissions to the application through Cargo's
+# `links` metadata.
+links = "tauri-plugin-iceroot"
+
+[features]
+default = []
+
+[dependencies]
+# The SDK's Rust core, and the boundary its bindings share: the plugin reads and writes the same
+# JSON as the WebAssembly module.
+iceroot-sdk = { path = "../iceroot-sdk", features = ["serde", "keystore", "http"] }
+iceroot-sdk-bindings = { path = "../iceroot-sdk-bindings", default-features = false, features = ["id"] }
+# The chain's own crate, for the node client's pin and fee reads that the bindings leave to the host.
+iceroot-sdk-id = { path = "../iceroot-sdk-id" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# No default feature: the application chooses the runtime (wry) and its platform features, so the
+# plugin itself builds without a webview library.
+tauri = { version = "2.12", default-features = false }
+zeroize = "1.9"
+
+[build-dependencies]
+tauri-plugin = { version = "2.7", features = ["build"] }
+
+[dev-dependencies]
+tauri = { version = "2.12", default-features = false, features = ["test"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+missing_docs = "warn"
+
+# No panics on untrusted input. Tests may unwrap (clippy.toml).
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"

@@ -177,6 +177,8 @@ const tracked = git("ls-files", "--stage", "-z")
     return { mode, stage, path: line.slice(tab + 1) };
   });
 const trackedPaths = tracked.map(entry => entry.path);
+/** The vendored SDK tree (see `VENDORED_DEPENDENCIES`): the plugin and the crates it builds on. */
+const VENDORED_ROOT = "vendor/iceroot-sdk";
 
 // ---------------------------------------------------------------------------------------------
 // The pins file
@@ -213,6 +215,8 @@ interface Pins {
     watchedPrefixes: string[];
     watchedNames: string[];
     watched: string[];
+    /** The crates of the vendored SDK tree, which the lock lists without a source: name, version and their dependencies. */
+    local: { name: string; version: string; dependencies: string[] }[];
   };
   npmLock: {
     topKeys: string[];
@@ -241,6 +245,8 @@ interface Pins {
     postcssConfigs: string[];
     srcTauriListing: string[];
   };
+  /** The vendored SDK tree (`VENDORED_ROOT`): its file count and the digest of its files, see `vendoredTree`. */
+  vendored: { root: string; files: number; digest: string };
 }
 
 const pinsPath = "src/native-pins.json";
@@ -315,7 +321,8 @@ const pinsShape: Spec = {
         app: { fields: { name: { string: isText }, version: { string: isText }, dependencies: set(isText, true) } },
         watchedPrefixes: set(isText, true),
         watchedNames: set(isText, true),
-        watched: set(isText, true)
+        watched: set(isText, true),
+        local: { array: { fields: { name: { string: isText }, version: { string: isText }, dependencies: set(isText, false) } }, nonEmpty: true }
       }
     },
     npmLock: {
@@ -350,7 +357,8 @@ const pinsShape: Spec = {
         postcssConfigs: set(isPath, false),
         srcTauriListing: set(isText, true)
       }
-    }
+    },
+    vendored: { fields: { root: { string: isPath }, files: { integer: true }, digest: { string: isSha256 } } }
   }
 };
 
@@ -568,6 +576,7 @@ function ceilingProblems(value: unknown): string[] {
   const found: string[] = [];
   if (!sameValue(member(value, "text", "src-tauri/build.rs"), BUILD_RS)) found.push("text.src-tauri/build.rs is not the build script held here");
   if (!sameValue(member(value, "rust", "appSources"), APP_SOURCES)) found.push("rust.appSources is not the three app sources");
+  if (member(value, "vendored", "root") !== VENDORED_ROOT) found.push(`vendored.root is not ${VENDORED_ROOT}`);
   found.push(...beyond("rust.allowedMacros", listAt(value, "rust", "allowedMacros"), ceiling.allowedMacros));
   found.push(...beyond("rust.allowedAttributes", listAt(value, "rust", "allowedAttributes"), ceiling.allowedAttributes));
   found.push(...beyond("rust.allowedCfg", listAt(value, "rust", "allowedCfg"), ceiling.allowedCfg));
@@ -590,6 +599,28 @@ function ceilingProblems(value: unknown): string[] {
     if (!Array.isArray(pinned) || pinned.some(line => typeof line !== "string" || !PRINTABLE_ASCII.test(line))) found.push(`text.${path} is not printable ASCII`);
   }
   return found;
+}
+
+/** The tracked paths outside the vendored SDK tree: the files the checks of the native build read as the app's own. */
+const ownPaths = trackedPaths.filter(path => !path.startsWith(`${VENDORED_ROOT}/`));
+/** The SHA-256 of a vendored file: a text file with Windows line endings read as `\n` (a Windows checkout), any other file as its bytes. */
+function contentDigest(bytes: Uint8Array): string {
+  let content = bytes;
+  try {
+    content = new TextEncoder().encode(normalise(utf8.decode(bytes)));
+  } catch {
+    // Not UTF-8: read as it is.
+  }
+  return crypto.createHash("sha256").update(content).digest("hex");
+}
+/**
+ * The vendored SDK tree as the pins file holds it: how many tracked files lie under `VENDORED_ROOT`, and the
+ * SHA-256 of the sorted lines `path digest`, one per file. Any edit to any file of it, an added or a removed
+ * file, moves the digest, so a change of that code is a reviewed change of the pins file.
+ */
+function vendoredTree(paths: readonly string[], digestOf: (path: string) => string): { root: string; files: number; digest: string } {
+  const files = paths.filter(path => path.startsWith(`${VENDORED_ROOT}/`)).sort();
+  return { root: VENDORED_ROOT, files: files.length, digest: sha256(files.map(path => `${path} ${digestOf(path)}\n`).join("")) };
 }
 
 /** Every path the pins file pins whole, by lines, value or digest. */
@@ -1349,9 +1380,9 @@ const directives = (policy: string) =>
     .filter(part => part !== "")
     .map(part => part.split(/\s+/));
 const CSP =
-  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; form-action 'none'";
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; form-action 'none'";
 const DEV_CSP =
-  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' http://127.0.0.1:5173; style-src 'self' 'unsafe-inline' http://127.0.0.1:5173; img-src 'self' data: http://127.0.0.1:5173; font-src 'self' data: http://127.0.0.1:5173; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:5173 ws://127.0.0.1:5173; object-src 'none'; base-uri 'self'; form-action 'none'";
+  "default-src 'self'; script-src 'self' http://127.0.0.1:5173; style-src 'self' 'unsafe-inline' http://127.0.0.1:5173; img-src 'self' data: http://127.0.0.1:5173; font-src 'self' data: http://127.0.0.1:5173; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:5173 ws://127.0.0.1:5173; object-src 'none'; base-uri 'self'; form-action 'none'";
 
 /**
  * Refuses a CSP that is not a string, that drops or repeats a directive, or that gives a directive a
@@ -1503,11 +1534,26 @@ function capabilityProblems(file: string, capability: unknown): string[] {
   return found;
 }
 
-const CARGO_TABLES = ["package", "lib", "build-dependencies", "dependencies", "dev-dependencies"];
+const CARGO_TABLES = ["package", "lib", "build-dependencies", "dependencies", "dev-dependencies", "patch.crates-io"];
+/**
+ * The SDK's Tauri plugin and the crates it builds on, vendored in this repository so that it builds on its
+ * own: no path outside the repository, no git dependency. The tree is pinned whole by `pins.vendored`
+ * (`vendoredTree`), the lock lists its crates in `pins.cargoLock.local`, and its sources are not read as the
+ * app's. The ONLY path dependency Cargo.toml may name is the plugin, and the ONLY `[patch.crates-io]`
+ * entries are the node's twelve signature-deciding crates, each at its vendored copy.
+ */
+const VENDORED_DEPENDENCIES: Record<string, string> = { "tauri-plugin-iceroot": `../${VENDORED_ROOT}/crates/tauri-plugin-iceroot` };
+const VENDORED_PATCHES: Record<string, string> = {
+  cmov: "cmov-0.5.4", cpufeatures: "cpufeatures-0.3.1", "crypto-common": "crypto-common-0.2.2", ctutils: "ctutils-0.4.7",
+  digest: "digest-0.11.3", "hybrid-array": "hybrid-array-0.4.15", keccak: "keccak-0.2.2", "ml-dsa": "ml-dsa-0.1.1",
+  "module-lattice": "module-lattice-0.2.3", shake: "shake-0.1.0", signature: "signature-3.0.0", "sponge-cursor": "sponge-cursor-0.1.0"
+};
 const CARGO_DEPENDENCY_TABLES = ["dependencies", "build-dependencies", "dev-dependencies"];
 const CARGO_PACKAGE_KEYS = ["name", "version", "description", "authors", "edition", "license", "rust-version"];
 /** tauri's default features (tauri-2.12.4 Cargo.toml); `devtools`, `test`, `unstable`, `isolation` and the rest stay off. */
 const TAURI_FEATURES = ["common-controls-v6", "compression", "dbus", "dynamic-acl", "wry", "x11"];
+/** tauri's `test` feature (an empty feature: it adds no crate), for the dev-dependency of the native flow tests. */
+const TAURI_TEST_FEATURE = "test";
 const TAURI_BUILD_FEATURES = ["config-json"];
 /** A crate inside Tauri, spelled with `-` or `_`: its features reach the runtime the app links. */
 const TAURI_INTERNAL_CRATE = /^(tauri[-_](runtime|runtime[-_]wry|utils|macros|codegen|plugin)|wry|tao)$/;
@@ -1549,14 +1595,16 @@ const featureNames = (value: string) =>
 
 /**
  * Refuses, in Cargo.toml, what no pins edit may add: a table other than [package], [lib],
- * [build-dependencies], [dependencies] and [dev-dependencies] (no `[target]`, `[patch]`, `[replace]`,
+ * [build-dependencies], [dependencies], [dev-dependencies] and the one `[patch.crates-io]` of the vendored
+ * node crates (no `[target]`, other `[patch]`, `[replace]`,
  * `[workspace]`, `[features]`, `[[bin]]` or `[[test]]` table); a [package] key outside the seven
  * listed here, so no `build`, `links`, `workspace` and none of autobins, autoexamples, autotests,
  * autobenches or autolib (cargo-targets.html:433-449); a [lib] key other than `name` and
  * `crate-type`, so no `path`; a dotted key or a value over several lines, which define tables
  * without a header; a line that is not printable ASCII; and a dependency value other than a version
  * requirement with `features`, `default-features = false` and `optional = true`, so no `package`,
- * `path`, `git` or `registry` key.
+ * `path`, `git` or `registry` key, except the one vendored plugin's exact `path` (`VENDORED_DEPENDENCIES`)
+ * and the exact patch entries (`VENDORED_PATCHES`).
  */
 function cargoLineProblems(text: string): string[] {
   const found: string[] = [];
@@ -1570,7 +1618,7 @@ function cargoLineProblems(text: string): string[] {
       continue;
     }
     if (line === "" || line.startsWith("#")) continue;
-    const header = /^\[([a-z-]+)\]$/.exec(line);
+    const header = /^\[([a-z-]+(?:\.[a-z-]+)?)\]$/.exec(line);
     if (header) {
       if (!CARGO_TABLES.includes(header[1]) || seen.includes(header[1]) || (seen.length === 0 && header[1] !== "package")) found.push(`Cargo.toml: table ${line}`);
       seen.push(header[1]);
@@ -1593,6 +1641,15 @@ function cargoLineProblems(text: string): string[] {
       if (!valid) found.push(`Cargo.toml: lib.${key}`);
       continue;
     }
+    if (table === "patch.crates-io") {
+      const dir = Object.hasOwn(VENDORED_PATCHES, key) ? VENDORED_PATCHES[key] : undefined;
+      if (dir === undefined || value !== `{ path = "../${VENDORED_ROOT}/vendor/${dir}" }`) found.push(`Cargo.toml: patch.crates-io.${key}`);
+      continue;
+    }
+    if (table === "dependencies" && Object.hasOwn(VENDORED_DEPENDENCIES, key)) {
+      if (value !== `{ path = "${VENDORED_DEPENDENCIES[key]}" }`) found.push(`Cargo.toml: ${table}.${key} is not the vendored path`);
+      continue;
+    }
     if (REQUIREMENT.test(value)) continue;
     const entries = inlineTable(value);
     if (!entries) {
@@ -1610,7 +1667,9 @@ function cargoLineProblems(text: string): string[] {
       if (name === "optional" && setting !== "true") found.push(`Cargo.toml: ${table}.${key}.optional`);
     }
     const features = featureNames(entries.find(([name]) => name === "features")?.[1] ?? "[]");
-    if (key === "tauri" && features.some(feature => !TAURI_FEATURES.includes(feature))) found.push(`Cargo.toml: tauri features ${features.join(" ")}`);
+    // `test` (the mock runtime of tests/native_flow.rs) is allowed on a dev-dependency only: `cargo test` builds it, the app never does.
+    const allowed = table === "dev-dependencies" ? [...TAURI_FEATURES, TAURI_TEST_FEATURE] : TAURI_FEATURES;
+    if (key === "tauri" && features.some(feature => !allowed.includes(feature))) found.push(`Cargo.toml: tauri features ${features.join(" ")}`);
     if (key === "tauri-build" && (features.some(feature => !TAURI_BUILD_FEATURES.includes(feature)) || keys.includes("default-features"))) found.push("Cargo.toml: tauri-build features");
   }
   return found;
@@ -1630,7 +1689,7 @@ function cargoDependencyProblems(text: string): string[] {
   const found: string[] = [];
   let table: string | null = null;
   for (const line of text.split("\n")) {
-    const header = /^\[([a-z-]+)\]$/.exec(line);
+    const header = /^\[([a-z-]+(?:\.[a-z-]+)?)\]$/.exec(line);
     if (header) {
       table = header[1];
       continue;
@@ -1734,15 +1793,14 @@ const PACKAGE_SCRIPTS = {
   build: "tsc -b && vite build",
   preview: "vite preview --host 127.0.0.1",
   tauri: "tauri",
-  test: "vitest run",
-  "test:devnet": "node scripts/devnet-test.mjs"
+  test: "vitest run"
 };
 /** The npm dependencies whose spec is exact, `X.Y.Z`: Tauri's API package and CLI and the HTTP and opener plugins. */
 const EXACT_NPM_DEPENDENCIES = ["@tauri-apps/api", "@tauri-apps/cli", "@tauri-apps/plugin-http", "@tauri-apps/plugin-opener"];
 
 /**
  * Refuses, in package.json: a key beside the eight listed here (`overrides` and `workspaces` change
- * which packages, and which `tauri` bin, are installed); scripts other than the six listed here,
+ * which packages, and which `tauri` bin, are installed); scripts other than the five listed here,
  * exactly (`npm run tauri` runs `pretauri` and `posttauri`, the `beforeBuildCommand` `npm run build`
  * runs `prebuild`, `build` itself runs in every release build and `tauri` is the CLI the workflow
  * runs, and `test` decides which tests run); a dependency spec other than a semver version, with `^`
@@ -2111,7 +2169,11 @@ describe("the pins file", () => {
     expect(changed(() => {})).toEqual([]);
     expect(findings({})).toContain("pins: keys ");
     // The shape.
-    fires(copy => Object.assign(copy, { extra: 1 }), "pins: keys format text json capabilities sha256 rust cargoLock npmLock workflow tree extra");
+    fires(copy => Object.assign(copy, { extra: 1 }), "pins: keys format text json capabilities sha256 rust cargoLock npmLock workflow tree vendored extra");
+    fires(copy => { copy.vendored.digest = EMPTY_SHA256; }, "pins.vendored.digest: not a valid string");
+    fires(copy => { copy.vendored.files = -1; }, "pins.vendored.files: not a count");
+    fires(copy => { copy.cargoLock.local = []; }, "pins.cargoLock.local: empty");
+    fires(copy => { copy.vendored.root = "vendor/other"; }, "vendored.root is not vendor/iceroot-sdk");
     fires(copy => { copy.format = 2; }, "pins.format: not 1");
     fires(copy => { copy.sha256["package-lock.json"] = EMPTY_SHA256; }, "pins.sha256.package-lock.json: not a valid string");
     fires(copy => { copy.text["src-tauri/build.rs"] = []; }, "pins.text.src-tauri/build.rs: empty");
@@ -2442,7 +2504,8 @@ describe("the Rust sources", () => {
     // `#[path]`, `include!` and out-of-line `mod` declarations are findings above; the files
     // themselves, in any letter case, are listed here. A test-only source is an integration test
     // under src-tauri/tests, which cargo builds only for `cargo test`.
-    expect(trackedPaths.filter(path => /\.rs$/i.test(path))).toEqual([...pins.rust.appSources, ...pins.rust.testOnlySources].sort());
+    // The vendored SDK tree's sources are the dependencies' (pins.vendored, VENDORED_ROOT), not the app's.
+    expect(ownPaths.filter(path => /\.rs$/i.test(path))).toEqual([...pins.rust.appSources, ...pins.rust.testOnlySources].sort());
     // Every file on disk under src-tauri/src and src-tauri/tests, of any kind, tracked or not.
     expect(list("src-tauri/src", true).map(path => `src-tauri/src/${path}`)).toEqual(pins.rust.appSources.filter(path => path.startsWith("src-tauri/src/")));
     const tests = list("src-tauri", false).includes("tests") ? list("src-tauri/tests", true).map(path => `src-tauri/tests/${path}`) : [];
@@ -2588,10 +2651,13 @@ describe("the locks", () => {
     // Only `[[package]]` entries with these four fields and their dependencies: no `[[patch.unused]]`
     // or `[metadata]` section, no `replace`.
     expect(crates.flatMap(crate => crate.unknown.map(line => `${crate.fields.name}: ${line}`))).toEqual([]);
-    // The app is the one crate without a source, with its pinned direct dependencies.
-    expect(crates.filter(crate => !crate.fields.source).map(crate => ({ ...crate.fields, dependencies: crate.dependencies }))).toEqual([
-      { name: pinned.app.name, version: pinned.app.version, dependencies: pinned.app.dependencies }
-    ]);
+    // The app and the crates of the vendored SDK tree (`VENDORED_ROOT`) are the crates without a source, each with
+    // its pinned dependencies: a path crate is in the lock by name and version only, so the tree's own pin
+    // (`vendoredTree`) is what holds their code.
+    const byName = (a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    expect(crates.filter(crate => !crate.fields.source).map(crate => ({ name: crate.fields.name, version: crate.fields.version, dependencies: crate.dependencies })).sort(byName)).toEqual(
+      [{ name: pinned.app.name, version: pinned.app.version, dependencies: pinned.app.dependencies }, ...pinned.local].sort(byName)
+    );
     // Every other crate is a crates.io release with a checksum: no path, git or other registry source.
     expect(
       crates
@@ -2607,6 +2673,7 @@ describe("the locks", () => {
     // and the `TAURI_CONFIG` merge patch, with their pinned releases.
     expect(
       crates
+        .filter(crate => crate.fields.source)
         .filter(crate => pinned.watchedPrefixes.some(prefix => crate.fields.name.startsWith(prefix)) || pinned.watchedNames.includes(crate.fields.name))
         .map(crate => `${crate.fields.name} ${crate.fields.version} ${crate.fields.checksum}`)
         .sort()
@@ -2997,7 +3064,7 @@ describe("the tree, and the structural rules", () => {
 
   test("the tracked native, CI and build-tool files are exactly the pinned sets", () => {
     /** Tracked paths with a segment that matches `pattern`. */
-    const named = (pattern: RegExp) => trackedPaths.filter(path => path.split("/").some(segment => pattern.test(segment)));
+    const named = (pattern: RegExp) => ownPaths.filter(path => path.split("/").some(segment => pattern.test(segment)));
     const t = pins.tree;
     // src-tauri: tauri-build parses every file under `capabilities/` (`./capabilities/**/*`,
     // tauri-build-2.7.3 src/acl.rs:437-454), reads `permissions/` as the app's own, and merges a
@@ -3021,10 +3088,22 @@ describe("the tree, and the structural rules", () => {
     expect(named(/^(\.postcssrc|postcssrc|postcss\.config)(\.|$)/i)).toEqual(t.postcssConfigs);
     // A local action is code the workflow can call by path; none is tracked anywhere.
     expect(actionDefinitions(trackedPaths)).toEqual([]);
+    // The vendored SDK tree holds its own manifests, and only that tree may: its files are pinned together by
+    // one digest. It holds no lock file, Cargo, toolchain, Tauri, Vite, tsconfig, npm or checkout config of its
+    // own, and no workflow or capability, that a build or a test run could pick up.
+    const vendoredPaths = trackedPaths.filter(path => path.startsWith(`${VENDORED_ROOT}/`));
+    expect(vendoredPaths.filter(path => path.split("/").some(segment => /^(cargo\.lock|\.cargo|rust-toolchain(\.toml)?|tauri(\.[^/]*)?\.(json5?|toml)|vite(st)?\.(config|workspace)(\.|$)|[jt]sconfig(\.[^/]*)?\.json|\.npmrc|\.gitattributes|\.gitmodules|\.github|capabilities|package\.json)$/i.test(segment)))).toEqual([]);
+    expect(vendoredPaths.filter(path => !/\.(rs|toml|md|txt|json|jsonl|bin|sha256)$|\/(LICENSE[-\w]*|NOTICE|SOURCE|COPYRIGHT)$/i.test(path))).toEqual([]);
+    expect(vendoredTree(trackedPaths, path => contentDigest(fs.readFileSync(at(path))))).toEqual(pins.vendored);
   });
 
   test("no untracked file beside them changes a local build or test run", () => {
     expect(list("src-tauri/capabilities", true)).toEqual(Object.keys(pins.capabilities).sort());
+    // The vendored tree on disk is the tracked tree: no untracked file in it (a `build.rs` or a source Cargo would
+    // compile), and no directory but the ones a tracked file lies in.
+    const vendoredFiles = trackedPaths.filter(path => path.startsWith(`${VENDORED_ROOT}/`)).map(path => path.slice(VENDORED_ROOT.length + 1));
+    const vendoredDirs = new Set(vendoredFiles.flatMap(path => path.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"))));
+    expect(list(VENDORED_ROOT, true)).toEqual([...vendoredFiles, ...vendoredDirs].sort());
     // `gen` and `target` are build outputs.
     expect(list("src-tauri", false).filter(name => name !== "gen" && name !== "target")).toEqual(pins.tree.srcTauriListing);
     // A bare `git` started in the root by a process that does not set NoDefaultCurrentDirectoryInExePath
@@ -3121,6 +3200,7 @@ describe("the tree, and the structural rules", () => {
       ["tauri.conf.json", tauriConfProblems(CONF_FIXTURE)],
       ["website.json", website(() => {})],
       ["Cargo.toml", cargoTomlProblems(CARGO_FIXTURE)],
+      ["Cargo.toml with the vendored plugin and node crates", cargoTomlProblems(`${CARGO_FIXTURE}tauri-plugin-iceroot = { path = "../vendor/iceroot-sdk/crates/tauri-plugin-iceroot" }\n\n[patch.crates-io]\ndigest = { path = "../vendor/iceroot-sdk/vendor/digest-0.11.3" }\n`)],
       ["vite.config.ts", viteConfigProblems(VITE_FIXTURE)],
       ["tsconfig.json", tsconfigProblems(TSCONFIG_FIXTURE)],
       ["package.json", packageJsonProblems(PACKAGE_FIXTURE, FIXTURE_FILE_SOURCES)],
@@ -3233,12 +3313,20 @@ describe("the tree, and the structural rules", () => {
       ["[patch.crates-io]", cargo('tempfile = "3"', 'tempfile = "3"\n\n[patch.crates-io]\nserde = { git = "https://example.com/serde" }')],
       ["package.build", cargo('rust-version = "1.88"', 'rust-version = "1.88"\nbuild = "other.rs"')],
       ["a path dependency", cargo('tempfile = "3"', 'tempfile = { path = "../tempfile" }')],
+      ["the vendored plugin at another path", cargo('tempfile = "3"', 'tempfile = "3"\ntauri-plugin-iceroot = { path = "../other/tauri-plugin-iceroot" }')],
+      ["the vendored plugin with a feature", cargo('tempfile = "3"', 'tempfile = "3"\ntauri-plugin-iceroot = { path = "../vendor/iceroot-sdk/crates/tauri-plugin-iceroot", features = ["x"] }')],
+      ["a patch of a crate that is not the node's", cargo('tempfile = "3"', 'tempfile = "3"\n\n[patch.crates-io]\nserde = { path = "../vendor/iceroot-sdk/vendor/digest-0.11.3" }')],
+      ["a patch to another path", cargo('tempfile = "3"', 'tempfile = "3"\n\n[patch.crates-io]\ndigest = { path = "../elsewhere/digest-0.11.3" }')],
+      ["another patch source", cargo('tempfile = "3"', 'tempfile = "3"\n\n[patch.other]\ndigest = { path = "../vendor/iceroot-sdk/vendor/digest-0.11.3" }')],
+      ["a second patch table", cargoTomlProblems(`${CARGO_FIXTURE}\n[patch.crates-io]\n\n[patch.crates-io]\n`)],
       ["a renamed dependency", cargo('tempfile = "3"', 'opener2 = { version = "2.5.5", package = "tauri-plugin-opener" }')],
       ["a multi-line array", cargo('crate-type = ["staticlib", "cdylib", "rlib"]', 'crate-type = [\n  "staticlib",\n]')],
       ["autolib", cargo('rust-version = "1.88"', 'rust-version = "1.88"\nautolib = false')],
       ["a [features] table", cargo('tempfile = "3"', 'tempfile = "3"\n\n[features]\ndefault = []')],
       ["tauri-runtime-wry with devtools", cargo('tauri-plugin-opener = "=2.5.5"', 'tauri-plugin-opener = "=2.5.5"\ntauri-runtime-wry = { version = "=2.11.4", features = ["devtools"] }')],
       ["wry with devtools", cargo('tauri-plugin-opener = "=2.5.5"', 'tauri-plugin-opener = "=2.5.5"\nwry = { version = "0.55.1", features = ["devtools"] }')],
+      ["tauri test feature in the app's own dependencies", cargo('tauri = { version = "=2.11.6", features = [] }', 'tauri = { version = "=2.11.6", features = ["test"] }')],
+      ["tauri devtools as a dev-dependency", cargoTomlProblems(`${CARGO_FIXTURE}\n[dev-dependencies]\ntauri = { version = "=2.11.6", features = ["devtools"] }\n`)],
       ["tauri-runtime as a dev-dependency", cargoTomlProblems(`${CARGO_FIXTURE}\n[dev-dependencies]\ntauri-runtime = "2.11.3"\n`)],
       ["opener ^2.5.5", cargo('tauri-plugin-opener = "=2.5.5"', 'tauri-plugin-opener = "^2.5.5"')],
       ["opener 2.5.5, a caret requirement", cargo('tauri-plugin-opener = "=2.5.5"', 'tauri-plugin-opener = "2.5.5"')],
@@ -3360,7 +3448,7 @@ describe("the tree, and the structural rules", () => {
       ["an emoji with U+FE0F", digest("# \u26A0\uFE0F\n")]
     ];
     expect(forbidden.filter(([, problems]) => problems.length === 0).map(([name]) => name)).toEqual([]);
-    expect(forbidden.length).toBe(204);
+    expect(forbidden.length).toBe(212);
     expect(new Set(forbidden.map(([name]) => name)).size).toBe(forbidden.length);
 
     // Forms the rules leave to the pins and their review give no finding.
@@ -3378,6 +3466,7 @@ describe("the tree, and the structural rules", () => {
         )
       ],
       ["tauri without dynamic-acl", cargo('tauri = { version = "=2.11.6", features = [] }', 'tauri = { version = "=2.11.6", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11", "dbus"] }')],
+      ["tauri test feature as a dev-dependency", cargoTomlProblems(`${CARGO_FIXTURE}\n[dev-dependencies]\ntauri = { version = "=2.11.6", features = ["test"] }\n`)],
       ["a notification plugin line", cargo('tauri-plugin-opener = "=2.5.5"', 'tauri-plugin-opener = "=2.5.5"\ntauri-plugin-notification = "=2.0.0"')],
       ["a plugin line with an empty features list", cargo('tauri-plugin-http = "=2.7.0"', 'tauri-plugin-http = { version = "=2.7.0", features = [] }')],
       ["a new crates.io dependency", cargo('tempfile = "3"', 'tempfile = "3"\nzeroize = "1"')],

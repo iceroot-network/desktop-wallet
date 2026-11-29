@@ -106,9 +106,16 @@ const NAMES: readonly (readonly [string, string])[] = [
   ["__tauri", "Tauri's globals"],
 ];
 
+/**
+ * The one test-only source that sets up Tauri's globals: the browser run's mock of the app's native side
+ * (e2e/mockBridge.ts), which stands in for them so the page runs without the app. It names no HTTP plugin
+ * and is never part of the app's build; `pluginCarried` still reads it.
+ */
+const MOCK_NATIVE_SIDE = "e2e/mockBridge.ts";
+
 /** What each source names of the HTTP plugin and of Tauri's globals, in any case, as findings. */
 function pluginNames(sources: Readonly<Record<string, string>>): string[] {
-  return Object.entries(sources).flatMap(([path, text]) => {
+  return Object.entries(sources).filter(([path]) => path !== MOCK_NATIVE_SIDE).flatMap(([path, text]) => {
     const lower = text.toLowerCase();
     return NAMES.filter(([name]) => lower.includes(name)).map(([, what]) => `${path}: ${what}`);
   });
@@ -221,10 +228,16 @@ test("a directory is read at any depth, every file the pattern names and no othe
   expect(filesUnder("src-tauri/src", /\.rs$/i, listing(["src-tauri/src/lib.rs", "src-tauri/src/bin/x.RS", "src-tauri/src/notes.txt"]))).toEqual(["src-tauri/src/bin/x.RS", "src-tauri/src/lib.rs"]);
 });
 
+test("the browser run's mock of the native side may name Tauri's globals, no other file may, and no file may name the plugin", () => {
+  expect(pluginNames({ [MOCK_NATIVE_SIDE]: "window.__TAURI_INTERNALS__ = {};" })).toEqual([]);
+  expect(pluginNames({ "e2e/devnet.ts": "window.__TAURI_INTERNALS__ = {};" })).toEqual(["e2e/devnet.ts: Tauri's globals"]);
+  expect(pluginCarried({ [MOCK_NATIVE_SIDE]: 'import "@tauri-apps/plugin-http";' }, {})).toHaveLength(1);
+});
+
 test("no source names the HTTP plugin, a plugin command or Tauri's globals", () => {
   const files = sourceFiles();
   // The sources were read: the app's entry, the transport, and files outside src/.
-  expect(files).toEqual(expect.arrayContaining(["src/main.tsx", "src/network.ts", "src/storage.ts", "src/design-system/verify.mjs", "scripts/devnet-test.mjs", "vite.config.ts", ".github/scripts/signing-status.mjs"]));
+  expect(files).toEqual(expect.arrayContaining(["src/main.tsx", "src/network.ts", "src/storage.ts", "src/design-system/verify.mjs", "scripts/heartwood-live.mjs", "vite.config.ts", ".github/scripts/signing-status.mjs"]));
   expect(files.filter(file => file.includes(".test.") || file.startsWith("src/test/") || file.split("/").some(segment => SKIPPED_DIRECTORIES.has(segment)))).toEqual([]);
   // Listed again for each file, apart from the walk: no directory above it, below the root, holds a `.git` entry.
   const holdsGit = (directory: string) => onDisk(directory).some(entry => entry.name === ".git");

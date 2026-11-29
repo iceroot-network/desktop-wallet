@@ -90,25 +90,22 @@ export function isLoopback(host: string): boolean {
 
 /** The network setting a picker choice leads to, as the profile stores it. */
 export type PickedNetwork =
-  | { readonly kind: "testnet" | "custom"; readonly relay: NodeBase; readonly indexer?: NodeBase }
-  /** The legacy devnet of the older route set, offered only by a build with classical signing. */
-  | { readonly kind: "devnet"; readonly relay: NodeBase; readonly indexer?: undefined };
+  | { readonly kind: "testnet" | "custom"; readonly relay: NodeBase; readonly indexer?: NodeBase };
 
 /** What the picker lists, in order. */
 export type NetworkChoice = {
-  readonly id: "mainnet" | "testnet" | "custom" | "legacy";
+  readonly id: "mainnet" | "testnet" | "custom";
   readonly name: string;
   readonly detail: string;
   /** False for a choice the holder cannot make now. */
   readonly available: boolean;
 };
 
-export function networkChoices(endpoints: typeof PRESET_ENDPOINTS = PRESET_ENDPOINTS, options: { readonly legacy?: boolean } = {}): readonly NetworkChoice[] {
+export function networkChoices(endpoints: typeof PRESET_ENDPOINTS = PRESET_ENDPOINTS): readonly NetworkChoice[] {
   return [
     { id: "mainnet", name: "Mainnet", detail: "Not live yet", available: false },
     { id: "testnet", name: "Testnet", detail: endpoints.testnet ? "Public test network" : "Not available yet", available: endpoints.testnet !== null },
     { id: "custom", name: "Custom", detail: "Enter the address of a node, host:port", available: true },
-    ...(options.legacy ? [{ id: "legacy", name: "Legacy devnet", detail: "Classical signing, for development builds only", available: true } as const] : []),
   ];
 }
 

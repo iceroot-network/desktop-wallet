@@ -14,7 +14,7 @@
 // Each keeps the same kind of references and the pinned identity, and a key only in the SDK's
 // keystore format once it adopts it (keystore.md).
 
-import { defaultNetwork, type NetworkSetting } from "./network";
+import type { NetworkSetting } from "./network";
 import { validNodeBase } from "./networks";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
@@ -210,12 +210,10 @@ function validSelection(selectedWalletId: unknown, wallets: WalletReference[]): 
 }
 
 /**
- * The profile's network: accepted only as one of two records. The legacy devnet is
- * `{ kind: "devnet", relay, nethash? }` with the relay below. A network of the picker
- * (`networks.ts`) is `{ kind: "testnet" | "custom", relay, indexer?, nethash?, chainId? }` with node
- * addresses of the exact form `checkEndpoint` writes. Once pinned, `nethash` is 64 lowercase hex
- * digits and `chainId` decimal text from 1 to 2^64 - 1. Any other value, a word included, is
- * refused and never replaced (rules.md, rule 14).
+ * The profile's network: accepted only as `{ kind: "testnet" | "custom", relay, indexer?, nethash?, chainId? }` with
+ * node addresses of the exact form `checkEndpoint` writes (`networks.ts`). Once pinned, `nethash` is 64 lowercase hex
+ * digits and `chainId` decimal text from 1 to 2^64 - 1. Any other value, a word included, is refused and never
+ * replaced (rules.md, rule 14). A record of the removed legacy devnet is refused like any other unknown record.
  *
  * Desktop only: `validate_network` in `src-tauri/src/lib.rs` checks the same records again, and
  * `node_request` sends only to an address a saved profile names. A mobile wallet checks against its
@@ -226,7 +224,6 @@ function validNetwork(value: unknown): boolean {
   const pinned = (Object.hasOwn(value, "nethash") ? ["nethash"] : []).concat(Object.hasOwn(value, "chainId") ? ["chainId"] : []);
   const pinOk = (value.nethash === undefined || (typeof value.nethash === "string" && /^[a-f0-9]{64}$/.test(value.nethash)))
     && (value.chainId === undefined || (typeof value.chainId === "string" && /^[1-9][0-9]{0,19}$/.test(value.chainId) && BigInt(value.chainId) < (1n << 64n)));
-  if (value.kind === "devnet") return exactKeys(value, ["kind", "relay", ...pinned.filter(key => key === "nethash")]) && value.relay === defaultNetwork.relay && pinOk;
   if (value.kind !== "testnet" && value.kind !== "custom") return false;
   const indexer = Object.hasOwn(value, "indexer") ? ["indexer"] : [];
   return exactKeys(value, ["kind", "relay", ...indexer, ...pinned]) && validNodeBase(value.relay) && (value.indexer === undefined || validNodeBase(value.indexer)) && pinOk;

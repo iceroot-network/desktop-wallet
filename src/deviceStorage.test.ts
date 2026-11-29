@@ -88,12 +88,19 @@ const KEEPERS: Readonly<Record<string, { readonly calls: readonly string[]; read
   "src/storage.ts": { calls: ["getItem", "setItem"], key: "storageKey" },
 };
 
+/**
+ * The one test-only source that may name a storage API: the browser run's mock of the app's native side
+ * (e2e/mockBridge.ts), which keeps a fake app state and fake keystores in the page the way the native side
+ * keeps files. It is never part of the app's build, and no other e2e file may name an API.
+ */
+const MOCK_NATIVE_SIDE = "e2e/mockBridge.ts";
+
 /** The 1-based line of the match at `index` in `text`. */
 const lineAt = (text: string, index: number | undefined) => text.slice(0, index).split("\n").length;
 
 /** What each file other than the two keepers names, by line: a storage API or a wallet key. */
 function offenders(files: Readonly<Record<string, string>>): string[] {
-  return Object.entries(files).flatMap(([path, text]) => path in KEEPERS ? []
+  return Object.entries(files).flatMap(([path, text]) => path in KEEPERS || path === MOCK_NATIVE_SIDE ? []
     : [...text.matchAll(STORAGE_API), ...text.matchAll(WALLET_KEY)].map(match => `${path}:${lineAt(text, match.index)}: ${match[0]}`)).sort();
 }
 /** The storage calls of a keeper that make another call or name another key. */
@@ -131,7 +138,7 @@ test("the walk leaves out each directory below the root that holds a .git entry,
 
 test("the checks read the repository's sources, with the modules that keep preferences among them", () => {
   const files = Object.keys(sources);
-  expect(files).toEqual(expect.arrayContaining(["src/deviceSettings.ts", "src/storage.ts", "src/App.tsx", "src/autoLock.ts", "src/NoWallet.tsx", "vite.config.ts", "scripts/devnet-test.mjs"]));
+  expect(files).toEqual(expect.arrayContaining(["src/deviceSettings.ts", "src/storage.ts", "src/App.tsx", "src/autoLock.ts", "src/NoWallet.tsx", "vite.config.ts", "scripts/heartwood-live.mjs"]));
   expect(files.length).toBeGreaterThanOrEqual(58);
   expect(files.filter(file => file.includes(".test.") || file.startsWith("src/test/") || file.split("/").some(segment => SKIPPED_DIRECTORIES.has(segment)))).toEqual([]);
 });
@@ -141,6 +148,12 @@ test("a preference kept anywhere else is caught, in any letter case", () => {
   expect(offenders({ "src/Example.ts": "sessionStorage.getItem(key); indexedDB.open(name); cookieStore.get(name);" })).toHaveLength(3);
   expect(offenders({ "scripts/example.mjs": "document.cookie = text; navigator.storage.persist(); caches.open(name);" })).toHaveLength(3);
   expect(offenders({ "src/Example.ts": 'const key = "ICEROOT.WALLET.other";\nwindow.LOCALSTORAGE;' })).toEqual(["src/Example.ts:1: ICEROOT.WALLET.other", "src/Example.ts:2: LOCALSTORAGE"]);
+});
+
+test("the browser run's mock of the native side is the one test-only file that may name a storage API", () => {
+  expect(offenders({ [MOCK_NATIVE_SIDE]: "window.localStorage.setItem(key, text);" })).toEqual([]);
+  expect(offenders({ "e2e/devnet-send.e2e.ts": "localStorage.getItem(key);" })).toHaveLength(1);
+  expect(offenders({ "e2e/mockBridge2.ts": "localStorage.getItem(key);" })).toHaveLength(1);
 });
 
 test("a keeper's call that names another key, or clears the storage, is caught", () => {

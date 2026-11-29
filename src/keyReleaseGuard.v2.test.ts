@@ -1,7 +1,5 @@
-// Every JavaScript and TypeScript source file of the repository: an `Account` key is released only
-// inside `release` in src/keys.ts, once. Its callers keep what a release throws and hand it to
-// `reportFailures`, so a release that throws reaches the `subscribeReleaseFailures` listeners. A
-// `.release` member access anywhere else fails here: also `?.release`, with spaces or a line break
+// Every JavaScript and TypeScript source file of the repository: the page holds no account key (the native plugin
+// does), so a `.release` member access anywhere fails here: also `?.release`, with spaces or a line break
 // around the dot, as a reference (`.release.bind`), or as `["release"]` with any quote.
 //
 // Files are read from disk with `node:fs`. Directories named node_modules, .git, dist or target,
@@ -13,8 +11,7 @@
 // code fails, the safe direction.
 //
 // A text scan of a method name, not of the property: it does not see destructuring
-// (`const { release } = account`), reflection (`Reflect.get`) or a method the SDK renames. The
-// property itself, that each release reports its failure, is proven by keys.test.ts.
+// (`const { release } = account`), reflection (`Reflect.get`) or a method the SDK renames.
 
 import { expect, test } from "vitest";
 
@@ -86,15 +83,6 @@ function releaseLines(text: string): number[] {
   return [...code.matchAll(ACCESS)].map(match => code.slice(0, match.index).split("\n").length);
 }
 
-/** The 1-based lines of `function release(` in `text`, from its declaration to the first line that is a lone `}`. */
-function releaseBody(text: string): { from: number; to: number } {
-  const lines = text.split("\r\n").join("\n").split("\n");
-  const from = lines.findIndex(line => line.startsWith("function release("));
-  const to = lines.findIndex((line, index) => from >= 0 && index > from && line === "}");
-  if (from < 0 || to < 0) throw new Error("src/keys.ts has no top-level function release(");
-  return { from: from + 1, to: to + 1 };
-}
-
 test.each([
   ["a.release()", [1]],
   ["a?.release()", [1]],
@@ -124,11 +112,6 @@ test.each([
   'a["released"]',
 ])("the scan finds nothing in %j", source => {
   expect(releaseLines(source)).toEqual([]);
-});
-
-test("the body of release runs from its declaration to its closing brace", () => {
-  expect(releaseBody("x\nfunction release(a) {\n  try { a.release(); } catch {}\n}\nfunction other() {\n}\n")).toEqual({ from: 2, to: 4 });
-  expect(() => releaseBody("export function release(a) {\n}\n")).toThrow("no top-level function release(");
 });
 
 /** A listing of the files `paths`, each with `/` between segments; a directory is a prefix of a path. */
@@ -162,7 +145,7 @@ test("the root is read when it holds a .git file, as the root of a worktree does
 
 test("the scan reads the repository's source files, and no test file, test helper, installed package or other checkout", () => {
   const files = sourceFiles();
-  expect(files).toEqual(expect.arrayContaining(["src/keys.ts", "src/AccountsPage.tsx", "src/App.tsx", "src/design-system/verify.mjs", "scripts/devnet-test.mjs", "vite.config.ts", ".github/scripts/signing-status.mjs"]));
+  expect(files).toEqual(expect.arrayContaining(["src/keys.ts", "src/GovernancePage.tsx", "src/App.tsx", "src/design-system/verify.mjs", "scripts/heartwood-live.mjs", "vite.config.ts", ".github/scripts/signing-status.mjs"]));
   expect(files.length).toBeGreaterThanOrEqual(51);
   expect(files.filter(file => file.includes(".test.") || file.startsWith("src/test/") || file.split("/").some(segment => SKIPPED_DIRECTORIES.has(segment)))).toEqual([]);
   // Listed again for each file, apart from the walk: no directory above it, below the root, holds a `.git` entry.
@@ -171,10 +154,7 @@ test("the scan reads the repository's source files, and no test file, test helpe
   expect(files.filter(file => above(file).some(holdsGit))).toEqual([]);
 });
 
-test("an account key is released only inside release in src/keys.ts, once", () => {
-  const body = releaseBody(read("src/keys.ts"));
-  const found = sourceFiles().flatMap(file => releaseLines(read(file)).map(line => ({ file, line })));
-  const inside = found.filter(({ file, line }) => file === "src/keys.ts" && line >= body.from && line <= body.to);
-  expect(found.filter(hit => !inside.includes(hit)).map(({ file, line }) => `${file}:${line}`)).toEqual([]);
-  expect(inside).toHaveLength(1);
+test("the page holds no account key, so no source releases one: there is no release access anywhere", () => {
+  const found = sourceFiles().flatMap(file => releaseLines(read(file)).map(line => `${file}:${line}`));
+  expect(found).toEqual([]);
 });

@@ -32,6 +32,13 @@ export type ChainErrorCode =
   /** The node serves another chain than the one pinned. */
   | "wrong-chain";
 
+/**
+ * ROOT as the SDK defines it (`iceroot-sdk-id`, `amount.rs`: symbol "ROOT", 18 decimals). Every amount on screen is
+ * written with these, and the SDK's native parser reads amounts with the same 18 decimals, so a node that states
+ * another symbol or scale is refused rather than shown: its words never decide how an amount is written.
+ */
+export const ROOT_TOKEN = { symbol: "ROOT", decimals: 18 } as const;
+
 /** A failed read. The message is the wallet's own sentence; the node's text stays in `details`. */
 export class ChainError extends Error {
   constructor(readonly code: ChainErrorCode, message: string, readonly details: Readonly<Record<string, unknown>> = {}) {
@@ -278,12 +285,15 @@ export class HeartwoodReader {
     const crypto = isRecord(answer["crypto"]) ? answer["crypto"] : {};
     const name = text(answer["network"], "network");
     this.#name = name;
+    const symbol = text(token["symbol"], "token.symbol");
+    const decimals = count(token["decimals"], "token.decimals");
+    if (symbol !== ROOT_TOKEN.symbol || decimals !== ROOT_TOKEN.decimals) throw new ChainError("bad-answer", "This node does not use ROOT with 18 decimals, so nothing is read from it.", { what: "token" });
     return {
       chainId: count(answer["chain_id"], "chain_id"),
       name,
       hrp: text(answer["hrp"], "hrp"),
       genesisHash: hash(answer["genesis_hash"], "genesis_hash"),
-      token: { symbol: text(token["symbol"], "token.symbol"), decimals: count(token["decimals"], "token.decimals") },
+      token: { symbol: ROOT_TOKEN.symbol, decimals: ROOT_TOKEN.decimals },
       blockTime: typeof milestone["blockTime"] === "number" && milestone["blockTime"] >= 1 ? milestone["blockTime"] : 8,
       activeValidators: typeof milestone["activeValidators"] === "number" ? milestone["activeValidators"] : 53,
       minFee: typeof milestone["dynamicFees.minFee"] === "string" ? units(milestone["dynamicFees.minFee"], "minFee") : null,

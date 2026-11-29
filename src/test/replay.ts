@@ -1,14 +1,18 @@
 // A transport for `connect` that answers from a recording instead of a node, so the unit tests run
 // the real SDK (its decoding of node answers, the rules, the drafts and their fees) without a
-// network. `devnet-answers.json` holds answers a local devnet gave during `npm run test:devnet --
-// --record src/test/devnet-answers.json` (see scripts/devnet-test.mjs).
+// network. `devnet-answers.json` holds answers a local devnet gave once and is replayed as it is.
 //
 // The same pattern works in any app: pass `transport` to `connect`. The browser and mobile wallets
 // can use this file in their own tests; a plain-JS project drops the types and loads the recording
 // with an import attribute (README, "Checks").
 
-import { connect, init, profiles, type Network, type Transport, type VoteEntry, type WatchEvent } from "@iceroot-network/sdk";
+import { Address, connect, init, profiles, type Network, type Transport, type VoteEntry, type WatchEvent } from "@iceroot-network/sdk";
 import recording from "./devnet-answers.json";
+import { registerForeignAddressReader } from "../walletData";
+
+// The SDK reads the addresses of its own recorded network; the wallet reads those of a network it is not connected to
+// through Heartwood only by a reader like this one, which no production code registers.
+registerForeignAddressReader((net, text) => { const check = Address.check(text, net as Network); return check.ok ? null : String(check.reason); });
 
 type Answer = { method: string; target: string; status: number; headers: Record<string, string>; body: string };
 type Submission = Answer & { request: string };

@@ -2,10 +2,8 @@ import { Fragment, useEffect, useState, type ReactNode } from "react";
 import type { Network, TxRecord, ValidatorInfo } from "@iceroot-network/sdk";
 import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
-import { notFinalText } from "./session";
 import { accountDetails, heartwoodOf, recordFinality } from "./heartwoodNetwork";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
-import { formatShare } from "./vote";
 import { formatAmount, historyOf, safeText, type WalletData, type WalletView } from "./walletData";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
 import "./wallet-pages.css";
@@ -172,4 +170,16 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
     </details>)}
     {!props.compact && <div className="flow-actions"><button className="button button-ghost" disabled={page === 1} onClick={() => setPage(page - 1)}>Newer</button><span>Page {page}</span><button className="button button-ghost" disabled={!hasNext} onClick={() => setPage(page + 1)}>Older</button></div>}
   </section>;
+}
+
+/** A share as a percentage: 500 basis points are "5%". */
+export const formatShare = (basisPoints: number) => `${basisPoints / 100}%`;
+
+/**
+ * What follows every inclusion in a block. Only the node's report that a transaction is final may
+ * drop it; a send waits for inclusion only and reads no such report. On a network without
+ * finality nothing ever becomes final.
+ */
+export function notFinalText(net: Pick<Network, "capabilities">): string {
+  return net.capabilities.has("finality") ? "Not final yet." : "Not final: this network has no finality.";
 }

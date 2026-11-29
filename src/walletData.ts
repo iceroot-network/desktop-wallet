@@ -12,7 +12,9 @@
 
 import { heartwoodOf } from "./heartwoodNetwork";
 import { addressProblemFor } from "./heartwood";
-import { Address, Amount, BadResponse, balanceOf, type AccountInfo, type Network, type TxRecord, type ValidatorInfo, type ValidatorStatus } from "@iceroot-network/sdk";
+import { Amount } from "./amount";
+import type { AccountInfo, Network, TxRecord, ValidatorInfo, ValidatorStatus } from "@iceroot-network/sdk";
+import { BadResponse } from "./iceRootErrors";
 
 /** A wallet of the profile to read, as storage.ts keeps it. */
 export type WalletRef = { readonly id: string; readonly name: string; readonly address: string };
@@ -58,7 +60,7 @@ export async function loadWalletData(net: Network, refs: readonly WalletRef[], o
     readable.map(async (ref) => {
       // An address the chain has never seen reads as an empty account, not as an error.
       const info = await net.accounts.get(ref.address);
-      return { ref, info, balance: balanceOf(info) };
+      return { ref, info, balance: info.balances.find(balance => balance.asset === "ROOT")?.amount ?? 0n };
     }),
   );
   const validators = await readDirectory(net);
@@ -117,6 +119,15 @@ export function safeText(text: string): string {
     match === "\\" ? "\\\\" : match.startsWith(" ") ? escape(" ").repeat(match.length) : escape(match));
 }
 
+/** Reads an address of a network that is not a Heartwood connection: the reason it is none, or null. For the unit tests' recorded network. */
+type ForeignAddressReader = (net: object, text: string) => string | null;
+let foreignAddressReader: ForeignAddressReader | null = null;
+
+/** Registers the reader of addresses of a network that is not a Heartwood connection (null removes it). Only the unit tests' recorded network has one. */
+export function registerForeignAddressReader(reader: ForeignAddressReader | null): void {
+  foreignAddressReader = reader;
+}
+
 /** Why `text` is not an address of the connected network, or null when it is one. */
 export function addressProblem(net: Network, text: string): string | null {
   const chain = heartwoodOf(net);
@@ -124,8 +135,9 @@ export function addressProblem(net: Network, text: string): string | null {
     const reason = addressProblemFor(text, chain.config.hrp);
     return reason === null ? null : `This is not an address of the connected network (${reason}).`;
   }
-  const check = Address.check(text.trim(), net);
-  return check.ok ? null : `This is not an address of the connected network (${check.reason}).`;
+  // A connection that is not Heartwood's reads addresses only through a reader a test registers for its recorded network.
+  const reason = foreignAddressReader?.(net, text.trim());
+  return reason === undefined ? "This is not an address of the connected network (no connection)." : reason === null ? null : `This is not an address of the connected network (${reason}).`;
 }
 
 /** A validator's status as the pages word it. */

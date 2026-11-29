@@ -3,7 +3,6 @@ import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { NetworkPicker } from "./NetworkPicker";
 import { ChainError } from "./heartwood";
-import { DEVNET_RELAY } from "./network";
 import { RECORDED, replay } from "./test/heartwoodReplay";
 
 afterEach(() => { cleanup(); vi.unstubAllEnvs(); });
@@ -87,13 +86,9 @@ test("an indexer that cannot be read blocks the confirmation, and editing an add
   expect(screen.getByRole("button", { name: "Check connection" })).toBeTruthy();
 });
 
-test("a build with classical signing also offers the legacy devnet, confirmed without reading it", async () => {
-  vi.stubEnv("VITE_CLASSICAL_SIGNING", "1");
-  const onConfirm = vi.fn();
-  const { post, calls } = replay();
-  render(<NetworkPicker confirmLabel="Review" onConfirm={onConfirm} post={post} />);
-  fireEvent.click(screen.getByRole("radio", { name: /Legacy devnet/ }));
-  fireEvent.click(screen.getByRole("button", { name: /Review/ }));
-  await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledWith({ kind: "devnet", relay: DEVNET_RELAY }, null));
-  expect(calls).toEqual([]);
+test("no build offers the older devnet: the picker lists the three choices and nothing signs classically", () => {
+  render(<NetworkPicker confirmLabel="Review" onConfirm={vi.fn()} post={replay().post} />);
+  const choices = within(screen.getByRole("radiogroup", { name: "Select network" }));
+  expect(choices.getAllByRole("radio").map(choice => choice.textContent?.replace(/(Mainnet|Testnet|Custom).*/, "$1"))).toEqual(["Mainnet", "Testnet", "Custom"]);
+  expect(choices.queryByRole("radio", { name: /Legacy devnet/ })).toBeNull();
 });

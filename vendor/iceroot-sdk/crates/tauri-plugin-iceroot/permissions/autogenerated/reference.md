@@ -1,0 +1,1032 @@
+## Default Permission
+
+Every command of the SDK but one: recovery phrases, the vote library, the keystore and the ID chain's keys, links and transfers. Reading the recovery phrase out of a keystore, which only a backup screen needs, is
+`allow-keystore-decrypt`.
+
+#### This default permission set includes the following:
+
+- `allow-version`
+- `allow-profile-capabilities`
+- `allow-phrase-generate`
+- `allow-phrase-check`
+- `allow-vote-call`
+- `allow-keystore-encrypt`
+- `allow-keystore-inspect`
+- `allow-keystore-change-password`
+- `allow-keystore-reencrypt`
+- `allow-keystore-armor`
+- `allow-keystore-dearmor`
+- `allow-keystore-check-params`
+- `allow-keystore-is-weaker`
+- `allow-id-key-from-phrase`
+- `allow-id-key-unlock`
+- `allow-id-key-info`
+- `allow-id-key-release`
+- `allow-id-link-open`
+- `allow-id-link-close`
+- `allow-id-pending-nonce`
+- `allow-id-draft-transfer`
+- `allow-id-draft-sign`
+- `allow-id-draft-release`
+- `allow-id-signed-submit`
+- `allow-id-signed-release`
+- `allow-id-amount-parse`
+- `allow-id-amount-format`
+
+## Permission Table
+
+<table>
+<tr>
+<th>Identifier</th>
+<th>Description</th>
+</tr>
+
+
+<tr>
+<td>
+
+`iceroot:allow-id-amount-format`
+
+</td>
+<td>
+
+Enables the id_amount_format command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-amount-format`
+
+</td>
+<td>
+
+Denies the id_amount_format command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-amount-parse`
+
+</td>
+<td>
+
+Enables the id_amount_parse command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-amount-parse`
+
+</td>
+<td>
+
+Denies the id_amount_parse command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-release`
+
+</td>
+<td>
+
+Enables the id_draft_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-release`
+
+</td>
+<td>
+
+Denies the id_draft_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-sign`
+
+</td>
+<td>
+
+Enables the id_draft_sign command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-sign`
+
+</td>
+<td>
+
+Denies the id_draft_sign command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-transfer`
+
+</td>
+<td>
+
+Enables the id_draft_transfer command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-transfer`
+
+</td>
+<td>
+
+Denies the id_draft_transfer command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-key-from-phrase`
+
+</td>
+<td>
+
+Enables the id_key_from_phrase command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-key-from-phrase`
+
+</td>
+<td>
+
+Denies the id_key_from_phrase command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-key-info`
+
+</td>
+<td>
+
+Enables the id_key_info command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-key-info`
+
+</td>
+<td>
+
+Denies the id_key_info command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-key-release`
+
+</td>
+<td>
+
+Enables the id_key_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-key-release`
+
+</td>
+<td>
+
+Denies the id_key_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-key-unlock`
+
+</td>
+<td>
+
+Enables the id_key_unlock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-key-unlock`
+
+</td>
+<td>
+
+Denies the id_key_unlock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-link-close`
+
+</td>
+<td>
+
+Enables the id_link_close command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-link-close`
+
+</td>
+<td>
+
+Denies the id_link_close command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-link-open`
+
+</td>
+<td>
+
+Enables the id_link_open command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-link-open`
+
+</td>
+<td>
+
+Denies the id_link_open command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-pending-nonce`
+
+</td>
+<td>
+
+Enables the id_pending_nonce command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-pending-nonce`
+
+</td>
+<td>
+
+Denies the id_pending_nonce command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-signed-release`
+
+</td>
+<td>
+
+Enables the id_signed_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-signed-release`
+
+</td>
+<td>
+
+Denies the id_signed_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-signed-submit`
+
+</td>
+<td>
+
+Enables the id_signed_submit command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-signed-submit`
+
+</td>
+<td>
+
+Denies the id_signed_submit command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-keystore-armor`
+
+</td>
+<td>
+
+Enables the keystore_armor command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-keystore-armor`
+
+</td>
+<td>
+
+Denies the keystore_armor command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-keystore-change-password`
+
+</td>
+<td>
+
+Enables the keystore_change_password command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-keystore-change-password`
+
+</td>
+<td>
+
+Denies the keystore_change_password command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-keystore-check-params`
+
+</td>
+<td>
+
+Enables the keystore_check_params command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-keystore-check-params`
+
+</td>
+<td>
+
+Denies the keystore_check_params command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-keystore-dearmor`
+
+</td>
+<td>
+
+Enables the keystore_dearmor command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-keystore-dearmor`
+
+</td>
+<td>
+
+Denies the keystore_dearmor command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-keystore-decrypt`
+
+</td>
+<td>
+
+Enables the keystore_decrypt command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-keystore-decrypt`
+
+</td>
+<td>
+
+Denies the keystore_decrypt command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-keystore-encrypt`
+
+</td>
+<td>
+
+Enables the keystore_encrypt command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-keystore-encrypt`
+
+</td>
+<td>
+
+Denies the keystore_encrypt command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-keystore-inspect`
+
+</td>
+<td>
+
+Enables the keystore_inspect command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-keystore-inspect`
+
+</td>
+<td>
+
+Denies the keystore_inspect command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-keystore-is-weaker`
+
+</td>
+<td>
+
+Enables the keystore_is_weaker command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-keystore-is-weaker`
+
+</td>
+<td>
+
+Denies the keystore_is_weaker command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-keystore-reencrypt`
+
+</td>
+<td>
+
+Enables the keystore_reencrypt command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-keystore-reencrypt`
+
+</td>
+<td>
+
+Denies the keystore_reencrypt command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-phrase-check`
+
+</td>
+<td>
+
+Enables the phrase_check command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-phrase-check`
+
+</td>
+<td>
+
+Denies the phrase_check command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-phrase-generate`
+
+</td>
+<td>
+
+Enables the phrase_generate command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-phrase-generate`
+
+</td>
+<td>
+
+Denies the phrase_generate command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-profile-capabilities`
+
+</td>
+<td>
+
+Enables the profile_capabilities command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-profile-capabilities`
+
+</td>
+<td>
+
+Denies the profile_capabilities command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-version`
+
+</td>
+<td>
+
+Enables the version command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-version`
+
+</td>
+<td>
+
+Denies the version command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-vote-call`
+
+</td>
+<td>
+
+Enables the vote_call command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-vote-call`
+
+</td>
+<td>
+
+Denies the vote_call command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-export`
+
+</td>
+<td>
+
+Enables the wallet_export command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-export`
+
+</td>
+<td>
+
+Denies the wallet_export command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-lock`
+
+</td>
+<td>
+
+Enables the wallet_lock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-lock`
+
+</td>
+<td>
+
+Denies the wallet_lock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-phrase-discard`
+
+</td>
+<td>
+
+Enables the wallet_phrase_discard command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-phrase-discard`
+
+</td>
+<td>
+
+Denies the wallet_phrase_discard command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-phrase-new`
+
+</td>
+<td>
+
+Enables the wallet_phrase_new command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-phrase-new`
+
+</td>
+<td>
+
+Denies the wallet_phrase_new command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-phrase-words`
+
+</td>
+<td>
+
+Enables the wallet_phrase_words command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-phrase-words`
+
+</td>
+<td>
+
+Denies the wallet_phrase_words command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-restore`
+
+</td>
+<td>
+
+Enables the wallet_restore command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-restore`
+
+</td>
+<td>
+
+Denies the wallet_restore command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-reveal`
+
+</td>
+<td>
+
+Enables the wallet_reveal command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-reveal`
+
+</td>
+<td>
+
+Denies the wallet_reveal command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-seal-new`
+
+</td>
+<td>
+
+Enables the wallet_seal_new command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-seal-new`
+
+</td>
+<td>
+
+Denies the wallet_seal_new command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-seal-typed`
+
+</td>
+<td>
+
+Enables the wallet_seal_typed command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-seal-typed`
+
+</td>
+<td>
+
+Denies the wallet_seal_typed command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-wallet-unlock`
+
+</td>
+<td>
+
+Enables the wallet_unlock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-wallet-unlock`
+
+</td>
+<td>
+
+Denies the wallet_unlock command without any pre-configured scope.
+
+</td>
+</tr>
+</table>

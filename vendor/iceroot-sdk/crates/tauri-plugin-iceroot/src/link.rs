@@ -1,0 +1,354 @@
+//! The plugin's link to a profile's relay: the one place the plugin talks to a node.
+//!
+//! A link is opened for a profile, to the first relay the profile names and to no other address:
+//! the client is made with that relay alone, so a request for any other host is refused before it
+//! leaves, and it never follows a redirect. The relay is held to the profile's chain (its chain
+//! id and genesis hash, whichever the profile pins; a profile that pins neither pins by the first
+//! relay, and the link says what it found so the application can keep it). A relay of another
+//! chain is refused with `WrongChain`; nothing is read from it and nothing is sent.
+//!
+//! Everything a link sends is a read of the account's nonce and the next block's fees, and the
+//! submission of a transaction this plugin signed. No key, phrase or password is ever part of a
+//! request.
+
+use std::sync::Arc;
+
+use iceroot_sdk::Profile;
+use iceroot_sdk::api::v2::{Submission, Unchecked};
+use iceroot_sdk::api::{CheckedRelay, HttpClient, Relay, V2SendError};
+use iceroot_sdk::profile::Hrp;
+use iceroot_sdk_bindings::BindingError;
+use iceroot_sdk_bindings::id::chain::{FeeScheduleHandle, IdChainHandle};
+use iceroot_sdk_id::relay;
+use serde::Serialize;
+use serde_json::json;
+
+use crate::error::{Error, Result};
+use crate::state::{Iceroot, Page};
+
+/// The address prefix of an IceRoot profile, which it must name.
+pub(crate) fn hrp_of(profile: &Profile) -> Result<Hrp> {
+    profile
+        .chain()
+        .hrp
+        .ok_or_else(|| Error::argument("the profile names no address prefix"))
+}
+
+/// A checked relay with the chain it serves. Cheap to copy: the client is shared.
+#[derive(Clone)]
+pub(crate) struct Link {
+    client: Arc<HttpClient>,
+    checked: CheckedRelay,
+    pub(crate) chain: IdChainHandle,
+    pub(crate) hrp: Hrp,
+    pub(crate) network: String,
+    pub(crate) chain_id: String,
+    pub(crate) genesis_hash: String,
+    /// The chain id and genesis hash the profile pins (the holder's saved choice, not the relay's
+    /// word), when it pins both. A transaction is built only on a pinned chain, and its preview
+    /// names these values.
+    pub(crate) pin: Option<(u64, [u8; 32])>,
+}
+
+impl std::fmt::Debug for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Link")
+            .field("network", &self.network)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the page learns when a link is opened.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LinkInfo {
+    pub(crate) link: u64,
+    network: String,
+    chain_id: String,
+    genesis_hash: String,
+    hrp: &'static str,
+    /// The token as the SDK defines it (symbol and decimals): the relay's own statement is checked
+    /// against it, and the page writes amounts with this one.
+    token: TokenInfo,
+    /// Whether the profile already pinned the chain; when not, the application keeps `chain_id`
+    /// and `genesis_hash` with the profile so that a later change is refused.
+    pinned: bool,
+}
+
+/// The token of every IceRoot network, as the SDK defines it.
+#[derive(Debug, Serialize)]
+pub(crate) struct TokenInfo {
+    symbol: &'static str,
+    decimals: u8,
+}
+
+const ROOT_TOKEN: TokenInfo = TokenInfo {
+    symbol: iceroot_sdk_id::amount::ROOT_SYMBOL,
+    decimals: iceroot_sdk_id::amount::ROOT_DECIMALS,
+};
+
+/// The refusal for an answer the node gave: its code from the SDK's table, never its text as a
+/// decision.
+fn answer(error: V2SendError) -> Error {
+    match error {
+        V2SendError::Answer(error) => BindingError::from(error).into(),
+        other => BindingError::new(other.code(), "the relay did not answer").into(),
+    }
+}
+
+/// As [`answer`], for the submission of a transaction: a relay that gave no answer may still have
+/// received the transaction, and the message says what to do (send the same signed transaction
+/// again; the node admits a transaction once, so it can never be applied twice).
+fn submit_answer(error: V2SendError) -> Error {
+    match error {
+        V2SendError::Transport(error) => BindingError::new(
+            error.code(),
+            "the relay gave no answer: the transaction may not have been received; send the \
+             same signed transaction again, it cannot be applied twice",
+        )
+        .into(),
+        other => answer(other),
+    }
+}
+
+fn api_error(error: iceroot_sdk::api::ApiError) -> Error {
+    BindingError::new(error.code(), "the relay address is not usable").into()
+}
+
+/// Opens a link to the first relay of `profile`, checks it against the profile's chain and holds
+/// it for `page`.
+pub(crate) async fn open(state: &Iceroot, page: &Page, profile: &Profile) -> Result<LinkInfo> {
+    let hrp = hrp_of(profile)?;
+    let text = profile
+        .endpoints()
+        .relays
+        .first()
+        .ok_or_else(|| Error::argument("the profile names no relay"))?;
+    let relay = Relay::parse(text).map_err(api_error)?;
+    let client = Arc::new(HttpClient::new(vec![relay.clone()]).map_err(api_error)?);
+
+    let listed = client.network_list_v2(&relay).await.map_err(answer)?;
+    let name = listed
+        .network_identifiers
+        .first()
+        .ok_or_else(|| Error::coded("BadResponse", "the relay serves no network"))?
+        .network
+        .clone();
+    let pin = relay::pin_of_profile(profile).map_err(BindingError::from)?;
+    let pinned = profile
+        .chain()
+        .pinned_chain_id()
+        .map_err(BindingError::from)?
+        .is_some()
+        && profile
+            .chain()
+            .pinned_genesis_hash()
+            .map_err(BindingError::from)?
+            .is_some();
+    let unchecked = Unchecked::new(pin, &name).map_err(BindingError::from)?;
+    // The relay is held to the pin here: another chain's relay is `WrongChain`.
+    let checked = client
+        .connect_v2(&relay, &unchecked)
+        .await
+        .map_err(answer)?;
+    // The configuration is read again through the checked relay, held to what the first read
+    // found, and the chain is made from it.
+    let call = checked.api().configuration();
+    let configuration = client
+        .exchange_v2(&checked, call.request(), |response| call.decode(response))
+        .await
+        .map_err(answer)?;
+    // The relay's statement of its token is held to the SDK's ROOT: amounts are parsed and written
+    // with 18 decimals, so another symbol or scale would make every amount on screen wrong.
+    if configuration.token.symbol != ROOT_TOKEN.symbol
+        || configuration.token.decimals != u32::from(ROOT_TOKEN.decimals)
+    {
+        return Err(Error::coded(
+            "WrongToken",
+            "the relay's token is not ROOT with 18 decimals: nothing was read from it",
+        ));
+    }
+    let description = json!({
+        "name": configuration.network,
+        "chainId": configuration.chain_id,
+        "hrp": configuration.hrp,
+        "genesisHash": configuration.genesis_hash.to_hex(),
+        "epoch": configuration.epoch,
+        "token": {"symbol": ROOT_TOKEN.symbol, "decimals": ROOT_TOKEN.decimals},
+        "slip44": profile.coin_type(),
+    });
+    let chain = IdChainHandle::load(profile, &description.to_string())?;
+    relay::check_configuration(chain.chain(), &configuration).map_err(BindingError::from)?;
+    // What the profile pins, read from the profile itself.
+    let pin = match (
+        profile
+            .chain()
+            .pinned_chain_id()
+            .map_err(BindingError::from)?,
+        profile
+            .chain()
+            .pinned_genesis_hash()
+            .map_err(BindingError::from)?,
+    ) {
+        (Some(id), Some(genesis)) => Some((id, genesis)),
+        _ => None,
+    };
+    if let Some((id, genesis)) = pin
+        && (configuration.chain_id != id || configuration.genesis_hash.as_bytes() != &genesis)
+    {
+        return Err(Error::coded(
+            "WrongChain",
+            "the relay is not on the chain the profile pins",
+        ));
+    }
+
+    let link = Link {
+        client,
+        checked,
+        chain,
+        hrp,
+        network: configuration.network.clone(),
+        chain_id: configuration.chain_id.to_string(),
+        genesis_hash: configuration.genesis_hash.to_hex(),
+        pin,
+    };
+    let info = LinkInfo {
+        link: 0,
+        network: link.network.clone(),
+        chain_id: link.chain_id.clone(),
+        genesis_hash: link.genesis_hash.clone(),
+        hrp: hrp.as_str(),
+        token: ROOT_TOKEN,
+        pinned,
+    };
+    let number = state.add_link(page, link)?;
+    Ok(LinkInfo {
+        link: number,
+        ..info
+    })
+}
+
+impl Link {
+    /// The nonce of the account's next transaction: one above the highest nonce the relay has
+    /// for it, pending transactions in its pool included, so two sends in a row use two nonces.
+    pub(crate) async fn next_nonce(&self, address: &str) -> Result<u64> {
+        let call = self
+            .checked
+            .api()
+            .account_details(address, false)
+            .map_err(BindingError::from)?;
+        let details = self
+            .client
+            .exchange_v2(&self.checked, call.request(), |response| {
+                call.decode(response)
+            })
+            .await
+            .map_err(answer)?;
+        details
+            .next_nonce()
+            .ok_or_else(|| Error::coded("NonceExhausted", "the account has no nonce left"))
+    }
+
+    /// The fee schedule that judges the next block, from the relay's `networkFees`.
+    pub(crate) async fn next_block_fees(&self) -> Result<FeeScheduleHandle> {
+        let call = self.checked.api().fees(&[]).map_err(BindingError::from)?;
+        let fees = self
+            .client
+            .exchange_v2(&self.checked, call.request(), |response| {
+                call.decode(response)
+            })
+            .await
+            .map_err(answer)?;
+        let text = serde_json::to_string(&fees)
+            .map_err(|error| Error::argument(format!("the fees cannot be read: {error}")))?;
+        Ok(FeeScheduleHandle::from_next_block_fees(&text)?)
+    }
+
+    /// Reads the relay's configuration again and holds it to the chain this link was opened for
+    /// (chain id, genesis hash, prefix, network name, epoch, token) and to the profile's pin, so
+    /// that a relay that now answers as another chain, or as another token, is never handed a
+    /// transaction. `WrongChain` or `WrongToken`; nothing is sent.
+    pub(crate) async fn recheck(&self) -> Result<()> {
+        let call = self.checked.api().configuration();
+        let configuration = self
+            .client
+            .exchange_v2(&self.checked, call.request(), |response| {
+                call.decode(response)
+            })
+            .await
+            .map_err(answer)?;
+        if configuration.token.symbol != ROOT_TOKEN.symbol
+            || configuration.token.decimals != u32::from(ROOT_TOKEN.decimals)
+        {
+            return Err(Error::coded(
+                "WrongToken",
+                "the relay's token is not ROOT with 18 decimals: nothing was sent",
+            ));
+        }
+        relay::check_configuration(self.chain.chain(), &configuration)
+            .map_err(BindingError::from)?;
+        if let Some((id, genesis)) = self.pin
+            && (configuration.chain_id != id || configuration.genesis_hash.as_bytes() != &genesis)
+        {
+            return Err(Error::coded(
+                "WrongChain",
+                "the relay is not on the chain the profile pins: nothing was sent",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Sends one signed transaction to the relay. `Ok` means the node admitted it to its pool;
+    /// the second member says whether it was passed on to peers. Any other outcome is an error
+    /// and the transaction counts as not sent.
+    pub(crate) async fn submit(&self, bytes: &[u8], id: &str) -> Result<bool> {
+        let submission = Submission::signed(bytes).map_err(BindingError::from)?;
+        let call = self
+            .checked
+            .api()
+            .submit(&[submission])
+            .map_err(BindingError::from)?;
+        let answer = self
+            .client
+            .exchange_v2(&self.checked, call.request(), |response| {
+                call.decode(response)
+            })
+            .await
+            .map_err(submit_answer)?;
+        let ours = |list: &[iceroot_sdk::api::v2::TransactionIdentifier]| {
+            list.iter().any(|entry| entry.hash.to_hex() == id)
+        };
+        if !ours(&answer.accepted) {
+            // Valid but not admitted (the pool is full, say), or refused: not sent.
+            let excess = answer
+                .excess
+                .first()
+                .and_then(|entry| serde_json::to_value(entry.reason).ok())
+                .and_then(|value| value.as_str().map(str::to_owned));
+            // A refusal of the transaction's own: the node's stable code (`bad_nonce`,
+            // `fee_below_floor` and the like), bounded and escaped by the SDK's reader, never
+            // the node's text.
+            let refusal = answer
+                .invalid
+                .first()
+                .map(|entry| entry.refusal().code().to_owned());
+            let reason = excess
+                .clone()
+                .or_else(|| refusal.clone())
+                .unwrap_or_else(|| "refused".to_owned());
+            let details = match refusal {
+                Some(refusal) if excess.is_none() => {
+                    json!({ "reason": reason, "refusal": refusal })
+                }
+                _ => json!({ "reason": reason }),
+            };
+            return Err(BindingError::with_details(
+                "NotSent",
+                "the relay did not take the transaction: it was not sent",
+                details,
+            )
+            .into());
+        }
+        Ok(ours(&answer.broadcast))
+    }
+}

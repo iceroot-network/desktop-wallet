@@ -1,9 +1,9 @@
 // Read run against the first devnet: pick Custom, enter host:port, confirm the chain, follow a funded
 // account and see its balance, history, the newest blocks and the validators; a node of another
 // chain id is refused; the banners show. Needs E2E_RELAY and a funded address (see
-// scripts/e2e-devnet.sh). Sending waits for the post-quantum SDK and is not covered here.
+// scripts/e2e-devnet.sh). Sending is covered by devnet-send.e2e.ts (a mock native side) and src-tauri/tests/native_flow.rs.
 import { expect, test } from "@playwright/test";
-import { ALIAS_HOST, ask, checkNode, devnetFromEnv, finishProfileAndTrack, formatRoot, openPage, serveNode, startProfile } from "./devnet";
+import { ALIAS_HOST, ask, checkNode, devnetFromEnv, finishProfileAndTrack, formatRoot, openPage, serveNode, skipWalletWelcome, startProfile } from "./devnet";
 
 const net = devnetFromEnv();
 
@@ -46,7 +46,7 @@ test("a followed funded account shows balance, history, newest blocks and valida
   const units: string = balance.balances[0].value;
   expect(BigInt(units)).toBeGreaterThan(0n);
   await expect(page.getByText(`${formatRoot(units)} ROOT`).first()).toBeVisible();
-  await expect(page.getByText(/^Block \d+ · \d+ transactions? · by tice1/).first()).toBeVisible();
+  await expect(page.getByText(/^Block [\d,]+ · \d+ transactions? · by tice1/).first()).toBeVisible();
   await expect(page.getByText("Known to the chain")).toBeVisible();
 
   // Assets: the account's facts.
@@ -83,6 +83,7 @@ test("a node that now answers for another chain id is refused, with a plain sent
   await checkNode(page, net.relay, net.indexer);
   await page.getByRole("button", { name: "Review" }).click();
   await page.getByRole("button", { name: /^Create profile/ }).click();
+  await skipWalletWelcome(page);
   await expect(page.getByText("Development network. Its tokens have no value.").first()).toBeVisible();
   expect(first.length).toBeGreaterThan(0);
 
@@ -115,6 +116,7 @@ test("the banners show: development network, and an unencrypted remote address",
   // The banner stays on the pages once the profile is made.
   await page.getByRole("button", { name: "Review" }).click();
   await page.getByRole("button", { name: /^Create profile/ }).click();
+  await skipWalletWelcome(page);
   await expect(page.getByText("Development network. Its tokens have no value.").first()).toBeVisible();
   await expect(page.getByText("This connection is not encrypted").first()).toBeVisible();
   await expect(page.getByRole("button", { name: /choose network/ }).first()).toBeVisible();

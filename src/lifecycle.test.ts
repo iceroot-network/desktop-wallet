@@ -2,10 +2,11 @@ import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { Mnemonic, NetworkMismatch, NodeUnavailable, RateLimited, Timeout, connect, init, profiles, type Network, type Transport, type ValidatorInfo, type WatchEvent } from "@iceroot-network/sdk";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
 import { checkKeptSelections, connectProfile, followWallets, identityChecked, identitySettled, keepConnecting, keptSelectionWarnings, newestOnly, reconnectDelay, retriesConnect, startInactivityLock } from "./lifecycle";
-import { anyOpen, lockAll, lockCount, openNewWallet } from "./keys";
+import { anyOpen, lockAll, lockCount } from "./keys";
+import { holdKey } from "./test/openKey";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
 import { changedIdentity, defaultNetwork } from "./network";
-import { choose, keepSelection } from "./voteModes";
+import { choose, keepSelection } from "./test/keptSelection";
 import { loadWalletData, type WalletData } from "./walletData";
 import { RELAY, blockEvent, recordedAddresses, recordedNetwork, replayTransport, switchableNetwork } from "./test/replay";
 
@@ -678,7 +679,7 @@ test("releases every key after the inactivity period, or at once when the page g
   const page = new EventTarget();
   const onLocked = vi.fn();
   const lock = startInactivityLock(page, 1_000, onLocked);
-  openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  holdKey("wallet");
 
   vi.advanceTimersByTime(900);
   page.dispatchEvent(new Event("pointerdown"));
@@ -689,11 +690,11 @@ test("releases every key after the inactivity period, or at once when the page g
   expect(anyOpen()).toBe(false);
   expect(onLocked).toHaveBeenCalledTimes(1);
 
-  openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  holdKey("wallet");
   page.dispatchEvent(new Event("pagehide"));
   expect(anyOpen()).toBe(false);
 
-  openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  holdKey("wallet");
   lock.stop();
   expect(anyOpen()).toBe(false);
 });
@@ -703,7 +704,7 @@ test("tells the screens whether a key was open when the period ran out", () => {
   const page = new EventTarget();
   const onLocked = vi.fn();
   const lock = startInactivityLock(page, 1_000, onLocked);
-  openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  holdKey("wallet");
   vi.advanceTimersByTime(1_000);
   expect(onLocked).toHaveBeenLastCalledWith(true);
   expect(anyOpen()).toBe(false);
@@ -719,7 +720,7 @@ test.each([...LOCK_MINUTES])("with a %i-minute period, releases every key at tha
   vi.useFakeTimers();
   const onLocked = vi.fn();
   const lock = startInactivityLock(new EventTarget(), lockMs(minutes), onLocked);
-  openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  holdKey("wallet");
   vi.advanceTimersByTime(lockMs(minutes) - 1);
   expect(anyOpen()).toBe(true);
   expect(onLocked).not.toHaveBeenCalled();
@@ -734,7 +735,7 @@ test("a new period counts from the moment it is set, and setting it releases not
   const page = new EventTarget();
   const onLocked = vi.fn();
   const lock = startInactivityLock(page, lockMs(30), onLocked);
-  openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  holdKey("wallet");
   vi.advanceTimersByTime(10 * 60_000);
   // Shorter: the remaining twenty minutes of the old period no longer apply.
   const beforeShorter = lockCount();
@@ -748,7 +749,7 @@ test("a new period counts from the moment it is set, and setting it releases not
   expect(onLocked).toHaveBeenCalledTimes(1);
 
   // Longer: counted from the change, not from the last input.
-  openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  holdKey("wallet");
   page.dispatchEvent(new Event("pointerdown"));
   vi.advanceTimersByTime(lockMs(1) - 1_000);
   const beforeLonger = lockCount();
@@ -772,7 +773,7 @@ test("after a new period is set, each press starts that period again, not the on
   const page = new EventTarget();
   const onLocked = vi.fn();
   const lock = startInactivityLock(page, lockMs(5), onLocked);
-  openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  holdKey("wallet");
 
   // Shorter: a pointer press after the change counts one minute from the press.
   lock.restart(lockMs(1));
@@ -785,7 +786,7 @@ test("after a new period is set, each press starts that period again, not the on
   expect(onLocked).toHaveBeenCalledTimes(1);
 
   // Longer: a key press after the change waits the whole fifteen minutes from the press.
-  openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  holdKey("wallet");
   lock.restart(lockMs(15));
   vi.advanceTimersByTime(lockMs(1));
   page.dispatchEvent(new Event("keydown"));
