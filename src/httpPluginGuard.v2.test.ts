@@ -237,7 +237,7 @@ test("the browser run's mock of the native side may name Tauri's globals, no oth
 test("no source names the HTTP plugin, a plugin command or Tauri's globals", () => {
   const files = sourceFiles();
   // The sources were read: the app's entry, the transport, and files outside src/.
-  expect(files).toEqual(expect.arrayContaining(["src/main.tsx", "src/network.ts", "src/storage.ts", "src/design-system/verify.mjs", "scripts/devnet-test.mjs", "vite.config.ts", ".github/scripts/signing-status.mjs"]));
+  expect(files).toEqual(expect.arrayContaining(["src/main.tsx", "src/network.ts", "src/storage.ts", "src/design-system/verify.mjs", "scripts/heartwood-live.mjs", "vite.config.ts", ".github/scripts/signing-status.mjs"]));
   expect(files.filter(file => file.includes(".test.") || file.startsWith("src/test/") || file.split("/").some(segment => SKIPPED_DIRECTORIES.has(segment)))).toEqual([]);
   // Listed again for each file, apart from the walk: no directory above it, below the root, holds a `.git` entry.
   const holdsGit = (directory: string) => onDisk(directory).some(entry => entry.name === ".git");

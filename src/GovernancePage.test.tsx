@@ -3,7 +3,7 @@ import { afterEach, beforeAll, expect, test } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import type { Network, ValidatorStatus } from "@iceroot-network/sdk";
 import { WalletGovernance } from "./GovernancePage";
-import { formatShare } from "./vote";
+import { formatShare } from "./WalletPages";
 import { formatAmount, loadWalletData, safeText, uptime, type WalletData } from "./walletData";
 import type { WalletReference } from "./storage";
 import { recordedAddresses, recordedNetwork } from "./test/replay";

@@ -1,7 +1,6 @@
 // A transport for `connect` that answers from a recording instead of a node, so the unit tests run
 // the real SDK (its decoding of node answers, the rules, the drafts and their fees) without a
-// network. `devnet-answers.json` holds answers a local devnet gave during `npm run test:devnet --
-// --record src/test/devnet-answers.json` (see scripts/devnet-test.mjs).
+// network. `devnet-answers.json` holds answers a local devnet gave once and is replayed as it is.
 //
 // The same pattern works in any app: pass `transport` to `connect`. The browser and mobile wallets
 // can use this file in their own tests; a plain-JS project drops the types and loads the recording

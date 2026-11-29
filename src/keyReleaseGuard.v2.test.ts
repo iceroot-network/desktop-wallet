@@ -162,7 +162,7 @@ test("the root is read when it holds a .git file, as the root of a worktree does
 
 test("the scan reads the repository's source files, and no test file, test helper, installed package or other checkout", () => {
   const files = sourceFiles();
-  expect(files).toEqual(expect.arrayContaining(["src/keys.ts", "src/GovernancePage.tsx", "src/App.tsx", "src/design-system/verify.mjs", "scripts/devnet-test.mjs", "vite.config.ts", ".github/scripts/signing-status.mjs"]));
+  expect(files).toEqual(expect.arrayContaining(["src/keys.ts", "src/GovernancePage.tsx", "src/App.tsx", "src/design-system/verify.mjs", "scripts/heartwood-live.mjs", "vite.config.ts", ".github/scripts/signing-status.mjs"]));
   expect(files.length).toBeGreaterThanOrEqual(51);
   expect(files.filter(file => file.includes(".test.") || file.startsWith("src/test/") || file.split("/").some(segment => SKIPPED_DIRECTORIES.has(segment)))).toEqual([]);
   // Listed again for each file, apart from the walk: no directory above it, below the root, holds a `.git` entry.

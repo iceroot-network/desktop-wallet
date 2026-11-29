@@ -1793,15 +1793,14 @@ const PACKAGE_SCRIPTS = {
   build: "tsc -b && vite build",
   preview: "vite preview --host 127.0.0.1",
   tauri: "tauri",
-  test: "vitest run",
-  "test:devnet": "node scripts/devnet-test.mjs"
+  test: "vitest run"
 };
 /** The npm dependencies whose spec is exact, `X.Y.Z`: Tauri's API package and CLI and the HTTP and opener plugins. */
 const EXACT_NPM_DEPENDENCIES = ["@tauri-apps/api", "@tauri-apps/cli", "@tauri-apps/plugin-http", "@tauri-apps/plugin-opener"];
 
 /**
  * Refuses, in package.json: a key beside the eight listed here (`overrides` and `workspaces` change
- * which packages, and which `tauri` bin, are installed); scripts other than the six listed here,
+ * which packages, and which `tauri` bin, are installed); scripts other than the five listed here,
  * exactly (`npm run tauri` runs `pretauri` and `posttauri`, the `beforeBuildCommand` `npm run build`
  * runs `prebuild`, `build` itself runs in every release build and `tauri` is the CLI the workflow
  * runs, and `test` decides which tests run); a dependency spec other than a semver version, with `^`

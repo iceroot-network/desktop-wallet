@@ -138,7 +138,7 @@ test("the walk leaves out each directory below the root that holds a .git entry,
 
 test("the checks read the repository's sources, with the modules that keep preferences among them", () => {
   const files = Object.keys(sources);
-  expect(files).toEqual(expect.arrayContaining(["src/deviceSettings.ts", "src/storage.ts", "src/App.tsx", "src/autoLock.ts", "src/NoWallet.tsx", "vite.config.ts", "scripts/devnet-test.mjs"]));
+  expect(files).toEqual(expect.arrayContaining(["src/deviceSettings.ts", "src/storage.ts", "src/App.tsx", "src/autoLock.ts", "src/NoWallet.tsx", "vite.config.ts", "scripts/heartwood-live.mjs"]));
   expect(files.length).toBeGreaterThanOrEqual(58);
   expect(files.filter(file => file.includes(".test.") || file.startsWith("src/test/") || file.split("/").some(segment => SKIPPED_DIRECTORIES.has(segment)))).toEqual([]);
 });

@@ -5,7 +5,7 @@ import { checkKeptSelections, connectProfile, followWallets, identityChecked, id
 import { anyOpen, lockAll, lockCount, openNewWallet } from "./keys";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
 import { changedIdentity, defaultNetwork } from "./network";
-import { choose, keepSelection } from "./voteModes";
+import { choose, keepSelection } from "./test/keptSelection";
 import { loadWalletData, type WalletData } from "./walletData";
 import { RELAY, blockEvent, recordedAddresses, recordedNetwork, replayTransport, switchableNetwork } from "./test/replay";
 

@@ -12,7 +12,7 @@ import { anyOpen, lockAll, openNewWallet, subscribeLocks } from "./keys";
 import type { NetworkSetting } from "./network";
 import { formatAmount, loadWalletData } from "./walletData";
 import { markReminded } from "./NoWallet";
-import { choose, keepSelection } from "./voteModes";
+import { choose, keepSelection } from "./test/keptSelection";
 import { blockEvent, recordedAddresses, recordedNetwork, switchableNetwork } from "./test/replay";
 import { loadSheet, reachable, reaches } from "./test/stylesheets";
 
