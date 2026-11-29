@@ -83,10 +83,19 @@ export async function checkNode(page: Page, relay: string, indexer: string) {
   await page.getByRole("button", { name: "Check connection" }).click();
 }
 
+/**
+ * A build with post-quantum signing on offers "Add a wallet" right after a profile is made; the read run adds
+ * none (it follows an address), so it skips that page. A build without the flag shows no such page.
+ */
+export async function skipWalletWelcome(page: Page) {
+  await page.getByRole("button", { name: /^Skip for now/ }).click({ timeout: 3_000 }).catch(() => undefined);
+}
+
 /** Confirm the node, create the profile, and follow `address` through the Track a wallet flow. */
 export async function finishProfileAndTrack(page: Page, address: string) {
   await page.getByRole("button", { name: "Review" }).click();
   await page.getByRole("button", { name: /^Create profile/ }).click();
+  await skipWalletWelcome(page);
   await page.getByRole("button", { name: "Notifications", exact: true }).first().click();
   await page.getByRole("button", { name: /Track a wallet/ }).first().click();
   await page.getByRole("button", { name: /Continue/ }).click();

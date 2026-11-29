@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
-# Devnet read run of the desktop wallet in a headless browser: Custom network, chain confirmation,
-# balance, history, blocks and validators of a funded account, a refused chain id, the banners.
-# Sending waits for the post-quantum SDK and is not part of this run.
+# Devnet run of the desktop wallet in a headless browser, in two parts:
+#  - devnet-read: Custom network, chain confirmation, balance, history, blocks and validators of a funded
+#    account, a refused chain id, the banners (the node's own answers, no native side).
+#  - devnet-send: create, receive, send and restore through the screens with a MOCK of the app's native side
+#    (e2e/mockBridge.ts). That part proves the UI and the page's logic ONLY: the mock holds no key, signs
+#    nothing and never broadcasts. The build it runs against has VITE_PQ_SIGNING=1.
+# The native side (a real plugin, the real capability file, a valid transfer on the devnet) is proven by
+# src-tauri/tests/native_flow.rs; this script runs its live test too when E2E_NATIVE_PHRASE_FILE names the
+# public fixture phrase (with E2E_NATIVE_INDEX, its funded address index, default 2; the address that index must give is
+# read from E2E_WALLETS, or E2E_NATIVE_ADDRESS). That test SENDS one valid transfer.
 #
 #   scripts/e2e-devnet.sh RELAY [INDEXER]
 #
@@ -52,11 +59,23 @@ done
 
 # The browser driver lives in e2e/ with its own lock file; the app's package files are not touched.
 if [ ! -d e2e/node_modules/@playwright/test ]; then (cd e2e && npm ci --no-audit --no-fund) || exit 2; fi
-npm run build || exit 2
+VITE_PQ_SIGNING=1 npm run build || exit 2
 node_modules/.bin/tsc -p e2e/typecheck.json || exit 2
 
 export E2E_RELAY="$relay" E2E_INDEXER="$indexer"
 (cd e2e && npx playwright test "${@:3}")
 status=$?
 [ "$status" -eq 0 ] || status=1
+
+# The native live test, when asked for: the same flows through the real plugin commands, one valid transfer.
+if [ -n "${E2E_NATIVE_PHRASE_FILE:-}" ]; then
+  index="${E2E_NATIVE_INDEX:-2}"
+  # The funded address of that index of the genesis wallets (public), which the fixture phrase must give.
+  funded="${E2E_NATIVE_ADDRESS:-}"
+  if [ -z "$funded" ] && [ -n "${E2E_WALLETS:-}" ]; then funded="$(node -e 'const w=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(w.accounts[Number(process.argv[2])].address)' "$E2E_WALLETS" "$index")" || exit 2; fi
+  if [ -z "$funded" ]; then echo "e2e-devnet: set E2E_WALLETS or E2E_NATIVE_ADDRESS for the native test" >&2; exit 2; fi
+  (cd src-tauri && CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}" ICEROOT_RELAY="http://$relay/api" ICEROOT_INDEXER="http://$indexer/api" \
+    ICEROOT_FUNDED_PHRASE_FILE="$E2E_NATIVE_PHRASE_FILE" ICEROOT_FUNDED_INDEX="$index" ICEROOT_FUNDED_ADDRESS="$funded" \
+    cargo test --locked --test native_flow -- --include-ignored --nocapture) || status=1
+fi
 exit "$status"
