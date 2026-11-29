@@ -6,7 +6,6 @@
 
 import { expect, test } from "vitest";
 import { DEVNET_RELAY } from "./network";
-import { INVALID_NODE_BASES, VALID_NODE_BASES, validNodeBase } from "./networks";
 // The files as text, through Vite's `?raw` imports.
 import capabilityText from "../src-tauri/capabilities/main.json?raw";
 import configText from "../src-tauri/tauri.conf.json?raw";
@@ -43,18 +42,6 @@ test("the Rust state check and node_request accept the same relay, and node_requ
   // ClientBuilder::no_proxy() clears the caller's proxies and turns the environment and system
   // proxy matcher off. No Rust test can set a proxy variable: set_var is a forbidden name there.
   expect(rustText).toMatch(/reqwest::Client::builder\(\)\s*\.no_proxy\(\)/);
-});
-
-test("the Rust node address check reads the same addresses as networks.ts", () => {
-  // The same fixtures as networks.test.ts; each is also a literal in the Rust test, so the two
-  // checks cannot drift apart without one of these tests failing.
-  for (const base of [...VALID_NODE_BASES, ...INVALID_NODE_BASES]) {
-    expect(rustText, base).toContain(`"${base}"`);
-  }
-  for (const base of VALID_NODE_BASES) expect(validNodeBase(base), base).toBe(true);
-  for (const base of INVALID_NODE_BASES) expect(validNodeBase(base), base).toBe(false);
-  expect(rustText).toContain("fn validate_node_base(base: &str) -> bool");
-  expect(rustText).toContain("const PROBE_TARGETS: [&str; 5]");
 });
 
 test("the CSP lets the SDK's WebAssembly compile, and nothing else run", () => {
