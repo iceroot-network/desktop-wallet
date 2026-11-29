@@ -453,7 +453,7 @@ fn entries_json(entries: &[VoteEntry]) -> String {
     json.finish()
 }
 
-#[cfg(any(feature = "id", feature = "fixed-aux", test))]
+#[cfg(any(feature = "id", test))]
 pub(crate) fn snapshot_json(snapshot: &VoteSnapshot) -> String {
     let mut json = Json::new();
     json.open()
@@ -471,7 +471,7 @@ pub(crate) fn snapshot_json(snapshot: &VoteSnapshot) -> String {
     json.finish()
 }
 
-#[cfg(any(feature = "id", feature = "fixed-aux", test))]
+#[cfg(any(feature = "id", test))]
 fn write_record(json: &mut Json, record: &ValidatorRecord) {
     json.open()
         .field_str("name", &record.name)
@@ -783,85 +783,6 @@ fn write_shortfalls(json: &mut Json, shortfalls: &[Shortfall]) {
     json.close_list();
 }
 
-/// Test seam of the bindings only (feature `fixed-aux`, which the test build of the package turns
-/// on and the published build never does): the library's constants, which the wrapper's are tested
-/// against, and snapshots of relay data in the library's own relay form, for its devnet-shaped
-/// fixture.
-#[cfg(feature = "fixed-aux")]
-pub mod testing {
-    use super::*;
-    use iceroot_sdk::vote::{DEFAULT_PICKS, MAX_PICKS, MIN_PICKS, RelaySnapshot, Resignation};
-
-    /// The library's constants, in JSON: `{ modes, modeNames, libraryVersion, minPicks, maxPicks,
-    /// defaultPicks, iceroot, solarCompatible }`, the last two the vote rules presets. The wrapper's
-    /// constants are tested against them.
-    pub fn vote_library() -> String {
-        let mut json = Json::new();
-        json.open().key("modes").open_list();
-        for mode in Mode::ALL {
-            json.string(mode.id());
-        }
-        json.close_list().key("modeNames").open();
-        for mode in Mode::ALL {
-            json.field_str(mode.id(), mode.name());
-        }
-        json.close()
-            .field_str("libraryVersion", LIBRARY_VERSION)
-            .field_num("minPicks", MIN_PICKS)
-            .field_num("maxPicks", MAX_PICKS)
-            .field_num("defaultPicks", DEFAULT_PICKS)
-            .key("iceroot");
-        write_rules(&mut json, &VoteRules::ICEROOT);
-        json.key("solarCompatible");
-        write_rules(&mut json, &VoteRules::SOLAR_COMPATIBLE);
-        json.close();
-        json.finish()
-    }
-
-    /// A snapshot of relay data in the vote library's relay form, for the library's own devnet-shaped fixture. JSON `{ height, seats,
-    /// blockTimeSeconds, validators }`, each
-    /// validator `{ name, address, rank, resignation, voteWeight, voters, producedBlocks,
-    /// missedBlocks, registeredHeight, firstForgedHeight }`), marked `relay-approximate`.
-    pub fn vote_snapshot_from_relay(relay: &str) -> Result<String> {
-        Ok(snapshot_json(&VoteSnapshot::from_relay(relay_from_json(
-            relay,
-        )?)))
-    }
-
-    fn relay_from_json(json: &str) -> Read<RelaySnapshot> {
-        let relay = object_of(json, "the relay data")?;
-        let items = as_list(field(&relay, "validators")?, "validators")?;
-        let mut validators = Vec::with_capacity(items.len());
-        for item in items {
-            let validator = as_object(item, "a validator")?;
-            let resignation = match opt_field(validator, "resignation").map(Value::as_str) {
-                None => None,
-                Some(Some("temporary")) => Some(Resignation::Temporary),
-                Some(Some("permanent")) => Some(Resignation::Permanent),
-                Some(_) => return Err(Bad("resignation")),
-            };
-            validators.push(vote::RelayValidator {
-                name: text(validator, "name")?.to_owned(),
-                address: text(validator, "address")?.to_owned(),
-                rank: opt_int(validator, "rank")?,
-                resignation,
-                vote_weight: dec(validator, "voteWeight")?,
-                voters: int(validator, "voters")?,
-                produced_blocks: int(validator, "producedBlocks")?,
-                missed_blocks: opt_int(validator, "missedBlocks")?,
-                registered_height: opt_dec(validator, "registeredHeight")?,
-                first_forged_height: opt_dec(validator, "firstForgedHeight")?,
-            });
-        }
-        Ok(RelaySnapshot {
-            height: dec(&relay, "height")?,
-            seats: int(&relay, "seats")?,
-            block_time_seconds: int(&relay, "blockTimeSeconds")?,
-            validators,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -995,13 +916,5 @@ mod tests {
         );
         assert!(problems[0]["text"].is_string());
         assert!(vote_validate(&entries, &iceroot().to_string(), "nobody").is_err());
-    }
-
-    #[cfg(feature = "fixed-aux")]
-    #[test]
-    fn the_library_constants_cross_the_boundary() {
-        let library = value(&testing::vote_library());
-        assert_eq!(library["modeNames"]["maximum-rewards"], "Maximum Rewards");
-        assert_eq!(library["iceroot"], iceroot());
     }
 }

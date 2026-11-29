@@ -21,9 +21,6 @@ publish = false
 unsafe_code = "forbid"
 unused_must_use = "deny"
 missing_docs = "warn"
-# Features this copy leaves out (the classical proofs and the test seams): their code stays in
-# the sources, switched off, so the cfg names are declared here.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("legacy", "fixed-aux", "test-seams"))'] }
 
 # No panics on untrusted input. Tests may unwrap (clippy.toml).
 [workspace.lints.clippy]

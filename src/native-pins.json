@@ -307,7 +307,7 @@
     ".github/workflows/production.yml": "7c548bd96a3a9b15614a74791b6ca3cbfa2a3c91a68ab8817020f7f32970f3fe",
     "package-lock.json": "420da2a0525961e2549a14c037adbb569668ae93d959594db4dee37c65deb64a",
     "src-tauri/Cargo.lock": "cd70a0edabda29e59fc821502858b8db5def00fbc1329e67d59e2508a0c51599",
-    "src-tauri/tests/native_flow.rs": "0a0ae31b5e9fd13e685ea73c3a59e01f44b9e5d79bc57816decd8cf47fc2c706"
+    "src-tauri/tests/native_flow.rs": "48afe1bd12adca5b6a94d1547b5b98b0428191377c4a5b0172cfcae11cf8591e"
   },
   "rust": {
     "appSources": [
@@ -918,7 +918,7 @@
   },
   "vendored": {
     "root": "vendor/iceroot-sdk",
-    "files": 453,
-    "digest": "e63c5c88975f7908c46cd99252b4b3df3bc955bc5f98058fb5eda3a136f4fa01"
+    "files": 446,
+    "digest": "2296a386082f7240ec92ac0805e5d6ef36f1f59bc9f186d174bbcfca7ede8c59"
   }
 }

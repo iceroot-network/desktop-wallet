@@ -571,18 +571,6 @@
           "markdownDescription": "Denies the keystore_reencrypt command without any pre-configured scope."
         },
         {
-          "description": "Enables the ownership_call command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-ownership-call",
-          "markdownDescription": "Enables the ownership_call command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the ownership_call command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-ownership-call",
-          "markdownDescription": "Denies the ownership_call command without any pre-configured scope."
-        },
-        {
           "description": "Enables the phrase_check command without any pre-configured scope.",
           "type": "string",
           "const": "allow-phrase-check",
@@ -617,42 +605,6 @@
           "type": "string",
           "const": "deny-profile-capabilities",
           "markdownDescription": "Denies the profile_capabilities command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the proof_key_from_passphrase command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-proof-key-from-passphrase",
-          "markdownDescription": "Enables the proof_key_from_passphrase command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the proof_key_from_passphrase command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-proof-key-from-passphrase",
-          "markdownDescription": "Denies the proof_key_from_passphrase command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the proof_key_release command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-proof-key-release",
-          "markdownDescription": "Enables the proof_key_release command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the proof_key_release command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-proof-key-release",
-          "markdownDescription": "Denies the proof_key_release command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the proof_key_sign command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-proof-key-sign",
-          "markdownDescription": "Enables the proof_key_sign command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the proof_key_sign command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-proof-key-sign",
-          "markdownDescription": "Denies the proof_key_sign command without any pre-configured scope."
         },
         {
           "description": "Enables the version command without any pre-configured scope.",
@@ -799,16 +751,10 @@
           "markdownDescription": "Denies the wallet_unlock command without any pre-configured scope."
         },
         {
-          "description": "Every command of the SDK but one: recovery phrases, the vote library, the keystore, ownership\nproofs (in a build with the feature `legacy`) and the ID chain's keys, links and transfers. Reading the recovery phrase out of a keystore, which only a backup screen needs, is\n`allow-keystore-decrypt`.\n\n#### This default permission set includes:\n\n- `allow-version`\n- `allow-profile-capabilities`\n- `allow-phrase-generate`\n- `allow-phrase-check`\n- `allow-vote-call`\n- `allow-keystore-encrypt`\n- `allow-keystore-inspect`\n- `allow-keystore-change-password`\n- `allow-keystore-reencrypt`\n- `allow-keystore-armor`\n- `allow-keystore-dearmor`\n- `allow-keystore-check-params`\n- `allow-keystore-is-weaker`\n- `allow-ownership-call`\n- `allow-proof-key-from-passphrase`\n- `allow-proof-key-sign`\n- `allow-proof-key-release`\n- `allow-id-key-from-phrase`\n- `allow-id-key-unlock`\n- `allow-id-key-info`\n- `allow-id-key-release`\n- `allow-id-link-open`\n- `allow-id-link-close`\n- `allow-id-pending-nonce`\n- `allow-id-draft-transfer`\n- `allow-id-draft-sign`\n- `allow-id-draft-release`\n- `allow-id-signed-submit`\n- `allow-id-signed-release`\n- `allow-id-amount-parse`\n- `allow-id-amount-format`",
+          "description": "Every command of the SDK but one: recovery phrases, the vote library, the keystore and the ID chain's keys, links and transfers. Reading the recovery phrase out of a keystore, which only a backup screen needs, is\n`allow-keystore-decrypt`.\n\n#### This default permission set includes:\n\n- `allow-version`\n- `allow-profile-capabilities`\n- `allow-phrase-generate`\n- `allow-phrase-check`\n- `allow-vote-call`\n- `allow-keystore-encrypt`\n- `allow-keystore-inspect`\n- `allow-keystore-change-password`\n- `allow-keystore-reencrypt`\n- `allow-keystore-armor`\n- `allow-keystore-dearmor`\n- `allow-keystore-check-params`\n- `allow-keystore-is-weaker`\n- `allow-id-key-from-phrase`\n- `allow-id-key-unlock`\n- `allow-id-key-info`\n- `allow-id-key-release`\n- `allow-id-link-open`\n- `allow-id-link-close`\n- `allow-id-pending-nonce`\n- `allow-id-draft-transfer`\n- `allow-id-draft-sign`\n- `allow-id-draft-release`\n- `allow-id-signed-submit`\n- `allow-id-signed-release`\n- `allow-id-amount-parse`\n- `allow-id-amount-format`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Every command of the SDK but one: recovery phrases, the vote library, the keystore, ownership\nproofs (in a build with the feature `legacy`) and the ID chain's keys, links and transfers. Reading the recovery phrase out of a keystore, which only a backup screen needs, is\n`allow-keystore-decrypt`.\n\n#### This default permission set includes:\n\n- `allow-version`\n- `allow-profile-capabilities`\n- `allow-phrase-generate`\n- `allow-phrase-check`\n- `allow-vote-call`\n- `allow-keystore-encrypt`\n- `allow-keystore-inspect`\n- `allow-keystore-change-password`\n- `allow-keystore-reencrypt`\n- `allow-keystore-armor`\n- `allow-keystore-dearmor`\n- `allow-keystore-check-params`\n- `allow-keystore-is-weaker`\n- `allow-ownership-call`\n- `allow-proof-key-from-passphrase`\n- `allow-proof-key-sign`\n- `allow-proof-key-release`\n- `allow-id-key-from-phrase`\n- `allow-id-key-unlock`\n- `allow-id-key-info`\n- `allow-id-key-release`\n- `allow-id-link-open`\n- `allow-id-link-close`\n- `allow-id-pending-nonce`\n- `allow-id-draft-transfer`\n- `allow-id-draft-sign`\n- `allow-id-draft-release`\n- `allow-id-signed-submit`\n- `allow-id-signed-release`\n- `allow-id-amount-parse`\n- `allow-id-amount-format`"
-        },
-        {
-          "description": "The commands of the plugin's test build (the feature `test-seams`), for the SDK's own tests: ownership proofs with fixed auxiliary randomness, keystores with given salts and nonces under lowered bounds, and the constants of the vote library and the keystore. A build without the feature has none of these commands, so this permission allows nothing there. Never grant it in an application.\n",
-          "type": "string",
-          "const": "test-seams",
-          "markdownDescription": "The commands of the plugin's test build (the feature `test-seams`), for the SDK's own tests: ownership proofs with fixed auxiliary randomness, keystores with given salts and nonces under lowered bounds, and the constants of the vote library and the keystore. A build without the feature has none of these commands, so this permission allows nothing there. Never grant it in an application.\n"
+          "markdownDescription": "Every command of the SDK but one: recovery phrases, the vote library, the keystore and the ID chain's keys, links and transfers. Reading the recovery phrase out of a keystore, which only a backup screen needs, is\n`allow-keystore-decrypt`.\n\n#### This default permission set includes:\n\n- `allow-version`\n- `allow-profile-capabilities`\n- `allow-phrase-generate`\n- `allow-phrase-check`\n- `allow-vote-call`\n- `allow-keystore-encrypt`\n- `allow-keystore-inspect`\n- `allow-keystore-change-password`\n- `allow-keystore-reencrypt`\n- `allow-keystore-armor`\n- `allow-keystore-dearmor`\n- `allow-keystore-check-params`\n- `allow-keystore-is-weaker`\n- `allow-id-key-from-phrase`\n- `allow-id-key-unlock`\n- `allow-id-key-info`\n- `allow-id-key-release`\n- `allow-id-link-open`\n- `allow-id-link-close`\n- `allow-id-pending-nonce`\n- `allow-id-draft-transfer`\n- `allow-id-draft-sign`\n- `allow-id-draft-release`\n- `allow-id-signed-submit`\n- `allow-id-signed-release`\n- `allow-id-amount-parse`\n- `allow-id-amount-format`"
         }
       ]
     }

@@ -45,8 +45,6 @@ mod id;
 #[cfg(test)]
 mod id_commands_tests;
 mod link;
-#[cfg(feature = "test-seams")]
-mod seams;
 mod state;
 mod wallet;
 
@@ -63,8 +61,7 @@ pub use crate::codec::Secret;
 pub use crate::error::{Error, Result};
 pub use crate::state::Iceroot;
 
-/// The plugin's commands, with the legacy proofs' under the feature `legacy` and the test
-/// seams' in the test build.
+/// The plugin's commands.
 macro_rules! handler {
     ($($seam:path),* $(,)?) => {
         tauri::generate_handler![
@@ -82,14 +79,6 @@ macro_rules! handler {
             commands::keystore_dearmor,
             commands::keystore_check_params,
             commands::keystore_is_weaker,
-            #[cfg(feature = "legacy")]
-            commands::ownership_call,
-            #[cfg(feature = "legacy")]
-            commands::proof_key_from_passphrase,
-            #[cfg(feature = "legacy")]
-            commands::proof_key_sign,
-            #[cfg(feature = "legacy")]
-            commands::proof_key_release,
             commands::id_key_from_phrase,
             commands::id_key_unlock,
             commands::id_key_info,
@@ -133,19 +122,7 @@ pub fn init_with_source<R: Runtime>(source: impl ProfileSource) -> TauriPlugin<R
 
 fn plugin<R: Runtime>(source: Option<Box<dyn ProfileSource>>) -> TauriPlugin<R> {
     let builder = Builder::new("iceroot");
-    #[cfg(not(feature = "test-seams"))]
     let builder = builder.invoke_handler(handler!());
-    #[cfg(feature = "test-seams")]
-    let builder = builder.invoke_handler(handler!(
-        seams::seam_sha256,
-        seams::seam_proof_key_sign_with_aux,
-        seams::seam_vote_library,
-        seams::seam_vote_snapshot_from_relay,
-        seams::seam_keystore_constants,
-        seams::seam_keystore_encrypt_with_salt_and_nonce,
-        seams::seam_keystore_decrypt_with_bounds,
-        seams::seam_keystore_check_params_with_bounds,
-    ));
     builder
         .setup(move |app, _api| {
             app.manage(Iceroot::new(source));

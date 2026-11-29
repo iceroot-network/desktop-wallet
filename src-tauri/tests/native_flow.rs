@@ -80,6 +80,17 @@ fn bytes(text: &str) -> Value {
     json!(text.as_bytes())
 }
 
+/// The text of a secret the plugin answered with: an array of UTF-8 bytes, as the page's decoder
+/// (`revealed` in src/pqKeys.ts) reads it. A string answer is refused here.
+fn answered(value: &Value) -> String {
+    let array = value.as_array().expect("an array of bytes, not a string");
+    let raw: Vec<u8> = array
+        .iter()
+        .map(|byte| u8::try_from(byte.as_u64().expect("a byte")).expect("a byte"))
+        .collect();
+    String::from_utf8(raw).expect("UTF-8 text")
+}
+
 impl Wallet {
     /// One command of the plugin, as the page calls it. The error is the plugin's `{ code, message, ... }`.
     fn call(&self, command: &str, args: Value) -> Result<Value, Value> {
@@ -108,11 +119,7 @@ fn a_phrase_wallet_is_sealed_exported_wiped_and_restored_to_the_same_address() {
     let first = wallet(dir.path(), "http://127.0.0.1:1/api", None, None, None);
     // A new phrase is held natively: its words are shown once, and it is sealed by its number.
     let held = first.ok("wallet_phrase_new", json!({}));
-    let phrase = first
-        .ok("wallet_phrase_words", json!({ "phrase": held }))
-        .as_str()
-        .expect("words")
-        .to_owned();
+    let phrase = answered(&first.ok("wallet_phrase_words", json!({ "phrase": held })));
     assert_eq!(phrase.split(' ').count(), 24);
     let again = first
         .call("wallet_phrase_words", json!({ "phrase": held }))
@@ -172,7 +179,7 @@ fn a_phrase_wallet_is_sealed_exported_wiped_and_restored_to_the_same_address() {
     }
     // The words come back only behind the password and the saved address.
     let revealed = first.ok("wallet_reveal", json!({ "profile": PROFILE_ID, "keystore": text, "password": bytes(PASSWORD), "index": 0, "address": address }));
-    assert_eq!(revealed, json!(phrase));
+    assert_eq!(answered(&revealed), phrase);
     assert!(first.call("wallet_reveal", json!({ "profile": PROFILE_ID, "keystore": text, "password": bytes("not the password at all"), "index": 0, "address": address })).is_err());
 
     // The native lock answers with a new generation and leaves nothing open.

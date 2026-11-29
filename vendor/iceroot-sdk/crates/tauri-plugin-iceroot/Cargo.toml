@@ -16,7 +16,7 @@ default = []
 
 [dependencies]
 # The SDK's Rust core, and the boundary its bindings share: the plugin reads and writes the same
-# JSON as the WebAssembly module. The legacy module holds the ownership proofs.
+# JSON as the WebAssembly module.
 iceroot-sdk = { path = "../iceroot-sdk", features = ["serde", "keystore", "http"] }
 iceroot-sdk-bindings = { path = "../iceroot-sdk-bindings", default-features = false, features = ["id"] }
 # The chain's own crate, for the node client's pin and fee reads that the bindings leave to the host.
@@ -38,9 +38,6 @@ tauri = { version = "2.12", default-features = false, features = ["test"] }
 unsafe_code = "forbid"
 unused_must_use = "deny"
 missing_docs = "warn"
-# Features this copy leaves out (the classical proofs and the test seams): their code stays in
-# the sources, switched off, so the cfg names are declared here.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("legacy", "fixed-aux", "test-seams"))'] }
 
 # No panics on untrusted input. Tests may unwrap (clippy.toml).
 [lints.clippy]

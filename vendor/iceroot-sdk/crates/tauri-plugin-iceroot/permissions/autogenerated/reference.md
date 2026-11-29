@@ -1,7 +1,6 @@
 ## Default Permission
 
-Every command of the SDK but one: recovery phrases, the vote library, the keystore, ownership
-proofs (in a build with the feature `legacy`) and the ID chain's keys, links and transfers. Reading the recovery phrase out of a keystore, which only a backup screen needs, is
+Every command of the SDK but one: recovery phrases, the vote library, the keystore and the ID chain's keys, links and transfers. Reading the recovery phrase out of a keystore, which only a backup screen needs, is
 `allow-keystore-decrypt`.
 
 #### This default permission set includes the following:
@@ -19,10 +18,6 @@ proofs (in a build with the feature `legacy`) and the ID chain's keys, links and
 - `allow-keystore-dearmor`
 - `allow-keystore-check-params`
 - `allow-keystore-is-weaker`
-- `allow-ownership-call`
-- `allow-proof-key-from-passphrase`
-- `allow-proof-key-sign`
-- `allow-proof-key-release`
 - `allow-id-key-from-phrase`
 - `allow-id-key-unlock`
 - `allow-id-key-info`
@@ -648,32 +643,6 @@ Denies the keystore_reencrypt command without any pre-configured scope.
 <tr>
 <td>
 
-`iceroot:allow-ownership-call`
-
-</td>
-<td>
-
-Enables the ownership_call command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-ownership-call`
-
-</td>
-<td>
-
-Denies the ownership_call command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
 `iceroot:allow-phrase-check`
 
 </td>
@@ -745,84 +714,6 @@ Enables the profile_capabilities command without any pre-configured scope.
 <td>
 
 Denies the profile_capabilities command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:allow-proof-key-from-passphrase`
-
-</td>
-<td>
-
-Enables the proof_key_from_passphrase command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-proof-key-from-passphrase`
-
-</td>
-<td>
-
-Denies the proof_key_from_passphrase command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:allow-proof-key-release`
-
-</td>
-<td>
-
-Enables the proof_key_release command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-proof-key-release`
-
-</td>
-<td>
-
-Denies the proof_key_release command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:allow-proof-key-sign`
-
-</td>
-<td>
-
-Enables the proof_key_sign command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:deny-proof-key-sign`
-
-</td>
-<td>
-
-Denies the proof_key_sign command without any pre-configured scope.
 
 </td>
 </tr>
@@ -1135,20 +1026,6 @@ Enables the wallet_unlock command without any pre-configured scope.
 <td>
 
 Denies the wallet_unlock command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`iceroot:test-seams`
-
-</td>
-<td>
-
-The commands of the plugin's test build (the feature `test-seams`), for the SDK's own tests: ownership proofs with fixed auxiliary randomness, keystores with given salts and nonces under lowered bounds, and the constants of the vote library and the keystore. A build without the feature has none of these commands, so this permission allows nothing there. Never grant it in an application.
-
 
 </td>
 </tr>

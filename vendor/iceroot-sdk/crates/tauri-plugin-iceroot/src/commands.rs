@@ -10,8 +10,6 @@
 //! the application's async runtime keeps serving other calls.
 
 use iceroot_sdk::Profile;
-#[cfg(feature = "legacy")]
-use iceroot_sdk_bindings::legacy::{self, ProofKey};
 use iceroot_sdk_bindings::{keystore, phrase, profile as profiles, vote};
 use serde::Serialize;
 use tauri::{Runtime, State, Webview, command};
@@ -63,7 +61,7 @@ pub(crate) struct Version {
 pub(crate) async fn version() -> Result<Version> {
     Ok(Version {
         plugin: env!("CARGO_PKG_VERSION"),
-        test_seams: cfg!(feature = "test-seams"),
+        test_seams: false,
     })
 }
 
@@ -435,78 +433,6 @@ pub(crate) async fn id_amount_format(base_units: String) -> Result<String> {
     id::amount_format(&base_units)
 }
 
-// ---- ownership proofs -----------------------------------------------------------------------
-
-#[cfg(feature = "legacy")]
-/// One of the ownership proof functions, as the WebAssembly module's `ownershipCall`.
-#[command]
-pub(crate) async fn ownership_call(
-    operation: String,
-    first: String,
-    second: String,
-    now_ms: f64,
-) -> Result<String> {
-    Ok(legacy::ownership_call(&operation, &first, &second, now_ms)?)
-}
-
-#[cfg(feature = "legacy")]
-/// A Solar key the plugin holds, as the webview sees it.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProofKeyInfo {
-    key: u64,
-    address: String,
-    public_key: String,
-}
-
-#[cfg(feature = "legacy")]
-/// The Solar key of a passphrase, held by the plugin.
-#[command]
-pub(crate) async fn proof_key_from_passphrase<R: Runtime>(
-    webview: Webview<R>,
-    state: State<'_, Iceroot>,
-    passphrase: Secret,
-) -> Result<ProofKeyInfo> {
-    // The page the call came from is read first: a key made after the page went away is dropped.
-    let page = page_of(&state, &webview);
-    let mut passphrase = passphrase;
-    let key = ProofKey::from_passphrase(passphrase.bytes_mut())?;
-    let address = key.address()?;
-    let public_key = key.public_key()?;
-    Ok(ProofKeyInfo {
-        key: state.add_proof_key(&page, key)?,
-        address,
-        public_key,
-    })
-}
-
-#[cfg(feature = "legacy")]
-/// An ownership proof (JSON) signed with a Solar key the plugin holds.
-#[command]
-pub(crate) async fn proof_key_sign<R: Runtime>(
-    webview: Webview<R>,
-    state: State<'_, Iceroot>,
-    key: u64,
-    message: String,
-    now_ms: f64,
-) -> Result<String> {
-    state.with_proof_key(webview.label(), key, |key| {
-        Ok(key.sign_proof(&message, now_ms)?)
-    })
-}
-
-#[cfg(feature = "legacy")]
-/// Wipes a Solar key the plugin holds.
-#[command]
-pub(crate) async fn proof_key_release<R: Runtime>(
-    webview: Webview<R>,
-    state: State<'_, Iceroot>,
-    key: u64,
-) -> Result<()> {
-    state.release_proof_key(webview.label(), key);
-    Ok(())
-}
-
 // ---- the wallet: phrases and keystores under the wallet's own rules ----------------------------
 
 /// A new recovery phrase, held here under the number in the answer: its words are asked for once,
@@ -602,8 +528,16 @@ pub(crate) async fn wallet_reveal<R: Runtime>(
     index: u32,
     address: String,
 ) -> Result<SecretText> {
+    let page = page_of(&state, &webview);
     let profile = resolve(&state, &webview, &profile)?;
-    blocking(move || wallet::reveal(&profile, &keystore, password, index, &address)).await
+    let words =
+        blocking(move || wallet::reveal(&profile, &keystore, password, index, &address)).await?;
+    // A lock that ran while the keystore was opening leaves no words to hand over: they are
+    // dropped (and wiped) here.
+    if !state.is_current(&page) {
+        return Err(Error::key_released());
+    }
+    Ok(words)
 }
 
 /// The keystore (text) for another wallet to open, at the web preset.

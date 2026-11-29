@@ -96,11 +96,21 @@ test("the Rust sources of the app hold no classical proof, key or relay name, an
   const manifests = ["src-tauri/Cargo.toml", "vendor/iceroot-sdk/Cargo.toml", ...files("vendor/iceroot-sdk/crates", /^Cargo\.toml$/)];
   expect(manifests.length).toBeGreaterThan(8);
   for (const path of manifests) {
-    // The vendored workspace and the plugin only name the switched-off features to declare their cfg names (`unexpected_cfgs`); no feature table or dependency builds them.
-    const text = read(path).split("\n").filter(line => !line.trimStart().startsWith("#") && !line.includes("unexpected_cfgs")).join("\n");
+    // No feature table, dependency or cfg declaration names the classical features any more.
+    const text = read(path).split("\n").filter(line => !line.trimStart().startsWith("#")).join("\n");
     expect({ path, found: holds(text, MANIFEST_NAMES) }).toEqual({ path, found: [] });
   }
   expect(holds(read("src-tauri/Cargo.lock"), ["iceroot-sdk-legacy", "heartwood-classical"])).toEqual([]);
+});
+
+test("the vendored Rust sources hold no classical derivation or signing, no switched-off feature and no test seam", () => {
+  // The code is deleted from the tree, not only left unbuilt: no module, command or feature gate for it remains.
+  const rust = files("vendor/iceroot-sdk/crates", /\.rs$/);
+  expect(rust).toContain("vendor/iceroot-sdk/crates/tauri-plugin-iceroot/src/commands.rs");
+  expect(rust.filter(path => /\/(legacy|seams)\.rs$/.test(path))).toEqual([]);
+  const names = ["feature = \"legacy\"", "feature = \"fixed-aux\"", "feature = \"test-seams\"", "ProofKey", "proof_key", "ownership_call", "SolarKey", "from_passphrase"];
+  for (const path of rust.filter(path => !path.endsWith("_tests.rs") && !path.endsWith("/tests.rs"))) expect({ path, found: holds(read(path), names) }).toEqual({ path, found: [] });
+  expect(holds("#[cfg(feature = \"legacy\")] mod legacy; SolarKey::from_passphrase", names)).toEqual(["feature = \"legacy\"", "SolarKey", "from_passphrase"]);
 });
 
 test("the page imports nothing at run time from the SDK's main entry, which loads the WebAssembly module", () => {

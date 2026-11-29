@@ -13,7 +13,7 @@
 //! Rules for the whole crate:
 //!
 //! - Secret keys stay in the binding: a host receives public keys, addresses and signatures only,
-//!   and [`id::keys::IdKey::release`] and [`legacy::ProofKey::release`] wipe a key where it is held.
+//!   and [`id::keys::IdKey::release`] wipes a key where it is held.
 //!   Phrases and passwords given as bytes are overwritten with zeros whatever the outcome, and
 //!   owned copies of secrets are wiped when a call ends.
 //! - Untrusted input never causes a panic: every failure is a [`BindingError`].
@@ -27,9 +27,8 @@
 //! turns default features off links none of ML-DSA-65, the Bech32m addresses, the builders and the
 //! version 2 node client.
 //!
-//! The features `fixed-aux` and `keystore-testing` add the test seams of the bindings' test builds
-//! (fixed signing randomness, the keystore vectors' salts and nonces); no build that ships enables
-//! them.
+//! The feature `keystore-testing` adds the test seams of the bindings' test builds (the keystore
+//! vectors' salts and nonces); no build that ships enables it.
 
 pub mod api;
 pub mod digest;
@@ -38,8 +37,6 @@ pub mod error;
 pub mod id;
 pub mod json;
 pub mod keystore;
-#[cfg(feature = "legacy")]
-pub mod legacy;
 pub mod phrase;
 pub mod profile;
 pub mod vote;
