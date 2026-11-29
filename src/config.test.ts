@@ -90,10 +90,13 @@ test("the CSP lets the SDK's WebAssembly compile, and nothing else run", () => {
     expect(scripts).not.toContain("'unsafe-eval'");
     // Node requests leave from Rust through node_request, so the webview never reaches the relay.
     expect(sources(csp, "connect-src")).not.toContain(new URL(DEVNET_RELAY).origin);
-    // The plugin's commands use the IPC the app already has: the post-quantum keys need no new source,
-    // and no page can send a request to a node or to any host.
-    const connect = sources(csp, "connect-src").filter(source => !source.startsWith("http://127.0.0.1:5173") && source !== "ws://127.0.0.1:5173");
-    expect(connect).toEqual(["'self'", "ipc:", "http://ipc.localhost"]);
+    // The plugin's commands use the IPC the app already has: the post-quantum keys need no new source, and no
+    // page can send a request to a node or to any host. The list is exact: no prefix or pattern, so an added
+    // source, even one that starts like the dev server's address, fails here.
+    const dev = csp === app.security.devCsp ? ["http://127.0.0.1:5173", "ws://127.0.0.1:5173"] : [];
+    expect(sources(csp, "connect-src")).toEqual(["'self'", "ipc:", "http://ipc.localhost", ...dev]);
+    // The production policy holds no development address at all, in any directive.
+    if (csp === app.security.csp) expect(csp).not.toContain("127.0.0.1");
   }
 });
 
