@@ -268,7 +268,7 @@ fn validate_text(value: &str, max_chars: usize, allow_empty: bool, multiline: bo
 
 fn validate_public_key(key: &str) -> bool {
     !key.is_empty()
-        && key.len() % 2 == 0
+        && key.len().is_multiple_of(2)
         && key.len() <= MAX_PUBLIC_KEY_CHARS
         && key
             .bytes()
@@ -886,7 +886,7 @@ fn set_state_file_aside(dir: &Path, stamp: &str) -> Result<PathBuf, String> {
 
 /// The inverse of `hex_name`: an id that passes `validate_id`, or None.
 fn id_from_hex(text: &str) -> Option<String> {
-    if text.len() % 2 != 0 || !text.is_ascii() {
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
         return None;
     }
     let bytes: Option<Vec<u8>> = (0..text.len())
@@ -1261,6 +1261,9 @@ pub fn run() {
                 })
                 .build(),
         )
+        // The SDK's plugin: post-quantum keys, keystores and recovery phrases in native memory.
+        // The capability grants only the commands of src-tauri/capabilities/main.json.
+        .plugin(tauri_plugin_iceroot::init())
         // Answers Deny to every permission request the webview passes to the app-level
         // handler; which kinds reach it depends on the platform backend. A choice the
         // webview already stored applies without a request reaching this handler.

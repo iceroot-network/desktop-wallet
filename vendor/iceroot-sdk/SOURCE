@@ -1,0 +1,41 @@
+The IceRoot SDK's Tauri plugin, the SDK crates it needs and the node's key crates, copied so that
+this repository builds on its own (no path outside the repository, no git dependency).
+
+source: the SDK repository (sdk-rust), branch w2-plumbing, commit 32423ff
+        "Add the ID chain commands to the Tauri plugin: key handles, relay link, transfer draft with
+        preview, sign, submit"
+node crates: vendor/heartwood is the SDK's own mirror of the node's crypto, primitives and finality
+        crates (commit 9e99665d of branch fix-int, recorded in vendor/heartwood/SOURCE); its sources
+        are copied unchanged. The other twelve directories under vendor/ are the crates that decide
+        whether an ML-DSA-65 signature is valid, byte for byte as the SDK commits them.
+
+Copied: crates/{iceroot-keystore, iceroot-sdk, iceroot-sdk-api, iceroot-sdk-bindings,
+iceroot-sdk-core, iceroot-sdk-id, iceroot-vote, tauri-plugin-iceroot}, vendor/ (the twelve consensus
+crates, vendor/heartwood/packages/{crypto,primitives,finality}, the one spec file the crypto crate
+includes), the workspace manifest Cargo.toml (which the member crates inherit from), LICENSE, NOTICE.
+
+Left out: every Cargo.lock and .cargo_vcs_info.json (this repository's src-tauri/Cargo.lock locks the
+build), vendor/MANIFEST.sha256 (it lists those files), Cargo.toml.orig, .codecov.yml, .gitignore and
+.github files of the vendored crates, the tests/, examples/ and benches/ directories of every crate
+except vendor/heartwood's, vendor/heartwood's docs (but docs/spec/banned-words-v1.txt), the Go and C exports
+(iceroot-sdk-ffi), and the classical release's byte layer with the legacy proof package
+(iceroot-sdk-legacy, vendor/heartwood-classical): no account of the new network is classical, so no
+classical key format or signature is built into this app.
+
+Edits to the copied files (manifests only; no Rust source is changed):
+- Cargo.toml: the iceroot-sdk-legacy dependency line and the heartwood-classical comment removed; the
+  cfg names of the switched-off features declared (unexpected_cfgs check-cfg).
+- crates/iceroot-sdk-bindings/Cargo.toml: the `legacy` and `fixed-aux` features and the optional
+  iceroot-sdk-legacy dependency removed.
+- crates/tauri-plugin-iceroot/Cargo.toml: the `legacy` and `test-seams` features, its own [workspace]
+  table, [profile.release] and [patch.crates-io] removed (a build takes those from its root manifest:
+  src-tauri/Cargo.toml repeats the patch); the cfg names declared as above.
+The sources still hold the switched-off code behind `cfg(feature = "legacy")` and the like; no build of
+this repository enables those features, and the plugin's default permission set is not used (the
+capability names each permission).
+
+Check: from the SDK checkout at the commit above,
+  diff -r -x Cargo.lock -x .cargo_vcs_info.json -x tests -x examples -x benches <sdk>/crates/<crate> crates/<crate>
+shows only the manifest edits listed here; the same for vendor/<crate>. The digest of the whole tree is
+pinned in src/native-pins.json ("vendored"), so any change to it is a reviewed change of that file.
+Updating: copy again from a newer SDK commit, redo the edits above, update this file and the pin.

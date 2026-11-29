@@ -5,9 +5,9 @@ description = "IceRoot desktop wallet shell"
 authors = ["IceRoot"]
 edition = "2021"
 license = "Apache-2.0"
-# The oldest toolchain that builds the locked dependencies (this crate itself needs 1.82 for
-# `Option::is_none_or`). Raise it with them.
-rust-version = "1.90"
+# The oldest toolchain that builds the locked dependencies: the vendored SDK crates declare 1.98
+# (this crate itself needs 1.82 for `Option::is_none_or`). Raise it with them.
+rust-version = "1.98"
 
 [lib]
 name = "iceroot_wallet_lib"
@@ -24,3 +24,23 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "=2.12.4", features = [] }
 tempfile = "3"
+# The IceRoot SDK's Tauri plugin: post-quantum keys, the keystore and recovery phrases, held in
+# native memory. Vendored with the SDK crates it needs and the node's key crates (vendor/iceroot-sdk,
+# see its SOURCE file), so this repository builds on its own.
+tauri-plugin-iceroot = { path = "../vendor/iceroot-sdk/crates/tauri-plugin-iceroot" }
+
+# The crates that decide whether an ML-DSA-65 signature is valid, exactly as the node builds them.
+# A patch applies only in the root manifest of a build, so it is repeated here from the SDK's.
+[patch.crates-io]
+cmov = { path = "../vendor/iceroot-sdk/vendor/cmov-0.5.4" }
+cpufeatures = { path = "../vendor/iceroot-sdk/vendor/cpufeatures-0.3.1" }
+crypto-common = { path = "../vendor/iceroot-sdk/vendor/crypto-common-0.2.2" }
+ctutils = { path = "../vendor/iceroot-sdk/vendor/ctutils-0.4.7" }
+digest = { path = "../vendor/iceroot-sdk/vendor/digest-0.11.3" }
+hybrid-array = { path = "../vendor/iceroot-sdk/vendor/hybrid-array-0.4.15" }
+keccak = { path = "../vendor/iceroot-sdk/vendor/keccak-0.2.2" }
+ml-dsa = { path = "../vendor/iceroot-sdk/vendor/ml-dsa-0.1.1" }
+module-lattice = { path = "../vendor/iceroot-sdk/vendor/module-lattice-0.2.3" }
+shake = { path = "../vendor/iceroot-sdk/vendor/shake-0.1.0" }
+signature = { path = "../vendor/iceroot-sdk/vendor/signature-3.0.0" }
+sponge-cursor = { path = "../vendor/iceroot-sdk/vendor/sponge-cursor-0.1.0" }

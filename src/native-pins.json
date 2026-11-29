@@ -9,9 +9,9 @@
       "authors = [\"IceRoot\"]",
       "edition = \"2021\"",
       "license = \"Apache-2.0\"",
-      "# The oldest toolchain that builds the locked dependencies (this crate itself needs 1.82 for",
-      "# `Option::is_none_or`). Raise it with them.",
-      "rust-version = \"1.90\"",
+      "# The oldest toolchain that builds the locked dependencies: the vendored SDK crates declare 1.98",
+      "# (this crate itself needs 1.82 for `Option::is_none_or`). Raise it with them.",
+      "rust-version = \"1.98\"",
       "",
       "[lib]",
       "name = \"iceroot_wallet_lib\"",
@@ -28,6 +28,26 @@
       "serde_json = \"1\"",
       "tauri = { version = \"=2.12.4\", features = [] }",
       "tempfile = \"3\"",
+      "# The IceRoot SDK's Tauri plugin: post-quantum keys, the keystore and recovery phrases, held in",
+      "# native memory. Vendored with the SDK crates it needs and the node's key crates (vendor/iceroot-sdk,",
+      "# see its SOURCE file), so this repository builds on its own.",
+      "tauri-plugin-iceroot = { path = \"../vendor/iceroot-sdk/crates/tauri-plugin-iceroot\" }",
+      "",
+      "# The crates that decide whether an ML-DSA-65 signature is valid, exactly as the node builds them.",
+      "# A patch applies only in the root manifest of a build, so it is repeated here from the SDK's.",
+      "[patch.crates-io]",
+      "cmov = { path = \"../vendor/iceroot-sdk/vendor/cmov-0.5.4\" }",
+      "cpufeatures = { path = \"../vendor/iceroot-sdk/vendor/cpufeatures-0.3.1\" }",
+      "crypto-common = { path = \"../vendor/iceroot-sdk/vendor/crypto-common-0.2.2\" }",
+      "ctutils = { path = \"../vendor/iceroot-sdk/vendor/ctutils-0.4.7\" }",
+      "digest = { path = \"../vendor/iceroot-sdk/vendor/digest-0.11.3\" }",
+      "hybrid-array = { path = \"../vendor/iceroot-sdk/vendor/hybrid-array-0.4.15\" }",
+      "keccak = { path = \"../vendor/iceroot-sdk/vendor/keccak-0.2.2\" }",
+      "ml-dsa = { path = \"../vendor/iceroot-sdk/vendor/ml-dsa-0.1.1\" }",
+      "module-lattice = { path = \"../vendor/iceroot-sdk/vendor/module-lattice-0.2.3\" }",
+      "shake = { path = \"../vendor/iceroot-sdk/vendor/shake-0.1.0\" }",
+      "signature = { path = \"../vendor/iceroot-sdk/vendor/signature-3.0.0\" }",
+      "sponge-cursor = { path = \"../vendor/iceroot-sdk/vendor/sponge-cursor-0.1.0\" }",
       ""
     ],
     "src-tauri/build.rs": [
@@ -252,7 +272,18 @@
       ],
       "permissions": [
         "core:app:default",
-        "core:window:default"
+        "core:window:default",
+        "iceroot:allow-phrase-generate",
+        "iceroot:allow-phrase-check",
+        "iceroot:allow-keystore-encrypt",
+        "iceroot:allow-keystore-decrypt",
+        "iceroot:allow-keystore-inspect",
+        "iceroot:allow-keystore-reencrypt",
+        "iceroot:allow-keystore-armor",
+        "iceroot:allow-keystore-dearmor",
+        "iceroot:allow-id-key-from-phrase",
+        "iceroot:allow-id-key-unlock",
+        "iceroot:allow-id-key-release"
       ]
     }
   },
@@ -261,7 +292,7 @@
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
     ".github/workflows/production.yml": "80eff3d7e1b08c2d4abd6c50047ece640dbd4c291bc4d0a91d25ab2b6b5bf35f",
     "package-lock.json": "420da2a0525961e2549a14c037adbb569668ae93d959594db4dee37c65deb64a",
-    "src-tauri/Cargo.lock": "b0a0650c4368b4d5c85c8426ff08cf773cce875405e507a14c9deaf2f7e31332"
+    "src-tauri/Cargo.lock": "cd70a0edabda29e59fc821502858b8db5def00fbc1329e67d59e2508a0c51599"
   },
   "rust": {
     "appSources": [
@@ -290,6 +321,7 @@
       "                })",
       "                .build(),",
       "        )",
+      "        .plugin(tauri_plugin_iceroot::init())",
       "        .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)",
       "        .manage(PersistenceLock(Mutex::new(())))",
       "        .invoke_handler(tauri::generate_handler![",
@@ -313,6 +345,7 @@
       "tauri",
       "tauri_build",
       "tauri_plugin_http",
+      "tauri_plugin_iceroot",
       "tauri_plugin_opener"
     ],
     "pluginLiterals": [
@@ -456,6 +489,7 @@
         "serde_json",
         "tauri",
         "tauri-build",
+        "tauri-plugin-iceroot",
         "tempfile"
       ]
     },
@@ -478,6 +512,7 @@
       "tauri-build 2.7.3 641dd5fd297c99ab92717b0428cca5b9c6f960b2ac96ca131b3eebc9d70b8ddc",
       "tauri-codegen 2.7.3 a6585c5b536c00f039d12ce70a9755172d5423bbcfd3969863baa70314c3e02f",
       "tauri-macros 2.7.3 e2e83a0cfa1bae376e8fbbdc0b1692707aed50cd6072ce85cae4789af5d6c19f",
+      "tauri-plugin 2.7.2 67fb21a77e8f94e8beb3325e583102488659365af0a3948b7ea244c5b779c291",
       "tauri-runtime 2.12.2 7c55766d99cea69055904d1735b93c2049302b2e09effd462120deb5581d78e9",
       "tauri-runtime-wry 2.12.2 8d61892587aea2a85245bcaec98c6fe46268874c0a0deae5535fb71ca7b93eae",
       "tauri-utils 2.10.2 362ab21cd4cc713f2a02b1a9b5688198b1541cfb6907c4281e9190e0f0ef4aa3",
@@ -485,6 +520,247 @@
       "webview2-com 0.39.1 3f89fca7a704cee10dcb3654c1dbb8941d1783132f1917358af75bec37a7d7e6",
       "webview2-com-sys 0.39.1 b3a07132775117d6065853d9d1178157b8c90e228de47129d6bce2c7edebedfb",
       "wry 0.57.0 a819957a01b3119af85e638a38d242af76dbc87d130dca67bfd0441072e21ff0"
+    ],
+    "local": [
+      {
+        "name": "cmov",
+        "version": "0.5.4",
+        "dependencies": []
+      },
+      {
+        "name": "cpufeatures",
+        "version": "0.3.1",
+        "dependencies": [
+          "libc"
+        ]
+      },
+      {
+        "name": "crypto-common",
+        "version": "0.2.2",
+        "dependencies": [
+          "hybrid-array"
+        ]
+      },
+      {
+        "name": "ctutils",
+        "version": "0.4.7",
+        "dependencies": [
+          "cmov"
+        ]
+      },
+      {
+        "name": "digest",
+        "version": "0.11.3",
+        "dependencies": [
+          "block-buffer",
+          "const-oid",
+          "crypto-common",
+          "ctutils",
+          "zeroize"
+        ]
+      },
+      {
+        "name": "heartwood-crypto",
+        "version": "0.1.0",
+        "dependencies": [
+          "heartwood-primitives",
+          "indexmap",
+          "serde_json",
+          "thiserror",
+          "zeroize"
+        ]
+      },
+      {
+        "name": "heartwood-primitives",
+        "version": "0.1.0",
+        "dependencies": [
+          "aws-lc-rs",
+          "aws-lc-sys",
+          "cmov",
+          "cpufeatures",
+          "crypto-common",
+          "ctutils",
+          "digest",
+          "getrandom",
+          "hybrid-array",
+          "keccak",
+          "ml-dsa",
+          "module-lattice",
+          "sha2",
+          "shake",
+          "signature",
+          "sponge-cursor",
+          "thiserror",
+          "zeroize"
+        ]
+      },
+      {
+        "name": "hybrid-array",
+        "version": "0.4.15",
+        "dependencies": [
+          "ctutils",
+          "typenum",
+          "zeroize"
+        ]
+      },
+      {
+        "name": "iceroot-keystore",
+        "version": "0.1.0",
+        "dependencies": [
+          "argon2",
+          "base64ct",
+          "blake2",
+          "chacha20poly1305",
+          "cipher",
+          "getrandom",
+          "icu_normalizer",
+          "poly1305",
+          "serde_json",
+          "thiserror",
+          "zeroize"
+        ]
+      },
+      {
+        "name": "iceroot-sdk",
+        "version": "0.1.0",
+        "dependencies": [
+          "iceroot-keystore",
+          "iceroot-sdk-api",
+          "iceroot-sdk-core",
+          "iceroot-vote"
+        ]
+      },
+      {
+        "name": "iceroot-sdk-api",
+        "version": "0.1.0",
+        "dependencies": [
+          "reqwest",
+          "serde",
+          "serde_json",
+          "thiserror",
+          "tokio",
+          "webpki-root-certs"
+        ]
+      },
+      {
+        "name": "iceroot-sdk-bindings",
+        "version": "0.1.0",
+        "dependencies": [
+          "iceroot-sdk",
+          "iceroot-sdk-id",
+          "serde",
+          "serde_json",
+          "sha2",
+          "zeroize"
+        ]
+      },
+      {
+        "name": "iceroot-sdk-core",
+        "version": "0.1.0",
+        "dependencies": [
+          "getrandom",
+          "hmac",
+          "iceroot-sdk-api",
+          "icu_normalizer",
+          "pbkdf2",
+          "serde_json",
+          "sha2",
+          "thiserror",
+          "zeroize"
+        ]
+      },
+      {
+        "name": "iceroot-sdk-id",
+        "version": "0.1.0",
+        "dependencies": [
+          "getrandom",
+          "heartwood-crypto",
+          "heartwood-primitives",
+          "hmac",
+          "iceroot-sdk-api",
+          "iceroot-sdk-core",
+          "iceroot-vote",
+          "serde_json",
+          "sha2",
+          "thiserror",
+          "zeroize"
+        ]
+      },
+      {
+        "name": "iceroot-vote",
+        "version": "0.1.0",
+        "dependencies": [
+          "serde_json",
+          "sha2"
+        ]
+      },
+      {
+        "name": "keccak",
+        "version": "0.2.2",
+        "dependencies": [
+          "cfg-if",
+          "cpufeatures"
+        ]
+      },
+      {
+        "name": "ml-dsa",
+        "version": "0.1.1",
+        "dependencies": [
+          "crypto-common",
+          "ctutils",
+          "hybrid-array",
+          "module-lattice",
+          "pkcs8",
+          "shake",
+          "signature",
+          "zeroize"
+        ]
+      },
+      {
+        "name": "module-lattice",
+        "version": "0.2.3",
+        "dependencies": [
+          "ctutils",
+          "hybrid-array",
+          "num-traits",
+          "zeroize"
+        ]
+      },
+      {
+        "name": "shake",
+        "version": "0.1.0",
+        "dependencies": [
+          "digest",
+          "keccak",
+          "sponge-cursor"
+        ]
+      },
+      {
+        "name": "signature",
+        "version": "3.0.0",
+        "dependencies": [
+          "digest"
+        ]
+      },
+      {
+        "name": "sponge-cursor",
+        "version": "0.1.0",
+        "dependencies": []
+      },
+      {
+        "name": "tauri-plugin-iceroot",
+        "version": "0.1.0",
+        "dependencies": [
+          "iceroot-sdk",
+          "iceroot-sdk-bindings",
+          "iceroot-sdk-id",
+          "serde",
+          "serde_json",
+          "tauri",
+          "tauri-plugin",
+          "zeroize"
+        ]
+      }
     ]
   },
   "npmLock": {
@@ -610,5 +886,10 @@
       "src",
       "tauri.conf.json"
     ]
+  },
+  "vendored": {
+    "root": "vendor/iceroot-sdk",
+    "files": 439,
+    "digest": "f2d2de47040940adf7ef3119157fdf7821a5d52c2fe678e06102c0ff72769f5b"
   }
 }
