@@ -3,6 +3,8 @@ import type { Network, TxRecord, ValidatorInfo } from "@iceroot-network/sdk";
 import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
 import { notFinalText } from "./session";
+import { accountDetails, heartwoodOf, recordFinality } from "./heartwoodNetwork";
+import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { formatShare } from "./vote";
 import { formatAmount, historyOf, safeText, type WalletData, type WalletView } from "./walletData";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
@@ -75,15 +77,17 @@ export function WalletOverview(props: WalletPageProps & { onSend: () => void; on
   const held = props.heldIds;
   const wallets = props.data.wallets.map(wallet => ({ id: wallet.ref.id, name: wallet.ref.name, detail: held && !held.has(wallet.ref.id) ? "Tracked" : "Wallet" }));
   const scoped = props.data.wallets.find(wallet => wallet.ref.id === scopedWalletId(scope));
-  const counted = props.data.wallets.filter(wallet => !held || held.has(wallet.ref.id));
+  // A network the wallet only reads has no wallet it holds: every followed address counts.
+  const counted = props.data.wallets.filter(wallet => heartwoodOf(props.net) !== null || !held || held.has(wallet.ref.id));
   const total = counted.reduce((sum, wallet) => sum + wallet.balance, 0n);
   const amount = props.hideBalances ? hidden : scoped ? formatAmount(props.net, scoped.balance) : props.data.wallets.length ? formatAmount(props.net, total) : "No wallets yet";
   const pick = (next: WalletScope) => { setScope(next); const id = scopedWalletId(next); if (id) props.onSelectWallet(id); };
   return <div className="dashboard-view">
     <Unreadable data={props.data} />
-    <section className="portfolio-hero"><div className="portfolio-copy">{wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={pick} />}<span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span><h2>{amount}</h2><span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Tracked addresses are not counted." : ""}</span>{(!held || held.size > 0) && <div className="portfolio-actions"><button className="button button-primary" onClick={props.onSend}>Send</button><button className="button button-secondary" onClick={props.onReceive}>Receive</button></div>}</div><IceLandscape /></section>
+    <section className="portfolio-hero"><div className="portfolio-copy">{wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={pick} />}<span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span><h2>{amount}</h2><span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Tracked addresses are not counted." : ""}</span>{(!held || held.size > 0) && heartwoodOf(props.net) === null && <div className="portfolio-actions"><button className="button button-primary" onClick={props.onSend}>Send</button><button className="button button-secondary" onClick={props.onReceive}>Receive</button></div>}</div><IceLandscape /></section>
     <div className="overview-summary"><button onClick={props.onActivity}>View activity</button><button onClick={props.onGovernance}>Validators and your vote</button></div>
     <WalletAssets {...props} />
+    <NetworkStatusPanel net={props.net} height={props.data.height} />
     <WalletActivity {...props} compact />
   </div>;
 }
@@ -91,7 +95,22 @@ export function WalletOverview(props: WalletPageProps & { onSend: () => void; on
 export function WalletAssets(props: WalletPageProps) {
   const wallet = walletFor(props);
   // Today's devnet has one asset, ROOT; other assets arrive with the "assets" capability.
-  return <section className="panel"><div className="panel-head"><h2>Assets</h2><WalletSelect {...props} /></div><div className="asset-row"><strong>{props.net.token.symbol}</strong><span>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</span></div></section>;
+  return <section className="panel"><div className="panel-head"><h2>Assets</h2><WalletSelect {...props} /></div><div className="asset-row"><strong>{props.net.token.symbol}</strong><span>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</span></div>
+    <AccountFacts wallet={wallet} hidden={props.hideBalances === true} /></section>;
+}
+
+/** What the current API reports about an account besides its balance: nonces and how it is authenticated. */
+function AccountFacts({ wallet, hidden: concealed }: { wallet: WalletView | undefined; hidden: boolean }) {
+  const details = wallet ? accountDetails(wallet.info) : null;
+  if (!wallet || !details) return null;
+  return <dl className="tx-facts" aria-label="Account details">
+    <div><dt>Known to the chain</dt><dd>{details.exists ? "Yes" : "No, not seen yet"}</dd></div>
+    <div><dt>Nonce</dt><dd>{concealed ? hidden : String(details.nonce)}</dd></div>
+    {details.pendingNonce !== null && <div><dt>Nonce with waiting transactions</dt><dd>{concealed ? hidden : String(details.pendingNonce)}</dd></div>}
+    {details.authentication && <div><dt>Authentication</dt><dd>{safeText(details.authentication.state)}</dd></div>}
+    {details.everValidator !== null && <div><dt>Has been a validator</dt><dd>{details.everValidator ? "Yes" : "No"}</dd></div>}
+    <div><dt>Read at block</dt><dd>{details.height.toLocaleString("en")}</dd></div>
+  </dl>;
 }
 
 export function WalletReceive(props: WalletPageProps) {
@@ -106,6 +125,12 @@ export function WalletReceive(props: WalletPageProps) {
   // The address was checked against the connected network when the data was read. The wallet's
   // name is always shown, so a fallback from a tracked selection never reads as that address.
   return <section className="panel receive-card"><WalletSelect {...own} selectedWalletId={wallet?.ref.id ?? ""} /><h2>Receive {props.net.token.symbol}</h2>{wallet ? <><strong>{wallet.ref.name}</strong><code>{props.hideBalances ? hidden : wallet.ref.address}</code><button className="button button-secondary" onClick={() => { void navigator.clipboard.writeText(wallet.ref.address).then(() => setMessage("Address copied"), () => setMessage("Clipboard unavailable")); }}>Copy address</button></> : <p>Add a wallet first.</p>}<p role="status">{message}</p></section>;
+}
+
+/** The kind of a record as the summary words it: the current API's operation name, else the SDK's kind. */
+function recordKind(record: TxRecord): string {
+  const named = (record as unknown as { typeName?: string }).typeName;
+  return named ? safeText(named.toLowerCase().replaceAll("_", " ")) : record.details.kind;
 }
 
 const DIRECTION: Record<string, string> = { sent: "Sent", received: "Received", "to-self": "To yourself", other: "Other" };
@@ -135,7 +160,7 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
     {!error && !records && wallet && <p role="status">Reading the history…</p>}
     {records?.length === 0 && <p>No transactions {page === 1 ? "yet" : "on this page"}.</p>}
     {shown?.map(record => <details className="tx-detail" key={record.id}>
-      <summary>{record.details.kind} · {DIRECTION[record.direction ?? "other"]} · {record.block ? `confirmed in block ${record.block.height} · ${notFinalText(props.net)}` : "pending"}</summary>
+      <summary>{recordKind(record)} · {DIRECTION[record.direction ?? "other"]} · {record.block ? `confirmed in block ${record.block.height} · ${recordFinality(record) === null ? notFinalText(props.net) : recordFinality(record) ? "Final." : "Not final yet."}` : "pending"}</summary>
       <dl className="tx-facts">
         <div><dt>Transaction</dt><dd><code>{safeText(record.id)}</code></dd></div>
         <div><dt>Sender</dt><dd><code>{safeText(record.sender)}</code></dd></div>

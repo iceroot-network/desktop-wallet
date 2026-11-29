@@ -9,9 +9,11 @@
 //! directory. `save_keystore` checks both ids and the text form and never replaces a file. No
 //! phrase, password or key is written by these commands.
 //!
-//! `node_request` sends the SDK's node requests to the one devnet relay from Rust, so the webview's
-//! `connect-src` needs no node origin. The page names the method, the target below the relay, two
-//! headers and the body; the client takes no proxy and follows no redirect.
+//! `node_request` sends node requests from Rust, so the webview's `connect-src` needs no node
+//! origin. The page names the node's API address, the method, the target below it, two headers and
+//! the body; the address must be the legacy devnet relay, an endpoint of a saved profile, or the
+//! target must be one of the read-only probes the network picker uses before a profile exists. The
+//! client takes no proxy and follows no redirect.
 //!
 //! Elsewhere: the browser wallet keeps the same kind of metadata in its extension storage and its
 //! identity metadata next to the encrypted vault; the mobile wallet in its preferences, with the
@@ -30,7 +32,7 @@ use tauri::Manager;
 
 const STATE_FILE_NAME: &str = "app-state.json";
 const MAX_STATE_BYTES: u64 = 1_048_576;
-/// The only relay a profile may name, and the one `node_request` sends to (`DEVNET_RELAY` in
+/// The legacy devnet relay (older route set), which a saved profile may still name (`DEVNET_RELAY` in
 /// `src/network.ts`). A new relay is added in both places.
 const DEVNET_RELAY: &str = "http://127.0.0.1:6003/api";
 /// The largest address index of a derivation path: 2^31 - 1.
@@ -67,7 +69,11 @@ struct NetworkSetting {
     kind: String,
     relay: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    indexer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     nethash: Option<String>,
+    #[serde(default, rename = "chainId", skip_serializing_if = "Option::is_none")]
+    chain_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -297,19 +303,102 @@ fn validate_alert_rule(rule: &AlertRule) -> bool {
     }
 }
 
-/// The devnet setting with the allowed relay and, when pinned, a lowercase 64-digit network hash.
+/// Whether `base` is a node API address as the picker writes it: `http://` or `https://`, a host
+/// (a name, an IPv4 address or a bracketed IPv6 address), a port from 1 to 65535 and the path `/api`,
+/// in lower case, with no credentials, query or fragment. `src/networks.ts` (`checkEndpoint`) makes
+/// the same address from what the holder types.
+fn validate_node_base(base: &str) -> bool {
+    let Some(rest) = base
+        .strip_prefix("http://")
+        .or_else(|| base.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let Some(authority) = rest.strip_suffix("/api") else {
+        return false;
+    };
+    let Some(split) = authority.rfind(':') else {
+        return false;
+    };
+    let (host, port) = (&authority[..split], &authority[split + 1..]);
+    let port_ok = !port.is_empty()
+        && port.len() <= 5
+        && port.bytes().all(|byte| byte.is_ascii_digit())
+        && !port.starts_with('0')
+        && port
+            .parse::<u32>()
+            .is_ok_and(|number| (1..=65_535).contains(&number));
+    let host_ok = if let Some(inner) = host
+        .strip_prefix('[')
+        .and_then(|text| text.strip_suffix(']'))
+    {
+        (2..=45).contains(&inner.len())
+            && inner
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte) || byte == b':')
+    } else {
+        host.len() <= 253
+            && !host.is_empty()
+            && host.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label.bytes().all(|byte| {
+                        byte.is_ascii_digit() || byte.is_ascii_lowercase() || byte == b'-'
+                    })
+            })
+            && !host
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'.')
+            || is_ipv4(host)
+    };
+    port_ok && host_ok
+}
+
+fn is_ipv4(host: &str) -> bool {
+    let parts: Vec<&str> = host.split('.').collect();
+    parts.len() == 4
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.len() <= 3
+                && part.bytes().all(|byte| byte.is_ascii_digit())
+                && (*part == "0" || !part.starts_with('0'))
+                && part.parse::<u32>().is_ok_and(|number| number <= 255)
+        })
+}
+
+/// A network setting: the legacy devnet with its one relay, or a testnet or custom network with a
+/// relay and an optional indexer address. When pinned, the genesis hash is lowercase 64 digits and
+/// the chain id is decimal text for a number from 1 to 2^64 - 1.
 ///
-/// Desktop only: the relay must be `DEVNET_RELAY`, the one `node_request` sends to. A mobile wallet
-/// checks against its hosted HTTPS endpoint instead; keeping this local relay there would lock it
-/// to an address a phone cannot reach.
+/// Desktop only: `node_request` sends only to the legacy relay, to an address a saved profile
+/// names, or (probes) to the picker's read-only routes. A mobile wallet checks against its hosted
+/// HTTPS endpoint instead.
 fn validate_network(setting: &NetworkSetting) -> bool {
-    setting.kind == "devnet"
-        && setting.relay == DEVNET_RELAY
+    let kind_ok = match setting.kind.as_str() {
+        "devnet" => {
+            setting.relay == DEVNET_RELAY && setting.indexer.is_none() && setting.chain_id.is_none()
+        }
+        "testnet" | "custom" => {
+            validate_node_base(&setting.relay)
+                && setting.indexer.as_deref().is_none_or(validate_node_base)
+        }
+        _ => false,
+    };
+    kind_ok
         && setting.nethash.as_ref().is_none_or(|hash| {
             hash.len() == 64
                 && hash
                     .bytes()
                     .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+        && setting.chain_id.as_ref().is_none_or(|id| {
+            !id.is_empty()
+                && id.len() <= 20
+                && id.bytes().all(|byte| byte.is_ascii_digit())
+                && !id.starts_with('0')
+                && id.parse::<u64>().is_ok()
         })
 }
 
@@ -929,12 +1018,14 @@ const MAX_NODE_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// compares), so a request has ended, sent or not, before the SDK reports it failed.
 const NODE_REQUEST_SECONDS: u64 = 12;
 
-/// A node request as `nodeTransport` in `src/network.ts` sends it: the method, the target below the
-/// relay (a path and query), the request headers and the body. Read with `deny_unknown_fields`, so
-/// any other field, such as a proxy or another address, fails to deserialize.
+/// A node request as `nodeTransport` in `src/network.ts` and `nodePost` in `src/heartwood.ts` send
+/// it: the node's API address, the method, the target below it (a path and query), the request
+/// headers and the body. Read with `deny_unknown_fields`, so any other field, such as a proxy,
+/// fails to deserialize.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NodeRequest {
+    base: String,
     method: String,
     target: String,
     headers: Vec<(String, String)>,
@@ -1067,11 +1158,82 @@ async fn send_node_request(relay: &str, request: NodeRequest) -> Result<NodeAnsw
     })
 }
 
-/// Sends a node request of the SDK to the devnet relay (`nodeTransport` in `src/network.ts`) and
-/// returns the node's answer: `send_node_request` with `DEVNET_RELAY`.
+/// The routes the picker may read from an address that is not saved yet, to show the holder the
+/// chain before they confirm it. All are read-only POSTs of the node API.
+const PROBE_TARGETS: [&str; 5] = [
+    "/network/list",
+    "/network/configuration",
+    "/network/status",
+    "/indexer/status",
+    "/account/balance",
+];
+
+/// Whether `request` may go to `base`: `base` is a node API address of the right shape, and it is
+/// the legacy relay, an address of `saved` (a profile's relay or indexer), or the request is one of
+/// the `PROBE_TARGETS` as a POST.
+fn node_request_allowed(request: &NodeRequest, saved: &HashSet<String>) -> Result<(), String> {
+    if !validate_node_base(&request.base) {
+        return Err("The node request's address is not a node API address.".into());
+    }
+    let probe = request.method == "POST" && PROBE_TARGETS.contains(&request.target.as_str());
+    if request.base == DEVNET_RELAY || saved.contains(&request.base) || probe {
+        Ok(())
+    } else {
+        Err("The node request's address is not one a saved network names.".into())
+    }
+}
+
+/// The node addresses the saved profiles name.
+fn saved_node_bases(state: &AppState) -> HashSet<String> {
+    state
+        .user_profiles
+        .iter()
+        .flat_map(|profile| {
+            let network = &profile.network;
+            let mut bases = vec![network.relay.clone()];
+            if let Some(indexer) = &network.indexer {
+                bases.push(indexer.clone());
+            } else if let Some(derived) = derived_indexer(&network.relay) {
+                bases.push(derived);
+            }
+            bases
+        })
+        .collect()
+}
+
+/// The indexer address of a relay: the same host and the next port (`indexerFor` in
+/// `src/networks.ts`).
+fn derived_indexer(relay: &str) -> Option<String> {
+    let (scheme, rest) = relay.split_once("://")?;
+    let authority = rest.strip_suffix("/api")?;
+    let (host, port) = authority.rsplit_once(':')?;
+    let next = port
+        .parse::<u32>()
+        .ok()?
+        .checked_add(1)
+        .filter(|port| *port <= 65_535)?;
+    Some(format!("{scheme}://{host}:{next}/api"))
+}
+
+/// Sends a node request (`nodeTransport` in `src/network.ts`, `nodePost` in `src/heartwood.ts`) to
+/// the address it names and returns the node's answer: `send_node_request`, after
+/// `node_request_allowed`.
 #[tauri::command]
-async fn node_request(request: NodeRequest) -> Result<NodeAnswer, String> {
-    send_node_request(DEVNET_RELAY, request).await
+async fn node_request(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+    request: NodeRequest,
+) -> Result<NodeAnswer, String> {
+    let saved = {
+        let _guard = keystore_guard(&lock)?;
+        // A state file that does not open names no address: only probes and the legacy relay work.
+        read_state(&state_path(&app)?)
+            .map(|state| saved_node_bases(&state))
+            .unwrap_or_default()
+    };
+    node_request_allowed(&request, &saved)?;
+    let base = request.base.clone();
+    send_node_request(&base, request).await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1160,7 +1322,9 @@ mod tests {
         NetworkSetting {
             kind: "devnet".into(),
             relay: DEVNET_RELAY.into(),
+            indexer: None,
             nethash: nethash.map(String::from),
+            chain_id: None,
         }
     }
 
@@ -1929,6 +2093,7 @@ mod tests {
     /// A node request as the SDK sends one: `method` to `target`, accepting JSON.
     fn node_request_to(method: &str, target: &str, body: Option<&str>) -> NodeRequest {
         NodeRequest {
+            base: DEVNET_RELAY.into(),
             method: method.into(),
             target: target.into(),
             headers: vec![("Accept".into(), "application/json".into())],
@@ -2032,6 +2197,7 @@ mod tests {
     #[test]
     fn a_node_request_with_another_field_is_refused() {
         let base = serde_json::json!({
+            "base": DEVNET_RELAY,
             "method": "GET",
             "target": "/node/status",
             "headers": [["accept", "application/json"]]
@@ -2324,5 +2490,153 @@ mod tests {
         let orphans = find_orphan_keystores(root.path(), &HashSet::new()).unwrap();
         assert_eq!(orphans.len(), 1);
         assert_eq!(orphans[0].wallet_id, "w1");
+    }
+
+    #[test]
+    fn node_addresses_are_read_as_the_picker_writes_them() {
+        for base in [
+            "http://127.0.0.1:27669/api",
+            "http://127.0.0.1:27669/api",
+            "https://node.example.org:7669/api",
+            "http://localhost:6003/api",
+            "http://[::1]:7669/api",
+        ] {
+            assert!(validate_node_base(base), "{base}");
+        }
+        for base in [
+            "",
+            "127.0.0.1:27669/api",
+            "ftp://127.0.0.1:27669/api",
+            "http://127.0.0.1/api",
+            "http://127.0.0.1:0/api",
+            "http://127.0.0.1:65536/api",
+            "http://127.0.0.1:027669/api",
+            "http://127.0.0.1:27669",
+            "http://127.0.0.1:27669/api/",
+            "http://127.0.0.1:27669/api/x",
+            "http://user@127.0.0.1:27669/api",
+            "http://127.0.0.1:27669/api?x=1",
+            "http://Host.example:27669/api",
+            "http://1.2.3:27669/api",
+            "http://999:27669/api",
+            "http://-a.example:27669/api",
+            "http://a b:27669/api",
+        ] {
+            assert!(!validate_node_base(base), "{base}");
+        }
+    }
+
+    #[test]
+    fn a_node_request_goes_only_where_the_wallet_may_send() {
+        let saved: HashSet<String> = ["http://127.0.0.1:27669/api".to_string()].into();
+        let to = |base: &str, method: &str, target: &str| NodeRequest {
+            base: base.into(),
+            ..node_request_to(method, target, None)
+        };
+        // A saved address, the legacy relay and the picker's probes.
+        assert!(node_request_allowed(
+            &to("http://127.0.0.1:27669/api", "POST", "/account/balance"),
+            &saved
+        )
+        .is_ok());
+        assert!(node_request_allowed(&to(DEVNET_RELAY, "GET", "/node/status"), &saved).is_ok());
+        assert!(node_request_allowed(
+            &to(
+                "http://node.example.org:7669/api",
+                "POST",
+                "/network/configuration"
+            ),
+            &saved
+        )
+        .is_ok());
+        // An address no profile names takes no other route, and no GET.
+        for (method, target) in [
+            ("POST", "/transaction/submit"),
+            ("POST", "/validator/list"),
+            ("GET", "/network/status"),
+        ] {
+            assert!(
+                node_request_allowed(
+                    &to("http://node.example.org:7669/api", method, target),
+                    &saved
+                )
+                .is_err(),
+                "{method} {target}"
+            );
+        }
+        // A badly formed address is refused whatever the route.
+        assert!(node_request_allowed(
+            &to("http://node.example.org/api", "POST", "/network/status"),
+            &saved
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn saved_profiles_name_a_relay_and_its_indexer() {
+        let mut state = AppState::default();
+        let mut profile = user_profile("p1");
+        profile.network = NetworkSetting {
+            kind: "custom".into(),
+            relay: "http://127.0.0.1:27669/api".into(),
+            indexer: Some("http://127.0.0.1:28670/api".into()),
+            nethash: None,
+            chain_id: Some("27668".into()),
+        };
+        let mut second = user_profile("p2");
+        second.network = NetworkSetting {
+            kind: "custom".into(),
+            relay: "https://node.example.org:7669/api".into(),
+            indexer: None,
+            nethash: None,
+            chain_id: None,
+        };
+        state.user_profiles = vec![profile, second];
+        let bases = saved_node_bases(&state);
+        for base in [
+            "http://127.0.0.1:27669/api",
+            "http://127.0.0.1:28670/api",
+            "https://node.example.org:7669/api",
+            "https://node.example.org:7670/api",
+        ] {
+            assert!(bases.contains(base), "{base}");
+        }
+        assert_eq!(bases.len(), 4);
+    }
+
+    #[test]
+    fn network_settings_of_every_kind_are_checked() {
+        let custom = |relay: &str, chain_id: Option<&str>| NetworkSetting {
+            kind: "custom".into(),
+            relay: relay.into(),
+            indexer: None,
+            nethash: Some("ab".repeat(32)),
+            chain_id: chain_id.map(String::from),
+        };
+        assert!(validate_network(&custom(
+            "http://127.0.0.1:27669/api",
+            Some("27668")
+        )));
+        assert!(validate_network(&devnet(None)));
+        assert!(!validate_network(&custom(
+            "http://127.0.0.1:27669/api",
+            Some("0")
+        )));
+        assert!(!validate_network(&custom(
+            "http://127.0.0.1:27669/api",
+            Some("18446744073709551616")
+        )));
+        assert!(!validate_network(&custom(
+            "http://127.0.0.1:27669/api",
+            Some("27a")
+        )));
+        assert!(!validate_network(&custom("127.0.0.1:27669", None)));
+        // The legacy kind names its one relay and nothing else.
+        let mut legacy = devnet(None);
+        legacy.indexer = Some("http://127.0.0.1:28670/api".into());
+        assert!(!validate_network(&legacy));
+        let mut mainnet = devnet(None);
+        mainnet.kind = "mainnet".into();
+        assert!(!validate_network(&mainnet));
     }
 }

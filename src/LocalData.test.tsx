@@ -32,6 +32,8 @@ vi.mock("./voteModes", async original => ({ ...await original<typeof import("./v
 
 let net: Network;
 beforeEach(async () => {
+  // These tests sign on the legacy devnet, which only a build with the classical signing flag does.
+  vi.stubEnv("VITE_CLASSICAL_SIGNING", "1");
   // The daily reminder to add a wallet counts as shown, so only its own test sees it.
   markReminded();
   ({ net } = await recordedNetwork());
@@ -44,7 +46,7 @@ beforeEach(async () => {
   votes.readSnapshot.mockImplementation((await vi.importActual<typeof import("./voteModes")>("./voteModes")).readSnapshot);
 });
 // This file stores device preferences of its own, so it clears them after each test.
-afterEach(() => { cleanup(); vi.clearAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); persist.on = false; lockAll(); window.localStorage.clear(); });
+afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.clearAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); persist.on = false; lockAll(); window.localStorage.clear(); });
 
 /** A non-default value for every device preference, as a holder's choices leave them. */
 function storeEveryPreference() {

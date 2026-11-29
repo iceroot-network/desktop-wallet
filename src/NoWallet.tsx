@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
 import { readSetting, writeSetting } from "./deviceSettings";
+import { SIGNING_UNAVAILABLE_TEXT } from "./signing";
 import "./no-wallet.css";
 
 /** The copy of one page's card, and, where the page offers it, of tracking a wallet instead. */
@@ -16,7 +17,7 @@ export type NoWalletCopy = {
  * card that offers to create or import a wallet and, on pages that read one, to track a wallet
  * instead. What sits behind the blur is the real page, never sample data.
  */
-export function NoWalletOverlay({ name, copy, notice, onCreate, onImport, onTrack, children }: { name: string; copy: NoWalletCopy; notice?: string; onCreate: () => void; onImport: () => void; onTrack?: () => void; children: ReactNode }) {
+export function NoWalletOverlay({ name, copy, notice, canCreate = true, onCreate, onImport, onTrack, children }: { name: string; copy: NoWalletCopy; notice?: string; canCreate?: boolean; onCreate: () => void; onImport: () => void; onTrack?: () => void; children: ReactNode }) {
   const [tracking, setTracking] = useState(false);
   const track = onTrack && copy.track;
   // A step change moves the focus with it: to the tracking step's heading, and back to the button
@@ -41,7 +42,8 @@ export function NoWalletOverlay({ name, copy, notice, onCreate, onImport, onTrac
         <h2 id="no-wallet-heading" tabIndex={-1}>{copy.heading}</h2>
         <p>{copy.body}</p>
         {notice && <p className="no-wallet-note" role="status">{notice}</p>}
-        <div className="no-wallet-actions"><button type="button" className="button button-primary" onClick={onCreate}>Create a wallet</button><button type="button" className="button button-secondary" onClick={onImport}>Import your wallet</button></div>
+        {!canCreate && <p className="no-wallet-note" role="status">{SIGNING_UNAVAILABLE_TEXT}</p>}
+        <div className="no-wallet-actions"><button type="button" className="button button-primary" disabled={!canCreate} onClick={onCreate}>Create a wallet</button><button type="button" className="button button-secondary" disabled={!canCreate} onClick={onImport}>Import your wallet</button></div>
         {track && <button ref={trackButton} type="button" className="text-link no-wallet-track" onClick={() => setTracking(true)}>Track a wallet instead <ArrowRight size={14} /></button>}
       </Fragment>}
     </section>

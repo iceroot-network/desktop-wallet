@@ -12,7 +12,7 @@ import { DEVNET_RELAY, defaultNetwork, openNetwork } from "./network";
 import { replayTransport } from "./test/replay";
 
 /** A node request as the command takes it, and its answer as the command returns it. */
-type NodeRequest = { method: string; target: string; headers: [string, string][]; body: string | null };
+type NodeRequest = { base: string; method: string; target: string; headers: [string, string][]; body: string | null };
 type NodeAnswer = { status: number; headers: [string, string][]; body: number[] };
 
 const mocks = vi.hoisted(() => ({
@@ -66,7 +66,8 @@ test("connects through the node_request command, which receives the method, the 
     expect(command).toBe("node_request");
     expect(Object.keys(args as object)).toEqual(["request"]);
     const request = (args as { request: NodeRequest }).request;
-    expect(Object.keys(request)).toEqual(["method", "target", "headers", "body"]);
+    expect(Object.keys(request)).toEqual(["base", "method", "target", "headers", "body"]);
+    expect(request.base).toBe(DEVNET_RELAY);
     expect(request.method).toBe("GET");
     expect(request.target.startsWith("/")).toBe(true);
     expect(request.headers.map(([name]) => name).filter(name => !["accept", "content-type"].includes(name))).toEqual([]);
@@ -99,8 +100,8 @@ test("refuses another request option, a URL outside the relay or a body that is 
   await transport(url, request);
   await transport(`${DEVNET_RELAY}/transactions`, Object.assign({}, request, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }));
   expect(mocks.invoke.mock.calls.map(([, args]) => (args as { request: NodeRequest }).request)).toEqual([
-    { method: "GET", target: "/node/status", headers: [["accept", "application/json"]], body: null },
-    { method: "POST", target: "/transactions", headers: [["content-type", "application/json"]], body: "{}" },
+    { base: DEVNET_RELAY, method: "GET", target: "/node/status", headers: [["accept", "application/json"]], body: null },
+    { base: DEVNET_RELAY, method: "POST", target: "/transactions", headers: [["content-type", "application/json"]], body: "{}" },
   ]);
 });
 

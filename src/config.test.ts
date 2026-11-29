@@ -36,7 +36,9 @@ test("the capability grants the window and the app, and nothing of the SDK's nat
 
 test("the Rust state check and node_request accept the same relay, and node_request's client takes no proxy", () => {
   expect(rustText).toContain(`const DEVNET_RELAY: &str = "${DEVNET_RELAY}";`);
-  expect(rustText).toContain("send_node_request(DEVNET_RELAY, request)");
+  // node_request sends to the address the request names, after the check of where it may go.
+  expect(rustText).toContain("node_request_allowed(&request, &saved)?;");
+  expect(rustText).toContain("send_node_request(&base, request).await");
   // ClientBuilder::no_proxy() clears the caller's proxies and turns the environment and system
   // proxy matcher off. No Rust test can set a proxy variable: set_var is a forbidden name there.
   expect(rustText).toMatch(/reqwest::Client::builder\(\)\s*\.no_proxy\(\)/);

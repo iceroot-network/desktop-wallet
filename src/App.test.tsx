@@ -34,6 +34,8 @@ vi.mock("./voteModes", async original => ({ ...await original<typeof import("./v
 
 let net: Network;
 beforeEach(async () => {
+  // These tests sign on the legacy devnet, which only a build with the classical signing flag does.
+  vi.stubEnv("VITE_CLASSICAL_SIGNING", "1");
   // The daily reminder to add a wallet counts as shown, so only its own test sees it.
   markReminded();
   ({ net } = await recordedNetwork());
@@ -45,7 +47,7 @@ beforeEach(async () => {
   stores.load.mockResolvedValue(null);
   votes.readSnapshot.mockImplementation((await vi.importActual<typeof import("./voteModes")>("./voteModes")).readSnapshot);
 });
-afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); persist.on = false; });
+afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.clearAllMocks(); vi.unstubAllGlobals(); persist.on = false; });
 
 test("shows only the load error when the local wallet data is refused", async () => {
   mocks.load.mockRejectedValue(new Error("Invalid wallet reference. Existing data was not changed."));
@@ -2780,6 +2782,8 @@ async function createProfile(name: string) {
   fireEvent.click(await screen.findByRole("button", { name: /Create profile/ }));
   fireEvent.change(await screen.findByLabelText(/^Profile name/), { target: { value: name } });
   for (const label of [/^Continue/, /^Continue/, /^Review/, /^Create profile/]) {
+    // The network step: this build has classical signing on, so the picker offers the legacy devnet.
+    if (label.source === "^Review") fireEvent.click(await screen.findByRole("radio", { name: /Legacy devnet/ }));
     const button = await vi.waitFor(() => { const found = live(label); expect(found).toBeTruthy(); return found; });
     fireEvent.click(button);
   }
