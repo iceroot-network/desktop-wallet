@@ -45,7 +45,7 @@ body='{"network_identifier":{"blockchain":"iceroot","network":"devnet"}}'
 for node in "$relay/api/network/status" "$indexer/api/indexer/status"; do
   code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' -X POST "http://$node" -H 'content-type: application/json' -d "$body")"
   if [ "$code" != "200" ]; then
-    echo "e2e-devnet: http://$node answered $code; is the devnet up?" >&2
+    echo "e2e-devnet: http://$node answered $code; is the devnet up? (the indexer is read at the relay port plus one unless INDEXER is given)" >&2
     exit 2
   fi
 done
