@@ -305,7 +305,7 @@
   "sha256": {
     ".github/scripts/README.md": "0bd8fad52b7d7a44c799b2b4cddb3a14a1880ac92e59c84f745f8a1d9d2edd6f",
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
-    ".github/workflows/production.yml": "80eff3d7e1b08c2d4abd6c50047ece640dbd4c291bc4d0a91d25ab2b6b5bf35f",
+    ".github/workflows/production.yml": "7c548bd96a3a9b15614a74791b6ca3cbfa2a3c91a68ab8817020f7f32970f3fe",
     "package-lock.json": "420da2a0525961e2549a14c037adbb569668ae93d959594db4dee37c65deb64a",
     "src-tauri/Cargo.lock": "cd70a0edabda29e59fc821502858b8db5def00fbc1329e67d59e2508a0c51599",
     "src-tauri/tests/native_flow.rs": "0a0ae31b5e9fd13e685ea73c3a59e01f44b9e5d79bc57816decd8cf47fc2c706"
