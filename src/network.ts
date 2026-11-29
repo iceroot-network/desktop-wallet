@@ -4,8 +4,13 @@
 // returns: balances, history, validators, the rules and fees of the next block, and the drafts.
 // Nothing about the network is a constant in this app; the relay URL is the only setting.
 //
-// Desktop only: the app's `node_request` command as transport (src-tauri/src/lib.rs), and the one
-// local relay `DEVNET_RELAY`. The rest is portable.
+// Two kinds of network. The legacy devnet (`kind: "devnet"`, `DEVNET_RELAY`) speaks the older route
+// set through SDK 0.1.0. The networks the picker offers (`networks.ts`: testnet and custom) speak the
+// current API through `heartwoodNetwork.ts`; they are read-only until the post-quantum SDK lands
+// (`signing.ts`).
+//
+// Desktop only: the app's `node_request` command as transport (src-tauri/src/lib.rs). The rest is
+// portable.
 //
 // What the SDK refuses of a relay, in every wallet: an answer larger than 8 MiB, a Retry-After
 // of more than a minute (the SDK asks the next relay instead), a relay of the profile that serves
@@ -25,24 +30,30 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { init, connect, profiles, IceRootError, type Network, type ProfileSource } from "@iceroot-network/sdk";
+import { openHeartwood } from "./heartwoodNetwork";
+import { ChainError } from "./heartwood";
 
 /**
- * The network a profile connects to, as the profile stores it. Only a devnet exists in SDK 0.1.0;
- * testnet and mainnet get profiles of their own once their geneses exist.
+ * The network a profile connects to, as the profile stores it.
+ *
+ * `devnet`: the legacy devnet of the older route set, with its one relay. `testnet` and `custom`:
+ * a node of the current API by its relay address (`http://host:port/api`) and, when it is not the
+ * relay's next port, its indexer address. `nethash` (the genesis hash) and `chainId` (decimal text)
+ * are the chain identity pinned on first contact; absent until then. Public, not secrets.
  */
-export type NetworkSetting = {
-  readonly kind: "devnet";
-  /** The node's API origin plus the base path `/api`. */
-  readonly relay: string;
-  /** The chain identity pinned on first contact; absent until then. Public, not a secret. */
-  readonly nethash?: string;
-};
+export type NetworkSetting =
+  | { readonly kind: "devnet"; readonly relay: string; readonly nethash?: string }
+  | { readonly kind: "testnet" | "custom"; readonly relay: string; readonly indexer?: string; readonly nethash?: string; readonly chainId?: string };
+
+/** Whether `setting` is the legacy devnet, which SDK 0.1.0 reads. */
+export function isLegacyNetwork(setting: NetworkSetting): setting is Extract<NetworkSetting, { kind: "devnet" }> {
+  return setting.kind === "devnet";
+}
 
 /**
- * The local devnet relay. Desktop only: `node_request` in `src-tauri/src/lib.rs` sends node requests
- * only to this relay, and `storage.ts` and lib.rs's state check accept only it, so a new relay is
- * added here and in lib.rs (`config.test.ts` checks that they agree). The mobile wallet names its
- * hosted HTTPS endpoint instead.
+ * The legacy devnet relay. Desktop only: lib.rs accepts it for a `devnet` profile and `node_request`
+ * always sends to it (`config.test.ts` checks that they agree). The mobile wallet names its hosted
+ * HTTPS endpoint instead.
  */
 export const DEVNET_RELAY = "http://127.0.0.1:6003/api";
 
@@ -76,7 +87,7 @@ const NODE_REQUEST_OPTIONS: readonly string[] = ["method", "headers", "body", "s
 const NO_BODY_STATUSES: readonly number[] = [204, 205, 304];
 
 /** A node request as the app's `node_request` command takes it (src-tauri/src/lib.rs). */
-type NodeRequest = { method: string; target: string; headers: [string, string][]; body: string | null };
+type NodeRequest = { base: string; method: string; target: string; headers: [string, string][]; body: string | null };
 /** A node's answer as the command returns it: the status, the headers and the body's bytes. */
 type NodeAnswer = { status: number; headers: [string, string][]; body: number[] };
 
@@ -100,7 +111,7 @@ export async function nodeTransport(input: string | URL | Request, init: Request
   if (!url.startsWith(`${DEVNET_RELAY}/`)) throw new TypeError("the node transport refuses a URL outside the relay");
   const body = init.body ?? null;
   if (body !== null && typeof body !== "string") throw new TypeError("the node transport refuses a body that is not text");
-  const request: NodeRequest = { method: init.method ?? "GET", target: url.slice(DEVNET_RELAY.length), headers: [...new Headers(init.headers)], body };
+  const request: NodeRequest = { base: DEVNET_RELAY, method: init.method ?? "GET", target: url.slice(DEVNET_RELAY.length), headers: [...new Headers(init.headers)], body };
   const answer = await invoke<NodeAnswer>("node_request", { request });
   return new Response(NO_BODY_STATUSES.includes(answer.status) ? null : new Uint8Array(answer.body), { status: answer.status, headers: answer.headers });
 }
@@ -111,7 +122,9 @@ export async function nodeTransport(input: string | URL | Request, init: Request
  * pinned identity it pins the node's, which the caller stores in the profile (lifecycle.ts,
  * `connectProfile`).
  */
-export async function openNetwork(setting: NetworkSetting, extras: ConnectExtras = {}): Promise<{ net: Network; nethash: string }> {
+export async function openNetwork(setting: NetworkSetting, extras: ConnectExtras = {}): Promise<{ net: Network; nethash: string; chainId?: string }> {
+  // The current API: the chain is read and pinned by `openHeartwood`.
+  if (!isLegacyNetwork(setting)) return openHeartwood(setting);
   // Fetches `iceroot_sdk_bg.wasm` from the app's own origin. Needs `'wasm-unsafe-eval'` in the
   // CSP's `script-src` (src-tauri/tauri.conf.json); the call does nothing once the module is loaded.
   await init();
@@ -149,7 +162,8 @@ export async function offlineProfile(setting: NetworkSetting): Promise<ProfileSo
  * `configuration`, session.ts) is not: the connection itself is still the pinned chain.
  */
 export function isNetworkChanged(error: unknown): boolean {
-  return error instanceof IceRootError && error.code === "NetworkMismatch" && error.details["reason"] !== "configuration";
+  return (error instanceof IceRootError && error.code === "NetworkMismatch" && error.details["reason"] !== "configuration")
+    || (error instanceof ChainError && error.code === "wrong-chain");
 }
 
 /**
@@ -169,6 +183,7 @@ export function changedIdentity(error: unknown): { readonly pinned: string; read
  * connected; any other failure keeps its own sentence, since the node is not what failed.
  */
 export function isNodeFailure(error: unknown): boolean {
+  if (error instanceof ChainError) return error.code === "unavailable" || (error.code === "refused" && typeof error.details["status"] === "number" && error.details["status"] >= 500);
   return error instanceof IceRootError && (error.code === "NodeUnavailable" || error.code === "Timeout" || error.code === "BadResponse" || error.code === "RateLimited" || isServerError(error));
 }
 
@@ -186,6 +201,14 @@ function isServerError(error: IceRootError): boolean {
  * already and are shown as they are.
  */
 export function errorText(error: unknown, fallback: string): string {
+  if (error instanceof ChainError) {
+    switch (error.code) {
+      case "unavailable": return error.message;
+      case "bad-answer": return `${fallback}: the node's answer was not in the form this wallet reads.`;
+      case "refused": return `${fallback}: the node refused the request.`;
+      case "wrong-chain": return "The node answered for two different chains. It was not used.";
+    }
+  }
   if (error instanceof IceRootError) {
     if (isServerError(error)) return "The network is unavailable. Try again in a moment.";
     switch (error.code) {
@@ -208,6 +231,7 @@ export function errorText(error: unknown, fallback: string): string {
         // A draft read on the connection (session.ts, `reviewDraft`) that was built under other
         // network rules than the ones this connection loaded, or under rules that changed since.
         if (error.details["reason"] === "configuration") return "This transaction was prepared under other network rules than the connected network's. Prepare it again.";
+        if (error.details["reason"] === "chain-id") return `This node serves chain ${String(error.details["actual"])}, not the pinned chain ${String(error.details["expected"])}. It was not used.`;
         return "The devnet was reset: it now has another identity.";
       case "WrongPasswordOrCorrupt":
         // Also a changed keystore: the SDK cannot tell the two apart, by design, and its guide says

@@ -45,6 +45,8 @@
 
 import { Address, Keys, Mnemonic, type Account, type ProfileSource } from "@iceroot-network/sdk";
 import { armor, decrypt, encrypt, inspect, MAX_PASSWORD_BYTES, PRESETS, type KeystoreParams } from "@iceroot-network/sdk/keystore";
+import { heartwoodOf } from "./heartwoodNetwork";
+import { addressProblemFor } from "./heartwood";
 
 /**
  * How a phrase gives its key. The same phrase gives unrelated keys under the two schemes, so a
@@ -424,6 +426,12 @@ export function anyOpen(): boolean {
  * Throws with a sentence for text that is not an address of the connected network.
  */
 export function watchAddress(source: ProfileSource, text: string): string {
+  const chain = heartwoodOf(source);
+  if (chain) {
+    const reason = addressProblemFor(text, chain.config.hrp);
+    if (reason !== null) throw new Error(`This is not an address of the connected network (${reason}).`);
+    return text.trim();
+  }
   const check = Address.check(text.trim(), source);
   if (!check.ok) throw new Error(`This is not an address of the connected network (${check.reason}).`);
   return Address.parse(text.trim(), source).toString();

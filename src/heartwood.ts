@@ -457,6 +457,7 @@ export function addressProblemFor(textValue: string, hrp: string): string | null
   if (polymod([...expanded, ...data]) !== BECH32M) return "bad checksum";
   if (prefix !== hrp) return `wrong prefix, expected ${hrp}`;
   const symbols = data.slice(0, -6);
-  if (symbols.length !== 52 || (symbols[51]! & 15) !== 0) return "wrong length";
+  if (symbols.length !== 52) return "wrong length";
+  if ((symbols[51]! & 15) !== 0) return "bad padding";
   return null;
 }

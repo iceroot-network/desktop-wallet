@@ -1,0 +1,548 @@
+{
+ "address": "tice1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzs4j38de",
+ "list": {
+  "network_identifiers": [
+   {
+    "blockchain": "iceroot",
+    "network": "devnet"
+   }
+  ]
+ },
+ "configuration": {
+  "chain_id": 27668,
+  "network": "devnet",
+  "hrp": "tice",
+  "epoch": "2026-11-29T08:38:21Z",
+  "epoch_unix": 1795941501,
+  "genesis_hash": "6c682c47c636de7d1f89ec1ee80caa9b669a260ecff1e40c0f63c7d7fc2f46f0",
+  "ceremony_id": "63fc80a69256c9f63006ca29a28aee8daa41ce023f9aa830b34ee9cbae1fcf23",
+  "token": {
+   "symbol": "ROOT",
+   "decimals": 18
+  },
+  "crypto": {
+   "signature_scheme": "ml-dsa-65",
+   "scheme_id": 2,
+   "public_key_bytes": 1952,
+   "signature_bytes": 3309,
+   "address_bytes": 32
+  },
+  "milestone": {
+   "blockTime": 8,
+   "activeValidators": 53,
+   "dynamicFees.minFee": "31250000000000"
+  }
+ },
+ "status": {
+  "current_block_identifier": {
+   "index": 164,
+   "hash": "4eb6e7507b42c633f9e174ea5fd31de05f90eba3e1f2d2893ae2cca668217f9b"
+  },
+  "current_block_timestamp": 1795942837000,
+  "genesis_block_identifier": {
+   "index": 1,
+   "hash": "6c682c47c636de7d1f89ec1ee80caa9b669a260ecff1e40c0f63c7d7fc2f46f0"
+  },
+  "sync_status": {
+   "current_index": 164,
+   "target_index": 164,
+   "stage": "idle",
+   "synced": true
+  },
+  "metadata": {
+   "chain_id": 27668,
+   "protocol_version": 1,
+   "software_version": "4.3.1-heartwood.0.1.0",
+   "round": 4,
+   "seats": 53
+  }
+ },
+ "indexerStatus": {
+  "chain_id": 27668,
+  "genesis_hash": "6c682c47c636de7d1f89ec1ee80caa9b669a260ecff1e40c0f63c7d7fc2f46f0",
+  "ceremony_id": "63fc80a69256c9f63006ca29a28aee8daa41ce023f9aa830b34ee9cbae1fcf23",
+  "indexed_block_identifier": {
+   "index": 164,
+   "hash": "4eb6e7507b42c633f9e174ea5fd31de05f90eba3e1f2d2893ae2cca668217f9b"
+  },
+  "indexed_timestamp": 1795942837000,
+  "state": "following",
+  "relay": {
+   "tip_index": 163,
+   "synced": true
+  },
+  "events": {
+   "oldest_id": 1,
+   "newest_id": 282
+  },
+  "software_version": "4.3.1-heartwood.0.1.0"
+ },
+ "balance": {
+  "block_identifier": {
+   "index": 164,
+   "hash": "4eb6e7507b42c633f9e174ea5fd31de05f90eba3e1f2d2893ae2cca668217f9b"
+  },
+  "timestamp": 1795942837000,
+  "balances": [
+   {
+    "value": "33947999931750000000000000",
+    "currency": {
+     "symbol": "ROOT",
+     "decimals": 18,
+     "metadata": {
+      "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+     }
+    }
+   }
+  ],
+  "metadata": {
+   "nonce": "2",
+   "exists": true
+  }
+ },
+ "details": {
+  "block_identifier": {
+   "index": 164,
+   "hash": "4eb6e7507b42c633f9e174ea5fd31de05f90eba3e1f2d2893ae2cca668217f9b"
+  },
+  "timestamp": 1795942837000,
+  "address": "tice1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzs4j38de",
+  "exists": true,
+  "nonce": "2",
+  "mempool_nonce": "2",
+  "authentication": {
+   "state": "key",
+   "key_id": "7fda9c98370a1c40b337eba160af804c2597ee9e4b1c6398d00603f9e96bdc17"
+  },
+  "ever_validator": false
+ },
+ "history": {
+  "block_identifier": {
+   "index": 164,
+   "hash": "4eb6e7507b42c633f9e174ea5fd31de05f90eba3e1f2d2893ae2cca668217f9b"
+  },
+  "timestamp": 1795942837000,
+  "transactions": [
+   {
+    "block_identifier": {
+     "index": 14,
+     "hash": "9947df4567027e2d10482992bafd0aae5eed849ff4afe09884b70cbf4e211e39"
+    },
+    "transaction": {
+     "transaction_identifier": {
+      "hash": "88eff92553e08aa3b1e4a8922b0e78fee0a9d5494bd6ca6cbe47caa65219c198"
+     },
+     "operations": [
+      {
+       "operation_identifier": {
+        "index": 0
+       },
+       "type": "FEE",
+       "status": "SUCCESS",
+       "account": {
+        "address": "tice1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzs4j38de"
+       },
+       "amount": {
+        "value": "-18875000000000000",
+        "currency": {
+         "symbol": "ROOT",
+         "decimals": 18,
+         "metadata": {
+          "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+         }
+        }
+       }
+      },
+      {
+       "operation_identifier": {
+        "index": 1
+       },
+       "type": "TRANSFER",
+       "status": "SUCCESS",
+       "account": {
+        "address": "tice1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzs4j38de"
+       },
+       "amount": {
+        "value": "-2000000000000000000000",
+        "currency": {
+         "symbol": "ROOT",
+         "decimals": 18,
+         "metadata": {
+          "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+         }
+        }
+       }
+      },
+      {
+       "operation_identifier": {
+        "index": 2
+       },
+       "related_operations": [
+        {
+         "index": 1
+        }
+       ],
+       "type": "TRANSFER",
+       "status": "SUCCESS",
+       "account": {
+        "address": "tice1mylq2md8uymndtlyd4q5xj0e989339dgdycjwp0qc8wtnkshyuyqqucx4x"
+       },
+       "amount": {
+        "value": "2000000000000000000000",
+        "currency": {
+         "symbol": "ROOT",
+         "decimals": 18,
+         "metadata": {
+          "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+         }
+        }
+       }
+      },
+      {
+       "operation_identifier": {
+        "index": 3
+       },
+       "type": "TRANSFER",
+       "status": "SUCCESS",
+       "account": {
+        "address": "tice1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzs4j38de"
+       },
+       "amount": {
+        "value": "-2000000000000000000000",
+        "currency": {
+         "symbol": "ROOT",
+         "decimals": 18,
+         "metadata": {
+          "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+         }
+        }
+       }
+      },
+      {
+       "operation_identifier": {
+        "index": 4
+       },
+       "related_operations": [
+        {
+         "index": 3
+        }
+       ],
+       "type": "TRANSFER",
+       "status": "SUCCESS",
+       "account": {
+        "address": "tice1gfneck22whznn4mf649c4uvth02jcndhrskg936z9epat53ucfzqwgxgh8"
+       },
+       "amount": {
+        "value": "2000000000000000000000",
+        "currency": {
+         "symbol": "ROOT",
+         "decimals": 18,
+         "metadata": {
+          "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+         }
+        }
+       }
+      }
+     ],
+     "metadata": {
+      "kind": "transaction",
+      "position": 0,
+      "format": 1,
+      "type_group": 1,
+      "type": 6,
+      "type_name": "TRANSFER",
+      "nonce": "2",
+      "sender": "tice1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzs4j38de",
+      "fee": "18875000000000000",
+      "memo": "",
+      "size": 4038,
+      "body": {
+       "asset_id": "0000000000000000000000000000000000000000000000000000000000000000",
+       "outputs": [
+        {
+         "amount": "2000000000000000000000",
+         "recipient": "tice1mylq2md8uymndtlyd4q5xj0e989339dgdycjwp0qc8wtnkshyuyqqucx4x"
+        },
+        {
+         "amount": "2000000000000000000000",
+         "recipient": "tice1gfneck22whznn4mf649c4uvth02jcndhrskg936z9epat53ucfzqwgxgh8"
+        }
+       ]
+      },
+      "confirmations": 151
+     }
+    }
+   },
+   {
+    "block_identifier": {
+     "index": 7,
+     "hash": "7c3183b8091b73f2dd2c3a41856fa3ae29f52e473042ea1021451f3b0eee5fd6"
+    },
+    "transaction": {
+     "transaction_identifier": {
+      "hash": "d6503ff66191b0d4f880075ede67f968bd24b4be6700c5e89fd10a706b6677e7"
+     },
+     "operations": [
+      {
+       "operation_identifier": {
+        "index": 0
+       },
+       "type": "FEE",
+       "status": "SUCCESS",
+       "account": {
+        "address": "tice1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzs4j38de"
+       },
+       "amount": {
+        "value": "-49375000000000000",
+        "currency": {
+         "symbol": "ROOT",
+         "decimals": 18,
+         "metadata": {
+          "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+         }
+        }
+       }
+      },
+      {
+       "operation_identifier": {
+        "index": 1
+       },
+       "type": "TRANSFER",
+       "status": "SUCCESS",
+       "account": {
+        "address": "tice1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzs4j38de"
+       },
+       "amount": {
+        "value": "-2000000000000000000000",
+        "currency": {
+         "symbol": "ROOT",
+         "decimals": 18,
+         "metadata": {
+          "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+         }
+        }
+       }
+      },
+      {
+       "operation_identifier": {
+        "index": 2
+       },
+       "related_operations": [
+        {
+         "index": 1
+        }
+       ],
+       "type": "TRANSFER",
+       "status": "SUCCESS",
+       "account": {
+        "address": "tice1pv9suq2xgq25f8cwpp9h7x88h8kc8jrxqskrwsffmqlq8v73ndgs5h5jwh"
+       },
+       "amount": {
+        "value": "2000000000000000000000",
+        "currency": {
+         "symbol": "ROOT",
+         "decimals": 18,
+         "metadata": {
+          "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+         }
+        }
+       }
+      },
+      {
+       "operation_identifier": {
+        "index": 3
+       },
+       "type": "TRANSFER",
+       "status": "SUCCESS",
+       "account": {
+        "address": "tice1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzs4j38de"
+       },
+       "amount": {
+        "value": "-2000000000000000000000",
+        "currency": {
+         "symbol": "ROOT",
+         "decimals": 18,
+         "metadata": {
+          "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+         }
+        }
+       }
+      },
+      {
+       "operation_identifier": {
+        "index": 4
+       },
+       "related_operations": [
+        {
+         "index": 3
+        }
+       ],
+       "type": "TRANSFER",
+       "status": "SUCCESS",
+       "account": {
+        "address": "tice1t570a4fs7epum2rqszxp76xtpuza7s6xsv433rgyt787mg7qw5aspxxkr5"
+       },
+       "amount": {
+        "value": "2000000000000000000000",
+        "currency": {
+         "symbol": "ROOT",
+         "decimals": 18,
+         "metadata": {
+          "asset_id": "0000000000000000000000000000000000000000000000000000000000000000"
+         }
+        }
+       }
+      }
+     ],
+     "metadata": {
+      "kind": "transaction",
+      "position": 0,
+      "format": 1,
+      "type_group": 1,
+      "type": 6,
+      "type_name": "TRANSFER",
+      "nonce": "1",
+      "sender": "tice1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzs4j38de",
+      "fee": "49375000000000000",
+      "memo": "",
+      "size": 5990,
+      "body": {
+       "asset_id": "0000000000000000000000000000000000000000000000000000000000000000",
+       "outputs": [
+        {
+         "amount": "2000000000000000000000",
+         "recipient": "tice1pv9suq2xgq25f8cwpp9h7x88h8kc8jrxqskrwsffmqlq8v73ndgs5h5jwh"
+        },
+        {
+         "amount": "2000000000000000000000",
+         "recipient": "tice1t570a4fs7epum2rqszxp76xtpuza7s6xsv433rgyt787mg7qw5aspxxkr5"
+        }
+       ]
+      },
+      "confirmations": 158
+     }
+    }
+   }
+  ],
+  "total_count": 3,
+  "next_offset": 2
+ },
+ "blocks": {
+  "block_identifier": {
+   "index": 164,
+   "hash": "4eb6e7507b42c633f9e174ea5fd31de05f90eba3e1f2d2893ae2cca668217f9b"
+  },
+  "timestamp": 1795942837000,
+  "blocks": [
+   {
+    "block_identifier": {
+     "index": 164,
+     "hash": "4eb6e7507b42c633f9e174ea5fd31de05f90eba3e1f2d2893ae2cca668217f9b"
+    },
+    "timestamp": 1795942837000,
+    "producer": "tice1sed346svx56s0mchcm2tyj5teq27njvvnjpn300hffch236zlgzsr4vkvf",
+    "round": 4,
+    "number_of_transactions": 0,
+    "payload_length": 0,
+    "total_fee": "0",
+    "reward": "2000000000000000000",
+    "forger_payout": "1800000000000000000"
+   },
+   {
+    "block_identifier": {
+     "index": 163,
+     "hash": "a85710b44360b8715f4fea16cc46c092823fac4e5fea9a2eb5d4ad3ce718d540"
+    },
+    "timestamp": 1795942829000,
+    "producer": "tice1nd6e0tlgkrjqyt3xtzawawfdp39cjfcyd5872ydeg22hg380dxvsmdult4",
+    "round": 4,
+    "number_of_transactions": 0,
+    "payload_length": 0,
+    "total_fee": "0",
+    "reward": "1900000000000000000",
+    "forger_payout": "1710000000000000000"
+   },
+   {
+    "block_identifier": {
+     "index": 162,
+     "hash": "451bd6b905910005b280cad239e6469aa1e3e5c5dc518ffc66c0fd30381b77c5"
+    },
+    "timestamp": 1795942821000,
+    "producer": "tice1jsefvwfs0cylwzajlg7jmh9n3l6gdc2fag20x02p62j290vqtcaqyww748",
+    "round": 4,
+    "number_of_transactions": 0,
+    "payload_length": 0,
+    "total_fee": "0",
+    "reward": "1800000000000000000",
+    "forger_payout": "1620000000000000000"
+   }
+  ],
+  "total_count": 164,
+  "next_offset": 3
+ },
+ "validators": {
+  "block_identifier": {
+   "index": 164,
+   "hash": "4eb6e7507b42c633f9e174ea5fd31de05f90eba3e1f2d2893ae2cca668217f9b"
+  },
+  "timestamp": 1795942837000,
+  "total_count": 59,
+  "next_offset": 2,
+  "validators": [
+   {
+    "name": "validatorav",
+    "address": "tice1zrldj8fv3s6sfxzysp5v25rnnryv2u5hcug49zs727x2wknhth4sffgwhu",
+    "status": "active",
+    "registration_height": 1,
+    "keys": {
+     "consensus": {
+      "key_id": "4b608e18898a7561a552cad4add4d98702fc78f59090669ae6bb93328e6bc6a1",
+      "since_height": 1
+     },
+     "node": {
+      "key_id": "8d513eed1a84cd2be161f09f6bf8f092dd71850e090b0e794b0db42092d2b270",
+      "since_height": 1
+     }
+    },
+    "ranking": {
+     "round": 4,
+     "rank": 1,
+     "seated": true,
+     "vote_weight": "188673900468750000000",
+     "voters": 2
+    },
+    "attestation": {
+     "round": 4,
+     "software_version": "4.3.1-heartwood.0.1.0"
+    }
+   },
+   {
+    "name": "validatoram",
+    "address": "tice1zkh8xf5a7pxxf97fmxpl9e5dp5s5c2xwhya430wescwfv37myshq34qesh",
+    "status": "active",
+    "registration_height": 1,
+    "keys": {
+     "consensus": {
+      "key_id": "68b2ad15eeae394c28b1e17628a77ef4dffea00f046983e8284b110ba66d4a18",
+      "since_height": 1
+     },
+     "node": {
+      "key_id": "91919fea2713b113390721bbe07f3e06d7e5a32825736a28550b62f41da28c6e",
+      "since_height": 1
+     }
+    },
+    "ranking": {
+     "round": 4,
+     "rank": 2,
+     "seated": true,
+     "vote_weight": "172338920968750000000",
+     "voters": 2
+    },
+    "attestation": {
+     "round": 4,
+     "software_version": "4.3.1-heartwood.0.1.0"
+    }
+   }
+  ]
+ }
+}

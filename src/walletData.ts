@@ -10,6 +10,8 @@
 // (invisible format characters, spaces other than the ASCII space, runs of spaces), which is more
 // than the older copy in the SDK's browser wallet guide.
 
+import { heartwoodOf } from "./heartwoodNetwork";
+import { addressProblemFor } from "./heartwood";
 import { Address, Amount, BadResponse, balanceOf, type AccountInfo, type Network, type TxRecord, type ValidatorInfo, type ValidatorStatus } from "@iceroot-network/sdk";
 
 /** A wallet of the profile to read, as storage.ts keeps it. */
@@ -117,6 +119,11 @@ export function safeText(text: string): string {
 
 /** Why `text` is not an address of the connected network, or null when it is one. */
 export function addressProblem(net: Network, text: string): string | null {
+  const chain = heartwoodOf(net);
+  if (chain) {
+    const reason = addressProblemFor(text, chain.config.hrp);
+    return reason === null ? null : `This is not an address of the connected network (${reason}).`;
+  }
   const check = Address.check(text.trim(), net);
   return check.ok ? null : `This is not an address of the connected network (${check.reason}).`;
 }

@@ -1,47 +1,45 @@
 import { useCallback, useRef, useState } from "react";
 import { Check, ChevronDown, Globe2 } from "lucide-react";
 import type { NetworkSetting } from "./network";
+import { PRESET_ENDPOINTS, networkChoices } from "./networks";
 import { useDismiss } from "./useDismiss";
 
 /**
- * The networks the menu lists, in order. A profile can only be on the devnet today: the SDK has no
- * testnet or mainnet profile, so those are listed but cannot be chosen.
+ * The name shown for a network: the one its configuration gave once connected ("Devnet"), else the
+ * kind of the profile's setting.
  */
-const NETWORKS: readonly { id: string; name: string; detail: string; available: boolean }[] = [
-  { id: "devnet", name: "IceRoot Devnet", detail: "Development network", available: true },
-  { id: "testnet", name: "IceRoot Testnet", detail: "Not available yet", available: false },
-  { id: "mainnet", name: "IceRoot Mainnet", detail: "Not available yet", available: false },
-];
-
-export function networkName(kind: NetworkSetting["kind"]): string {
-  return NETWORKS.find(network => network.id === kind)?.name ?? "IceRoot Devnet";
+export function networkLabel(setting: Pick<NetworkSetting, "kind"> | null, chainName?: string | null): string {
+  if (chainName) return chainName.charAt(0).toUpperCase() + chainName.slice(1);
+  if (!setting) return "Devnet";
+  return setting.kind === "devnet" ? "Devnet" : setting.kind === "testnet" ? "Testnet" : "Custom network";
 }
 
-/** The network list. The profile's network is marked; a network the wallet cannot open is disabled. */
-export function NetworkOptions({ current, onClose }: { current: NetworkSetting["kind"]; onClose: () => void }) {
+/** The network list. The profile's network is marked; Mainnet is shown and cannot be chosen yet. */
+export function NetworkOptions({ current, name, onChoose, onClose }: { current: NetworkSetting | null; name?: string | null; onChoose: () => void; onClose: () => void }) {
+  const choices = networkChoices(PRESET_ENDPOINTS);
   return <div className="network-options" role="group" aria-label="Networks">
-    {NETWORKS.map(network => {
-      const selected = network.id === current;
-      return <button key={network.id} type="button" className={selected ? "selected" : ""} disabled={!network.available} aria-pressed={selected} onClick={onClose}>
-        <span className="network-option-icon"><Globe2 size={16} /></span>
-        <span><strong>{network.name}</strong><small>{network.detail}</small></span>
-        {selected && <Check size={16} />}
-      </button>;
-    })}
+    {current && <button type="button" className="selected" aria-pressed="true" onClick={onClose}>
+      <span className="network-option-icon"><Globe2 size={16} /></span>
+      <span><strong>{networkLabel(current, name)}</strong><small>Connected network</small></span><Check size={16} />
+    </button>}
+    {choices.map(choice => <button key={choice.id} type="button" disabled={!choice.available} aria-pressed="false" onClick={() => { onClose(); onChoose(); }}>
+      <span className="network-option-icon"><Globe2 size={16} /></span>
+      <span><strong>{choice.name}</strong><small>{choice.detail}</small></span>
+    </button>)}
   </div>;
 }
 
 /** The network button beside a page heading, with its menu. Escape or a click outside closes it. */
-export function HeadingNetworkButton({ current }: { current: NetworkSetting["kind"] }) {
+export function HeadingNetworkButton({ current, name, onChoose }: { current: NetworkSetting | null; name?: string | null; onChoose: () => void }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
   useDismiss(open, close, root);
-  const name = networkName(current);
+  const label = networkLabel(current, name);
   return <div className="heading-network" ref={root}>
-    <button type="button" className="heading-network-button" aria-expanded={open} aria-label={`${name}, choose network`} onClick={() => setOpen(!open)}>
-      <Globe2 size={16} /><span>{name}</span><ChevronDown size={15} />
+    <button type="button" className="heading-network-button" aria-expanded={open} aria-label={`${label}, choose network`} onClick={() => setOpen(!open)}>
+      <Globe2 size={16} /><span>{label}</span><ChevronDown size={15} />
     </button>
-    {open && <NetworkOptions current={current} onClose={() => setOpen(false)} />}
+    {open && <NetworkOptions current={current} name={name} onChoose={onChoose} onClose={() => setOpen(false)} />}
   </div>;
 }

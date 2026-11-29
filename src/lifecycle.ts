@@ -36,9 +36,9 @@ import type { VoteSnapshot } from "@iceroot-network/sdk/vote";
  * node serves, and the network is returned only once it is stored: nothing is read from a chain
  * the profile has not pinned. `headers` go with every request (network.ts).
  */
-export async function connectProfile(setting: NetworkSetting, pin: (nethash: string) => Promise<void>, options: { readonly headers?: Readonly<Record<string, string>> } = {}): Promise<Network> {
-  const { net, nethash } = await openNetwork(setting, options);
-  if (setting.nethash === undefined) await pin(nethash);
+export async function connectProfile(setting: NetworkSetting, pin: (nethash: string, chainId?: string) => Promise<void>, options: { readonly headers?: Readonly<Record<string, string>> } = {}): Promise<Network> {
+  const { net, nethash, chainId } = await openNetwork(setting, options);
+  if (setting.nethash === undefined) await (chainId === undefined ? pin(nethash) : pin(nethash, chainId));
   return net;
 }
 
@@ -75,14 +75,14 @@ export function reconnectDelay(failures: number, error: unknown): number {
  */
 export function keepConnecting(
   setting: NetworkSetting,
-  pin: (nethash: string) => Promise<void>,
+  pin: (nethash: string, chainId?: string) => Promise<void>,
   handlers: { readonly onConnected: (net: Network) => void; readonly onFailed: (error: unknown, retrying: boolean) => void },
   options: { readonly headers?: Readonly<Record<string, string>> } = {},
 ): () => void {
   let stopped = false;
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const pinWhileRunning = (nethash: string) => (stopped ? Promise.resolve() : pin(nethash));
+  const pinWhileRunning = (nethash: string, chainId?: string) => (stopped ? Promise.resolve() : chainId === undefined ? pin(nethash) : pin(nethash, chainId));
   const attempt = () => {
     connectProfile(setting, pinWhileRunning, options).then(
       (net) => { if (!stopped) handlers.onConnected(net); },

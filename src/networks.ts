@@ -89,26 +89,26 @@ export function isLoopback(host: string): boolean {
 }
 
 /** The network setting a picker choice leads to, as the profile stores it. */
-export type PickedNetwork = {
-  readonly kind: "testnet" | "custom";
-  readonly relay: NodeBase;
-  readonly indexer?: NodeBase;
-};
+export type PickedNetwork =
+  | { readonly kind: "testnet" | "custom"; readonly relay: NodeBase; readonly indexer?: NodeBase }
+  /** The legacy devnet of the older route set, offered only by a build with classical signing. */
+  | { readonly kind: "devnet"; readonly relay: NodeBase; readonly indexer?: undefined };
 
 /** What the picker lists, in order. */
 export type NetworkChoice = {
-  readonly id: "mainnet" | "testnet" | "custom";
+  readonly id: "mainnet" | "testnet" | "custom" | "legacy";
   readonly name: string;
   readonly detail: string;
   /** False for a choice the holder cannot make now. */
   readonly available: boolean;
 };
 
-export function networkChoices(endpoints: typeof PRESET_ENDPOINTS = PRESET_ENDPOINTS): readonly NetworkChoice[] {
+export function networkChoices(endpoints: typeof PRESET_ENDPOINTS = PRESET_ENDPOINTS, options: { readonly legacy?: boolean } = {}): readonly NetworkChoice[] {
   return [
     { id: "mainnet", name: "Mainnet", detail: "Not live yet", available: false },
     { id: "testnet", name: "Testnet", detail: endpoints.testnet ? "Public test network" : "Not available yet", available: endpoints.testnet !== null },
     { id: "custom", name: "Custom", detail: "Enter the address of a node, host:port", available: true },
+    ...(options.legacy ? [{ id: "legacy", name: "Legacy devnet", detail: "Classical signing, for development builds only", available: true } as const] : []),
   ];
 }
 
@@ -116,7 +116,7 @@ export function networkChoices(endpoints: typeof PRESET_ENDPOINTS = PRESET_ENDPO
  * The setting for a Custom choice: the relay typed, and the indexer typed or derived. Throws a
  * sentence when either address is not acceptable.
  */
-export function customNetwork(relayText: string, indexerText = ""): PickedNetwork {
+export function customNetwork(relayText: string, indexerText = ""): Extract<PickedNetwork, { kind: "testnet" | "custom" }> {
   const relay = checkEndpoint(relayText);
   if (!relay.ok) throw new Error(relay.reason);
   if (indexerText.trim() === "") {
@@ -129,7 +129,7 @@ export function customNetwork(relayText: string, indexerText = ""): PickedNetwor
 }
 
 /** The setting of the Testnet choice, or null while its endpoints are not configured. */
-export function testnetNetwork(endpoints: typeof PRESET_ENDPOINTS = PRESET_ENDPOINTS): PickedNetwork | null {
+export function testnetNetwork(endpoints: typeof PRESET_ENDPOINTS = PRESET_ENDPOINTS): Extract<PickedNetwork, { kind: "testnet" | "custom" }> | null {
   const entry = endpoints.testnet;
   if (!entry) return null;
   return { ...customNetwork(entry.relay, entry.indexer ?? ""), kind: "testnet" };
@@ -167,3 +167,35 @@ export function connectionNotes(setting: { readonly kind: string; readonly relay
   }
   return notes;
 }
+
+/**
+ * Node addresses the check accepts and refuses. `src-tauri/src/lib.rs` holds the same literals in its
+ * own test (`node_addresses_are_read_as_the_picker_writes_them`), and `config.test.ts` checks that
+ * every one is there.
+ */
+export const VALID_NODE_BASES: readonly string[] = [
+  "http://127.0.0.1:27669/api",
+  "http://127.0.0.11:27669/api",
+  "https://node.example.org:7669/api",
+  "http://localhost:6003/api",
+  "http://[::1]:7669/api",
+];
+export const INVALID_NODE_BASES: readonly string[] = [
+  "",
+  "127.0.0.1:27669/api",
+  "ftp://127.0.0.1:27669/api",
+  "http://127.0.0.1/api",
+  "http://127.0.0.1:0/api",
+  "http://127.0.0.1:65536/api",
+  "http://127.0.0.1:027669/api",
+  "http://127.0.0.1:27669",
+  "http://127.0.0.1:27669/api/",
+  "http://127.0.0.1:27669/api/x",
+  "http://user@127.0.0.1:27669/api",
+  "http://127.0.0.1:27669/api?x=1",
+  "http://Host.example:27669/api",
+  "http://256.1.1.1:27669/api",
+  "http://999:27669/api",
+  "http://-a.example:27669/api",
+  "http://a b:27669/api",
+];

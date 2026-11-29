@@ -155,3 +155,45 @@ test("accepts only the relay node_request sends to", async () => {
   await expect(saveAppState(state)).rejects.toThrow("Invalid user profile");
   expect(saved).toBeNull();
 });
+
+test("saves and reads a network of the picker: relay, optional indexer, and the pinned genesis hash and chain id", async () => {
+  const state = profileWith([]);
+  const pinned = { kind: "custom", relay: "http://127.0.0.11:27669/api", indexer: "http://127.0.0.1:28670/api", nethash: "6c".repeat(32), chainId: "27668" } as const;
+  state.userProfiles[0].network = pinned;
+  await saveAppState(state);
+  expect((await loadAppState()).userProfiles[0].network).toEqual(pinned);
+  for (const network of [
+    { kind: "testnet", relay: "https://node.example.org:17669/api" },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api" },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api", chainId: "18446744073709551615" },
+  ] as const) {
+    state.userProfiles[0].network = network;
+    await saveAppState(state);
+    expect((await loadAppState()).userProfiles[0].network).toEqual(network);
+  }
+});
+
+test("refuses a network of the picker that is not exactly in the form the picker writes", async () => {
+  const state = profileWith([]);
+  const bad: Record<string, unknown>[] = [
+    { kind: "custom", relay: "127.0.0.1:27669" },
+    { kind: "custom", relay: "http://127.0.0.1:27669" },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api/" },
+    { kind: "custom", relay: "http://user@127.0.0.1:27669/api" },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api", indexer: "28670" },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api", nethash: "AB".repeat(32) },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api", chainId: "0" },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api", chainId: "18446744073709551616" },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api", chainId: 27668 },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api", proxy: "http://127.0.0.1:9" },
+    { kind: "mainnet", relay: "http://127.0.0.1:27669/api" },
+    // The legacy devnet names its one relay and nothing more.
+    { kind: "devnet", relay: "http://127.0.0.1:6003/api", indexer: "http://127.0.0.1:6004/api" },
+    { kind: "devnet", relay: "http://127.0.0.1:6003/api", chainId: "27668" },
+  ];
+  for (const network of bad) {
+    state.userProfiles[0].network = network as never;
+    await expect(saveAppState(state), JSON.stringify(network)).rejects.toThrow("Invalid user profile");
+  }
+  expect(saved).toBeNull();
+});
