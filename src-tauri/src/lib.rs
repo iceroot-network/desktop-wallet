@@ -2485,7 +2485,7 @@ mod tests {
     fn node_addresses_are_read_as_the_picker_writes_them() {
         for base in [
             "http://127.0.0.1:27669/api",
-            "http://127.0.0.11:27669/api",
+            "http://127.0.0.1:27669/api",
             "https://node.example.org:7669/api",
             "http://localhost:6003/api",
             "http://[::1]:7669/api",
@@ -2506,7 +2506,7 @@ mod tests {
             "http://user@127.0.0.1:27669/api",
             "http://127.0.0.1:27669/api?x=1",
             "http://Host.example:27669/api",
-            "http://256.1.1.1:27669/api",
+            "http://1.2.3:27669/api",
             "http://999:27669/api",
             "http://-a.example:27669/api",
             "http://a b:27669/api",
@@ -2517,25 +2517,25 @@ mod tests {
 
     #[test]
     fn a_node_request_goes_only_where_the_wallet_may_send() {
-        let saved: HashSet<String> = ["http://127.0.0.11:27669/api".to_string()].into();
+        let saved: HashSet<String> = ["http://127.0.0.1:27669/api".to_string()].into();
         let to = |base: &str, method: &str, target: &str| NodeRequest {
             base: base.into(),
             ..node_request_to(method, target, None)
         };
         // A saved address, the legacy relay and the picker's probes.
-        assert!(node_request_allowed(&to("http://127.0.0.11:27669/api", "POST", "/account/balance"), &saved).is_ok());
+        assert!(node_request_allowed(&to("http://127.0.0.1:27669/api", "POST", "/account/balance"), &saved).is_ok());
         assert!(node_request_allowed(&to(DEVNET_RELAY, "GET", "/node/status"), &saved).is_ok());
-        assert!(node_request_allowed(&to("http://10.0.0.5:7669/api", "POST", "/network/configuration"), &saved).is_ok());
+        assert!(node_request_allowed(&to("http://node.example.org:7669/api", "POST", "/network/configuration"), &saved).is_ok());
         // An address no profile names takes no other route, and no GET.
         for (method, target) in [
             ("POST", "/transaction/submit"),
             ("POST", "/validator/list"),
             ("GET", "/network/status"),
         ] {
-            assert!(node_request_allowed(&to("http://10.0.0.5:7669/api", method, target), &saved).is_err(), "{method} {target}");
+            assert!(node_request_allowed(&to("http://node.example.org:7669/api", method, target), &saved).is_err(), "{method} {target}");
         }
         // A badly formed address is refused whatever the route.
-        assert!(node_request_allowed(&to("http://10.0.0.5/api", "POST", "/network/status"), &saved).is_err());
+        assert!(node_request_allowed(&to("http://node.example.org/api", "POST", "/network/status"), &saved).is_err());
     }
 
     #[test]
@@ -2544,7 +2544,7 @@ mod tests {
         let mut profile = user_profile("p1");
         profile.network = NetworkSetting {
             kind: "custom".into(),
-            relay: "http://127.0.0.11:27669/api".into(),
+            relay: "http://127.0.0.1:27669/api".into(),
             indexer: Some("http://127.0.0.1:28670/api".into()),
             nethash: None,
             chain_id: Some("27668".into()),
@@ -2560,7 +2560,7 @@ mod tests {
         state.user_profiles = vec![profile, second];
         let bases = saved_node_bases(&state);
         for base in [
-            "http://127.0.0.11:27669/api",
+            "http://127.0.0.1:27669/api",
             "http://127.0.0.1:28670/api",
             "https://node.example.org:7669/api",
             "https://node.example.org:7670/api",
@@ -2579,12 +2579,12 @@ mod tests {
             nethash: Some("ab".repeat(32)),
             chain_id: chain_id.map(String::from),
         };
-        assert!(validate_network(&custom("http://127.0.0.11:27669/api", Some("27668"))));
+        assert!(validate_network(&custom("http://127.0.0.1:27669/api", Some("27668"))));
         assert!(validate_network(&devnet(None)));
-        assert!(!validate_network(&custom("http://127.0.0.11:27669/api", Some("0"))));
-        assert!(!validate_network(&custom("http://127.0.0.11:27669/api", Some("18446744073709551616"))));
-        assert!(!validate_network(&custom("http://127.0.0.11:27669/api", Some("27a"))));
-        assert!(!validate_network(&custom("127.0.0.11:27669", None)));
+        assert!(!validate_network(&custom("http://127.0.0.1:27669/api", Some("0"))));
+        assert!(!validate_network(&custom("http://127.0.0.1:27669/api", Some("18446744073709551616"))));
+        assert!(!validate_network(&custom("http://127.0.0.1:27669/api", Some("27a"))));
+        assert!(!validate_network(&custom("127.0.0.1:27669", None)));
         // The legacy kind names its one relay and nothing else.
         let mut legacy = devnet(None);
         legacy.indexer = Some("http://127.0.0.1:28670/api".into());

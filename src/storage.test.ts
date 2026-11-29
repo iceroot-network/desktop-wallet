@@ -158,7 +158,7 @@ test("accepts only the relay node_request sends to", async () => {
 
 test("saves and reads a network of the picker: relay, optional indexer, and the pinned genesis hash and chain id", async () => {
   const state = profileWith([]);
-  const pinned = { kind: "custom", relay: "http://127.0.0.11:27669/api", indexer: "http://127.0.0.1:28670/api", nethash: "6c".repeat(32), chainId: "27668" } as const;
+  const pinned = { kind: "custom", relay: "http://127.0.0.1:27669/api", indexer: "http://127.0.0.1:28670/api", nethash: "6c".repeat(32), chainId: "27668" } as const;
   state.userProfiles[0].network = pinned;
   await saveAppState(state);
   expect((await loadAppState()).userProfiles[0].network).toEqual(pinned);

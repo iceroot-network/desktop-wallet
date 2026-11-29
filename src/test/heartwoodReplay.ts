@@ -5,7 +5,7 @@
 import type { Post } from "../heartwood";
 import answers from "./heartwood-answers.json";
 
-export const RELAY_BASE = "http://127.0.0.11:27669/api";
+export const RELAY_BASE = "http://127.0.0.1:27669/api";
 export const INDEXER_BASE = "http://127.0.0.1:28670/api";
 export const RECORDED = answers;
 /** The funded devnet account the recording was made for. */

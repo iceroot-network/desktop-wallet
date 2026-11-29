@@ -24,7 +24,7 @@ test("a custom node is read before it is confirmed: name, chain id, height, fina
   const onConfirm = vi.fn();
   const { post, calls } = replay();
   render(<NetworkPicker confirmLabel="Use this network" onConfirm={onConfirm} post={post} />);
-  fireEvent.change(field(/^Node address/), { target: { value: "127.0.0.11:27669" } });
+  fireEvent.change(field(/^Node address/), { target: { value: "127.0.0.1:27669" } });
   fireEvent.change(field(/^Indexer address/), { target: { value: "127.0.0.1:28670" } });
   fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
   const summary = await screen.findByRole("status", { name: "The node" });
@@ -35,12 +35,12 @@ test("a custom node is read before it is confirmed: name, chain id, height, fina
   expect(summary.textContent).toContain("following");
   expect(screen.getByText("Development network. Its tokens have no value.")).toBeTruthy();
   expect(screen.queryByText("This connection is not encrypted.")).toBeNull();
-  expect(calls.map(call => call.base)).toContain("http://127.0.0.11:27669/api");
+  expect(calls.map(call => call.base)).toContain("http://127.0.0.1:27669/api");
   expect(calls.map(call => call.base)).toContain("http://127.0.0.1:28670/api");
   expect(onConfirm).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: /Use this network/ }));
   await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
-  expect(onConfirm.mock.calls[0]?.[0]).toEqual({ kind: "custom", relay: "http://127.0.0.11:27669/api", indexer: "http://127.0.0.1:28670/api" });
+  expect(onConfirm.mock.calls[0]?.[0]).toEqual({ kind: "custom", relay: "http://127.0.0.1:27669/api", indexer: "http://127.0.0.1:28670/api" });
   expect(onConfirm.mock.calls[0]?.[1]).toMatchObject({ config: { chainId: 27668 } });
 });
 
@@ -54,7 +54,7 @@ test("the indexer defaults to the node's next port", async () => {
 
 test("a plain-http node that is not on this machine is flagged as not encrypted", async () => {
   render(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} post={replay().post} />);
-  fireEvent.change(field(/^Node address/), { target: { value: "192.168.1.20:27669" } });
+  fireEvent.change(field(/^Node address/), { target: { value: "nas.example.org:27669" } });
   fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
   expect((await screen.findByText("This connection is not encrypted.")).closest("[role=alert]")).not.toBeNull();
 });

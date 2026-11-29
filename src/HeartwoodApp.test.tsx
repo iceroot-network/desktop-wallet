@@ -106,7 +106,7 @@ test("the network can be changed without a restart: Select network opens the pic
   fireEvent.click(screen.getAllByRole("button", { name: "Devnet, choose network" })[0]!);
   fireEvent.click(within(screen.getByRole("group", { name: "Networks" })).getByRole("button", { name: /Custom/ }));
   await screen.findByRole("radiogroup", { name: "Select network" });
-  expect((screen.getByLabelText(/^Node address/) as HTMLInputElement).value).toBe("127.0.0.11:27669");
+  expect((screen.getByLabelText(/^Node address/) as HTMLInputElement).value).toBe("127.0.0.1:27669");
   expect((screen.getByLabelText(/^Indexer address/) as HTMLInputElement).value).toBe("127.0.0.1:28670");
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Cancel" })); });
   await screen.findByRole("heading", { name: "Overview" });

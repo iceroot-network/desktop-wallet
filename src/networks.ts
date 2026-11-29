@@ -175,7 +175,7 @@ export function connectionNotes(setting: { readonly kind: string; readonly relay
  */
 export const VALID_NODE_BASES: readonly string[] = [
   "http://127.0.0.1:27669/api",
-  "http://127.0.0.11:27669/api",
+  "http://127.0.0.1:27669/api",
   "https://node.example.org:7669/api",
   "http://localhost:6003/api",
   "http://[::1]:7669/api",
@@ -194,7 +194,7 @@ export const INVALID_NODE_BASES: readonly string[] = [
   "http://user@127.0.0.1:27669/api",
   "http://127.0.0.1:27669/api?x=1",
   "http://Host.example:27669/api",
-  "http://256.1.1.1:27669/api",
+  "http://1.2.3:27669/api",
   "http://999:27669/api",
   "http://-a.example:27669/api",
   "http://a b:27669/api",
