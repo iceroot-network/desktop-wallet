@@ -1,0 +1,104 @@
+// Shared by the devnet read run: what the run is told, how the page reaches the node, and the steps
+// a holder takes. Nothing here starts a process; `playwright.config.ts` serves the built app.
+import { expect, type APIRequestContext, type Page, type Route } from "@playwright/test";
+import { readFileSync } from "node:fs";
+
+function needed(name: string, value: string | undefined): string {
+  if (!value) throw new Error(`devnet read run: set ${name} (see scripts/e2e-devnet.sh)`);
+  return value;
+}
+
+/** The first devnet, from the environment: relay and indexer as host:port, and a funded public address. */
+export function devnetFromEnv() {
+  const relay = needed("E2E_RELAY", process.env.E2E_RELAY);
+  const split = /^(.+):(\d+)$/.exec(relay);
+  if (!split) throw new Error("E2E_RELAY must be host:port");
+  const indexer = process.env.E2E_INDEXER || `${split[1]}:${Number(split[2]) + 1}`;
+  let address = process.env.E2E_ADDRESS;
+  if (!address && process.env.E2E_WALLETS) address = JSON.parse(readFileSync(process.env.E2E_WALLETS, "utf8")).accounts?.[0]?.address;
+  return { relay, indexer, address: needed("E2E_ADDRESS (or E2E_WALLETS)", address) };
+}
+export type Devnet = ReturnType<typeof devnetFromEnv>;
+
+/** A host name the page is given for the node in the banner test; the page's requests to it are served by the real node. */
+export const ALIAS_HOST = "devnet.example";
+
+type Options = {
+  /** Rewrites every answer's chain id, as a node of another chain would answer. */
+  chainId?: { from: number; to: number };
+};
+
+/**
+ * Serves the page's node requests. The page is a browser here, not the app, so its requests leave
+ * through `fetch` and the node answers without CORS headers: each request is made by the test and
+ * handed back with them. Requests to `ALIAS_HOST` go to the real node of the same port.
+ */
+export async function serveNode(page: Page, net: Devnet, options: Options = {}) {
+  const ports = new Map<number, string>([[Number(net.relay.split(":").pop()), net.relay], [Number(net.indexer.split(":").pop()), net.indexer]]);
+  const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type, accept", "access-control-allow-methods": "POST, OPTIONS" };
+  const seen: string[] = [];
+  await page.route(url => /\/api\//.test(url.pathname) && url.port !== new URL(page.url() || "http://127.0.0.1").port, async (route: Route) => {
+    const request = route.request();
+    if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+    const url = new URL(request.url());
+    seen.push(`${url.hostname}:${url.port}${url.pathname}`);
+    const real = url.hostname === ALIAS_HOST ? ports.get(Number(url.port)) : null;
+    const answer = await route.fetch(real ? { url: `http://${real}${url.pathname}` } : {});
+    let body = await answer.text();
+    if (options.chainId) body = body.replaceAll(new RegExp(`("chain_id"\\s*:\\s*)${options.chainId.from}\\b`, "g"), `$1${options.chainId.to}`);
+    await route.fulfill({ status: answer.status(), headers: { ...answer.headers(), ...cors }, body });
+  });
+  return seen;
+}
+
+/** The node's own answer to one route, read by the test, for what the pages must show. */
+export async function ask(request: APIRequestContext, base: string, route: string, body: unknown) {
+  const answer = await request.post(`http://${base}/api${route}`, { data: { network_identifier: { blockchain: "iceroot", network: "devnet" }, ...(body as object) } });
+  expect(answer.status(), `${route} answers 200`).toBe(200);
+  return await answer.json();
+}
+
+/** 33947999931750000000000000 with 18 decimals reads as "33,947,999.93175". */
+export function formatRoot(units: string): string {
+  const whole = BigInt(units) / 10n ** 18n;
+  const fraction = (BigInt(units) % 10n ** 18n).toString().padStart(18, "0").replace(/0+$/, "");
+  return `${whole.toLocaleString("en")}${fraction ? `.${fraction}` : ""}`;
+}
+
+/** Create profile, up to the Network step. */
+export async function startProfile(page: Page, name = "Tester") {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Create profile" }).click();
+  await page.getByRole("textbox").first().fill(name);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("heading", { name: "Select network." })).toBeVisible();
+}
+
+/** On the Network step: choose Custom, type the node (and indexer) address, read the node. */
+export async function checkNode(page: Page, relay: string, indexer: string) {
+  await page.getByRole("radio", { name: /^Custom/ }).click();
+  await page.getByLabel("Node address").fill(relay);
+  await page.getByLabel("Indexer address (optional)").fill(indexer);
+  await page.getByRole("button", { name: "Check connection" }).click();
+}
+
+/** Confirm the node, create the profile, and follow `address` through the Track a wallet flow. */
+export async function finishProfileAndTrack(page: Page, address: string) {
+  await page.getByRole("button", { name: "Review" }).click();
+  await page.getByRole("button", { name: /^Create profile/ }).click();
+  await page.getByRole("button", { name: "Notifications", exact: true }).first().click();
+  await page.getByRole("button", { name: /Track a wallet/ }).first().click();
+  await page.getByRole("button", { name: /Continue/ }).click();
+  await page.getByLabel("Wallet name").fill("Funded");
+  await page.getByPlaceholder("Paste an address").fill(address);
+  await page.getByRole("button", { name: /Continue/ }).click();
+  await page.getByLabel("Minimum").fill("0.1");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByText("Tracking Funded.")).toBeVisible();
+}
+
+export async function openPage(page: Page, name: string) {
+  await page.getByRole("button", { name, exact: true }).first().click();
+  await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();
+}

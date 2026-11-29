@@ -8,7 +8,7 @@
 //
 // Desktop and tests alike: the transport is a parameter of `HeartwoodReader`.
 
-import { AssetId, NetworkMismatch, type AccountInfo, type Network, type Page, type TxRecord, type ValidatorInfo } from "@iceroot-network/sdk";
+import { AssetId, init, NetworkMismatch, type AccountInfo, type Network, type Page, type TxRecord, type ValidatorInfo } from "@iceroot-network/sdk";
 import { ChainError, HeartwoodReader, nodePost, type AccountState, type ChainConfiguration, type HistoryEntry, type Post, type RelayStatus, type ValidatorEntry } from "./heartwood";
 import { indexerOf, type NodeBase } from "./networks";
 
@@ -89,6 +89,9 @@ export async function openHeartwood(setting: HeartwoodSetting, post: Post = node
   checkPin(setting, look.config);
   // An indexer that cannot be read is a failure to connect: history and blocks come from it.
   if (look.indexerProblem !== null) throw new ChainError("unavailable", look.indexerProblem);
+  // The SDK's amount and address types need its WebAssembly module, which a network of the legacy
+  // API loads in `openNetwork`; it does nothing once loaded.
+  await init();
   const state: HeartwoodState = { reader, config: look.config, status: look.status };
   const net = buildNetwork(state, setting);
   states.set(net, state);
