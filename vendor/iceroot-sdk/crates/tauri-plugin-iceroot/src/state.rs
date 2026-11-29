@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use iceroot_sdk::phrase::Mnemonic;
 use iceroot_sdk_bindings::id::build::{Draft, Signed};
 use iceroot_sdk_bindings::id::chain::IdChainHandle;
 use iceroot_sdk_bindings::id::keys::IdKey;
@@ -33,6 +34,10 @@ use crate::link::Link;
 /// more has to release some first.
 const MOST_HELD: usize = 32;
 
+/// The most new phrases one page holds at once (a new wallet needs one, and a screen that shows
+/// decoy words another).
+const MOST_PHRASES: usize = 4;
+
 /// A transaction built and shown, waiting for the holder's confirmation: the draft, the key that
 /// will sign it, and the preview the holder was shown.
 pub(crate) struct HeldDraft {
@@ -41,6 +46,12 @@ pub(crate) struct HeldDraft {
     pub(crate) chain: IdChainHandle,
     pub(crate) link: u64,
     pub(crate) preview: Value,
+}
+
+/// A new recovery phrase made here, not yet sealed in a keystore: its words are shown once.
+pub(crate) struct HeldPhrase {
+    pub(crate) mnemonic: Mnemonic,
+    pub(crate) shown: bool,
 }
 
 /// A transaction signed here and not yet accepted by the node.
@@ -55,6 +66,9 @@ pub(crate) struct HeldSigned {
 pub(crate) struct Page {
     pub(crate) label: String,
     number: u64,
+    /// The lock generation of the webview when the command started: a key, draft or signed
+    /// transaction made after a lock that ran meanwhile is dropped, never handed over.
+    lock: u64,
 }
 
 /// The values one page of a webview holds.
@@ -62,11 +76,14 @@ pub(crate) struct Page {
 pub(crate) struct Handles {
     /// The page's number, never used for another page in this process.
     page: u64,
+    /// How many times the wallets of this page were locked ([`Iceroot::lock_wallets`]).
+    lock: u64,
     /// The label of the window the webview was in when it last asked to hold a value.
     window: Option<String>,
     #[cfg(feature = "legacy")]
     pub(crate) proof_keys: HashMap<u64, ProofKey>,
     pub(crate) id_keys: HashMap<u64, IdKey>,
+    pub(crate) phrases: HashMap<u64, HeldPhrase>,
     pub(crate) links: HashMap<u64, Link>,
     pub(crate) drafts: HashMap<u64, HeldDraft>,
     pub(crate) signed: HashMap<u64, HeldSigned>,
@@ -77,9 +94,38 @@ pub(crate) struct Handles {
 pub struct Iceroot {
     next: AtomicU64,
     webviews: Mutex<HashMap<String, Handles>>,
+    /// Where the application's profiles come from, when it registered a source: the profile of a
+    /// command is then named by id, and its relays, indexer and pin are the application's saved
+    /// values, never ones the page sends.
+    source: Option<Box<dyn crate::ProfileSource>>,
 }
 
 impl Iceroot {
+    /// State whose commands resolve a profile id with `source`, when there is one.
+    pub fn new(source: Option<Box<dyn crate::ProfileSource>>) -> Iceroot {
+        Iceroot {
+            source,
+            ..Iceroot::default()
+        }
+    }
+
+    /// The profile a command names. Without a registered source `named` is the profile's JSON;
+    /// with one it is a profile id the source resolves (an unknown id is refused), so the page
+    /// cannot point the plugin at a relay or a pin of its own.
+    pub(crate) fn resolve(
+        &self,
+        data_dir: Option<&std::path::Path>,
+        named: &str,
+    ) -> Result<iceroot_sdk::Profile> {
+        let json = match &self.source {
+            None => named.to_owned(),
+            Some(source) => source.profile(data_dir, named).ok_or_else(|| {
+                Error::coded("InvalidProfile", "the profile is not one this wallet saved")
+            })?,
+        };
+        Ok(iceroot_sdk_bindings::profile::from_json(&json)?)
+    }
+
     /// A new number for a handle, never used before in this process.
     pub(crate) fn next_id(&self) -> u64 {
         self.next.fetch_add(1, Ordering::Relaxed).saturating_add(1)
@@ -104,14 +150,16 @@ impl Iceroot {
     /// The page the webview `label`, in the window `window`, shows now, for a command that holds
     /// a value when it is done. The window is recorded, so that destroying it drops the values.
     pub(crate) fn page(&self, label: &str, window: &str) -> Page {
+        let (number, lock) = self.with(label, |handles| {
+            if handles.window.as_deref() != Some(window) {
+                handles.window = Some(window.to_owned());
+            }
+            (handles.page, handles.lock)
+        });
         Page {
             label: label.to_owned(),
-            number: self.with(label, |handles| {
-                if handles.window.as_deref() != Some(window) {
-                    handles.window = Some(window.to_owned());
-                }
-                handles.page
-            }),
+            number,
+            lock,
         }
     }
 
@@ -127,7 +175,9 @@ impl Iceroot {
     ) -> Result<u64> {
         let id = self.next_id();
         let held = self.with(&page.label, |handles| {
-            if handles.page == page.number {
+            // A lock that ran since the command started leaves no key, draft or signed
+            // transaction behind: the value of a command that started before it is dropped.
+            if handles.page == page.number && handles.lock == page.lock {
                 insert(handles, id, value);
                 None
             } else {
@@ -141,6 +191,25 @@ impl Iceroot {
                 Err(gone())
             }
         }
+    }
+
+    /// Locks the wallets of the webview `label`: every key, draft and signed transaction it holds is
+    /// dropped (the keys are wiped) before this returns, and the lock generation moves on, so what
+    /// a command that is still working makes afterwards is dropped too. Links stay: they hold no
+    /// secret. Returns the new generation.
+    pub(crate) fn lock_wallets(&self, label: &str) -> u64 {
+        let (keys, drafts, signed, lock) = self.with(label, |handles| {
+            handles.lock = handles.lock.saturating_add(1);
+            drop(std::mem::take(&mut handles.phrases));
+            (
+                std::mem::take(&mut handles.id_keys),
+                std::mem::take(&mut handles.drafts),
+                std::mem::take(&mut handles.signed),
+                handles.lock,
+            )
+        });
+        drop((keys, drafts, signed));
+        lock
     }
 
     /// Drops everything the webview `label` holds; its keys are wiped.
@@ -200,6 +269,57 @@ impl Iceroot {
             handles.drafts.retain(|_, held| held.key != id);
             key
         });
+        drop(removed);
+    }
+
+    /// Holds a new phrase for `page`.
+    pub(crate) fn add_phrase(&self, page: &Page, mnemonic: Mnemonic) -> Result<u64> {
+        let full = self.with(&page.label, |handles| handles.phrases.len() >= MOST_PHRASES);
+        if full {
+            return Err(Error::too_many("new phrases"));
+        }
+        self.hold(
+            page,
+            HeldPhrase {
+                mnemonic,
+                shown: false,
+            },
+            |handles, id, phrase| drop(handles.phrases.insert(id, phrase)),
+            Error::key_released,
+        )
+    }
+
+    /// The words of the held phrase `id`, once.
+    pub(crate) fn show_phrase(&self, label: &str, id: u64) -> Result<crate::codec::SecretText> {
+        self.with(label, |handles| {
+            let held = handles
+                .phrases
+                .get_mut(&id)
+                .ok_or_else(Error::key_released)?;
+            if held.shown {
+                return Err(Error::coded(
+                    "AlreadyShown",
+                    "the words of this phrase were shown once, and are not shown again",
+                ));
+            }
+            held.shown = true;
+            Ok(crate::codec::SecretText(zeroize::Zeroizing::new(
+                held.mnemonic.phrase().to_owned(),
+            )))
+        })
+    }
+
+    /// A copy of the held phrase `id` (wiped when dropped).
+    pub(crate) fn copy_phrase(&self, label: &str, id: u64) -> Result<Mnemonic> {
+        self.with(label, |handles| {
+            let held = handles.phrases.get(&id).ok_or_else(Error::key_released)?;
+            Ok(Mnemonic::from_entropy(held.mnemonic.entropy())?)
+        })
+    }
+
+    /// Drops the held phrase `id`, which wipes it.
+    pub(crate) fn drop_phrase(&self, label: &str, id: u64) {
+        let removed = self.with(label, |handles| handles.phrases.remove(&id));
         drop(removed);
     }
 
@@ -485,6 +605,33 @@ mod id_tests {
         let fresh = state.page("main", "main");
         let id = state.add_id_key(&fresh, key("fresh")).unwrap();
         assert!(state.with_id_key("main", id, |_| Ok(())).is_ok());
+    }
+
+    #[test]
+    fn a_lock_drops_every_key_and_a_key_still_deriving_is_dropped_too() {
+        let state = Iceroot::default();
+        let id = open(&state, "main", "main", "a");
+        let other = open(&state, "side", "side", "b");
+        // A derivation that started before the lock finishes after it.
+        let before = state.page("main", "main");
+        assert_eq!(state.lock_wallets("main"), 1);
+        assert_eq!(
+            state
+                .with_id_key("main", id, |_| Ok(()))
+                .unwrap_err()
+                .code(),
+            "KeyReleased"
+        );
+        assert_eq!(
+            state.add_id_key(&before, key("late")).unwrap_err().code(),
+            "KeyReleased"
+        );
+        // Another webview is not locked, and the same webview holds again from a new command.
+        assert!(state.with_id_key("side", other, |_| Ok(())).is_ok());
+        let again = state
+            .add_id_key(&state.page("main", "main"), key("c"))
+            .unwrap();
+        assert!(state.with_id_key("main", again, |_| Ok(())).is_ok());
     }
 
     #[test]

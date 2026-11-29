@@ -1,9 +1,12 @@
 The IceRoot SDK's Tauri plugin, the SDK crates it needs and the node's key crates, copied so that
 this repository builds on its own (no path outside the repository, no git dependency).
 
-source: the SDK repository (sdk-rust), branch w2-plumbing, commit a47a2d7
-        "Type the live transfer test's amount as ROOT and parse it with the SDK"
-        (on top of da831a8, which says which rule of the node refused a transaction, and 77f5477, the amount parse and format commands)
+source: the SDK repository (sdk-rust), branch w2-plumbing, commit 6f06cc4
+        "Describe the wallet commands, the native lock and saved profiles in the plugin's readme"
+        (on top of a47a2d7, the transfer amount parse, with five commits since: the preview read back from the
+        unsigned bytes and the relay's token held to ROOT, the native lock, native profile resolution with the
+        relay asked again before a submission and no proxy, the wallet commands with the keystore rules, and the
+        readme)
 node crates: vendor/heartwood is the SDK's own mirror of the node's crypto, primitives and finality
         crates (commit 9e99665d of branch fix-int, recorded in vendor/heartwood/SOURCE); its sources
         are copied unchanged. The other twelve directories under vendor/ are the crates that decide
@@ -21,6 +24,9 @@ except vendor/heartwood's, vendor/heartwood's docs (but docs/spec/banned-words-v
 (iceroot-sdk-ffi), and the classical release's byte layer with the legacy proof package
 (iceroot-sdk-legacy, vendor/heartwood-classical): no account of the new network is classical, so no
 classical key format or signature is built into this app.
+
+The plugin's test modules inside src/ (id_commands_tests.rs, wallet/tests.rs) are copied with it but are compiled
+only by the plugin's own `cargo test` in the SDK repository, which reads the SDK's vectors; no build here compiles them.
 
 Edits to the copied files (manifests only; no Rust source is changed):
 - Cargo.toml: the iceroot-sdk-legacy dependency line and the heartwood-classical comment removed; the
