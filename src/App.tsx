@@ -26,7 +26,7 @@ import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./W
 import { WalletGovernance } from "./GovernancePage";
 import { ValidatorProfile } from "./ValidatorProfile";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, isNodeFailure, type NetworkSetting } from "./network";
-import { lockAll, subscribeReleaseFailures } from "./keys";
+import { lockAll } from "./keys";
 import { listOrphanKeystores, removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
 import { usePhraseOffer } from "./phraseOffer";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
@@ -187,7 +187,7 @@ export default function App() {
   const [voteWarnings, setVoteWarnings] = useState<{ walletId: string; text: string }[]>([]);
   const [retry, setRetry] = useState(0);
   // Changes when the profile switches to another node, so the connection is made again without a restart.
-  const networkKey = (() => { const found = appState.userProfiles.find(profile => profile.id === activeProfileId)?.network; return found ? `${found.kind}|${found.relay}|${found.kind === "devnet" ? "" : found.indexer ?? ""}` : ""; })();
+  const networkKey = (() => { const found = appState.userProfiles.find(profile => profile.id === activeProfileId)?.network; return found ? `${found.kind}|${found.relay}|${found.indexer ?? ""}` : ""; })();
   const [backgroundPreview, setBackgroundPreview] = useState<{ backgroundId: string; backgroundMotion: boolean } | null>(null);
   const [action, setAction] = useState<WalletAction | LocalDataAction | { kind: "appearance" } | { kind: "network" } | { kind: "showPhrase"; wallet: WalletReference } | { kind: "track" } | null>(null);
   // The flow on screen when a wallet's row in Settings opened it, with that wallet's id; once that
@@ -273,16 +273,6 @@ export default function App() {
     const timeout = setTimeout(() => setToast(""), 3600);
     return () => clearTimeout(timeout);
   }, [toast]);
-  // Set once a wallet key could not be released (keys.ts, `subscribeReleaseFailures`): the SDK
-  // forgot that key before its wipe failed (keys.ts, `release`), and the holder is told until the
-  // app restarts, which is what clears that memory. Subscribed before the lifecycle below, whose
-  // effects lock too.
-  const [keysNotReleased, setKeysNotReleased] = useState(false);
-  useEffect(() => subscribeReleaseFailures(() => setKeysNotReleased(true)), []);
-  // Shown on every screen while it stands: the profile's pages, and the profile chooser, onboarding
-  // and a new profile's first wallet that a profile switch or a reset leads to.
-  const releaseNotice = keysNotReleased && <div className="error-banner" role="alert"><ShieldCheck size={18} />Some wallet keys could not be released. Restart IceRoot to clear them from memory.</div>;
-
   const activeProfile = appState.userProfiles.find(profile => profile.id === activeProfileId) ?? null;
   const state = viewFor(activeProfile, appState.theme);
   const selected = state.profiles.find(profile => profile.id === state.selectedWalletId) ?? state.profiles[0] ?? null;
@@ -318,7 +308,7 @@ export default function App() {
   /** The network picker's choice replaces the profile's network; the pin is dropped unless the node is the same one. */
   function switchNetwork(picked: PickedNetwork) {
     const current = state.network;
-    const currentIndexer = current.kind === "devnet" ? undefined : current.indexer;
+    const currentIndexer = current.indexer;
     const same = (current.kind as string) === picked.kind && current.relay === picked.relay && currentIndexer === picked.indexer;
     if (!same) updateState(item => ({ ...item, network: { ...picked } }));
     setAction(null);
@@ -359,14 +349,14 @@ export default function App() {
       // Once `stop` is called, nothing more is pinned or reported, and no connect follows.
       stop = keepConnecting(activeProfile.network, async (nethash, chainId) => {
         // Built from the newest state once earlier saves are done, so a change saved meanwhile stays.
-        await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === activeProfile.id ? { ...profile, network: { ...profile.network, nethash, ...(chainId !== undefined && profile.network.kind !== "devnet" ? { chainId } : {}) } } : profile) }));
+        await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === activeProfile.id ? { ...profile, network: { ...profile.network, nethash, ...(chainId !== undefined ? { chainId } : {}) } } : profile) }));
       }, {
         onConnected: connected => {
           setNet(connected); setNetworkError(""); setRecovery(null); setIdentityPending(!identityChecked(connected));
           connectionStore.connected(connected.chain.nethash, connected.height, connected.configuration.blockTime);
         },
         onFailed: (error, retrying) => {
-          const message = errorText(error, activeProfile.network.kind === "devnet" ? "Could not connect to the devnet" : "Could not connect to the network");
+          const message = errorText(error, "Could not connect to the network");
           setNetworkError(message); setIdentityChange(changedIdentity(error));
           setRecovery(retrying ? (isNodeFailure(error) ? "node" : "other") : null);
           connectionStore.failed(isNetworkChanged(error) ? "untrusted-rpc" : "offline", message);
@@ -747,13 +737,13 @@ export default function App() {
   if (!ready) return <div className="boot-screen" data-theme={state.theme}><Brand /><div className="loading-state"><div className="spinner" />Opening your wallet…</div></div>;
   const setupProfile = walletSetup && appState.userProfiles.find(profile => profile.id === walletSetup.profileId);
   if (!activeProfile && walletSetup && setupProfile) return walletSetup.stage === "welcome"
-    ? <WalletWelcome theme={state.theme} banner={releaseNotice} name={setupProfile.name} notice={walletSetup.notice} onCreate={() => setWalletSetup({ profileId: walletSetup.profileId, stage: "create", mode: "create", from: walletSetup.from })}
+    ? <WalletWelcome theme={state.theme} name={setupProfile.name} notice={walletSetup.notice} onCreate={() => setWalletSetup({ profileId: walletSetup.profileId, stage: "create", mode: "create", from: walletSetup.from })}
         onImport={() => setWalletSetup({ profileId: walletSetup.profileId, stage: "create", mode: "import", from: walletSetup.from })} onSkip={() => { markReminded(); openNewProfile(setupProfile.id, "Profile ready. Welcome to IceRoot."); }} />
-    : <CreateWalletFlow theme={state.theme} banner={releaseNotice} backgroundId={setupProfile.backgroundId} backgroundMotion={setupProfile.backgroundMotion} profileId={setupProfile.id} mode={walletSetup.mode ?? "create"} onFinish={(wallet, keystore) => finishWalletSetup(setupProfile.id, wallet, keystore)} onExit={() => walletSetup.from === "shell" ? returnToProfile(setupProfile.id) : setWalletSetup({ ...walletSetup, stage: "welcome" })} />;
+    : <CreateWalletFlow theme={state.theme} backgroundId={setupProfile.backgroundId} backgroundMotion={setupProfile.backgroundMotion} profileId={setupProfile.id} mode={walletSetup.mode ?? "create"} onFinish={(wallet, keystore) => finishWalletSetup(setupProfile.id, wallet, keystore)} onExit={() => walletSetup.from === "shell" ? returnToProfile(setupProfile.id) : setWalletSetup({ ...walletSetup, stage: "welcome" })} />;
   if (!activeProfile && showOrphans) return <OrphanKeystores theme={state.theme} onClose={() => setShowOrphans(false)} />;
   if (!activeProfile) return creatingProfile
-    ? <Onboarding theme={state.theme} banner={releaseNotice} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
-    : <ProfileChooser theme={state.theme} banner={releaseNotice} profiles={appState.userProfiles} error={storageError} onSelect={profile => setActiveProfileId(profile.id)} onCreate={() => setCreatingProfile(true)} onOrphans={orphanCount > 0 ? () => setShowOrphans(true) : undefined}
+    ? <Onboarding theme={state.theme} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
+    : <ProfileChooser theme={state.theme} profiles={appState.userProfiles} error={storageError} onSelect={profile => setActiveProfileId(profile.id)} onCreate={() => setCreatingProfile(true)} onOrphans={orphanCount > 0 ? () => setShowOrphans(true) : undefined}
         onRename={(id, name) => persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === id ? { ...profile, name } : profile) }))}
         onRemove={async id => { await removeProfileKeystores(id); await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.filter(profile => profile.id !== id) })); }} />;
 
@@ -860,7 +850,6 @@ export default function App() {
         {networkError && <IdentityBanner error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => setConfirmingIdentity(true)} onKeep={() => setConfirmingIdentity(false)}
           onPin={served => { updateState(current => ({ ...current, network: { ...current.network, nethash: served } })); setRetry(value => value + 1); }} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
-        {releaseNotice}
         {action?.kind === "network" ? <NetworkFlow current={activeProfile.network} onSwitch={switchNetwork} onExit={() => setAction(null)} /> : action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} /> : action?.kind === "showPhrase" ? <ShowPhraseFlow key={`showPhrase-${action.wallet.id}`} profileId={activeProfile.id} wallet={action.wallet} onExit={() => setAction(null)} /> : action?.kind === "track" ? <TrackWalletFlow net={net} wallets={state.profiles} onSave={async wallet => {
             await applyWalletChange({ kind: "addWallet", wallet, keepSelection: true });
             setAction(null);

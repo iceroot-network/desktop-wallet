@@ -98,7 +98,7 @@ test("the first connection pins the genesis hash and the chain id in the profile
   render(<App />);
   await openProfile();
   await screen.findByRole("heading", { name: "Overview" });
-  expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({ kind: "custom", relay: RELAY_BASE }), expect.anything());
+  expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({ kind: "custom", relay: RELAY_BASE }));
 });
 
 test("the network can be changed without a restart: Select network opens the picker with Custom as the current choice", async () => {

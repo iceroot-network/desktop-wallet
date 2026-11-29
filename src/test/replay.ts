@@ -6,8 +6,13 @@
 // can use this file in their own tests; a plain-JS project drops the types and loads the recording
 // with an import attribute (README, "Checks").
 
-import { connect, init, profiles, type Network, type Transport, type VoteEntry, type WatchEvent } from "@iceroot-network/sdk";
+import { Address, connect, init, profiles, type Network, type Transport, type VoteEntry, type WatchEvent } from "@iceroot-network/sdk";
 import recording from "./devnet-answers.json";
+import { registerForeignAddressReader } from "../walletData";
+
+// The SDK reads the addresses of its own recorded network; the wallet reads those of a network it is not connected to
+// through Heartwood only by a reader like this one, which no production code registers.
+registerForeignAddressReader((net, text) => { const check = Address.check(text, net as Network); return check.ok ? null : String(check.reason); });
 
 type Answer = { method: string; target: string; status: number; headers: Record<string, string>; body: string };
 type Submission = Answer & { request: string };

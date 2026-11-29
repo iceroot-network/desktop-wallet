@@ -8,7 +8,8 @@ import { VoteSnapshot } from "@iceroot-network/sdk/vote";
 import App, { DESCRIPTION_GAP_PX } from "./App";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
 import { DESCRIPTION_DELAY_MS } from "./DescribedButton";
-import { anyOpen, lockAll, openNewWallet, subscribeLocks } from "./keys";
+import { anyOpen, lockAll, subscribeLocks } from "./keys";
+import { holdKey } from "./test/openKey";
 import type { NetworkSetting } from "./network";
 import { formatAmount, loadWalletData } from "./walletData";
 import { markReminded } from "./NoWallet";
@@ -25,10 +26,11 @@ const PQ_NETWORK: NetworkSetting = { kind: "custom", relay: "http://127.0.0.1:27
 const native = vi.hoisted(() => ({ next: 1, held: new Map<number, string>(), sealed: [] as string[] }));
 vi.mock("./pqKeys", async original => {
   const real = await original<typeof import("./pqKeys")>();
-  const keys = await vi.importActual<typeof import("./keys")>("./keys");
+  const sdk = await vi.importActual<typeof import("@iceroot-network/sdk")>("@iceroot-network/sdk");
+  const store = await vi.importActual<typeof import("@iceroot-network/sdk/keystore")>("@iceroot-network/sdk/keystore");
   return {
     ...real,
-    newPhrase: async () => { const words = keys.newPhrase(); const phrase = native.next++; native.held.set(phrase, words); return { phrase, words }; },
+    newPhrase: async () => { const words = sdk.Mnemonic.generate(); const phrase = native.next++; native.held.set(phrase, words); return { phrase, words }; },
     discardPhrase: async (phrase: number) => { native.held.delete(phrase); },
     sealNew: async (_profile: string, phrase: number, _password: string) => {
       const words = native.held.get(phrase);
@@ -38,8 +40,16 @@ vi.mock("./pqKeys", async original => {
       return { address: `tice1qnew${native.sealed.length}`, publicKey: "ab".repeat(8), keystore: `irks:new${native.sealed.length}` };
     },
     sealTyped: async (_profile: string, phrase: string, _password: string) => { native.sealed.push(phrase.trim()); return { address: `tice1qnew${native.sealed.length}`, publicKey: "ab".repeat(8), keystore: `irks:new${native.sealed.length}` }; },
-    // The words of a saved wallet: read with the older keystore opener, which these tests use as the stand-in for the plugin's.
-    showPhrase: async (_profile: string, keystore: string, password: string, place: { index: number; address: string }) => keys.keystorePhrase(await (await vi.importActual<typeof import("./network")>("./network")).offlineProfile(PQ_NETWORK), keystore, password, place),
+    // The words of a saved wallet: a keystore these tests sealed with the SDK, opened with the SDK and checked against the saved address, as the plugin's command does.
+    showPhrase: async (_profile: string, keystore: string, password: string, place: { index: number; address: string }) => {
+      const { phrase } = store.decrypt(keystore, new TextEncoder().encode(password));
+      const words = new TextDecoder().decode(phrase);
+      const proof = sdk.Keys.fromPhrase(new TextEncoder().encode(words), sdk.profiles.devnet({ relays: ["http://127.0.0.1:27669/api"] }), { account: 0, index: place.index });
+      const belongs = proof.address === place.address;
+      proof.release();
+      if (!belongs) throw new Error("This keystore belongs to another wallet.");
+      return words.split(" ");
+    },
     phraseProblem: async (text: string) => (text.trim().split(/\s+/).length === 24 ? null : "Use your 18, 21 or 24 word recovery phrase. Shorter phrases are not accepted.")
   };
 });
@@ -338,7 +348,7 @@ test("a live connection whose node comes back serving another chain is dropped, 
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   await vi.waitFor(() => expect(report).toBeDefined());
   // A key held open, as a signing flow holds one.
-  openNewWallet(live, "held", Mnemonic.generate(), { index: 0 });
+  holdKey("held");
 
   node.state = "down";
   const failure = await live.refresh().catch((error: unknown) => error);
@@ -1099,7 +1109,7 @@ async function idleWithOpenKey(strict = false) {
   render(strict ? <StrictMode><App /></StrictMode> : <App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   await screen.findByRole("button", { name: "Settings" });
-  openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+  holdKey("wallet");
   window.dispatchEvent(new Event("pointerdown"));
 }
 
@@ -1268,70 +1278,28 @@ test("with a key open, the lock goes from a read-only page to Overview and says 
   } finally { lockAll(); vi.useRealTimers(); }
 });
 
-const NOT_RELEASED = "Some wallet keys could not be released. Restart IceRoot to clear them from memory.";
-
-test("a key that cannot be released still locks the wallets, and the holder is told to restart until then", async () => {
+test("the lock button drops every held key", async () => {
   mocks.open.mockReturnValue(new Promise(() => {}));
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   await screen.findByRole("button", { name: "Settings" });
-  const held = openNewWallet(net, "held", Mnemonic.generate(), { index: 0 });
-  const failure = new Error("the key could not be wiped");
-  const release = vi.spyOn(held, "release").mockImplementation(() => { throw failure; });
-  // Fake timers catch the release error that keys.ts throws again on a task of its own.
-  vi.useFakeTimers();
-  try {
-    expect(screen.queryByText(NOT_RELEASED)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
-    fireEvent.click(screen.getByRole("button", { name: "Lock wallets" }));
-    // The lock finished all the same: the key is forgotten, Overview shows and says so.
-    expect(anyOpen()).toBe(false);
-    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
-    expect(screen.getByText("Wallet keys locked")).toBeTruthy();
-    expect(screen.getByText(NOT_RELEASED).closest("[role=alert]")).not.toBeNull();
-    expect(() => vi.advanceTimersByTime(0)).toThrow(failure);
-  } finally { vi.useRealTimers(); release.mockRestore(); held.release(); }
-  // It stays on every page: the key may stay in memory until the app restarts.
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-  await screen.findByRole("heading", { name: "Settings", level: 1 });
-  expect(screen.getByText(NOT_RELEASED)).toBeTruthy();
-});
-
-test("a lock whose keys are all released says nothing about a restart", async () => {
-  mocks.open.mockReturnValue(new Promise(() => {}));
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  await screen.findByRole("button", { name: "Settings" });
-  openNewWallet(net, "held", Mnemonic.generate(), { index: 0 });
+  holdKey("held");
   fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
   fireEvent.click(screen.getByRole("button", { name: "Lock wallets" }));
   expect(anyOpen()).toBe(false);
   expect(screen.getByText("Wallet keys locked")).toBeTruthy();
-  expect(screen.queryByText(NOT_RELEASED)).toBeNull();
 });
 
-/**
- * Opens the test profile, never connected, holds a key and runs `leave`, which locks the wallets on
- * the way out of the profile. The key's release throws when `fails`: fake timers catch the error
- * keys.ts throws again on a task of its own.
- */
-async function leaveWithHeldKey(fails: boolean, leave: () => Promise<() => void>) {
+/** Opens the test profile, never connected, holds a key and runs `leave`, which locks the wallets on the way out of the profile. */
+async function leaveWithHeldKey(leave: () => Promise<() => void>) {
   mocks.open.mockReturnValue(new Promise(() => {}));
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
   await screen.findByRole("button", { name: "Settings" });
   const lock = await leave();
-  const held = openNewWallet(net, "held", Mnemonic.generate(), { index: 0 });
-  const failure = new Error("the key could not be wiped");
-  const release = vi.spyOn(held, "release");
-  if (fails) release.mockImplementation(() => { throw failure; });
-  vi.useFakeTimers();
-  try {
-    lock();
-    expect(anyOpen()).toBe(false);
-    if (fails) expect(() => vi.advanceTimersByTime(0)).toThrow(failure);
-    else vi.advanceTimersByTime(0);
-  } finally { vi.useRealTimers(); release.mockRestore(); held.release(); }
+  holdKey("held");
+  lock();
+  expect(anyOpen()).toBe(false);
 }
 
 /** Switch profile, from the profile's menu. */
@@ -1350,60 +1318,29 @@ async function clearAllDataStep() {
   return () => fireEvent.click(confirm);
 }
 
-/** The restart notice, once and as an alert, on the screen shown when `shown`; otherwise none. */
-function expectRestartNotice(shown: boolean) {
-  const notices = screen.queryAllByText(NOT_RELEASED);
-  expect(notices).toHaveLength(shown ? 1 : 0);
-  if (shown) expect(notices[0].closest("[role=alert]")).not.toBeNull();
-}
-
 /**
  * From the profile chooser: Create profile (onboarding), back, then a new profile through to its
- * welcome step and the creation of its first wallet, expecting the restart notice on each screen
- * when `shown`.
+ * welcome step and the creation of its first wallet.
  */
-async function walkToFirstWallet(shown: boolean) {
+async function walkToFirstWallet() {
   fireEvent.click(await screen.findByRole("button", { name: /Create profile/ }));
   await screen.findByLabelText(/^Profile name/);
-  expectRestartNotice(shown);
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await createProfile("New profile");
   await screen.findByRole("heading", { name: /Welcome to IceRoot, New profile/ });
-  expectRestartNotice(shown);
   fireEvent.click(screen.getByRole("button", { name: /Create a new wallet/ }));
   await screen.findByRole("button", { name: COVER });
-  expectRestartNotice(shown);
 }
 
-test("a key not released on Switch profile is told on the profile chooser and every screen after it", async () => {
-  await leaveWithHeldKey(true, switchProfileStep);
+test("Switch profile drops the held keys, and a new profile goes on to its first wallet", async () => {
+  await leaveWithHeldKey(switchProfileStep);
   await screen.findByRole("heading", { name: "Welcome back" });
-  expectRestartNotice(true);
-  fireEvent.click(screen.getByRole("button", { name: "Rename Test profile" }));
-  await screen.findByRole("heading", { name: "A new name." });
-  expectRestartNotice(true);
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  await walkToFirstWallet(true);
+  await walkToFirstWallet();
 });
 
-test("a key not released on Clear all data is told on the welcome that follows", async () => {
-  await leaveWithHeldKey(true, clearAllDataStep);
+test("Clear all data drops the held keys", async () => {
+  await leaveWithHeldKey(clearAllDataStep);
   await screen.findByRole("heading", { name: "Welcome to IceRoot" });
-  expectRestartNotice(true);
-  await walkToFirstWallet(true);
-});
-
-test("Switch profile with every key released says nothing about a restart", async () => {
-  await leaveWithHeldKey(false, switchProfileStep);
-  await screen.findByRole("heading", { name: "Welcome back" });
-  expectRestartNotice(false);
-  await walkToFirstWallet(false);
-});
-
-test("Clear all data with every key released says nothing about a restart", async () => {
-  await leaveWithHeldKey(false, clearAllDataStep);
-  await screen.findByRole("heading", { name: "Welcome to IceRoot" });
-  expectRestartNotice(false);
 });
 
 test("with no key open, the lock leaves a flow that holds no secret as it is", async () => {
@@ -2729,7 +2666,7 @@ test("focus does not return to a line whose flow the inactivity lock closed, onc
     loadSettingsProfile();
     mocks.open.mockReturnValue(new Promise(() => {}));
     let list = await openSettings();
-    openNewWallet(net, "key", Mnemonic.generate(), { index: 0 });
+    holdKey("key");
     fireEvent.click(list.getByRole("button", { name: "Rename, Spare" }));
     await screen.findByLabelText(/^Wallet name/);
     await idleUntilLocked();

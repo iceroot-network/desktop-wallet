@@ -1,9 +1,8 @@
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { Mnemonic, type Network } from "@iceroot-network/sdk";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { Mnemonic } from "@iceroot-network/sdk";
 import { loadAppState, saveAppState, type AppState, type WalletReference } from "./storage";
 import { defaultNetwork } from "./network";
-import { lockAll, openNewWallet } from "./keys";
-import { recordedNetwork } from "./test/replay";
+import { lockAll } from "./keys";
 
 // Storage writes through Tauri's `invoke` in the native app and to localStorage in the browser
 // preview; both are replaced here so the test can read exactly what would be written.
@@ -11,8 +10,6 @@ const bridge = vi.hoisted(() => ({ native: false, invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => bridge.native, invoke: bridge.invoke }));
 
 let saved: string | null;
-let net: Network;
-beforeAll(async () => { ({ net } = await recordedNetwork()); });
 beforeEach(() => {
   saved = null; bridge.native = false; bridge.invoke.mockReset();
   vi.stubGlobal("window", { localStorage: { getItem: () => saved, setItem: (_key: string, value: string) => { saved = value; } } });
@@ -25,7 +22,7 @@ function profileWith(wallets: WalletReference[]): AppState {
 
 test("writes addresses and indices while keys are open, never the phrase", async () => {
   const phrase = Mnemonic.generate();
-  const account = openNewWallet(net, "wallet", phrase, { index: 3 });
+  const account = { address: "tice1qwallet", publicKey: "ab".repeat(8) };
   const state = profileWith([{ id: "wallet", name: "Wallet", kind: "phrase", address: account.address, publicKey: account.publicKey, index: 3, createdAt: "2026-01-01" }]);
 
   await saveAppState(state);
@@ -147,9 +144,9 @@ test("refuses a network stored as a word as it reads and as it saves, and leaves
   }
 });
 
-test("accepts only the relay node_request sends to", async () => {
+test("accepts only a network the picker writes, and no record of the removed legacy devnet", async () => {
   const state = profileWith([]);
-  state.userProfiles[0].network = { kind: "devnet", relay: "http://203.0.113.1:6003/api" };
+  state.userProfiles[0].network = { kind: "devnet", relay: "http://127.0.0.1:6003/api" } as never;
   await expect(saveAppState(state)).rejects.toThrow("Invalid user profile");
   state.userProfiles[0].network = { ...defaultNetwork, nethash: "AB".repeat(32) };
   await expect(saveAppState(state)).rejects.toThrow("Invalid user profile");
@@ -187,7 +184,8 @@ test("refuses a network of the picker that is not exactly in the form the picker
     { kind: "custom", relay: "http://127.0.0.1:27669/api", chainId: 27668 },
     { kind: "custom", relay: "http://127.0.0.1:27669/api", proxy: "http://127.0.0.1:9" },
     { kind: "mainnet", relay: "http://127.0.0.1:27669/api" },
-    // The legacy devnet names its one relay and nothing more.
+    // The legacy devnet kind is gone, whatever it names.
+    { kind: "devnet", relay: "http://127.0.0.1:6003/api" },
     { kind: "devnet", relay: "http://127.0.0.1:6003/api", indexer: "http://127.0.0.1:6004/api" },
     { kind: "devnet", relay: "http://127.0.0.1:6003/api", chainId: "27668" },
   ];

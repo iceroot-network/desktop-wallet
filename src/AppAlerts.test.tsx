@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Mnemonic, type Network } from "@iceroot-network/sdk";
+import type { Network } from "@iceroot-network/sdk";
 import App from "./App";
 import type { Alert, AlertReader, IdentityGate, ReadFailure } from "./alerts";
 import { lockMs } from "./autoLock";
-import { lockAll, openNewWallet } from "./keys";
+import { lockAll } from "./keys";
+import { holdKey } from "./test/openKey";
 import { identityChecked, identitySettled } from "./lifecycle";
 import { defaultNetwork } from "./network";
 import { markReminded } from "./NoWallet";
@@ -262,7 +263,7 @@ test("an alert's toast leaves the inactivity lock's notice showing, and the aler
   try {
     loadProfile([{ ...tracked(), alerts: RULE }]);
     await openNotifications();
-    openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+    holdKey("wallet");
     window.dispatchEvent(new Event("pointerdown"));
     await act(() => vi.advanceTimersByTimeAsync(lockMs(1) + 1000));
     expect(toast()).toBe("Wallet keys locked after inactivity");

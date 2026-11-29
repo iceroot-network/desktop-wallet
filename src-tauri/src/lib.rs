@@ -11,9 +11,9 @@
 //!
 //! `node_request` sends node requests from Rust, so the webview's `connect-src` needs no node
 //! origin. The page names the node's API address, the method, the target below it, two headers and
-//! the body; the address must be the legacy devnet relay, an endpoint of a saved profile, or the
-//! target must be one of the read-only probes the network picker uses before a profile exists. The
-//! client takes no proxy and follows no redirect.
+//! the body; the address must be an endpoint of a saved profile, or the target must be one of the
+//! read-only probes the network picker uses before a profile exists. The client takes no proxy and
+//! follows no redirect.
 //!
 //! Elsewhere: the browser wallet keeps the same kind of metadata in its extension storage and its
 //! identity metadata next to the encrypted vault; the mobile wallet in its preferences, with the
@@ -32,9 +32,6 @@ use tauri::Manager;
 
 const STATE_FILE_NAME: &str = "app-state.json";
 const MAX_STATE_BYTES: u64 = 1_048_576;
-/// The legacy devnet relay (older route set), which a saved profile may still name (`DEVNET_RELAY` in
-/// `src/network.ts`). A new relay is added in both places.
-const DEVNET_RELAY: &str = "http://127.0.0.1:6003/api";
 /// The largest address index of a derivation path: 2^31 - 1.
 const MAX_ADDRESS_INDEX: u32 = 2_147_483_647;
 /// A kept vote selection is about 3 KB for 53 picks (`src/voteModes.ts`).
@@ -59,7 +56,7 @@ enum Currency {
     Eur,
 }
 
-/// The network a profile connects to (`NetworkSetting` in `src/network.ts`): a devnet, its relay
+/// The network a profile connects to (`NetworkSetting` in `src/network.ts`): a testnet or custom network, its relay
 /// and, after the first contact, its pinned identity (public, not a secret). Read as this struct
 /// with `deny_unknown_fields`, so a string or an unknown field fails to deserialize;
 /// `validate_network` then checks the kind, the relay and the network hash.
@@ -368,18 +365,14 @@ fn is_ipv4(host: &str) -> bool {
         })
 }
 
-/// A network setting: the legacy devnet with its one relay, or a testnet or custom network with a
-/// relay and an optional indexer address. When pinned, the genesis hash is lowercase 64 digits and
+/// A network setting: a testnet or custom network with a relay and an optional indexer address. When pinned, the genesis hash is lowercase 64 digits and
 /// the chain id is decimal text for a number from 1 to 2^64 - 1.
 ///
-/// Desktop only: `node_request` sends only to the legacy relay, to an address a saved profile
-/// names, or (probes) to the picker's read-only routes. A mobile wallet checks against its hosted
+/// Desktop only: `node_request` sends only to an address a saved profile names, or (probes) to the
+/// picker's read-only routes. A mobile wallet checks against its hosted
 /// HTTPS endpoint instead.
 fn validate_network(setting: &NetworkSetting) -> bool {
     let kind_ok = match setting.kind.as_str() {
-        "devnet" => {
-            setting.relay == DEVNET_RELAY && setting.indexer.is_none() && setting.chain_id.is_none()
-        }
         "testnet" | "custom" => {
             validate_node_base(&setting.relay)
                 && setting.indexer.as_deref().is_none_or(validate_node_base)
@@ -1169,14 +1162,14 @@ const PROBE_TARGETS: [&str; 5] = [
 ];
 
 /// Whether `request` may go to `base`: `base` is a node API address of the right shape, and it is
-/// the legacy relay, an address of `saved` (a profile's relay or indexer), or the request is one of
-/// the `PROBE_TARGETS` as a POST.
+/// an address of `saved` (a profile's relay or indexer), or the request is one of the `PROBE_TARGETS`
+/// as a POST.
 fn node_request_allowed(request: &NodeRequest, saved: &HashSet<String>) -> Result<(), String> {
     if !validate_node_base(&request.base) {
         return Err("The node request's address is not a node API address.".into());
     }
     let probe = request.method == "POST" && PROBE_TARGETS.contains(&request.target.as_str());
-    if request.base == DEVNET_RELAY || saved.contains(&request.base) || probe {
+    if saved.contains(&request.base) || probe {
         Ok(())
     } else {
         Err("The node request's address is not one a saved network names.".into())
@@ -1238,9 +1231,9 @@ async fn node_request(
 
 /// The profile (JSON) the SDK plugin builds keys and relay links under, from a saved network
 /// setting: its relay, its indexer and its pin (chain id and genesis hash), none of which the page
-/// can change after they were saved. The older devnet has no post-quantum keys.
+/// can change after they were saved.
 fn pq_profile_json(network: &NetworkSetting) -> Option<String> {
-    if network.kind == "devnet" || !validate_network(network) {
+    if !validate_network(network) {
         return None;
     }
     let mut api = serde_json::json!({ "relays": [network.relay] });
@@ -1355,9 +1348,11 @@ pub fn run() {
 mod tests {
     use super::*;
 
+    /// The relay of the networks these tests save.
+    const RELAY: &str = "http://127.0.0.1:27669/api";
+
     #[test]
-    fn a_saved_network_gives_the_plugin_its_relay_indexer_and_pin_and_the_older_devnet_gives_none()
-    {
+    fn a_saved_network_gives_the_plugin_its_relay_indexer_and_pin_and_a_removed_kind_gives_none() {
         let custom = NetworkSetting {
             kind: "custom".into(),
             relay: "http://127.0.0.11:27669/api".into(),
@@ -1372,7 +1367,16 @@ mod tests {
         assert_eq!(json["chain"]["chainId"], "27668");
         assert_eq!(json["chain"]["genesisHash"], "ab".repeat(32));
         assert_eq!(json["keyScheme"], "slip10-mldsa65");
-        assert!(pq_profile_json(&devnet(None)).is_none());
+        // The legacy devnet kind no longer exists: its record gives no profile and is no network.
+        let removed = NetworkSetting {
+            kind: "devnet".into(),
+            relay: "http://127.0.0.1:6003/api".into(),
+            indexer: None,
+            nethash: None,
+            chain_id: None,
+        };
+        assert!(pq_profile_json(&removed).is_none());
+        assert!(!validate_network(&removed));
         let mut invalid = custom.clone();
         invalid.relay = "ftp://example.org".into();
         assert!(pq_profile_json(&invalid).is_none());
@@ -1406,7 +1410,7 @@ mod tests {
             background_id: default_background(),
             background_motion: false,
             created_at: "2026-09-25T00:00:00.000Z".into(),
-            network: devnet(None),
+            network: node_network(None),
             currency: Currency::Usd,
             hide_balances: false,
             selected_wallet_id: None,
@@ -1415,10 +1419,10 @@ mod tests {
         }
     }
 
-    fn devnet(nethash: Option<&str>) -> NetworkSetting {
+    fn node_network(nethash: Option<&str>) -> NetworkSetting {
         NetworkSetting {
-            kind: "devnet".into(),
-            relay: DEVNET_RELAY.into(),
+            kind: "custom".into(),
+            relay: RELAY.into(),
             indexer: None,
             nethash: nethash.map(String::from),
             chain_id: None,
@@ -1426,9 +1430,9 @@ mod tests {
     }
 
     #[test]
-    fn devnet_settings_and_signing_references_round_trip() {
+    fn network_settings_and_signing_references_round_trip() {
         let mut profile = user_profile("p1");
-        profile.network = devnet(Some(&"ab".repeat(32)));
+        profile.network = node_network(Some(&"ab".repeat(32)));
         profile.wallets.push(WalletReference {
             first_address: Some("dFirstAddress".into()),
             ..phrase_wallet("w1")
@@ -1458,13 +1462,13 @@ mod tests {
     }
 
     #[test]
-    fn invalid_devnet_settings_and_unknown_network_fields_are_refused() {
+    fn invalid_network_settings_and_unknown_network_fields_are_refused() {
         let other_relay = NetworkSetting {
-            relay: "http://203.0.113.1:6003/api".into(),
-            ..devnet(None)
+            relay: "ftp://example.org/api".into(),
+            ..node_network(None)
         };
-        let short_hash = devnet(Some("ab"));
-        let uppercase_hash = devnet(Some(&"AB".repeat(32)));
+        let short_hash = node_network(Some("ab"));
+        let uppercase_hash = node_network(Some(&"AB".repeat(32)));
         for network in [other_relay, short_hash, uppercase_hash] {
             let mut profile = user_profile("p1");
             profile.network = network;
@@ -1490,7 +1494,7 @@ mod tests {
             ..AppState::default()
         };
         let mut raw = serde_json::to_value(&state).unwrap();
-        // The control: with the devnet record the same file loads, so the network is the cause.
+        // The control: with a network record the same file loads, so the network is the cause.
         assert!(decode_state(&serde_json::to_vec(&raw).unwrap()).is_ok());
         for (network, cause) in [
             (
@@ -1518,8 +1522,8 @@ mod tests {
             let text = serde_json::to_vec(&raw).unwrap();
             let mut file = tempfile::NamedTempFile::new().expect("temporary file");
             file.write_all(&text).expect("write fixture");
-            let error = read_state(file.path())
-                .expect_err("a network that is not the devnet record loaded");
+            let error =
+                read_state(file.path()).expect_err("a network that is not a network record loaded");
             assert!(error.contains(cause), "{error}");
             assert_eq!(fs::read(file.path()).unwrap(), text);
         }
@@ -1713,7 +1717,7 @@ mod tests {
         .is_ok());
         let root = r#"{"version":2,"theme":"light","userProfiles":[],"mnemonic":"never persist"}"#;
         assert!(serde_json::from_str::<AppState>(root).is_err());
-        let valid = r#"{"version":2,"theme":"light","userProfiles":[{"id":"p1","name":"Operator","createdAt":"2026-09-25T00:00:00.000Z","network":{"kind":"devnet","relay":"http://127.0.0.1:6003/api"},"currency":"USD","hideBalances":false,"selectedWalletId":null,"wallets":[],"contacts":[]}]}"#;
+        let valid = r#"{"version":2,"theme":"light","userProfiles":[{"id":"p1","name":"Operator","createdAt":"2026-09-25T00:00:00.000Z","network":{"kind":"custom","relay":"http://127.0.0.1:27669/api"},"currency":"USD","hideBalances":false,"selectedWalletId":null,"wallets":[],"contacts":[]}]}"#;
         // Without the unknown field the same profile parses, so the field is the only cause.
         assert!(serde_json::from_str::<AppState>(valid).is_ok());
         let nested = valid.replace(
@@ -1789,7 +1793,7 @@ mod tests {
 
     #[test]
     fn old_v2_profiles_gain_default_appearance_without_changing_the_file() {
-        let old = r#"{"version":2,"theme":"dark","userProfiles":[{"id":"p1","name":"Operator","createdAt":"2026-09-25T00:00:00.000Z","network":{"kind":"devnet","relay":"http://127.0.0.1:6003/api"},"currency":"EUR","hideBalances":true,"selectedWalletId":"w1","wallets":[{"id":"w1","name":"Watch","kind":"watch","address":"tice1reference","createdAt":"2026-09-20T00:00:00.000Z"}],"contacts":[{"id":"c1","name":"Contact","address":"tice1friend","note":"Keep me"}]}]}"#;
+        let old = r#"{"version":2,"theme":"dark","userProfiles":[{"id":"p1","name":"Operator","createdAt":"2026-09-25T00:00:00.000Z","network":{"kind":"custom","relay":"http://127.0.0.1:27669/api"},"currency":"EUR","hideBalances":true,"selectedWalletId":"w1","wallets":[{"id":"w1","name":"Watch","kind":"watch","address":"tice1reference","createdAt":"2026-09-20T00:00:00.000Z"}],"contacts":[{"id":"c1","name":"Contact","address":"tice1friend","note":"Keep me"}]}]}"#;
         let mut file = tempfile::NamedTempFile::new().expect("temporary file");
         file.write_all(old.as_bytes())
             .expect("write old v2 fixture");
@@ -1798,7 +1802,7 @@ mod tests {
         assert_eq!(profile.avatar_id, None);
         assert_eq!(profile.background_id.as_deref(), Some("roots"));
         assert!(!profile.background_motion);
-        assert_eq!(profile.network, devnet(None));
+        assert_eq!(profile.network, node_network(None));
         assert_eq!(profile.currency, Currency::Eur);
         assert!(profile.hide_balances);
         assert_eq!(profile.selected_wallet_id.as_deref(), Some("w1"));
@@ -2190,7 +2194,7 @@ mod tests {
     /// A node request as the SDK sends one: `method` to `target`, accepting JSON.
     fn node_request_to(method: &str, target: &str, body: Option<&str>) -> NodeRequest {
         NodeRequest {
-            base: DEVNET_RELAY.into(),
+            base: RELAY.into(),
             method: method.into(),
             target: target.into(),
             headers: vec![("Accept".into(), "application/json".into())],
@@ -2238,8 +2242,8 @@ mod tests {
             "/transactions",
         ] {
             assert_eq!(
-                node_address(DEVNET_RELAY, target).map(String::from),
-                Ok(format!("{DEVNET_RELAY}{target}")),
+                node_address(RELAY, target).map(String::from),
+                Ok(format!("{RELAY}{target}")),
                 "{target}"
             );
         }
@@ -2264,7 +2268,7 @@ mod tests {
             "/a\r\nHost: x",
             "/\u{0130}",
         ] {
-            assert!(node_address(DEVNET_RELAY, target).is_err(), "{target:?}");
+            assert!(node_address(RELAY, target).is_err(), "{target:?}");
         }
     }
 
@@ -2294,7 +2298,7 @@ mod tests {
     #[test]
     fn a_node_request_with_another_field_is_refused() {
         let base = serde_json::json!({
-            "base": DEVNET_RELAY,
+            "base": RELAY,
             "method": "GET",
             "target": "/node/status",
             "headers": [["accept", "application/json"]]
@@ -2630,13 +2634,18 @@ mod tests {
             base: base.into(),
             ..node_request_to(method, target, None)
         };
-        // A saved address, the legacy relay and the picker's probes.
+        // A saved address and the picker's probes.
         assert!(node_request_allowed(
             &to("http://127.0.0.1:27669/api", "POST", "/account/balance"),
             &saved
         )
         .is_ok());
-        assert!(node_request_allowed(&to(DEVNET_RELAY, "GET", "/node/status"), &saved).is_ok());
+        // The removed legacy relay is allowed no more: no profile names it.
+        assert!(node_request_allowed(
+            &to("http://127.0.0.1:6003/api", "GET", "/node/status"),
+            &saved
+        )
+        .is_err());
         assert!(node_request_allowed(
             &to(
                 "http://node.example.org:7669/api",
@@ -2714,7 +2723,7 @@ mod tests {
             "http://127.0.0.1:27669/api",
             Some("27668")
         )));
-        assert!(validate_network(&devnet(None)));
+        assert!(validate_network(&node_network(None)));
         assert!(!validate_network(&custom(
             "http://127.0.0.1:27669/api",
             Some("0")
@@ -2728,11 +2737,7 @@ mod tests {
             Some("27a")
         )));
         assert!(!validate_network(&custom("127.0.0.1:27669", None)));
-        // The legacy kind names its one relay and nothing else.
-        let mut legacy = devnet(None);
-        legacy.indexer = Some("http://127.0.0.1:28670/api".into());
-        assert!(!validate_network(&legacy));
-        let mut mainnet = devnet(None);
+        let mut mainnet = node_network(None);
         mainnet.kind = "mainnet".into();
         assert!(!validate_network(&mainnet));
     }

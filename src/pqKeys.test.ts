@@ -1,7 +1,6 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { anyOpen, lockAll } from "./keys";
 import { anyPqOpen, exportKeystore, lockAllPq, lockSettled, lockWallet, newPhrase, passwordProblem as pqPasswordProblem, phraseProblem, pqErrorText, pqKeyFor, PqError, restoreFromKeystore, sealNew, sealTyped, showPhrase, unlockWallet } from "./pqKeys";
-import { passwordProblem as keysPasswordProblem } from "./keys";
 
 // The plugin's commands are replaced by a fake that keeps what the real plugin keeps: new phrases by number,
 // keystores by their text, held keys by number, the lock generation, and refusals shaped as the plugin's
@@ -110,10 +109,12 @@ beforeEach(async () => {
 const named = (name: string) => calls.filter(call => call.name === name);
 const place = (address: string) => ({ index: 0, address });
 
-test("the password rule is the wallet's: 12 characters and at most 1024 bytes, as keys.ts says", () => {
-  for (const password of ["", "short", "elevenchars", "twelve chars", "pässwörd-with-ümlauts", "x".repeat(1024), "x".repeat(1025), "é".repeat(600), "😀".repeat(12)]) {
-    expect(pqPasswordProblem(password), password.slice(0, 12)).toBe(keysPasswordProblem(password));
-  }
+test("the password rule is the wallet's: 12 characters and at most 1024 bytes", () => {
+  const short = "Use at least 12 characters.";
+  const long = "Use a shorter password: at most 1024 bytes.";
+  const cases: [string, string | null][] = [["", short], ["short", short], ["elevenchars", short], ["twelve chars", null], ["pässwörd-with-ümlauts", null],
+    ["x".repeat(1024), null], ["x".repeat(1025), long], ["é".repeat(600), long], ["😀".repeat(12), null]];
+  for (const [password, expected] of cases) expect(pqPasswordProblem(password), password.slice(0, 12)).toBe(expected);
 });
 
 test("outside the desktop app every command refuses with a sentence", async () => {

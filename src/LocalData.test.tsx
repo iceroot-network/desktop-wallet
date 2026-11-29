@@ -5,7 +5,8 @@ import { Mnemonic, NetworkMismatch, type Network } from "@iceroot-network/sdk";
 import App from "./App";
 import { lockMs } from "./autoLock";
 import { DEVICE_SETTINGS } from "./deviceSettings";
-import { accountFor, anyOpen, lockAll, openNewWallet } from "./keys";
+import { anyOpen, lockAll } from "./keys";
+import { holdKey, isHeld } from "./test/openKey";
 import type { NetworkSetting } from "./network";
 import { markReminded } from "./NoWallet";
 import { useOnLock } from "./onLock";
@@ -127,7 +128,7 @@ test("after Clear settings the auto-lock releases the keys after five minutes, n
   try {
     window.localStorage.setItem(DEVICE_SETTINGS.lockMinutes, "1");
     await openSettings();
-    openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
+    holdKey("wallet");
     window.dispatchEvent(new Event("pointerdown"));
     fireEvent.click(localData().getByRole("button", { name: "Clear settings" }));
     fireEvent.click((await screen.findAllByRole("button", { name: "Clear settings" })).find(button => button.closest(".flow-actions"))!);
@@ -185,7 +186,6 @@ const createdAt = "2026-01-01";
 const REVIEW_PHRASE = "This deletes the wallet from this profile, and its keystore from this device if it has one. All open wallet keys are locked too. Your funds stay on the network, and only the recovery phrase can open this wallet again.";
 const REVIEW_TRACKED = "This tracked wallet is deleted from this profile. It holds no key, and nothing on the network changes. Every open wallet key is locked, so the next signing with any wallet asks for its password or recovery phrase.";
 const REFUSE = "Finish or close the open signing or recovery-phrase step first. Nothing was deleted.";
-const NOT_RELEASED = "Some wallet keys could not be released. Restart IceRoot to clear them from memory.";
 
 /** Loads one profile holding `wallets`, the first one in use, and `contacts`, on `network`. */
 function loadWallets(wallets: readonly { readonly id: string; readonly [field: string]: unknown }[], contacts: readonly object[] = [], network: object = PQ_NETWORK) {
@@ -255,14 +255,14 @@ test("deleting a tracked wallet locks every open key, as its review says, anothe
   loadWallets(heldAndTracked());
   mocks.open.mockReturnValue(new Promise(() => {}));
   await openWalletPage("Tracked");
-  openNewWallet(net, "held", Mnemonic.generate(), { index: 0 });
-  expect(accountFor("held")).toBeDefined();
+  holdKey("held");
+  expect(isHeld("held")).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Delete this wallet" }));
   expect(await screen.findByText(REVIEW_TRACKED)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
   fireEvent.click(await deleteButton());
   await screen.findByText("Wallet deleted.");
-  expect(accountFor("held")).toBeUndefined();
+  expect(isHeld("held")).toBe(false);
   expect(anyOpen()).toBe(false);
   expect(stores.remove.mock.calls).toEqual([["profile", "tracked"]]);
 });
@@ -331,7 +331,7 @@ test("the auto-lock period passing while a keystore removal waits leaves the del
     mocks.open.mockReturnValue(new Promise(() => {}));
     const finish = holdKeystoreRemovals();
     await openWalletPage("Tracked");
-    openNewWallet(net, "held", Mnemonic.generate(), { index: 0 });
+    holdKey("held");
     window.dispatchEvent(new Event("pointerdown"));
     await deleteFromPage();
     await removalStarted();
@@ -488,39 +488,22 @@ test("Show recovery phrase from a line's Delete wallet returns focus to that lin
   expect(stores.remove).not.toHaveBeenCalled();
 });
 
-/** Opens Watched's Delete this wallet up to its danger button, holds a key whose release throws when `fails`, and confirms. */
-async function deleteWithHeldKey(fails: boolean) {
+/** Opens Watched's Delete this wallet up to its danger button, holds a key and confirms. */
+async function deleteWithHeldKey() {
   mocks.open.mockReturnValue(new Promise(() => {}));
   await openWalletPage("Watched");
   fireEvent.click(screen.getByRole("button", { name: "Delete this wallet" }));
   fireEvent.click(await screen.findByRole("button", { name: /Continue/ }));
   const confirm = await deleteButton();
-  const held = openNewWallet(net, "held", Mnemonic.generate(), { index: 0 });
-  const failure = new Error("the key could not be wiped");
-  const release = vi.spyOn(held, "release");
-  if (fails) release.mockImplementation(() => { throw failure; });
-  // Fake timers catch the release error that keys.ts throws again on a task of its own.
-  vi.useFakeTimers();
-  try {
-    fireEvent.click(confirm);
-    expect(anyOpen()).toBe(false);
-    if (fails) expect(() => vi.advanceTimersByTime(0)).toThrow(failure);
-    else vi.advanceTimersByTime(0);
-  } finally { vi.useRealTimers(); release.mockRestore(); held.release(); }
+  holdKey("held");
+  fireEvent.click(confirm);
+  expect(anyOpen()).toBe(false);
   await screen.findByText("Wallet deleted.");
   expect(stores.remove.mock.calls).toEqual([["profile", "wallet"]]);
 }
 
-test("a key that cannot be released does not stop Delete this wallet, and the holder is told once to restart", async () => {
-  await deleteWithHeldKey(true);
-  const notices = screen.getAllByText(NOT_RELEASED);
-  expect(notices).toHaveLength(1);
-  expect(notices[0].closest("[role=alert]")).not.toBeNull();
-});
-
-test("Delete this wallet with every key released says nothing about a restart", async () => {
-  await deleteWithHeldKey(false);
-  expect(screen.queryByText(NOT_RELEASED)).toBeNull();
+test("Delete this wallet drops the held keys", async () => {
+  await deleteWithHeldKey();
 });
 
 /** Loads Test profile (open) with `wallets`, the first in use, and a contact; and Other profile, with a wallet of its own. */

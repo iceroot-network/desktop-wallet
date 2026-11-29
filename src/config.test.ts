@@ -5,7 +5,6 @@
 // capability file with the hosted endpoint.
 
 import { expect, test } from "vitest";
-import { DEVNET_RELAY } from "./network";
 // The files as text, through Vite's `?raw` imports.
 import capabilityText from "../src-tauri/capabilities/main.json?raw";
 import configText from "../src-tauri/tauri.conf.json?raw";
@@ -75,8 +74,10 @@ test("every grant names a command the plugin has, and none of the commands that 
   expect(PLUGIN_GRANTS.filter(grant => grant.includes("draft-")).sort()).toEqual(["iceroot:allow-id-draft-release", "iceroot:allow-id-draft-sign", "iceroot:allow-id-draft-transfer"]);
 });
 
-test("the Rust state check and node_request accept the same relay, and node_request's client takes no proxy", () => {
-  expect(rustText).toContain(`const DEVNET_RELAY: &str = "${DEVNET_RELAY}";`);
+test("node_request sends only where a saved network names, and its client takes no proxy", () => {
+  // The legacy relay and its kind are gone: a node request goes only to an address a saved profile names.
+  expect(rustText).not.toContain("DEVNET_RELAY");
+  expect(rustText).not.toContain('"devnet" =>');
   // node_request sends to the address the request names, after the check of where it may go.
   expect(rustText).toContain("node_request_allowed(&request, &saved)?;");
   expect(rustText).toContain("send_node_request(&base, request).await");
@@ -92,7 +93,7 @@ test("the CSP lets the SDK's WebAssembly compile, and nothing else run", () => {
     expect(scripts).toContain("'wasm-unsafe-eval'");
     expect(scripts).not.toContain("'unsafe-eval'");
     // Node requests leave from Rust through node_request, so the webview never reaches the relay.
-    expect(sources(csp, "connect-src")).not.toContain(new URL(DEVNET_RELAY).origin);
+    expect(sources(csp, "connect-src")).not.toContain("http://127.0.0.1:27669");
     // The plugin's commands use the IPC the app already has: the post-quantum keys need no new source, and no
     // page can send a request to a node or to any host. The list is exact: no prefix or pattern, so an added
     // source, even one that starts like the dev server's address, fails here.

@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
-import { lockAll, newPhrase as wordsOfAnyPhrase } from "./keys";
+import { Mnemonic, init } from "@iceroot-network/sdk";
+import { lockAll } from "./keys";
 import type { WalletReference } from "./storage";
 import { wordsOnPage } from "./test/phraseOnPage";
 
 // The plugin's side, as a recording fake: a new phrase is held under a number and its words are given once; sealing
 // takes the number (or the typed phrase) and a password and answers the public fields and a keystore text. The
 // real commands and their rules are tested natively; this file tests what the screen asks of them and shows. The
-// words are real phrases (made by the older word source, which only this test uses as a source of valid words).
+// words are real phrases (made by the SDK, which only this test uses as a source of valid words).
+beforeAll(async () => { await init(); });
 const made = vi.hoisted(() => ({
   phrases: [] as string[],
   held: new Map<number, string>(),
@@ -30,7 +32,7 @@ vi.mock("./pqKeys", async original => {
     ...real,
     newPhrase: async () => {
       if (prepare.failure) throw prepare.failure;
-      const words = wordsOfAnyPhrase();
+      const words = Mnemonic.generate();
       made.phrases.push(words);
       const phrase = made.next++;
       made.held.set(phrase, words);

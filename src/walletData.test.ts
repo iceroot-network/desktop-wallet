@@ -1,5 +1,6 @@
 import { beforeAll, expect, test, vi } from "vitest";
-import { Address, BadResponse, Mnemonic, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
+import { Address, Mnemonic, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
+import { BadResponse } from "./iceRootErrors";
 import { STATUS_WORDS, addressProblem, formatAmount, historyOf, loadWalletData, productionText, safeText, uptime } from "./walletData";
 import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
 

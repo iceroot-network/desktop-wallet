@@ -20,7 +20,8 @@
 // address match with a wallet or contact of the profile, so a look-alike address never borrows
 // one. A memo is never part of an alert: it is the sender's own text.
 
-import { Amount, type Network, type TxRecord } from "@iceroot-network/sdk";
+import type { Network, TxRecord } from "@iceroot-network/sdk";
+import { Amount } from "./amount";
 import { newestOnly } from "./lifecycle";
 import { errorText } from "./network";
 import type { AlertRule, Contact, WalletReference } from "./storage";
