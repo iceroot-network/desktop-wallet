@@ -1219,7 +1219,7 @@ async fn node_request(
 ) -> Result<NodeAnswer, String> {
     let saved = {
         let _guard = keystore_guard(&lock)?;
-        // A state file that does not open names no address: only probes and the legacy relay work.
+        // A state file that does not open names no address: only probes work.
         read_state(&state_path(&app)?)
             .map(|state| saved_node_bases(&state))
             .unwrap_or_default()

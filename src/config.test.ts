@@ -86,11 +86,11 @@ test("node_request sends only where a saved network names, and its client takes 
   expect(rustText).toMatch(/reqwest::Client::builder\(\)\s*\.no_proxy\(\)/);
 });
 
-test("the CSP lets the SDK's WebAssembly compile, and nothing else run", () => {
+test("the CSP lets nothing but the page's own scripts run: no WebAssembly compile, no eval", () => {
   const { app } = JSON.parse(configText) as { app: { security: { csp: string; devCsp: string } } };
   for (const csp of [app.security.csp, app.security.devCsp]) {
     const scripts = sources(csp, "script-src");
-    expect(scripts).toContain("'wasm-unsafe-eval'");
+    expect(scripts).not.toContain("'wasm-unsafe-eval'");
     expect(scripts).not.toContain("'unsafe-eval'");
     // Node requests leave from Rust through node_request, so the webview never reaches the relay.
     expect(sources(csp, "connect-src")).not.toContain("http://127.0.0.1:27669");
