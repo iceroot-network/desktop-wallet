@@ -53,7 +53,7 @@ done
 # The browser driver lives in e2e/ with its own lock file; the app's package files are not touched.
 if [ ! -d e2e/node_modules/@playwright/test ]; then (cd e2e && npm ci --no-audit --no-fund) || exit 2; fi
 npm run build || exit 2
-node_modules/.bin/tsc -p e2e || exit 2
+node_modules/.bin/tsc -p e2e/typecheck.json || exit 2
 
 export E2E_RELAY="$relay" E2E_INDEXER="$indexer"
 (cd e2e && npx playwright test "${@:3}")
