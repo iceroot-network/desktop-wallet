@@ -27,6 +27,8 @@ let lockFails = 0;
 let lockGeneration = 0;
 
 const addressOf = (phrase: string, index: number) => `tice1q${[...phrase].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) % 1_000_003, 7).toString(36)}x${index}`;
+/** The arrays the fake plugin answered a secret with, as the page received them: the page must have overwritten each. */
+let answers: number[][] = [];
 const refuse = (code: string, message: string, details: Record<string, unknown> = {}) => Promise.reject({ code, message, details });
 
 function fake(command: string, args: Record<string, unknown>): Promise<unknown> {
@@ -44,7 +46,9 @@ function fake(command: string, args: Record<string, unknown>): Promise<unknown> 
       if (!phrase) return refuse("KeyReleased", "released");
       if (phrase.shown) return refuse("AlreadyShown", "shown once");
       phrase.shown = true;
-      return Promise.resolve(Array.from(new TextEncoder().encode(phrase.words)));
+      const answer = Array.from(new TextEncoder().encode(phrase.words));
+      answers.push(answer);
+      return Promise.resolve(answer);
     }
     case "wallet_phrase_discard": pending.delete(args["phrase"] as number); return Promise.resolve(null);
     case "wallet_seal_new": {
@@ -74,7 +78,9 @@ function fake(command: string, args: Record<string, unknown>): Promise<unknown> 
       const store = stores.get(args["keystore"] as string);
       if (!store || store.password !== text(args["password"])) return refuse("WrongPasswordOrCorrupt", "wrong");
       if (addressOf(store.phrase, args["index"] as number) !== args["address"]) return refuse("WrongWallet", "another wallet");
-      return Promise.resolve(Array.from(new TextEncoder().encode(store.phrase)));
+      const answer = Array.from(new TextEncoder().encode(store.phrase));
+      answers.push(answer);
+      return Promise.resolve(answer);
     }
     case "wallet_export": {
       const store = stores.get(args["keystore"] as string);
@@ -98,7 +104,7 @@ function fake(command: string, args: Record<string, unknown>): Promise<unknown> 
 }
 
 beforeEach(async () => {
-  native.on = true; nextHandle = 1; pending = new Map(); held = new Map(); stores = new Map(); calls = []; gate = null; lockFails = 0; lockGeneration = 0;
+  native.on = true; nextHandle = 1; pending = new Map(); held = new Map(); stores = new Map(); calls = []; answers = []; gate = null; lockFails = 0; lockGeneration = 0;
   native.invoke.mockReset();
   native.invoke.mockImplementation(fake);
   lockAllPq();
@@ -296,6 +302,43 @@ test("the words of a saved wallet come back behind its password and address, as 
   await expect(showPhrase(PROFILE, sealed.keystore, PASSWORD, place("tice1other"))).rejects.toMatchObject({ message: "This keystore belongs to another wallet." });
   await expect(showPhrase(PROFILE, sealed.keystore, "not the password!", place(sealed.address))).rejects.toMatchObject({ code: "WrongPasswordOrCorrupt" });
   expect(held.size).toBe(0);
+});
+
+test("the answers that hold recovery words are arrays of bytes, and the page overwrites each one once decoded", async () => {
+  // The plugin answers a secret as an array of UTF-8 bytes (the real answer is tested in the native flow test): the
+  // decoder reads it, and the array that carried the words is zero afterwards.
+  const made = await newPhrase();
+  expect(made.words).toBe(WORDS);
+  expect(answers).toHaveLength(1);
+  expect(answers[0]?.length).toBe(WORDS.length);
+  expect(answers[0]?.every(byte => byte === 0)).toBe(true);
+  const sealed = await sealTyped(PROFILE, WORDS, PASSWORD);
+  await showPhrase(PROFILE, sealed.keystore, PASSWORD, place(sealed.address));
+  expect(answers).toHaveLength(2);
+  expect(answers[1]?.length).toBe(WORDS.length);
+  expect(answers[1]?.every(byte => byte === 0)).toBe(true);
+});
+
+test("an answer that is not an array of bytes is refused, never read as words", async () => {
+  native.invoke.mockImplementation((command: string, args: Record<string, unknown>) => command.endsWith("wallet_reveal") ? Promise.resolve("abandon ability") : fake(command, args));
+  const sealed = await sealTyped(PROFILE, WORDS, PASSWORD);
+  await expect(showPhrase(PROFILE, sealed.keystore, PASSWORD, place(sealed.address))).rejects.toMatchObject({ code: "BadResponse" });
+});
+
+test("showing a saved wallet's words keeps an already open key open and asks for no lock", async () => {
+  const sealed = await sealTyped(PROFILE, WORDS, PASSWORD);
+  const key = await unlockWallet("w1", PROFILE, sealed.keystore, PASSWORD, place(sealed.address));
+  calls = [];
+  await showPhrase(PROFILE, sealed.keystore, PASSWORD, place(sealed.address));
+  expect(held.size).toBe(1);
+  expect(anyPqOpen()).toBe(true);
+  expect(pqKeyFor("w1")).toEqual(key);
+  expect(named("wallet_lock")).toHaveLength(0);
+  expect(named("id_key_release")).toHaveLength(0);
+  // A refused reveal leaves it open too.
+  await expect(showPhrase(PROFILE, sealed.keystore, "not the password!", place(sealed.address))).rejects.toMatchObject({ code: "WrongPasswordOrCorrupt" });
+  expect(held.size).toBe(1);
+  expect(anyPqOpen()).toBe(true);
 });
 
 test("export and restore are the plugin's: the page names no parameters and trusts the moved flag it is given", async () => {

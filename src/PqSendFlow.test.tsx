@@ -364,6 +364,23 @@ test("an answer that never came never says that nothing was sent: the transactio
   expect(document.body.textContent).not.toMatch(/Nothing was sent/);
 });
 
+test("a failed retry after an answer that never came keeps the uncertainty, and Cancel still does not say that nothing was sent", async () => {
+  behavior.submit = [() => refuse("Timeout", {}, "no answer"), () => refuse("NotSent", { reason: "pool_full", refusal: "pool_full" })];
+  await reachReview();
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  await screen.findByText(/The node did not answer/);
+  fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+  await waitFor(() => expect(named("id_signed_submit")).toHaveLength(2));
+  const retried = (await screen.findByRole("alert")).textContent ?? "";
+  expect(retried).toContain("The network may already have received this transaction.");
+  expect(retried).not.toMatch(/Nothing was sent/);
+  fireEvent.click(screen.getByRole("button", { name: "Do not send" }));
+  await waitFor(() => expect(signedFor.size).toBe(0));
+  const said = (await screen.findByRole("alert")).textContent ?? "";
+  expect(said).toBe("The network may already have received this transaction. Look at the activity before sending anything again.");
+  expect(document.body.textContent).not.toMatch(/Nothing was sent/);
+});
+
 test("a node that says it already holds the transaction admitted it: the screen follows it instead of failing", async () => {
   for (const refusal of ["already_in_pool", "already_confirmed"]) {
     cleanup(); lockAll(); calls = []; drafts = new Map(); signedFor = new Map();
@@ -399,7 +416,8 @@ test("a lock after signing wipes the signed transaction natively: sending again 
   expect(signedFor.size).toBe(0);
   behavior.submit = [() => refuse("KeyReleased", {}, "gone")];
   fireEvent.click(screen.getByRole("button", { name: "Send again" }));
-  expect((await screen.findByRole("alert")).textContent).toBe("The wallet is locked. Enter its password again.");
+  // The first try got no answer, so the lock's sentence keeps that the node may hold the transaction.
+  expect((await screen.findByRole("alert")).textContent).toBe("The wallet is locked. Enter its password again. The network may already have received this transaction. Look at the activity before sending anything again.");
   expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
   expect(screen.getByRole("button", { name: "Review transaction" })).toBeTruthy();
   expect(await screen.findByText("Password of Main")).toBeTruthy();

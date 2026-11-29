@@ -109,6 +109,8 @@ function secret(text: string): number[] {
 
 /** The text of a secret the plugin answered with; the array is overwritten at once. */
 function revealed(bytes: number[]): string {
+  // The plugin answers recovery words as an array of bytes: anything else is not read as words.
+  if (!Array.isArray(bytes)) throw new PqError("BadResponse", "The wallet's answer could not be read.");
   const view = Uint8Array.from(bytes);
   bytes.fill(0);
   const text = new TextDecoder().decode(view);

@@ -122,7 +122,11 @@ test("send: password, details, the preview, confirm, send; the mock records it a
   await expect(page.getByText("This is exactly what you sign:")).toBeVisible({ timeout: 30_000 });
   // The review of the edited details replaces the first one: wait for the new id before reading it, so that a
   // review still on its way is never read as an empty or the old id.
-  await expect(row(page, "Transaction id").locator("code")).not.toHaveText(id, { timeout: 30_000 });
+  // An empty id (the review still being drawn) is neither the old id nor the new one.
+  await expect.poll(async () => {
+    const shown = (await row(page, "Transaction id").locator("code").innerText()).trim();
+    return /^[0-9a-f]{64}$/.test(shown) && shown !== id;
+  }, { timeout: 30_000 }).toBe(true);
   const second = (await row(page, "Transaction id").locator("code").innerText()).trim();
   expect(second).toMatch(/^[0-9a-f]{64}$/);
   expect(second).not.toBe(id);

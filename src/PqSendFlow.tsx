@@ -16,6 +16,7 @@ import {
   sendOutcomeUnknown, sendWasAdmitted, signDraft, stateText, submitSigned, transactionState, transferOutputs, trustedChain, TRANSFER_LIMITS,
   type Output, type PqLink, type TransferEntry, type TransferPreview, type TxState
 } from "./pqSend";
+import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
 import type { Contact, WalletReference } from "./storage";
 import { addressProblem, formatAmount, safeText } from "./walletData";
 import "./wallet-flows.css";
@@ -248,12 +249,15 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         await releaseSigned(handle); signed.current = null;
         askNow("close");
         await dropReview(null);
-        setError(pqErrorText(reason, "The network did not take the transaction."));
+        // A refusal of the nonce can be the answer to an earlier try that was admitted: the uncertainty stays.
+        setError(keepUncertainty(pqErrorText(reason, "The network did not take the transaction."), unknown));
       } else {
         // The signed transaction is kept: sending the same one again cannot apply it twice. An answer that did
         // not come may follow an admission, so the screen then says to look at the activity.
-        setKept(true); setUnknown(sendOutcomeUnknown(reason));
-        setError(pqErrorText(reason, "The transaction could not be sent."));
+        // A later failed try never erases that an earlier one got no answer: the uncertainty stays until it is settled.
+        const stillUnknown = unknown || sendOutcomeUnknown(reason);
+        setKept(true); setUnknown(stillUnknown);
+        setError(keepUncertainty(pqErrorText(reason, "The transaction could not be sent."), unknown));
       }
     }
   }
@@ -265,7 +269,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
     askNow("close");
     await dropReview(review);
     // After an answer that never came the node may hold the transaction: nothing is promised.
-    setError(unknown ? "The network may already have received this transaction. Look at the activity before sending anything again." : "Nothing was sent.");
+    setError(unknown ? MAY_HAVE_BEEN_RECEIVED : "Nothing was sent.");
     setUnknown(false);
   };
 

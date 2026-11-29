@@ -14,6 +14,20 @@ export type Phase = "read" | "send";
 
 const NOTHING_SENT = "Nothing was sent.";
 
+/** What the screen keeps saying once an earlier try of the same send got no answer: the node may hold the transaction. */
+export const MAY_HAVE_BEEN_RECEIVED = "The network may already have received this transaction. Look at the activity before sending anything again.";
+
+/**
+ * The words for a failed try after an earlier try of the same transaction got no answer. The earlier try may have
+ * been admitted, so a later refusal's own claim that nothing was sent is dropped and the uncertainty is kept, until
+ * the transaction's state is known (an admission, or the holder reading the activity).
+ */
+export function keepUncertainty(sentence: string, earlierUnknown: boolean): string {
+  if (!earlierUnknown) return sentence;
+  const rest = sentence.replace(/\s*Nothing was (?:sent|signed)\.?/g, "").trim();
+  return rest.includes(MAY_HAVE_BEEN_RECEIVED) ? rest : `${rest} ${MAY_HAVE_BEEN_RECEIVED}`.trim();
+}
+
 /** The pool's reasons for a valid transaction it did not take (`excess`). */
 const POOL_REASONS: Readonly<Record<string, string>> = {
   pool_full: "The network's waiting list is full right now. Nothing was sent. Try again in a moment.",

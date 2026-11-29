@@ -23,13 +23,15 @@ const PQ_NETWORK: NetworkSetting = { kind: "custom", relay: "http://127.0.0.1:27
 
 // The plugin's side of key making, as a recording fake: the screens of these tests ask it for phrases and seal
 // by number. The real commands are tested natively and in the screens' own tests.
-const native = vi.hoisted(() => ({ next: 1, held: new Map<number, string>(), sealed: [] as string[] }));
+const native = vi.hoisted(() => ({ next: 1, held: new Map<number, string>(), sealed: [] as string[], lockFails: false }));
 vi.mock("./pqKeys", async original => {
   const real = await original<typeof import("./pqKeys")>();
   const sdk = await vi.importActual<typeof import("@iceroot-network/sdk")>("@iceroot-network/sdk");
   const store = await vi.importActual<typeof import("@iceroot-network/sdk/keystore")>("@iceroot-network/sdk/keystore");
   return {
     ...real,
+    // The plugin's lock: it confirms, unless a test makes it fail, as pqKeys.ts reports a lock it could not confirm.
+    lockSettled: async () => { if (native.lockFails) throw new real.PqError("LockFailed", "The wallet could not confirm that its keys were wiped. Close and reopen the app before signing."); },
     newPhrase: async () => { const words = sdk.Mnemonic.generate(); const phrase = native.next++; native.held.set(phrase, words); return { phrase, words }; },
     discardPhrase: async (phrase: number) => { native.held.delete(phrase); },
     sealNew: async (_profile: string, phrase: number, _password: string) => {
@@ -1288,6 +1290,20 @@ test("the lock button drops every held key", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Lock wallets" }));
   expect(anyOpen()).toBe(false);
   expect(screen.getByText("Wallet keys locked")).toBeTruthy();
+});
+
+test("a lock the plugin did not confirm is said on screen, not only refused later", async () => {
+  native.lockFails = true;
+  try {
+    mocks.open.mockReturnValue(new Promise(() => {}));
+    render(<App />);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    await screen.findByRole("button", { name: "Settings" });
+    fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+    fireEvent.click(screen.getByRole("button", { name: "Lock wallets" }));
+    expect(await screen.findByText("The wallet could not confirm that its keys were wiped. Close and reopen the app before signing.")).toBeTruthy();
+    expect(screen.queryByText("Wallet keys locked")).toBeNull();
+  } finally { native.lockFails = false; }
 });
 
 /** Opens the test profile, never connected, holds a key and runs `leave`, which locks the wallets on the way out of the profile. */

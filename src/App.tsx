@@ -27,6 +27,7 @@ import { WalletGovernance } from "./GovernancePage";
 import { ValidatorProfile } from "./ValidatorProfile";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, isNodeFailure, type NetworkSetting } from "./network";
 import { lockAll } from "./keys";
+import { lockSettled, pqErrorText } from "./pqKeys";
 import { listOrphanKeystores, removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
 import { usePhraseOffer } from "./phraseOffer";
 import { ProfileChooser, Onboarding } from "./ProfileScreens";
@@ -430,8 +431,14 @@ export default function App() {
   // its welcome step.
   const walletSetupNow = useRef(walletSetup);
   walletSetupNow.current = walletSetup;
+  // The plugin's lock may fail (a bridge error that stays): the keys the page dropped may then still be held natively,
+  // and the screen says so instead of reporting a lock that was not confirmed.
+  const confirmLock = () => { void lockSettled().catch((reason: unknown) => setToast(pqErrorText(reason, "The wallet could not confirm that its keys were wiped. Close and reopen the app before signing."))); };
+  const confirmLockNow = useRef(confirmLock);
+  confirmLockNow.current = confirmLock;
   useEffect(() => {
     const lock = startInactivityLock(window, lockMs(lockMinutesNow.current), keysWereOpen => {
+      confirmLockNow.current();
       const setup = walletSetupNow.current;
       const creating = setup?.stage === "create";
       const closing = creating || askedOnLock("close");
@@ -839,7 +846,7 @@ export default function App() {
         <div className="topbar-actions">
           <button className="icon-button top-help" onClick={() => navigate("settings")} title="About the wallet" aria-label="About the wallet"><CircleHelp size={18} /></button>
           <button className="account-pill" onClick={() => { setWalletMenu(!walletMenu); }} aria-expanded={walletMenu} aria-label="Open profile and wallets"><Avatar avatarId={state.avatarId} name={state.profileName} /><strong>{state.profileName}</strong><ChevronDown size={14} /></button>
-          {walletMenu && <div className="wallet-popover"><div className="popover-profile"><Avatar className="mini-avatar" avatarId={state.avatarId} name={state.profileName} /><span><strong>{state.profileName}</strong><small>Current profile</small></span></div><div className="popover-title">WALLETS</div>{state.profiles.map(profile => <button key={profile.id} onClick={() => { updateState(current => ({ ...current, selectedWalletId: profile.id })); setWalletMenu(false); navigate("wallets"); }}><span className="mini-avatar">{initials(profile.name)}</span>{profile.name}{selected?.id === profile.id && <Check size={15} />}</button>)}<button onClick={() => { setWalletMenu(false); openSetup(); }}><Plus size={15} /> Add wallet</button><button onClick={() => { lockAll(); navigate("overview"); setToast("Wallet keys locked"); }}>Lock wallets</button><button onClick={switchProfile}><Users size={15} /> Switch profile</button></div>}
+          {walletMenu && <div className="wallet-popover"><div className="popover-profile"><Avatar className="mini-avatar" avatarId={state.avatarId} name={state.profileName} /><span><strong>{state.profileName}</strong><small>Current profile</small></span></div><div className="popover-title">WALLETS</div>{state.profiles.map(profile => <button key={profile.id} onClick={() => { updateState(current => ({ ...current, selectedWalletId: profile.id })); setWalletMenu(false); navigate("wallets"); }}><span className="mini-avatar">{initials(profile.name)}</span>{profile.name}{selected?.id === profile.id && <Check size={15} />}</button>)}<button onClick={() => { setWalletMenu(false); openSetup(); }}><Plus size={15} /> Add wallet</button><button onClick={() => { lockAll(); navigate("overview"); setToast("Wallet keys locked"); confirmLock(); }}>Lock wallets</button><button onClick={switchProfile}><Users size={15} /> Switch profile</button></div>}
         </div>
       </header>
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
