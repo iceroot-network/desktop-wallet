@@ -1,0 +1,312 @@
+import { useEffect, useRef, useState } from "react";
+import { ArrowRight, ArrowUpRight, BookOpen, Copy, Plus, Wallet2, X } from "lucide-react";
+import type { Network } from "@iceroot-network/sdk";
+import { Flow } from "./Flow";
+import { afterPaint } from "./afterPaint";
+import { lockCount } from "./keys";
+import { loadKeystore } from "./keystores";
+import { heartwoodOf } from "./heartwoodNetwork";
+import { identityChecked } from "./lifecycle";
+import type { NetworkSetting } from "./network";
+import { useOnLock } from "./onLock";
+import { pqErrorText, pqKeyFor, pqProfileJson, unlockWallet } from "./pqKeys";
+import {
+  closeLink, draftTransfer, formatBaseUnits, formKey, isSettled, openLink, previewProblem, releaseDraft, releaseSigned, sendNeedsNewDraft,
+  signDraft, stateText, submitSigned, transactionState, transferOutputs, TRANSFER_LIMITS,
+  type Output, type PqLink, type TransferEntry, type TransferPreview, type TxState
+} from "./pqSend";
+import type { Contact, WalletReference } from "./storage";
+import { addressProblem, formatAmount, safeText } from "./walletData";
+import "./wallet-flows.css";
+
+type Entry = TransferEntry & { id: string };
+const entry = (): Entry => ({ id: crypto.randomUUID(), recipient: "", amount: "" });
+const bytes = (text: string) => new TextEncoder().encode(text).length;
+
+/** The wait between two reads of a sent transaction's state, in milliseconds. */
+const POLL_MS = 4_000;
+/** The most reads of a transaction's state; then the screen says to look in the activity. */
+const MAX_POLLS = 150;
+
+/** What the holder confirms: the plugin's preview, the payments it was made from and the amounts in ROOT. */
+type Review = {
+  readonly draft: number;
+  readonly preview: TransferPreview;
+  readonly outputs: readonly Output[];
+  /** `formKey` of the form the preview was made from. */
+  readonly form: string;
+  readonly memo: string;
+  /** Display text (ROOT) per amount: each payment's, the fee, the floor and the total leaving the account. */
+  readonly shown: { readonly payments: readonly string[]; readonly sum: string; readonly fee: string; readonly floor: string; readonly total: string };
+};
+
+/** The transaction that went to the network, and where it stands. */
+type Sent = { readonly id: string; readonly address: string; readonly total: string };
+
+/**
+ * A transfer of ROOT with a post-quantum key (Details, Review, Result). The key never reaches this page:
+ * the wallet's open key is a handle (pqKeys.ts) and the plugin builds, previews, signs and sends.
+ *
+ * - Details: one or more recipients with amounts and one memo. "Review transaction" opens the key when it is
+ *   locked (the password is read once and cleared), then has the plugin build the transfer at the network's
+ *   fee floor and preview it from the unsigned bytes.
+ * - Review: exactly the preview: id, operation, sender, every recipient and amount, fee and floor, nonce,
+ *   memo, network. Never a signature. The preview belongs to one form: leaving the Review step for the
+ *   details drops the draft, and "Sign and send" signs only if the form is still the one the preview was
+ *   made from and the preview still says what the form said; otherwise the draft is dropped and a new
+ *   review is needed. The plugin then signs only that draft and refuses when the signed bytes read back
+ *   differently from the preview.
+ * - Result: the transaction id and where it stands: waiting, in a block, final.
+ */
+export function PqSendFlow({ profileId, selected, contacts, privateMode, net, setting, balance, onChanged, onActivity, onExit }: {
+  profileId: string; selected: WalletReference | null; contacts: Contact[]; privateMode: boolean; net: Network; setting: NetworkSetting;
+  balance?: bigint; onChanged: () => Promise<void>; onActivity?: () => void; onExit: () => void;
+}) {
+  const [mode, setMode] = useState<"single" | "multiple">("single");
+  const [single, setSingle] = useState<Entry>(entry);
+  const [rows, setRows] = useState<Entry[]>(() => [entry(), entry()]);
+  const [memo, setMemo] = useState("");
+  const [showContacts, setShowContacts] = useState(false);
+  const [review, setReview] = useState<Review | null>(null);
+  const [sent, setSent] = useState<Sent | null>(null);
+  const [txState, setTxState] = useState<TxState>({ kind: "waiting" });
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  // A send that failed with its signed transaction kept: it may be sent again, or dropped.
+  const [kept, setKept] = useState(false);
+  const [copied, setCopied] = useState("");
+  const [keystore, setKeystore] = useState<string | null | undefined>(undefined);
+  const [keystoreError, setKeystoreError] = useState("");
+  const passwordField = useRef<HTMLInputElement>(null);
+  const working = useRef(false);
+  const mounted = useRef(false);
+  const link = useRef<PqLink | null>(null);
+  const signed = useRef<number | null>(null);
+  const symbol = net.token.symbol;
+  const walletId = selected?.id ?? "";
+  const [, relock] = useState(0);
+  const locked = selected !== null && pqKeyFor(walletId) === undefined;
+  // The form asked for the lock to close the screen at every step but a sent transaction's outcome.
+  const askNow = useOnLock(sent ? "keep" : "close");
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      // Closing the link drops every draft and signed transaction made on it, natively.
+      if (link.current) void closeLink(link.current.link);
+      link.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!locked || keystore !== undefined || selected === null) return;
+    let cancelled = false;
+    loadKeystore(profileId, selected.id).then(
+      text => { if (!cancelled) setKeystore(text); },
+      () => { if (!cancelled) { setKeystore(null); setKeystoreError("The wallet's keystore could not be read."); } });
+    return () => { cancelled = true; };
+  }, [locked, keystore, profileId, selected]);
+
+  // Where the sent transaction stands, read from the indexer until it is final (or the network has no finality).
+  useEffect(() => {
+    if (!sent) return;
+    const reader = heartwoodOf(net)?.reader;
+    if (!reader) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let polls = 0;
+    const tick = async () => {
+      let state: TxState | null = null;
+      try { state = await transactionState(reader, sent.address, sent.id); if (!stopped) setTxState(state); } catch { /* the next read tries again */ }
+      polls += 1;
+      if (!stopped && !(state && isSettled(state)) && polls < MAX_POLLS) timer = setTimeout(() => void tick(), POLL_MS);
+    };
+    void tick();
+    return () => { stopped = true; if (timer) clearTimeout(timer); };
+  }, [sent, net]);
+
+  if (!selected) return <section className="simple-empty-page"><span className="simple-empty-icon"><Wallet2 size={27} /></span><h2>No wallet yet</h2><p>Create or import a wallet to send.</p></section>;
+  if (selected.kind !== "phrase") return <section className="simple-empty-page"><span className="simple-empty-icon"><Wallet2 size={27} /></span><h2>{selected.name} cannot send</h2><p>This wallet tracks an address without its key. To send from it, delete it and import its recovery phrase as a wallet.</p></section>;
+
+  const entries: readonly Entry[] = mode === "single" ? [single] : rows;
+  const memoTooLong = bytes(memo.trim()) > TRANSFER_LIMITS.maxMemoBytes;
+  const updateRow = (id: string, field: "recipient" | "amount", value: string) => setRows(current => current.map(row => row.id === id ? { ...row, [field]: value } : row));
+  // A change of a field after a review needs a new one: the screen is the details again, with no draft.
+  const dropReview = async (current: Review | null) => { setReview(null); setKept(false); if (current) await releaseDraft(current.draft); };
+
+  async function step(run: () => Promise<void>) {
+    if (working.current) return;
+    working.current = true;
+    setBusy(true); setError(""); setStatus("Working with the network…");
+    try { await run(); } finally { working.current = false; if (mounted.current) setBusy(false); }
+  }
+
+  const prepare = () => step(async () => {
+    // Nothing is built through a connection whose chain identity a failed read left unchecked.
+    if (!identityChecked(net)) return;
+    try {
+      const outputs = await transferOutputs(entries, text => addressProblem(net, text));
+      if (memoTooLong) throw new Error(`A memo holds at most ${TRANSFER_LIMITS.maxMemoBytes} bytes. Some characters use more than one byte.`);
+      const profile = pqProfileJson(setting);
+      let key = pqKeyFor(walletId);
+      if (!key) {
+        if (typeof keystore !== "string") throw new Error("The wallet's keystore could not be read, so its key cannot be opened.");
+        const password = passwordField.current?.value ?? "";
+        if (passwordField.current) passwordField.current.value = "";
+        // The key derivation is natively off this thread; the status is painted first all the same.
+        setStatus("Opening the wallet…");
+        const before = lockCount();
+        await afterPaint();
+        if (lockCount() !== before) throw new Error("The wallets locked before the key opened. Nothing was signed.");
+        if (!mounted.current) return;
+        key = await unlockWallet(walletId, profile, keystore, password, { index: selected.index ?? 0, address: selected.address });
+        relock(count => count + 1);
+        setStatus("Working with the network…");
+      }
+      if (!link.current) {
+        const opened = await openLink(profile);
+        if (!mounted.current) { void closeLink(opened.link); return; }
+        link.current = opened;
+      }
+      const form = formKey(entries, memo);
+      const made = await draftTransfer(link.current.link, key.handle, outputs, memo);
+      const problem = previewProblem(made.preview, outputs, memo, selected.address, link.current);
+      if (problem) { await releaseDraft(made.draft); throw new Error(`${problem} Nothing was signed.`); }
+      // The sums are added as whole numbers of base units and written in ROOT by the SDK.
+      const sum = made.preview.operation.outputs.reduce((total, line) => total + BigInt(line.amount), 0n);
+      const [payments, paid, fee, floor, leaving] = await Promise.all([
+        Promise.all(made.preview.operation.outputs.map(line => formatBaseUnits(line.amount))),
+        formatBaseUnits(sum.toString()), formatBaseUnits(made.preview.fee), formatBaseUnits(made.preview.feeFloor), formatBaseUnits((sum + BigInt(made.preview.fee)).toString())
+      ]);
+      if (!mounted.current) return;
+      setReview({ draft: made.draft, preview: made.preview, outputs, form, memo: memo.trim(), shown: { payments, sum: paid, fee, floor, total: leaving } });
+    } catch (reason) {
+      setError(pqErrorText(reason, "The transfer could not be prepared."));
+    }
+  });
+
+  const confirm = () => step(async () => {
+    if (!review || !link.current) return;
+    // The preview belongs to one form. Anything else was changed since: no signing, a new review.
+    if (formKey(entries, memo) !== review.form) {
+      await dropReview(review);
+      setError("The details changed after the preview. Nothing was signed: review the transfer again.");
+      return;
+    }
+    const problem = previewProblem(review.preview, review.outputs, review.memo, selected.address, link.current);
+    if (problem) { await dropReview(review); setError(`${problem} Nothing was signed.`); return; }
+    askNow("keep");
+    let id: string;
+    try {
+      // The plugin signs this draft only and reads the signed bytes back: a difference from the preview
+      // refuses here (`PreviewMismatch`), and nothing is sent.
+      const made = await signDraft(review.draft);
+      signed.current = made.signed;
+      id = made.id;
+      if (id !== review.preview.id) throw new Error("The signed transaction is not the one that was shown, so it was not sent.");
+    } catch (reason) {
+      askNow("close");
+      if (signed.current !== null) { await releaseSigned(signed.current); signed.current = null; }
+      await dropReview(review);
+      setError(pqErrorText(reason, "The transaction could not be signed."));
+      return;
+    }
+    await sendSigned(id, review);
+  });
+
+  /** Sends the signed transaction; a failure keeps it for another try, or says to review again. */
+  async function sendSigned(id: string, from: Review) {
+    const handle = signed.current;
+    if (handle === null || !link.current) return;
+    setStatus("Sending to the network…");
+    try {
+      await submitSigned(handle);
+      signed.current = null;
+      setReview(null); setKept(false);
+      setSent({ id, address: selected!.address, total: from.shown.total });
+      setTxState({ kind: "waiting" });
+      void onChanged().catch(() => undefined);
+    } catch (reason) {
+      if (sendNeedsNewDraft(reason)) {
+        await releaseSigned(handle); signed.current = null;
+        askNow("close");
+        await dropReview(null);
+        setError(pqErrorText(reason, "The network did not take the transaction."));
+      } else {
+        // The signed transaction is kept: sending the same one again cannot apply it twice.
+        setKept(true);
+        setError(pqErrorText(reason, "The transaction could not be sent."));
+      }
+    }
+  }
+
+  const resend = () => step(async () => { if (review) await sendSigned(review.preview.id, review); });
+
+  const cancelSend = async () => {
+    if (signed.current !== null) { await releaseSigned(signed.current); signed.current = null; }
+    askNow("close");
+    await dropReview(review);
+    setError("Nothing was sent.");
+  };
+
+  const copy = (text: string, label: string) => { void navigator.clipboard.writeText(text).then(() => setCopied(label), () => setCopied("Clipboard unavailable")); };
+
+  const stage = sent ? 2 : review ? 1 : 0;
+  const askPassword = locked && typeof keystore === "string";
+
+  return <Flow title="Send a transfer" steps={[{ id: "details", title: "Details" }, { id: "review", title: "Review" }, { id: "result", title: "Result" }]} current={stage} onExit={busy ? undefined : onExit} exitLabel={sent ? "Close" : "Cancel"}>
+    <fieldset disabled={busy} className="flow-form transaction-fields">
+      {stage === 0 && <>
+        <p className="flow-intro">Who would you like to send to?</p>
+        <div className="segmented" role="group" aria-label="Transfer type"><button type="button" aria-pressed={mode === "single"} className={mode === "single" ? "selected" : ""} onClick={() => setMode("single")}>One recipient</button><button type="button" aria-pressed={mode === "multiple"} className={mode === "multiple" ? "selected" : ""} onClick={() => setMode("multiple")}>Multiple recipients</button></div>
+        <div className="field"><span>From</span><div className="display-field"><span className="mini-avatar"><Wallet2 size={16} /></span><strong>{selected.name}</strong><small>{privateMode ? "••••" : balance === undefined ? "Balance unavailable" : `${formatAmount(net, balance)} available`}</small></div></div>
+        {mode === "single" ? <>
+          <div className="field"><label htmlFor="send-recipient">Recipient address</label><div className="input-with-action"><input id="send-recipient" className="mono-input" value={single.recipient} maxLength={200} onChange={event => setSingle(current => ({ ...current, recipient: event.target.value }))} placeholder="Enter an address or choose a contact" autoComplete="off" spellCheck={false} /><button type="button" onClick={() => setShowContacts(!showContacts)} aria-label="Choose from contacts" aria-expanded={showContacts}><BookOpen size={18} /></button></div>
+            {showContacts && <div className="contact-picker">{contacts.length ? contacts.map(contact => <button type="button" key={contact.id} onClick={() => { setSingle(current => ({ ...current, recipient: contact.address })); setShowContacts(false); }}><span className="mini-avatar">{contact.name.slice(0, 2).toUpperCase()}</span><span>{contact.name}<small>{privateMode ? "••••••••" : contact.address}</small></span></button>) : <p>No contacts saved yet.</p>}</div>}
+          </div>
+          <label className="field"><span>Amount</span><div className="amount-input"><input aria-label={`Amount in ${symbol}`} inputMode="decimal" maxLength={60} value={single.amount} onChange={event => setSingle(current => ({ ...current, amount: event.target.value }))} placeholder="0.00" /><span>{symbol}</span></div></label>
+        </> : <div className="flow-recipients">{rows.map((row, index) => <div className="flow-recipient" key={row.id}><div className="flow-recipient-heading"><span>Recipient {index + 1}</span><button type="button" className="icon-button" disabled={rows.length === 1} aria-label={`Remove recipient ${index + 1}`} onClick={() => setRows(current => current.filter(item => item.id !== row.id))}><X size={16} /></button></div><label className="field"><span>Address</span><input className="mono-input" aria-label={`Recipient ${index + 1}`} maxLength={200} value={row.recipient} onChange={event => updateRow(row.id, "recipient", event.target.value)} placeholder="Enter an address" autoComplete="off" spellCheck={false} /></label><label className="field"><span>Amount · {symbol}</span><input inputMode="decimal" aria-label={`Amount ${index + 1}`} maxLength={60} value={row.amount} onChange={event => updateRow(row.id, "amount", event.target.value)} placeholder="0.00" /></label></div>)}<button type="button" className="text-link" disabled={rows.length >= TRANSFER_LIMITS.maxRecipients} onClick={() => setRows(current => current.length < TRANSFER_LIMITS.maxRecipients ? [...current, entry()] : current)}><Plus size={15} /> Add recipient</button></div>}
+        <label className="field"><span>Memo <em>optional</em></span><textarea rows={2} value={memo} onChange={event => setMemo(event.target.value)} placeholder="A note for this transfer" /><small>{bytes(memo.trim())} of {TRANSFER_LIMITS.maxMemoBytes} bytes</small></label>
+        {memoTooLong && <p className="flow-error" role="alert">A memo holds at most {TRANSFER_LIMITS.maxMemoBytes} bytes. Some characters use more than one byte.</p>}
+        {locked && keystore === undefined && <p className="flow-note" role="status">Looking for the wallet’s keystore…</p>}
+        {keystoreError && <p className="flow-note" role="alert">{keystoreError}</p>}
+        {askPassword && <label className="field"><span>Password of {selected.name}</span><input ref={passwordField} type="password" autoComplete="off" /><small>Opens the wallet’s key from its keystore, and keeps it open for this session.</small></label>}
+        <p className="flow-note">The review shows the network fee and exactly what you sign. Nothing is sent before you confirm.</p>
+        <button className="button button-primary" disabled={locked && keystore === undefined} onClick={() => void prepare()}>Review transaction</button>
+      </>}
+      {stage === 1 && review && <div className="transfer-review">
+        <div className="transfer-total"><span className="flow-symbol"><ArrowUpRight size={24} /></span><span className="eyebrow">TRANSFER AMOUNT</span><strong>{review.shown.sum} {symbol}</strong><span>{review.preview.operation.outputs.length} {review.preview.operation.outputs.length === 1 ? "recipient" : "recipients"} · one transaction</span></div>
+        <p className="flow-intro">This is exactly what you sign:</p>
+        <dl className="flow-facts" aria-label="What you sign">
+          <div><dt>Operation</dt><dd>Transfer of {symbol}</dd></div>
+          <div><dt>Transaction id</dt><dd><code>{review.preview.id}</code></dd></div>
+          <div><dt>From</dt><dd><code>{review.preview.sender}</code></dd></div>
+          {review.preview.operation.outputs.map((line, index) => <div key={index}><dt>{review.preview.operation.outputs.length === 1 ? "To" : `To (${index + 1})`}</dt><dd><code>{safeText(line.address)}</code><small>{review.shown.payments[index]} {symbol} · {line.amount} base units</small></dd></div>)}
+          <div><dt>Memo</dt><dd>{review.preview.memo === "" ? "No memo" : safeText(review.preview.memo)}</dd></div>
+          <div><dt>Fee</dt><dd>{review.shown.fee} {symbol}<small>The network's fee floor ({review.shown.floor} {symbol}); this wallet pays the floor.</small></dd></div>
+          <div><dt>Nonce</dt><dd>{review.preview.nonce}</dd></div>
+          <div><dt>Network</dt><dd>{safeText(review.preview.network)} · chain {review.preview.chainId}</dd></div>
+          <div><dt>Total leaving the account</dt><dd>{review.shown.total} {symbol}</dd></div>
+        </dl>
+        {kept
+          ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void cancelSend()}>Do not send</button><button className="button button-primary" onClick={() => void resend()}>Send again</button></div>
+          : <div className="flow-actions"><button className="button button-secondary" onClick={() => { void dropReview(review); setError(""); }}>Edit details</button><button className="button button-primary" onClick={() => void confirm()}>Sign and send</button></div>}
+      </div>}
+      {stage === 2 && sent && <div className="flow-result" role="status">
+        <h3>{stateText(txState)}</h3>
+        <code>{sent.id}</code>
+        <p>{sent.total} {symbol} left the account, fee included.</p>
+        <div className="flow-actions">
+          <button className="button button-secondary" onClick={() => copy(sent.id, "Transaction id copied")}><Copy size={16} /> Copy id</button>
+          {onActivity && <button className="button button-secondary" onClick={onActivity}>View activity <ArrowRight size={16} /></button>}
+          <button className="button button-primary" onClick={onExit}>Done</button>
+        </div>
+        {copied && <p role="status">{copied}</p>}
+      </div>}
+      {busy && <p role="status">{status}</p>}
+      {error && <p className="flow-error" role="alert">{error}</p>}
+    </fieldset>
+  </Flow>;
+}

@@ -28,9 +28,19 @@ export function classicalSigningEnabled(): boolean {
   return import.meta.env[CLASSICAL_SIGNING_FLAG] === "1";
 }
 
+/** Whether the wallet may create keys, sign and send classically: the legacy devnet, with the older flag. */
+export function classicalSigningAvailable(setting: NetworkSetting): boolean {
+  return classicalSigningEnabled() && isLegacyNetwork(setting);
+}
+
+/** Whether the wallet signs with post-quantum keys on `setting`'s network: every network but the legacy devnet, with the PQ flag. */
+export function pqSigningAvailable(setting: NetworkSetting): boolean {
+  return pqSigningEnabled() && !isLegacyNetwork(setting);
+}
+
 /** Whether the wallet may create keys, sign and send on `setting`'s network. */
 export function signingAvailable(setting: NetworkSetting): boolean {
-  return classicalSigningEnabled() && isLegacyNetwork(setting);
+  return classicalSigningAvailable(setting) || pqSigningAvailable(setting);
 }
 
 /** What the wallet says where signing is not offered. */

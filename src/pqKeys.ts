@@ -24,6 +24,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { MIN_PASSWORD_CHARS, subscribeLocks } from "./keys";
 import type { NetworkSetting } from "./network";
+import { sentenceFor, type Details, type Phase } from "./pqSentences";
 
 /** The keystore format's cap on a password, in bytes of UTF-8 (`MAX_PASSWORD_BYTES` of the keystore crate). */
 const MAX_PASSWORD_BYTES = 1024;
@@ -53,10 +54,13 @@ export type PqPlace = { readonly index: number; readonly address: string };
 /** A refusal of a command: the SDK's stable code and its message, which never holds a secret. */
 export class PqError extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
+  /** The structured details of the refusal (no secret): for a node's refusal, its stable codes. */
+  readonly details: Details;
+  constructor(code: string, message: string, details: Details = {}) {
     super(message);
     this.name = "PqError";
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -69,11 +73,12 @@ const SENTENCES: Readonly<Record<string, string>> = {
 };
 
 /** Turns a rejection of the bridge into a `PqError`: the plugin's `{ code, message }` object, or text. */
-function refusal(reason: unknown): PqError {
+function refusal(reason: unknown, phase: Phase): PqError {
   if (reason instanceof PqError) return reason;
   if (typeof reason === "object" && reason !== null && "code" in reason && typeof reason.code === "string") {
     const message = "message" in reason && typeof reason.message === "string" ? reason.message : "";
-    return new PqError(reason.code, SENTENCES[reason.code] ?? (message || "The wallet could not do that."));
+    const details = "details" in reason && typeof reason.details === "object" && reason.details !== null ? reason.details as Details : {};
+    return new PqError(reason.code, SENTENCES[reason.code] ?? sentenceFor(reason.code, details, phase) ?? (message || "The wallet could not do that."), details);
   }
   return new PqError("Unavailable", "The wallet could not do that.");
 }
@@ -84,12 +89,13 @@ export function pqErrorText(error: unknown, fallback: string): string {
   return error instanceof Error && error.message !== "" ? error.message : fallback;
 }
 
-/** One command of the plugin. */
-async function command<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
+/** One command of the plugin. `phase` words a node's silence: reading before anything is signed, or sending. */
+export async function pqCommand<T>(name: string, args: Record<string, unknown> = {}, phase: Phase = "read"): Promise<T> {
   if (!isTauri()) throw new PqError("Unavailable", "Post-quantum keys need the desktop app.");
   try { return await invoke<T>(`plugin:iceroot|${name}`, args); }
-  catch (reason) { throw refusal(reason); }
+  catch (reason) { throw refusal(reason, phase); }
 }
+const command = pqCommand;
 
 /**
  * A secret as the plugin reads it: an array of UTF-8 bytes. The typed array is wiped here at once; the
