@@ -93,7 +93,7 @@ jobs:
               r.numTotalTests === n && r.numPassedTests === n && r.numFailedTests === 0 && r.numPendingTests === 0 && r.numTodoTests === 0;
             console.log((ok ? "" : "::error::") + file + ": " + r.numPassedTests + " of " + r.numTotalTests + " tests passed in " + r.testResults.length + " file(s), expected " + n);
             process.exit(ok ? 0 : 1);
-          ' "$report" "$file" 5
+          ' "$report" "$file" 6
       - name: Run the whole test suite
         run: npm test -- --no-file-parallelism
       - name: Verify shared design tokens, fonts, and adapters
