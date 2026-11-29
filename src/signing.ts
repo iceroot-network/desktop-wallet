@@ -12,6 +12,17 @@ import { isLegacyNetwork } from "./network";
 /** The build flag that keeps classical signing on, for the legacy devnet only. */
 export const CLASSICAL_SIGNING_FLAG = "VITE_CLASSICAL_SIGNING";
 
+/**
+ * The build flag of post-quantum keys and signing on the desktop (pqKeys.ts): off unless the build sets
+ * `VITE_PQ_SIGNING=1`, until the end-to-end run passes and the classical flag above is removed.
+ */
+export const PQ_SIGNING_FLAG = "VITE_PQ_SIGNING";
+
+/** Whether this build has post-quantum keys switched on. Read at call time, so tests can set it. */
+export function pqSigningEnabled(): boolean {
+  return import.meta.env[PQ_SIGNING_FLAG] === "1";
+}
+
 /** Whether this build has classical signing switched on. Read at call time, so tests can set it. */
 export function classicalSigningEnabled(): boolean {
   return import.meta.env[CLASSICAL_SIGNING_FLAG] === "1";

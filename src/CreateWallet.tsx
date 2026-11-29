@@ -8,6 +8,8 @@ import { lockCount, MIN_PASSWORD_CHARS, newPhrase, passwordProblem, sealNewWalle
 import { keystoresPersist } from "./keystores";
 import { afterPaint } from "./afterPaint";
 import { errorText, offlineProfile, type NetworkSetting } from "./network";
+import { pqSigningEnabled } from "./signing";
+import { newPhrase as newPqPhrase, pqErrorText, pqProfileJson, sealWallet } from "./pqKeys";
 import { placementsComplete, placementsCorrect, verifyChallenge } from "./phraseCheck";
 import type { Placements, VerifyChallenge } from "./phraseCheck";
 import { RecoveryPhraseLink } from "./RecoveryPhraseDialog";
@@ -72,6 +74,15 @@ export function CreateWalletFlow({ theme, banner, backgroundId, backgroundMotion
   // step are words of another new phrase.
   useEffect(() => {
     let cancelled = false;
+    // With post-quantum keys the phrase is made by the native plugin and sealed there; the page holds
+    // its words only to show them (pqKeys.ts). The profile is built from the setting, with no node.
+    if (pqSigningEnabled()) {
+      Promise.all([newPqPhrase(), newPqPhrase()]).then(([fresh, decoy]) => {
+        if (cancelled) return;
+        setPhrase(fresh); setChallenge(verifyChallenge(fresh.split(" "), decoy.split(" ")));
+      }, reason => { if (!cancelled) setError(pqErrorText(reason, "Could not prepare a recovery phrase")); });
+      return () => { cancelled = true; };
+    }
     offlineProfile(network).then(profile => {
       if (cancelled) return;
       const fresh = newPhrase();
@@ -138,7 +149,7 @@ export function CreateWalletFlow({ theme, banner, backgroundId, backgroundMotion
   }
   async function protect(event: FormEvent) {
     event.preventDefault();
-    if (busy || !source || !checked || !nameReady || (!sealed && !passwordReady)) return;
+    if (busy || (!source && !pqSigningEnabled()) || !checked || !nameReady || (!sealed && !passwordReady)) return;
     setBusy(true); setError("");
     let result = sealed;
     if (!result) {
@@ -149,9 +160,9 @@ export function CreateWalletFlow({ theme, banner, backgroundId, backgroundMotion
       try {
         // A hidden window can hold the paint past the inactivity lock, which ends wallet creation.
         if (lockCount() !== locksBefore) throw new Error("The wallets locked before this wallet was protected. Nothing was saved.");
-        result = { id: crypto.randomUUID(), ...sealNewWallet(source, phrase, password) };
+        result = { id: crypto.randomUUID(), ...(pqSigningEnabled() ? await sealWallet(pqProfileJson(network), phrase, password) : sealNewWallet(source!, phrase, password)) };
       }
-      catch (reason) { setError(errorText(reason, "Could not protect the wallet")); setBusy(false); return; }
+      catch (reason) { setError(pqSigningEnabled() ? pqErrorText(reason, "Could not protect the wallet") : errorText(reason, "Could not protect the wallet")); setBusy(false); return; }
       finally { clearPasswordFields(); }
       // Sealed and opened again: the phrase, its check and the placed words are no longer needed.
       setSealed(result); setPhrase(""); setChallenge(null); setPlacements({}); setAnnouncement("");
