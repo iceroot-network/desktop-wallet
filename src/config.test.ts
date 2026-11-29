@@ -26,16 +26,19 @@ test("the capability grants nothing of the HTTP plugin: node requests leave thro
 
 /** The commands of the SDK's native plugin the wallet's key, keystore, recovery phrase and transfer flows use (pqKeys.ts, pqSend.ts), and no other. */
 const PLUGIN_GRANTS = [
-  "iceroot:allow-phrase-generate",
+  // The wallet (pqKeys.ts): a recovery phrase's check, new phrases held and sealed natively, the keystore's rules
+  // decided in Rust, the keys they open, the native lock and the release of one key.
   "iceroot:allow-phrase-check",
-  "iceroot:allow-keystore-encrypt",
-  "iceroot:allow-keystore-decrypt",
-  "iceroot:allow-keystore-inspect",
-  "iceroot:allow-keystore-reencrypt",
-  "iceroot:allow-keystore-armor",
-  "iceroot:allow-keystore-dearmor",
-  "iceroot:allow-id-key-from-phrase",
-  "iceroot:allow-id-key-unlock",
+  "iceroot:allow-wallet-phrase-new",
+  "iceroot:allow-wallet-phrase-words",
+  "iceroot:allow-wallet-phrase-discard",
+  "iceroot:allow-wallet-seal-new",
+  "iceroot:allow-wallet-seal-typed",
+  "iceroot:allow-wallet-unlock",
+  "iceroot:allow-wallet-reveal",
+  "iceroot:allow-wallet-export",
+  "iceroot:allow-wallet-restore",
+  "iceroot:allow-wallet-lock",
   "iceroot:allow-id-key-release",
   // The transfer (pqSend.ts): the link to the profile's relay, the SDK's amount parser, the draft with its
   // native preview, its signing and the sending of the signed transaction. No command returns a signature.
@@ -67,7 +70,7 @@ test("every grant names a command the plugin has, and none of the commands that 
   // Not granted: the classical ownership proofs, the nonce and key readers, the other operations (burn, vote, name,
   // share: they follow when their screens exist), and the plugin's whole default set.
   const granted = PLUGIN_GRANTS.join(" ");
-  for (const word of ["pending", "proof", "ownership", "vote", "default", "key-info", "burn", "name", "share"]) expect(granted).not.toContain(word);
+  for (const word of ["pending", "proof", "ownership", "vote", "default", "key-info", "burn", "name", "share", "keystore", "phrase-generate", "from-phrase", "id-key-unlock", "decrypt", "encrypt", "armor"]) expect(granted).not.toContain(word);
   // The draft command is the transfer's alone.
   expect(PLUGIN_GRANTS.filter(grant => grant.includes("draft-")).sort()).toEqual(["iceroot:allow-id-draft-release", "iceroot:allow-id-draft-sign", "iceroot:allow-id-draft-transfer"]);
 });

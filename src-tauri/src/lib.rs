@@ -1236,6 +1236,72 @@ async fn node_request(
     send_node_request(&base, request).await
 }
 
+/// The profile (JSON) the SDK plugin builds keys and relay links under, from a saved network
+/// setting: its relay, its indexer and its pin (chain id and genesis hash), none of which the page
+/// can change after they were saved. The older devnet has no post-quantum keys.
+fn pq_profile_json(network: &NetworkSetting) -> Option<String> {
+    if network.kind == "devnet" || !validate_network(network) {
+        return None;
+    }
+    let mut api = serde_json::json!({ "relays": [network.relay] });
+    if let Some(indexer) = &network.indexer {
+        api["indexer"] = serde_json::json!(indexer);
+    }
+    let mut chain = serde_json::Map::new();
+    if let Some(id) = &network.chain_id {
+        chain.insert("chainId".into(), serde_json::json!(id));
+    }
+    if let Some(hash) = &network.nethash {
+        chain.insert("genesisHash".into(), serde_json::json!(hash));
+    }
+    Some(
+        serde_json::json!({
+            "id": "wallet",
+            "backend": "iceroot",
+            "api": api,
+            "chain": chain,
+            "keyScheme": "slip10-mldsa65",
+        })
+        .to_string(),
+    )
+}
+
+/// The saved profiles of the wallet, as the SDK plugin resolves them: the page names a profile by
+/// its id, and the relay, the indexer and the chain pin are what `app-state.json` holds for it.
+pub struct SavedProfiles {
+    dir: Option<std::path::PathBuf>,
+}
+
+impl SavedProfiles {
+    /// The profiles in the app's own data directory.
+    pub fn new() -> SavedProfiles {
+        SavedProfiles { dir: None }
+    }
+
+    /// The profiles in `dir`, for a test that has no app data directory.
+    pub fn in_dir(dir: std::path::PathBuf) -> SavedProfiles {
+        SavedProfiles { dir: Some(dir) }
+    }
+}
+
+impl Default for SavedProfiles {
+    fn default() -> Self {
+        SavedProfiles::new()
+    }
+}
+
+impl tauri_plugin_iceroot::ProfileSource for SavedProfiles {
+    fn profile(&self, data_dir: Option<&Path>, id: &str) -> Option<String> {
+        let dir = self.dir.as_deref().or(data_dir)?;
+        let state = read_state(&dir.join(STATE_FILE_NAME)).ok()?;
+        let profile = state
+            .user_profiles
+            .iter()
+            .find(|profile| profile.id == id)?;
+        pq_profile_json(&profile.network)
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1263,7 +1329,7 @@ pub fn run() {
         )
         // The SDK's plugin: post-quantum keys, keystores and recovery phrases in native memory.
         // The capability grants only the commands of src-tauri/capabilities/main.json.
-        .plugin(tauri_plugin_iceroot::init())
+        .plugin(tauri_plugin_iceroot::init_with_source(SavedProfiles::new()))
         // Answers Deny to every permission request the webview passes to the app-level
         // handler; which kinds reach it depends on the platform backend. A choice the
         // webview already stored applies without a request reaching this handler.
@@ -1288,6 +1354,34 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_network_gives_the_plugin_its_relay_indexer_and_pin_and_the_older_devnet_gives_none()
+    {
+        let custom = NetworkSetting {
+            kind: "custom".into(),
+            relay: "http://127.0.0.11:27669/api".into(),
+            indexer: Some("http://127.0.0.1:28670/api".into()),
+            nethash: Some("ab".repeat(32)),
+            chain_id: Some("27668".into()),
+        };
+        let json: serde_json::Value =
+            serde_json::from_str(&pq_profile_json(&custom).expect("a profile")).expect("json");
+        assert_eq!(json["api"]["relays"][0], "http://127.0.0.11:27669/api");
+        assert_eq!(json["api"]["indexer"], "http://127.0.0.1:28670/api");
+        assert_eq!(json["chain"]["chainId"], "27668");
+        assert_eq!(json["chain"]["genesisHash"], "ab".repeat(32));
+        assert_eq!(json["keyScheme"], "slip10-mldsa65");
+        assert!(pq_profile_json(&devnet(None)).is_none());
+        let mut invalid = custom.clone();
+        invalid.relay = "ftp://example.org".into();
+        assert!(pq_profile_json(&invalid).is_none());
+        let mut unpinned = custom;
+        (unpinned.nethash, unpinned.chain_id) = (None, None);
+        let json: serde_json::Value =
+            serde_json::from_str(&pq_profile_json(&unpinned).expect("a profile")).expect("json");
+        assert!(json["chain"].as_object().expect("chain").is_empty());
+    }
 
     fn phrase_wallet(id: &str) -> WalletReference {
         WalletReference {
