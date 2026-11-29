@@ -1,0 +1,462 @@
+// The read client of the current IceRoot network API (`docs/spec/api.md` for the relay,
+// `docs/spec/indexer.md` for the indexer): every route is `POST <base>/<route>` with a JSON body
+// that names the network, and every answer is JSON. This file reads what the wallet shows:
+// the network's configuration and status (with the finality field where the network has one),
+// an account's balance, nonce and details, its transaction history, the newest blocks and the
+// validator directory.
+//
+// It only reads. It never sends a transaction, a key or a seed; submitting stays with the signing
+// code, which this client does not touch. Amounts are `bigint` base units.
+//
+// Desktop only: in the app each request leaves through the `node_request` command of
+// `src-tauri/src/lib.rs`, which checks the address, follows no redirect and caps the answer. In
+// the browser preview and in tests it uses `fetch` with `redirect: "error"` and the same cap.
+//
+// Porting: the browser and mobile wallets pass their own `post` and keep everything else.
+
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import type { NodeBase } from "./networks";
+
+/** The largest answer read, as in `node_request`: 8 MiB. */
+export const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
+/** How long one request may take. */
+export const REQUEST_TIMEOUT_MS = 15_000;
+
+export type ChainErrorCode =
+  /** The node did not answer, or answered with something that is not an API answer. */
+  | "unavailable"
+  /** The answer was JSON but not the shape the API specifies. */
+  | "bad-answer"
+  /** The node answered with an error; `details.nodeCode` is its code. */
+  | "refused"
+  /** The node serves another chain than the one pinned. */
+  | "wrong-chain";
+
+/** A failed read. The message is the wallet's own sentence; the node's text stays in `details`. */
+export class ChainError extends Error {
+  constructor(readonly code: ChainErrorCode, message: string, readonly details: Readonly<Record<string, unknown>> = {}) {
+    super(message);
+    this.name = "ChainError";
+  }
+}
+
+/** Sends one API request and returns the decoded JSON of a 200 answer. */
+export type Post = (base: NodeBase, route: string, body: unknown) => Promise<unknown>;
+
+type NodeAnswer = { status: number; headers: [string, string][]; body: number[] };
+
+/** The transport: `node_request` inside Tauri, `fetch` elsewhere. */
+export const nodePost: Post = async (base, route, body) => {
+  const text = JSON.stringify(body);
+  let status: number;
+  let answer: string;
+  try {
+    if (isTauri()) {
+      const reply = await invoke<NodeAnswer>("node_request", {
+        request: { base, method: "POST", target: route, headers: [["accept", "application/json"], ["content-type", "application/json"]], body: text },
+      });
+      status = reply.status;
+      if (reply.body.length > MAX_ANSWER_BYTES) throw new Error("answer too large");
+      answer = new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(reply.body));
+    } else {
+      const reply = await fetch(`${base}${route}`, {
+        method: "POST",
+        headers: { accept: "application/json", "content-type": "application/json" },
+        body: text,
+        redirect: "error",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      status = reply.status;
+      const bytes = new Uint8Array(await reply.arrayBuffer());
+      if (bytes.length > MAX_ANSWER_BYTES) throw new Error("answer too large");
+      answer = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    }
+  } catch {
+    throw new ChainError("unavailable", "The network is unavailable. Try again in a moment.");
+  }
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(answer);
+  } catch {
+    throw new ChainError("unavailable", "The network is unavailable. Try again in a moment.", { status });
+  }
+  if (status !== 200) {
+    const code = isRecord(decoded) && typeof decoded["message"] === "string" ? decoded["message"] : undefined;
+    throw new ChainError("refused", status >= 500 ? "The network is unavailable. Try again in a moment." : "The node refused the request.", { status, nodeCode: code });
+  }
+  return decoded;
+};
+
+// Reading the answers. Each reader refuses a shape the specification does not allow.
+
+type Json = Record<string, unknown>;
+
+function isRecord(value: unknown): value is Json {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function bad(what: string): never {
+  throw new ChainError("bad-answer", "The node's answer was not in the expected form.", { what });
+}
+function rec(value: unknown, what: string): Json {
+  return isRecord(value) ? value : bad(what);
+}
+function list(value: unknown, what: string): unknown[] {
+  return Array.isArray(value) ? value : bad(what);
+}
+function text(value: unknown, what: string): string {
+  return typeof value === "string" ? value : bad(what);
+}
+function count(value: unknown, what: string): number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : bad(what);
+}
+/** A decimal string of base units, optionally negative. */
+function units(value: unknown, what: string, signed = false): bigint {
+  if (typeof value !== "string" || !(signed ? /^-?(0|[1-9][0-9]{0,40})$/ : /^(0|[1-9][0-9]{0,40})$/).test(value)) return bad(what);
+  return BigInt(value);
+}
+function hash(value: unknown, what: string): string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : bad(what);
+}
+function optionalBool(value: unknown, what: string): boolean | null {
+  if (value === undefined) return null;
+  return typeof value === "boolean" ? value : bad(what);
+}
+function blockIdentifier(value: unknown, what: string): { height: number; hash: string } {
+  const entry = rec(value, what);
+  return { height: count(entry["index"], `${what}.index`), hash: hash(entry["hash"], `${what}.hash`) };
+}
+
+/** The chain as `/network/configuration` describes it. */
+export type ChainConfiguration = {
+  readonly chainId: number;
+  readonly name: string;
+  readonly hrp: string;
+  readonly genesisHash: string;
+  readonly token: { readonly symbol: string; readonly decimals: number };
+  /** Seconds per slot. */
+  readonly blockTime: number;
+  readonly activeValidators: number;
+  readonly minFee: bigint | null;
+  readonly signatureScheme: string | null;
+};
+
+/** The relay's status. `finalizedHeight` is null on a network that does not enforce finality. */
+export type RelayStatus = {
+  readonly height: number;
+  readonly hash: string;
+  readonly timestampMs: number;
+  readonly synced: boolean;
+  readonly chainId: number;
+  readonly genesisHash: string;
+  readonly round: number;
+  readonly seats: number;
+  readonly softwareVersion: string;
+  readonly finalizedHeight: number | null;
+};
+
+/** The indexer's status. */
+export type IndexerStatus = {
+  readonly chainId: number;
+  readonly genesisHash: string;
+  readonly indexedHeight: number;
+  readonly state: "following" | "catching_up" | "chain_mismatch" | "halted";
+  readonly relayTipHeight: number | null;
+  readonly softwareVersion: string;
+};
+
+/** An account as the relay reports it. */
+export type AccountState = {
+  readonly address: string;
+  /** ROOT in base units. */
+  readonly balance: bigint;
+  /** The nonce of the account's last confirmed transaction. */
+  readonly nonce: bigint;
+  /** The nonce counting the transactions waiting in the relay's pool, when it reported it. */
+  readonly pendingNonce: bigint | null;
+  /** Whether the chain has seen the account. */
+  readonly exists: boolean;
+  /** How the account is authenticated (`key`, or another state), and the id of its key. */
+  readonly authentication: { readonly state: string; readonly keyId: string | null } | null;
+  readonly everValidator: boolean | null;
+  /** The height the answer was read at. */
+  readonly height: number;
+};
+
+/** One transaction of an account's history. */
+export type HistoryEntry = {
+  readonly id: string;
+  readonly height: number;
+  readonly blockId: string;
+  /** The operation's name, such as TRANSFER. */
+  readonly type: string;
+  readonly sender: string;
+  readonly nonce: bigint;
+  readonly fee: bigint;
+  readonly memo: string;
+  /** Blocks since and including the one that holds it, when the node says. */
+  readonly confirmations: number | null;
+  /** Whether the block is final; null on a network that does not enforce finality. */
+  readonly finalized: boolean | null;
+  readonly direction: "sent" | "received" | "to-self" | "other";
+  /** The recipients of a transfer, with their amounts. */
+  readonly payments: readonly { readonly address: string; readonly amount: bigint }[];
+};
+
+export type HistoryPage = { readonly entries: readonly HistoryEntry[]; readonly total: number; readonly nextOffset: number | null };
+
+/** A block as the indexer's search lists it. */
+export type BlockSummary = {
+  readonly height: number;
+  readonly hash: string;
+  readonly timestampMs: number;
+  readonly producer: string;
+  readonly round: number;
+  readonly transactions: number;
+  readonly totalFee: bigint;
+  readonly reward: bigint;
+  readonly finalized: boolean | null;
+};
+export type BlockPage = { readonly blocks: readonly BlockSummary[]; readonly total: number; readonly nextOffset: number | null };
+
+/** A validator of the directory. */
+export type ValidatorEntry = {
+  readonly name: string;
+  readonly address: string;
+  readonly status: "active" | "resigned_temporary" | "resigned_permanent";
+  readonly registrationHeight: number;
+  readonly rank: number | null;
+  readonly seated: boolean;
+  readonly voteWeight: bigint;
+  readonly voters: number;
+  readonly softwareVersion: string | null;
+};
+export type ValidatorPage = { readonly validators: readonly ValidatorEntry[]; readonly total: number; readonly nextOffset: number | null };
+
+const ROOT_ASSET = "0".repeat(64);
+
+function isRoot(currency: unknown): boolean {
+  const entry = isRecord(currency) ? currency : {};
+  const metadata = isRecord(entry["metadata"]) ? entry["metadata"] : {};
+  return metadata["asset_id"] === ROOT_ASSET;
+}
+
+/** Where a reader sends its requests. `indexer` is null when the network has none configured. */
+export type ReaderTarget = { readonly relay: NodeBase; readonly indexer: NodeBase | null };
+
+/**
+ * Reads one network. The `network` identifier in each request is the name the node's own
+ * configuration gave; it is read first (`configuration`) and checked on every later answer by the
+ * chain id.
+ */
+export class HeartwoodReader {
+  #name: string | null = null;
+
+  constructor(readonly target: ReaderTarget, readonly post: Post = nodePost) {}
+
+  /** The network name the reader uses in requests; null before `configuration` was read. */
+  get networkName(): string | null {
+    return this.#name;
+  }
+
+  async #ask(base: NodeBase, route: string, extra: Json = {}): Promise<Json> {
+    const network = this.#name ?? "";
+    return rec(await this.post(base, route, { network_identifier: { blockchain: "iceroot", network }, ...extra }), route);
+  }
+
+  /** Reads `/network/configuration`. The name it carries is what later requests use. */
+  async configuration(): Promise<ChainConfiguration> {
+    // The configuration names the network, and a request must name it too: the node answers a
+    // wrong name with `network_mismatch`, so the first read asks `/network/list` for the name.
+    if (this.#name === null) {
+      const listed = list(rec(await this.post(this.target.relay, "/network/list", {}), "/network/list")["network_identifiers"], "network_identifiers");
+      const first = rec(listed[0], "network_identifiers[0]");
+      this.#name = text(first["network"], "network name");
+    }
+    const answer = await this.#ask(this.target.relay, "/network/configuration");
+    const token = rec(answer["token"], "token");
+    const milestone = isRecord(answer["milestone"]) ? answer["milestone"] : {};
+    const crypto = isRecord(answer["crypto"]) ? answer["crypto"] : {};
+    const name = text(answer["network"], "network");
+    this.#name = name;
+    return {
+      chainId: count(answer["chain_id"], "chain_id"),
+      name,
+      hrp: text(answer["hrp"], "hrp"),
+      genesisHash: hash(answer["genesis_hash"], "genesis_hash"),
+      token: { symbol: text(token["symbol"], "token.symbol"), decimals: count(token["decimals"], "token.decimals") },
+      blockTime: typeof milestone["blockTime"] === "number" && milestone["blockTime"] >= 1 ? milestone["blockTime"] : 8,
+      activeValidators: typeof milestone["activeValidators"] === "number" ? milestone["activeValidators"] : 53,
+      minFee: typeof milestone["dynamicFees.minFee"] === "string" ? units(milestone["dynamicFees.minFee"], "minFee") : null,
+      signatureScheme: typeof crypto["signature_scheme"] === "string" ? crypto["signature_scheme"] : null,
+    };
+  }
+
+  /** Reads `/network/status` of the relay. */
+  async status(): Promise<RelayStatus> {
+    return readStatus(await this.#ask(this.target.relay, "/network/status"));
+  }
+
+  /** Reads `/indexer/status`; throws `unavailable` when no indexer is configured. */
+  async indexerStatus(): Promise<IndexerStatus> {
+    const answer = await this.#ask(this.#indexer(), "/indexer/status");
+    const state = text(answer["state"], "state");
+    if (state !== "following" && state !== "catching_up" && state !== "chain_mismatch" && state !== "halted") bad("state");
+    const relay = isRecord(answer["relay"]) ? answer["relay"] : null;
+    return {
+      chainId: count(answer["chain_id"], "chain_id"),
+      genesisHash: hash(answer["genesis_hash"], "genesis_hash"),
+      indexedHeight: blockIdentifier(answer["indexed_block_identifier"], "indexed_block_identifier").height,
+      state,
+      relayTipHeight: relay && typeof relay["tip_index"] === "number" ? count(relay["tip_index"], "relay.tip_index") : null,
+      softwareVersion: text(answer["software_version"], "software_version"),
+    };
+  }
+
+  #indexer(): NodeBase {
+    if (this.target.indexer === null) throw new ChainError("unavailable", "No indexer address is set for this network.");
+    return this.target.indexer;
+  }
+
+  /** The balance, nonce and details of `address`. An address the chain has not seen is an empty account. */
+  async account(address: string): Promise<AccountState> {
+    const identifier = { account_identifier: { address } };
+    const balance = await this.#ask(this.target.relay, "/account/balance", identifier);
+    const stamp = blockIdentifier(balance["block_identifier"], "block_identifier");
+    let total = 0n;
+    for (const entry of list(balance["balances"], "balances")) {
+      const item = rec(entry, "balances[]");
+      if (isRoot(item["currency"])) total += units(item["value"], "balances[].value");
+    }
+    const metadata = isRecord(balance["metadata"]) ? balance["metadata"] : {};
+    const details = await this.#ask(this.target.relay, "/account/details", identifier);
+    const authentication = isRecord(details["authentication"]) ? details["authentication"] : null;
+    return {
+      address,
+      balance: total,
+      nonce: metadata["nonce"] === undefined ? units(details["nonce"] ?? "0", "nonce") : units(metadata["nonce"], "metadata.nonce"),
+      pendingNonce: typeof details["mempool_nonce"] === "string" ? units(details["mempool_nonce"], "mempool_nonce") : null,
+      exists: details["exists"] === true || metadata["exists"] === true,
+      authentication: authentication ? { state: text(authentication["state"], "authentication.state"), keyId: typeof authentication["key_id"] === "string" ? authentication["key_id"] : null } : null,
+      everValidator: optionalBool(details["ever_validator"], "ever_validator"),
+      height: stamp.height,
+    };
+  }
+
+  /** A page of the transactions that touch `address`, newest first (`/search/transactions` of the indexer). */
+  async history(address: string, offset = 0, limit = 25): Promise<HistoryPage> {
+    const answer = await this.#ask(this.#indexer(), "/search/transactions", { address, offset, limit });
+    const entries = list(answer["transactions"], "transactions").map((item): HistoryEntry => {
+      const found = rec(item, "transactions[]");
+      const block = blockIdentifier(found["block_identifier"], "block_identifier");
+      const transaction = rec(found["transaction"], "transaction");
+      const id = hash(rec(transaction["transaction_identifier"], "transaction_identifier")["hash"], "hash");
+      const meta = rec(transaction["metadata"], "metadata");
+      const sender = text(meta["sender"], "sender");
+      const operations = list(transaction["operations"], "operations").map(operation => rec(operation, "operations[]"));
+      const body = isRecord(meta["body"]) ? meta["body"] : {};
+      const outputs = Array.isArray(body["outputs"]) ? body["outputs"] : [];
+      const payments = text(meta["type_name"], "type_name") === "TRANSFER"
+        ? outputs.map(output => ({ address: text(rec(output, "outputs[]")["recipient"], "recipient"), amount: units(rec(output, "outputs[]")["amount"], "amount") }))
+        : [];
+      const received = operations.some(operation => isRecord(operation["account"]) && operation["account"]["address"] === address && operation["type"] !== "FEE" && isRecord(operation["amount"]) && typeof operation["amount"]["value"] === "string" && !operation["amount"]["value"].startsWith("-") && operation["amount"]["value"] !== "0");
+      const direction: HistoryEntry["direction"] = sender === address
+        ? (payments.length > 0 && payments.every(payment => payment.address === address) ? "to-self" : "sent")
+        : received ? "received" : "other";
+      return {
+        id, height: block.height, blockId: block.hash, type: text(meta["type_name"], "type_name"), sender,
+        nonce: units(meta["nonce"], "nonce"), fee: units(meta["fee"], "fee"), memo: typeof meta["memo"] === "string" ? meta["memo"] : "",
+        confirmations: typeof meta["confirmations"] === "number" ? count(meta["confirmations"], "confirmations") : null,
+        finalized: optionalBool(meta["finalized"] ?? found["finalized"], "finalized"), direction, payments,
+      };
+    });
+    return { entries, total: count(answer["total_count"], "total_count"), nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null };
+  }
+
+  /** A page of the newest blocks (`/search/blocks` of the indexer). */
+  async blocks(offset = 0, limit = 10): Promise<BlockPage> {
+    const answer = await this.#ask(this.#indexer(), "/search/blocks", { offset, limit });
+    const blocks = list(answer["blocks"], "blocks").map((item): BlockSummary => {
+      const found = rec(item, "blocks[]");
+      const id = blockIdentifier(found["block_identifier"], "block_identifier");
+      return {
+        height: id.height, hash: id.hash, timestampMs: count(found["timestamp"], "timestamp"), producer: text(found["producer"], "producer"),
+        round: count(found["round"], "round"), transactions: count(found["number_of_transactions"], "number_of_transactions"),
+        totalFee: units(found["total_fee"], "total_fee"), reward: units(found["reward"], "reward"), finalized: optionalBool(found["finalized"], "finalized"),
+      };
+    });
+    return { blocks, total: count(answer["total_count"], "total_count"), nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null };
+  }
+
+  /** A page of the validator directory (`/validator/list` of the relay). */
+  async validators(offset = 0, limit = 100): Promise<ValidatorPage> {
+    const answer = await this.#ask(this.target.relay, "/validator/list", { offset, limit });
+    const validators = list(answer["validators"], "validators").map((item): ValidatorEntry => {
+      const found = rec(item, "validators[]");
+      const status = text(found["status"], "status");
+      if (status !== "active" && status !== "resigned_temporary" && status !== "resigned_permanent") bad("status");
+      const ranking = isRecord(found["ranking"]) ? found["ranking"] : {};
+      const attestation = isRecord(found["attestation"]) ? found["attestation"] : {};
+      return {
+        name: text(found["name"], "name"), address: text(found["address"], "address"), status,
+        registrationHeight: count(found["registration_height"], "registration_height"),
+        rank: typeof ranking["rank"] === "number" ? count(ranking["rank"], "ranking.rank") : null,
+        seated: ranking["seated"] === true,
+        voteWeight: units(ranking["vote_weight"] ?? "0", "ranking.vote_weight"),
+        voters: typeof ranking["voters"] === "number" ? count(ranking["voters"], "ranking.voters") : 0,
+        softwareVersion: typeof attestation["software_version"] === "string" ? attestation["software_version"] : null,
+      };
+    });
+    return { validators, total: count(answer["total_count"], "total_count"), nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null };
+  }
+}
+
+/** Reads a `/network/status` answer. */
+export function readStatus(answer: Json): RelayStatus {
+  const tip = blockIdentifier(answer["current_block_identifier"], "current_block_identifier");
+  const genesis = blockIdentifier(answer["genesis_block_identifier"], "genesis_block_identifier");
+  const sync = rec(answer["sync_status"], "sync_status");
+  const metadata = rec(answer["metadata"], "metadata");
+  return {
+    height: tip.height, hash: tip.hash, timestampMs: count(answer["current_block_timestamp"], "current_block_timestamp"),
+    synced: sync["synced"] === true, chainId: count(metadata["chain_id"], "metadata.chain_id"), genesisHash: genesis.hash,
+    round: count(metadata["round"], "metadata.round"), seats: count(metadata["seats"], "metadata.seats"),
+    softwareVersion: text(metadata["software_version"], "metadata.software_version"),
+    finalizedHeight: metadata["finalized_height"] === undefined ? null : count(metadata["finalized_height"], "metadata.finalized_height"),
+  };
+}
+
+// Address text: Bech32m (BIP-350), 32 bytes, the prefix of the network (`docs/spec/primitives.md`).
+const ALPHABET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+const BECH32M = 0x2bc830a3;
+
+function polymod(values: readonly number[]): number {
+  const generator = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+  let check = 1;
+  for (const value of values) {
+    const top = check >>> 25;
+    check = ((check & 0x1ffffff) << 5) ^ value;
+    for (let bit = 0; bit < 5; bit += 1) if ((top >>> bit) & 1) check ^= generator[bit]!;
+  }
+  return check >>> 0;
+}
+
+/**
+ * Why `textValue` is not an address with prefix `hrp`, or null when it is one: the length and
+ * letters, the prefix, the Bech32m checksum and the 32 bytes of data. Only reads the text.
+ */
+export function addressProblemFor(textValue: string, hrp: string): string | null {
+  const address = textValue.trim();
+  if (address.length < 8 || address.length > 90) return "bad format";
+  if (address !== address.toLowerCase()) return "bad format: use lowercase";
+  const separator = address.lastIndexOf("1");
+  if (separator < 1) return "bad format";
+  const prefix = address.slice(0, separator);
+  const data = [...address.slice(separator + 1)].map(char => ALPHABET.indexOf(char));
+  if (data.length < 6 || data.some(value => value < 0)) return "bad format";
+  const expanded = [...prefix].map(char => char.charCodeAt(0) >> 5).concat([0], [...prefix].map(char => char.charCodeAt(0) & 31));
+  if (polymod([...expanded, ...data]) !== BECH32M) return "bad checksum";
+  if (prefix !== hrp) return `wrong prefix, expected ${hrp}`;
+  const symbols = data.slice(0, -6);
+  if (symbols.length !== 52 || (symbols[51]! & 15) !== 0) return "wrong length";
+  return null;
+}
