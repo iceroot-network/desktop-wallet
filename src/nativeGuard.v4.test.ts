@@ -1552,6 +1552,8 @@ const CARGO_DEPENDENCY_TABLES = ["dependencies", "build-dependencies", "dev-depe
 const CARGO_PACKAGE_KEYS = ["name", "version", "description", "authors", "edition", "license", "rust-version"];
 /** tauri's default features (tauri-2.12.4 Cargo.toml); `devtools`, `test`, `unstable`, `isolation` and the rest stay off. */
 const TAURI_FEATURES = ["common-controls-v6", "compression", "dbus", "dynamic-acl", "wry", "x11"];
+/** tauri's `test` feature (an empty feature: it adds no crate), for the dev-dependency of the native flow tests. */
+const TAURI_TEST_FEATURE = "test";
 const TAURI_BUILD_FEATURES = ["config-json"];
 /** A crate inside Tauri, spelled with `-` or `_`: its features reach the runtime the app links. */
 const TAURI_INTERNAL_CRATE = /^(tauri[-_](runtime|runtime[-_]wry|utils|macros|codegen|plugin)|wry|tao)$/;
@@ -1665,7 +1667,9 @@ function cargoLineProblems(text: string): string[] {
       if (name === "optional" && setting !== "true") found.push(`Cargo.toml: ${table}.${key}.optional`);
     }
     const features = featureNames(entries.find(([name]) => name === "features")?.[1] ?? "[]");
-    if (key === "tauri" && features.some(feature => !TAURI_FEATURES.includes(feature))) found.push(`Cargo.toml: tauri features ${features.join(" ")}`);
+    // `test` (the mock runtime of tests/native_flow.rs) is allowed on a dev-dependency only: `cargo test` builds it, the app never does.
+    const allowed = table === "dev-dependencies" ? [...TAURI_FEATURES, TAURI_TEST_FEATURE] : TAURI_FEATURES;
+    if (key === "tauri" && features.some(feature => !allowed.includes(feature))) found.push(`Cargo.toml: tauri features ${features.join(" ")}`);
     if (key === "tauri-build" && (features.some(feature => !TAURI_BUILD_FEATURES.includes(feature)) || keys.includes("default-features"))) found.push("Cargo.toml: tauri-build features");
   }
   return found;
@@ -3322,6 +3326,8 @@ describe("the tree, and the structural rules", () => {
       ["a [features] table", cargo('tempfile = "3"', 'tempfile = "3"\n\n[features]\ndefault = []')],
       ["tauri-runtime-wry with devtools", cargo('tauri-plugin-opener = "=2.5.5"', 'tauri-plugin-opener = "=2.5.5"\ntauri-runtime-wry = { version = "=2.11.4", features = ["devtools"] }')],
       ["wry with devtools", cargo('tauri-plugin-opener = "=2.5.5"', 'tauri-plugin-opener = "=2.5.5"\nwry = { version = "0.55.1", features = ["devtools"] }')],
+      ["tauri test feature in the app's own dependencies", cargo('tauri = { version = "=2.11.6", features = [] }', 'tauri = { version = "=2.11.6", features = ["test"] }')],
+      ["tauri devtools as a dev-dependency", cargoTomlProblems(`${CARGO_FIXTURE}\n[dev-dependencies]\ntauri = { version = "=2.11.6", features = ["devtools"] }\n`)],
       ["tauri-runtime as a dev-dependency", cargoTomlProblems(`${CARGO_FIXTURE}\n[dev-dependencies]\ntauri-runtime = "2.11.3"\n`)],
       ["opener ^2.5.5", cargo('tauri-plugin-opener = "=2.5.5"', 'tauri-plugin-opener = "^2.5.5"')],
       ["opener 2.5.5, a caret requirement", cargo('tauri-plugin-opener = "=2.5.5"', 'tauri-plugin-opener = "2.5.5"')],
@@ -3443,7 +3449,7 @@ describe("the tree, and the structural rules", () => {
       ["an emoji with U+FE0F", digest("# \u26A0\uFE0F\n")]
     ];
     expect(forbidden.filter(([, problems]) => problems.length === 0).map(([name]) => name)).toEqual([]);
-    expect(forbidden.length).toBe(210);
+    expect(forbidden.length).toBe(212);
     expect(new Set(forbidden.map(([name]) => name)).size).toBe(forbidden.length);
 
     // Forms the rules leave to the pins and their review give no finding.
@@ -3461,6 +3467,7 @@ describe("the tree, and the structural rules", () => {
         )
       ],
       ["tauri without dynamic-acl", cargo('tauri = { version = "=2.11.6", features = [] }', 'tauri = { version = "=2.11.6", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11", "dbus"] }')],
+      ["tauri test feature as a dev-dependency", cargoTomlProblems(`${CARGO_FIXTURE}\n[dev-dependencies]\ntauri = { version = "=2.11.6", features = ["test"] }\n`)],
       ["a notification plugin line", cargo('tauri-plugin-opener = "=2.5.5"', 'tauri-plugin-opener = "=2.5.5"\ntauri-plugin-notification = "=2.0.0"')],
       ["a plugin line with an empty features list", cargo('tauri-plugin-http = "=2.7.0"', 'tauri-plugin-http = { version = "=2.7.0", features = [] }')],
       ["a new crates.io dependency", cargo('tempfile = "3"', 'tempfile = "3"\nzeroize = "1"')],

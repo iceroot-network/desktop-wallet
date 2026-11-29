@@ -29,6 +29,11 @@ tempfile = "3"
 # see its SOURCE file), so this repository builds on its own.
 tauri-plugin-iceroot = { path = "../vendor/iceroot-sdk/crates/tauri-plugin-iceroot" }
 
+[dev-dependencies]
+# The mock runtime of tests/native_flow.rs, which sends the page's plugin commands through the real
+# capability file without a display. Only `cargo test` builds it; the app does not.
+tauri = { version = "=2.12.4", features = ["test"] }
+
 # The crates that decide whether an ML-DSA-65 signature is valid, exactly as the node builds them.
 # A patch applies only in the root manifest of a build, so it is repeated here from the SDK's.
 [patch.crates-io]

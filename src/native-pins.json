@@ -33,6 +33,11 @@
       "# see its SOURCE file), so this repository builds on its own.",
       "tauri-plugin-iceroot = { path = \"../vendor/iceroot-sdk/crates/tauri-plugin-iceroot\" }",
       "",
+      "[dev-dependencies]",
+      "# The mock runtime of tests/native_flow.rs, which sends the page's plugin commands through the real",
+      "# capability file without a display. Only `cargo test` builds it; the app does not.",
+      "tauri = { version = \"=2.12.4\", features = [\"test\"] }",
+      "",
       "# The crates that decide whether an ML-DSA-65 signature is valid, exactly as the node builds them.",
       "# A patch applies only in the root manifest of a build, so it is repeated here from the SDK's.",
       "[patch.crates-io]",
@@ -301,7 +306,8 @@
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
     ".github/workflows/production.yml": "80eff3d7e1b08c2d4abd6c50047ece640dbd4c291bc4d0a91d25ab2b6b5bf35f",
     "package-lock.json": "420da2a0525961e2549a14c037adbb569668ae93d959594db4dee37c65deb64a",
-    "src-tauri/Cargo.lock": "cd70a0edabda29e59fc821502858b8db5def00fbc1329e67d59e2508a0c51599"
+    "src-tauri/Cargo.lock": "cd70a0edabda29e59fc821502858b8db5def00fbc1329e67d59e2508a0c51599",
+    "src-tauri/tests/native_flow.rs": "3a1accc00c19db268fc4e5210e05e574501f49dfbad80b42f4aff8d41cbe9987"
   },
   "rust": {
     "appSources": [
@@ -309,7 +315,9 @@
       "src-tauri/src/lib.rs",
       "src-tauri/src/main.rs"
     ],
-    "testOnlySources": [],
+    "testOnlySources": [
+      "src-tauri/tests/native_flow.rs"
+    ],
     "run": [
       "pub fn run() {",
       "    tauri::Builder::default()",
@@ -863,7 +871,8 @@
       "src-tauri/capabilities/main.json",
       "src-tauri/src/lib.rs",
       "src-tauri/src/main.rs",
-      "src-tauri/tauri.conf.json"
+      "src-tauri/tauri.conf.json",
+      "src-tauri/tests/native_flow.rs"
     ],
     "github": [
       ".github/scripts/README.md",
@@ -893,7 +902,8 @@
       "capabilities",
       "icons",
       "src",
-      "tauri.conf.json"
+      "tauri.conf.json",
+      "tests"
     ]
   },
   "vendored": {
