@@ -106,9 +106,16 @@ const NAMES: readonly (readonly [string, string])[] = [
   ["__tauri", "Tauri's globals"],
 ];
 
+/**
+ * The one test-only source that sets up Tauri's globals: the browser run's mock of the app's native side
+ * (e2e/mockBridge.ts), which stands in for them so the page runs without the app. It names no HTTP plugin
+ * and is never part of the app's build; `pluginCarried` still reads it.
+ */
+const MOCK_NATIVE_SIDE = "e2e/mockBridge.ts";
+
 /** What each source names of the HTTP plugin and of Tauri's globals, in any case, as findings. */
 function pluginNames(sources: Readonly<Record<string, string>>): string[] {
-  return Object.entries(sources).flatMap(([path, text]) => {
+  return Object.entries(sources).filter(([path]) => path !== MOCK_NATIVE_SIDE).flatMap(([path, text]) => {
     const lower = text.toLowerCase();
     return NAMES.filter(([name]) => lower.includes(name)).map(([, what]) => `${path}: ${what}`);
   });
@@ -219,6 +226,12 @@ test("a directory is read at any depth, every file the pattern names and no othe
     "sdk/dist/web/iceroot_sdk_bg.wasm", "sdk/dist/web/README.md", "sdk/dist/node/index.js", "sdk/dist/tauri/index.js",
   ]))).toEqual(["sdk/dist/web/chunks/chunk-a.js", "sdk/dist/web/index.d.ts", "sdk/dist/web/index.js", "sdk/dist/web/tauri/deep/x.mjs"]);
   expect(filesUnder("src-tauri/src", /\.rs$/i, listing(["src-tauri/src/lib.rs", "src-tauri/src/bin/x.RS", "src-tauri/src/notes.txt"]))).toEqual(["src-tauri/src/bin/x.RS", "src-tauri/src/lib.rs"]);
+});
+
+test("the browser run's mock of the native side may name Tauri's globals, no other file may, and no file may name the plugin", () => {
+  expect(pluginNames({ [MOCK_NATIVE_SIDE]: "window.__TAURI_INTERNALS__ = {};" })).toEqual([]);
+  expect(pluginNames({ "e2e/devnet.ts": "window.__TAURI_INTERNALS__ = {};" })).toEqual(["e2e/devnet.ts: Tauri's globals"]);
+  expect(pluginCarried({ [MOCK_NATIVE_SIDE]: 'import "@tauri-apps/plugin-http";' }, {})).toHaveLength(1);
 });
 
 test("no source names the HTTP plugin, a plugin command or Tauri's globals", () => {

@@ -5,7 +5,7 @@
 // (scripts/e2e-devnet.sh does that) and E2E_RELAY plus a funded address like the read run.
 import { expect, test, type Page } from "@playwright/test";
 import { ask, checkNode, devnetFromEnv, formatRoot, openPage, serveNode, startProfile } from "./devnet";
-import { bridgeCalls, bridgeSent, installBridge } from "./mockBridge";
+import { bridgeCalls, bridgeKeystores, bridgePageStorage, bridgeSent, installBridge } from "./mockBridge";
 
 const net = devnetFromEnv();
 const PASSWORD = "a long test password 2026";
@@ -70,11 +70,11 @@ test("create: a new wallet takes its address from the (mock) key, saves a keysto
   }
   expect(names).not.toContain("id_key_info");
   // The keystore saved is the SDK's text form, not the words.
-  const saved = await page.evaluate(() => Object.entries(localStorage).filter(([name]) => name.startsWith("bridge-keystore/")).map(([, value]) => value));
+  const saved = await bridgeKeystores(page);
   expect(saved).toHaveLength(1);
   expect(saved[0]).toMatch(/^irks:[A-Za-z0-9_-]+$/);
   // The words and the password are in no page storage.
-  const everything = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage].map(area => Object.entries(area).filter(([name]) => !name.startsWith("bridge-keystore/")))));
+  const everything = await bridgePageStorage(page);
   expect(everything).not.toContain(WORDS[0]! + " " + WORDS[1]!);
   expect(everything).not.toContain(PASSWORD);
 });

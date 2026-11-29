@@ -28,6 +28,16 @@ export async function bridgeCalls(page: Page): Promise<BridgeCall[]> {
   return await page.evaluate(() => (window as unknown as { __bridge: { calls: BridgeCall[] } }).__bridge.calls);
 }
 
+/** The keystore texts the page asked the mock to save (the native side keeps them in files). */
+export async function bridgeKeystores(page: Page): Promise<string[]> {
+  return await page.evaluate(() => Object.entries(window.localStorage).filter(([name]) => name.startsWith("bridge-keystore/")).map(([, value]) => value));
+}
+
+/** Everything the page itself keeps in its browser storage (the mock's keystore entries left out), as one text. */
+export async function bridgePageStorage(page: Page): Promise<string> {
+  return await page.evaluate(() => JSON.stringify([window.localStorage, window.sessionStorage].map(area => Object.entries(area).filter(([name]) => !name.startsWith("bridge-keystore/")))));
+}
+
 /** The transactions the page asked the mock to send (none left the machine). */
 export async function bridgeSent(page: Page): Promise<{ id: string; outputs: { address: string; amount: string }[]; memo: string | null }[]> {
   return await page.evaluate(() => (window as unknown as { __bridge: { sent: never[] } }).__bridge.sent);
