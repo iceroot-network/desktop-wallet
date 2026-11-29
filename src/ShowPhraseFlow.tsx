@@ -3,11 +3,10 @@ import type { FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { ArrowLeft, ArrowRight, Check } from "lucide-react";
 import { Flow } from "./Flow";
-import { keystorePhrase, lockCount, subscribeLocks } from "./keys";
+import { lockCount, subscribeLocks } from "./keys";
 import { loadKeystore } from "./keystores";
 import { afterPaint } from "./afterPaint";
-import { errorText, offlineProfile, type NetworkSetting } from "./network";
-import { pqSigningEnabled } from "./signing";
+import { errorText } from "./network";
 import { pqErrorText, showPhrase } from "./pqKeys";
 import { useOnLock } from "./onLock";
 import { PhraseCard } from "./PhraseCard";
@@ -37,7 +36,7 @@ function unattended(): boolean {
  * derivation is still heard; a submit after which focus was lost shows the hidden state. The
  * inactivity lock closes the flow (onLock.ts, "close"). Nothing here is written anywhere.
  */
-export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profileId: string; wallet: Pick<WalletReference, "id" | "name"> & Partial<Pick<WalletReference, "index" | "address">>; network: NetworkSetting; onExit: () => void }) {
+export function ShowPhraseFlow({ profileId, wallet, onExit }: { profileId: string; wallet: Pick<WalletReference, "id" | "name"> & Partial<Pick<WalletReference, "index" | "address">>; onExit: () => void }) {
   const [step, setStep] = useState(0);
   // The keystore text: undefined while it is read, null when there is none or it cannot be read.
   const [keystore, setKeystore] = useState<string | null | undefined>(undefined);
@@ -107,8 +106,6 @@ export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profile
     focusLost.current = false;
     setBusy(true); setError("");
     try {
-      const pq = pqSigningEnabled();
-      const source = pq ? null : await offlineProfile(network);
       // The key derivation blocks this thread for about a second (natively, with post-quantum keys, it
       // does not): the status is painted first.
       await afterPaint();
@@ -116,8 +113,8 @@ export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profile
       // A hidden window can hold the paint past the inactivity lock: nothing shows after a lock.
       if (lockCount() !== locksBefore) throw new Error(LOCKED_BEFORE);
       const place = wallet.address === undefined ? undefined : { index: wallet.index ?? 0, address: wallet.address };
-      if (pq && place === undefined) throw new Error("This wallet has no saved address, so its recovery phrase cannot be checked against it.");
-      const opened = pq ? await showPhrase(profileId, keystore, password, place!) : keystorePhrase(source!, keystore, password, place);
+      if (place === undefined) throw new Error("This wallet has no saved address, so its recovery phrase cannot be checked against it.");
+      const opened = await showPhrase(profileId, keystore, password, place);
       // The native answer took time too: a lock meanwhile shows nothing.
       if (!mounted.current) return;
       if (lockCount() !== locksBefore) throw new Error(LOCKED_BEFORE);
@@ -125,7 +122,7 @@ export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profile
       setWords(focusLost.current || unattended() ? null : opened);
       setStep(1);
     } catch (reason) {
-      if (mounted.current) setError(pqSigningEnabled() ? pqErrorText(reason, "Could not show the recovery phrase") : errorText(reason, "Could not show the recovery phrase"));
+      if (mounted.current) setError(pqErrorText(reason, "Could not show the recovery phrase"));
     } finally {
       working.current = false;
       if (mounted.current) setBusy(false);

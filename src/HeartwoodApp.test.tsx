@@ -76,19 +76,19 @@ test("a network that enforces finality shows its finalized height", async () => 
   await vi.waitFor(() => expect(panel.textContent).toContain(`Final up to block ${(RECORDED.status.current_block_identifier.index - 2).toLocaleString("en")}`));
 });
 
-test("no page offers to send, vote or sign on a network of the current API, even for a wallet with a phrase", async () => {
-  vi.stubEnv("VITE_CLASSICAL_SIGNING", "1");
+test("a wallet with a phrase is offered Send and Receive on a network of the current API, and no page of the removed classical signing", async () => {
   const held = [{ id: "w1", name: "Funded", kind: "phrase", address: FUNDED_ADDRESS, createdAt: "2026-01-01", index: 0 }];
   await open({}, state(held as never));
-  expect(screen.queryByRole("button", { name: /^Send/ })).toBeNull();
-  for (const name of ["Send", "Voting", "Registration", "Accounts"]) expect(screen.queryByRole("button", { name: new RegExp(`^${name}$`) }), name).toBeNull();
+  expect(screen.getByRole("button", { name: /^Send/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^Receive/ })).toBeTruthy();
+  for (const name of ["Voting", "Registration", "Resignation", "Accounts", "Account link"]) expect(screen.queryByRole("button", { name: new RegExp(`^${name}$`) }), name).toBeNull();
 });
 
-test("a profile without a wallet cannot create or import keys on this network, and is told why", async () => {
+test("a profile without a wallet can create or import a wallet on this network", async () => {
   await open({}, state([]));
-  expect(await screen.findByText(/wait for the post-quantum signing library/)).toBeTruthy();
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Create a wallet" }).disabled).toBe(true);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Import your wallet" }).disabled).toBe(true);
+  expect(screen.queryByText(/post-quantum signing library/)).toBeNull();
+  expect((await screen.findByRole<HTMLButtonElement>("button", { name: "Create a wallet" })).disabled).toBe(false);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Import your wallet" }).disabled).toBe(false);
 });
 
 test("the first connection pins the genesis hash and the chain id in the profile", async () => {

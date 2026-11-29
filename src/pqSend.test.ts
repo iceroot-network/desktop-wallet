@@ -2,7 +2,6 @@ import { afterEach, expect, test, vi } from "vitest";
 import { PqError } from "./pqKeys";
 import { formKey, isSettled, previewProblem, sendNeedsNewDraft, sendOutcomeUnknown, sendWasAdmitted, stateText, TRANSFER_LIMITS, transactionState, trustedChain, type Output, type TransferPreview } from "./pqSend";
 import { refusalIsAdmission, refusalIsFresh, sentenceFor } from "./pqSentences";
-import { pqSigningAvailable, signingAvailable } from "./signing";
 
 afterEach(() => { vi.unstubAllEnvs(); });
 
@@ -135,16 +134,4 @@ test("a sent transaction's state comes from the sender's history: not found, in 
   expect(stateText({ kind: "included", height: 12 })).toBe("In block 12. Not final yet.");
   expect(stateText({ kind: "no-finality", height: 12 })).toMatch(/no finality/);
   expect([{ kind: "waiting" }, { kind: "included", height: 1 }, { kind: "final", height: 1 }, { kind: "no-finality", height: 1 }].map(state => isSettled(state as never))).toEqual([false, false, true, true]);
-});
-
-test("post-quantum signing is offered on the networks of the current API with its flag, and never on the legacy devnet", () => {
-  const legacy = { kind: "devnet", relay: "http://127.0.0.1:6003/api" } as const;
-  const current = { kind: "custom", relay: "http://127.0.0.1:27669/api" } as const;
-  expect([pqSigningAvailable(current), signingAvailable(current)]).toEqual([false, false]);
-  vi.stubEnv("VITE_PQ_SIGNING", "1");
-  expect([pqSigningAvailable(current), signingAvailable(current)]).toEqual([true, true]);
-  // The legacy devnet has no post-quantum keys, and no classical flag can bring signing back to it.
-  expect([pqSigningAvailable(legacy), signingAvailable(legacy)]).toEqual([false, false]);
-  vi.stubEnv("VITE_CLASSICAL_SIGNING", "1");
-  expect([pqSigningAvailable(legacy), signingAvailable(legacy)]).toEqual([false, false]);
 });

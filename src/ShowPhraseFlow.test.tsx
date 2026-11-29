@@ -1,12 +1,9 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { Mnemonic } from "@iceroot-network/sdk";
-import { armor, encrypt } from "@iceroot-network/sdk/keystore";
 import { ShowPhraseFlow } from "./ShowPhraseFlow";
-import { accountFor, anyOpen, deriveAccount, lockAll, openKeystoreWallet, subscribeLocks } from "./keys";
-import { defaultNetwork, offlineProfile } from "./network";
+import { lockAll, subscribeLocks } from "./keys";
 import { askedOnLock } from "./onLock";
 import type { WalletReference } from "./storage";
 import { wordsOnPage } from "./test/phraseOnPage";
@@ -19,18 +16,36 @@ vi.mock("./keystores", async original => ({ ...await original<typeof import("./k
 const paint = vi.hoisted(() => ({ hold: null as Promise<void> | null }));
 vi.mock("./afterPaint", () => ({ afterPaint: () => paint.hold ?? Promise.resolve() }));
 
-// `decrypt` as the SDK has it, counting every call (`started`), recording the phrase bytes it gives
-// back (with a spy on their `fill`), and running `during` first, as something that happens while
-// the key derivation runs.
-const opened = vi.hoisted(() => ({ started: 0, calls: [] as { phrase: Uint8Array; fill: { mock: { calls: unknown[][] } } }[], during: null as (() => void) | null }));
-vi.mock("@iceroot-network/sdk/keystore", async original => {
-  const real = await original<typeof import("@iceroot-network/sdk/keystore")>();
-  return { ...real, decrypt: (...args: Parameters<typeof real.decrypt>) => {
-    opened.started += 1;
-    opened.during?.();
-    const result = real.decrypt(...args);
-    opened.calls.push({ phrase: result.phrase, fill: vi.spyOn(result.phrase, "fill") });
-    return result;
+// The native `wallet_reveal` command as pqKeys.ts calls it, replaced by a fake that knows two wallets: it counts
+// every call (`started`), records each answer it gave (`calls`), and runs `during` first, as something that
+// happens while the key derivation runs. The password is the only secret it checks, and a keystore opens only
+// for the saved address it belongs to.
+const fx = vi.hoisted(() => ({
+  PASSWORD: "correct horse battery",
+  PHRASE: "abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual",
+  OTHER_PHRASE: "adapt add addict address adjust admit adult advance advice aerobic affair afford afraid again age agent agree ahead aim air airport aisle alarm album",
+  KEYSTORE: "irks:main",
+  OTHER_KEYSTORE: "irks:other",
+  ADDRESS: "tice1qsavings",
+  OTHER_ADDRESS: "tice1qother",
+  started: 0, calls: [] as string[], during: null as (() => void) | null
+}));
+const { PASSWORD, PHRASE, KEYSTORE, OTHER_KEYSTORE } = fx;
+const opened = fx;
+vi.mock("./pqKeys", async original => {
+  const real = await original<typeof import("./pqKeys")>();
+  const owners: Record<string, { address: string; phrase: string }> = {
+    [fx.KEYSTORE]: { address: fx.ADDRESS, phrase: fx.PHRASE },
+    [fx.OTHER_KEYSTORE]: { address: fx.OTHER_ADDRESS, phrase: fx.OTHER_PHRASE }
+  };
+  return { ...real, showPhrase: async (_profile: string, keystore: string, password: string, place: { address: string }) => {
+    fx.started += 1;
+    fx.during?.();
+    if (password !== fx.PASSWORD) throw new real.PqError("WrongPasswordOrCorrupt", "Wrong password.");
+    const owner = owners[keystore];
+    if (!owner || owner.address !== place.address) throw new real.PqError("WrongWallet", "This keystore belongs to another wallet.");
+    fx.calls.push(owner.phrase);
+    return owner.phrase.split(" ");
   } };
 });
 
@@ -45,7 +60,6 @@ vi.mock("./keys", async original => {
   } };
 });
 
-const PASSWORD = "correct horse battery";
 const HIDDEN = "Hidden because this window lost focus or was hidden, printing started, or the wallets locked. Enter the password to show the words again.";
 const LOCKED_BEFORE = "The wallets locked before the password was checked. Enter it again to show the words.";
 const NO_KEYSTORE = "No encrypted copy of this wallet's recovery phrase is kept on this device. Use the words you wrote down.";
@@ -53,25 +67,12 @@ const UNREADABLE = "Its recovery phrase cannot be shown here. Use the words you 
 const COVER = "Reveal recovery phrase";
 const REMINDER = "Make sure no one can see your screen.";
 
-let phrase: string;
-let keystore: string;
-let otherKeystore: string;
-let wallet: WalletReference;
+const phrase = PHRASE;
+const keystore = KEYSTORE;
+const otherKeystore = OTHER_KEYSTORE;
+const wallet: WalletReference = { id: "wallet", name: "Savings", kind: "phrase", address: fx.ADDRESS, publicKey: "ab".repeat(8), index: 0, createdAt: "2026-01-01" };
 // The wallet `otherKeystore` belongs to: the same id and name as `wallet`, another phrase.
-let otherWallet: WalletReference;
-beforeAll(async () => {
-  const profile = await offlineProfile(defaultNetwork);
-  phrase = Mnemonic.generate();
-  const derived = deriveAccount(profile, phrase, { index: 0 });
-  wallet = { id: "wallet", name: "Savings", kind: "phrase", address: derived.address, publicKey: derived.publicKey, index: 0, createdAt: "2026-01-01" };
-  derived.release();
-  keystore = armor(encrypt(phrase, PASSWORD, "web"));
-  const otherPhrase = Mnemonic.generate();
-  const otherDerived = deriveAccount(profile, otherPhrase, { index: 0 });
-  otherWallet = { ...wallet, address: otherDerived.address, publicKey: otherDerived.publicKey };
-  otherDerived.release();
-  otherKeystore = armor(encrypt(otherPhrase, PASSWORD, "web"));
-});
+const otherWallet: WalletReference = { ...wallet, address: fx.OTHER_ADDRESS };
 beforeEach(() => {
   stores.load.mockResolvedValue(keystore);
   // jsdom reports focus only once an element was focused; the app window has it.
@@ -83,7 +84,7 @@ afterEach(() => {
   paint.hold = null; opened.started = 0; opened.calls = []; opened.during = null;
 });
 
-const view = (onExit: () => void = () => {}, shown: WalletReference = wallet) => <ShowPhraseFlow profileId="profile" wallet={shown} network={defaultNetwork} onExit={onExit} />;
+const view = (onExit: () => void = () => {}, shown: WalletReference = wallet) => <ShowPhraseFlow profileId="profile" wallet={shown} onExit={onExit} />;
 /** Every word on the page, in every pane, hidden ones included. */
 const shownWords = () => [...document.querySelectorAll(".phrase-word")].map(word => word.textContent ?? "");
 /** The phrase card of the current step. */
@@ -388,7 +389,7 @@ test("Done, Close and Cancel leave the flow, and leaving takes the words with it
 
   function Host() {
     const [open, setOpen] = useState(true);
-    return open ? <ShowPhraseFlow profileId="profile" wallet={wallet} network={defaultNetwork} onExit={() => setOpen(false)} /> : <p>Closed</p>;
+    return open ? <ShowPhraseFlow profileId="profile" wallet={wallet} onExit={() => setOpen(false)} /> : <p>Closed</p>;
   }
   render(<Host />);
   await reveal();
@@ -476,26 +477,6 @@ test("nothing is stored, logged or set as a cookie through a reveal", async () =
   for (const log of logs) expect(log).not.toHaveBeenCalled();
   expect(cookie).not.toHaveBeenCalled();
   expect(stores.save).not.toHaveBeenCalled();
-});
-
-test("the phrase bytes the keystore gives are overwritten with zeros", async () => {
-  render(view());
-  await reveal();
-  expect(opened.calls).toHaveLength(1);
-  const [{ phrase: bytes, fill }] = opened.calls;
-  expect(bytes.length).toBeGreaterThan(0);
-  expect(bytes.every(byte => byte === 0)).toBe(true);
-  expect(fill.mock.calls).toContainEqual([0]);
-});
-
-test("an open key of the wallet still asks the password, and stays open as it was", async () => {
-  const profile = await offlineProfile(defaultNetwork);
-  const account = openKeystoreWallet(profile, "wallet", keystore, PASSWORD, { index: 0, address: wallet.address });
-  render(view());
-  await reveal();
-  expect(accountFor("wallet")).toBe(account);
-  expect(account.released).toBe(false);
-  expect(anyOpen()).toBe(true);
 });
 
 test("without a keystore, or with one that cannot be read, it says why and asks for no password", async () => {

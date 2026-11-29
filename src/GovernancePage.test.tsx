@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeAll, expect, test } from "vitest";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import type { Network, ValidatorStatus } from "@iceroot-network/sdk";
 import { WalletGovernance } from "./GovernancePage";
 import { formatShare } from "./vote";
@@ -87,14 +87,6 @@ test("each voted validator's address shows whole and wraps on any screen", async
     expect(declared("line-clamp", "-webkit-line-clamp").filter(value => value !== "none")).toEqual([]);
   }
 }, 30_000);
-
-test("a profile that can sign is offered Voting from the panel", async () => {
-  const { wallet, data } = await trackedWallet();
-  const onVoting = vi.fn();
-  render(<WalletGovernance net={net} data={data} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} onVoting={onVoting} />);
-  fireEvent.click(yourVote().getByRole("button", { name: "Open Voting" }));
-  expect(onVoting).toHaveBeenCalledTimes(1);
-});
 
 test("a profile without a wallet is told there is no vote to show", async () => {
   const data = await loadWalletData(net, []);

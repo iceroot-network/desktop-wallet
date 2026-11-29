@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { LockKeyhole } from "lucide-react";
 import Brand from "./Brand";
 import { listOrphanKeystores, startOver, type OrphanKeystore } from "./keystores";
-import { defaultNetwork, errorText } from "./network";
+import { errorText } from "./network";
 import { ProfileFlowScreen } from "./ProfileScreens";
 import { ShowPhraseFlow } from "./ShowPhraseFlow";
 
@@ -25,7 +25,7 @@ export function OrphanKeystores({ theme, onClose }: { theme: Theme; onClose: () 
     return () => { cancelled = true; };
   }, []);
   if (chosen) return <ProfileFlowScreen theme={theme}>
-    <ShowPhraseFlow profileId={chosen.profileId} wallet={{ id: chosen.walletId, name: "an unused keystore" }} network={defaultNetwork} onExit={() => setChosen(null)} />
+    <ShowPhraseFlow profileId={chosen.profileId} wallet={{ id: chosen.walletId, name: "an unused keystore" }} onExit={() => setChosen(null)} />
   </ProfileFlowScreen>;
   return <div className="load-failure" data-theme={theme}><Brand /><div className="load-failure-card">
     <LockKeyhole size={28} /><span className="eyebrow">UNUSED KEYSTORES</span>

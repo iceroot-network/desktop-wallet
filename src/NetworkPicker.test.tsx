@@ -87,7 +87,6 @@ test("an indexer that cannot be read blocks the confirmation, and editing an add
 });
 
 test("no build offers the older devnet: the picker lists the three choices and nothing signs classically", () => {
-  vi.stubEnv("VITE_CLASSICAL_SIGNING", "1");
   render(<NetworkPicker confirmLabel="Review" onConfirm={vi.fn()} post={replay().post} />);
   const choices = within(screen.getByRole("radiogroup", { name: "Select network" }));
   expect(choices.getAllByRole("radio").map(choice => choice.textContent?.replace(/(Mainnet|Testnet|Custom).*/, "$1"))).toEqual(["Mainnet", "Testnet", "Custom"]);

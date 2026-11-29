@@ -33,7 +33,6 @@ const PQ_NETWORK: NetworkSetting = { kind: "custom", relay: "http://127.0.0.1:27
 let net: Network;
 beforeEach(async () => {
   // Post-quantum signing is on, as in the build these tests describe.
-  vi.stubEnv("VITE_PQ_SIGNING", "1");
   // The daily reminder to add a wallet counts as shown, so only its own test sees it.
   markReminded();
   ({ net } = await recordedNetwork());

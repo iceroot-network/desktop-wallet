@@ -27,7 +27,7 @@
 // A lock the plugin did not confirm is not forgotten: nothing signs or unlocks until one has (`lockSettled`).
 // The plugin also drops every key when the page reloads and when the window closes.
 //
-// Behind `VITE_PQ_SIGNING=1` (signing.ts): nothing here is reached by a screen in a build without it.
+// Every wallet of this app is post-quantum: these commands are the only keys and signing there are.
 //
 // Desktop only: these are the plugin's commands. Outside Tauri the calls refuse.
 

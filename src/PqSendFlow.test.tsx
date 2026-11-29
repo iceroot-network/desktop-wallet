@@ -118,7 +118,6 @@ const named = (name: string) => calls.filter(call => call.name === name);
 const onChanged = vi.fn(async () => {});
 
 beforeEach(() => {
-  vi.stubEnv("VITE_PQ_SIGNING", "1");
   calls = []; drafts = new Map(); signedFor = new Map(); counter = 1; keys = new Set(); behavior = { submit: [] };
   native.invoke.mockReset(); native.invoke.mockImplementation(fake);
   chain.history.mockClear(); onChanged.mockClear();

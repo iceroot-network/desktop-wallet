@@ -1,7 +1,7 @@
 // Create, receive, send and restore through the screens, against the first devnet's reads, with a MOCK of the
 // app's native side (mockBridge.ts). This run proves the screens and the page's logic; it proves nothing about
 // keys, signatures or the network accepting a transaction: the mock never signs and never broadcasts. The native
-// side is proven by src-tauri/tests/native_flow.rs. Needs the build made with VITE_PQ_SIGNING=1
+// side is proven by src-tauri/tests/native_flow.rs.
 // (scripts/e2e-devnet.sh does that) and E2E_RELAY plus a funded address like the read run.
 import { expect, test, type Page } from "@playwright/test";
 import { ask, checkNode, devnetFromEnv, formatRoot, openPage, serveNode, startProfile } from "./devnet";

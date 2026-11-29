@@ -17,7 +17,7 @@ import { blockEvent, recordedAddresses, recordedNetwork, switchableNetwork } fro
 import { loadSheet, reachable, reaches } from "./test/stylesheets";
 
 // The profiles of these tests are saved on a network of the current API, where the wallet signs with post-quantum
-// keys (VITE_PQ_SIGNING=1). The network the app reads is still the recorded devnet.
+// keys. The network the app reads is still the recorded devnet.
 const PQ_NETWORK: NetworkSetting = { kind: "custom", relay: "http://127.0.0.1:27669/api" };
 
 // The plugin's side of key making, as a recording fake: the screens of these tests ask it for phrases and seal
@@ -70,7 +70,6 @@ vi.mock("./voteModes", async original => ({ ...await original<typeof import("./v
 let net: Network;
 beforeEach(async () => {
   // Post-quantum signing is on, as in the build these tests describe.
-  vi.stubEnv("VITE_PQ_SIGNING", "1");
   native.next = 1; native.held = new Map(); native.sealed = [];
   // The daily reminder to add a wallet counts as shown, so only its own test sees it.
   markReminded();

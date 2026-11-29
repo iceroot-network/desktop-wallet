@@ -4,7 +4,7 @@
 #    account, a refused chain id, the banners (the node's own answers, no native side).
 #  - devnet-send: create, receive, send and restore through the screens with a MOCK of the app's native side
 #    (e2e/mockBridge.ts). That part proves the UI and the page's logic ONLY: the mock holds no key, signs
-#    nothing and never broadcasts. The build it runs against has VITE_PQ_SIGNING=1.
+#    nothing and never broadcasts.
 # The native side (a real plugin, the real capability file, a valid transfer on the devnet) is proven by
 # src-tauri/tests/native_flow.rs; this script ALWAYS runs it, live test included, and fails when it did not run:
 # E2E_NATIVE_PHRASE_FILE must name the public fixture phrase (with E2E_NATIVE_INDEX, its funded address index,
@@ -65,7 +65,7 @@ done
 
 # The browser driver lives in e2e/ with its own lock file; the app's package files are not touched.
 if [ ! -d e2e/node_modules/@playwright/test ]; then (cd e2e && npm ci --no-audit --no-fund) || exit 2; fi
-VITE_PQ_SIGNING=1 npm run build || exit 2
+npm run build || exit 2
 node_modules/.bin/tsc -p e2e/typecheck.json || exit 2
 
 export E2E_RELAY="$relay" E2E_INDEXER="$indexer"

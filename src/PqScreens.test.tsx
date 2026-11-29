@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The create and show-phrase screens with post-quantum keys switched on (VITE_PQ_SIGNING=1): the phrase
+// The create and show-phrase screens: the phrase
 // is made, held and sealed by the native plugin (pqKeys.ts), which is replaced here by a recording fake, and
 // the page never calls the older WebAssembly sealing or opening.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -8,14 +8,12 @@ import { CreateWalletFlow } from "./CreateWallet";
 import { ShowPhraseFlow } from "./ShowPhraseFlow";
 import { lockAll } from "./keys";
 import * as keys from "./keys";
-import type { NetworkSetting } from "./network";
 import { PqError } from "./pqKeys";
 import type { WalletReference } from "./storage";
 
 const WORDS = "abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual";
 const DECOY = "adapt add addict address adjust admit adult advance advice aerobic affair afford afraid again age agent agree ahead aim air airport aisle alarm album";
 const PASSWORD = "correct horse battery";
-const NETWORK: NetworkSetting = { kind: "custom", relay: "http://127.0.0.1:27669/api" };
 
 const fake = vi.hoisted(() => ({
   phrases: [] as string[],
@@ -41,7 +39,6 @@ const stores = vi.hoisted(() => ({ load: vi.fn(async (_profile: string, _wallet:
 vi.mock("./keystores", async original => ({ ...await original<typeof import("./keystores")>(), loadKeystore: stores.load }));
 
 beforeEach(() => {
-  vi.stubEnv("VITE_PQ_SIGNING", "1");
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   fake.phrases = [WORDS, DECOY]; fake.counter = 1;
@@ -104,7 +101,7 @@ test("a sealing that the plugin refuses shows its sentence and saves nothing", a
 });
 
 const wallet: Pick<WalletReference, "id" | "name" | "index" | "address"> = { id: "wallet", name: "Savings", index: 0, address: "tice1qexample" };
-const view = () => <ShowPhraseFlow profileId="profile" wallet={wallet} network={NETWORK} onExit={() => {}} />;
+const view = () => <ShowPhraseFlow profileId="profile" wallet={wallet} onExit={() => {}} />;
 const shownWords = () => [...document.querySelectorAll(".phrase-word")].map(word => word.textContent ?? "");
 
 test("the backup shows the words the plugin gives back, behind the password, for the saved address", async () => {
