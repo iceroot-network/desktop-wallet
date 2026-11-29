@@ -283,7 +283,16 @@
         "iceroot:allow-keystore-dearmor",
         "iceroot:allow-id-key-from-phrase",
         "iceroot:allow-id-key-unlock",
-        "iceroot:allow-id-key-release"
+        "iceroot:allow-id-key-release",
+        "iceroot:allow-id-link-open",
+        "iceroot:allow-id-link-close",
+        "iceroot:allow-id-amount-parse",
+        "iceroot:allow-id-amount-format",
+        "iceroot:allow-id-draft-transfer",
+        "iceroot:allow-id-draft-sign",
+        "iceroot:allow-id-draft-release",
+        "iceroot:allow-id-signed-submit",
+        "iceroot:allow-id-signed-release"
       ]
     }
   },
@@ -889,7 +898,7 @@
   },
   "vendored": {
     "root": "vendor/iceroot-sdk",
-    "files": 439,
-    "digest": "f2d2de47040940adf7ef3119157fdf7821a5d52c2fe678e06102c0ff72769f5b"
+    "files": 441,
+    "digest": "932731b047f56b7204a270e3b939c472e9f3bba57877429ed8703f3bb6915c6d"
   }
 }

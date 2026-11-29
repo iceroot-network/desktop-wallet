@@ -46,6 +46,8 @@ struct Relay {
     accept: Arc<Mutex<Option<String>>>,
     /// The nonces `/account/details` answers: (confirmed, pending).
     nonces: Arc<Mutex<(u64, u64)>>,
+    /// The refusal code `/transaction/submit` names for the transaction while `accept` is none.
+    refusal: Arc<Mutex<Option<String>>>,
 }
 
 impl Relay {
@@ -57,7 +59,14 @@ impl Relay {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let accept = Arc::new(Mutex::new(None));
         let nonces = Arc::new(Mutex::new((4, 6)));
-        let (s, v, a, n) = (stop.clone(), seen.clone(), accept.clone(), nonces.clone());
+        let refusal = Arc::new(Mutex::new(None));
+        let (s, v, a, n, r) = (
+            stop.clone(),
+            seen.clone(),
+            accept.clone(),
+            nonces.clone(),
+            refusal.clone(),
+        );
         std::thread::spawn(move || {
             while !s.load(Ordering::SeqCst) {
                 let Ok((mut stream, _)) = listener.accept() else {
@@ -140,16 +149,30 @@ impl Relay {
                             })
                             .to_string(),
                         ),
-                        None => (
-                            422,
-                            json!({
-                                "accepted": [],
-                                "broadcast": [],
-                                "excess": [],
-                                "invalid": []
-                            })
-                            .to_string(),
-                        ),
+                        None => {
+                            let invalid = match r.lock().unwrap().clone() {
+                                Some(code) => json!([{
+                                    "index": 0,
+                                    "error": {
+                                        "code": 3000,
+                                        "message": "transaction_refused",
+                                        "retriable": false,
+                                        "details": { "refusal": code }
+                                    }
+                                }]),
+                                None => json!([]),
+                            };
+                            (
+                                422,
+                                json!({
+                                    "accepted": [],
+                                    "broadcast": [],
+                                    "excess": [],
+                                    "invalid": invalid
+                                })
+                                .to_string(),
+                            )
+                        }
                     },
                     _ => (404, "{}".to_owned()),
                 };
@@ -171,6 +194,7 @@ impl Relay {
             seen,
             accept,
             nonces,
+            refusal,
         }
     }
 
@@ -503,8 +527,9 @@ fn live_a_valid_transfer_is_accepted_on_a_development_network() {
         &held.address,
     ))
     .unwrap();
-    let outputs =
-        json!([{"address": recipient.address, "amount": "1000000000000000000"}]).to_string();
+    // The amount is typed as ROOT and parsed by the SDK, as the screen does.
+    let amount = id::amount_parse("1").unwrap().base_units;
+    let outputs = json!([{"address": recipient.address, "amount": amount}]).to_string();
     let draft = run(id::draft_transfer(
         &state,
         &page,
@@ -535,4 +560,68 @@ fn live_a_valid_transfer_is_accepted_on_a_development_network() {
         nonce.parse::<u64>().unwrap() + 1
     );
     println!("LIVE next nonce {next}");
+}
+
+#[test]
+fn amounts_are_parsed_by_the_sdk_from_one_base_unit_to_the_maximum() {
+    let one = id::amount_parse("0.000000000000000001").unwrap();
+    assert_eq!(one.base_units, "1");
+    assert_eq!(one.display, "0.000000000000000001");
+    let maximum = id::amount_parse("340282366920938463463.374607431768211455").unwrap();
+    assert_eq!(maximum.base_units, u128::MAX.to_string());
+    assert_eq!(maximum.display, "340282366920938463463.374607431768211455");
+    assert_eq!(
+        id::amount_format(&u128::MAX.to_string()).unwrap(),
+        maximum.display
+    );
+    assert_eq!(id::amount_format("1").unwrap(), one.display);
+    assert_eq!(
+        id::amount_parse("1.5").unwrap().base_units,
+        "1500000000000000000"
+    );
+    for bad in [
+        "",
+        "-1",
+        "+1",
+        "1e3",
+        "1,5",
+        "1.",
+        ".5",
+        " 1",
+        "1 ",
+        "1.2.3",
+        "0.0000000000000000001",
+        "340282366920938463463.374607431768211456",
+    ] {
+        assert!(id::amount_parse(bad).is_err(), "{bad:?} must be refused");
+    }
+    for bad in [
+        "",
+        "-1",
+        "01",
+        "1.5",
+        "340282366920938463463374607431768211456",
+    ] {
+        assert!(id::amount_format(bad).is_err(), "{bad:?} must be refused");
+    }
+}
+
+#[test]
+fn a_refusal_of_the_transaction_reaches_the_page_as_the_nodes_stable_code_only() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let draft = transfer(&state, &page, link, key, None);
+    let signed = id::sign(&state, &page, draft.draft).unwrap();
+    *relay.refusal.lock().unwrap() = Some("fee_below_floor".to_owned());
+    let error = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+    assert_eq!(error.code(), "NotSent");
+    assert_eq!(error.details()["refusal"], "fee_below_floor");
+    assert_eq!(error.details()["reason"], "fee_below_floor");
+    // Kept for another send, as after any failure.
+    *relay.refusal.lock().unwrap() = None;
+    *relay.accept.lock().unwrap() = Some(signed.id.clone());
+    assert_eq!(
+        run(id::submit(&state, &page, signed.signed)).unwrap().id,
+        signed.id
+    );
 }

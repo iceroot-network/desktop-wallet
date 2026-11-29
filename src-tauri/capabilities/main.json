@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Core window APIs for the locally bundled IceRoot wallet interface, and the post-quantum key commands of the SDK's native plugin (iceroot). The SDK's node requests leave from Rust through the app's own node_request command, which sends them only to the local devnet relay (DEVNET_RELAY in src/network.ts and src-tauri/src/lib.rs; src/config.test.ts checks that they agree) and needs no permission here. The plugin's grants are exactly the commands of the key, keystore and recovery phrase flows (src/pqKeys.ts): no permission set, no link, draft, signing or submit command yet, and none of the older proof commands. Desktop only: the browser wallet sends node requests from its page, with the devnet origin in its connect-src, and the mobile wallet allows its hosted HTTPS devnet endpoint in its own capability file.",
+  "description": "Core window APIs for the locally bundled IceRoot wallet interface, and the post-quantum key commands of the SDK's native plugin (iceroot). The SDK's node requests leave from Rust through the app's own node_request command, which sends them only to the local devnet relay (DEVNET_RELAY in src/network.ts and src-tauri/src/lib.rs; src/config.test.ts checks that they agree) and needs no permission here. The plugin's grants are exactly the commands of the key, keystore and recovery phrase flows (src/pqKeys.ts) and of the transfer (src/pqSend.ts): the link to the profile's relay, the amount parser, the draft, its signing and the sending of the signed transaction, which stay native; none of the older proof commands, and no command that reads a nonce, a key or a signature out. Desktop only: the browser wallet sends node requests from its page, with the devnet origin in its connect-src, and the mobile wallet allows its hosted HTTPS devnet endpoint in its own capability file.",
   "windows": ["main"],
   "permissions": [
     "core:app:default",
@@ -16,6 +16,15 @@
     "iceroot:allow-keystore-dearmor",
     "iceroot:allow-id-key-from-phrase",
     "iceroot:allow-id-key-unlock",
-    "iceroot:allow-id-key-release"
+    "iceroot:allow-id-key-release",
+    "iceroot:allow-id-link-open",
+    "iceroot:allow-id-link-close",
+    "iceroot:allow-id-amount-parse",
+    "iceroot:allow-id-amount-format",
+    "iceroot:allow-id-draft-transfer",
+    "iceroot:allow-id-draft-sign",
+    "iceroot:allow-id-draft-release",
+    "iceroot:allow-id-signed-submit",
+    "iceroot:allow-id-signed-release"
   ]
 }

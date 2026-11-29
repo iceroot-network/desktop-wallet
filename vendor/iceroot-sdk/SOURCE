@@ -1,9 +1,9 @@
 The IceRoot SDK's Tauri plugin, the SDK crates it needs and the node's key crates, copied so that
 this repository builds on its own (no path outside the repository, no git dependency).
 
-source: the SDK repository (sdk-rust), branch w2-plumbing, commit 32423ff
-        "Add the ID chain commands to the Tauri plugin: key handles, relay link, transfer draft with
-        preview, sign, submit"
+source: the SDK repository (sdk-rust), branch w2-plumbing, commit a47a2d7
+        "Type the live transfer test's amount as ROOT and parse it with the SDK"
+        (on top of da831a8, which says which rule of the node refused a transaction, and 77f5477, the amount parse and format commands)
 node crates: vendor/heartwood is the SDK's own mirror of the node's crypto, primitives and finality
         crates (commit 9e99665d of branch fix-int, recorded in vendor/heartwood/SOURCE); its sources
         are copied unchanged. The other twelve directories under vendor/ are the crates that decide
