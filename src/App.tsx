@@ -40,12 +40,11 @@ import { HeadingNetworkButton, NetworkOptions, networkLabel as labelFor } from "
 import { NetworkFlow } from "./NetworkFlow";
 import { ConnectionNotes } from "./NetworkPicker";
 import { heartwoodOf } from "./heartwoodNetwork";
-import { classicalSigningAvailable, pqSigningAvailable, signingAvailable } from "./signing";
+import { pqSigningAvailable, signingAvailable } from "./signing";
 import type { PickedNetwork } from "./networks";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
 import { createConnection } from "./connection";
 import { askedOnLock, subscribeOnLock } from "./onLock";
-import { SendFlow } from "./SendFlow";
 import { PqSendFlow } from "./PqSendFlow";
 import { LinkFlow } from "./LinkFlow";
 import { WalletActionFlow } from "./WalletFlows";
@@ -168,7 +167,7 @@ export default function App() {
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
   const [creatingProfile, setCreatingProfile] = useState(false);
   // `from: "shell"`: the creation was opened from a profile's pages, and leaving it returns there.
-  const [walletSetup, setWalletSetup] = useState<{ profileId: string; stage: "welcome" | "create"; notice?: string; from?: "shell" } | null>(null);
+  const [walletSetup, setWalletSetup] = useState<{ profileId: string; stage: "welcome" | "create"; mode?: "create" | "import"; notice?: string; from?: "shell" } | null>(null);
   const [ready, setReady] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   // How many keystore files no saved wallet names, and whether their screen is open (LocalDataRecovery.tsx).
@@ -308,9 +307,10 @@ export default function App() {
   const selected = state.profiles.find(profile => profile.id === state.selectedWalletId) ?? state.profiles[0] ?? null;
   // Only a wallet from a recovery phrase signs; a tracked address is read, never signed for.
   const canSign = state.profiles.some(profile => profile.kind === "phrase") && signingAvailable(state.network);
-  // With post-quantum keys only Send and Receive are built (pqSend.ts); the other signing pages still sign the
-  // older way and are not offered until they move, so a post-quantum build opens no classical key.
-  const canSignOther = canSign && !pqSigningAvailable(state.network);
+  // Only Send and Receive are built with post-quantum keys (pqSend.ts). Voting, links, the account list and
+  // validator registration signed with classical keys, which no account of this network has, so they are
+  // not offered until they are built with post-quantum signing.
+  const canSignOther = false;
   // Whether this device offers to show the recovery phrase of the wallet being deleted, as the
   // wallet's page and its line do (phraseOffer.ts).
   const deletionOffer = usePhraseOffer(activeProfile?.id ?? "", action?.kind === "deleteWallet" ? [action.wallet] : []);
@@ -619,7 +619,13 @@ export default function App() {
     setRowFocus(null);
   }, [rowFocus, page, action, state.profiles.length]);
   // Offline, setup opens at its chooser, which says why its options wait for the network.
-  function openSetup(initial: SetupStep = "choose") { if (deletingNow.current) return; setWalletMenu(false); setAction({ kind: "setup", initial: net ? initial : "choose" }); }
+  function openSetup(initial: SetupStep = "choose") {
+    if (deletingNow.current) return;
+    setWalletMenu(false);
+    // A wallet with a key is made by the password-protected flow (CreateWallet.tsx), which needs no connection.
+    if ((initial === "create" || initial === "import") && signingAvailable(state.network)) { createFirstWallet(initial); return; }
+    setAction({ kind: "setup", initial: net ? initial : "choose" });
+  }
   function openContact(contact?: Contact) { if (!net) { setToast("Connect to the devnet first"); return; } setAction({ kind: "contact", contact }); }
   /**
    * Saves a state after every save queued before it, then shows it. Given a function, it builds
@@ -767,12 +773,12 @@ export default function App() {
    * Opens the password-protected creation of a profile's first wallet (CreateWallet.tsx) from the
    * profile's pages. It renders outside the shell; leaving it returns to the profile.
    */
-  function createFirstWallet() {
+  function createFirstWallet(mode: "create" | "import" = "create") {
     if (!activeProfile) return;
     remindedHere.current = true;
     setCreationNotice("");
     setAction(null);
-    setWalletSetup({ profileId: activeProfile.id, stage: "create", from: "shell" });
+    setWalletSetup({ profileId: activeProfile.id, stage: "create", mode, from: "shell" });
     setActiveProfileId(null);
   }
   function returnToProfile(profileId: string) { setWalletSetup(null); setActiveProfileId(profileId); navigate("overview"); }
@@ -783,9 +789,9 @@ export default function App() {
   if (!ready) return <div className="boot-screen" data-theme={state.theme}><Brand /><div className="loading-state"><div className="spinner" />Opening your wallet…</div></div>;
   const setupProfile = walletSetup && appState.userProfiles.find(profile => profile.id === walletSetup.profileId);
   if (!activeProfile && walletSetup && setupProfile) return walletSetup.stage === "welcome"
-    ? <WalletWelcome theme={state.theme} banner={releaseNotice} name={setupProfile.name} notice={walletSetup.notice} onCreate={() => setWalletSetup({ profileId: walletSetup.profileId, stage: "create", from: walletSetup.from })}
-        onImport={() => { openNewProfile(setupProfile.id, "Profile ready. Import your wallet."); setAction({ kind: "setup", initial: "import" }); }} onSkip={() => { markReminded(); openNewProfile(setupProfile.id, "Profile ready. Welcome to IceRoot."); }} />
-    : <CreateWalletFlow theme={state.theme} banner={releaseNotice} backgroundId={setupProfile.backgroundId} backgroundMotion={setupProfile.backgroundMotion} network={setupProfile.network} onFinish={(wallet, keystore) => finishWalletSetup(setupProfile.id, wallet, keystore)} onExit={() => walletSetup.from === "shell" ? returnToProfile(setupProfile.id) : setWalletSetup({ ...walletSetup, stage: "welcome" })} />;
+    ? <WalletWelcome theme={state.theme} banner={releaseNotice} name={setupProfile.name} notice={walletSetup.notice} onCreate={() => setWalletSetup({ profileId: walletSetup.profileId, stage: "create", mode: "create", from: walletSetup.from })}
+        onImport={() => setWalletSetup({ profileId: walletSetup.profileId, stage: "create", mode: "import", from: walletSetup.from })} onSkip={() => { markReminded(); openNewProfile(setupProfile.id, "Profile ready. Welcome to IceRoot."); }} />
+    : <CreateWalletFlow theme={state.theme} banner={releaseNotice} backgroundId={setupProfile.backgroundId} backgroundMotion={setupProfile.backgroundMotion} profileId={setupProfile.id} mode={walletSetup.mode ?? "create"} onFinish={(wallet, keystore) => finishWalletSetup(setupProfile.id, wallet, keystore)} onExit={() => walletSetup.from === "shell" ? returnToProfile(setupProfile.id) : setWalletSetup({ ...walletSetup, stage: "welcome" })} />;
   if (!activeProfile && showOrphans) return <OrphanKeystores theme={state.theme} onClose={() => setShowOrphans(false)} />;
   if (!activeProfile) return creatingProfile
     ? <Onboarding theme={state.theme} banner={releaseNotice} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
@@ -827,7 +833,7 @@ export default function App() {
   const withoutWallets = state.profiles.length === 0;
   // Pages that read a wallet also offer to track one, through the setup flow's address step.
   const noWallet = (content: ReactNode, copy: NoWalletCopy) => withoutWallets
-    ? <NoWalletOverlay name={state.profileName} copy={copy} notice={creationNotice} canCreate={signingAvailable(state.network)} onCreate={createFirstWallet} onImport={() => openSetup("import")} onTrack={copy.track && (() => openSetup("watch"))}>{content}</NoWalletOverlay>
+    ? <NoWalletOverlay name={state.profileName} copy={copy} notice={creationNotice} canCreate={signingAvailable(state.network)} onCreate={() => createFirstWallet()} onImport={() => createFirstWallet("import")} onTrack={copy.track && (() => openSetup("watch"))}>{content}</NoWalletOverlay>
     : content;
   // Hints are fixed to the viewport, so the scrolling nav cannot clip them.
   function showNavHint(target: HTMLElement, label: string) {
@@ -909,14 +915,12 @@ export default function App() {
             setToast(`Tracking ${wallet.name}. Alerts are on.`);
           }} onExit={() => setAction(null)} /> : action?.kind === "deleteWallet" ? <DeleteWalletFlow key={`deleteWallet-${action.wallet.id}`} wallet={action.wallet} kindLabel={KIND_LABEL[action.wallet.kind]} privateMode={state.hideBalances} sharedFirstAddress={sharingFirstAddress(state.profiles, action.wallet)}
             phraseOffered={deletionOffer.has(action.wallet.id)} onShowPhrase={() => showPhraseFrom(action)} onDelete={ids => deleteWalletsNow(ids)} onExit={() => setAction(null)} />
-          : action?.kind === "deleteAllWallets" ? <DeleteAllWalletsFlow profileName={state.profileName} wallets={state.profiles} kindLabel={kind => KIND_LABEL[kind]} privateMode={state.hideBalances} onDelete={ids => deleteWalletsNow(ids, true)} onExit={closeLocalData} /> : action?.kind === "clearSettings" ? <ClearSettingsFlow resets={Object.values(DEVICE_RESETS)} onClear={clearSettings} onExit={closeLocalData} /> : action ? <WalletActionFlow canCreate={classicalSigningAvailable(state.network)} key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
+          : action?.kind === "deleteAllWallets" ? <DeleteAllWalletsFlow profileName={state.profileName} wallets={state.profiles} kindLabel={kind => KIND_LABEL[kind]} privateMode={state.hideBalances} onDelete={ids => deleteWalletsNow(ids, true)} onExit={closeLocalData} /> : action?.kind === "clearSettings" ? <ClearSettingsFlow resets={Object.values(DEVICE_RESETS)} onClear={clearSettings} onExit={closeLocalData} /> : action ? <WalletActionFlow canCreate={signingAvailable(state.network)} onWallet={mode => { setAction(null); createFirstWallet(mode); }} key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
           {page === "overview" && noWallet(walletProps ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} />, overviewCopy)}
           {page === "wallets" && <Wallets profileId={activeProfile.id} data={data} net={checkedNet} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} />}
           {page === "assets" && noWallet(walletProps ? <WalletAssets {...walletProps} /> : <Assets />, assetsCopy)}
           {page === "activity" && noWallet(walletProps ? <WalletActivity {...walletProps} /> : <ActivityPage />, activityCopy)}
-          {page === "send" && flowNet && (pqSigningAvailable(state.network)
-            ? <PqSendFlow key={selected?.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />
-            : <SendFlow key={selected?.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />)}
+          {page === "send" && flowNet && (pqSigningAvailable(state.network) ? <PqSendFlow key={selected?.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} /> : null)}
           {page === "receive" && (walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} onSetup={openSetup} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
           {page === "governance" && walletProps && <WalletGovernance {...walletProps} selected={selected} onVoting={canSignOther ? () => navigate("voting") : undefined} />}
@@ -942,7 +946,7 @@ export default function App() {
       </div>
     </div>
     {toast && <div className="toast" role="status"><Check size={16} />{typeof toast === "string" ? toast : alertToast(toast.alerts, toast.hidden || state.hideBalances)}</div>}
-    {reminding && withoutWallets && <WalletReminder onCreate={() => { setReminding(false); createFirstWallet(); }} onImport={() => { setReminding(false); openSetup("import"); }} onDismiss={() => setReminding(false)} />}
+    {reminding && withoutWallets && <WalletReminder onCreate={() => { setReminding(false); createFirstWallet(); }} onImport={() => { setReminding(false); createFirstWallet("import"); }} onDismiss={() => setReminding(false)} />}
 
   </div>;
 }

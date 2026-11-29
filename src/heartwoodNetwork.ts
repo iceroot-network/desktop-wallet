@@ -9,7 +9,7 @@
 // Desktop and tests alike: the transport is a parameter of `HeartwoodReader`.
 
 import { AssetId, init, NetworkMismatch, type AccountInfo, type Network, type Page, type TxRecord, type ValidatorInfo } from "@iceroot-network/sdk";
-import { ChainError, HeartwoodReader, nodePost, type AccountState, type ChainConfiguration, type HistoryEntry, type Post, type RelayStatus, type ValidatorEntry } from "./heartwood";
+import { ChainError, HeartwoodReader, ROOT_TOKEN, nodePost, type AccountState, type ChainConfiguration, type HistoryEntry, type Post, type RelayStatus, type ValidatorEntry } from "./heartwood";
 import { indexerOf, type NodeBase } from "./networks";
 
 /** What a Heartwood connection keeps besides the reader. */
@@ -182,7 +182,7 @@ function buildNetwork(state: HeartwoodState, setting: HeartwoodSetting): Network
   const net = {
     profile: { relays: [setting.relay] },
     chain: { nethash: config.genesisHash, chainId: config.chainId, name: config.name, hrp: config.hrp },
-    token: { assetId: AssetId.ROOT, name: config.token.symbol, symbol: config.token.symbol, decimals: config.token.decimals },
+    token: { assetId: AssetId.ROOT, name: ROOT_TOKEN.symbol, symbol: ROOT_TOKEN.symbol, decimals: ROOT_TOKEN.decimals },
     capabilities: { has: (capability: string) => capability === "finality" && finality(), list: () => (finality() ? ["finality"] : []) },
     configuration: { blockTime: config.blockTime },
     node: {

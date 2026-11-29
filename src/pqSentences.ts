@@ -26,6 +26,7 @@ const POOL_REASONS: Readonly<Record<string, string>> = {
  */
 const REFUSALS: Readonly<Record<string, { readonly text: string; readonly fresh: boolean }>> = {
   bad_nonce: { text: "Another transaction from this account was sent meanwhile, so this one's number is taken. Review the transfer again.", fresh: true },
+  fee_below_floor: { text: "The fee is below what the network asks now. Review the transfer again to see the new fee.", fresh: true },
   fee_too_low: { text: "The fee is below what the network asks now. Review the transfer again to see the new fee.", fresh: true },
   insufficient_balance: { text: "The account does not hold enough ROOT for this amount and the fee.", fresh: true },
   amount_zero: { text: "An amount must be more than zero.", fresh: true },
@@ -49,6 +50,14 @@ const NODE_CODES: Readonly<Record<number, string>> = {
   6000: "The node had a problem of its own. Try again later.",
   6001: "The node is not available right now. Try again later."
 };
+
+/** The refusals that say the node already holds the transaction: it was admitted earlier, so a send is not a failure. */
+const ADMISSIONS = new Set(["already_in_pool", "already_confirmed"]);
+
+/** Whether the node's refusal says it already holds this very transaction (in its waiting list or in a block). */
+export function refusalIsAdmission(code: unknown): boolean {
+  return typeof code === "string" && ADMISSIONS.has(code);
+}
 
 /** Whether the node's refusal means the signed transaction is stale: the holder must review and sign again. */
 export function refusalIsFresh(code: unknown): boolean {

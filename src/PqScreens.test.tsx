@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The create and show-phrase screens with post-quantum keys switched on (VITE_PQ_SIGNING=1): the phrase
-// is made and sealed by the native plugin (pqKeys.ts), which is replaced here by a recording fake, and
+// is made, held and sealed by the native plugin (pqKeys.ts), which is replaced here by a recording fake, and
 // the page never calls the older WebAssembly sealing or opening.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -19,14 +19,18 @@ const NETWORK: NetworkSetting = { kind: "custom", relay: "http://127.0.0.1:27669
 
 const fake = vi.hoisted(() => ({
   phrases: [] as string[],
+  counter: 1,
   seal: vi.fn(),
+  typed: vi.fn(),
+  problem: vi.fn(async (_text: string): Promise<string | null> => null),
+  discard: vi.fn(async () => {}),
   show: vi.fn(),
   legacySeal: vi.fn(),
   legacyOpen: vi.fn()
 }));
 vi.mock("./pqKeys", async original => {
   const real = await original<typeof import("./pqKeys")>();
-  return { ...real, newPhrase: async () => fake.phrases.shift() ?? "", sealWallet: fake.seal, showPhrase: fake.show };
+  return { ...real, newPhrase: async () => ({ phrase: fake.counter++, words: fake.phrases.shift() ?? "" }), discardPhrase: fake.discard, sealNew: fake.seal, sealTyped: fake.typed, phraseProblem: fake.problem, showPhrase: fake.show };
 });
 vi.mock("./keys", async original => {
   const real = await original<typeof import("./keys")>();
@@ -40,15 +44,15 @@ beforeEach(() => {
   vi.stubEnv("VITE_PQ_SIGNING", "1");
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  fake.phrases = [WORDS, DECOY];
-  fake.seal.mockReset(); fake.show.mockReset(); fake.legacySeal.mockReset(); fake.legacyOpen.mockReset();
+  fake.phrases = [WORDS, DECOY]; fake.counter = 1;
+  fake.seal.mockReset(); fake.typed.mockReset(); fake.problem.mockReset(); fake.problem.mockResolvedValue(null); fake.discard.mockClear(); fake.show.mockReset(); fake.legacySeal.mockReset(); fake.legacyOpen.mockReset();
 });
 afterEach(() => { cleanup(); lockAll(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-test("creating a wallet seals the native phrase natively, with the profile of the network, and never the older way", async () => {
+test("creating a wallet seals the native phrase by its number, with the profile's id, and never the older way", async () => {
   fake.seal.mockResolvedValue({ address: "tice1qexample", publicKey: "ab".repeat(8), keystore: "irks:abcd" });
   const onFinish = vi.fn(async (_wallet: WalletReference, _keystore: string) => {});
-  render(<CreateWalletFlow theme="dark" network={NETWORK} onFinish={onFinish} onExit={() => {}} />);
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={() => {}} />);
   const cover = await screen.findByRole("button", { name: "Reveal recovery phrase" });
   fireEvent.click(cover);
   const grid = screen.getByRole("list", { name: "Recovery phrase" });
@@ -67,9 +71,12 @@ test("creating a wallet seals the native phrase natively, with the profile of th
 
   expect(fake.seal).toHaveBeenCalledOnce();
   const [profile, phrase, password] = fake.seal.mock.calls[0];
-  expect(JSON.parse(profile)).toMatchObject({ backend: "iceroot", keyScheme: "slip10-mldsa65", api: { relays: [NETWORK.relay] } });
-  expect(phrase).toBe(WORDS);
+  // The profile is named by its id: no relay, no pin, and the phrase is named by its number, never its words.
+  expect(profile).toBe("profile-1");
+  expect(phrase).toBe(1);
   expect(password).toBe(PASSWORD);
+  // The decoy phrase of the Verify step is dropped natively at once.
+  expect(fake.discard).toHaveBeenCalledWith(2);
   expect(fake.legacySeal).not.toHaveBeenCalled();
   const [wallet, keystore] = onFinish.mock.calls[0];
   expect(wallet).toMatchObject({ kind: "phrase", index: 0, address: "tice1qexample", publicKey: "ab".repeat(8) });
@@ -80,7 +87,7 @@ test("creating a wallet seals the native phrase natively, with the profile of th
 test("a sealing that the plugin refuses shows its sentence and saves nothing", async () => {
   fake.seal.mockRejectedValue(new PqError("InvalidPassword", "This password cannot be used."));
   const onFinish = vi.fn(async () => {});
-  render(<CreateWalletFlow theme="dark" network={NETWORK} onFinish={onFinish} onExit={() => {}} />);
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={() => {}} />);
   fireEvent.click(await screen.findByRole("button", { name: "Reveal recovery phrase" }));
   const words = within(screen.getByRole("list", { name: "Recovery phrase" })).getAllByRole("listitem").map(item => item.querySelector(".phrase-word")?.textContent ?? "");
   fireEvent.click(screen.getByRole("button", { name: /written it down/ }));
@@ -109,7 +116,7 @@ test("the backup shows the words the plugin gives back, behind the password, for
   await waitFor(() => expect(shownWords()).toHaveLength(24));
   expect(shownWords().join(" ")).toBe(WORDS);
   const [profile, keystore, password, place] = fake.show.mock.calls[0];
-  expect(JSON.parse(profile).backend).toBe("iceroot");
+  expect(profile).toBe("profile");
   expect(keystore).toBe("irks:abcd");
   expect(password).toBe(PASSWORD);
   expect(place).toEqual({ index: 0, address: "tice1qexample" });
@@ -136,4 +143,49 @@ test("a lock while the plugin answers shows no word", async () => {
   answer(WORDS.split(" "));
   await waitFor(() => expect(screen.queryByText("Opening the keystore…")).toBeNull());
   expect(shownWords()).toEqual([]);
+});
+
+test("importing a wallet takes the typed phrase once, checks it natively and seals it with the password, and no older screen opens", async () => {
+  const typed = WORDS;
+  fake.typed.mockResolvedValue({ address: "tice1qexample", publicKey: "ab".repeat(8), keystore: "irks:abcd" });
+  const onFinish = vi.fn(async (_wallet: WalletReference, _keystore: string) => {});
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" mode="import" onFinish={onFinish} onExit={() => {}} />);
+  // No phrase is made for an import.
+  expect(fake.phrases).toHaveLength(2);
+  expect(fake.discard).not.toHaveBeenCalled();
+  fireEvent.change(await screen.findByLabelText(/^Recovery phrase/, { selector: "textarea" }), { target: { value: typed } });
+  await waitFor(() => expect((screen.getByRole("button", { name: /Continue/ }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+  await screen.findByRole("heading", { name: "Set a password" });
+  fireEvent.click(screen.getByLabelText(/If I forget this password/));
+  fireEvent.change(screen.getByLabelText(/^Password/, { selector: "input" }), { target: { value: PASSWORD } });
+  fireEvent.change(screen.getByLabelText(/^Confirm password/), { target: { value: PASSWORD } });
+  fireEvent.click(screen.getByRole("button", { name: /^Create wallet/ }));
+  await waitFor(() => expect(onFinish).toHaveBeenCalledOnce());
+  expect(fake.typed).toHaveBeenCalledWith("profile-1", typed, PASSWORD);
+  expect(fake.seal).not.toHaveBeenCalled();
+  expect(fake.legacySeal).not.toHaveBeenCalled();
+  const [wallet, keystore] = onFinish.mock.calls[0];
+  expect(wallet).toMatchObject({ kind: "phrase", index: 0, address: "tice1qexample", publicKey: "ab".repeat(8) });
+  expect(keystore).toBe("irks:abcd");
+  expect(JSON.stringify(wallet)).not.toContain("abandon");
+  // Once sealed, the typed words are gone from the page.
+  await waitFor(() => expect(document.body.textContent).not.toContain("abandon ability"), { timeout: 2_000 });
+});
+
+test("an import with a phrase the plugin does not accept cannot continue, and shows its reason", async () => {
+  fake.problem.mockResolvedValue("Check the words and their order: this is not a valid recovery phrase.");
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" mode="import" onFinish={vi.fn(async () => {})} onExit={() => {}} />);
+  fireEvent.change(await screen.findByLabelText(/^Recovery phrase/, { selector: "textarea" }), { target: { value: "abandon ability able" } });
+  await screen.findByText("Check the words and their order: this is not a valid recovery phrase.");
+  expect((screen.getByRole("button", { name: /Continue/ }) as HTMLButtonElement).disabled).toBe(true);
+  expect(fake.typed).not.toHaveBeenCalled();
+});
+
+test("leaving a create flow before sealing drops the phrase the plugin holds", async () => {
+  const view = render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={vi.fn(async () => {})} onExit={() => {}} />);
+  await screen.findByRole("button", { name: "Reveal recovery phrase" });
+  fake.discard.mockClear();
+  view.unmount();
+  expect(fake.discard).toHaveBeenCalledWith(1);
 });

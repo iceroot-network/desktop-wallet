@@ -27,7 +27,8 @@ const SECOND = "tice1pv9suq2xgq25f8cwpp9h7x88h8kc8jrxqskrwsffmqlq8v73ndgs5h5jwh"
 const PASSWORD = "correct horse battery";
 const SETTING: NetworkSetting = { kind: "custom", relay: "http://127.0.0.1:27669/api", chainId: "27668", nethash: "ab".repeat(32) };
 const FLOOR = "40375000000000000";
-const net = { token: { symbol: "dRT", decimals: 18 } } as unknown as Network;
+// A node that calls its token something else: the screen writes ROOT, as the SDK defines it.
+const net = { token: { symbol: "dRT", decimals: 3 } } as unknown as Network;
 const WALLET: WalletReference = { id: "wallet", name: "Main", kind: "phrase", address: OWN, index: 0, createdAt: "2026-01-01" };
 
 // ---- the fake plugin ----------------------------------------------------------------------------
@@ -61,12 +62,16 @@ function fake(command: string, args: Record<string, unknown>): Promise<unknown> 
   const name = command.replace("plugin:iceroot|", "");
   calls.push({ name, args });
   switch (name) {
-    case "keystore_dearmor": return Promise.resolve("00000000");
-    case "keystore_inspect": return Promise.resolve(JSON.stringify({ memoryKib: 262_144, iterations: 3, parallelism: 4, payloadKind: "bip39-entropy" }));
-    case "id_key_unlock": {
+    case "wallet_unlock": {
       if (text(args["password"]) !== PASSWORD) return refuse("WrongPasswordOrCorrupt");
+      if (args["profile"] !== "profile" || args["address"] !== OWN) return refuse("WrongWallet");
       const key = counter++; keys.add(key);
       return Promise.resolve({ key, address: OWN, publicKey: "cd".repeat(8) });
+    }
+    case "wallet_lock": {
+      // The plugin wipes every key, draft and signed transaction at once.
+      keys.clear(); drafts.clear(); signedFor.clear();
+      return Promise.resolve(1);
     }
     case "id_key_release": {
       // The plugin drops the drafts made for a key with the key.
@@ -74,7 +79,7 @@ function fake(command: string, args: Record<string, unknown>): Promise<unknown> 
       for (const [number, draft] of drafts) if (draft.key === args["key"]) drafts.delete(number);
       return Promise.resolve(null);
     }
-    case "id_link_open": return Promise.resolve({ link: 1, network: "devnet", chainId: "27668", genesisHash: "ab".repeat(32), hrp: "tice", pinned: true });
+    case "id_link_open": return Promise.resolve({ link: 1, network: "devnet", chainId: "27668", genesisHash: "ab".repeat(32), hrp: "tice", token: { symbol: "ROOT", decimals: 18 }, pinned: true });
     case "id_link_close": return Promise.resolve(null);
     case "id_amount_parse": { const amount = parse(args["text"] as string); return amount ? Promise.resolve(amount) : refuse("InvalidAmount", { reason: "format" }); }
     case "id_amount_format": return Promise.resolve(format(args["baseUnits"] as string));
@@ -84,7 +89,7 @@ function fake(command: string, args: Record<string, unknown>): Promise<unknown> 
       const outputs = JSON.parse(args["outputs"] as string) as Output[];
       const memo = (args["memo"] as string | null) ?? "";
       drafts.set(number, { outputs, memo, key: args["key"] as number, id: hash(number) });
-      const preview: Record<string, unknown> = { id: hash(number), kind: "transfer", sender: OWN, nonce: "7", fee: FLOOR, feeFloor: FLOOR, memo, operation: { outputs: outputs.map(line => ({ ...line })) }, network: "devnet", chainId: "27668" };
+      const preview: Record<string, unknown> = { id: hash(number), kind: "transfer", sender: OWN, nonce: "7", fee: FLOOR, feeFloor: FLOOR, memo, operation: { outputs: outputs.map(line => ({ ...line })) }, network: "devnet", chainId: "27668", genesisHash: "ab".repeat(32) };
       behavior.tamperPreview?.(preview);
       return Promise.resolve({ draft: number, preview: JSON.stringify(preview) });
     }
@@ -127,7 +132,7 @@ function mount(wallet: WalletReference = WALLET) {
 }
 const fill = (recipient: string, amount: string) => {
   fireEvent.change(screen.getByLabelText("Recipient address"), { target: { value: recipient } });
-  fireEvent.change(screen.getByLabelText("Amount in dRT"), { target: { value: amount } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT"), { target: { value: amount } });
 };
 const typePassword = (password = PASSWORD) => { fireEvent.change(document.querySelector('input[type="password"]')!, { target: { value: password } }); };
 const findReview = () => screen.findByLabelText("What you sign");
@@ -147,17 +152,17 @@ test("the review shows the id, the operation, the sender, every recipient and am
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   const facts = within(await findReview());
   const id = hash(2);
-  expect(facts.getByText("Transfer of dRT")).toBeTruthy();
+  expect(facts.getByText("Transfer of ROOT")).toBeTruthy();
   expect(facts.getByText(id)).toBeTruthy();
   expect(facts.getByText(OWN)).toBeTruthy();
   expect(facts.getByText(FIRST)).toBeTruthy();
-  expect(facts.getByText("1.5 dRT · 1500000000000000000 base units")).toBeTruthy();
+  expect(facts.getByText("1.5 ROOT · 1500000000000000000 base units")).toBeTruthy();
   expect(facts.getByText("rent")).toBeTruthy();
-  expect(facts.getByText(/^0\.040375 dRT/)).toBeTruthy();
-  expect(facts.getByText(/network's fee floor \(0\.040375 dRT\)/)).toBeTruthy();
+  expect(facts.getByText(/^0\.040375 ROOT/)).toBeTruthy();
+  expect(facts.getByText(/network's fee floor \(0\.040375 ROOT\)/)).toBeTruthy();
   expect(facts.getByText("7")).toBeTruthy();
   expect(facts.getByText("devnet · chain 27668")).toBeTruthy();
-  expect(facts.getByText("1.540375 dRT")).toBeTruthy();
+  expect(facts.getByText("1.540375 ROOT")).toBeTruthy();
   expect(document.body.textContent).not.toMatch(/signature|witness|signingPayload/i);
   // Nothing was signed or sent to reach the review.
   expect(named("id_draft_sign")).toHaveLength(0);
@@ -181,15 +186,15 @@ test("the draft is made from base units the SDK parsed, in the order of the form
   expect(sent).toHaveLength(1);
   expect(JSON.parse(sent[0]!.args["outputs"] as string)).toEqual([{ address: FIRST, amount: "1" }, { address: SECOND, amount: "340282366920938463463374607431768211455" }]);
   expect(sent[0]!.args["memo"]).toBeNull();
-  expect(facts.getByText("0.000000000000000001 dRT · 1 base units")).toBeTruthy();
-  expect(facts.getByText("340282366920938463463.374607431768211455 dRT · 340282366920938463463374607431768211455 base units")).toBeTruthy();
+  expect(facts.getByText("0.000000000000000001 ROOT · 1 base units")).toBeTruthy();
+  expect(facts.getByText("340282366920938463463.374607431768211455 ROOT · 340282366920938463463374607431768211455 base units")).toBeTruthy();
 });
 
 test("the password opens the key once and is not kept: the screen asks the plugin with it and clears the field", async () => {
   await reachReview();
-  expect(named("id_key_unlock")).toHaveLength(1);
-  expect(text(named("id_key_unlock")[0]!.args["password"])).toBe(PASSWORD);
-  expect(JSON.stringify(calls.filter(call => call.name !== "id_key_unlock"))).not.toContain(PASSWORD);
+  expect(named("wallet_unlock")).toHaveLength(1);
+  expect(text(named("wallet_unlock")[0]!.args["password"])).toBe(PASSWORD);
+  expect(JSON.stringify(calls.filter(call => call.name !== "wallet_unlock"))).not.toContain(PASSWORD);
 });
 
 test("a wrong password opens nothing: no link, no draft, and the plugin's sentence is shown", async () => {
@@ -232,12 +237,12 @@ test("changing any field after the preview needs a new preview: the draft is dro
   expect(named("id_draft_release")[0]!.args["draft"]).toBe(first);
   // The screen is the details again: no confirm button until a new review.
   expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
-  fireEvent.change(screen.getByLabelText("Amount in dRT"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT"), { target: { value: "2" } });
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   const facts = within(await findReview());
-  expect(facts.getByText("2 dRT · 2000000000000000000 base units")).toBeTruthy();
+  expect(facts.getByText("2 ROOT · 2000000000000000000 base units")).toBeTruthy();
   // The key stayed open: the second review asked for no password.
-  expect(named("id_key_unlock")).toHaveLength(1);
+  expect(named("wallet_unlock")).toHaveLength(1);
   const second = [...drafts.keys()][0]!;
   expect(second).not.toBe(first);
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
@@ -345,6 +350,83 @@ test("a lock between the review and the signing refuses with the wallet's own se
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
   expect((await screen.findByRole("alert")).textContent).toBe("The wallet is locked. Enter its password again.");
   expect(named("id_signed_submit")).toHaveLength(0);
+});
+
+test("an answer that never came never says that nothing was sent: the transaction may be admitted", async () => {
+  behavior.submit = [() => refuse("Timeout", {}, "no answer")];
+  await reachReview();
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("The node did not answer. The transaction may not have been received: send it again, it cannot be applied twice.");
+  fireEvent.click(screen.getByRole("button", { name: "Do not send" }));
+  await waitFor(() => expect(signedFor.size).toBe(0));
+  const said = (await screen.findByRole("alert")).textContent ?? "";
+  expect(said).toBe("The network may already have received this transaction. Look at the activity before sending anything again.");
+  expect(said).not.toMatch(/Nothing was sent/);
+  expect(document.body.textContent).not.toMatch(/Nothing was sent/);
+});
+
+test("a node that says it already holds the transaction admitted it: the screen follows it instead of failing", async () => {
+  for (const refusal of ["already_in_pool", "already_confirmed"]) {
+    cleanup(); lockAll(); calls = []; drafts = new Map(); signedFor = new Map();
+    behavior.submit = [() => refuse("NotSent", { reason: refusal, refusal })];
+    await reachReview();
+    fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+    expect((await screen.findByText(/Sent to the network. Waiting for a block/)).textContent).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+    expect(named("id_signed_submit")).toHaveLength(1);
+    expect(onChanged).toHaveBeenCalled();
+  }
+});
+
+test("a fee below the floor, as the node's stable code says it, drops the signed transaction and asks for a new review", async () => {
+  behavior.submit = [() => refuse("NotSent", { reason: "fee_below_floor", refusal: "fee_below_floor" })];
+  await reachReview();
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("The fee is below what the network asks now. Review the transfer again to see the new fee.");
+  expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+  expect(signedFor.size).toBe(0);
+});
+
+test("a lock after signing wipes the signed transaction natively: sending again is refused, and the wallet asks for its password", async () => {
+  behavior.submit = [() => refuse("NodeUnavailable", {}, "unreachable")];
+  await reachReview();
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  await screen.findByRole("button", { name: "Send again" });
+  expect(signedFor.size).toBe(1);
+  // The inactivity lock: the plugin drops every key, draft and signed transaction.
+  await act(async () => { lockAll(); });
+  await waitFor(() => expect(named("wallet_lock").length).toBeGreaterThan(0));
+  expect(signedFor.size).toBe(0);
+  behavior.submit = [() => refuse("KeyReleased", {}, "gone")];
+  fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("The wallet is locked. Enter its password again.");
+  expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Review transaction" })).toBeTruthy();
+  expect(await screen.findByText("Password of Main")).toBeTruthy();
+});
+
+test("a lock the plugin did not confirm blocks signing and sending until one is confirmed", async () => {
+  await reachReview();
+  native.invoke.mockImplementation((command: string, args: Record<string, unknown>) => command.endsWith("wallet_lock") ? Promise.reject({ code: "Unavailable", message: "x", details: {} }) : fake(command, args));
+  await act(async () => { lockAll(); });
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/could not confirm that its keys were wiped/);
+  expect(named("id_draft_sign")).toHaveLength(0);
+  expect(named("id_signed_submit")).toHaveLength(0);
+});
+
+test("the screen names no relay and no chain: the link is opened by the profile's id, and a pin that is not saved refuses before any key opens", async () => {
+  await reachReview();
+  expect(named("id_link_open")[0]?.args).toEqual({ profile: "profile" });
+  cleanup(); calls = []; drafts = new Map(); signedFor = new Map();
+  lockAll();
+  render(<PqSendFlow profileId="profile" selected={WALLET} contacts={[]} privateMode={false} net={net} setting={{ kind: "custom", relay: "http://127.0.0.1:27669/api" }} onChanged={onChanged} onExit={() => {}} />);
+  await screen.findByText("Password of Main");
+  fill(FIRST, "1"); typePassword();
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/chain is not confirmed yet/);
+  expect(named("wallet_unlock")).toHaveLength(0);
 });
 
 test("leaving the screen closes the link, which drops every draft and signed transaction", async () => {

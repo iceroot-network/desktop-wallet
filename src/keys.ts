@@ -415,9 +415,22 @@ export function lockCount(): number {
   return locks;
 }
 
-/** Whether any key is open, for the lock button. Desktop only. */
+const openChecks = new Set<() => boolean>();
+
+/**
+ * Adds a check of keys this module does not hold (the native post-quantum keys of pqKeys.ts), so that
+ * `anyOpen` and the inactivity lock count them. Returns the function that removes it.
+ */
+export function registerOpenCheck(check: () => boolean): () => void {
+  openChecks.add(check);
+  return () => { openChecks.delete(check); };
+}
+
+/** Whether any key is open, for the lock button and the inactivity lock. Desktop only. */
 export function anyOpen(): boolean {
-  return handles.size > 0;
+  if (handles.size > 0) return true;
+  for (const check of openChecks) if (check()) return true;
+  return false;
 }
 
 /**

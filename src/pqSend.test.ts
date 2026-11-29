@@ -1,17 +1,18 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { PqError } from "./pqKeys";
-import { formKey, isSettled, previewProblem, sendNeedsNewDraft, stateText, TRANSFER_LIMITS, transactionState, type Output, type TransferPreview } from "./pqSend";
-import { refusalIsFresh, sentenceFor } from "./pqSentences";
-import { classicalSigningAvailable, pqSigningAvailable, signingAvailable } from "./signing";
+import { formKey, isSettled, previewProblem, sendNeedsNewDraft, sendOutcomeUnknown, sendWasAdmitted, stateText, TRANSFER_LIMITS, transactionState, trustedChain, type Output, type TransferPreview } from "./pqSend";
+import { refusalIsAdmission, refusalIsFresh, sentenceFor } from "./pqSentences";
+import { pqSigningAvailable, signingAvailable } from "./signing";
 
 afterEach(() => { vi.unstubAllEnvs(); });
 
 const OWN = "tice1t570a4fs7epum2rqszxp76xtpuza7s6xsv433rgyt787mg7qw5aspxxkr5";
 const FIRST = "tice1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzs4j38de";
 const SECOND = "tice1pv9suq2xgq25f8cwpp9h7x88h8kc8jrxqskrwsffmqlq8v73ndgs5h5jwh";
+const GENESIS = "6c682c47c636de7d1f89ec1ee80caa9b669a260ecff1e40c0f63c7d7fc2f46f0";
 const preview = (over: Partial<TransferPreview> = {}): TransferPreview => ({
   id: "ab".repeat(32), kind: "transfer", sender: OWN, nonce: "7", fee: "40375000000000000", feeFloor: "40375000000000000", memo: "rent",
-  operation: { outputs: [{ address: FIRST, amount: "1" }, { address: SECOND, amount: "2" }] }, network: "devnet", chainId: "27668", ...over
+  operation: { outputs: [{ address: FIRST, amount: "1" }, { address: SECOND, amount: "2" }] }, network: "devnet", chainId: "27668", genesisHash: GENESIS, ...over
 });
 const outputs: Output[] = [{ address: FIRST, amount: "1" }, { address: SECOND, amount: "2" }];
 
@@ -30,21 +31,35 @@ test("the form's key changes with every field: an address, an amount, a row, the
   expect(formKey([{ recipient: "a", amount: "bc" }], "")).not.toBe(formKey([{ recipient: "ab", amount: "c" }], ""));
 });
 
-test("a preview is accepted only for the transfer asked for: sender, recipients, amounts, order, memo and chain", () => {
-  const net = { chainId: "27668" };
-  expect(previewProblem(preview(), outputs, "rent", OWN, net)).toBeNull();
+test("a preview is accepted only for the transfer asked for: sender, recipients, amounts, order, memo and the chain the holder pinned", () => {
+  const net = { chainId: "27668", genesisHash: GENESIS };
+  expect(previewProblem(preview(), outputs, "rent", OWN, net, net)).toBeNull();
   // A form address in capitals is the same address the plugin writes in lower case.
-  expect(previewProblem(preview(), [{ address: FIRST.toUpperCase(), amount: "1" }, outputs[1]!], " rent ", OWN, net)).toBeNull();
-  expect(previewProblem(preview({ kind: "burn" }), outputs, "rent", OWN, net)).toBe("The preview is not a transfer.");
-  expect(previewProblem(preview({ sender: FIRST }), outputs, "rent", OWN, net)).toBe("The preview is from another account than this wallet's.");
+  expect(previewProblem(preview(), [{ address: FIRST.toUpperCase(), amount: "1" }, outputs[1]!], " rent ", OWN, net, net)).toBeNull();
+  expect(previewProblem(preview({ kind: "burn" }), outputs, "rent", OWN, net, net)).toBe("The preview is not a transfer.");
+  expect(previewProblem(preview({ sender: FIRST }), outputs, "rent", OWN, net, net)).toBe("The preview is from another account than this wallet's.");
   const amounts = preview({ operation: { outputs: [{ address: FIRST, amount: "1" }, { address: SECOND, amount: "3" }] } });
-  expect(previewProblem(amounts, outputs, "rent", OWN, net)).toBe("The preview pays other recipients or amounts than the form.");
+  expect(previewProblem(amounts, outputs, "rent", OWN, net, net)).toBe("The preview pays other recipients or amounts than the form.");
   const swapped = preview({ operation: { outputs: [outputs[1]!, outputs[0]!] } });
-  expect(previewProblem(swapped, outputs, "rent", OWN, net)).toBe("The preview pays other recipients or amounts than the form.");
+  expect(previewProblem(swapped, outputs, "rent", OWN, net, net)).toBe("The preview pays other recipients or amounts than the form.");
   const fewer = preview({ operation: { outputs: [outputs[0]!] } });
-  expect(previewProblem(fewer, outputs, "rent", OWN, net)).toBe("The preview pays other recipients or amounts than the form.");
-  expect(previewProblem(preview({ memo: "rent!" }), outputs, "rent", OWN, net)).toBe("The preview carries another memo than the form.");
-  expect(previewProblem(preview({ chainId: "1" }), outputs, "rent", OWN, net)).toBe("The preview is for another chain than the connected network.");
+  expect(previewProblem(fewer, outputs, "rent", OWN, net, net)).toBe("The preview pays other recipients or amounts than the form.");
+  expect(previewProblem(preview({ memo: "rent!" }), outputs, "rent", OWN, net, net)).toBe("The preview carries another memo than the form.");
+});
+
+test("the chain a preview names is the one the holder pinned, not the one the link says: both ids and the genesis, and none unpinned", () => {
+  const pinned = { chainId: "27668", genesisHash: GENESIS };
+  const other = "ab".repeat(32);
+  // The relay and the preview agree on another chain: the old check passed this, the pin does not.
+  expect(previewProblem(preview({ chainId: "1" }), outputs, "rent", OWN, pinned, { chainId: "1", genesisHash: GENESIS })).toBe("The preview is for another chain than the one this wallet is pinned to.");
+  expect(previewProblem(preview({ genesisHash: other }), outputs, "rent", OWN, pinned, { chainId: "27668", genesisHash: other })).toBe("The preview is for another chain than the one this wallet is pinned to.");
+  // A link on another chain than the pin, whatever the preview says.
+  expect(previewProblem(preview(), outputs, "rent", OWN, pinned, { chainId: "27668", genesisHash: other })).toBe("The connected node is on another chain than the one this wallet is pinned to.");
+  // No pin saved: no preview is accepted.
+  expect(previewProblem(preview(), outputs, "rent", OWN, null, pinned)).toBe("This network's chain is not confirmed yet.");
+  expect(trustedChain({ chainId: "27668", nethash: GENESIS })).toEqual(pinned);
+  expect(trustedChain({ chainId: "27668" })).toBeNull();
+  expect(trustedChain({})).toBeNull();
 });
 
 test("the transfer's limits are the protocol's: 256 payments and a memo of 255 bytes", () => {
@@ -55,6 +70,8 @@ test("the node's error codes are words, and a node's own text is never one", () 
   const send = (code: string, details: Record<string, unknown> = {}) => sentenceFor(code, details, "send");
   expect(send("NotSent", { refusal: "bad_nonce" })).toMatch(/^Another transaction from this account was sent meanwhile/);
   expect(send("NotSent", { refusal: "fee_too_low" })).toMatch(/^The fee is below what the network asks now/);
+  // The node's stable code for a fee under the floor (the plugin reports it as it is) has its sentence.
+  expect(send("NotSent", { refusal: "fee_below_floor" })).toMatch(/^The fee is below what the network asks now/);
   expect(send("NotSent", { refusal: "insufficient_balance" })).toBe("The account does not hold enough ROOT for this amount and the fee.");
   expect(send("NotSent", { refusal: "already_in_pool" })).toMatch(/does not need to be sent again/);
   expect(send("NotSent", { reason: "pool_full" })).toMatch(/waiting list is full/);
@@ -80,12 +97,31 @@ test("the node's error codes are words, and a node's own text is never one", () 
 });
 
 test("a refusal leaves a signed transaction that is stale only when the rule says it cannot be sent as it is", () => {
-  for (const code of ["bad_nonce", "fee_too_low", "insufficient_balance", "amount_zero", "tx_too_large"]) expect(refusalIsFresh(code), code).toBe(true);
+  for (const code of ["bad_nonce", "fee_too_low", "fee_below_floor", "insufficient_balance", "amount_zero", "tx_too_large"]) expect(refusalIsFresh(code), code).toBe(true);
   for (const code of ["already_in_pool", "already_confirmed", "pool_disabled", "something_new", undefined, 7]) expect(refusalIsFresh(code), String(code)).toBe(false);
   expect(sendNeedsNewDraft(new PqError("NotSent", "x", { refusal: "bad_nonce" }))).toBe(true);
   expect(sendNeedsNewDraft(new PqError("NotSent", "x", { reason: "pool_full" }))).toBe(false);
   expect(sendNeedsNewDraft(new PqError("NodeUnavailable", "x"))).toBe(false);
   expect(sendNeedsNewDraft(new Error("x"))).toBe(false);
+  // A lock wipes the signed transaction natively: it is gone, so the review starts again.
+  expect(sendNeedsNewDraft(new PqError("KeyReleased", "x"))).toBe(true);
+});
+
+test("a node that already holds the transaction admitted it: duplicates are not failures", () => {
+  for (const code of ["already_in_pool", "already_confirmed"]) {
+    expect(refusalIsAdmission(code), code).toBe(true);
+    expect(sendWasAdmitted(new PqError("NotSent", "x", { refusal: code })), code).toBe(true);
+  }
+  for (const code of ["bad_nonce", "fee_below_floor", "pool_disabled", "something_new", undefined, 7]) expect(refusalIsAdmission(code), String(code)).toBe(false);
+  expect(sendWasAdmitted(new PqError("NotSent", "x", { reason: "pool_full" }))).toBe(false);
+  expect(sendWasAdmitted(new PqError("Timeout", "x", { refusal: "already_in_pool" }))).toBe(false);
+  expect(sendWasAdmitted(new Error("x"))).toBe(false);
+});
+
+test("an answer that never came, or could not be read, may follow an admission: the outcome is unknown", () => {
+  for (const code of ["Timeout", "NodeUnavailable", "BadResponse"]) expect(sendOutcomeUnknown(new PqError(code, "x")), code).toBe(true);
+  for (const code of ["NotSent", "WrongChain", "KeyReleased", "InvalidSignature"]) expect(sendOutcomeUnknown(new PqError(code, "x")), code).toBe(false);
+  expect(sendOutcomeUnknown(new Error("x"))).toBe(false);
 });
 
 test("a sent transaction's state comes from the sender's history: not found, in a block, final, or on a network without finality", async () => {
@@ -101,14 +137,14 @@ test("a sent transaction's state comes from the sender's history: not found, in 
   expect([{ kind: "waiting" }, { kind: "included", height: 1 }, { kind: "final", height: 1 }, { kind: "no-finality", height: 1 }].map(state => isSettled(state as never))).toEqual([false, false, true, true]);
 });
 
-test("post-quantum signing is offered on the networks of the current API with its flag, classical signing on the legacy devnet with its own", () => {
+test("post-quantum signing is offered on the networks of the current API with its flag, and never on the legacy devnet", () => {
   const legacy = { kind: "devnet", relay: "http://127.0.0.1:6003/api" } as const;
   const current = { kind: "custom", relay: "http://127.0.0.1:27669/api" } as const;
   expect([pqSigningAvailable(current), signingAvailable(current)]).toEqual([false, false]);
   vi.stubEnv("VITE_PQ_SIGNING", "1");
-  expect([pqSigningAvailable(current), signingAvailable(current), classicalSigningAvailable(current)]).toEqual([true, true, false]);
-  // The legacy devnet has no post-quantum keys: the PQ flag alone offers nothing there.
+  expect([pqSigningAvailable(current), signingAvailable(current)]).toEqual([true, true]);
+  // The legacy devnet has no post-quantum keys, and no classical flag can bring signing back to it.
   expect([pqSigningAvailable(legacy), signingAvailable(legacy)]).toEqual([false, false]);
   vi.stubEnv("VITE_CLASSICAL_SIGNING", "1");
-  expect([pqSigningAvailable(legacy), signingAvailable(legacy), classicalSigningAvailable(legacy)]).toEqual([false, true, true]);
+  expect([pqSigningAvailable(legacy), signingAvailable(legacy)]).toEqual([false, false]);
 });

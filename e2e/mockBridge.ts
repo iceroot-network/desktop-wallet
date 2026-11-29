@@ -57,16 +57,16 @@ function source(options: { address: string }) {
   const fail = (code: string, message = code) => Promise.reject({ code, message, details: {} });
   const kind = (value: unknown) => Array.isArray(value) ? (value.every(item => typeof item === "number") ? "bytes" : "array") : value === null ? "null" : typeof value;
   const hex = (bytes: Uint8Array) => Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
-  const fromHex = (text: string) => Uint8Array.from(text.match(/../g) ?? [], pair => parseInt(pair, 16));
   const utf8 = (text: string) => new TextEncoder().encode(text);
   const text = (bytes: ArrayLike<number>) => new TextDecoder().decode(Uint8Array.from(bytes as number[]));
   const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
   const unb64 = (value: string) => Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), char => char.charCodeAt(0));
   const publicKey = "ab".repeat(1952);
+  const pending = new Map<number, { words: string; shown: boolean }>();
+  const links = new Map<number, { chainId: string; genesisHash: string; pinned: boolean }>();
 
-  type Params = { memoryKib: number; iterations: number; parallelism: number };
-  const keystoreHex = (phrase: string, password: string, params: Params) => hex(utf8(JSON.stringify({ phrase, password, params })));
-  const readKeystore = (value: string): { phrase: string; password: string; params: Params } => JSON.parse(text(fromHex(value)));
+  const keystoreText = (phrase: string, password: string) => `irks:${b64(utf8(JSON.stringify({ phrase, password })))}`;
+  const readKeystore = (value: string): { phrase: string; password: string } => JSON.parse(text(unb64(value.slice(5))));
 
   const amountParse = (value: string) => {
     const match = /^(\d+)(?:\.(\d{1,18}))?$/.exec(value);
@@ -100,43 +100,75 @@ function source(options: { address: string }) {
       const answer = await fetch(`${request.base}${request.target}`, { method: request.method, headers: request.headers, body: request.body ?? undefined });
       return { status: answer.status, headers: [...answer.headers], body: Array.from(new Uint8Array(await answer.arrayBuffer())) };
     },
-    "plugin:iceroot|phrase_generate": () => WORDS.join(" "),
     "plugin:iceroot|phrase_check": args => JSON.stringify(text(args.text as number[]).trim().split(/\s+/).length === 24 ? { ok: true, words: 24 } : { ok: false, words: 0, reason: "word-count" }),
-    "plugin:iceroot|id_key_from_phrase": args => info(Number(args.index)),
-    "plugin:iceroot|keystore_encrypt": args => keystoreHex(text(args.phrase as number[]), text(args.password as number[]), JSON.parse(String(args.params))),
-    "plugin:iceroot|keystore_armor": args => `irks:${b64(fromHex(String(args.keystore)))}`,
-    "plugin:iceroot|keystore_dearmor": args => hex(unb64(String(args.text).slice(5))),
-    "plugin:iceroot|keystore_inspect": args => JSON.stringify({ ...readKeystore(String(args.keystore)).params, payloadKind: "bip39-entropy" }),
-    "plugin:iceroot|keystore_decrypt": args => {
-      const store = readKeystore(String(args.keystore));
-      return store.password === text(args.password as number[]) ? Array.from(utf8(store.phrase)) : fail("WrongPasswordOrCorrupt");
+    // A new phrase is held by the (mock) plugin; its words are given once, and it is sealed by its number.
+    "plugin:iceroot|wallet_phrase_new": () => { const handle = next(); pending.set(handle, { words: WORDS.join(" "), shown: false }); return handle; },
+    "plugin:iceroot|wallet_phrase_words": args => {
+      const held = pending.get(Number(args.phrase));
+      if (!held) return fail("KeyReleased");
+      if (held.shown) return fail("AlreadyShown");
+      held.shown = true;
+      return Array.from(utf8(held.words));
     },
-    "plugin:iceroot|keystore_reencrypt": args => {
-      const store = readKeystore(String(args.keystore));
-      return store.password === text(args.password as number[]) ? keystoreHex(store.phrase, store.password, JSON.parse(String(args.params))) : fail("WrongPasswordOrCorrupt");
+    "plugin:iceroot|wallet_phrase_discard": args => { pending.delete(Number(args.phrase)); return null; },
+    "plugin:iceroot|wallet_seal_new": args => {
+      const held = pending.get(Number(args.phrase));
+      if (!held) return fail("KeyReleased");
+      const password = text(args.password as number[]);
+      if ([...password].length < 12) return fail("InvalidPassword");
+      pending.delete(Number(args.phrase));
+      return { address: options.address, publicKey, keystore: keystoreText(held.words, password) };
     },
-    "plugin:iceroot|id_key_unlock": args => {
-      const store = readKeystore(String(args.keystore));
-      return store.password === text(args.password as number[]) ? info(Number(args.index)) : fail("WrongPasswordOrCorrupt");
+    "plugin:iceroot|wallet_seal_typed": args => {
+      const password = text(args.password as number[]);
+      if ([...password].length < 12) return fail("InvalidPassword");
+      return { address: options.address, publicKey, keystore: keystoreText(text(args.phrase as number[]), password) };
     },
+    "plugin:iceroot|wallet_unlock": args => {
+      const store = readKeystore(String(args.keystore));
+      if (store.password !== text(args.password as number[])) return fail("WrongPasswordOrCorrupt");
+      if (args.address !== options.address) return fail("WrongWallet");
+      return info(Number(args.index));
+    },
+    "plugin:iceroot|wallet_reveal": args => {
+      const store = readKeystore(String(args.keystore));
+      if (store.password !== text(args.password as number[])) return fail("WrongPasswordOrCorrupt");
+      return args.address === options.address ? Array.from(utf8(store.phrase)) : fail("WrongWallet");
+    },
+    "plugin:iceroot|wallet_export": args => {
+      const store = readKeystore(String(args.keystore));
+      return store.password === text(args.password as number[]) ? keystoreText(store.phrase, store.password) : fail("WrongPasswordOrCorrupt");
+    },
+    "plugin:iceroot|wallet_restore": args => {
+      const store = readKeystore(String(args.keystore));
+      return store.password === text(args.password as number[]) ? { address: options.address, publicKey, keystore: String(args.keystore), moved: false } : fail("WrongPasswordOrCorrupt");
+    },
+    // The native lock: every key, draft and signed transaction is gone before it answers.
+    "plugin:iceroot|wallet_lock": () => { keys.clear(); drafts.clear(); signed.clear(); pending.clear(); return 1; },
     "plugin:iceroot|id_key_release": args => { keys.delete(Number(args.key)); return null; },
+    // The link takes the relay and the pin from the profile the app saved, by its id, as the real plugin does.
     "plugin:iceroot|id_link_open": async args => {
-      const profile = JSON.parse(String(args.profile));
-      const relay: string = profile.api.relays[0];
-      const configuration = await (await fetch(`${relay}/network/configuration`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ network_identifier: { blockchain: "iceroot", network: "devnet" } }) })).json();
-      return { link: next(), network: configuration.network, chainId: String(configuration.chain_id), genesisHash: profile.chain?.genesisHash ?? "", hrp: "tice", pinned: true };
+      const saved = JSON.parse(store.getItem(stateKey) ?? "{}") as { userProfiles?: { id: string; network: { relay: string; chainId?: string; nethash?: string } }[] };
+      const profile = saved.userProfiles?.find(item => item.id === String(args.profile));
+      if (!profile) return fail("InvalidProfile");
+      const configuration = await (await fetch(`${profile.network.relay}/network/configuration`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ network_identifier: { blockchain: "iceroot", network: "devnet" } }) })).json();
+      const pinned = profile.network.chainId !== undefined && profile.network.nethash !== undefined;
+      links.set(Number(next()), { chainId: String(configuration.chain_id), genesisHash: String(configuration.genesis_hash), pinned });
+      return { link: counter, network: configuration.network, chainId: String(configuration.chain_id), genesisHash: String(configuration.genesis_hash), hrp: "tice", token: { symbol: "ROOT", decimals: 18 }, pinned };
     },
     "plugin:iceroot|id_link_close": () => null,
     "plugin:iceroot|id_amount_parse": args => amountParse(String(args.text)),
     "plugin:iceroot|id_amount_format": args => amountFormat(String(args.baseUnits)),
     "plugin:iceroot|id_draft_transfer": args => {
       if (!keys.has(Number(args.key))) return fail("KeyReleased");
+      const link = links.get(Number(args.link));
+      if (!link?.pinned) return fail("ChainNotPinned");
       const outputs = JSON.parse(String(args.outputs)) as { address: string; amount: string }[];
       const memo = (args.memo as string | null) ?? null;
       const id = hex(crypto.getRandomValues(new Uint8Array(32)));
       const handle = next();
       drafts.set(handle, { id, outputs, memo });
-      const preview = { id, kind: "transfer", sender: options.address, nonce: "7", fee: "1000000000000000", feeFloor: "1000000000000000", memo: memo ?? "", operation: { outputs }, network: "devnet", chainId: "27668" };
+      const preview = { id, kind: "transfer", sender: options.address, nonce: "7", fee: "1000000000000000", feeFloor: "1000000000000000", memo: memo ?? "", operation: { outputs }, network: "devnet", chainId: link.chainId, genesisHash: link.genesisHash };
       return { draft: handle, preview: JSON.stringify(preview) };
     },
     "plugin:iceroot|id_draft_sign": args => {

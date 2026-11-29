@@ -3,16 +3,17 @@ import { ArrowRight, ArrowUpRight, BookOpen, Copy, Plus, Wallet2, X } from "luci
 import type { Network } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
 import { afterPaint } from "./afterPaint";
-import { lockCount } from "./keys";
+import { lockCount, subscribeLocks } from "./keys";
+import { ROOT_TOKEN } from "./heartwood";
 import { loadKeystore } from "./keystores";
 import { heartwoodOf } from "./heartwoodNetwork";
 import { identityChecked } from "./lifecycle";
 import type { NetworkSetting } from "./network";
 import { useOnLock } from "./onLock";
-import { pqErrorText, pqKeyFor, pqProfileJson, unlockWallet } from "./pqKeys";
+import { pqErrorText, pqKeyFor, unlockWallet } from "./pqKeys";
 import {
   closeLink, draftTransfer, formatBaseUnits, formKey, isSettled, openLink, previewProblem, releaseDraft, releaseSigned, sendNeedsNewDraft,
-  signDraft, stateText, submitSigned, transactionState, transferOutputs, TRANSFER_LIMITS,
+  sendOutcomeUnknown, sendWasAdmitted, signDraft, stateText, submitSigned, transactionState, transferOutputs, trustedChain, TRANSFER_LIMITS,
   type Output, type PqLink, type TransferEntry, type TransferPreview, type TxState
 } from "./pqSend";
 import type { Contact, WalletReference } from "./storage";
@@ -75,6 +76,8 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
   const [error, setError] = useState("");
   // A send that failed with its signed transaction kept: it may be sent again, or dropped.
   const [kept, setKept] = useState(false);
+  // Whether the failed send may nevertheless have reached the node (no answer): the screen then never says that nothing was sent.
+  const [unknown, setUnknown] = useState(false);
   const [copied, setCopied] = useState("");
   const [keystore, setKeystore] = useState<string | null | undefined>(undefined);
   const [keystoreError, setKeystoreError] = useState("");
@@ -83,12 +86,16 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
   const mounted = useRef(false);
   const link = useRef<PqLink | null>(null);
   const signed = useRef<number | null>(null);
-  const symbol = net.token.symbol;
+  // ROOT as the SDK defines it: the node's own word for its token never decides how an amount is written.
+  const symbol = ROOT_TOKEN.symbol;
   const walletId = selected?.id ?? "";
   const [, relock] = useState(0);
   const locked = selected !== null && pqKeyFor(walletId) === undefined;
   // The form asked for the lock to close the screen at every step but a sent transaction's outcome.
   const askNow = useOnLock(sent ? "keep" : "close");
+
+  // A lock (the holder's, the inactivity lock, a switch) shows at once: the wallet asks for its password again.
+  useEffect(() => subscribeLocks(() => relock(count => count + 1)), []);
 
   useEffect(() => {
     mounted.current = true;
@@ -134,7 +141,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
   const memoTooLong = bytes(memo.trim()) > TRANSFER_LIMITS.maxMemoBytes;
   const updateRow = (id: string, field: "recipient" | "amount", value: string) => setRows(current => current.map(row => row.id === id ? { ...row, [field]: value } : row));
   // A change of a field after a review needs a new one: the screen is the details again, with no draft.
-  const dropReview = async (current: Review | null) => { setReview(null); setKept(false); if (current) await releaseDraft(current.draft); };
+  const dropReview = async (current: Review | null) => { setReview(null); setKept(false); setUnknown(false); if (current) await releaseDraft(current.draft); };
 
   async function step(run: () => Promise<void>) {
     if (working.current) return;
@@ -149,7 +156,8 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
     try {
       const outputs = await transferOutputs(entries, text => addressProblem(net, text));
       if (memoTooLong) throw new Error(`A memo holds at most ${TRANSFER_LIMITS.maxMemoBytes} bytes. Some characters use more than one byte.`);
-      const profile = pqProfileJson(setting);
+      const pin = trustedChain(setting);
+      if (pin === null) throw new Error("This network's chain is not confirmed yet. Confirm the network first.");
       let key = pqKeyFor(walletId);
       if (!key) {
         if (typeof keystore !== "string") throw new Error("The wallet's keystore could not be read, so its key cannot be opened.");
@@ -161,18 +169,18 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         await afterPaint();
         if (lockCount() !== before) throw new Error("The wallets locked before the key opened. Nothing was signed.");
         if (!mounted.current) return;
-        key = await unlockWallet(walletId, profile, keystore, password, { index: selected.index ?? 0, address: selected.address });
+        key = await unlockWallet(walletId, profileId, keystore, password, { index: selected.index ?? 0, address: selected.address });
         relock(count => count + 1);
         setStatus("Working with the network…");
       }
       if (!link.current) {
-        const opened = await openLink(profile);
+        const opened = await openLink(profileId);
         if (!mounted.current) { void closeLink(opened.link); return; }
         link.current = opened;
       }
       const form = formKey(entries, memo);
       const made = await draftTransfer(link.current.link, key.handle, outputs, memo);
-      const problem = previewProblem(made.preview, outputs, memo, selected.address, link.current);
+      const problem = previewProblem(made.preview, outputs, memo, selected.address, pin, link.current);
       if (problem) { await releaseDraft(made.draft); throw new Error(`${problem} Nothing was signed.`); }
       // The sums are added as whole numbers of base units and written in ROOT by the SDK.
       const sum = made.preview.operation.outputs.reduce((total, line) => total + BigInt(line.amount), 0n);
@@ -195,7 +203,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       setError("The details changed after the preview. Nothing was signed: review the transfer again.");
       return;
     }
-    const problem = previewProblem(review.preview, review.outputs, review.memo, selected.address, link.current);
+    const problem = previewProblem(review.preview, review.outputs, review.memo, selected.address, trustedChain(setting), link.current);
     if (problem) { await dropReview(review); setError(`${problem} Nothing was signed.`); return; }
     askNow("keep");
     let id: string;
@@ -229,14 +237,22 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       setTxState({ kind: "waiting" });
       void onChanged().catch(() => undefined);
     } catch (reason) {
-      if (sendNeedsNewDraft(reason)) {
+      if (sendWasAdmitted(reason)) {
+        // The node already holds this very transaction (in its waiting list or in a block): it was admitted.
+        await releaseSigned(handle); signed.current = null;
+        setReview(null); setKept(false); setUnknown(false);
+        setSent({ id, address: selected!.address, total: from.shown.total });
+        setTxState({ kind: "waiting" });
+        void onChanged().catch(() => undefined);
+      } else if (sendNeedsNewDraft(reason)) {
         await releaseSigned(handle); signed.current = null;
         askNow("close");
         await dropReview(null);
         setError(pqErrorText(reason, "The network did not take the transaction."));
       } else {
-        // The signed transaction is kept: sending the same one again cannot apply it twice.
-        setKept(true);
+        // The signed transaction is kept: sending the same one again cannot apply it twice. An answer that did
+        // not come may follow an admission, so the screen then says to look at the activity.
+        setKept(true); setUnknown(sendOutcomeUnknown(reason));
         setError(pqErrorText(reason, "The transaction could not be sent."));
       }
     }
@@ -248,7 +264,9 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
     if (signed.current !== null) { await releaseSigned(signed.current); signed.current = null; }
     askNow("close");
     await dropReview(review);
-    setError("Nothing was sent.");
+    // After an answer that never came the node may hold the transaction: nothing is promised.
+    setError(unknown ? "The network may already have received this transaction. Look at the activity before sending anything again." : "Nothing was sent.");
+    setUnknown(false);
   };
 
   const copy = (text: string, label: string) => { void navigator.clipboard.writeText(text).then(() => setCopied(label), () => setCopied("Clipboard unavailable")); };

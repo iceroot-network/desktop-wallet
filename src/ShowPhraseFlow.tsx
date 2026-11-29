@@ -8,7 +8,7 @@ import { loadKeystore } from "./keystores";
 import { afterPaint } from "./afterPaint";
 import { errorText, offlineProfile, type NetworkSetting } from "./network";
 import { pqSigningEnabled } from "./signing";
-import { pqErrorText, pqProfileJson, showPhrase } from "./pqKeys";
+import { pqErrorText, showPhrase } from "./pqKeys";
 import { useOnLock } from "./onLock";
 import { PhraseCard } from "./PhraseCard";
 import { RecoveryPhraseLink } from "./RecoveryPhraseDialog";
@@ -116,7 +116,8 @@ export function ShowPhraseFlow({ profileId, wallet, network, onExit }: { profile
       // A hidden window can hold the paint past the inactivity lock: nothing shows after a lock.
       if (lockCount() !== locksBefore) throw new Error(LOCKED_BEFORE);
       const place = wallet.address === undefined ? undefined : { index: wallet.index ?? 0, address: wallet.address };
-      const opened = pq ? await showPhrase(pqProfileJson(network), keystore, password, place) : keystorePhrase(source!, keystore, password, place);
+      if (pq && place === undefined) throw new Error("This wallet has no saved address, so its recovery phrase cannot be checked against it.");
+      const opened = pq ? await showPhrase(profileId, keystore, password, place!) : keystorePhrase(source!, keystore, password, place);
       // The native answer took time too: a lock meanwhile shows nothing.
       if (!mounted.current) return;
       if (lockCount() !== locksBefore) throw new Error(LOCKED_BEFORE);

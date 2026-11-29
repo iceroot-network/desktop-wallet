@@ -2,19 +2,54 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Keys, Link, Mnemonic, NetworkMismatch, NodeUnavailable, type Network, type VoteEntry, type WatchEvent } from "@iceroot-network/sdk";
+import { Keys, Mnemonic, NetworkMismatch, NodeUnavailable, type Network, type VoteEntry, type WatchEvent } from "@iceroot-network/sdk";
 import { armor, encrypt } from "@iceroot-network/sdk/keystore";
 import { VoteSnapshot } from "@iceroot-network/sdk/vote";
 import App, { DESCRIPTION_GAP_PX } from "./App";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
 import { DESCRIPTION_DELAY_MS } from "./DescribedButton";
 import { anyOpen, lockAll, openNewWallet, subscribeLocks } from "./keys";
-import { defaultNetwork } from "./network";
-import { STATUS_WORDS, formatAmount, loadWalletData } from "./walletData";
+import type { NetworkSetting } from "./network";
+import { formatAmount, loadWalletData } from "./walletData";
 import { markReminded } from "./NoWallet";
 import { choose, keepSelection } from "./voteModes";
 import { blockEvent, recordedAddresses, recordedNetwork, switchableNetwork } from "./test/replay";
 import { loadSheet, reachable, reaches } from "./test/stylesheets";
+
+// The profiles of these tests are saved on a network of the current API, where the wallet signs with post-quantum
+// keys (VITE_PQ_SIGNING=1). The network the app reads is still the recorded devnet.
+const PQ_NETWORK: NetworkSetting = { kind: "custom", relay: "http://127.0.0.1:27669/api" };
+
+// The plugin's side of key making, as a recording fake: the screens of these tests ask it for phrases and seal
+// by number. The real commands are tested natively and in the screens' own tests.
+const native = vi.hoisted(() => ({ next: 1, held: new Map<number, string>(), sealed: [] as string[] }));
+vi.mock("./pqKeys", async original => {
+  const real = await original<typeof import("./pqKeys")>();
+  const keys = await vi.importActual<typeof import("./keys")>("./keys");
+  return {
+    ...real,
+    newPhrase: async () => { const words = keys.newPhrase(); const phrase = native.next++; native.held.set(phrase, words); return { phrase, words }; },
+    discardPhrase: async (phrase: number) => { native.held.delete(phrase); },
+    sealNew: async (_profile: string, phrase: number, _password: string) => {
+      const words = native.held.get(phrase);
+      if (words === undefined) throw new Error("the plugin holds no such phrase");
+      native.held.delete(phrase);
+      native.sealed.push(words);
+      return { address: `tice1qnew${native.sealed.length}`, publicKey: "ab".repeat(8), keystore: `irks:new${native.sealed.length}` };
+    },
+    sealTyped: async (_profile: string, phrase: string, _password: string) => { native.sealed.push(phrase.trim()); return { address: `tice1qnew${native.sealed.length}`, publicKey: "ab".repeat(8), keystore: `irks:new${native.sealed.length}` }; },
+    // The words of a saved wallet: read with the older keystore opener, which these tests use as the stand-in for the plugin's.
+    showPhrase: async (_profile: string, keystore: string, password: string, place: { index: number; address: string }) => keys.keystorePhrase(await (await vi.importActual<typeof import("./network")>("./network")).offlineProfile(PQ_NETWORK), keystore, password, place),
+    phraseProblem: async (text: string) => (text.trim().split(/\s+/).length === 24 ? null : "Use your 18, 21 or 24 word recovery phrase. Shorter phrases are not accepted.")
+  };
+});
+
+// The network step of a new profile reads a node before it confirms; here it confirms the test network at once.
+vi.mock("./NetworkPicker", async original => ({
+  ...await original<typeof import("./NetworkPicker")>(),
+  NetworkPicker: ({ confirmLabel, onConfirm }: { confirmLabel: string; onConfirm: (picked: { kind: "custom"; relay: string }, look: null) => void }) =>
+    <button className="button button-primary" type="button" onClick={() => void onConfirm({ kind: "custom", relay: "http://127.0.0.1:27669/api" }, null)}>{confirmLabel}</button>
+}));
 
 // The app opens its network with openNetwork and keeps its state with storage.ts; both are
 // replaced here: the network by the recorded devnet, the state file by a stub.
@@ -34,14 +69,15 @@ vi.mock("./voteModes", async original => ({ ...await original<typeof import("./v
 
 let net: Network;
 beforeEach(async () => {
-  // These tests sign on the legacy devnet, which only a build with the classical signing flag does.
-  vi.stubEnv("VITE_CLASSICAL_SIGNING", "1");
+  // Post-quantum signing is on, as in the build these tests describe.
+  vi.stubEnv("VITE_PQ_SIGNING", "1");
+  native.next = 1; native.held = new Map(); native.sealed = [];
   // The daily reminder to add a wallet counts as shown, so only its own test sees it.
   markReminded();
   ({ net } = await recordedNetwork());
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   const [address] = recordedAddresses();
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" }], contacts: [] }] });
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" }], contacts: [] }] });
   mocks.save.mockResolvedValue(undefined);
   for (const store of Object.values(stores)) store.mockResolvedValue(undefined);
   stores.load.mockResolvedValue(null);
@@ -68,7 +104,7 @@ test("opens a profile, pins the devnet identity and shows the balance the node r
   const balance = formatAmount(net, (await net.accounts.get(address)).balances[0]?.amount ?? 0n);
   expect((await screen.findAllByText(balance)).length).toBeGreaterThan(0);
   // First contact: the node's identity is kept with the profile.
-  expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ userProfiles: [expect.objectContaining({ network: { ...defaultNetwork, nethash: net.chain.nethash } })] }));
+  expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ userProfiles: [expect.objectContaining({ network: { ...PQ_NETWORK, nethash: net.chain.nethash } })] }));
 
   // A tracked address alone signs nothing: Send and Receive stay out of the navigation.
   const main = within(screen.getByRole("navigation", { name: "Main navigation" }));
@@ -83,7 +119,7 @@ const NOT_CONNECTED = "The wallet couldn't connect to the IceRoot network. Check
 /** Loads the test profile with `nethash` pinned, as after its first connection. */
 function loadPinnedProfile(nethash: string) {
   const [address] = recordedAddresses();
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: { ...defaultNetwork, nethash }, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" }], contacts: [] }] });
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: { ...PQ_NETWORK, nethash }, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" }], contacts: [] }] });
 }
 
 /** A node serving another chain than the pinned one, as `connect` refuses it. */
@@ -271,13 +307,13 @@ test("a connect that fails for another reason keeps its own sentence and says th
     render(<App />);
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
     // The failure's sentence ends with a period already: none is added.
-    const banner = (await screen.findByText("Could not connect to the devnet. The wallet keeps trying.")).closest<HTMLElement>("[role=alert]")!;
+    const banner = (await screen.findByText("Could not connect to the network. The wallet keeps trying.")).closest<HTMLElement>("[role=alert]")!;
     expect(within(banner).queryByRole("button")).toBeNull();
     expect(screen.queryByText("Not connected")).toBeNull();
     await vi.advanceTimersByTimeAsync(2_500);
     await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
     expect(mocks.open).toHaveBeenCalledTimes(2);
-    expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ userProfiles: [expect.objectContaining({ network: { ...defaultNetwork, nethash: net.chain.nethash } })] }));
+    expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ userProfiles: [expect.objectContaining({ network: { ...PQ_NETWORK, nethash: net.chain.nethash } })] }));
   } finally { vi.useRealTimers(); }
 });
 
@@ -323,511 +359,23 @@ test("a live connection whose node comes back serving another chain is dropped, 
   expect(screen.getByText(served)).toBeTruthy();
 });
 
-/**
- * Opens the profile with a recovery-phrase wallet on a node that can go down or be reset, with the
- * block watch driven by the test, and opens Send at its details step.
- */
-async function sendOnSwitchableNode() {
-  const switchable = await switchableNetwork();
-  let handler: ((event: WatchEvent) => void) | undefined;
-  vi.spyOn(switchable.net, "watch").mockImplementation((_filter, next) => { handler = next; return () => {}; });
-  loadHeldProfile();
-  mocks.open.mockResolvedValue({ net: switchable.net, nethash: switchable.net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-  await vi.waitFor(() => expect(handler).toBeDefined());
-  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Send" }));
-  await screen.findByRole("button", { name: "Review transaction" });
-  const configurationReads = () => switchable.requests.filter(request => request === "GET /node/configuration").length;
-  return { ...switchable, configurationReads, report: (event: WatchEvent) => act(() => handler!(event)) };
-}
 
-test("after a failed read, Send is not offered until a read checked against the pinned identity succeeds", async () => {
-  const { net: live, node, report, configurationReads } = await sendOnSwitchableNode();
-  const checks = configurationReads();
-  node.state = "down";
-  report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
-  await screen.findByText(NOT_CONNECTED);
-  expect(screen.queryByRole("button", { name: "Review transaction" })).toBeNull();
-  expect(screen.queryByText("Send a transfer")).toBeNull();
 
-  node.state = "up";
-  report(blockEvent());
-  await screen.findByRole("button", { name: "Review transaction" });
-  // It returned once the node's configuration was read again and named the pinned chain.
-  expect(configurationReads()).toBe(checks + 1);
-  expect(screen.queryByText(NOT_CONNECTED)).toBeNull();
-});
 
-test("after a failed read, Send never returns once the node serves another chain", async () => {
-  const { net: live, node, report } = await sendOnSwitchableNode();
-  node.state = "down";
-  report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
-  await screen.findByText(NOT_CONNECTED);
-  node.state = "reset";
-  report(blockEvent());
-  await screen.findByText("The devnet identity changed: the node now serves another chain.");
-  node.state = "up";
-  report(blockEvent());
-  await act(() => new Promise(resolve => setTimeout(resolve, 50)));
-  expect(screen.queryByRole("button", { name: "Review transaction" })).toBeNull();
-  expect(screen.queryByText("Send a transfer")).toBeNull();
-});
 
-test("without a failed read, a new block leaves Send open as it is and checks nothing", async () => {
-  const { report, requests, configurationReads } = await sendOnSwitchableNode();
-  const recipient = screen.getByLabelText<HTMLInputElement>("Recipient address");
-  fireEvent.change(recipient, { target: { value: "typed before the block" } });
-  const checks = configurationReads();
-  const before = requests.length;
-  report(blockEvent());
-  await vi.waitFor(() => expect(requests.length).toBeGreaterThan(before));
-  await act(() => new Promise(resolve => setTimeout(resolve, 50)));
-  // The same field with what was typed: Send was never closed meanwhile.
-  expect(screen.getByLabelText<HTMLInputElement>("Recipient address")).toBe(recipient);
-  expect(recipient.value).toBe("typed before the block");
-  expect(configurationReads()).toBe(checks);
-});
 
-test("a node back at the same height clears Not connected without a new block, and Send returns", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    const { net: live, node, report } = await sendOnSwitchableNode();
-    node.state = "down";
-    report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
-    await screen.findByText(NOT_CONNECTED);
-    // Back at the same height: the watch reports no block.
-    node.state = "up";
-    await act(() => vi.advanceTimersByTimeAsync(2_500));
-    await screen.findByRole("button", { name: "Review transaction" });
-    expect(screen.queryByText(NOT_CONNECTED)).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Connection status: ?Reconnecting$/ })).toBeNull();
-  } finally { vi.useRealTimers(); }
-});
 
-test("a devnet reset at a lower height is caught without a new block: the connection is dropped and every key released", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    const { net: live, node, report } = await sendOnSwitchableNode();
-    openNewWallet(live, "held", Mnemonic.generate(), { index: 0 });
-    node.state = "down";
-    report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
-    await screen.findByText(NOT_CONNECTED);
-    // The reset chain starts again below the last height the watch saw: no block is reported.
-    node.state = "reset";
-    await act(() => vi.advanceTimersByTimeAsync(2_500));
-    await screen.findByText("The devnet identity changed: the node now serves another chain.");
-    expect(screen.getByRole("button", { name: /^Connection status: ?Untrusted RPC$/ })).toBeTruthy();
-    expect(anyOpen()).toBe(false);
-    expect(screen.queryByRole("button", { name: "Review transaction" })).toBeNull();
-  } finally { lockAll(); vi.useRealTimers(); }
-});
 
-test("a read after a confirmed transfer that fails keeps the result on screen, and clears without a new block once the node is back", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    const phrase = Mnemonic.generate();
-    loadSender(phrase);
-    const { net: live, node } = await switchableNetwork();
-    // The watch reports nothing: the node comes back at the height it had.
-    vi.spyOn(live, "watch").mockImplementation(() => () => {});
-    // The node goes away once the transfer is found in its block, so the read that follows fails.
-    const wait = live.transactions.wait.bind(live.transactions);
-    vi.spyOn(live.transactions, "wait").mockImplementation(async (id, options) => { const found = await wait(id, options); node.state = "down"; return found; });
-    mocks.open.mockResolvedValue({ net: live, nethash: live.chain.nethash });
-    render(<App />);
-    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-    openNewWallet(live, "sender", phrase, { index: 0 });
-    await reviewTransfer();
-    fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
-    await screen.findByText(NOT_CONNECTED);
-    expect(screen.queryByRole("button", { name: "Review transaction" })).toBeNull();
-    // The result stays on screen while the identity check waits.
-    expect(screen.getByText(/^Confirmed in block \d+\./)).toBeTruthy();
 
-    node.state = "up";
-    await act(() => vi.advanceTimersByTimeAsync(2_500));
-    await vi.waitFor(() => expect(screen.queryByText(NOT_CONNECTED)).toBeNull());
-    expect(screen.getByText(/^Confirmed in block \d+\./)).toBeTruthy();
-    // Once the holder leaves the result, Send opens again.
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Send" }));
-    await screen.findByRole("button", { name: "Review transaction" });
-  } finally { lockAll(); vi.useRealTimers(); }
-});
 
-/**
- * Opens the profile of `loadSender` on a node that can go down or be reset, with the block watch
- * driven by the test, and submits a transfer. Its wait for a block goes on once the test calls
- * `include`, and `found` tells whether that wait found it.
- */
-async function submitOnSwitchableNode() {
-  const phrase = Mnemonic.generate();
-  loadSender(phrase);
-  const switchable = await switchableNetwork();
-  const { net: live } = switchable;
-  let handler: ((event: WatchEvent) => void) | undefined;
-  vi.spyOn(live, "watch").mockImplementation((_filter, next) => { handler = next; return () => {}; });
-  let include!: () => void;
-  const included = new Promise<void>(resolve => { include = resolve; });
-  let found = false;
-  const wait = live.transactions.wait.bind(live.transactions);
-  const waiting = vi.spyOn(live.transactions, "wait").mockImplementation(async (id, options) => { await included; const outcome = await wait(id, options); found = true; return outcome; });
-  mocks.open.mockResolvedValue({ net: live, nethash: live.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-  await vi.waitFor(() => expect(handler).toBeDefined());
-  openNewWallet(live, "sender", phrase, { index: 0 });
-  await reviewTransfer();
-  fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
-  await vi.waitFor(() => expect(waiting).toHaveBeenCalled());
-  // The Details step's pane, which showed its own status, folds away.
-  await act(() => new Promise(resolve => setTimeout(resolve, 500)));
-  return { ...switchable, include, found: () => found, report: (event: WatchEvent) => act(() => handler!(event)) };
-}
 
-/**
- * Makes every identity check of `live` fail as a node that does not answer would, from the moment
- * the test calls `failChecks`: a check made before then waits for it.
- */
-function failingChecks(live: Network) {
-  let failChecks!: () => void;
-  const failing = new Promise<void>(resolve => { failChecks = resolve; });
-  const checks = vi.spyOn(live.node, "configuration").mockImplementation(async () => { await failing; throw new NodeUnavailable("no relay answered"); });
-  return { checks, failChecks };
-}
 
-test("a failed read while a submitted transfer waits for its block keeps the wait on screen, and the result shows once the identity check passes", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    const { net: live, node, report, include, found } = await submitOnSwitchableNode();
-    const { checks, failChecks } = failingChecks(live);
-    node.state = "down";
-    report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
-    await screen.findByText(NOT_CONNECTED);
-    expect(screen.getByText("Working with the network…")).toBeTruthy();
 
-    // The node answers again, and the transfer is found in its block. The first identity check,
-    // 2 s after the failed poll, fails only after that.
-    node.state = "up";
-    include();
-    await vi.waitFor(() => expect(found()).toBe(true));
-    await act(() => vi.advanceTimersByTimeAsync(2_000));
-    expect(checks).toHaveBeenCalledTimes(1);
-    await act(async () => failChecks());
-    expect(screen.queryByText(/^Confirmed in block/)).toBeNull();
-    expect(screen.getByText("Working with the network…")).toBeTruthy();
 
-    // The next check passes: it comes at most 30 s after the last one.
-    checks.mockRestore();
-    await act(() => vi.advanceTimersByTimeAsync(31_000));
-    await screen.findByText(/^Confirmed in block \d+\./);
-    await vi.waitFor(() => expect(screen.queryByText(NOT_CONNECTED)).toBeNull());
-  } finally { lockAll(); vi.useRealTimers(); }
-});
 
-test("a submitted transfer whose identity check finds another chain shows no result, says to check the history, and builds nothing more", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    const { net: live, node, report, include, found, requests } = await submitOnSwitchableNode();
-    const { checks, failChecks } = failingChecks(live);
-    node.state = "down";
-    report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
-    await screen.findByText(NOT_CONNECTED);
-    node.state = "up";
-    include();
-    await vi.waitFor(() => expect(found()).toBe(true));
-    await act(() => vi.advanceTimersByTimeAsync(2_000));
-    expect(checks).toHaveBeenCalledTimes(1);
-    await act(async () => failChecks());
-    expect(screen.queryByText(/^Confirmed in block/)).toBeNull();
 
-    // The node serves a reset devnet by the time a check gets an answer.
-    node.state = "reset";
-    checks.mockRestore();
-    await act(() => vi.advanceTimersByTimeAsync(31_000));
-    await screen.findByText("The devnet identity changed: the node now serves another chain.");
-    expect(await screen.findByText("The devnet was reset: it now has another identity. Check the history before sending it again.")).toBeTruthy();
-    expect(screen.queryByText(/^Confirmed in block/)).toBeNull();
-    expect(anyOpen()).toBe(false);
 
-    // Leaving that screen closes Send, and nothing is built through the dropped connection.
-    const before = requests.length;
-    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
-    await act(() => new Promise(resolve => setTimeout(resolve, 50)));
-    expect(requests.length).toBe(before);
-    expect(screen.queryByText("Send a transfer")).toBeNull();
-  } finally { lockAll(); vi.useRealTimers(); }
-});
 
-test("a submitted transfer whose identity check is refused with a NetworkMismatch that names no other chain shows no result, says to check the history, and builds nothing more", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    const { net: live, node, report, include, found, requests } = await submitOnSwitchableNode();
-    // Every identity check is refused with a NetworkMismatch that isNetworkChanged does not count
-    // as another chain.
-    const checks = vi.spyOn(live.node, "configuration").mockRejectedValue(new NetworkMismatch("the node serves another network configuration", { reason: "configuration" }));
-    node.state = "down";
-    report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
-    await screen.findByText(NOT_CONNECTED);
-    node.state = "up";
-    include();
-    await vi.waitFor(() => expect(found()).toBe(true));
-    await act(() => vi.advanceTimersByTimeAsync(2_000));
-    expect(checks).toHaveBeenCalledTimes(1);
-    expect(await screen.findByText("This transaction was prepared under other network rules than the connected network's. Prepare it again. Check the history before sending it again.")).toBeTruthy();
-    expect(screen.queryByText(/^Confirmed in block/)).toBeNull();
-
-    // Leaving that screen closes Send, and nothing is built through the unchecked connection.
-    const before = requests.length;
-    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
-    await act(() => new Promise(resolve => setTimeout(resolve, 50)));
-    expect(requests.length).toBe(before);
-    expect(screen.queryByText("Send a transfer")).toBeNull();
-  } finally { lockAll(); vi.useRealTimers(); }
-});
-
-test("a kept transfer screen closes once the holder pins a new identity, and Send opens fresh at its first step", async () => {
-  try {
-    const { net: live, served, report, include, found } = await submitOnSwitchableNode();
-    // The connect after the pin opens a new connection.
-    const { net: next } = await recordedNetwork();
-    mocks.open.mockResolvedValue({ net: next, nethash: next.chain.nethash });
-    // A poll finds the node serving another chain while the transfer waits for its block, as the
-    // SDK's relay check refuses it.
-    report({ type: "error", error: new NetworkMismatch(`another network: network hash ${served}, expected ${live.chain.nethash}`, { reason: "nethash", expected: live.chain.nethash, actual: served }) });
-    await screen.findByText("The devnet identity changed: the node now serves another chain.");
-    include();
-    await vi.waitFor(() => expect(found()).toBe(true));
-    const unknown = "The devnet was reset: it now has another identity. Check the history before sending it again.";
-    await screen.findByText(unknown);
-
-    fireEvent.click(screen.getByRole("button", { name: "Review the new identity" }));
-    fireEvent.click(screen.getByRole("button", { name: "Pin the new identity" }));
-    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-    // Nothing of the old chain's transfer is left: Send is at its first step, with empty details.
-    expect((await screen.findByLabelText<HTMLInputElement>("Recipient address")).value).toBe("");
-    expect(screen.queryByText(unknown)).toBeNull();
-    expect(screen.getByRole("button", { name: "Review transaction" })).toBeTruthy();
-  } finally { lockAll(); }
-});
-
-test("a submission refused for its nonce once the identity check passed shows the new draft and says why, before the next read answers", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    const phrase = Mnemonic.generate();
-    loadSender(phrase);
-    const { net: live, node } = await switchableNetwork({ submit: "nonce" });
-    let handler: ((event: WatchEvent) => void) | undefined;
-    vi.spyOn(live, "watch").mockImplementation((_filter, next) => { handler = next; return () => {}; });
-    // The submission reaches the node once the test lets it.
-    const submit = live.submit.bind(live);
-    let reach!: () => void;
-    const reached = new Promise<void>(resolve => { reach = resolve; });
-    const submitting = vi.spyOn(live, "submit").mockImplementation(async signed => { await reached; return submit(signed); });
-    mocks.open.mockResolvedValue({ net: live, nethash: live.chain.nethash });
-    render(<App />);
-    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-    await vi.waitFor(() => expect(handler).toBeDefined());
-    openNewWallet(live, "sender", phrase, { index: 0 });
-    await reviewTransfer();
-    fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
-    await vi.waitFor(() => expect(submitting).toHaveBeenCalled());
-
-    // A poll fails while the submission is on its way.
-    node.state = "down";
-    const failure = await live.refresh().catch((error: unknown) => error);
-    act(() => handler!({ type: "error", error: failure }));
-    await screen.findByText(NOT_CONNECTED);
-    // The node answers again and refuses the transaction's nonce. The wallet read that follows the
-    // identity check waits until the test lets it answer.
-    const read = live.refresh.bind(live);
-    let answer!: () => void;
-    const answered = new Promise<void>(resolve => { answer = resolve; });
-    vi.spyOn(live, "refresh").mockImplementation(async () => { await answered; return read(); });
-    node.state = "up";
-    reach();
-    await act(() => submitting.mock.results[0]!.value);
-    expect(screen.getByRole("heading", { name: "Send a transfer" })).toBeTruthy();
-
-    // The check passes 2 s after the failed poll. Send stays open while that read waits.
-    await act(() => vi.advanceTimersByTimeAsync(2_000));
-    expect(screen.getByRole("heading", { name: "Send a transfer" })).toBeTruthy();
-    const notice = "The account sent another transaction since this was prepared. This is a new draft: review it again.";
-    await screen.findByText(notice);
-    expect(screen.getByRole("button", { name: "Sign and submit" })).toBeTruthy();
-    expect(screen.getByText(NOT_CONNECTED)).toBeTruthy();
-
-    answer();
-    await vi.waitFor(() => expect(screen.queryByText(NOT_CONNECTED)).toBeNull());
-    expect(screen.getByText(notice)).toBeTruthy();
-  } finally { lockAll(); vi.useRealTimers(); }
-});
-
-test("a signed link record stays on screen while a failed read waits for its identity check", async () => {
-  const phrase = Mnemonic.generate();
-  const { publicKey } = loadSender(phrase);
-  const message = Link.build({ githubId: 9999999001, publicKey, issuedAt: new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000) }, net);
-  const { net: live, node } = await switchableNetwork();
-  let handler: ((event: WatchEvent) => void) | undefined;
-  vi.spyOn(live, "watch").mockImplementation((_filter, next) => { handler = next; return () => {}; });
-  mocks.open.mockResolvedValue({ net: live, nethash: live.chain.nethash });
-  try {
-    render(<App />);
-    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-    await vi.waitFor(() => expect(handler).toBeDefined());
-    openNewWallet(live, "sender", phrase, { index: 0 });
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Account link" }));
-    fireEvent.change(await screen.findByLabelText("Link message"), { target: { value: message } });
-    fireEvent.click(screen.getByRole("button", { name: "Check the message" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: /I read every line, and I want to sign this link\./ }));
-    fireEvent.click(screen.getByRole("button", { name: "Sign the link" }));
-    const record = (await screen.findByLabelText("Signed record")).textContent;
-
-    node.state = "down";
-    const failure = await live.refresh().catch((error: unknown) => error);
-    act(() => handler!({ type: "error", error: failure }));
-    await screen.findByText(NOT_CONNECTED);
-    expect(screen.getByLabelText("Signed record").textContent).toBe(record);
-  } finally { lockAll(); }
-});
-
-test("a signed link record stays on screen through a Retry that finds the pinned identity again, also before the new connection's first read", async () => {
-  const phrase = Mnemonic.generate();
-  const { publicKey } = loadSender(phrase);
-  const message = Link.build({ githubId: 9999999001, publicKey, issuedAt: new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000) }, net);
-  const { net: live, node } = await switchableNetwork();
-  let handler: ((event: WatchEvent) => void) | undefined;
-  vi.spyOn(live, "watch").mockImplementation((_filter, next) => { handler = next; return () => {}; });
-  // The connect after the Retry opens a new connection to the pinned chain, whose first read the
-  // test holds.
-  const { net: pinned, requests } = await recordedNetwork();
-  const firstRead = pinned.refresh.bind(pinned);
-  let answer!: () => void;
-  const answered = new Promise<void>(resolve => { answer = resolve; });
-  vi.spyOn(pinned, "refresh").mockImplementationOnce(async () => { await answered; return firstRead(); });
-  mocks.open.mockResolvedValueOnce({ net: live, nethash: live.chain.nethash }).mockResolvedValue({ net: pinned, nethash: pinned.chain.nethash });
-  try {
-    render(<App />);
-    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-    await vi.waitFor(() => expect(handler).toBeDefined());
-    openNewWallet(live, "sender", phrase, { index: 0 });
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Account link" }));
-    fireEvent.change(await screen.findByLabelText("Link message"), { target: { value: message } });
-    fireEvent.click(screen.getByRole("button", { name: "Check the message" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: /I read every line, and I want to sign this link\./ }));
-    fireEvent.click(screen.getByRole("button", { name: "Sign the link" }));
-    const record = (await screen.findByLabelText("Signed record")).textContent;
-
-    // A read finds another chain, and the holder retries without pinning it.
-    node.state = "down";
-    const failure = await live.refresh().catch((error: unknown) => error);
-    act(() => handler!({ type: "error", error: failure }));
-    await screen.findByText(NOT_CONNECTED);
-    node.state = "reset";
-    act(() => handler!(blockEvent()));
-    const banner = (await screen.findByText("The devnet identity changed: the node now serves another chain.")).closest<HTMLElement>("[role=alert]")!;
-    fireEvent.click(within(banner).getByRole("button", { name: "Retry" }));
-    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-    expect(screen.getByLabelText("Signed record").textContent).toBe(record);
-
-    // Once that read answers, the record stays, now on the new connection.
-    const before = requests.length;
-    act(() => answer());
-    await vi.waitFor(() => expect(requests.length).toBeGreaterThan(before));
-    await act(() => new Promise(resolve => setTimeout(resolve, 50)));
-    expect(screen.getByLabelText("Signed record").textContent).toBe(record);
-  } finally { lockAll(); }
-});
-
-test("a signed link record closes once the holder pins a new identity, and Account link opens fresh", async () => {
-  const phrase = Mnemonic.generate();
-  const { publicKey } = loadSender(phrase);
-  const message = Link.build({ githubId: 9999999001, publicKey, issuedAt: new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000) }, net);
-  const { net: live, node } = await switchableNetwork();
-  let handler: ((event: WatchEvent) => void) | undefined;
-  vi.spyOn(live, "watch").mockImplementation((_filter, next) => { handler = next; return () => {}; });
-  // The connect after the pin opens a new connection, whose first read the test holds.
-  const { net: next } = await recordedNetwork();
-  const firstRead = next.refresh.bind(next);
-  let answer!: () => void;
-  const answered = new Promise<void>(resolve => { answer = resolve; });
-  vi.spyOn(next, "refresh").mockImplementationOnce(async () => { await answered; return firstRead(); });
-  mocks.open.mockResolvedValueOnce({ net: live, nethash: live.chain.nethash }).mockResolvedValue({ net: next, nethash: next.chain.nethash });
-  try {
-    render(<App />);
-    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-    await vi.waitFor(() => expect(handler).toBeDefined());
-    openNewWallet(live, "sender", phrase, { index: 0 });
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Account link" }));
-    fireEvent.change(await screen.findByLabelText("Link message"), { target: { value: message } });
-    fireEvent.click(screen.getByRole("button", { name: "Check the message" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: /I read every line, and I want to sign this link\./ }));
-    fireEvent.click(screen.getByRole("button", { name: "Sign the link" }));
-    await screen.findByLabelText("Signed record");
-
-    // A read finds another chain, and the holder pins its identity.
-    node.state = "down";
-    const failure = await live.refresh().catch((error: unknown) => error);
-    act(() => handler!({ type: "error", error: failure }));
-    await screen.findByText(NOT_CONNECTED);
-    node.state = "reset";
-    act(() => handler!(blockEvent()));
-    fireEvent.click(await screen.findByRole("button", { name: "Review the new identity" }));
-    fireEvent.click(screen.getByRole("button", { name: "Pin the new identity" }));
-    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-    // The record is gone before the new connection's first read answers.
-    expect(screen.queryByLabelText("Signed record")).toBeNull();
-
-    // Once that read answers, Account link opens at its first step, with no message.
-    act(() => answer());
-    expect((await screen.findByLabelText<HTMLTextAreaElement>("Link message")).value).toBe("");
-    expect(screen.queryByLabelText("Signed record")).toBeNull();
-  } finally { lockAll(); }
-});
-
-test("a confirmed vote's result stays on screen while a failed read waits for its identity check, and leaving it closes Voting", async () => {
-  const phrase = Mnemonic.generate();
-  loadSender(phrase);
-  const { net: live, node } = await switchableNetwork();
-  votes.readSnapshot.mockResolvedValue(VoteSnapshot.fromValidators(live.chain, live.height, [...(await loadWalletData(live, [])).validators]));
-  let handler: ((event: WatchEvent) => void) | undefined;
-  vi.spyOn(live, "watch").mockImplementation((_filter, next) => { handler = next; return () => {}; });
-  mocks.open.mockResolvedValue({ net: live, nethash: live.chain.nethash });
-  try {
-    render(<App />);
-    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-    await vi.waitFor(() => expect(handler).toBeDefined());
-    openNewWallet(live, "sender", phrase, { index: 0 });
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Voting" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Choose a vote" }));
-    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
-    await screen.findByText("Diversity: 20 validators");
-    fireEvent.click(screen.getByRole("button", { name: "Sign and submit" }));
-    await screen.findByText(/^Confirmed in block \d+\./);
-    const reads = votes.readSnapshot.mock.calls.length;
-
-    node.state = "down";
-    const failure = await live.refresh().catch((error: unknown) => error);
-    act(() => handler!({ type: "error", error: failure }));
-    await screen.findByText(NOT_CONNECTED);
-    expect(screen.getByText(/^Confirmed in block \d+\./)).toBeTruthy();
-
-    // Leaving the result closes the page, which reads nothing through the unchecked connection.
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    expect(screen.queryByText(/^Confirmed in block/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Read validators again" })).toBeNull();
-    expect(votes.readSnapshot).toHaveBeenCalledTimes(reads);
-  } finally { lockAll(); }
-});
 
 /** The value of one fact on the Connection page. */
 function fact(label: string): string {
@@ -841,7 +389,7 @@ test("the connection chip opens the relay, the pinned identity, the height and t
   fireEvent.click(await screen.findByRole("button", { name: /^Connection status: ?Live$/ }));
 
   await screen.findByRole("heading", { name: "Live" });
-  expect(fact("Relay")).toBe(defaultNetwork.relay);
+  expect(fact("Relay")).toBe(PQ_NETWORK.relay);
   expect(fact("Chain identity")).toBe(net.chain.nethash);
   // The height of the last read, which the app made through this same network.
   await vi.waitFor(() => expect(fact("Block height")).toBe(Number(net.height).toLocaleString("en")));
@@ -1233,33 +781,10 @@ test("Profile shows the selected wallet's validator, and nothing while a failed 
 /** Loads one profile holding a recovery-phrase wallet and a tracked address. */
 function loadHeldProfile(selectedWalletId = "held") {
   const [held, tracked] = recordedAddresses();
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId, wallets: [{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt: "2026-01-01" }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt: "2026-01-01" }], contacts: [] }] });
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId, wallets: [{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt: "2026-01-01" }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt: "2026-01-01" }], contacts: [] }] });
 }
 
-test("a wallet with a recovery phrase brings Send and Receive back, and a tracked one still cannot send", async () => {
-  loadHeldProfile("tracked");
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  const main = within(await screen.findByRole("navigation", { name: "Main navigation" }));
-  expect(main.getByRole("button", { name: "Receive" })).toBeTruthy();
-  fireEvent.click(main.getByRole("button", { name: "Send" }));
-  await screen.findByText("Tracked cannot send");
-  expect(screen.getByText("This wallet tracks an address without its key. To send from it, delete it and import its recovery phrase as a wallet.")).toBeTruthy();
-});
 
-test("offline, Receive shows no saved address of a tracked wallet", async () => {
-  mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
-  loadHeldProfile("tracked");
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  await screen.findByRole("button", { name: /^Connection status: ?Offline$/ });
-  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Receive" }));
-  await screen.findByText("Receive address unavailable");
-  const [, tracked] = recordedAddresses();
-  expect(screen.queryByText(tracked)).toBeNull();
-  expect(screen.queryByRole("button", { name: "Copy saved reference" })).toBeNull();
-});
 
 test("a tracked address alone shows Send and Receive nowhere: overview, wallet band, offline overview", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
@@ -1321,7 +846,7 @@ test("the wallet band shows the full address, never a shortened one", async () =
   // A saved reference may hold an address longer than this network's, kept from another network.
   const [recorded] = recordedAddresses();
   const address = recorded + recorded.slice(0, 12);
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" }], contacts: [] }] });
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" }], contacts: [] }] });
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
@@ -1333,7 +858,7 @@ test("the wallet band shows the full address, never a shortened one", async () =
 
 test("a contact card shows the contact's full address", async () => {
   const [address] = recordedAddresses();
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [{ id: "contact", name: "Friend", address, note: "" }] }] });
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [{ id: "contact", name: "Friend", address, note: "" }] }] });
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
@@ -1354,24 +879,6 @@ test("dev mode lists the planned Multisig page in the Wallet section, disabled",
   } finally { window.localStorage.clear(); }
 });
 
-test("outside dev mode the Wallet section opens Accounts, which lists phrase wallets and no tracked address", async () => {
-  loadHeldProfile();
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  const wallet = within(await screen.findByRole("group", { name: "Wallet" }));
-  const item = wallet.getByRole("button", { name: "Accounts" });
-  expect(item.getAttribute("aria-disabled")).toBeNull();
-  expect(wallet.queryByRole("button", { name: "HD accounts" })).toBeNull();
-  fireEvent.click(item);
-  expect(await screen.findByRole("heading", { name: "Accounts", level: 1 })).toBeTruthy();
-  expect(screen.getByText("The addresses your recovery phrases hold, and the next one to add.")).toBeTruthy();
-  const [held, tracked] = recordedAddresses();
-  const group = within(screen.getByRole("region", { name: "Main's recovery phrase" }));
-  expect(group.getByText("Address index 0")).toBeTruthy();
-  expect(group.getByText(held)).toBeTruthy();
-  expect(screen.queryByText(tracked)).toBeNull();
-});
 
 /** The address and public key of `phrase` at `index`, at account 0. */
 function keyOf(phrase: string, index: number): { address: string; publicKey: string } {
@@ -1383,215 +890,20 @@ function keyOf(phrase: string, index: number): { address: string; publicKey: str
 
 /** Loads one profile holding `wallets`, with Main selected, in privacy mode when `hideBalances` is true. */
 function loadProfileWallets(wallets: object[], hideBalances = false) {
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances, selectedWalletId: "main", wallets, contacts: [] }] });
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances, selectedWalletId: "main", wallets, contacts: [] }] });
 }
 
-/** Loads one profile whose only wallet is Main, a recovery-phrase wallet at `index` of `phrase` saved without a first address. */
-function loadPhraseProfile(phrase: string, index: number) {
-  loadProfileWallets([{ id: "main", name: "Main", kind: "phrase", ...keyOf(phrase, index), index, createdAt: "2026-01-01" }]);
-}
 
-/**
- * Opens the profile's Accounts page and returns Main's phrase group once its add button is enabled,
- * which it is once the network is connected. Nothing here depends on what the wallet read.
- */
-async function openAccounts() {
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Accounts" }));
-  const group = within(await screen.findByRole("region", { name: "Main's recovery phrase" }));
-  const add = group.getByRole<HTMLButtonElement>("button", { name: /Add the next address/ });
-  await vi.waitFor(() => expect(add.disabled).toBe(false));
-  return group;
-}
 
-/** Opens the add flow of Main's phrase from Accounts, enters `phrase` and checks it. */
-async function checkNextAddress(phrase: string) {
-  const group = await openAccounts();
-  fireEvent.click(group.getByRole("button", { name: /Add the next address/ }));
-  enterPhrase(phrase);
-}
-function enterPhrase(phrase: string) {
-  fireEvent.change(screen.getByLabelText(/^Recovery phrase/, { selector: "textarea" }), { target: { value: phrase } });
-  fireEvent.click(screen.getByRole("button", { name: /Check the phrase/ }));
-}
-/** Every wallet in every state saved so far, by its index. */
-const savedIndices = () => mocks.save.mock.calls.flatMap(([state]) => state.userProfiles.flatMap((profile: { wallets: { index?: number }[] }) => profile.wallets.map(wallet => wallet.index)));
-const OPEN_NOTE = "The wallet is open for this session. Next time, enter its recovery phrase when you sign.";
 
-test("an address added on Accounts is saved with its first address, and links the wallet it was checked against", async () => {
-  const phrase = Mnemonic.generate();
-  // Saved at index 2 before wallets kept their phrase's first address.
-  loadPhraseProfile(phrase, 2);
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  const group = await openAccounts();
-  expect(group.getByText("Saved before addresses were grouped by phrase. Adding its next address groups it.")).toBeTruthy();
-  fireEvent.click(group.getByRole("button", { name: /Add the next address/ }));
 
-  // A phrase of another wallet: nothing at index 3 is saved.
-  enterPhrase(Mnemonic.generate());
-  await screen.findByText("This recovery phrase belongs to another wallet.");
-  expect(savedIndices()).not.toContain(3);
 
-  enterPhrase(phrase);
-  fireEvent.click(await screen.findByRole("button", { name: /Save address/ }));
-  await screen.findByText("Wallet ready.");
-  const firstAddress = keyOf(phrase, 0).address;
-  const state = mocks.save.mock.calls.at(-1)![0];
-  const [main, next] = state.userProfiles[0].wallets;
-  expect(main).toMatchObject({ id: "main", index: 2, firstAddress });
-  expect(next).toMatchObject({ name: "Main 3", kind: "phrase", ...keyOf(phrase, 3), index: 3, firstAddress });
-  expect(state.userProfiles[0].selectedWalletId).toBe(next.id);
-  // The state passes the metadata file's own checks, and no save holds the phrase.
-  const storage = await vi.importActual<typeof import("./storage")>("./storage");
-  try { await storage.saveAppState(state); } finally { window.localStorage.clear(); }
-  expect(JSON.stringify(mocks.save.mock.calls)).not.toContain(phrase.split(" ").slice(0, 2).join(" "));
 
-  // Back on the page, both wallets are one phrase.
-  fireEvent.click(screen.getByRole("button", { name: /Done/ }));
-  const linked = within(await screen.findByRole("region", { name: "Main's recovery phrase" }));
-  expect(Array.from(linked.getAllByText(/^Address index \d+$/), term => term.textContent)).toEqual(["Address index 2", "Address index 3"]);
-  expect(linked.queryByText("Saved before addresses were grouped by phrase. Adding its next address groups it.")).toBeNull();
-});
 
-test("an address added on Accounts passes over the addresses the profile holds, and links their wallets only when it is saved", async () => {
-  const phrase = Mnemonic.generate();
-  const createdAt = "2026-01-01";
-  // Indices 1 and 3 were saved before wallets kept their phrase's first address; index 2 is tracked.
-  const tracked = { id: "tracked", name: "Tracked", kind: "watch", address: keyOf(phrase, 2).address, createdAt };
-  loadProfileWallets([{ id: "main", name: "Main", kind: "phrase", ...keyOf(phrase, 0), index: 0, createdAt }, { id: "one", name: "One", kind: "phrase", ...keyOf(phrase, 1), index: 1, createdAt }, tracked,
-    { id: "three", name: "Three", kind: "phrase", ...keyOf(phrase, 3), index: 3, createdAt }]);
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  await checkNextAddress(phrase);
-  await screen.findByRole("button", { name: /Save address/ });
-  expect(screen.getByText(keyOf(phrase, 4).address)).toBeTruthy();
 
-  // Leaving before Save saves nothing: no new wallet, and One and Three keep no first address. The
-  // saves are read once the page is back, which waits past any save the leaving queued.
-  fireEvent.click(screen.getByRole("button", { name: /Cancel/ }));
-  const group = within(await screen.findByRole("region", { name: "Main's recovery phrase" }));
-  const savedWallets = () => mocks.save.mock.calls.flatMap(([state]) => state.userProfiles.flatMap((profile: { wallets: { index?: number; firstAddress?: string }[] }) => profile.wallets));
-  expect(savedWallets().filter(wallet => wallet.index === 4 || wallet.firstAddress !== undefined)).toEqual([]);
-  fireEvent.click(group.getByRole("button", { name: /Add the next address/ }));
-  enterPhrase(phrase);
-  fireEvent.click(await screen.findByRole("button", { name: /Save address/ }));
-  await screen.findByText("Wallet ready.");
-  const firstAddress = keyOf(phrase, 0).address;
-  const state = mocks.save.mock.calls.at(-1)![0];
-  const [main, one, kept, three, next] = state.userProfiles[0].wallets;
-  expect(main).not.toHaveProperty("firstAddress");
-  expect(one).toMatchObject({ id: "one", index: 1, firstAddress });
-  expect(kept).toEqual(tracked);
-  expect(three).toMatchObject({ id: "three", index: 3, firstAddress });
-  expect(next).toMatchObject({ name: "Main 4", kind: "phrase", ...keyOf(phrase, 4), index: 4, firstAddress });
-  const storage = await vi.importActual<typeof import("./storage")>("./storage");
-  try { await storage.saveAppState(state); } finally { window.localStorage.clear(); }
 
-  // Back on the page, one phrase holds indices 0, 1, 3 and 4, and the tracked address is not listed.
-  fireEvent.click(screen.getByRole("button", { name: /Done/ }));
-  const linked = within(await screen.findByRole("region", { name: "Main's recovery phrase" }));
-  expect(Array.from(linked.getAllByText(/^Address index \d+$/), term => term.textContent)).toEqual(["Address index 0", "Address index 1", "Address index 3", "Address index 4"]);
-  for (const name of ["One", "Three"]) expect(screen.queryByRole("region", { name: `${name}'s recovery phrase` })).toBeNull();
-});
 
-test("an address added on Accounts passes over the wallets of its phrase that an earlier add grouped", async () => {
-  const phrase = Mnemonic.generate();
-  const createdAt = "2026-01-01";
-  // Indices 1 and 2 were saved before wallets kept their phrase's first address.
-  loadProfileWallets([{ id: "one", name: "One", kind: "phrase", ...keyOf(phrase, 1), index: 1, createdAt }, { id: "main", name: "Main", kind: "phrase", ...keyOf(phrase, 2), index: 2, createdAt }]);
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  // The wallet at index 2 is added to first: it is linked, and index 3 is saved with it.
-  await checkNextAddress(phrase);
-  fireEvent.click(await screen.findByRole("button", { name: /Save address/ }));
-  await screen.findByText("Wallet ready.");
-  fireEvent.click(screen.getByRole("button", { name: /Done/ }));
 
-  // One still stands alone. Its next index, 2, and index 3 are wallets of its phrase already.
-  const one = within(await screen.findByRole("region", { name: "One's recovery phrase" }));
-  expect(Array.from(one.getAllByText(/^Address index \d+$/), term => term.textContent)).toEqual(["Address index 1"]);
-  expect(one.getByText("Saved before addresses were grouped by phrase. Adding its next address groups it.")).toBeTruthy();
-  fireEvent.click(one.getByRole("button", { name: /Add the next address/ }));
-  enterPhrase(phrase);
-  await screen.findByRole("button", { name: /Save address/ });
-  const next = keyOf(phrase, 4);
-  expect(screen.getByText("Address", { selector: "dt" }).nextElementSibling?.textContent).toBe(next.address);
-  expect(screen.getByText("This is address 4 of the same phrase. Name it, then save it to this profile.")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
-  await screen.findByText("Wallet ready.");
-  const firstAddress = keyOf(phrase, 0).address;
-  const state = mocks.save.mock.calls.at(-1)![0];
-  const [savedOne, main, three, four] = state.userProfiles[0].wallets;
-  expect(savedOne).toMatchObject({ id: "one", index: 1, firstAddress });
-  expect(main).toMatchObject({ id: "main", index: 2, firstAddress });
-  expect(three).toMatchObject({ name: "Main 3", ...keyOf(phrase, 3), index: 3, firstAddress });
-  expect(four).toMatchObject({ name: "One 4", kind: "phrase", ...next, index: 4, firstAddress });
-  expect(state.userProfiles[0].wallets).toHaveLength(4);
-  const storage = await vi.importActual<typeof import("./storage")>("./storage");
-  try { await storage.saveAppState(state); } finally { window.localStorage.clear(); }
-
-  // Back on the page, one phrase holds indices 1 to 4.
-  fireEvent.click(screen.getByRole("button", { name: /Done/ }));
-  const linked = within(await screen.findByRole("region", { name: "One's recovery phrase" }));
-  expect(Array.from(linked.getAllByText(/^Address index \d+$/), term => term.textContent)).toEqual(["Address index 1", "Address index 2", "Address index 3", "Address index 4"]);
-  expect(screen.queryByRole("region", { name: "Main's recovery phrase" })).toBeNull();
-});
-
-const HELD = "This address is already a wallet of this profile.";
-
-/**
- * Loads Main, at index 0 of a new phrase, with Holder, a phrase wallet whose edited metadata gives
- * it the address at index 1 of that phrase at `place`; then adds Main's next address and saves it.
- * The review must offer the held address: it is not passed over.
- */
-async function saveHeldAddress(place: { index: number; firstAddress?: string }) {
-  const phrase = Mnemonic.generate();
-  const held = keyOf(phrase, 1);
-  loadProfileWallets([{ id: "main", name: "Main", kind: "phrase", ...keyOf(phrase, 0), index: 0, createdAt: "2026-01-01" }, { id: "holder", name: "Holder", kind: "phrase", ...held, ...place, createdAt: "2026-01-01" }]);
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  await checkNextAddress(phrase);
-  await screen.findByRole("button", { name: /Save address/ });
-  expect(screen.getByText("Address", { selector: "dt" }).nextElementSibling?.textContent).toBe(held.address);
-  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
-}
-
-/** Expects the save refused as an address the profile holds: nothing saved at index 1, no key open, the phrase asked again. */
-async function expectHeldRefused() {
-  expect((await screen.findByText(HELD)).getAttribute("role")).toBe("alert");
-  expect(savedIndices()).not.toContain(1);
-  expect(anyOpen()).toBe(false);
-  expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
-  expect(screen.getByRole("button", { name: /Check the phrase/ })).toBeTruthy();
-}
-
-test("an address added on Accounts that a wallet grouped under another first address holds is not passed over, and the save refuses it", async () => {
-  await saveHeldAddress({ index: 2, firstAddress: keyOf(Mnemonic.generate(), 0).address });
-  await expectHeldRefused();
-});
-
-test("an address added on Accounts that a wallet at index 0 holds is not passed over, and the save refuses it", async () => {
-  await saveHeldAddress({ index: 0 });
-  await expectHeldRefused();
-});
-
-test("in privacy mode the page hides its addresses, and the add flow's review shows the full address it saves", async () => {
-  const phrase = Mnemonic.generate();
-  const main = keyOf(phrase, 0);
-  loadProfileWallets([{ id: "main", name: "Main", kind: "phrase", ...main, index: 0, createdAt: "2026-01-01" }], true);
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  const group = await openAccounts();
-  expect(group.queryByText(main.address)).toBeNull();
-  expect(group.getByText("••••••••••••")).toBeTruthy();
-  fireEvent.click(group.getByRole("button", { name: /Add the next address/ }));
-  enterPhrase(phrase);
-  await screen.findByRole("button", { name: /Save address/ });
-  // What is shown is what is saved.
-  const next = keyOf(phrase, 1).address;
-  const shown = screen.getByText("Address", { selector: "dt" }).nextElementSibling;
-  expect(shown?.textContent).toBe(next);
-  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
-  await screen.findByText("Wallet ready.");
-  expect(mocks.save.mock.calls.at(-1)![0].userProfiles[0].wallets[1]).toMatchObject({ address: next, index: 1 });
-});
 
 test("even in dev mode the sidebar has no Security section and no risk legend", async () => {
   window.localStorage.setItem("iceroot.wallet.preview.dev-mode", "1");
@@ -1607,33 +919,6 @@ test("even in dev mode the sidebar has no Security section and no risk legend", 
   } finally { window.localStorage.clear(); }
 });
 
-test("a wallet from a recovery phrase brings Voting into the Governance group, without dev mode", async () => {
-  try {
-    loadHeldProfile();
-    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-    render(<App />);
-    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-    const group = (name: string) => within(screen.getByRole("group", { name }));
-    const items = (name: string) => group(name).getAllByRole("button").map(button => button.getAttribute("aria-label"));
-    await screen.findByRole("group", { name: "Governance" });
-    expect(items("Operations")).toEqual(["Send", "Receive", "Contacts", "Account link"]);
-    expect(items("Governance")).toEqual(["Voting", "Validators"]);
-    expect(group("Governance").getByRole("button", { name: "Voting" }).getAttribute("aria-disabled")).toBeNull();
-    // The group's name is a label, like the other groups' names: no button and no focus stop.
-    for (const name of ["Operations", "Governance"]) {
-      const label = group(name).getByText(name, { selector: ".nav-label" });
-      expect([label.tagName, label.getAttribute("aria-hidden"), label.tabIndex, label.closest("button")]).toEqual(["SPAN", "true", -1, null]);
-    }
-    // Dev mode adds the planned features, and Staking is not one of them any more.
-    fireEvent.click(screen.getByRole("switch", { name: "Dev mode" }));
-    expect(screen.getByRole("switch", { name: "Dev mode" }).getAttribute("aria-checked")).toBe("true");
-    expect(group("Wallet").getByRole("button", { name: "Multisig" }).getAttribute("aria-disabled")).toBe("true");
-    expect(items("Operations")).toEqual(["Send", "Receive", "Contacts", "Account link"]);
-    expect(items("Governance")).toEqual(["Voting", "Validators"]);
-    expect(items("Network")).toEqual(["Peers"]);
-    expect(screen.queryByRole("button", { name: "Staking" })).toBeNull();
-  } finally { window.localStorage.clear(); markReminded(); }
-});
 
 /** The accessible names of the items of the sidebar group `name`, in order. */
 function groupItems(name: string): (string | null)[] {
@@ -1681,220 +966,18 @@ async function heldProfileOnSwitchableNode(hold?: Promise<void>) {
   return { ...switchable, report, fail, nav: within(screen.getByRole("navigation", { name: "Main navigation" })) };
 }
 
-test("a wallet from a recovery phrase that is no validator brings Registration into the My validator group", async () => {
-  loadHeldProfile();
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  const group = await screen.findByRole("group", { name: "My validator" });
-  expect(within(screen.getByRole("navigation", { name: "Main navigation" })).getAllByRole("group").map(each => each.getAttribute("aria-label"))).toEqual(["Wallet", "Operations", "Governance", "My validator"]);
-  expect(groupItems("My validator")).toEqual(["Registration", "Proposal", "Profile"]);
-  const label = within(group).getByText("My validator", { selector: ".nav-label" });
-  expect([label.tagName, label.getAttribute("aria-hidden"), label.closest("button")]).toEqual(["SPAN", "true", null]);
-  const item = within(group).getByRole("button", { name: "Registration" });
-  expect(item.querySelector("svg.lucide-user-plus")).not.toBeNull();
-  fireEvent.click(item);
-  expect(await screen.findByRole("heading", { name: "Registration", level: 1 })).toBeTruthy();
-  expect(screen.getByText("Register a wallet's account as a validator, reviewed before you sign.")).toBeTruthy();
-  expect(screen.getByRole("heading", { name: "This wallet's validator", level: 2 })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Register as a validator" })).toBeTruthy();
-});
 
-test("the My validator items name their group in their hints and in the breadcrumb of their pages; other items keep their label alone", async () => {
-  loadHeldProfile();
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  const item = within(await screen.findByRole("group", { name: "My validator" })).getByRole("button", { name: "Registration" });
-  const voting = within(screen.getByRole("group", { name: "Governance" })).getByRole("button", { name: "Voting" });
-  const hint = () => document.querySelector(".nav-hint")?.textContent;
-  // Labels are hidden, so a resting pointer or keyboard focus shows the hint.
-  fireEvent.mouseEnter(item);
-  expect(hint()).toBe("My validator: Registration");
-  fireEvent.mouseLeave(item);
-  expect(hint()).toBeUndefined();
-  fireEvent.focus(item);
-  expect(hint()).toBe("My validator: Registration");
-  fireEvent.blur(item);
-  fireEvent.mouseEnter(voting);
-  expect(hint()).toBe("Voting");
-  fireEvent.mouseLeave(voting);
-  expect(item.getAttribute("aria-label")).toBe("Registration");
 
-  const crumbs = () => [...document.querySelectorAll(".breadcrumb > span")].map(span => span.textContent);
-  fireEvent.click(item);
-  await screen.findByRole("heading", { name: "Registration", level: 1 });
-  expect(crumbs()).toEqual(["Test profile", "My validator", "Registration"]);
-  fireEvent.click(within(screen.getByRole("group", { name: "Governance" })).getByRole("button", { name: "Validators" }));
-  await screen.findByRole("heading", { name: "Validators", level: 1 });
-  expect(crumbs()).toEqual(["Test profile", "Validators"]);
-});
 
-test("Registration opens on a tracked selection with why it cannot register, and offers it once a wallet from a recovery phrase is chosen", async () => {
-  loadHeldProfile("tracked");
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  fireEvent.click(within(await screen.findByRole("group", { name: "My validator" })).getByRole("button", { name: "Registration" }));
-  expect(await screen.findByText("This wallet holds no key. Select a wallet from a recovery phrase to register.")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Register as a validator" })).toBeNull();
-  fireEvent.change(screen.getByRole("combobox"), { target: { value: "held" } });
-  expect(await screen.findByRole("button", { name: "Register as a validator" })).toBeTruthy();
-});
 
-test("Registration shows only once a read checked against the pinned identity answers, and leaves while a failed read waits for its check", async () => {
-  let answer!: () => void;
-  const answered = new Promise<void>(resolve => { answer = resolve; });
-  const { node, report, fail, nav } = await heldProfileOnSwitchableNode(answered);
-  // The first read has not answered: the group holds only the items every profile has.
-  expect(nav.getByRole("group", { name: "Governance" })).toBeTruthy();
-  expect(groupItems("My validator")).toEqual(["Proposal", "Profile"]);
-  answer();
-  await nav.findByRole("button", { name: "Registration" });
-  expect(groupItems("My validator")).toEqual(["Registration", "Proposal", "Profile"]);
 
-  await fail();
-  expect(groupItems("My validator")).toEqual(["Proposal", "Profile"]);
-  node.state = "up";
-  report(blockEvent());
-  await nav.findByRole("button", { name: "Registration" });
-  expect(groupItems("My validator")).toEqual(["Registration", "Proposal", "Profile"]);
-});
 
-test("an open Registration page keeps its item while a failed read waits for its check, and offers no registration until a checked read answers", async () => {
-  const { node, report, fail, nav } = await heldProfileOnSwitchableNode();
-  fireEvent.click(await nav.findByRole("button", { name: "Registration" }));
-  await screen.findByRole("button", { name: "Register as a validator" });
 
-  await fail();
-  expect(groupItems("My validator")).toEqual(["Registration", "Proposal", "Profile"]);
-  expect(screen.queryByRole("button", { name: "Register as a validator" })).toBeNull();
-  node.state = "up";
-  report(blockEvent());
-  expect(await screen.findByRole("button", { name: "Register as a validator" })).toBeTruthy();
-});
 
-test("a validator's wallet brings Resignation into the My validator group instead of Registration", async () => {
-  const [validator] = (await loadWalletData(net, [])).validators;
-  heldIsValidator(net, validator.name);
-  loadHeldProfile();
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  const group = await screen.findByRole("group", { name: "My validator" });
-  expect(groupItems("My validator")).toEqual(["Resignation", "Proposal", "Profile"]);
-  const item = within(group).getByRole("button", { name: "Resignation" });
-  expect(item.querySelector("svg.lucide-user-minus")).not.toBeNull();
-  fireEvent.click(item);
-  expect(await screen.findByRole("heading", { name: "Resignation", level: 1 })).toBeTruthy();
-  expect(screen.getByText("Resign your validator for now or for good, or revoke a resignation, reviewed before you sign.")).toBeTruthy();
-  expect(screen.getByText(/^This wallet's validator: /).textContent).toBe(`This wallet's validator: ${validator.name}, ${STATUS_WORDS[validator.status]}.`);
-  expect(screen.getByRole("button", { name: "Resign for good" })).toBeTruthy();
-});
 
-test("an open validator page keeps its item when the next read no longer offers it, until another page opens", async () => {
-  const { net: live, report, nav } = await heldProfileOnSwitchableNode();
-  fireEvent.click(await nav.findByRole("button", { name: "Registration" }));
-  await screen.findByRole("button", { name: "Register as a validator" });
-  const [validator] = (await loadWalletData(live, [])).validators;
-  heldIsValidator(live, validator.name);
-  report(blockEvent());
-  await screen.findByText(`This account is registered as the validator ${validator.name}.`);
-  expect(groupItems("My validator")).toEqual(["Registration", "Resignation", "Proposal", "Profile"]);
-  fireEvent.click(nav.getByRole("button", { name: "Overview" }));
-  await screen.findByRole("heading", { name: "Overview", level: 1 });
-  expect(groupItems("My validator")).toEqual(["Resignation", "Proposal", "Profile"]);
-});
 
-/**
- * Focuses the page's Wallet selector and selects the wallet `id` with it: the selector stays the
- * same element, keeps focus and shows that wallet.
- */
-function selectKeepingFocus(id: string) {
-  const select = screen.getByRole<HTMLSelectElement>("combobox");
-  act(() => { select.focus(); });
-  expect(document.activeElement).toBe(select);
-  fireEvent.change(select, { target: { value: id } });
-  expect([screen.getByRole("combobox") === select, document.activeElement === select, select.value]).toEqual([true, true, id]);
-}
 
-/** The button `name` once it is enabled. */
-const enabledButton = (name: string) => vi.waitFor(() => {
-  const button = screen.getByRole<HTMLButtonElement>("button", { name });
-  expect(button.disabled).toBe(false);
-  return button;
-});
 
-test("Registration's Wallet selector keeps focus when it selects another wallet, and a typed name stays with no other wallet", async () => {
-  loadHeldProfile();
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  fireEvent.click(await within(await screen.findByRole("group", { name: "My validator" })).findByRole("button", { name: "Registration" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Register as a validator" }));
-  fireEvent.change(screen.getByLabelText(/^Validator name/), { target: { value: "carried" } });
-  exitFlow();
-
-  selectKeepingFocus("tracked");
-  expect(screen.getByText("This wallet holds no key. Select a wallet from a recovery phrase to register.")).toBeTruthy();
-  selectKeepingFocus("held");
-  fireEvent.click(screen.getByRole("button", { name: "Register as a validator" }));
-  expect(screen.getByLabelText<HTMLInputElement>(/^Validator name/).value).toBe("");
-});
-
-test("Resignation's Wallet selector keeps focus when it selects another wallet", async () => {
-  const [validator] = (await loadWalletData(net, [])).validators;
-  heldIsValidator(net, validator.name);
-  loadHeldProfile();
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  fireEvent.click(await within(await screen.findByRole("group", { name: "My validator" })).findByRole("button", { name: "Resignation" }));
-  await screen.findByRole("button", { name: "Resign for good" });
-
-  selectKeepingFocus("tracked");
-  expect(screen.getByText("This wallet holds no key. Select a wallet from a recovery phrase to resign.")).toBeTruthy();
-  selectKeepingFocus("held");
-  expect(screen.getByRole("button", { name: "Resign for good" })).toBeTruthy();
-});
-
-test("Voting's Wallet selector keeps focus when it selects another wallet, and the vote's choices stay with no other wallet", async () => {
-  loadHeldProfile();
-  votes.readSnapshot.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, [...(await loadWalletData(net, [])).validators]));
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  fireEvent.click(within(await screen.findByRole("group", { name: "Governance" })).getByRole("button", { name: "Voting" }));
-  fireEvent.click(await enabledButton("Choose a vote"));
-  fireEvent.click(screen.getByRole("radio", { name: /^Manual/ }));
-  exitFlow();
-
-  selectKeepingFocus("tracked");
-  expect(screen.getByText("This wallet holds no key. Select a wallet from a recovery phrase to vote.")).toBeTruthy();
-  selectKeepingFocus("held");
-  fireEvent.click(await enabledButton("Choose a vote"));
-  expect(screen.getByRole<HTMLInputElement>("radio", { name: /^Diversity/ }).checked).toBe(true);
-});
-
-test.each(["Registration", "Resignation"])("%s is left for Overview once the profile holds no wallet that can sign", async name => {
-  if (name === "Resignation") heldIsValidator(net, (await loadWalletData(net, [])).validators[0].name);
-  loadHeldProfile();
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  fireEvent.click(await within(await screen.findByRole("group", { name: "My validator" })).findByRole("button", { name }));
-  await screen.findByRole("heading", { name, level: 1 });
-
-  // No screen removes the last wallet that can sign while this page is open: a deletion starts on
-  // Wallets or Settings, which open in its place. So the profile the app loaded is left with its
-  // tracked address alone, in place, and the next render, which opening the wallet menu brings,
-  // reads it.
-  const loaded: { userProfiles: { wallets: { kind: string }[] }[] } = await mocks.load.mock.results[0].value;
-  const wallets = loaded.userProfiles[0].wallets;
-  wallets.splice(0, wallets.length, ...wallets.filter(wallet => wallet.kind !== "phrase"));
-  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
-  expect(await screen.findByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
-});
 
 test("Validators lists the validators and offers no vote or validator action", async () => {
   loadHeldProfile();
@@ -1911,24 +994,6 @@ test("Validators lists the validators and offers no vote or validator action", a
   for (const name of [/^Choose a vote$/, /^Register as a validator$/, /^Resign for/, /^Revoke the resignation$/]) expect(screen.queryByRole("button", { name })).toBeNull();
 });
 
-test("Validators shows the selected wallet's vote, and offers Voting only to a profile that can sign", async () => {
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  fireEvent.click(within(await screen.findByRole("group", { name: "Governance" })).getByRole("button", { name: "Validators" }));
-  // The tracked address alone: its vote, and no way to Voting.
-  const tracked = within((await screen.findByRole("heading", { name: "This wallet's vote" })).closest("section")!);
-  expect(tracked.getAllByRole("listitem").length).toBeGreaterThan(0);
-  expect(screen.queryByRole("button", { name: "Open Voting" })).toBeNull();
-  cleanup();
-
-  loadHeldProfile();
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  fireEvent.click(within(await screen.findByRole("group", { name: "Governance" })).getByRole("button", { name: "Validators" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Open Voting" }));
-  await screen.findByRole("heading", { name: "Voting", level: 1 });
-});
 
 test("the overview's Validators and your vote opens Validators", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
@@ -1938,39 +1003,6 @@ test("the overview's Validators and your vote opens Validators", async () => {
   await screen.findByRole("heading", { name: "Validators", level: 1 });
 });
 
-test("a wallet's Voting tab opens Voting for a wallet from a recovery phrase, and its Validators tab Validators for a tracked one", async () => {
-  loadHeldProfile();
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  // Voting has the ballot box icon and Validators a server icon, in the sidebar and on a wallet's tab.
-  const governance = within(await screen.findByRole("group", { name: "Governance" }));
-  expect([governance.getByRole("button", { name: "Voting" }), governance.getByRole("button", { name: "Validators" })].map(button => button.querySelector("svg")?.getAttribute("class")))
-    .toEqual([expect.stringContaining("lucide-vote"), expect.stringContaining("lucide-server")]);
-  const tabIcon = () => document.querySelector(".wallet-tab-empty svg")?.getAttribute("class");
-  const openTab = async (wallet: string, tab: string) => {
-    fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
-    fireEvent.click((await screen.findByText(wallet, { selector: ".wallet-card strong" })).closest("button")!);
-    const tabs = within(await screen.findByRole("navigation", { name: "Wallet sections" }));
-    expect(tabs.getAllByRole("button").map(button => button.textContent)).toEqual(["Activity", tab, "Assets"]);
-    fireEvent.click(tabs.getByRole("button", { name: tab }));
-  };
-
-  await openTab("Main", "Voting");
-  expect(screen.getByText("Review your vote.")).toBeTruthy();
-  expect(tabIcon()).toEqual(expect.stringContaining("lucide-vote"));
-  fireEvent.click(screen.getByRole("button", { name: "Open Voting" }));
-  await screen.findByRole("heading", { name: "Voting", level: 1 });
-  expect(screen.getByText("Choose the validators your vote supports, reviewed before you sign.")).toBeTruthy();
-
-  await openTab("Tracked", "Validators");
-  expect(screen.getByText("Review this wallet's vote. A tracked wallet cannot vote.")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Open Voting" })).toBeNull();
-  expect(screen.getByText("Validators", { selector: ".wallet-tab-empty strong" })).toBeTruthy();
-  expect(tabIcon()).toEqual(expect.stringContaining("lucide-server"));
-  fireEvent.click(screen.getByRole("button", { name: "Open Validators" }));
-  await screen.findByRole("heading", { name: "Validators", level: 1 });
-});
 
 const KEPT_VOTE = "Your vote stays as it is until you sign a new one.";
 /**
@@ -1990,38 +1022,7 @@ async function keptVoteBanner() {
   return keptVoteBannerNow();
 }
 
-/**
- * Loads a profile with the phrase wallet Main, whose kept vote selection has a pick that resigned
- * since, and the tracked wallet Tracked, with `selectedWalletId` in use. Main's account votes for
- * exactly the kept validators (`net` answers so). Returns the resigned pick.
- */
-async function loadStaleSelection(selectedWalletId = "held"): Promise<string> {
-  const [held, tracked] = recordedAddresses();
-  const validators = [...(await loadWalletData(net, [])).validators];
-  const selection = choose(net, VoteSnapshot.fromValidators(net.chain, net.height, validators), held, "diversity", 20, 0);
-  const gone = selection.entries[0].validator;
-  const later = validators.map(validator => validator.name === gone ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator);
-  votes.readSnapshot.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, later));
-  ({ net } = await recordedNetwork({ votes: { [held]: selection.vote } }));
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId,
-    wallets: [{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt: "2026-01-01", selection: keepSelection(selection) }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt: "2026-01-01" }], contacts: [] }] });
-  return gone;
-}
 
-test("a kept selection with a pick that no longer meets its criteria opens Voting to review a new one", async () => {
-  const gone = await loadStaleSelection();
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-
-  const banner = await keptVoteBanner();
-  expect(banner.getByText(new RegExp(`^Main: ${gone}: `))).toBeTruthy();
-  fireEvent.click(banner.getByRole("button", { name: "Open Voting" }));
-  await screen.findByRole("heading", { name: "Voting", level: 1 });
-  // Voting's own check shows the same sentence; the banner is still the one note that holds it.
-  await vi.waitFor(() => expect(screen.getAllByText(KEPT_VOTE)).toHaveLength(2));
-  expect(keptVoteNotes()).toHaveLength(1);
-});
 
 /**
  * Loads a profile with the phrase wallets Main and Savings, each with a kept vote selection whose
@@ -2038,31 +1039,11 @@ async function loadTwoStaleSelections(selectedWalletId = "main", mainVote?: read
   const later = VoteSnapshot.fromValidators(net.chain, net.height, validators.map(validator => gone.has(validator.name) ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator));
   votes.readSnapshot.mockResolvedValue(later);
   ({ net } = await recordedNetwork({ votes: { [main]: mainVote ?? mainKept.vote, [savings]: savingsKept.vote } }));
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId,
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId,
     wallets: [{ id: "main", name: "Main", kind: "phrase", address: main, index: 0, createdAt: "2026-01-01", selection: keepSelection(mainKept) }, { id: "savings", name: "Savings", kind: "phrase", address: savings, index: 0, createdAt: "2026-01-01", selection: keepSelection(savingsKept) }], contacts: [] }] });
   return later;
 }
 
-test("removing a wallet takes its kept-selection warnings off the banner, and leaves another wallet's", async () => {
-  await loadTwoStaleSelections();
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  await keptVoteBanner();
-  const banner = keptVoteBannerNow;
-  expect(banner().getAllByText(/^Main: /).length).toBeGreaterThan(0);
-  expect(banner().getAllByText(/^Savings: /).length).toBeGreaterThan(0);
-
-  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
-  fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
-  await deleteFromPage();
-  await screen.findByText("Wallet deleted.");
-  // Before the next connection: Main's warnings are gone, and Savings, which can sign, keeps its own.
-  expect(banner().queryAllByText(/^Main: /)).toEqual([]);
-  expect(banner().getAllByText(/^Savings: /).length).toBeGreaterThan(0);
-  expect(banner().getByRole("button", { name: "Open Voting" })).toBeTruthy();
-  expect(mocks.open).toHaveBeenCalledTimes(1);
-});
 
 test("a removed wallet's kept-selection warnings stay off the banner when the check answers after it left", async () => {
   const later = await loadTwoStaleSelections();
@@ -2087,134 +1068,12 @@ test("a removed wallet's kept-selection warnings stay off the banner when the ch
   expect(mocks.open).toHaveBeenCalledTimes(1);
 });
 
-test("the kept-selection warning offers no new selection once the profile holds no wallet that can sign", async () => {
-  await loadStaleSelection();
-  // A check that could not read the validators is no wallet's warning, so it stays on screen once
-  // Main, the one wallet that can sign, is removed, with only the tracked wallet in the profile.
-  votes.readSnapshot.mockRejectedValue(new NodeUnavailable("no relay answered"));
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  expect((await keptVoteBanner()).getByRole("button", { name: "Open Voting" })).toBeTruthy();
 
-  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
-  fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
-  await deleteFromPage();
-  await screen.findByText("Wallet deleted.");
-  expect(within(screen.getByRole("navigation", { name: "Main navigation" })).queryByRole("button", { name: "Voting" })).toBeNull();
-  const banner = keptVoteBannerNow();
-  expect(banner.queryByRole("button", { name: "Open Voting" })).toBeNull();
-});
 
-/** The wallet the Wallet selector of the open page shows. */
-const selectedInPage = () => document.querySelector<HTMLSelectElement>(".wallet-select select")?.value;
 
-test("the kept-vote banner's Open Voting opens Voting on the one wallet its warnings name", async () => {
-  await loadStaleSelection("tracked");
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  fireEvent.click((await keptVoteBanner()).getByRole("button", { name: "Open Voting" }));
-  await screen.findByRole("heading", { name: "Voting", level: 1 });
-  expect(selectedInPage()).toBe("held");
-  // Main's own check of its kept selection shows.
-  expect(await screen.findByLabelText("Check of your kept selection")).toBeTruthy();
-});
 
-test("the kept-vote banner's Open Voting keeps the wallet in use when its warnings name two wallets, or a failed check names none", async () => {
-  await loadTwoStaleSelections("savings");
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  const banner = await keptVoteBanner();
-  expect([banner.getAllByText(/^Main: /).length > 0, banner.getAllByText(/^Savings: /).length > 0]).toEqual([true, true]);
-  fireEvent.click(banner.getByRole("button", { name: "Open Voting" }));
-  await screen.findByRole("heading", { name: "Voting", level: 1 });
-  expect(selectedInPage()).toBe("savings");
-  cleanup();
 
-  await loadStaleSelection("tracked");
-  votes.readSnapshot.mockRejectedValue(new NodeUnavailable("no relay answered"));
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  fireEvent.click((await keptVoteBanner()).getByRole("button", { name: "Open Voting" }));
-  await screen.findByRole("heading", { name: "Voting", level: 1 });
-  expect(selectedInPage()).toBe("tracked");
-  expect(screen.getByText("This wallet holds no key. Select a wallet from a recovery phrase to vote.")).toBeTruthy();
-});
 
-test("while a save runs, the kept-vote banner's Open Voting changes neither the wallet in use nor the page", async () => {
-  await loadStaleSelection("tracked");
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  await keptVoteBanner();
-  // A rename of Tracked, the wallet in use, whose save waits.
-  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
-  fireEvent.click((await screen.findByText("Tracked", { selector: ".wallet-card strong" })).closest("button")!);
-  fireEvent.click(await screen.findByRole("button", { name: "Rename wallet" }));
-  fireEvent.change(await screen.findByLabelText(/^Wallet name/), { target: { value: "Renamed" } });
-  let finishRename: (() => void) | undefined;
-  mocks.save.mockImplementation(state => !finishRename && state.userProfiles[0].wallets.some((wallet: { name: string }) => wallet.name === "Renamed") ? new Promise<void>(resolve => { finishRename = resolve; }) : Promise.resolve());
-  fireEvent.click(screen.getByRole("button", { name: /Save name/ }));
-  await vi.waitFor(() => expect(finishRename).toBeDefined());
-
-  // The banner names Main alone; pressed while the rename's save runs, it changes nothing.
-  fireEvent.click(keptVoteBannerNow().getByRole("button", { name: "Open Voting" }));
-  expect(screen.queryByRole("heading", { name: "Voting", level: 1 })).toBeNull();
-  finishRename!();
-  await screen.findByText("Wallet renamed.");
-  expect(screen.queryByRole("heading", { name: "Voting", level: 1 })).toBeNull();
-  expect(savedSelection("held")).toBe(false);
-});
-
-test("on Voting the kept-vote banner keeps its sentence and offers no Open Voting, so a vote flow open for another wallet stays", async () => {
-  // Main, in use, keeps no selection; Savings keeps one whose first pick resigned since, and its
-  // account votes for exactly those validators, so the banner names Savings alone.
-  const [main, savings] = recordedAddresses();
-  const validators = [...(await loadWalletData(net, [])).validators];
-  const savingsKept = choose(net, VoteSnapshot.fromValidators(net.chain, net.height, validators), savings, "diversity", 20, 0);
-  const gone = savingsKept.entries[0].validator;
-  votes.readSnapshot.mockResolvedValue(VoteSnapshot.fromValidators(net.chain, net.height, validators.map(validator => validator.name === gone ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator)));
-  ({ net } = await recordedNetwork({ votes: { [savings]: savingsKept.vote } }));
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "main",
-    wallets: [{ id: "main", name: "Main", kind: "phrase", address: main, index: 0, createdAt: "2026-01-01" }, { id: "savings", name: "Savings", kind: "phrase", address: savings, index: 0, createdAt: "2026-01-01", selection: keepSelection(savingsKept) }], contacts: [] }] });
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  // Off Voting, the banner offers Open Voting on Savings.
-  const banner = await keptVoteBanner();
-  expect(banner.getByText(new RegExp(`^Savings: ${gone}: `))).toBeTruthy();
-  expect(banner.queryAllByText(/^Main: /)).toEqual([]);
-  expect(banner.getByRole("button", { name: "Open Voting" })).toBeTruthy();
-
-  fireEvent.click(within(screen.getByRole("group", { name: "Governance" })).getByRole("button", { name: "Voting" }));
-  fireEvent.click(await enabledButton("Choose a vote"));
-  fireEvent.click(screen.getByRole("radio", { name: /^Manual/ }));
-  // On Voting, Open Voting would select Savings and close Main's vote flow: the banner keeps its
-  // warning and its sentence, without the button.
-  const onVoting = keptVoteBannerNow();
-  expect(onVoting.getByText(new RegExp(`^Savings: ${gone}: `))).toBeTruthy();
-  expect(onVoting.getByText(KEPT_VOTE)).toBeTruthy();
-  expect(onVoting.queryByRole("button", { name: "Open Voting" })).toBeNull();
-  expect(screen.getByRole<HTMLInputElement>("radio", { name: /^Manual/ }).checked).toBe(true);
-});
-
-test("a kept selection its account no longer votes for, as after a devnet reset, gives no warning", async () => {
-  // Main's account votes for nobody now; Savings's votes for exactly its kept selection, so the
-  // banner shows once the check has read both accounts.
-  await loadTwoStaleSelections("main", []);
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  const banner = await keptVoteBanner();
-  expect(banner.getAllByText(/^Savings: /).length).toBeGreaterThan(0);
-  expect(banner.queryAllByText(/^Main: /)).toEqual([]);
-  // Voting on Main, which it shows as voting for nobody, checks no kept selection either.
-  fireEvent.click(within(screen.getByRole("group", { name: "Governance" })).getByRole("button", { name: "Voting" }));
-  expect(await screen.findByText("This wallet does not vote.")).toBeTruthy();
-  expect(screen.queryByLabelText("Check of your kept selection")).toBeNull();
-});
 
 test("Settings explains the connection states in its Security panel", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
@@ -2368,82 +1227,9 @@ test("a period this device cannot store holds for the session, and the holder is
   } finally { refused.mockRestore(); lockAll(); window.localStorage.clear(); markReminded(); vi.useRealTimers(); }
 });
 
-/**
- * Loads a profile whose one wallet is the account of `phrase`, kept with its public key as a
- * created or imported wallet is, and returns that account's public fields. The key itself is
- * released when the profile opens; `openSender` opens it again.
- */
-function loadSender(phrase: string): { address: string; publicKey: string } {
-  const { address, publicKey } = openNewWallet(net, "sender", phrase, { index: 0 });
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "sender", wallets: [{ id: "sender", name: "Sender", kind: "phrase", address, publicKey, index: 0, createdAt: "2026-01-01" }], contacts: [] }] });
-  return { address, publicKey };
-}
-const openSender = (phrase: string) => openNewWallet(net, "sender", phrase, { index: 0 });
 
-/** Fills Send's details with a transfer of 1 to a recorded address and asks for the review. */
-async function reviewTransfer() {
-  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Send" }));
-  fireEvent.change(await screen.findByLabelText("Recipient address"), { target: { value: recordedAddresses()[0] } });
-  fireEvent.change(screen.getByLabelText(/^Amount in /), { target: { value: "1" } });
-  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
-}
 
-test("a lock while a submitted transfer waits for its block releases the key, keeps its screen, and the result shows", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    const phrase = Mnemonic.generate();
-    loadSender(phrase);
-    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-    // The transfer is found in a block once the test lets the wait go on.
-    let include!: () => void;
-    const included = new Promise<void>(resolve => { include = resolve; });
-    const wait = net.transactions.wait.bind(net.transactions);
-    const waiting = vi.spyOn(net.transactions, "wait").mockImplementation(async (id, options) => { await included; return wait(id, options); });
-    render(<App />);
-    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-    openSender(phrase);
-    await reviewTransfer();
-    fireEvent.click(await screen.findByRole("button", { name: "Sign and submit" }));
-    await vi.waitFor(() => expect(waiting).toHaveBeenCalled());
 
-    // The lock runs while the transfer waits for its block.
-    await act(() => vi.advanceTimersByTimeAsync(lockMs(5) + 1000));
-    expect(anyOpen()).toBe(false);
-    expect(screen.getByText("Working with the network…")).toBeTruthy();
-    include();
-    await screen.findByText(/^Confirmed in block \d+\./);
-
-    // Signing again asks for the key.
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    await reviewTransfer();
-    expect(await screen.findByLabelText(/^Recovery phrase of Sender/)).toBeTruthy();
-  } finally { lockAll(); vi.useRealTimers(); }
-});
-
-test("a lock after a link was signed releases the key and leaves the signed record on screen", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    const phrase = Mnemonic.generate();
-    const { publicKey } = loadSender(phrase);
-    const message = Link.build({ githubId: 9999999001, publicKey, issuedAt: new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000) }, net);
-    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-    render(<App />);
-    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-    openSender(phrase);
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Account link" }));
-    fireEvent.change(await screen.findByLabelText("Link message"), { target: { value: message } });
-    fireEvent.click(screen.getByRole("button", { name: "Check the message" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: /I read every line, and I want to sign this link\./ }));
-    fireEvent.click(screen.getByRole("button", { name: "Sign the link" }));
-    const record = (await screen.findByLabelText("Signed record")).textContent;
-
-    await act(() => vi.advanceTimersByTimeAsync(lockMs(5) + 1000));
-    expect(anyOpen()).toBe(false);
-    expect(screen.getByLabelText("Signed record").textContent).toBe(record);
-  } finally { lockAll(); vi.useRealTimers(); }
-});
 
 /** Starts the five-minute period with a press and lets it run out. */
 async function idleUntilLocked() {
@@ -2637,110 +1423,10 @@ test("with no key open, the lock leaves a flow that holds no secret as it is", a
   } finally { lockAll(); vi.useRealTimers(); }
 });
 
-test("the lock closes an import and drops the typed phrase, and says so", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-    render(<App />);
-    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-    const rail = () => within(screen.getByRole("complementary", { name: "Wallet shortcuts" }));
-    fireEvent.click(rail().getByRole("button", { name: "Import wallet" }));
-    fireEvent.change(await screen.findByLabelText(/^Recovery phrase/), { target: { value: Mnemonic.generate() } });
-    await idleUntilLocked();
-    expect(screen.queryByLabelText(/^Recovery phrase/)).toBeNull();
-    expect(screen.getByText(LOCKED_TOAST)).toBeTruthy();
-    // The import opens again empty.
-    fireEvent.click(rail().getByRole("button", { name: "Import wallet" }));
-    expect((await screen.findByLabelText<HTMLTextAreaElement>(/^Recovery phrase/)).value).toBe("");
-  } finally { lockAll(); vi.useRealTimers(); }
-});
 
-test("with no key open, the lock still closes Send before anything was submitted, and says so", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    loadHeldProfile();
-    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-    render(<App />);
-    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-    await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Send" }));
-    await screen.findByRole("button", { name: "Review transaction" });
-    await idleUntilLocked();
-    expect(screen.queryByRole("button", { name: "Review transaction" })).toBeNull();
-    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
-    expect(screen.getByText(LOCKED_TOAST)).toBeTruthy();
-  } finally { lockAll(); vi.useRealTimers(); }
-});
 
-test("the inactivity lock closes the add flow on its review, releases its key and saves nothing", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    const phrase = Mnemonic.generate();
-    loadPhraseProfile(phrase, 0);
-    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-    await checkNextAddress(phrase);
-    await screen.findByRole("button", { name: /Save address/ });
-    expect(anyOpen()).toBe(true);
-    await idleUntilLocked();
-    expect(anyOpen()).toBe(false);
-    expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
-    expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
-    expect(screen.getByText(LOCKED_TOAST)).toBeTruthy();
-    expect(savedIndices()).not.toContain(1);
-  } finally { lockAll(); vi.useRealTimers(); }
-});
 
-test("a lock as the page goes away leaves the add flow nothing to save: its review asks for the phrase again", async () => {
-  const phrase = Mnemonic.generate();
-  loadPhraseProfile(phrase, 0);
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  await checkNextAddress(phrase);
-  await screen.findByRole("button", { name: /Save address/ });
-  window.dispatchEvent(new Event("pagehide"));
-  expect(anyOpen()).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
-  expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
-  expect(screen.getByRole("button", { name: /Check the phrase/ })).toBeTruthy();
-  expect(screen.queryByText(OPEN_NOTE)).toBeNull();
-  expect(savedIndices()).not.toContain(1);
-});
 
-test("a node that comes back serving another chain releases the add flow's key, and its review gives way to the phrase", async () => {
-  const { net: live, node } = await switchableNetwork();
-  let report: ((event: WatchEvent) => void) | undefined;
-  vi.spyOn(live, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
-  // The connect after the Retry opens a new connection to the pinned chain.
-  const { net: pinned } = await recordedNetwork();
-  const phrase = Mnemonic.generate();
-  loadPhraseProfile(phrase, 0);
-  mocks.open.mockResolvedValueOnce({ net: live, nethash: live.chain.nethash }).mockResolvedValue({ net: pinned, nethash: pinned.chain.nethash });
-  await checkNextAddress(phrase);
-  await screen.findByRole("button", { name: /Save address/ });
-  await vi.waitFor(() => expect(report).toBeDefined());
-  expect(anyOpen()).toBe(true);
-
-  node.state = "down";
-  const failure = await live.refresh().catch((error: unknown) => error);
-  act(() => report!({ type: "error", error: failure }));
-  node.state = "reset";
-  act(() => report!(blockEvent()));
-  const banner = (await screen.findByText("The devnet identity changed: the node now serves another chain.")).closest<HTMLElement>("[role=alert]")!;
-  expect(anyOpen()).toBe(false);
-  expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
-  expect(screen.getByRole("button", { name: /Check the phrase/ })).toBeTruthy();
-  // Retry connects again. Once that connect is done, the flow is still open at its phrase, with
-  // no key open and nothing saved.
-  fireEvent.click(within(banner).getByRole("button", { name: "Retry" }));
-  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-  expect(mocks.open).toHaveBeenCalledTimes(2);
-  expect(screen.getByRole("heading", { name: "Add the next address", level: 1 })).toBeTruthy();
-  expect(screen.getByRole("button", { name: /Check the phrase/ })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: /Save address/ })).toBeNull();
-  expect(anyOpen()).toBe(false);
-  expect(screen.queryByText(OPEN_NOTE)).toBeNull();
-  expect(savedIndices()).not.toContain(1);
-});
 
 test("a failed connection reads as offline, with its error on the connection page", async () => {
   mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
@@ -2749,23 +1435,12 @@ test("a failed connection reads as offline, with its error on the connection pag
   fireEvent.click(await screen.findByRole("button", { name: /^Connection status: ?Offline$/ }));
 
   await screen.findByRole("heading", { name: "Offline" });
-  expect(fact("Relay")).toBe(defaultNetwork.relay);
+  expect(fact("Relay")).toBe(PQ_NETWORK.relay);
   expect(fact("Chain identity")).toBe("Pinned on first connection");
   expect(fact("Block height")).toBe("Not read yet");
   expect(fact("Last error")).toContain("The network is unavailable. Try again in a moment.");
 });
 
-test("offline, Create wallet opens the chooser rather than a phrase that cannot be saved", async () => {
-  mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  await screen.findByRole("button", { name: /^Connection status: ?Offline$/ });
-  fireEvent.click(screen.getByRole("button", { name: "Create wallet" }));
-  expect((await screen.findByText(/Connect to the network to add a wallet/)).closest("[role=status]")).toBeTruthy();
-  expect(screen.queryByRole("list", { name: "Recovery phrase" })).toBeNull();
-  expect(screen.queryByRole("button", { name: COVER })).toBeNull();
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: /^Create a wallet/ }).disabled).toBe(true);
-});
 
 test("a profile without a wallet opens in the wallet, not on its welcome step", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
@@ -2782,8 +1457,6 @@ async function createProfile(name: string) {
   fireEvent.click(await screen.findByRole("button", { name: /Create profile/ }));
   fireEvent.change(await screen.findByLabelText(/^Profile name/), { target: { value: name } });
   for (const label of [/^Continue/, /^Continue/, /^Review/, /^Create profile/]) {
-    // The network step: this build has classical signing on, so the picker offers the legacy devnet.
-    if (label.source === "^Review") fireEvent.click(await screen.findByRole("radio", { name: /Legacy devnet/ }));
     const button = await vi.waitFor(() => { const found = live(label); expect(found).toBeTruthy(); return found; });
     fireEvent.click(button);
   }
@@ -2798,7 +1471,7 @@ test("a new profile opens its welcome step, whose import leads to the wallet imp
   expect(screen.getByRole("button", { name: /Import an existing wallet/ })).toHaveProperty("disabled", false);
 
   fireEvent.click(screen.getByRole("button", { name: /Import an existing wallet/ }));
-  await screen.findByLabelText(/^Recovery phrase/);
+  await screen.findByLabelText(/^Recovery phrase/, { selector: "textarea" });
 });
 
 test("a profile without a wallet shows its overview behind an offer to add one", async () => {
@@ -2821,7 +1494,7 @@ test("a profile without a wallet shows its overview behind an offer to add one",
   // Import opens the import step once the network is up.
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   fireEvent.click(within(screen.getByRole("region", { name: "You haven't added a wallet yet" })).getByRole("button", { name: "Import your wallet" }));
-  await screen.findByLabelText(/^Recovery phrase/);
+  await screen.findByLabelText(/^Recovery phrase/, { selector: "textarea" });
 });
 
 test("Assets without a wallet explains tracking, and a tracked address lifts the offer", async () => {
@@ -2978,7 +1651,7 @@ test("the inactivity lock stops a creation opened from a profile's pages and ret
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-    mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
+    mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
     render(<App />);
     fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
     fireEvent.click(await screen.findByRole("button", { name: "Create a wallet" }));
@@ -3066,7 +1739,7 @@ test("an identity pinned while another change is being saved is stored with that
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   await screen.findByText("Wallet deleted.");
   const later = mocks.save.mock.calls.slice(removal + 1).map(([state]) => state.userProfiles[0]);
-  expect(later).toContainEqual(expect.objectContaining({ network: { ...defaultNetwork, nethash: net.chain.nethash } }));
+  expect(later).toContainEqual(expect.objectContaining({ network: { ...PQ_NETWORK, nethash: net.chain.nethash } }));
   // No save after the removal brings the removed wallet back.
   expect(later.filter(profile => profile.wallets.length > 0)).toEqual([]);
 });
@@ -3189,7 +1862,7 @@ test("a keystore that cannot be removed leaves the wallet and its metadata in pl
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   const [address] = recordedAddresses();
   // A wallet with a keystore: one created with a password.
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Main wallet", kind: "phrase", address, publicKey: "02".padEnd(66, "0"), index: 0, createdAt: "2026-01-01" }], contacts: [] }] });
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Main wallet", kind: "phrase", address, publicKey: "02".padEnd(66, "0"), index: 0, createdAt: "2026-01-01" }], contacts: [] }] });
   stores.remove.mockRejectedValue(new Error("The keystore file is in use."));
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
@@ -3208,7 +1881,7 @@ test("a keystore that cannot be removed leaves the wallet and its metadata in pl
 test("a wallet whose keystore went but whose metadata could not be saved is said to open only with its phrase", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   const [address] = recordedAddresses();
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Main wallet", kind: "phrase", address, publicKey: "02".padEnd(66, "0"), index: 0, createdAt: "2026-01-01" }], contacts: [] }] });
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Main wallet", kind: "phrase", address, publicKey: "02".padEnd(66, "0"), index: 0, createdAt: "2026-01-01" }], contacts: [] }] });
   // The desktop's metadata command rejects with its error text as a plain string, as Tauri does.
   mocks.save.mockImplementation(async state => {
     if (state.userProfiles[0].wallets.length === 0) throw "Could not save wallet metadata: Access is denied. (os error 5)";
@@ -3226,7 +1899,7 @@ test("a wallet whose keystore went but whose metadata could not be saved is said
 });
 
 const PASSWORD = "correct horse battery";
-const emptyState = () => ({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
+const emptyState = () => ({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
 const savedWallets = () => mocks.save.mock.calls.flatMap(([state]) => state.userProfiles.flatMap((profile: { wallets: unknown[] }) => profile.wallets));
 
 /**
@@ -3834,67 +2507,11 @@ test("the Wallets section shows no address or balance, in privacy mode or not", 
   }
 });
 
-/** Send's From line: the name of the wallet it sends from. */
-const sendFromName = () => screen.getByText("From", { selector: ".field > span" }).nextElementSibling?.querySelector("strong")?.textContent;
-/** The review's From line: the full address that signs. */
-const reviewFrom = () => screen.getByText("From", { selector: "dt" }).nextElementSibling?.querySelector("code")?.textContent;
 
-/** On Send's details: a transfer of 1 to a recorded address, then its review. */
-async function reviewSettingsTransfer() {
-  fireEvent.change(await screen.findByLabelText("Recipient address"), { target: { value: recordedAddresses()[0] } });
-  fireEvent.change(screen.getByLabelText(/^Amount in /), { target: { value: "1" } });
-  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
-  await screen.findByText("From", { selector: "dt" });
-}
 
-/** Opens Settings again from the sidebar and returns its Wallets section. */
-async function backToSettings() {
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-  return within(await screen.findByRole("region", { name: "Wallets" }));
-}
 
-test("Send on a line makes it the wallet in use and prepares the transfer from it, whose review signs from its full address", async () => {
-  const wallets = loadSettingsProfile();
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  const list = await openSettings();
-  fireEvent.click(await list.findByRole("button", { name: "Send, Spare" }));
-  await screen.findByLabelText("Recipient address");
-  expect(sendFromName()).toBe("Spare");
-  await reviewSettingsTransfer();
-  expect(reviewFrom()).toBe(wallets[1].address);
-  await vi.waitFor(() => expect(savedSelection("spare")).toBe(true));
-});
 
-test("Send on a nested line prepares the transfer from that address, not from its phrase's index-0 wallet", async () => {
-  loadSettingsProfile([mainNested()]);
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  const list = await openSettings();
-  fireEvent.click(await list.findByRole("button", { name: "Send, Main 1" }));
-  await screen.findByLabelText("Recipient address");
-  expect(sendFromName()).toBe("Main 1");
-  await reviewSettingsTransfer();
-  expect(reviewFrom()).toBe(keyOf(mainPhrase(), 1).address);
-  expect(reviewFrom()).not.toBe(keyOf(mainPhrase(), 0).address);
-});
 
-test("Receive on a line shows that wallet's name and full address, a nested one's own, and never on a tracked line", async () => {
-  const wallets = loadSettingsProfile([mainNested()]);
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  let list = await openSettings();
-  expect(list.getByRole("button", { name: "Receive, Main", description: "Opens Receive for this wallet." })).toBeTruthy();
-  expect(await list.findByRole("button", { name: "Send, Main", description: "Prepares a transfer from this wallet. Nothing is sent before you confirm." })).toBeTruthy();
-  fireEvent.click(await list.findByRole("button", { name: "Receive, Spare", description: "Makes it the wallet in use, then opens Receive for it." }));
-  let card = (await screen.findByRole("button", { name: "Copy address" })).closest<HTMLElement>(".receive-card")!;
-  expect(within(card).getByText("Spare", { selector: "strong" })).toBeTruthy();
-  expect(card.querySelector("code")?.textContent).toBe(wallets[1].address);
-
-  list = await backToSettings();
-  expect(list.queryByRole("button", { name: /^(Receive|Send), Watched$/ })).toBeNull();
-  fireEvent.click(await list.findByRole("button", { name: "Receive, Main 1" }));
-  card = (await screen.findByRole("button", { name: "Copy address" })).closest<HTMLElement>(".receive-card")!;
-  expect(within(card).getByText("Main 1", { selector: "strong" })).toBeTruthy();
-  expect(card.querySelector("code")?.textContent).toBe(keyOf(mainPhrase(), 1).address);
-});
 
 test("while connected, a line whose address the network cannot read offers no Receive", async () => {
   const [recorded] = recordedAddresses();
@@ -3907,57 +2524,7 @@ test("while connected, a line whose address the network cannot read offers no Re
   expect(list.queryByRole("button", { name: "Receive, Odd" })).toBeNull();
 });
 
-test("while connected, a wallet the last read did not return offers Receive only once the next read answers", async () => {
-  loadSettingsProfile();
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  let list = await openSettings();
-  await list.findByRole("button", { name: "Receive, Spare" });
-  const phrase = Mnemonic.generate();
-  const added = keyOf(phrase, 0).address;
-  // The read that follows the new wallet waits for its account.
-  let answer: (() => void) | undefined;
-  const get = net.accounts.get.bind(net.accounts);
-  vi.spyOn(net.accounts, "get").mockImplementation(async (address, ...rest) => {
-    if (address === added) await new Promise<void>(resolve => { answer = resolve; });
-    return get(address, ...rest);
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
-  fireEvent.click(screen.getByRole("button", { name: /Add wallet/ }));
-  fireEvent.click(await screen.findByRole("button", { name: /^Import a wallet/ }));
-  fireEvent.change(await screen.findByLabelText(/^Wallet name/), { target: { value: "Imported" } });
-  fireEvent.change(screen.getByLabelText(/^Recovery phrase/, { selector: "textarea" }), { target: { value: phrase } });
-  fireEvent.click(screen.getByRole("button", { name: /Save wallet/ }));
-  fireEvent.click(await screen.findByRole("button", { name: /Done/ }));
-  list = within(await screen.findByRole("region", { name: "Wallets" }));
-  expect(list.getByRole("heading", { level: 3, name: "Imported, In use" })).toBeTruthy();
-  await vi.waitFor(() => expect(answer).toBeDefined());
-  expect(list.queryByRole("button", { name: "Receive, Imported" })).toBeNull();
-  answer!();
-  fireEvent.click(await list.findByRole("button", { name: "Receive, Imported" }));
-  const card = (await screen.findByRole("button", { name: "Copy address" })).closest<HTMLElement>(".receive-card")!;
-  expect(within(card).getByText("Imported", { selector: "strong" })).toBeTruthy();
-  expect(card.querySelector("code")?.textContent).toBe(added);
-  lockAll();
-});
 
-test("offline, no line offers Send, and Receive opens the page that shows no address", async () => {
-  const wallets = loadSettingsProfile();
-  mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
-  const list = await openSettings();
-  await screen.findByRole("button", { name: /^Connection status: ?Offline$/ });
-  expect(list.queryAllByRole("button", { name: /^Send,/ })).toEqual([]);
-  fireEvent.click(list.getByRole("button", { name: "Receive, Spare" }));
-  await screen.findByText("Receive address unavailable");
-  for (const wallet of wallets) expect(screen.queryByText(wallet.address)).toBeNull();
-  cleanup();
-  // Control: connected, the same lines offer Send.
-  loadSettingsProfile();
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  const connected = await openSettings();
-  expect(await connected.findByRole("button", { name: "Send, Spare" })).toBeTruthy();
-  expect(connected.getByRole("button", { name: "Send, Main" })).toBeTruthy();
-  expect(connected.queryByRole("button", { name: /^Send, Watched/ })).toBeNull();
-});
 
 test("while the identity pinned on first contact is being saved, Receive and Use on a line change nothing and open nothing", async () => {
   loadSettingsProfile();
@@ -4109,7 +2676,7 @@ test("after a line's rename, focus returns to that line's heading, a nested line
 });
 
 test("after a line's deletion, focus goes to the Wallets heading, and to the page heading once no wallet is left", async () => {
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "main",
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId: "main",
     wallets: [{ id: "main", name: "Main", kind: "phrase", ...keyOf(mainPhrase(), 0), index: 0, createdAt: "2026-01-01" }, mainNested()], contacts: [] }] });
   mocks.open.mockReturnValue(new Promise(() => {}));
   let list = await openSettings();

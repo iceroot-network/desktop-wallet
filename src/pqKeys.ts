@@ -1,49 +1,42 @@
 // Post-quantum keys on the desktop: the recovery phrase, the keystore and the open key all live in
-// the native plugin (`tauri-plugin-iceroot`, vendored in vendor/iceroot-sdk), never in this page.
+// the native plugin (`tauri-plugin-iceroot`, vendored in vendor/iceroot-sdk), never in this page, and the
+// plugin, not this page, decides the rules of a keystore.
 //
 // What crosses the bridge, both ways:
-// - To native: a typed phrase or password, once per call, as an array of UTF-8 bytes that the plugin
-//   overwrites with zeros when the command ends (and this module overwrites its own copy); the
-//   keystore text; a profile (public settings); an address index.
-// - From native: a handle (a number), an address, a public key, the keystore text, and, only for the
-//   two screens that show it, the words of a recovery phrase (`newPhrase`, `showPhrase`).
+// - To native: a typed password, once per call, as an array of UTF-8 bytes that the plugin overwrites with
+//   zeros when the command ends (and this module overwrites its own copy); for an import, the phrase the
+//   holder typed; the keystore text; the id of the profile the wallet is saved under (the plugin resolves
+//   its relay, indexer and chain pin from what the app saved: this page names none); an address index.
+// - From native: a handle (a number), an address, a public key, the keystore text, and the words of a
+//   recovery phrase in exactly two cases: the words of a phrase the plugin made, once, to be written down
+//   (`newPhrase`), and a saved wallet's words behind its password and address (`showPhrase`).
 // No key, seed or password is returned, stored, logged or put in an error. The page cannot ask for one.
+// Residual risk, by design on a desktop without a native dialog: the typed password, a typed import phrase and
+// the words shown on the two phrase screens are in the webview while they are used.
 //
-// Every account is post-quantum (ML-DSA-65); there is no other kind here. A new keystore is the SDK's
-// keystore version 1 (Argon2id, XChaCha20-Poly1305, payload = the phrase's entropy) written with the
-// desktop preset. A keystore for another wallet is the same keystore at the web preset (`exportKeystore`).
+// Every account is post-quantum (ML-DSA-65); there is no other kind here. The rules of the keystore are the
+// plugin's: SDK keystore version 1 (Argon2id, XChaCha20-Poly1305, payload = the phrase's entropy) at the
+// desktop preset; a password of at least 12 characters; only keystores written with one of the three presets
+// are opened, under a 256 MiB ceiling; a keystore never moves to weaker parameters; and a keystore the plugin
+// writes is opened once more to the same address before it is handed over. A keystore for another wallet is
+// the same keystore at the web preset (`exportKeystore`).
 //
-// The session map holds one open key per wallet id. It is emptied by `lockAll` of keys.ts (the holder's
-// lock, the inactivity lock, a profile switch, a deletion): this module subscribes to it. The plugin also
-// drops every key when the page reloads and when the window closes.
+// The session map holds one open key per wallet id. `lockAll` of keys.ts (the holder's lock, the inactivity
+// lock, a profile switch, a deletion) empties it and calls the plugin's native lock, which wipes every key,
+// draft and signed transaction before it answers and drops what a command still running makes afterwards.
+// A lock the plugin did not confirm is not forgotten: nothing signs or unlocks until one has (`lockSettled`).
+// The plugin also drops every key when the page reloads and when the window closes.
 //
 // Behind `VITE_PQ_SIGNING=1` (signing.ts): nothing here is reached by a screen in a build without it.
 //
 // Desktop only: these are the plugin's commands. Outside Tauri the calls refuse.
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { MIN_PASSWORD_CHARS, subscribeLocks } from "./keys";
-import type { NetworkSetting } from "./network";
+import { MIN_PASSWORD_CHARS, registerOpenCheck, subscribeLocks } from "./keys";
 import { sentenceFor, type Details, type Phase } from "./pqSentences";
 
 /** The keystore format's cap on a password, in bytes of UTF-8 (`MAX_PASSWORD_BYTES` of the keystore crate). */
 const MAX_PASSWORD_BYTES = 1024;
-
-/** Keystore parameters, as the plugin takes them. */
-export type KeystoreParams = { readonly memoryKib: number; readonly iterations: number; readonly parallelism: number };
-
-/**
- * The presets of the keystore crate (`Preset`): desktop 256 MiB x 3 x 4, mobile 128 MiB x 3 x 4, web
- * 64 MiB x 4 x 4. A keystore is opened only when its header holds exactly one of these.
- */
-export const KEYSTORE_PRESETS = {
-  desktop: { memoryKib: 262_144, iterations: 3, parallelism: 4 },
-  mobile: { memoryKib: 131_072, iterations: 3, parallelism: 4 },
-  web: { memoryKib: 65_536, iterations: 4, parallelism: 4 }
-} as const satisfies Record<string, KeystoreParams>;
-
-/** The most memory an accepted keystore asks for, passed to the plugin as its ceiling. */
-const MAX_MEMORY_KIB = Math.max(...Object.values(KEYSTORE_PRESETS).map(params => params.memoryKib));
 
 /** An open key as the page sees it: a handle, the address and the public key. */
 export type PqKey = { readonly handle: number; readonly address: string; readonly publicKey: string };
@@ -69,7 +62,13 @@ const SENTENCES: Readonly<Record<string, string>> = {
   InvalidPassword: "This password cannot be used.",
   InvalidPhrase: "This is not a valid recovery phrase.",
   KeyReleased: "The wallet is locked. Enter its password again.",
-  ParamsOutOfRange: "This keystore asks for more than this wallet allows, so it was not opened."
+  ParamsOutOfRange: "This keystore was not written with this wallet's settings, so it was not opened.",
+  WrongWallet: "This keystore belongs to another wallet.",
+  AlreadyShown: "The words of this phrase were shown once and are not shown again.",
+  ChainNotPinned: "This network's chain is not confirmed yet. Confirm the network first.",
+  InvalidProfile: "This wallet's network settings could not be read.",
+  WrongToken: "This node does not use ROOT with 18 decimals, so nothing was read from it.",
+  LockFailed: "The wallet could not confirm that its keys were wiped. Close and reopen the app before signing."
 };
 
 /** Turns a rejection of the bridge into a `PqError`: the plugin's `{ code, message }` object, or text. */
@@ -126,21 +125,22 @@ export function passwordProblem(password: string): string | null {
   return tooLong ? `Use a shorter password: at most ${MAX_PASSWORD_BYTES} bytes.` : null;
 }
 
-/** The profile (JSON) the plugin builds keys under: the network's address and chain, no secret. */
-export function pqProfileJson(setting: NetworkSetting): string {
-  if (setting.kind === "devnet") throw new PqError("InvalidProfile", "The older devnet has no post-quantum keys.");
-  return JSON.stringify({
-    id: "wallet",
-    backend: "iceroot",
-    api: { relays: [setting.relay], ...(setting.indexer === undefined ? {} : { indexer: setting.indexer }) },
-    chain: { ...(setting.chainId === undefined ? {} : { chainId: setting.chainId }), ...(setting.nethash === undefined ? {} : { genesisHash: setting.nethash }) },
-    keyScheme: "slip10-mldsa65"
-  });
+/** A new phrase the plugin made and holds: its number, and its words to be written down. */
+export type NewPhrase = { readonly phrase: number; readonly words: string };
+
+/**
+ * A new 24-word recovery phrase, made and held natively. The words come once, to be shown and written down;
+ * the phrase is sealed by its number (`sealNew`), so it never goes back to native from this page.
+ */
+export async function newPhrase(): Promise<NewPhrase> {
+  const phrase = await command<number>("wallet_phrase_new");
+  try { return { phrase, words: revealed(await command<number[]>("wallet_phrase_words", { phrase })) }; }
+  catch (reason) { await discardPhrase(phrase); throw reason; }
 }
 
-/** A new 24-word recovery phrase, made natively, to be shown once and written down. */
-export async function newPhrase(): Promise<string> {
-  return command<string>("phrase_generate");
+/** Drops a new phrase that will not be sealed. */
+export async function discardPhrase(phrase: number): Promise<void> {
+  try { await command("wallet_phrase_discard", { phrase }); } catch { /* a phrase that is gone is dropped */ }
 }
 
 /** Why `text` cannot be a recovery phrase, or null when it can. The check runs natively. */
@@ -157,70 +157,38 @@ export async function phraseProblem(text: string): Promise<string | null> {
   }
 }
 
-// ---- keystores ----------------------------------------------------------------------------------
-
-type Header = KeystoreParams & { readonly payloadKind: string };
-
-/** The bytes (hex) of a keystore's text form, which the plugin's commands take. */
-const toHex = (keystore: string) => command<string>("keystore_dearmor", { text: keystore });
-/** The text form (`irks:`) of a keystore's bytes (hex), which is what the wallet stores. */
-const toText = (hex: string) => command<string>("keystore_armor", { keystore: hex });
+/** The public fields of a wallet that was sealed, and its keystore text. */
+export type Sealed = { readonly address: string; readonly publicKey: string; readonly keystore: string };
 
 /**
- * Refuses a keystore this wallet did not write, before any key derivation: its header is readable and
- * can be edited on disk (an edit fails the authentication anyway, but only after the work). Accepted:
- * the phrase's entropy under exactly one of the presets.
+ * Seals a phrase the plugin made (create) under `password` for a new wallet at index 0. The plugin writes the
+ * keystore at the desktop preset, opens it once more and hands it over only when it gives the phrase's own
+ * address; the phrase is spent. No key stays open. The password rule is the plugin's; this page's check is
+ * only to say so before the work.
  */
-async function checkedHeader(hex: string): Promise<KeystoreParams> {
-  const header = JSON.parse(await command<string>("keystore_inspect", { keystore: hex })) as Header;
-  const known = Object.values(KEYSTORE_PRESETS).some(params => params.memoryKib === header.memoryKib && params.iterations === header.iterations && params.parallelism === header.parallelism);
-  if (header.payloadKind !== "bip39-entropy" || !known) throw new PqError("ParamsOutOfRange", "This keystore was not written with this wallet's settings, so it was not opened.");
-  return { memoryKib: header.memoryKib, iterations: header.iterations, parallelism: header.parallelism };
-}
-
-/** Whether `params` should move to the desktop preset: less memory, or the same memory and fewer passes. */
-export function weakerThanDesktop(params: KeystoreParams): boolean {
-  const desktop = KEYSTORE_PRESETS.desktop;
-  return params.memoryKib < desktop.memoryKib || (params.memoryKib === desktop.memoryKib && params.iterations < desktop.iterations);
-}
-
-const paramsJson = (params: KeystoreParams) => JSON.stringify(params);
-
-/** The key at `index` of the phrase in `hex`, opened natively (the phrase never reaches the page). */
-async function openKey(profile: string, hex: string, password: string, index: number): Promise<PqKey> {
-  const key = await command<{ key: number; address: string; publicKey: string }>("id_key_unlock", { profile, keystore: hex, password: secret(password), account: 0, index, maxMemoryKib: MAX_MEMORY_KIB });
-  return { handle: key.key, address: key.address, publicKey: key.publicKey };
-}
-
-async function releaseHandle(handle: number): Promise<void> {
-  try { await command("id_key_release", { key: handle }); } catch { /* a handle that is gone is released */ }
-}
-
-/**
- * Seals a checked phrase under `password` for a new wallet at index 0: its public fields and the
- * keystore text, at the desktop preset. This is create (a phrase from `newPhrase` that the holder wrote
- * down) and import (a phrase the holder typed) alike. The keystore is opened once more and must give the
- * phrase's own address before it is returned, since after this the written-down words and the keystore
- * are the only ways in. No key stays open.
- */
-export async function sealWallet(profile: string, phrase: string, password: string): Promise<{ address: string; publicKey: string; keystore: string }> {
+export async function sealNew(profileId: string, phrase: number, password: string): Promise<Sealed> {
   const problem = passwordProblem(password);
   if (problem) throw new PqError("InvalidPassword", problem);
-  const phraseProblemText = await phraseProblem(phrase.trim());
+  return command<Sealed>("wallet_seal_new", { profile: profileId, phrase, password: secret(password) });
+}
+
+/** Seals a phrase the holder typed (import), as `sealNew`. The phrase is wiped natively when the call ends. */
+export async function sealTyped(profileId: string, phrase: string, password: string): Promise<Sealed> {
+  const problem = passwordProblem(password);
+  if (problem) throw new PqError("InvalidPassword", problem);
+  const typed = phrase.trim();
+  const phraseProblemText = await phraseProblem(typed);
   if (phraseProblemText) throw new PqError("InvalidPhrase", phraseProblemText);
-  const derived = await command<{ key: number; address: string; publicKey: string }>("id_key_from_phrase", { profile, phrase: secret(phrase.trim()), account: 0, index: 0 });
-  await releaseHandle(derived.key);
-  const hex = await command<string>("keystore_encrypt", { phrase: secret(phrase.trim()), password: secret(password), params: paramsJson(KEYSTORE_PRESETS.desktop) });
-  const reopened = await openKey(profile, hex, password, 0);
-  await releaseHandle(reopened.handle);
-  if (reopened.address !== derived.address) throw new PqError("WrongPasswordOrCorrupt", "The keystore did not open to the phrase's own address, so nothing was saved.");
-  return { address: derived.address, publicKey: derived.publicKey, keystore: await toText(hex) };
+  return command<Sealed>("wallet_seal_typed", { profile: profileId, phrase: secret(typed), password: secret(password) });
 }
 
 // ---- the session: unlock, lock ------------------------------------------------------------------
 
 const open = new Map<string, PqKey>();
 let locks = 0;
+/** The native lock of the last `lockAllPq`, and whether the plugin failed to confirm it. */
+let nativeLock: Promise<void> = Promise.resolve();
+let lockUnconfirmed = false;
 
 /** The open key of a wallet, or undefined when the holder must enter its password first. */
 export function pqKeyFor(walletId: string): PqKey | undefined {
@@ -232,23 +200,38 @@ export function anyPqOpen(): boolean {
   return open.size > 0;
 }
 
+registerOpenCheck(anyPqOpen);
+
 /**
- * Opens the key of a saved wallet for the session from its keystore and password, refused unless it is the
- * saved address (a wrong index or another wallet's keystore gives a valid key of an address the holder never
- * saw). Replaces the wallet's open key only when the check passes. One Argon2id run, off this thread.
+ * Waits for the plugin's lock, and refuses (`LockFailed`) while it has not confirmed one: a key, a draft or a
+ * signed transaction it still held would be usable. Everything that opens a key, signs or sends calls this.
  */
-export async function unlockWallet(walletId: string, profile: string, keystore: string, password: string, place: PqPlace): Promise<PqKey> {
+export async function lockSettled(): Promise<void> {
+  await nativeLock;
+  if (lockUnconfirmed) throw new PqError("LockFailed", SENTENCES["LockFailed"] ?? "The wallet could not confirm the lock.");
+}
+
+/**
+ * Opens the key of a saved wallet for the session from its keystore and password. The plugin refuses unless
+ * the keystore opens to the saved address at `place.index` (another wallet's keystore, or a wrong index, gives a
+ * valid key of an address the holder never saw), and drops the key itself when a lock ran while it derived.
+ * Replaces the wallet's open key. One Argon2id run, off this thread.
+ */
+export async function unlockWallet(walletId: string, profileId: string, keystore: string, password: string, place: PqPlace): Promise<PqKey> {
+  await lockSettled();
   const before = locks;
-  const hex = await toHex(keystore);
-  await checkedHeader(hex);
-  const key = await openKey(profile, hex, password, place.index);
-  // A lock that ran while the key derived: the key is not kept.
+  const opened = await command<{ key: number; address: string; publicKey: string }>("wallet_unlock", { profile: profileId, keystore, password: secret(password), index: place.index, address: place.address });
+  const key: PqKey = { handle: opened.key, address: opened.address, publicKey: opened.publicKey };
+  // A lock the page ran while the key derived: the plugin dropped it with the lock, this page does not keep it.
   if (locks !== before) { await releaseHandle(key.handle); throw new PqError("KeyReleased", "The wallets locked before the key opened. Nothing was signed."); }
-  if (key.address !== place.address) { await releaseHandle(key.handle); throw new PqError("WrongPasswordOrCorrupt", "This keystore belongs to another wallet."); }
   const previous = open.get(walletId);
   open.set(walletId, key);
   if (previous) await releaseHandle(previous.handle);
   return key;
+}
+
+async function releaseHandle(handle: number): Promise<void> {
+  try { await command("id_key_release", { key: handle }); } catch { /* a handle that is gone is released */ }
 }
 
 /** Releases one wallet's key, if it is open. */
@@ -259,14 +242,25 @@ export async function lockWallet(walletId: string): Promise<void> {
 }
 
 /**
- * Releases every open key. The map is cleared at once, so nothing can use a key while the plugin wipes it;
- * `lockAll` of keys.ts calls this (the holder's lock, the inactivity lock, a switch, a deletion).
+ * The holder's lock, the inactivity lock, a switch or a deletion (`lockAll` of keys.ts calls this): the map
+ * is cleared at once, so nothing can use a key while the plugin wipes it, and the plugin's lock wipes every
+ * key, draft and signed transaction, even one this page lost track of. A failure is retried and, if it stays,
+ * kept: `lockSettled` refuses until a lock is confirmed.
  */
 export function lockAllPq(): void {
-  const keys = [...open.values()];
   open.clear();
   locks += 1;
-  for (const key of keys) void releaseHandle(key.handle);
+  if (!isTauri()) return;
+  const run = async () => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try { await invoke("plugin:iceroot|wallet_lock"); lockUnconfirmed = false; return; }
+      catch { /* the next try */ }
+    }
+    lockUnconfirmed = true;
+  };
+  // A new lock waits for the one before it, so the answer of the last one is the state.
+  lockUnconfirmed = true;
+  nativeLock = nativeLock.then(run, run);
 }
 
 subscribeLocks(lockAllPq);
@@ -274,22 +268,14 @@ subscribeLocks(lockAllPq);
 // ---- backup and export --------------------------------------------------------------------------
 
 /**
- * The words of a saved wallet's recovery phrase, from its keystore and password, to be shown again;
- * refused unless the phrase gives the saved address at `place` (when given). The plugin returns the
- * phrase bytes, which are overwritten here once decoded; the words returned are strings, which cannot be
- * wiped, so the screen drops them as soon as it hides them. No key stays open.
+ * The words of a saved wallet's recovery phrase, from its keystore and password, to be shown again; the plugin
+ * refuses unless the phrase gives the saved address at `place.index`. The plugin returns the phrase bytes, which
+ * are overwritten here once decoded; the words returned are strings, which cannot be wiped, so the screen drops
+ * them as soon as it hides them. No key stays open.
  */
-export async function showPhrase(profile: string, keystore: string, password: string, place?: PqPlace): Promise<readonly string[]> {
-  const hex = await toHex(keystore);
-  await checkedHeader(hex);
-  const bytes = await command<number[]>("keystore_decrypt", { keystore: hex, password: secret(password), maxMemoryKib: MAX_MEMORY_KIB });
-  const phrase = revealed(bytes);
-  if (place) {
-    const proof = await command<{ key: number; address: string }>("id_key_from_phrase", { profile, phrase: secret(phrase), account: 0, index: place.index });
-    await releaseHandle(proof.key);
-    if (proof.address !== place.address) throw new PqError("WrongPasswordOrCorrupt", "This keystore belongs to another wallet.");
-  }
-  return phrase.split(" ");
+export async function showPhrase(profileId: string, keystore: string, password: string, place: PqPlace): Promise<readonly string[]> {
+  const bytes = await command<number[]>("wallet_reveal", { profile: profileId, keystore, password: secret(password), index: place.index, address: place.address });
+  return revealed(bytes).split(" ");
 }
 
 /**
@@ -297,23 +283,15 @@ export async function showPhrase(profile: string, keystore: string, password: st
  * platform's ceiling. Needs the password. The file says which preset it holds (its header).
  */
 export async function exportKeystore(keystore: string, password: string): Promise<string> {
-  const hex = await toHex(keystore);
-  await checkedHeader(hex);
-  const moved = await command<string>("keystore_reencrypt", { keystore: hex, password: secret(password), params: paramsJson(KEYSTORE_PRESETS.web), maxMemoryKib: MAX_MEMORY_KIB });
-  return toText(moved);
+  return command<string>("wallet_export", { keystore, password: secret(password) });
 }
 
 /**
  * Restores a wallet from a keystore file (from this app or another wallet) and its password: the wallet's
  * public fields at index 0, and the keystore moved to the desktop preset when it is weaker (never to less
- * memory). The password opens it once to read the address and, when it moves, once more to write.
+ * memory). The plugin opens a moved keystore again and returns it only when it gives the same address, so the
+ * caller may retire the old file once this returns.
  */
-export async function restoreFromKeystore(profile: string, keystore: string, password: string): Promise<{ address: string; publicKey: string; keystore: string; moved: boolean }> {
-  const hex = await toHex(keystore);
-  const params = await checkedHeader(hex);
-  const key = await openKey(profile, hex, password, 0);
-  await releaseHandle(key.handle);
-  if (!weakerThanDesktop(params)) return { address: key.address, publicKey: key.publicKey, keystore: await toText(hex), moved: false };
-  const moved = await command<string>("keystore_reencrypt", { keystore: hex, password: secret(password), params: paramsJson(KEYSTORE_PRESETS.desktop), maxMemoryKib: MAX_MEMORY_KIB });
-  return { address: key.address, publicKey: key.publicKey, keystore: await toText(moved), moved: true };
+export async function restoreFromKeystore(profileId: string, keystore: string, password: string): Promise<Sealed & { moved: boolean }> {
+  return command<Sealed & { moved: boolean }>("wallet_restore", { profile: profileId, keystore, password: secret(password) });
 }

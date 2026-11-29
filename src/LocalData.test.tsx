@@ -1,17 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Mnemonic, NetworkMismatch, NodeUnavailable, type Network } from "@iceroot-network/sdk";
-import { VoteSnapshot } from "@iceroot-network/sdk/vote";
+import { Mnemonic, NetworkMismatch, type Network } from "@iceroot-network/sdk";
 import App from "./App";
 import { lockMs } from "./autoLock";
 import { DEVICE_SETTINGS } from "./deviceSettings";
 import { accountFor, anyOpen, lockAll, openNewWallet } from "./keys";
-import { defaultNetwork } from "./network";
+import type { NetworkSetting } from "./network";
 import { markReminded } from "./NoWallet";
 import { useOnLock } from "./onLock";
-import { choose, keepSelection } from "./voteModes";
-import { loadWalletData } from "./walletData";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
 
 // The app opens its network with openNetwork and keeps its state with storage.ts; both are
@@ -30,16 +27,19 @@ vi.mock("./keystores", async original => ({ ...await original<typeof import("./k
 const votes = vi.hoisted(() => ({ readSnapshot: vi.fn() }));
 vi.mock("./voteModes", async original => ({ ...await original<typeof import("./voteModes")>(), readSnapshot: votes.readSnapshot }));
 
+// A network of the current API, where the wallet signs with post-quantum keys; the network the app reads is the recorded devnet.
+const PQ_NETWORK: NetworkSetting = { kind: "custom", relay: "http://127.0.0.1:27669/api" };
+
 let net: Network;
 beforeEach(async () => {
-  // These tests sign on the legacy devnet, which only a build with the classical signing flag does.
-  vi.stubEnv("VITE_CLASSICAL_SIGNING", "1");
+  // Post-quantum signing is on, as in the build these tests describe.
+  vi.stubEnv("VITE_PQ_SIGNING", "1");
   // The daily reminder to add a wallet counts as shown, so only its own test sees it.
   markReminded();
   ({ net } = await recordedNetwork());
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   const [address] = recordedAddresses();
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" }], contacts: [] }] });
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" }], contacts: [] }] });
   mocks.save.mockResolvedValue(undefined);
   for (const store of Object.values(stores)) store.mockResolvedValue(undefined);
   stores.load.mockResolvedValue(null);
@@ -164,7 +164,7 @@ test("a profile that opened without a wallet can be reminded again the same day 
   try {
     markReminded();
     mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-    mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
+    mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
     render(<App />);
     fireEvent.click((await screen.findByText("Empty profile")).closest("button")!);
     await vi.advanceTimersByTimeAsync(3000);
@@ -189,7 +189,7 @@ const REFUSE = "Finish or close the open signing or recovery-phrase step first. 
 const NOT_RELEASED = "Some wallet keys could not be released. Restart IceRoot to clear them from memory.";
 
 /** Loads one profile holding `wallets`, the first one in use, and `contacts`, on `network`. */
-function loadWallets(wallets: readonly { readonly id: string; readonly [field: string]: unknown }[], contacts: readonly object[] = [], network: object = defaultNetwork) {
+function loadWallets(wallets: readonly { readonly id: string; readonly [field: string]: unknown }[], contacts: readonly object[] = [], network: object = PQ_NETWORK) {
   mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt, network, currency: "USD", hideBalances: false, selectedWalletId: wallets[0]?.id ?? null, wallets, contacts }] });
 }
 /** Main, a recovery-phrase wallet at index 0 (in use), and Tracked, a tracked address. */
@@ -295,27 +295,22 @@ test("an index-0 wallet whose address another wallet keeps as its first address:
   expect(mocks.save.mock.calls.at(-1)![0].userProfiles[0].wallets).toEqual([expect.objectContaining({ id: "main-1", firstAddress: first.address })]);
 });
 
-/** Loads Main, a phrase wallet with a kept vote selection, and Tracked; the check of that selection fails, so its warning names no wallet. */
-async function loadFailingVoteCheck() {
+/** Loads Main, a phrase wallet, and Tracked. */
+function loadMainAndTracked() {
   const [held, tracked] = recordedAddresses();
-  const validators = [...(await loadWalletData(net, [])).validators];
-  const selection = choose(net, VoteSnapshot.fromValidators(net.chain, net.height, validators), held, "diversity", 20, 0);
-  votes.readSnapshot.mockRejectedValue(new NodeUnavailable("no relay answered"));
-  loadWallets([{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt, selection: keepSelection(selection) }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt }]);
+  loadWallets([{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt }]);
 }
 
-test("while a keystore removal waits the deletion cannot be left: the sidebar and top bar are inert, and navigation, Add wallet, Switch profile and the vote warning do nothing", async () => {
-  await loadFailingVoteCheck();
+test("while a keystore removal waits the deletion cannot be left: the sidebar and top bar are inert, and navigation, Add wallet and Switch profile do nothing", async () => {
+  loadMainAndTracked();
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   const finish = holdKeystoreRemovals();
   await openWalletPage("Tracked");
-  await screen.findByRole("button", { name: "Open Voting" });
   await deleteFromPage();
   await removalStarted();
   expect(document.querySelector("#wallet-navigation")?.hasAttribute("inert")).toBe(true);
   expect(document.querySelector(".topbar")?.hasAttribute("inert")).toBe(true);
   // jsdom does not enforce inert: each control is pressed, and each leaves the deletion on screen.
-  fireEvent.click(screen.getByRole("button", { name: "Open Voting" }));
   fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Overview" }));
   fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
   fireEvent.click(within(document.querySelector<HTMLElement>(".wallet-popover")!).getByRole("button", { name: /Add wallet/ }));
@@ -398,7 +393,7 @@ test("a deleted wallet leaves the read data at once: Overview's picker no longer
 test("a Pin of a new identity pressed while a keystore removal waits is dropped, and the old identity stays pinned", async () => {
   const pinned = "00".repeat(32);
   const [address] = recordedAddresses();
-  loadWallets([{ id: "wallet", name: "Watched", kind: "watch", address, createdAt }], [], { ...defaultNetwork, nethash: pinned });
+  loadWallets([{ id: "wallet", name: "Watched", kind: "watch", address, createdAt }], [], { ...PQ_NETWORK, nethash: pinned });
   mocks.open.mockRejectedValue(new NetworkMismatch(`another network: network hash ${net.chain.nethash}, expected ${pinned}`, { reason: "nethash", expected: pinned, actual: net.chain.nethash }));
   const finish = holdKeystoreRemovals();
   await openWalletPage("Watched");
@@ -533,8 +528,8 @@ test("Delete this wallet with every key released says nothing about a restart", 
 function loadTwoProfiles(wallets: readonly { readonly id: string; readonly [field: string]: unknown }[]) {
   const [, , third] = recordedAddresses();
   mocks.load.mockResolvedValue({ version: 2, theme: "light", userProfiles: [
-    { id: "profile", name: "Test profile", createdAt, network: defaultNetwork, currency: "EUR", hideBalances: false, selectedWalletId: wallets[0]?.id ?? null, wallets, contacts: [{ id: "friend", name: "Friend", address: third, note: "" }] },
-    { id: "other", name: "Other profile", createdAt, network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: "kept", wallets: [{ id: "kept", name: "Kept", kind: "watch", address: third, createdAt }], contacts: [] },
+    { id: "profile", name: "Test profile", createdAt, network: PQ_NETWORK, currency: "EUR", hideBalances: false, selectedWalletId: wallets[0]?.id ?? null, wallets, contacts: [{ id: "friend", name: "Friend", address: third, note: "" }] },
+    { id: "other", name: "Other profile", createdAt, network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId: "kept", wallets: [{ id: "kept", name: "Kept", kind: "watch", address: third, createdAt }], contacts: [] },
   ] });
 }
 /** Main and Spare, recovery-phrase wallets, then Tracked, a tracked address. */
@@ -583,7 +578,7 @@ test("Delete all wallets deletes each wallet of the open profile, one keystore a
   const last = mocks.save.mock.calls.at(-1)![0];
   expect(last.theme).toBe("light");
   expect(last.userProfiles[1]).toEqual(expect.objectContaining({ id: "other", wallets: [expect.objectContaining({ id: "kept" })], selectedWalletId: "kept" }));
-  expect(openProfile(last)).toEqual(expect.objectContaining({ name: "Test profile", currency: "EUR", hideBalances: false, network: defaultNetwork, selectedWalletId: null, wallets: [], contacts: [expect.objectContaining({ id: "friend" })] }));
+  expect(openProfile(last)).toEqual(expect.objectContaining({ name: "Test profile", currency: "EUR", hideBalances: false, network: PQ_NETWORK, selectedWalletId: null, wallets: [], contacts: [expect.objectContaining({ id: "friend" })] }));
   for (const [state] of saves) expect(state.userProfiles[1].wallets).toEqual([expect.objectContaining({ id: "kept" })]);
   // Done returns to Settings, with focus on the Local data panel.
   fireEvent.click(screen.getByRole("button", { name: /Done/ }));

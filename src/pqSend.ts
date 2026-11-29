@@ -13,9 +13,9 @@
 // The page holds only handle numbers, addresses, ids and display text. No key, phrase or password passes
 // through here: the key is the handle `pqKeys.ts` opened.
 
-import { pqCommand, PqError } from "./pqKeys";
-import type { HeartwoodReader } from "./heartwood";
-import { refusalIsFresh } from "./pqSentences";
+import { lockSettled, pqCommand, PqError } from "./pqKeys";
+import { ROOT_TOKEN, type HeartwoodReader } from "./heartwood";
+import { refusalIsAdmission, refusalIsFresh } from "./pqSentences";
 
 /** A link to the profile's relay, held natively: the chain it serves and the pin it was held to. */
 export type PqLink = {
@@ -24,6 +24,8 @@ export type PqLink = {
   readonly chainId: string;
   readonly genesisHash: string;
   readonly hrp: string;
+  /** The token as the SDK defines it; the plugin refused a relay that states another. */
+  readonly token: { readonly symbol: string; readonly decimals: number };
   /** Whether the profile already pinned the chain (when not, the wallet keeps what the link found). */
   readonly pinned: boolean;
 };
@@ -43,12 +45,32 @@ export type TransferPreview = {
   readonly operation: { readonly outputs: readonly { readonly address: string; readonly amount: string }[] };
   readonly network: string;
   readonly chainId: string;
+  readonly genesisHash: string;
 };
+
+/** The chain the holder confirmed and the app saved with the profile: what a preview must name, not the relay's word. */
+export type TrustedChain = { readonly chainId: string; readonly genesisHash: string };
+
+/** The saved pin of a network setting, or null when the holder has not confirmed a chain yet. */
+export function trustedChain(setting: { readonly chainId?: string; readonly nethash?: string }): TrustedChain | null {
+  return setting.chainId !== undefined && setting.nethash !== undefined ? { chainId: setting.chainId, genesisHash: setting.nethash } : null;
+}
 
 /** The transfer's limits: payments in one transaction (the protocol's most) and the memo's bytes. */
 export const TRANSFER_LIMITS = { maxRecipients: 256, maxMemoBytes: 255 } as const;
 
-export const openLink = (profile: string) => pqCommand<PqLink>("id_link_open", { profile });
+/**
+ * Opens the link to the relay of the saved profile `profileId`: the plugin takes the relay, the indexer and the chain
+ * pin from what the app saved, and none of them from this page. Refused unless the relay states ROOT with 18 decimals.
+ */
+export async function openLink(profileId: string): Promise<PqLink> {
+  const link = await pqCommand<PqLink>("id_link_open", { profile: profileId });
+  if (link.token.symbol !== ROOT_TOKEN.symbol || link.token.decimals !== ROOT_TOKEN.decimals) {
+    await closeLink(link.link);
+    throw new PqError("WrongToken", "This node does not use ROOT with 18 decimals, so nothing was read from it.");
+  }
+  return link;
+}
 export async function closeLink(link: number): Promise<void> {
   try { await pqCommand("id_link_close", { link }); } catch { /* a link that is gone is closed */ }
 }
@@ -99,18 +121,22 @@ export function formKey(entries: readonly TransferEntry[], memo: string): string
  * the page's own check of what the native side wrote; the plugin separately checks that the signed bytes read
  * back as the preview.
  */
-export function previewProblem(preview: TransferPreview, outputs: readonly Output[], memo: string, sender: string, network?: { readonly chainId: string }): string | null {
+export function previewProblem(preview: TransferPreview, outputs: readonly Output[], memo: string, sender: string, trusted: TrustedChain | null, link?: { readonly chainId: string; readonly genesisHash: string }): string | null {
   if (preview.kind !== "transfer") return "The preview is not a transfer.";
   if (preview.sender !== sender) return "The preview is from another account than this wallet's.";
   const shown = preview.operation.outputs;
   if (shown.length !== outputs.length || shown.some((line, index) => line.address !== outputs[index]?.address.toLowerCase() || line.amount !== outputs[index]?.amount)) return "The preview pays other recipients or amounts than the form.";
   if (preview.memo !== memo.trim()) return "The preview carries another memo than the form.";
-  if (network && preview.chainId !== network.chainId) return "The preview is for another chain than the connected network.";
+  // The chain is the one the holder confirmed and the app saved, never only the one the relay of this link says.
+  if (trusted === null) return "This network's chain is not confirmed yet.";
+  if (preview.chainId !== trusted.chainId || preview.genesisHash !== trusted.genesisHash) return "The preview is for another chain than the one this wallet is pinned to.";
+  if (link && (link.chainId !== trusted.chainId || link.genesisHash !== trusted.genesisHash)) return "The connected node is on another chain than the one this wallet is pinned to.";
   return null;
 }
 
 /** Builds the transfer natively and returns its handle and preview. The transaction is not signed. */
 export async function draftTransfer(link: number, key: number, outputs: readonly Output[], memo: string): Promise<{ readonly draft: number; readonly preview: TransferPreview }> {
+  await lockSettled();
   const trimmed = memo.trim();
   const made = await pqCommand<{ draft: number; preview: string }>("id_draft_transfer", { link, key, outputs: JSON.stringify(outputs), memo: trimmed === "" ? null : trimmed });
   let preview: TransferPreview;
@@ -124,10 +150,16 @@ export async function releaseDraft(draft: number): Promise<void> {
 }
 
 /** Signs the confirmed draft natively. What comes back is the id and the decoded signed transaction, no signature. */
-export const signDraft = (draft: number) => pqCommand<{ signed: number; id: string; summary: string }>("id_draft_sign", { draft });
+export async function signDraft(draft: number): Promise<{ signed: number; id: string; summary: string }> {
+  await lockSettled();
+  return pqCommand<{ signed: number; id: string; summary: string }>("id_draft_sign", { draft });
+}
 
 /** Sends the signed transaction from native. A failure keeps it, so the same bytes can be sent again. */
-export const submitSigned = (signed: number) => pqCommand<{ id: string; broadcast: boolean }>("id_signed_submit", { signed }, "send");
+export async function submitSigned(signed: number): Promise<{ id: string; broadcast: boolean }> {
+  await lockSettled();
+  return pqCommand<{ id: string; broadcast: boolean }>("id_signed_submit", { signed }, "send");
+}
 
 export async function releaseSigned(signed: number): Promise<void> {
   try { await pqCommand("id_signed_release", { signed }); } catch { /* a transaction that is gone is released */ }
@@ -135,7 +167,24 @@ export async function releaseSigned(signed: number): Promise<void> {
 
 /** Whether a failed send left the signed transaction stale: it must be reviewed and signed again, not resent. */
 export function sendNeedsNewDraft(error: unknown): boolean {
-  return error instanceof PqError && error.code === "NotSent" && refusalIsFresh(error.details["refusal"]);
+  // A lock wipes the signed transaction natively: what is left to do is the review again, with the key.
+  return error instanceof PqError && ((error.code === "NotSent" && refusalIsFresh(error.details["refusal"])) || error.code === "KeyReleased");
+}
+
+/**
+ * Whether the node's answer to a send says it already holds the transaction: in its waiting list or in a block.
+ * That is an admission, not a failure: the screen goes on to where the transaction stands.
+ */
+export function sendWasAdmitted(error: unknown): boolean {
+  return error instanceof PqError && error.code === "NotSent" && refusalIsAdmission(error.details["refusal"]);
+}
+
+/**
+ * Whether a failed send may nevertheless have reached the node: no answer, or an answer that could not be read.
+ * The transaction may be admitted, so the screen never says nothing was sent; it says to look at the activity.
+ */
+export function sendOutcomeUnknown(error: unknown): boolean {
+  return error instanceof PqError && (error.code === "Timeout" || error.code === "NodeUnavailable" || error.code === "BadResponse");
 }
 
 /** Where a sent transaction stands, from the indexer's history of the sender. */

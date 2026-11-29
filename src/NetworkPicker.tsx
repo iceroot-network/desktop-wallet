@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { ArrowRight } from "lucide-react";
-import { DEVNET_RELAY, errorText } from "./network";
-import { classicalSigningEnabled } from "./signing";
+import { errorText } from "./network";
 import { nodePost, type Post } from "./heartwood";
 import { lookAtNode, type NodeLook } from "./heartwoodNetwork";
 import { DEFAULT_DEVNET_RELAY_PORT, PRESET_ENDPOINTS, checkEndpoint, connectionNotes, customNetwork, indexerOf, networkChoices, testnetNetwork, type PickedNetwork } from "./networks";
@@ -41,8 +40,8 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, post = nodePos
   onConfirm: (picked: PickedNetwork, look: NodeLook | null) => void | Promise<void>;
   post?: Post;
 }) {
-  const choices = networkChoices(PRESET_ENDPOINTS, { legacy: classicalSigningEnabled() });
-  const [choice, setChoice] = useState<"testnet" | "custom" | "legacy">(initial?.kind === "devnet" && classicalSigningEnabled() ? "legacy" : initial?.kind === "testnet" && PRESET_ENDPOINTS.testnet ? "testnet" : "custom");
+  const choices = networkChoices(PRESET_ENDPOINTS);
+  const [choice, setChoice] = useState<"testnet" | "custom">(initial?.kind === "testnet" && PRESET_ENDPOINTS.testnet ? "testnet" : "custom");
   const [relayText, setRelayText] = useState(initial?.kind === "custom" ? hostPort(initial.relay) : `127.0.0.1:${DEFAULT_DEVNET_RELAY_PORT}`);
   const [indexerText, setIndexerText] = useState(initial?.kind === "custom" && initial.indexer ? hostPort(initial.indexer) : "");
   const [busy, setBusy] = useState(false);
@@ -50,7 +49,6 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, post = nodePos
   const [seen, setSeen] = useState<{ picked: PickedNetwork; look: NodeLook } | null>(null);
 
   function pick(): PickedNetwork {
-    if (choice === "legacy") return { kind: "devnet", relay: DEVNET_RELAY };
     if (choice === "testnet") {
       const preset = testnetNetwork();
       if (!preset) throw new Error("The testnet is not available yet.");
@@ -73,8 +71,7 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, post = nodePos
     } finally { setBusy(false); }
   }
   async function confirm() {
-    // The legacy devnet speaks the older route set, which this check does not read: it is confirmed as it is.
-    const target = choice === "legacy" ? { picked: pick(), look: null } : seen;
+    const target = seen;
     if (!target || busy) return;
     setBusy(true); setError("");
     try { await onConfirm(target.picked, target.look); }
@@ -85,7 +82,7 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, post = nodePos
 
   return <div className="network-picker">
     <div className="network-picker-choices" role="radiogroup" aria-label="Select network">
-      {choices.map(option => <button key={option.id} type="button" role="radio" aria-checked={option.id === choice} disabled={!option.available} onClick={() => { if (option.id !== "mainnet") { setChoice(option.id as "testnet" | "custom" | "legacy"); setSeen(null); setError(""); } }}>
+      {choices.map(option => <button key={option.id} type="button" role="radio" aria-checked={option.id === choice} disabled={!option.available} onClick={() => { if (option.id !== "mainnet") { setChoice(option.id as "testnet" | "custom"); setSeen(null); setError(""); } }}>
         <strong>{option.name}</strong><small>{option.detail}</small>
       </button>)}
     </div>
@@ -101,9 +98,8 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, post = nodePos
       <p className="profile-flow-note">The chain id and genesis hash are pinned on first connection{indexerShown ? ` (indexer ${indexerShown.replace(/^https?:\/\//, "").replace(/\/api$/, "")})` : ""}. A node that later answers for another chain is refused.</p>
     </>}
     <div className="profile-flow-actions">
-      {choice === "legacy" && <button className="button button-primary" type="button" onClick={confirm} disabled={busy}>{confirmLabel} <ArrowRight size={16} /></button>}
-      {choice !== "legacy" && !seen && <button className="button button-primary" type="button" onClick={check} disabled={busy}>{busy ? "Checking…" : "Check connection"}</button>}
-      {choice !== "legacy" && seen && <>
+      {!seen && <button className="button button-primary" type="button" onClick={check} disabled={busy}>{busy ? "Checking…" : "Check connection"}</button>}
+      {seen && <>
         <button className="button button-ghost" type="button" onClick={() => setSeen(null)} disabled={busy}>Change</button>
         <button className="button button-primary" type="button" onClick={confirm} disabled={busy || seen.look.indexerProblem !== null}>{confirmLabel} <ArrowRight size={16} /></button>
       </>}

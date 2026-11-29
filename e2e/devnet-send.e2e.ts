@@ -57,18 +57,19 @@ test("create: a new wallet takes its address from the (mock) key, saves a keysto
   await expect(page.getByText(`${formatRoot(balance.balances[0].value)} ROOT`).first()).toBeVisible({ timeout: 30_000 });
   const calls = await bridgeCalls(page);
   const names = calls.map(call => call.command.replace("plugin:iceroot|", ""));
-  // The create order: phrase made, checked on typing, seal = derive, encrypt, reopen, then the keystore saved.
-  expect(names.indexOf("phrase_generate")).toBeGreaterThanOrEqual(0);
-  for (const [before, after] of [["phrase_generate", "id_key_from_phrase"], ["id_key_from_phrase", "keystore_encrypt"], ["keystore_encrypt", "id_key_unlock"], ["id_key_unlock", "save_keystore"]] as const) {
+  // The create order: the (mock) plugin makes and holds a phrase, shows its words once, seals it by number, then the keystore is saved.
+  expect(names.indexOf("wallet_phrase_new")).toBeGreaterThanOrEqual(0);
+  for (const [before, after] of [["wallet_phrase_new", "wallet_phrase_words"], ["wallet_phrase_words", "wallet_seal_new"], ["wallet_seal_new", "save_keystore"]] as const) {
     expect(names.indexOf(before), `${before} before ${after}`).toBeLessThan(names.indexOf(after));
   }
-  // A secret crosses only as bytes; the page never calls anything that returns a key or a signature.
+  // A password crosses only as bytes, a new phrase only as its number; the page never calls a raw phrase or keystore command, or anything that returns a key or a signature.
   for (const call of calls) {
     for (const [name, kind] of Object.entries(call.args)) {
-      if (/phrase|password|text/.test(name) && call.command.startsWith("plugin:")) expect(kind, `${call.command}.${name}`).toBe("bytes");
+      if (/password|text/.test(name) && call.command.startsWith("plugin:")) expect(kind, `${call.command}.${name}`).toBe("bytes");
+      if (name === "phrase" && call.command.endsWith("wallet_seal_new")) expect(kind).toBe("number");
     }
   }
-  expect(names).not.toContain("id_key_info");
+  for (const raw of ["id_key_info", "phrase_generate", "keystore_encrypt", "keystore_decrypt", "keystore_inspect", "keystore_reencrypt", "keystore_armor", "keystore_dearmor", "id_key_from_phrase", "id_key_unlock"]) expect(names, raw).not.toContain(raw);
   // The keystore saved is the SDK's text form, not the words.
   const saved = await bridgeKeystores(page);
   expect(saved).toHaveLength(1);
