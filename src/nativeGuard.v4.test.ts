@@ -418,9 +418,8 @@ const BUILD_RS = ["fn main() {", "    tauri_build::build()", "}", ""];
 const APP_SOURCES = ["src-tauri/build.rs", "src-tauri/src/lib.rs", "src-tauri/src/main.rs"];
 /** The one finding a source may carry: main.rs clearing a variable before the runtime reads it. */
 const ACCEPTABLE_FINDINGS = { "src-tauri/src/main.rs": ["code: remove_var", "text: remove_var"] };
-/** Where the vendored protocol SDK is installed from: a tarball committed under vendor/. */
+/** Where the SDK package once was installed from; no `file:` dependency is installed from anywhere now, and the guard names the place only to refuse it. */
 const SDK_LOCATION = "node_modules/@iceroot-network/sdk";
-const VENDORED_TARBALL = /^file:vendor\/[\w.-]+\.tgz$/;
 /** The bins the build runs, each from its one package: the Tauri CLI, the compiler and the bundler and test runner. */
 const PINNED_BINS: Record<string, string> = { tauri: "node_modules/@tauri-apps/cli", tsc: "node_modules/typescript", vite: "node_modules/vite", vitest: "node_modules/vitest" };
 /**
@@ -552,7 +551,6 @@ const ceiling = {
 function floorProblems(value: unknown): string[] {
   const lacks = (where: string, have: string[], need: string[]) => need.filter(item => !have.includes(item)).map(item => `${where} lacks ${item}`);
   const sources = member(value, "npmLock", "fileSources");
-  const sdk = isRecord(sources) ? sources[SDK_LOCATION] : undefined;
   return [
     ...lacks("text", keysAt(value, "text"), floor.text),
     ...lacks("json", keysAt(value, "json"), floor.json),
@@ -566,7 +564,7 @@ function floorProblems(value: unknown): string[] {
     ...lacks("cargoLock.watchedNames", listAt(value, "cargoLock", "watchedNames"), floor.watchedNames),
     ...lacks("workflow.forbiddenWords", listAt(value, "workflow", "forbiddenWords"), floor.forbiddenWords),
     ...Object.entries(floor.bins).filter(([bin, location]) => member(value, "npmLock", "bins", bin) !== location).map(([bin, location]) => `npmLock.bins lacks ${bin} from ${location}`),
-    ...(isRecord(sources) && sameValue(Object.keys(sources), [SDK_LOCATION]) && typeof sdk === "string" && VENDORED_TARBALL.test(sdk) ? [] : ["npmLock.fileSources is not exactly the vendored SDK"])
+    ...(isRecord(sources) && Object.keys(sources).length === 0 ? [] : ["npmLock.fileSources is not empty: no file: dependency"])
   ];
 }
 
@@ -1725,7 +1723,6 @@ const VITE_CODE_LINES: (string | null)[] = [
   'import react from "@vitejs/plugin-react";',
   "export default defineConfig({",
   "  plugins: [react()],",
-  '  optimizeDeps: { exclude: ["@iceroot-network/sdk"] },',
   "  clearScreen: false,",
   '  server: { host: "127.0.0.1", port: 5173, strictPort: true },',
   '  envPrefix: ["VITE_", "TAURI_ENV_*"],',
@@ -2202,8 +2199,9 @@ describe("the pins file", () => {
     fires(copy => { delete copy.json["package.json"]; }, "json lacks package.json");
     fires(copy => { delete copy.npmLock.bins.tauri; }, "npmLock.bins lacks tauri from node_modules/@tauri-apps/cli");
     fires(copy => { copy.npmLock.bins.vite = "node_modules/rolldown"; }, "npmLock.bins lacks vite from node_modules/vite");
-    fires(copy => { copy.npmLock.fileSources = {}; }, "npmLock.fileSources is not exactly the vendored SDK");
-    fires(copy => { copy.npmLock.fileSources = { [SDK_LOCATION]: "file:../sdk.tgz" }; }, "npmLock.fileSources is not exactly the vendored SDK");
+    fires(copy => { copy.npmLock.fileSources = { [SDK_LOCATION]: "file:vendor/iceroot-network-sdk-0.1.0.tgz" }; }, "npmLock.fileSources is not empty: no file: dependency");
+    fires(copy => { copy.npmLock.fileSources = { [SDK_LOCATION]: "file:../sdk.tgz" }; }, "npmLock.fileSources is not empty: no file: dependency");
+    fires(copy => { delete (copy.npmLock as { fileSources?: unknown }).fileSources; }, "npmLock.fileSources is not empty: no file: dependency");
     // The ceilings, each list kept sorted.
     fires(copy => { copy.text["src-tauri/build.rs"] = ["fn main() {", '    println!("x");', "    tauri_build::build()", "}", ""]; }, "text.src-tauri/build.rs is not the build script held here");
     fires(copy => { copy.rust.appSources = [...copy.rust.appSources, "src-tauri/src/other.rs"]; }, "rust.appSources is not the three app sources");
@@ -2880,7 +2878,6 @@ const VITE_FIXTURE = [
   "export default defineConfig({",
   "  plugins: [react()],",
   "  // A comment line.",
-  '  optimizeDeps: { exclude: ["@iceroot-network/sdk"] },',
   "  clearScreen: false,",
   '  server: { host: "127.0.0.1", port: 5173, strictPort: true },',
   '  envPrefix: ["VITE_", "TAURI_ENV_*"],',
@@ -2927,14 +2924,13 @@ const PACKAGE_FIXTURE = {
   type: "module",
   scripts: PACKAGE_SCRIPTS,
   dependencies: {
-    "@iceroot-network/sdk": "file:vendor/iceroot-network-sdk-0.1.0.tgz",
     "@tauri-apps/api": "2.11.1",
     "@tauri-apps/plugin-opener": "2.5.5",
     react: "^19.3.0"
   },
   devDependencies: { "@tauri-apps/cli": "2.11.1", typescript: "^7.0.2", vite: "^8.3.1", vitest: "^5.0.2" }
 };
-const FIXTURE_FILE_SOURCES = { [SDK_LOCATION]: "file:vendor/iceroot-network-sdk-0.1.0.tgz" };
+const FIXTURE_FILE_SOURCES: Record<string, string> = {};
 const WORKFLOW_FIXTURE = [
   "name: Release fixture",
   "",
@@ -3238,9 +3234,10 @@ describe("the tree, and the structural rules", () => {
       ["installScripts widened", withPins(p => { p.npmLock.installScripts = [...p.npmLock.installScripts, "node_modules/esbuild"].sort(); })],
       ["bins.tauri moved", withPins(p => { p.npmLock.bins.tauri = "node_modules/evil"; })],
       ["a text pin not ASCII", withPins(p => { p.text["src-tauri/src/main.rs"] = ["// \u2028", ...p.text["src-tauri/src/main.rs"]]; })],
-      ["fileSources emptied", withPins(p => { p.npmLock.fileSources = {}; })],
+      ["a vendored tarball dependency", withPins(p => { p.npmLock.fileSources = { [SDK_LOCATION]: "file:vendor/iceroot-network-sdk-0.1.0.tgz" }; })],
       ["fileSources key renamed", withPins(p => { p.npmLock.fileSources = { "node_modules/@iceroot-network/sdk-x": "file:vendor/iceroot-network-sdk-0.1.0.tgz" }; })],
       ["fileSources from the registry", withPins(p => { p.npmLock.fileSources = { [SDK_LOCATION]: "https://registry.npmjs.org/@iceroot-network/sdk/-/sdk-0.1.0.tgz" }; })],
+      ["a later vendored SDK tarball", withPins(p => { p.npmLock.fileSources = { [SDK_LOCATION]: "file:vendor/iceroot-network-sdk-0.1.1.tgz" }; })],
       // The release workflow's command lines.
       ["-c on the Linux build line", wf("- run: npm run tauri -- build --ci --bundles deb,rpm,appimage", "- run: npm run tauri -- build --ci --bundles deb,rpm,appimage -c extra.json")],
       ["-f devtools on the Windows compile line", wf("run: npm run tauri -- build --ci --no-bundle", "run: npm run tauri -- build --ci --no-bundle -f devtools")],
@@ -3448,7 +3445,7 @@ describe("the tree, and the structural rules", () => {
       ["an emoji with U+FE0F", digest("# \u26A0\uFE0F\n")]
     ];
     expect(forbidden.filter(([, problems]) => problems.length === 0).map(([name]) => name)).toEqual([]);
-    expect(forbidden.length).toBe(212);
+    expect(forbidden.length).toBe(213);
     expect(new Set(forbidden.map(([name]) => name)).size).toBe(forbidden.length);
 
     // Forms the rules leave to the pins and their review give no finding.
@@ -3525,7 +3522,7 @@ describe("the tree, and the structural rules", () => {
       ["the main.rs remove_var pair", withPins(p => { p.rust.acceptedFindings = ACCEPTABLE_FINDINGS; })],
       ["an integration test in the tree", withPins(p => { p.tree.srcTauri = [...p.tree.srcTauri, "src-tauri/tests/guards.rs"].sort(); p.tree.srcTauriListing = [...new Set([...p.tree.srcTauriListing, "tests"])].sort(); })],
       ["a notification capability in the tree", withPins(p => { p.tree.srcTauri = [...new Set([...p.tree.srcTauri, "src-tauri/capabilities/notifications.json"])].sort(); })],
-      ["a later vendored SDK tarball", withPins(p => { p.npmLock.fileSources = { [SDK_LOCATION]: "file:vendor/iceroot-network-sdk-0.1.1.tgz" }; })]
+      ["no file: dependency, as pinned", withPins(p => { p.npmLock.fileSources = {}; })]
     ];
     expect(allowed.filter(([, problems]) => problems.length > 0)).toEqual([]);
 

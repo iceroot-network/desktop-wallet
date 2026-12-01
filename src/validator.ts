@@ -1,7 +1,7 @@
 // What the wallet reads of a validator that belongs to an account: the entry of the network's validator list that
 // the account's own validator name and address point to. Nothing here signs or builds a transaction.
 
-import type { AccountInfo, ValidatorInfo } from "@iceroot-network/sdk";
+import type { AccountInfo, ValidatorInfo } from "./chainTypes";
 
 /**
  * The account's validator in the network's list: the entry with the account's validator name and

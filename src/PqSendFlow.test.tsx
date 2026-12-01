@@ -6,7 +6,7 @@
 // tests what the screen asks of them, in what order, what it shows, and what it never does.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { Network } from "@iceroot-network/sdk";
+import type { Network } from "./chainTypes";
 import { PqSendFlow } from "./PqSendFlow";
 import { lockAll } from "./keys";
 import type { NetworkSetting } from "./network";

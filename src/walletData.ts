@@ -13,7 +13,7 @@
 import { heartwoodOf } from "./heartwoodNetwork";
 import { addressProblemFor } from "./heartwood";
 import { Amount } from "./amount";
-import type { AccountInfo, Network, TxRecord, ValidatorInfo, ValidatorStatus } from "@iceroot-network/sdk";
+import type { AccountInfo, Network, TxRecord, ValidatorInfo, ValidatorStatus } from "./chainTypes";
 import { BadResponse } from "./iceRootErrors";
 
 /** A wallet of the profile to read, as storage.ts keeps it. */

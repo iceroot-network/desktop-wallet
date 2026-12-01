@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Mnemonic, NetworkMismatch, type Network } from "@iceroot-network/sdk";
+import type { Network } from "./chainTypes";
+import { NetworkMismatch } from "./iceRootErrors";
 import App from "./App";
 import { lockMs } from "./autoLock";
 import { DEVICE_SETTINGS } from "./deviceSettings";
@@ -23,11 +24,6 @@ const stores = vi.hoisted(() => ({ save: vi.fn(), load: vi.fn(), remove: vi.fn()
 // unless a test turns it on. Kept apart from `stores`, whose members all resolve to a promise.
 const persist = vi.hoisted(() => ({ on: false }));
 vi.mock("./keystores", async original => ({ ...await original<typeof import("./keystores")>(), saveKeystore: stores.save, loadKeystore: stores.load, removeKeystore: stores.remove, removeProfileKeystores: stores.removeProfile, removeAllKeystores: stores.removeAll, keystoresPersist: () => persist.on }));
-// `readSnapshot` (VoteSnapshot.fromNode) looks up each validator's first block, which the
-// recording does not hold. It reads the node as it is, unless a test gives the snapshot instead.
-const votes = vi.hoisted(() => ({ readSnapshot: vi.fn() }));
-vi.mock("./voteModes", async original => ({ ...await original<typeof import("./voteModes")>(), readSnapshot: votes.readSnapshot }));
-
 // A network of the current API, where the wallet signs with post-quantum keys; the network the app reads is the recorded devnet.
 const PQ_NETWORK: NetworkSetting = { kind: "custom", relay: "http://127.0.0.1:27669/api" };
 
@@ -43,7 +39,6 @@ beforeEach(async () => {
   mocks.save.mockResolvedValue(undefined);
   for (const store of Object.values(stores)) store.mockResolvedValue(undefined);
   stores.load.mockResolvedValue(null);
-  votes.readSnapshot.mockImplementation((await vi.importActual<typeof import("./voteModes")>("./voteModes")).readSnapshot);
 });
 // This file stores device preferences of its own, so it clears them after each test.
 afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.clearAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); persist.on = false; lockAll(); window.localStorage.clear(); });
@@ -196,12 +191,9 @@ function heldAndTracked() {
   const [held, tracked] = recordedAddresses();
   return [{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt }];
 }
-/** The address and public key of `phrase` at `index`. */
-function keyOf(phrase: string, index: number): { address: string; publicKey: string } {
-  const account = net.keys.fromPhrase(phrase, { account: 0, index });
-  const { address, publicKey } = account;
-  account.release();
-  return { address, publicKey };
+/** The address and public key of the wallet at `index` of one phrase: recorded addresses of the network, and public keys that are plain test constants. */
+function keyOf(index: number): { address: string; publicKey: string } {
+  return { address: recordedAddresses()[index], publicKey: `${"ab".repeat(7)}0${index}` };
 }
 /** Opens the test profile and the page of its wallet `name` on Wallets. */
 async function openWalletPage(name: string) {
@@ -280,9 +272,8 @@ test("with two wallets only the chosen one is deleted, and the wallet in use mov
 });
 
 test("an index-0 wallet whose address another wallet keeps as its first address: the review says the address stays, and the other wallet keeps it", async () => {
-  const phrase = Mnemonic.generate();
-  const first = keyOf(phrase, 0);
-  loadWallets([{ id: "main", name: "Main", kind: "phrase", ...first, index: 0, createdAt }, { id: "main-1", name: "Main 1", kind: "phrase", ...keyOf(phrase, 1), index: 1, firstAddress: first.address, createdAt }]);
+  const first = keyOf(0);
+  loadWallets([{ id: "main", name: "Main", kind: "phrase", ...first, index: 0, createdAt }, { id: "main-1", name: "Main 1", kind: "phrase", ...keyOf(1), index: 1, firstAddress: first.address, createdAt }]);
   mocks.open.mockReturnValue(new Promise(() => {}));
   await openWalletPage("Main");
   fireEvent.click(screen.getByRole("button", { name: "Delete this wallet" }));
@@ -372,7 +363,7 @@ test("a deleted wallet leaves the read data at once: Overview's picker no longer
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  await screen.findByText(/^Read at block/);
+  await screen.findByText(/^Read at block/, { selector: ".connection-note" });
   const picker = async () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Showing All wallets/ }));
     return within(screen.getByRole("group", { name: "Wallets" })).getAllByRole("button").map(button => button.querySelector("strong")?.textContent);

@@ -33,6 +33,12 @@
       "# see its SOURCE file), so this repository builds on its own.",
       "tauri-plugin-iceroot = { path = \"../vendor/iceroot-sdk/crates/tauri-plugin-iceroot\" }",
       "",
+      "# The native confirmation shown before a saved network pin is changed (src/lib.rs, the pin check). Rust-side",
+      "# only: no Tauri plugin, no page permission, no capability or CSP entry. The same release the official",
+      "# dialog plugin builds on; the GTK 3 backend on Linux (the one the webview already loads), the native",
+      "# message box on Windows and macOS. `common-controls-v6` only matters on Windows (button labels); it adds nothing elsewhere.",
+      "rfd = { version = \"=0.17.2\", default-features = false, features = [\"gtk3\", \"common-controls-v6\"] }",
+      "",
       "[dev-dependencies]",
       "# The mock runtime of tests/native_flow.rs, which sends the page's plugin commands through the real",
       "# capability file without a display. Only `cargo test` builds it; the app does not.",
@@ -99,9 +105,6 @@
       "",
       "export default defineConfig({",
       "  plugins: [react()],",
-      "  // Pre-bundling would separate the SDK's JavaScript from its `.wasm` file and break the URL",
-      "  // `init()` loads it from.",
-      "  optimizeDeps: { exclude: [\"@iceroot-network/sdk\"] },",
       "  clearScreen: false,",
       "  server: { host: \"127.0.0.1\", port: 5173, strictPort: true },",
       "  envPrefix: [\"VITE_\", \"TAURI_ENV_*\"],",
@@ -131,7 +134,6 @@
       "dependencies": {
         "@fontsource/geist-mono": "^5.3.0",
         "@fontsource/hanken-grotesk": "^5.3.0",
-        "@iceroot-network/sdk": "file:vendor/iceroot-network-sdk-0.1.0.tgz",
         "@tauri-apps/api": "2.12.0",
         "lucide-react": "^1.48.0",
         "react": "^19.3.0",
@@ -305,8 +307,8 @@
     ".github/scripts/README.md": "0bd8fad52b7d7a44c799b2b4cddb3a14a1880ac92e59c84f745f8a1d9d2edd6f",
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
     ".github/workflows/production.yml": "7c548bd96a3a9b15614a74791b6ca3cbfa2a3c91a68ab8817020f7f32970f3fe",
-    "package-lock.json": "420da2a0525961e2549a14c037adbb569668ae93d959594db4dee37c65deb64a",
-    "src-tauri/Cargo.lock": "cd70a0edabda29e59fc821502858b8db5def00fbc1329e67d59e2508a0c51599",
+    "package-lock.json": "e32bc7c3ea6c8077f0bf70324ce789d773d61748ea9d9fdfb616347296d8dc3a",
+    "src-tauri/Cargo.lock": "898b5b79391a9156ca7e2cbeb45ad8ce62f4f6306ee7cb5b81a9f7793d46dcec",
     "src-tauri/tests/native_flow.rs": "48afe1bd12adca5b6a94d1547b5b98b0428191377c4a5b0172cfcae11cf8591e"
   },
   "rust": {
@@ -512,6 +514,7 @@
       "version": "0.1.0",
       "dependencies": [
         "reqwest",
+        "rfd",
         "serde",
         "serde_json",
         "tauri",
@@ -798,9 +801,7 @@
       "requires",
       "packages"
     ],
-    "fileSources": {
-      "node_modules/@iceroot-network/sdk": "file:vendor/iceroot-network-sdk-0.1.0.tgz"
-    },
+    "fileSources": {},
     "installScripts": [
       "node_modules/fsevents"
     ],

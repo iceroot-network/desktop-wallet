@@ -20,8 +20,9 @@
 // address match with a wallet or contact of the profile, so a look-alike address never borrows
 // one. A memo is never part of an alert: it is the sender's own text.
 
-import type { Network, TxRecord } from "@iceroot-network/sdk";
+import type { Network, TxRecord } from "./chainTypes";
 import { Amount } from "./amount";
+import { InvalidAmount } from "./iceRootErrors";
 import { newestOnly } from "./lifecycle";
 import { errorText } from "./network";
 import type { AlertRule, Contact, WalletReference } from "./storage";
@@ -137,7 +138,14 @@ export function ruleSummary(net: Network | null, rule: AlertRule | undefined, pr
 export function parseBound(net: Network, text: string): bigint | undefined {
   const trimmed = text.trim();
   if (!trimmed) return undefined;
-  const units = Amount.parse(trimmed, net.token.decimals);
+  let units: bigint;
+  try {
+    units = Amount.parse(trimmed, net.token.decimals);
+  } catch (error) {
+    // An amount past what an amount can hold is the same refusal as one past the network's largest.
+    if (error instanceof InvalidAmount && error.details["reason"] === "too-large") throw new Error(COPY.tooLarge);
+    throw error;
+  }
   if (units > net.rules.maxAmount) throw new Error(COPY.tooLarge);
   return units;
 }

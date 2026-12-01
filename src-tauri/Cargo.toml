@@ -29,6 +29,12 @@ tempfile = "3"
 # see its SOURCE file), so this repository builds on its own.
 tauri-plugin-iceroot = { path = "../vendor/iceroot-sdk/crates/tauri-plugin-iceroot" }
 
+# The native confirmation shown before a saved network pin is changed (src/lib.rs, the pin check). Rust-side
+# only: no Tauri plugin, no page permission, no capability or CSP entry. The same release the official
+# dialog plugin builds on; the GTK 3 backend on Linux (the one the webview already loads), the native
+# message box on Windows and macOS. `common-controls-v6` only matters on Windows (button labels); it adds nothing elsewhere.
+rfd = { version = "=0.17.2", default-features = false, features = ["gtk3", "common-controls-v6"] }
+
 [dev-dependencies]
 # The mock runtime of tests/native_flow.rs, which sends the page's plugin commands through the real
 # capability file without a display. Only `cargo test` builds it; the app does not.

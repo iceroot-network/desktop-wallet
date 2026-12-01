@@ -558,24 +558,205 @@ fn load_app_state(
     read_state(&state_path(&app)?)
 }
 
-#[tauri::command]
-fn save_app_state(
-    app: tauri::AppHandle,
-    lock: tauri::State<'_, PersistenceLock>,
-    state: AppState,
-) -> Result<AppState, String> {
-    validate_state(&state)?;
-    let serialized = serde_json::to_vec_pretty(&state)
-        .map_err(|error| format!("Could not encode wallet metadata: {error}"))?;
-    if serialized.len() as u64 > MAX_STATE_BYTES {
-        return Err("Wallet metadata is too large.".into());
-    }
+// ---- The confirmation before a saved network pin changes ----
+// The confirmation before a saved network pin changes.
+//
+// Where the pin lives: each profile's `network` setting in `app-state.json` holds the chain id and
+// the genesis hash the wallet pinned on first contact with that network. The page writes them
+// through `save_app_state`; this crate owns the file. The SDK plugin only reads the saved pin when
+// it resolves a profile.
+//
+// Who may change it: only the person at the keyboard. A save that would replace a pin the file
+// already holds, or clear it, is shown to the person in a native dialog that the page cannot
+// reach or answer, and the whole save is refused unless they choose to pin the new identity. The
+// first pin of a profile that had none, a new profile, a deleted profile and a save that leaves
+// every pin as it is need no question.
+//
+// What the dialog says: the profile's name and relay, the pinned chain id and genesis hash now
+// (the first and last 8 digits of the hash) and the new ones, then "Only continue if you reset
+// this network yourself. If you did not, choose Keep." The first, default button keeps the old
+// pin; closing the dialog or pressing Escape keeps it too. Only the second button pins.
 
-    let _guard = lock
-        .0
-        .lock()
-        .map_err(|_| "Wallet metadata is busy.".to_string())?;
-    let path = state_path(&app)?;
+/// The first button, the default: leave the saved pin as it is.
+const KEEP_BUTTON: &str = "Keep the old one";
+/// The second button: save the new identity.
+const PIN_BUTTON: &str = "Pin the new identity";
+const TITLE: &str = "Change the pinned network?";
+const WARNING: &str =
+    "Only continue if you reset this network yourself. If you did not, choose Keep.";
+
+/// A network identity as saved: either part may be absent before the first contact.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Pin {
+    chain_id: Option<String>,
+    nethash: Option<String>,
+}
+
+/// One profile whose saved pin the incoming state would replace or clear.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PinChange {
+    profile_id: String,
+    profile_name: String,
+    relay: String,
+    old: Pin,
+    new: Pin,
+}
+
+/// Asks the person whether to pin the new identities. `true` only for an explicit yes.
+trait PinConfirm {
+    fn confirm(&self, changes: &[PinChange]) -> bool;
+}
+
+fn pin_of(profile: &UserProfile) -> Pin {
+    Pin {
+        chain_id: profile.network.chain_id.clone(),
+        nethash: profile.network.nethash.clone(),
+    }
+}
+
+/// A part that was pinned and now differs or is gone. A part with no saved value is a first
+/// contact and never counts.
+fn part_changed(old: &Option<String>, new: &Option<String>) -> bool {
+    old.is_some() && old != new
+}
+
+/// The profiles of `incoming` that exist in `stored` and whose saved pin would change: a pinned
+/// chain id or genesis hash that is replaced or cleared. Each part counts on its own.
+fn pin_changes(stored: &AppState, incoming: &AppState) -> Vec<PinChange> {
+    let mut changes = Vec::new();
+    for profile in &incoming.user_profiles {
+        let Some(before) = stored
+            .user_profiles
+            .iter()
+            .find(|candidate| candidate.id == profile.id)
+        else {
+            continue;
+        };
+        let old = pin_of(before);
+        let new = pin_of(profile);
+        if part_changed(&old.chain_id, &new.chain_id) || part_changed(&old.nethash, &new.nethash) {
+            changes.push(PinChange {
+                profile_id: profile.id.clone(),
+                profile_name: profile.name.clone(),
+                relay: profile.network.relay.clone(),
+                old,
+                new,
+            });
+        }
+    }
+    changes
+}
+
+/// The relay's host and port, without the scheme and path.
+fn relay_host(relay: &str) -> &str {
+    let rest = relay.split_once("://").map_or(relay, |(_, rest)| rest);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+}
+
+/// The first and last 8 digits of a genesis hash.
+fn short_hash(hash: &str) -> String {
+    if hash.len() <= 20 || !hash.is_ascii() {
+        return hash.to_string();
+    }
+    format!(
+        "{}...{}",
+        hash.get(..8).unwrap_or(hash),
+        hash.get(hash.len() - 8..).unwrap_or(hash)
+    )
+}
+
+fn describe(pin: &Pin) -> String {
+    let chain = pin
+        .chain_id
+        .as_deref()
+        .map_or("none".to_string(), str::to_string);
+    let hash = pin
+        .nethash
+        .as_deref()
+        .map_or("none".to_string(), short_hash);
+    format!("chain id {chain}, genesis hash {hash}")
+}
+
+/// The dialog's body. The same changes give the same text.
+fn dialog_text(changes: &[PinChange]) -> String {
+    let mut text = String::new();
+    for change in changes {
+        text.push_str(&format!(
+            "{} ({})\nPinned now: {}\nNew: {}\n\n",
+            change.profile_name,
+            relay_host(&change.relay),
+            describe(&change.old),
+            describe(&change.new),
+        ));
+    }
+    text.push_str(WARNING);
+    text
+}
+
+/// The production confirmation: a native message box, modal to the wallet's window, shown from a
+/// background thread so the event loop keeps running.
+struct DialogConfirm {
+    window: tauri::Window,
+}
+
+impl PinConfirm for DialogConfirm {
+    fn confirm(&self, changes: &[PinChange]) -> bool {
+        let answer = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title(TITLE)
+            .set_description(dialog_text(changes))
+            .set_buttons(rfd::MessageButtons::OkCancelCustom(
+                KEEP_BUTTON.to_string(),
+                PIN_BUTTON.to_string(),
+            ))
+            .set_parent(&self.window)
+            .show();
+        // Anything but the second button's own label keeps the old pin: the first button, a
+        // closed window, Escape, and a platform that cannot show the custom labels.
+        matches!(answer, rfd::MessageDialogResult::Custom(label) if label == PIN_BUTTON)
+    }
+}
+
+/// What the page is told when the person keeps the old network pin in the dialog. The page matches
+/// this text (`PIN_NOT_CHANGED` in `src/storage.ts`); a test keeps the two equal.
+const PIN_NOT_CHANGED: &str = "The pinned network was not changed.";
+const PIN_CHANGED_MEANWHILE: &str =
+    "The saved network changed while the question was open. Nothing was saved; try again.";
+const PIN_UNREADABLE: &str =
+    "The saved wallet metadata could not be read, so a network pin cannot be checked. Nothing was saved.";
+
+/// The state on disk as far as the pin check needs it: readable, or present but not.
+enum Stored {
+    Readable(AppState),
+    Unreadable,
+}
+
+fn stored_state(path: &Path) -> Stored {
+    match read_state(path) {
+        Ok(state) => Stored::Readable(state),
+        Err(_) => Stored::Unreadable,
+    }
+}
+
+fn has_pin(state: &AppState) -> bool {
+    state
+        .user_profiles
+        .iter()
+        .any(|profile| profile.network.nethash.is_some() || profile.network.chain_id.is_some())
+}
+
+/// The pin changes the save would make, or the reason it cannot tell. A file that exists but cannot
+/// be read gives no stored pins to compare with, so a save that carries any pin is refused (it
+/// could replace one) while a save with none goes on as before.
+fn pending_pin_changes(path: &Path, incoming: &AppState) -> Result<Vec<PinChange>, String> {
+    match stored_state(path) {
+        Stored::Readable(stored) => Ok(pin_changes(&stored, incoming)),
+        Stored::Unreadable if has_pin(incoming) => Err(PIN_UNREADABLE.into()),
+        Stored::Unreadable => Ok(Vec::new()),
+    }
+}
+
+fn write_state_file(path: &Path, serialized: &[u8]) -> Result<(), String> {
     let dir = path
         .parent()
         .ok_or("Could not find local app data directory.")?;
@@ -584,13 +765,69 @@ fn save_app_state(
 
     let mut temp = tempfile::NamedTempFile::new_in(dir)
         .map_err(|error| format!("Could not stage wallet metadata: {error}"))?;
-    temp.write_all(&serialized)
+    temp.write_all(serialized)
         .and_then(|_| temp.as_file().sync_all())
         .map_err(|error| format!("Could not write wallet metadata: {error}"))?;
-    temp.persist(&path)
+    temp.persist(path)
         .map_err(|error| format!("Could not save wallet metadata: {}", error.error))?;
+    Ok(())
+}
 
+/// Saves the page's state. A save that would replace or clear a pin the file already holds is shown
+/// to the person first (`confirm`), and is refused as a whole, writing nothing, unless they pin the
+/// new identity. The lock is not held while the question is open, so the file is read again and
+/// compared once it is answered: the answer counts only for the very change that was shown.
+fn save_state_at(
+    path: &Path,
+    lock: &PersistenceLock,
+    state: AppState,
+    confirm: &dyn PinConfirm,
+) -> Result<AppState, String> {
+    validate_state(&state)?;
+    let serialized = serde_json::to_vec_pretty(&state)
+        .map_err(|error| format!("Could not encode wallet metadata: {error}"))?;
+    if serialized.len() as u64 > MAX_STATE_BYTES {
+        return Err("Wallet metadata is too large.".into());
+    }
+
+    let busy = || "Wallet metadata is busy.".to_string();
+    let shown = {
+        let guard = lock.0.lock().map_err(|_| busy())?;
+        let changes = pending_pin_changes(path, &state)?;
+        if changes.is_empty() {
+            write_state_file(path, &serialized)?;
+            return Ok(state);
+        }
+        drop(guard);
+        changes
+    };
+
+    if !confirm.confirm(&shown) {
+        return Err(PIN_NOT_CHANGED.into());
+    }
+
+    let _guard = lock.0.lock().map_err(|_| busy())?;
+    if pending_pin_changes(path, &state)? != shown {
+        return Err(PIN_CHANGED_MEANWHILE.into());
+    }
+    write_state_file(path, &serialized)?;
     Ok(state)
+}
+
+/// Async so the blocking question runs on a worker thread, never on the event loop.
+#[tauri::command]
+async fn save_app_state(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    state: AppState,
+) -> Result<AppState, String> {
+    let path = state_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let lock = app.state::<PersistenceLock>();
+        save_state_at(&path, &lock, state, &DialogConfirm { window })
+    })
+    .await
+    .map_err(|_| "Saving was interrupted.".to_string())?
 }
 
 fn validate_keystore_text(text: &str) -> bool {
@@ -2740,5 +2977,416 @@ mod tests {
         let mut mainnet = node_network(None);
         mainnet.kind = "mainnet".into();
         assert!(!validate_network(&mainnet));
+    }
+
+    /// Answers the pin question with a fixed answer and counts how often it was asked.
+    struct FakeConfirm {
+        answer: bool,
+        asked: std::cell::Cell<usize>,
+        shown: std::cell::RefCell<Vec<PinChange>>,
+    }
+
+    impl FakeConfirm {
+        fn answering(answer: bool) -> FakeConfirm {
+            FakeConfirm {
+                answer,
+                asked: std::cell::Cell::new(0),
+                shown: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl PinConfirm for FakeConfirm {
+        fn confirm(&self, changes: &[PinChange]) -> bool {
+            self.asked.set(self.asked.get() + 1);
+            *self.shown.borrow_mut() = changes.to_vec();
+            self.answer
+        }
+    }
+
+    fn pinned_profile(id: &str, hash: Option<&str>, chain: Option<&str>) -> UserProfile {
+        let mut profile = user_profile(id);
+        profile.network = node_network(hash);
+        profile.network.chain_id = chain.map(str::to_string);
+        profile
+    }
+
+    fn state_of(profiles: Vec<UserProfile>) -> AppState {
+        AppState {
+            version: 2,
+            theme: Theme::Dark,
+            user_profiles: profiles,
+        }
+    }
+
+    fn save_with(path: &Path, state: AppState, confirm: &FakeConfirm) -> Result<AppState, String> {
+        save_state_at(path, &PersistenceLock(Mutex::new(())), state, confirm)
+    }
+
+    #[test]
+    fn a_first_pin_and_a_new_profile_save_without_a_question() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let path = root.path().join(STATE_FILE_NAME);
+        let confirm = FakeConfirm::answering(false);
+        save_with(
+            &path,
+            state_of(vec![pinned_profile("a", None, None)]),
+            &confirm,
+        )
+        .expect("saved");
+        let first = state_of(vec![
+            pinned_profile("a", Some(&"ab".repeat(32)), Some("27668")),
+            pinned_profile("b", Some(&"cd".repeat(32)), Some("1")),
+        ]);
+        save_with(&path, first, &confirm).expect("first pin saved");
+        assert_eq!(confirm.asked.get(), 0);
+        let saved = read_state(&path).expect("state");
+        assert_eq!(saved.user_profiles.len(), 2);
+        assert_eq!(
+            saved.user_profiles[0].network.chain_id.as_deref(),
+            Some("27668")
+        );
+    }
+
+    #[test]
+    fn a_declined_pin_change_leaves_the_file_exactly_as_it_was() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let path = root.path().join(STATE_FILE_NAME);
+        let free = FakeConfirm::answering(false);
+        let original = state_of(vec![pinned_profile(
+            "a",
+            Some(&"ab".repeat(32)),
+            Some("27668"),
+        )]);
+        save_with(&path, original, &free).expect("saved");
+        let before = fs::read(&path).expect("file");
+
+        let decline = FakeConfirm::answering(false);
+        let incoming = state_of(vec![pinned_profile(
+            "a",
+            Some(&"cd".repeat(32)),
+            Some("27668"),
+        )]);
+        let refused = save_with(&path, incoming, &decline).expect_err("refused");
+        assert_eq!(refused, PIN_NOT_CHANGED);
+        assert_eq!(decline.asked.get(), 1);
+        assert_eq!(decline.shown.borrow().len(), 1);
+        assert_eq!(fs::read(&path).expect("file"), before);
+    }
+
+    #[test]
+    fn an_accepted_pin_change_is_written() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let path = root.path().join(STATE_FILE_NAME);
+        let free = FakeConfirm::answering(false);
+        save_with(
+            &path,
+            state_of(vec![pinned_profile(
+                "a",
+                Some(&"ab".repeat(32)),
+                Some("27668"),
+            )]),
+            &free,
+        )
+        .expect("saved");
+        let accept = FakeConfirm::answering(true);
+        let incoming = state_of(vec![pinned_profile(
+            "a",
+            Some(&"cd".repeat(32)),
+            Some("27669"),
+        )]);
+        save_with(&path, incoming, &accept).expect("changed");
+        assert_eq!(accept.asked.get(), 1);
+        let saved = read_state(&path).expect("state");
+        assert_eq!(
+            saved.user_profiles[0].network.nethash,
+            Some("cd".repeat(32))
+        );
+        assert_eq!(
+            saved.user_profiles[0].network.chain_id.as_deref(),
+            Some("27669")
+        );
+    }
+
+    #[test]
+    fn a_cleared_pin_is_asked_about_too() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let path = root.path().join(STATE_FILE_NAME);
+        let free = FakeConfirm::answering(false);
+        save_with(
+            &path,
+            state_of(vec![pinned_profile(
+                "a",
+                Some(&"ab".repeat(32)),
+                Some("27668"),
+            )]),
+            &free,
+        )
+        .expect("saved");
+        let decline = FakeConfirm::answering(false);
+        let cleared = state_of(vec![pinned_profile("a", None, None)]);
+        assert_eq!(
+            save_with(&path, cleared, &decline).expect_err("refused"),
+            PIN_NOT_CHANGED
+        );
+        assert_eq!(decline.asked.get(), 1);
+    }
+
+    #[test]
+    fn a_pin_change_in_a_save_that_also_changes_the_theme_is_refused_as_a_whole() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let path = root.path().join(STATE_FILE_NAME);
+        let free = FakeConfirm::answering(false);
+        save_with(
+            &path,
+            state_of(vec![pinned_profile(
+                "a",
+                Some(&"ab".repeat(32)),
+                Some("27668"),
+            )]),
+            &free,
+        )
+        .expect("saved");
+        let mut incoming = state_of(vec![pinned_profile(
+            "a",
+            Some(&"cd".repeat(32)),
+            Some("27668"),
+        )]);
+        incoming.theme = Theme::Light;
+        let decline = FakeConfirm::answering(false);
+        save_with(&path, incoming, &decline).expect_err("refused");
+        let saved = read_state(&path).expect("state");
+        assert!(matches!(saved.theme, Theme::Dark));
+        assert_eq!(
+            saved.user_profiles[0].network.nethash,
+            Some("ab".repeat(32))
+        );
+    }
+
+    #[test]
+    fn an_unreadable_stored_file_refuses_a_save_that_carries_a_pin_and_is_left_alone() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let path = root.path().join(STATE_FILE_NAME);
+        fs::write(&path, b"{ not json").expect("write");
+        let confirm = FakeConfirm::answering(true);
+        let pinned = state_of(vec![pinned_profile(
+            "a",
+            Some(&"ab".repeat(32)),
+            Some("27668"),
+        )]);
+        assert_eq!(
+            save_with(&path, pinned, &confirm).expect_err("refused"),
+            PIN_UNREADABLE
+        );
+        assert_eq!(confirm.asked.get(), 0);
+        assert_eq!(fs::read(&path).expect("file"), b"{ not json");
+        // A save that pins nothing replaces it as it always did.
+        save_with(
+            &path,
+            state_of(vec![pinned_profile("a", None, None)]),
+            &confirm,
+        )
+        .expect("saved");
+        assert!(read_state(&path).is_ok());
+    }
+
+    #[test]
+    fn the_declined_text_is_the_one_the_page_matches() {
+        let storage = fs::read_to_string("../src/storage.ts").expect("storage.ts");
+        assert!(storage.contains(&format!("\"{PIN_NOT_CHANGED}\"")));
+    }
+
+    fn pin_state_with(user_profiles: Vec<UserProfile>) -> AppState {
+        AppState {
+            version: 2,
+            theme: Theme::Dark,
+            user_profiles,
+        }
+    }
+
+    fn pin_profile(id: &str, name: &str, pin: (Option<String>, Option<String>)) -> UserProfile {
+        UserProfile {
+            id: id.into(),
+            name: name.into(),
+            avatar_id: None,
+            background_id: default_background(),
+            background_motion: false,
+            created_at: "2026-09-25T00:00:00.000Z".into(),
+            network: NetworkSetting {
+                kind: "custom".into(),
+                relay: "http://127.0.0.1:27669/api".into(),
+                indexer: None,
+                nethash: pin.1,
+                chain_id: pin.0,
+            },
+            currency: Currency::Usd,
+            hide_balances: false,
+            selected_wallet_id: None,
+            wallets: Vec::new(),
+            contacts: Vec::new(),
+        }
+    }
+
+    fn pin_parts(chain: Option<&str>, hash: Option<&str>) -> (Option<String>, Option<String>) {
+        (chain.map(str::to_string), hash.map(str::to_string))
+    }
+
+    #[test]
+    fn an_unchanged_pin_is_no_change() {
+        let state = pin_state_with(vec![pin_profile(
+            "a",
+            "Alpha",
+            pin_parts(Some("1"), Some(&"ab".repeat(32))),
+        )]);
+        assert!(pin_changes(&state, &state.clone()).is_empty());
+    }
+
+    #[test]
+    fn a_first_pin_is_no_change() {
+        let stored = pin_state_with(vec![pin_profile("a", "Alpha", pin_parts(None, None))]);
+        let incoming = pin_state_with(vec![pin_profile(
+            "a",
+            "Alpha",
+            pin_parts(Some("1"), Some(&"ab".repeat(32))),
+        )]);
+        assert!(pin_changes(&stored, &incoming).is_empty());
+        // A chain id pinned first and the hash later is still first contact for the hash.
+        let half = pin_state_with(vec![pin_profile("a", "Alpha", pin_parts(Some("1"), None))]);
+        assert!(pin_changes(&half, &incoming).is_empty());
+    }
+
+    #[test]
+    fn a_changed_hash_is_a_change() {
+        let stored = pin_state_with(vec![pin_profile(
+            "a",
+            "Alpha",
+            pin_parts(Some("1"), Some(&"ab".repeat(32))),
+        )]);
+        let incoming = pin_state_with(vec![pin_profile(
+            "a",
+            "Alpha",
+            pin_parts(Some("1"), Some(&"cd".repeat(32))),
+        )]);
+        let changes = pin_changes(&stored, &incoming);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].profile_id, "a");
+        assert_eq!(changes[0].old.nethash, Some("ab".repeat(32)));
+        assert_eq!(changes[0].new.nethash, Some("cd".repeat(32)));
+    }
+
+    #[test]
+    fn a_changed_chain_id_is_a_change() {
+        let stored = pin_state_with(vec![pin_profile(
+            "a",
+            "Alpha",
+            pin_parts(Some("1"), Some(&"ab".repeat(32))),
+        )]);
+        let incoming = pin_state_with(vec![pin_profile(
+            "a",
+            "Alpha",
+            pin_parts(Some("2"), Some(&"ab".repeat(32))),
+        )]);
+        assert_eq!(pin_changes(&stored, &incoming).len(), 1);
+    }
+
+    #[test]
+    fn a_cleared_pin_is_a_change() {
+        let stored = pin_state_with(vec![pin_profile(
+            "a",
+            "Alpha",
+            pin_parts(Some("1"), Some(&"ab".repeat(32))),
+        )]);
+        let incoming = pin_state_with(vec![pin_profile("a", "Alpha", pin_parts(None, None))]);
+        assert_eq!(pin_changes(&stored, &incoming).len(), 1);
+        let only_hash = pin_state_with(vec![pin_profile("a", "Alpha", pin_parts(Some("1"), None))]);
+        assert_eq!(pin_changes(&stored, &only_hash).len(), 1);
+    }
+
+    #[test]
+    fn several_profiles_with_one_change_list_only_that_one() {
+        let stored = pin_state_with(vec![
+            pin_profile("a", "Alpha", pin_parts(Some("1"), Some(&"ab".repeat(32)))),
+            pin_profile("b", "Beta", pin_parts(Some("2"), Some(&"cd".repeat(32)))),
+            pin_profile("c", "Gamma", pin_parts(None, None)),
+        ]);
+        let incoming = pin_state_with(vec![
+            pin_profile("a", "Alpha", pin_parts(Some("1"), Some(&"ab".repeat(32)))),
+            pin_profile("b", "Beta", pin_parts(Some("2"), Some(&"ef".repeat(32)))),
+            pin_profile("c", "Gamma", pin_parts(Some("3"), Some(&"01".repeat(32)))),
+        ]);
+        let changes = pin_changes(&stored, &incoming);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].profile_name, "Beta");
+    }
+
+    #[test]
+    fn a_deleted_or_new_profile_is_no_change() {
+        let stored = pin_state_with(vec![pin_profile(
+            "a",
+            "Alpha",
+            pin_parts(Some("1"), Some(&"ab".repeat(32))),
+        )]);
+        let deleted = pin_state_with(Vec::new());
+        assert!(pin_changes(&stored, &deleted).is_empty());
+        let added = pin_state_with(vec![
+            pin_profile("a", "Alpha", pin_parts(Some("1"), Some(&"ab".repeat(32)))),
+            pin_profile("n", "New", pin_parts(Some("9"), Some(&"99".repeat(32)))),
+        ]);
+        assert!(pin_changes(&stored, &added).is_empty());
+    }
+
+    #[test]
+    fn a_reused_profile_id_with_another_relay_is_still_a_change() {
+        let stored = pin_state_with(vec![pin_profile(
+            "a",
+            "Alpha",
+            pin_parts(Some("1"), Some(&"ab".repeat(32))),
+        )]);
+        let mut other = pin_profile("a", "Alpha", pin_parts(Some("1"), Some(&"cd".repeat(32))));
+        other.network.relay = "http://127.0.0.9:27669/api".into();
+        let changes = pin_changes(&stored, &pin_state_with(vec![other]));
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].relay, "http://127.0.0.9:27669/api");
+    }
+
+    #[test]
+    fn the_text_names_the_profile_the_pins_and_the_warning_and_is_deterministic() {
+        let stored = pin_state_with(vec![pin_profile(
+            "a",
+            "Alpha",
+            pin_parts(
+                Some("27668"),
+                Some(&format!("0123456789{}fedcba9876", "ab".repeat(22))),
+            ),
+        )]);
+        let incoming = pin_state_with(vec![pin_profile(
+            "a",
+            "Alpha",
+            pin_parts(Some("27669"), None),
+        )]);
+        let changes = pin_changes(&stored, &incoming);
+        let text = dialog_text(&changes);
+        assert_eq!(text, dialog_text(&changes));
+        assert!(text.starts_with("Alpha (127.0.0.1:27669)\n"));
+        assert!(text.contains("Pinned now: chain id 27668, genesis hash 01234567...dcba9876\n"));
+        assert!(text.contains("New: chain id 27669, genesis hash none"));
+        assert!(text.ends_with(WARNING));
+        assert!(!text.contains("http://"));
+    }
+
+    #[test]
+    fn short_hashes_keep_the_first_and_last_eight_digits() {
+        let hash = format!("11223344{}55667788", "0".repeat(48));
+        assert_eq!(short_hash(&hash), "11223344...55667788");
+        assert_eq!(short_hash("abc"), "abc");
+    }
+
+    #[test]
+    fn the_relay_host_drops_the_scheme_and_path() {
+        assert_eq!(
+            relay_host("https://relay.example.org:8443/api?x=1"),
+            "relay.example.org:8443"
+        );
+        assert_eq!(relay_host("relay.example.org"), "relay.example.org");
     }
 }

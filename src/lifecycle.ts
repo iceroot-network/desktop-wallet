@@ -12,25 +12,20 @@
 //      before an answer is used, and `identityChecked` is false until it did; `identitySettled`
 //      waits for it. `followWallets` makes that check by itself, without waiting for a block, and
 //      reads again once it passes.
-//   3. `checkKeptSelections`: once per connection, for each kept vote selection whose validators
-//      are still exactly the ones the account votes for, report the picks that no longer meet
-//      their criteria. Nothing is recast.
-//   4. `startInactivityLock`: release every key after a period without input, and when the page
+//   3. `startInactivityLock`: release every key after a period without input, and when the page
 //      goes away.
 //
-// Portable: steps 1 to 3 and `newestOnly`, with a browser wallet page's own storage for the pin.
-// Desktop only: step 4 releases the session keys of keys.ts. In the browser wallet the sandbox
+// Portable: steps 1 and 2 and `newestOnly`, with a browser wallet page's own storage for the pin.
+// Desktop only: step 3 releases the session keys of keys.ts. In the browser wallet the sandbox
 // holds a key for one operation only, and the identity page keeps its own idle lock of the vault;
 // the mobile wallet releases the native plugin's keys after each
 // signing and when the app goes to the background or locks.
 
-import type { Network } from "@iceroot-network/sdk";
+import type { Network } from "./chainTypes";
 import { isIceRootError } from "./iceRootErrors";
 import { anyOpen, lockAll } from "./keys";
 import { errorText, isNetworkChanged, openNetwork, type NetworkSetting } from "./network";
-import { loadWalletData, safeText, type WalletData, type WalletRef } from "./walletData";
-import { readKeptSelection, readSnapshot, stalePicks } from "./voteModes";
-import type { VoteSnapshot } from "@iceroot-network/sdk/vote";
+import { loadWalletData, type WalletData, type WalletRef } from "./walletData";
 
 /**
  * Step 1. Connects to the profile's network. Without a pinned identity, `pin` stores the one the
@@ -315,47 +310,6 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
     }
   });
   return { refresh: () => reload(), stop: () => { stopped = true; clearTimeout(next); reads.stop(); unwatch(); } };
-}
-
-/**
- * A wallet whose kept vote selection is checked: its id, name and address, and the text
- * storage.ts keeps.
- */
-export type KeptWallet = { readonly id: string; readonly name: string; readonly address: string; readonly selection?: string };
-
-/**
- * Whether two lists name the same validators, in any order. A list that names a validator twice is
- * never the same as another, as with `sameVote` (vote.ts).
- */
-export function sameNames(a: readonly string[], b: readonly string[]): boolean {
-  const named = new Set(a);
-  return named.size === a.length && new Set(b).size === b.length && a.length === b.length && b.every((name) => named.has(name));
-}
-
-/**
- * Step 3, without the network: the picks of each wallet's kept selection that no longer meet their
- * criteria in `snapshot`, as sentences that name the wallet, for the wallets whose account votes for
- * exactly the selection's validators (`votes`: the names each account votes for, by wallet id).
- * Chain text is made safe to show.
- */
-export function keptSelectionWarnings(wallets: readonly KeptWallet[], snapshot: VoteSnapshot, votes: ReadonlyMap<string, readonly string[]>): { readonly walletId: string; readonly text: string }[] {
-  return wallets.flatMap((wallet) => {
-    const kept = wallet.selection ? readKeptSelection(wallet.selection) : null;
-    // A kept selection speaks for the vote only while the account votes for exactly its names.
-    return kept && sameNames(kept.entries.map(entry => entry.validator), votes.get(wallet.id) ?? []) ? stalePicks(kept, snapshot).map((text) => ({ walletId: wallet.id, text: `${wallet.name}: ${safeText(text)}` })) : [];
-  });
-}
-
-/**
- * Step 3. Reads the account of each wallet that keeps a selection and one fresh vote snapshot,
- * only when a wallet keeps one, and returns the warnings of `keptSelectionWarnings`. Throws the
- * node's error; the vote itself is never changed.
- */
-export async function checkKeptSelections(net: Network, wallets: readonly KeptWallet[]): Promise<{ readonly walletId: string; readonly text: string }[]> {
-  const keeping = wallets.filter((wallet) => wallet.selection && readKeptSelection(wallet.selection));
-  if (keeping.length === 0) return [];
-  const votes = new Map(await Promise.all(keeping.map(async wallet => [wallet.id, (await net.accounts.get(wallet.address)).vote.map(entry => entry.validator)] as const)));
-  return keptSelectionWarnings(wallets, await readSnapshot(net), votes);
 }
 
 /** A running inactivity lock (`startInactivityLock`). */

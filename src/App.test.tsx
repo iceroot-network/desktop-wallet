@@ -2,9 +2,12 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Keys, Mnemonic, NetworkMismatch, NodeUnavailable, type Network, type VoteEntry, type WatchEvent } from "@iceroot-network/sdk";
-import { armor, encrypt } from "@iceroot-network/sdk/keystore";
-import { VoteSnapshot } from "@iceroot-network/sdk/vote";
+import type { Network, WatchEvent } from "./chainTypes";
+import { NetworkMismatch } from "./iceRootErrors";
+import { NodeUnavailable, WrongPasswordOrCorrupt } from "./test/chainErrors";
+import { nextPhrase } from "./test/phrases";
+import { keyOf } from "./test/addresses";
+import { KEYSTORE, KEYSTORE_PASSWORD, KEYSTORE_PHRASE } from "./test/keystore";
 import App, { DESCRIPTION_GAP_PX } from "./App";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
 import { DESCRIPTION_DELAY_MS } from "./DescribedButton";
@@ -13,7 +16,6 @@ import { holdKey } from "./test/openKey";
 import type { NetworkSetting } from "./network";
 import { formatAmount, loadWalletData } from "./walletData";
 import { markReminded } from "./NoWallet";
-import { choose, keepSelection } from "./test/keptSelection";
 import { blockEvent, recordedAddresses, recordedNetwork, switchableNetwork } from "./test/replay";
 import { loadSheet, reachable, reaches } from "./test/stylesheets";
 
@@ -23,16 +25,14 @@ const PQ_NETWORK: NetworkSetting = { kind: "custom", relay: "http://127.0.0.1:27
 
 // The plugin's side of key making, as a recording fake: the screens of these tests ask it for phrases and seal
 // by number. The real commands are tested natively and in the screens' own tests.
-const native = vi.hoisted(() => ({ next: 1, held: new Map<number, string>(), sealed: [] as string[], lockFails: false }));
+const native = vi.hoisted(() => ({ next: 1, held: new Map<number, string>(), sealed: [] as string[], lockFails: false, shows: 0 }));
 vi.mock("./pqKeys", async original => {
   const real = await original<typeof import("./pqKeys")>();
-  const sdk = await vi.importActual<typeof import("@iceroot-network/sdk")>("@iceroot-network/sdk");
-  const store = await vi.importActual<typeof import("@iceroot-network/sdk/keystore")>("@iceroot-network/sdk/keystore");
   return {
     ...real,
     // The plugin's lock: it confirms, unless a test makes it fail, as pqKeys.ts reports a lock it could not confirm.
     lockSettled: async () => { if (native.lockFails) throw new real.PqError("LockFailed", "The wallet could not confirm that its keys were wiped. Close and reopen the app before signing."); },
-    newPhrase: async () => { const words = sdk.Mnemonic.generate(); const phrase = native.next++; native.held.set(phrase, words); return { phrase, words }; },
+    newPhrase: async () => { const words = nextPhrase(); const phrase = native.next++; native.held.set(phrase, words); return { phrase, words }; },
     discardPhrase: async (phrase: number) => { native.held.delete(phrase); },
     sealNew: async (_profile: string, phrase: number, _password: string) => {
       const words = native.held.get(phrase);
@@ -42,15 +42,13 @@ vi.mock("./pqKeys", async original => {
       return { address: `tice1qnew${native.sealed.length}`, publicKey: "ab".repeat(8), keystore: `irks:new${native.sealed.length}` };
     },
     sealTyped: async (_profile: string, phrase: string, _password: string) => { native.sealed.push(phrase.trim()); return { address: `tice1qnew${native.sealed.length}`, publicKey: "ab".repeat(8), keystore: `irks:new${native.sealed.length}` }; },
-    // The words of a saved wallet: a keystore these tests sealed with the SDK, opened with the SDK and checked against the saved address, as the plugin's command does.
+    // The words of a saved wallet: the recorded keystore (test/keystore.ts) opens under its password only, and
+    // belongs to the address these tests give its wallet, as the plugin's command checks.
     showPhrase: async (_profile: string, keystore: string, password: string, place: { index: number; address: string }) => {
-      const { phrase } = store.decrypt(keystore, new TextEncoder().encode(password));
-      const words = new TextDecoder().decode(phrase);
-      const proof = sdk.Keys.fromPhrase(new TextEncoder().encode(words), sdk.profiles.devnet({ relays: ["http://127.0.0.1:27669/api"] }), { account: 0, index: place.index });
-      const belongs = proof.address === place.address;
-      proof.release();
-      if (!belongs) throw new Error("This keystore belongs to another wallet.");
-      return words.split(" ");
+      native.shows += 1;
+      if (keystore !== KEYSTORE || password !== KEYSTORE_PASSWORD) throw new WrongPasswordOrCorrupt();
+      if (keyOf(KEYSTORE_PHRASE, place.index).address !== place.address) throw new Error("This keystore belongs to another wallet.");
+      return KEYSTORE_PHRASE.split(" ");
     },
     phraseProblem: async (text: string) => (text.trim().split(/\s+/).length === 24 ? null : "Use your 18, 21 or 24 word recovery phrase. Shorter phrases are not accepted.")
   };
@@ -74,15 +72,10 @@ const stores = vi.hoisted(() => ({ save: vi.fn(), load: vi.fn(), remove: vi.fn()
 // unless a test turns it on. Kept apart from `stores`, whose members all resolve to a promise.
 const persist = vi.hoisted(() => ({ on: false }));
 vi.mock("./keystores", async original => ({ ...await original<typeof import("./keystores")>(), saveKeystore: stores.save, loadKeystore: stores.load, removeKeystore: stores.remove, removeProfileKeystores: stores.removeProfile, removeAllKeystores: stores.removeAll, keystoresPersist: () => persist.on }));
-// `readSnapshot` (VoteSnapshot.fromNode) looks up each validator's first block, which the
-// recording does not hold. It reads the node as it is, unless a test gives the snapshot instead.
-const votes = vi.hoisted(() => ({ readSnapshot: vi.fn() }));
-vi.mock("./voteModes", async original => ({ ...await original<typeof import("./voteModes")>(), readSnapshot: votes.readSnapshot }));
-
 let net: Network;
 beforeEach(async () => {
   // Post-quantum signing is on, as in the build these tests describe.
-  native.next = 1; native.held = new Map(); native.sealed = [];
+  native.next = 1; native.held = new Map(); native.sealed = []; native.shows = 0;
   // The daily reminder to add a wallet counts as shown, so only its own test sees it.
   markReminded();
   ({ net } = await recordedNetwork());
@@ -92,7 +85,6 @@ beforeEach(async () => {
   mocks.save.mockResolvedValue(undefined);
   for (const store of Object.values(stores)) store.mockResolvedValue(undefined);
   stores.load.mockResolvedValue(null);
-  votes.readSnapshot.mockImplementation((await vi.importActual<typeof import("./voteModes")>("./voteModes")).readSnapshot);
 });
 afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.clearAllMocks(); vi.unstubAllGlobals(); persist.on = false; });
 
@@ -222,6 +214,31 @@ test("a node that serves another chain is never asked again by itself, so its ap
   } finally { vi.useRealTimers(); }
 });
 
+test("keeping the old pin in the app's own dialog leaves the banner up with a sentence, saves nothing, and a second Pin can succeed", async () => {
+  const pinned = "00".repeat(32);
+  loadPinnedProfile(pinned);
+  mocks.open.mockRejectedValue(anotherChain(pinned));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Review the new identity" }));
+  mocks.save.mockClear();
+  mocks.save.mockRejectedValueOnce("The pinned network was not changed.");
+  fireEvent.click(await screen.findByRole("button", { name: "Pin the new identity" }));
+  await screen.findByText("The new network identity was not pinned. This wallet stays on the old one.");
+  // The banner stays with both buttons, nothing was marked as pinned, and no reconnect started.
+  expect(screen.getByText(pinned)).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Pin the new identity" }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.getByRole("button", { name: "Keep the old one" })).toBeTruthy();
+  expect(mocks.open).toHaveBeenCalledTimes(1);
+  expect(mocks.save).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText(/Could not save local wallet data/)).toBeNull();
+  // A second try, accepted this time, saves the new identity and reconnects.
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  fireEvent.click(screen.getByRole("button", { name: "Pin the new identity" }));
+  await vi.waitFor(() => expect(mocks.open).toHaveBeenCalledTimes(2));
+  expect(mocks.save).toHaveBeenLastCalledWith(expect.objectContaining({ userProfiles: [expect.objectContaining({ network: { ...PQ_NETWORK, nethash: net.chain.nethash } })] }));
+});
+
 test("a node that comes back serving another chain asks the holder, and the wallet stops trying", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
@@ -279,10 +296,10 @@ test("a failed read on a live connection shows Not connected without a Retry", a
 });
 
 test("a read the only relay fails with a server error on a live connection shows Not connected without a Retry", async () => {
-  // The node answers the watched wallet's account with its API's HTTP 500, which the SDK raises as
+  // The node answers the watched wallet's account with its API's HTTP 500, which the wallet raises as
   // a refusal with that status.
   const [address] = recordedAddresses();
-  const { net: failing } = await recordedNetwork({ serverError: `/wallets/${address}` });
+  const { net: failing } = await recordedNetwork({ serverError: address });
   mocks.open.mockResolvedValue({ net: failing, nethash: failing.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
@@ -295,14 +312,14 @@ test("a read the only relay fails with a server error on a live connection shows
 });
 
 test("a failed read on a live connection that is not the node's keeps its own sentence and says the wallet keeps trying, without a Retry", async () => {
-  // The node refuses the watched wallet's account as its API refuses a wallet id it cannot read.
+  // The node refuses the watched wallet's account as its API refuses an address it cannot read.
   const [address] = recordedAddresses();
-  const { net: refusing } = await recordedNetwork({ unprocessable: `/wallets/${address}` });
+  const { net: refusing } = await recordedNetwork({ unprocessable: address });
   mocks.open.mockResolvedValue({ net: refusing, nethash: refusing.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  // The failure's sentence has no final period, so the banner adds one before its own.
-  const banner = (await screen.findByText("Could not read the wallets: the node refused the request with HTTP 422. The wallet keeps trying.")).closest<HTMLElement>("[role=alert]")!;
+  // The failure's sentence ends in a period already, so the banner adds none before its own.
+  const banner = (await screen.findByText("Could not read the wallets: the node refused the request. The wallet keeps trying.")).closest<HTMLElement>("[role=alert]")!;
   expect(within(banner).queryByRole("button")).toBeNull();
   expect(screen.queryByText("Not connected")).toBeNull();
   expect(mocks.open).toHaveBeenCalledTimes(1);
@@ -418,7 +435,7 @@ test("outside dev mode the sidebar groups its pages under Wallet, Operations, Go
   // the read.
   expect(groups()).toEqual(["Wallet", "Operations", "Governance", "My validator"]);
   expect(groupItems("My validator")).toEqual(["Proposal", "Profile"]);
-  await screen.findByText(/^Read at block/);
+  await screen.findByText(/^Read at block/, { selector: ".connection-note" });
   expect(groups()).toEqual(["Wallet", "Operations", "Governance", "My validator"]);
   expect(groupItems("My validator")).toEqual(["Proposal", "Profile"]);
 });
@@ -427,7 +444,7 @@ test("outside dev mode Proposal is shown disabled and Profile opens its page, ea
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  await screen.findByText(/^Read at block/);
+  await screen.findByText(/^Read at block/, { selector: ".connection-note" });
   const group = within(screen.getByRole("group", { name: "My validator" }));
   const hint = () => document.querySelector(".nav-hint")?.textContent;
   const crumbs = () => [...document.querySelectorAll(".breadcrumb > span")].map(span => span.textContent);
@@ -470,7 +487,7 @@ async function proposalItem(focus: "keyboard" | "mouse" = "keyboard") {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  await screen.findByText(/^Read at block/);
+  await screen.findByText(/^Read at block/, { selector: ".connection-note" });
   const item = within(screen.getByRole("group", { name: "My validator" })).getByRole("button", { name: "Proposal" });
   expect(Element.prototype.matches).toBe(MATCHES);
   const matches = vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
@@ -847,7 +864,7 @@ test("even in dev mode, a tracked address alone shows neither Accounts nor Votin
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
     const nav = within(await screen.findByRole("navigation", { name: "Main navigation" }));
     expect(nav.getByRole("button", { name: "Multisig" })).toBeTruthy();
-    await screen.findByText(/^Read at block/);
+    await screen.findByText(/^Read at block/, { selector: ".connection-note" });
     for (const name of ["Accounts", "Voting", "Staking", "Registration", "Resignation"]) expect(nav.queryByRole("button", { name })).toBeNull();
     expect(groupItems("My validator")).toEqual(["Proposal", "Profile"]);
   } finally { window.localStorage.clear(); markReminded(); }
@@ -890,14 +907,6 @@ test("dev mode lists the planned Multisig page in the Wallet section, disabled",
   } finally { window.localStorage.clear(); }
 });
 
-
-/** The address and public key of `phrase` at `index`, at account 0. */
-function keyOf(phrase: string, index: number): { address: string; publicKey: string } {
-  const account = net.keys.fromPhrase(phrase, { account: 0, index });
-  const { address, publicKey } = account;
-  account.release();
-  return { address, publicKey };
-}
 
 /** Loads one profile holding `wallets`, with Main selected, in privacy mode when `hideBalances` is true. */
 function loadProfileWallets(wallets: object[], hideBalances = false) {
@@ -1013,77 +1022,6 @@ test("the overview's Validators and your vote opens Validators", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Validators and your vote" }));
   await screen.findByRole("heading", { name: "Validators", level: 1 });
 });
-
-
-const KEPT_VOTE = "Your vote stays as it is until you sign a new one.";
-/**
- * The notes that hold the kept-vote banner's sentence. Voting's own check of a kept selection shows
- * the same sentence outside any note.
- */
-const keptVoteNotes = () => screen.queryAllByText(KEPT_VOTE).flatMap(sentence => sentence.closest<HTMLElement>("[role=note]") ?? []);
-/** The kept-vote banner: the one note that holds its sentence. */
-function keptVoteBannerNow() {
-  const notes = keptVoteNotes();
-  expect(notes).toHaveLength(1);
-  return within(notes[0]);
-}
-/** The kept-vote banner, once it shows. */
-async function keptVoteBanner() {
-  await screen.findAllByText(KEPT_VOTE);
-  return keptVoteBannerNow();
-}
-
-
-
-/**
- * Loads a profile with the phrase wallets Main and Savings, each with a kept vote selection whose
- * first pick resigned since, with `selectedWalletId` in use. Each account votes for exactly its kept
- * validators, or Main's for `mainVote` when given (`net` answers so). Returns the validators as they
- * are now, which the check also reads.
- */
-async function loadTwoStaleSelections(selectedWalletId = "main", mainVote?: readonly VoteEntry[]): Promise<VoteSnapshot> {
-  const [main, savings] = recordedAddresses();
-  const validators = [...(await loadWalletData(net, [])).validators];
-  const snapshot = VoteSnapshot.fromValidators(net.chain, net.height, validators);
-  const [mainKept, savingsKept] = [main, savings].map(address => choose(net, snapshot, address, "diversity", 20, 0));
-  const gone = new Set([mainKept.entries[0].validator, savingsKept.entries[0].validator]);
-  const later = VoteSnapshot.fromValidators(net.chain, net.height, validators.map(validator => gone.has(validator.name) ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator));
-  votes.readSnapshot.mockResolvedValue(later);
-  ({ net } = await recordedNetwork({ votes: { [main]: mainVote ?? mainKept.vote, [savings]: savingsKept.vote } }));
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId,
-    wallets: [{ id: "main", name: "Main", kind: "phrase", address: main, index: 0, createdAt: "2026-01-01", selection: keepSelection(mainKept) }, { id: "savings", name: "Savings", kind: "phrase", address: savings, index: 0, createdAt: "2026-01-01", selection: keepSelection(savingsKept) }], contacts: [] }] });
-  return later;
-}
-
-
-test("a removed wallet's kept-selection warnings stay off the banner when the check answers after it left", async () => {
-  const later = await loadTwoStaleSelections();
-  let answer!: (snapshot: VoteSnapshot) => void;
-  votes.readSnapshot.mockImplementation(() => new Promise<VoteSnapshot>(resolve => { answer = resolve; }));
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
-  // The check started with both wallets, and has not answered when Main is removed.
-  await vi.waitFor(() => expect(votes.readSnapshot).toHaveBeenCalledTimes(1));
-
-  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
-  fireEvent.click((await screen.findByText("Main", { selector: ".wallet-card strong" })).closest("button")!);
-  await deleteFromPage();
-  await screen.findByText("Wallet deleted.");
-  expect(keptVoteNotes()).toEqual([]);
-
-  await act(async () => answer(later));
-  const banner = await keptVoteBanner();
-  expect(banner.queryAllByText(/^Main: /)).toEqual([]);
-  expect(banner.getAllByText(/^Savings: /).length).toBeGreaterThan(0);
-  expect(mocks.open).toHaveBeenCalledTimes(1);
-});
-
-
-
-
-
-
 
 
 test("Settings explains the connection states in its Security panel", async () => {
@@ -1850,7 +1788,7 @@ test("a wallet whose keystore went but whose metadata could not be saved is said
   expect(alert.textContent).toMatch(/only its recovery phrase opens it/);
 });
 
-const PASSWORD = "correct horse battery";
+const PASSWORD = KEYSTORE_PASSWORD;
 const emptyState = () => ({ version: 2, theme: "dark", userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });
 const savedWallets = () => mocks.save.mock.calls.flatMap(([state]) => state.userProfiles.flatMap((profile: { wallets: unknown[] }) => profile.wallets));
 
@@ -2063,12 +2001,11 @@ test("a new profile's first wallet creation that the lock stops names the period
 const REVEAL = "Show recovery phrase";
 const HIDDEN = "Hidden because this window lost focus or was hidden, printing started, or the wallets locked. Enter the password to show the words again.";
 
-/** A phrase wallet's public fields and its keystore under PASSWORD, made once for the tests below. */
+/** A phrase wallet's public fields and its keystore under PASSWORD (the recorded keystore of test/keystore.ts), for the tests below. */
 let kept: { phrase: string; address: string; publicKey: string; keystore: string } | undefined;
 function keptWallet() {
   if (!kept) {
-    const phrase = Mnemonic.generate();
-    kept = { phrase, ...keyOf(phrase, 0), keystore: armor(encrypt(phrase, PASSWORD, "web")) };
+    kept = { phrase: KEYSTORE_PHRASE, ...keyOf(KEYSTORE_PHRASE, 0), keystore: KEYSTORE };
   }
   return kept;
 }
@@ -2083,7 +2020,7 @@ function loadKeystoreProfile(desktop = true) {
   const [watched] = recordedAddresses();
   loadProfileWallets([
     { id: "main", name: "Main", kind: "phrase", address: main.address, publicKey: main.publicKey, index: 0, createdAt: "2026-01-01" },
-    { id: "spare", name: "Spare", kind: "phrase", ...keyOf(Mnemonic.generate(), 0), index: 0, createdAt: "2026-01-01" },
+    { id: "spare", name: "Spare", kind: "phrase", ...keyOf(nextPhrase(), 0), index: 0, createdAt: "2026-01-01" },
     { id: "watched", name: "Watched", kind: "watch", address: watched, createdAt: "2026-01-01" },
   ]);
   stores.load.mockImplementation(async (_profile: string, walletId: string) => walletId === "main" ? main.keystore : null);
@@ -2233,7 +2170,6 @@ test("leaving for another page while the password waits for the paint opens no k
   await openWalletPage();
   fireEvent.click(await screen.findByRole("button", { name: REVEAL }));
   fireEvent.change(await screen.findByLabelText(/^Password of Main/), { target: { value: PASSWORD } });
-  const derive = vi.spyOn(Keys, "fromPhrase");
   // The paint waits on timers that only run when the test advances them.
   vi.useFakeTimers();
   try {
@@ -2242,8 +2178,8 @@ test("leaving for another page while the password waits for the paint opens no k
     await vi.advanceTimersByTimeAsync(200);
   } finally { vi.useRealTimers(); }
   await act(() => new Promise(resolve => setTimeout(resolve, 50)));
-  expect(derive).not.toHaveBeenCalled();
-  derive.mockRestore();
+  // The plugin's command that opens a keystore was never asked.
+  expect(native.shows).toBe(0);
 }));
 
 test("a read that finds another chain, and the banner's Retry, hide the words and leave the reveal open", () => withFocus(async () => {
@@ -2316,7 +2252,7 @@ test("Done returns to the wallet list, and a rename afterwards saves no word of 
 
 /** The recovery phrase of Main in the Settings wallet list tests, and of its address at index 1. */
 let settingsPhrase: string | undefined;
-const mainPhrase = () => settingsPhrase ??= Mnemonic.generate();
+const mainPhrase = () => settingsPhrase ??= nextPhrase();
 
 /**
  * Loads a profile holding Main (selected) and Spare, recovery-phrase wallets at index 0 of two
@@ -2327,7 +2263,7 @@ function loadSettingsProfile(extra: object[] = [], hideBalances = false): { id: 
   const [watched] = recordedAddresses();
   const wallets = [
     { id: "main", name: "Main", kind: "phrase", ...keyOf(mainPhrase(), 0), index: 0, createdAt: "2026-01-01" },
-    { id: "spare", name: "Spare", kind: "phrase", ...keyOf(Mnemonic.generate(), 0), index: 0, createdAt: "2026-01-01" },
+    { id: "spare", name: "Spare", kind: "phrase", ...keyOf(nextPhrase(), 0), index: 0, createdAt: "2026-01-01" },
     { id: "watched", name: "Watched", kind: "watch", address: watched, createdAt: "2026-01-01" },
     ...extra,
   ] as { id: string; name: string; address: string }[];
@@ -2587,7 +2523,7 @@ test("Delete wallet on a nested line deletes that address only, and deleting the
 });
 
 test("Delete wallet on a line deletes that line's wallet when two wallets share its name", async () => {
-  loadSettingsProfile([{ id: "twin", name: "Main", kind: "phrase", ...keyOf(Mnemonic.generate(), 0), index: 0, createdAt: "2026-01-01" }]);
+  loadSettingsProfile([{ id: "twin", name: "Main", kind: "phrase", ...keyOf(nextPhrase(), 0), index: 0, createdAt: "2026-01-01" }]);
   mocks.open.mockReturnValue(new Promise(() => {}));
   let list = await openSettings();
   const removes = list.getAllByRole("button", { name: "Delete wallet, Main" });
@@ -2707,7 +2643,7 @@ function loadKeystoreSettings(desktop = true) {
   const [watched] = recordedAddresses();
   loadProfileWallets([
     { id: "main", name: "Main", kind: "phrase", address: main.address, publicKey: main.publicKey, index: 0, createdAt: "2026-01-01" },
-    { id: "spare", name: "Spare", kind: "phrase", ...keyOf(Mnemonic.generate(), 0), index: 0, createdAt: "2026-01-01" },
+    { id: "spare", name: "Spare", kind: "phrase", ...keyOf(nextPhrase(), 0), index: 0, createdAt: "2026-01-01" },
     { id: "watched", name: "Watched", kind: "watch", address: watched, createdAt: "2026-01-01" },
     { id: "main-1", name: "Main 1", kind: "phrase", ...keyOf(main.phrase, 1), index: 1, firstAddress: main.address, createdAt: "2026-01-01" },
   ]);

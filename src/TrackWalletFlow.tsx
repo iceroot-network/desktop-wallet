@@ -7,7 +7,7 @@
 import { useId, useState } from "react";
 import type { FormEvent } from "react";
 import { ArrowRight } from "lucide-react";
-import type { Network } from "@iceroot-network/sdk";
+import type { Network } from "./chainTypes";
 import { Flow } from "./Flow";
 import { watchAddress } from "./keys";
 import { errorText } from "./network";

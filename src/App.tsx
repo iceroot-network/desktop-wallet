@@ -10,15 +10,16 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { AssetIllustration, IceLandscape } from "./Illustrations";
-import { emptyState, loadAppState, saveAppState } from "./storage";
+import { emptyState, isPinDeclined, loadAppState, saveAppState } from "./storage";
 import type { AppState, Contact, UserProfile, WalletReference } from "./storage";
 import Brand from "./Brand";
+import { VoteWarningBanner, type VoteWarning } from "./VoteWarningBanner";
 import { Avatar } from "./Avatar";
 import { BackgroundMotionToggle, WalletBackdrop, backgroundName } from "./Background";
 import { AppearanceFlow } from "./AppearanceFlow";
-import type { Network } from "@iceroot-network/sdk";
+import type { Network } from "./chainTypes";
 import { formatAmount, historyOf, type WalletData } from "./walletData";
-import { checkKeptSelections, followWallets, identityChecked, identitySettled, keepConnecting, startInactivityLock, type FollowedWallets, type InactivityLock } from "./lifecycle";
+import { followWallets, identityChecked, identitySettled, keepConnecting, startInactivityLock, type FollowedWallets, type InactivityLock } from "./lifecycle";
 import { MAX_SHOWN_ALERTS, alertTargets, alertToast, createAlertReader, readErrorText, ruleReports, savedName, shownAlert, type AlertReader, type ReadFailure, type ShownAlert } from "./alerts";
 import { DEFAULT_LOCK_MINUTES, LOCK_MINUTES, LOCK_PERIOD_WORDS, lockMs, parseLockMinutes, readLockMinutes, writeLockMinutes, type LockMinutes } from "./autoLock";
 import { clearDeviceSettings, readSetting, writeSetting, type DeviceSetting } from "./deviceSettings";
@@ -166,6 +167,10 @@ export default function App() {
   // at the second step of approving the new one.
   const [identityChange, setIdentityChange] = useState<{ pinned: string; served: string } | null>(null);
   const [confirmingIdentity, setConfirmingIdentity] = useState(false);
+  // What the banner adds when the holder chose to pin the new identity but kept the old one in the
+  // app's own dialog, and whether that save is still waiting for the answer.
+  const [pinNote, setPinNote] = useState("");
+  const [pinning, setPinning] = useState(false);
   // How the banner words `networkError` while the wallet recovers by itself, without a Retry: "node"
   // when the node did not answer, which reads as not connected, and "other" for any other failure,
   // whose own sentence it shows. A failed connect is followed by another (lifecycle.ts,
@@ -185,7 +190,9 @@ export default function App() {
   const lastCheckedNet = useRef<{ net: Network; pinned: string | undefined } | null>(null);
   // Whether the last render kept such a flow's screen (`keep`).
   const keptBefore = useRef(false);
-  const [voteWarnings, setVoteWarnings] = useState<{ walletId: string; text: string }[]>([]);
+  // The vote banner below. The check that filled it needed the SDK's WebAssembly vote library, which the page does
+  // not ship; nothing sets the warnings now, and the banner stays for the post-quantum voting lane to feed.
+  const [voteWarnings] = useState<readonly VoteWarning[]>([]);
   const [retry, setRetry] = useState(0);
   // Changes when the profile switches to another node, so the connection is made again without a restart.
   const networkKey = (() => { const found = appState.userProfiles.find(profile => profile.id === activeProfileId)?.network; return found ? `${found.kind}|${found.relay}|${found.indexer ?? ""}` : ""; })();
@@ -230,7 +237,7 @@ export default function App() {
   // switchProfile return early, and the sidebar and top bar are inert, so its screen stays and says
   // what was and was not deleted. The identity banner stays live: its Retry reconnects, and a
   // connect may pin the identity on first contact meanwhile, while a Pin of a new identity goes
-  // through updateState and is dropped, so the old identity stays pinned. Every save is built from
+  // is dropped (pinNewIdentity), so the old identity stays pinned. Every save is built from
   // the newest state (persistState). Closing, reloading or ending the app is not stopped
   // (walletDeletion.ts).
   const [deleting, setDeleting] = useState(false);
@@ -343,7 +350,7 @@ export default function App() {
   // connect follows by itself.
   useEffect(() => {
     let stop = () => {};
-    setNet(null); setData(null); setNetworkError(""); setIdentityChange(null); setConfirmingIdentity(false); setRecovery(null); setIdentityPending(false);
+    setNet(null); setData(null); setNetworkError(""); setIdentityChange(null); setConfirmingIdentity(false); setPinNote(""); setRecovery(null); setIdentityPending(false);
     lockAll();
     if (activeProfile) {
       connectionStore.connecting(activeProfile.network.relay, activeProfile.network.nethash ?? null);
@@ -403,20 +410,8 @@ export default function App() {
     connectionStore.failed("reconnecting", message);
   }
 
-  // Step 3, once per connection: for each kept vote selection whose validators are still exactly
-  // the ones the account votes for, report the picks that no longer meet their criteria. The vote
-  // itself is never changed here.
-  useEffect(() => {
-    let cancelled = false;
-    setVoteWarnings([]);
-    if (net) void checkKeptSelections(net, activeProfile?.wallets ?? []).then(
-      warnings => { if (!cancelled) setVoteWarnings(warnings); },
-      error => { if (!cancelled) setVoteWarnings([{ walletId: "", text: errorText(error, "Could not check your kept vote selections") }]); });
-    return () => { cancelled = true; };
-  }, [net]);
   // The banner shows only the warnings of wallets the profile still holds, so a wallet's warnings
-  // leave with it, also when its check answers after it left. A check that failed names no wallet
-  // (`walletId` is empty) and stays.
+  // leave with it. A warning that names no wallet (`walletId` is empty) stays.
   const shownWarnings = voteWarnings.filter(warning => !warning.walletId || state.profiles.some(wallet => wallet.id === warning.walletId));
 
   // Step 4: release every key after the auto-lock period without input, and when the window goes
@@ -604,6 +599,26 @@ export default function App() {
       saveQueue.current = saving;
       await saving;
     } finally { setPersisting(false); }
+  }
+  /**
+   * The holder approved the new identity: it is saved before the wallet connects to it. The app
+   * asks again in a dialog of its own that the page cannot answer (the pin check in src-tauri/src/lib.rs); if
+   * the old pin is kept there, nothing was saved, the banner stays and says so, and the state in
+   * memory stays the saved one.
+   */
+  async function pinNewIdentity(served: string) {
+    if (pinning) return;
+    // While a deletion runs the Pin is dropped and the old identity stays pinned; Retry still reconnects.
+    if (!activeProfileId || deletingNow.current) { setRetry(value => value + 1); return; }
+    const profileId = activeProfileId;
+    setPinning(true); setPinNote("");
+    try {
+      await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === profileId ? { ...profile, network: { ...profile.network, nethash: served } } : profile) }));
+      setRetry(value => value + 1);
+    } catch (error) {
+      if (isPinDeclined(error)) setPinNote("The new network identity was not pinned. This wallet stays on the old one.");
+      else setStorageError(`Could not save local wallet data: ${String(error)}`);
+    } finally { setPinning(false); }
   }
   async function applyWalletChange(change: WalletChange) {
     if (!activeProfile) return;
@@ -853,9 +868,9 @@ export default function App() {
       <main className="content" data-page={page}><div key={page} className="page-frame">
         {!action && page !== "send" && <div className="page-heading"><div><h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile?.network ?? null} name={chainName} onChoose={() => setAction({ kind: "network" })} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}{page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}</div>}
         {activeProfile && <ConnectionNotes setting={activeProfile.network} name={chainName ?? undefined} />}
-        {shownWarnings.length > 0 && <div className="error-banner" role="note"><div>{shownWarnings.map((warning, index) => <p key={index}>{warning.text}</p>)}<p>Your vote stays as it is until you sign a new one.</p></div></div>}
-        {networkError && <IdentityBanner error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => setConfirmingIdentity(true)} onKeep={() => setConfirmingIdentity(false)}
-          onPin={served => { updateState(current => ({ ...current, network: { ...current.network, nethash: served } })); setRetry(value => value + 1); }} />}
+        <VoteWarningBanner warnings={shownWarnings} />
+        {networkError && <IdentityBanner error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => { setPinNote(""); setConfirmingIdentity(true); }} onKeep={() => setConfirmingIdentity(false)}
+          note={pinNote} busy={pinning} onPin={pinNewIdentity} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
         {action?.kind === "network" ? <NetworkFlow current={activeProfile.network} onSwitch={switchNetwork} onExit={() => setAction(null)} /> : action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} /> : action?.kind === "showPhrase" ? <ShowPhraseFlow key={`showPhrase-${action.wallet.id}`} profileId={activeProfile.id} wallet={action.wallet} onExit={() => setAction(null)} /> : action?.kind === "track" ? <TrackWalletFlow net={net} wallets={state.profiles} onSave={async wallet => {
             await applyWalletChange({ kind: "addWallet", wallet, keepSelection: true });
@@ -913,7 +928,7 @@ function endSentence(text: string): string {
  * no value; on a network with real funds a changed identity means a wrong or hostile relay, never a
  * reset.
  */
-function IdentityBanner({ error, recovery, change, confirming, onRetry, onReview, onKeep, onPin }: { error: string; recovery: "node" | "other" | null; change: { pinned: string; served: string } | null; confirming: boolean; onRetry: () => void; onReview: () => void; onKeep: () => void; onPin: (served: string) => void }) {
+function IdentityBanner({ error, recovery, change, confirming, note, busy, onRetry, onReview, onKeep, onPin }: { error: string; note: string; busy: boolean; recovery: "node" | "other" | null; change: { pinned: string; served: string } | null; confirming: boolean; onRetry: () => void; onReview: () => void; onKeep: () => void; onPin: (served: string) => void }) {
   if (!change && recovery === "node") return <div className="error-banner" role="alert"><div>
     <p><strong>Not connected</strong></p>
     <p>The wallet couldn't connect to the IceRoot network. Check that the IceRoot node is running and your network connection is active. The wallet reconnects automatically when it responds.</p>
@@ -925,7 +940,8 @@ function IdentityBanner({ error, recovery, change, confirming, onRetry, onReview
     <p>Pin the new devnet identity? Your wallets keep their addresses, but balances, history and votes will be those of the new chain.</p>
     <p>Pinned now: <code>{change.pinned}</code></p>
     <p>The node serves: <code>{change.served}</code></p>
-    <button onClick={() => onPin(change.served)}>Pin the new identity</button><button onClick={onKeep}>Keep the old one</button>
+    {note && <p>{note}</p>}
+    <button disabled={busy} onClick={() => onPin(change.served)}>Pin the new identity</button><button onClick={onKeep}>Keep the old one</button>
   </div></div>;
 }
 

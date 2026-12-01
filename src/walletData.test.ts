@@ -1,7 +1,8 @@
 import { beforeAll, expect, test, vi } from "vitest";
-import { Address, Mnemonic, type Network, type ValidatorInfo } from "@iceroot-network/sdk";
+import type { Network, ValidatorInfo } from "./chainTypes";
 import { BadResponse } from "./iceRootErrors";
 import { STATUS_WORDS, addressProblem, formatAmount, historyOf, loadWalletData, productionText, safeText, uptime } from "./walletData";
+import { RECORDED } from "./test/heartwoodReplay";
 import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
 
 let net: Network;
@@ -17,10 +18,10 @@ test("reads each wallet's balance in base units and every page of validators", a
     expect(typeof wallet.balance).toBe("bigint");
     expect(wallet.balance).toBe(wallet.info.balances.find(balance => balance.asset === net.token.assetId)?.amount ?? 0n);
   }
-  // The devnet has 53 genesis validators; the directory is read with pages of 100.
-  expect(data.validators.length).toBeGreaterThanOrEqual(53);
-  expect(requests).toContain("GET /delegates?page=1&limit=100");
-  expect(data.height).toBeGreaterThan(0n);
+  // The recorded directory lists two validators; the read ends at the page that adds no new name.
+  expect(data.validators.map(validator => validator.name)).toEqual(RECORDED.validators.validators.map(validator => validator.name));
+  expect(requests).toContain("POST /validator/list");
+  expect(data.height).toBe(BigInt(RECORDED.status.current_block_identifier.index));
   expect(data.unreadable).toEqual([]);
 });
 
@@ -93,7 +94,7 @@ test("refuses a directory of more than 2,000 validators, and reads one of 2,000"
 });
 
 test("asks the node for its height, unless the watch has just read it", async () => {
-  const statusRequests = () => requests.filter(request => request === "GET /node/status").length;
+  const statusRequests = () => requests.filter(request => request === "POST /network/status").length;
   const refs = [{ id: "w", name: "W", address: recordedAddresses()[0] }];
   const before = statusRequests();
   expect((await loadWalletData(net, refs)).height).toBe(net.height);
@@ -103,11 +104,11 @@ test("asks the node for its height, unless the watch has just read it", async ()
 });
 
 test("reads an address the chain has never seen as an empty account", async () => {
-  const account = net.keys.fromPhrase(Mnemonic.generate());
-  const data = await loadWalletData(net, [{ id: "new", name: "New", address: account.address }]);
+  // A validator's address: the recording holds no account at it.
+  const unseen = recordedAddresses()[1];
+  const data = await loadWalletData(net, [{ id: "new", name: "New", address: unseen }]);
   expect(data.wallets[0].balance).toBe(0n);
   expect(data.wallets[0].info.vote).toEqual([]);
-  account.release();
 });
 
 test("lists a wallet whose address is not of this network instead of failing the read", async () => {
@@ -120,17 +121,24 @@ test("lists a wallet whose address is not of this network instead of failing the
 test("reads a page of history, newest first, with the transfer's recipients", async () => {
   const [address] = recordedHistories();
   const page = await historyOf(net, address);
-  // The devnet test's wallet: its funding, received, and its transfer to two recipients, sent.
-  const transfer = page.records.find(record => record.details.kind === "transfer" && record.details.recipients.length === 2);
-  expect(transfer).toMatchObject({ direction: "sent", status: "confirmed", sender: address });
-  expect(transfer?.block?.height).toBeGreaterThan(0n);
-  expect(page.records.some(record => record.direction === "received")).toBe(true);
-  expect(page.hasNext).toBe(false);
+  // The recording's funded account sent two transfers, each to two recipients; the node lists three in all.
+  expect(page.records).toHaveLength(2);
+  expect(page.records[0].block!.height).toBeGreaterThanOrEqual(page.records[1].block!.height);
+  for (const record of page.records) {
+    expect(record).toMatchObject({ direction: "sent", status: "confirmed", sender: address });
+    expect(record.details.kind === "transfer" ? record.details.recipients.map(recipient => recipient.amount) : []).toEqual([2_000n * 10n ** 18n, 2_000n * 10n ** 18n]);
+  }
+  expect(page.records[0].block?.height).toBeGreaterThan(0n);
+  // Three transactions are listed in all, so a next page exists.
+  expect(page.hasNext).toBe(true);
+  // An address with no history has an empty page.
+  expect((await historyOf(net, recordedAddresses()[1])).records).toEqual([]);
 });
 
 test("formats amounts from base units with the network's decimals and symbol", () => {
-  expect(formatAmount(net, 123_456_789_012n)).toBe(`1,234.56789012 ${net.token.symbol}`);
-  expect(formatAmount(net, 900_719_925_474_099_300n)).toBe(`9,007,199,254.740993 ${net.token.symbol}`);
+  expect(formatAmount(net, 1_234_560_000_000_000_000_000n)).toBe(`1,234.56 ${net.token.symbol}`);
+  expect(formatAmount(net, 123_456_789_012n)).toBe(`0.000000123456789012 ${net.token.symbol}`);
+  expect(formatAmount(net, 9_007_199_254_740_993_000_000_000_000n)).toBe(`9,007,199,254.740993 ${net.token.symbol}`);
 });
 
 test("checks addresses against the network and computes production from assigned slots", () => {
@@ -153,17 +161,11 @@ test("shows chain text without characters that reorder or split it", () => {
   expect(safeText("one space, then  two")).toBe("one space, then\\u0020\\u0020two");
 });
 
-test("escapes chain text exactly as the SDK escapes the lines of what is signed", async () => {
-  // A memo is shown twice: in a draft's review lines, escaped by the SDK, and in the history,
-  // escaped by safeText. Both must read the same.
+test("escapes a memo as the review lines of what is signed escape it", () => {
+  // The same memo is shown in a draft's review lines and in the history. The SDK's lines escape it as
+  // `safeText` does: the escaped form below is the one the SDK wrote for this memo, recorded once.
   const memo = "rent \u202Efor\u202C  May\u00A0\u200Bnow\\ \t end";
-  const account = net.keys.fromPhrase(Mnemonic.generate());
-  try {
-    const draft = await net.build.transfer({ from: account.publicKey, to: [{ address: Address.parse(recordedAddresses()[0], net), amount: 1n }], memo });
-    expect(draft.summary.lines).toContain(`Memo: ${safeText(memo)}`);
-  } finally {
-    account.release();
-  }
+  expect(safeText(memo)).toBe("rent \\u202Efor\\u202C\\u0020\\u0020May\\u00A0\\u200Bnow\\\\ \\u0009 end");
 });
 
 test("words each validator status as the pages show it", () => {

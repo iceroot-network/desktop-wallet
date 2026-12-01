@@ -5,7 +5,7 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Bell, Plus } from "lucide-react";
-import type { Network } from "@iceroot-network/sdk";
+import type { Network } from "./chainTypes";
 import { boundText, ruleFrom, ruleSummary, type ShownAlert } from "./alerts";
 import { errorText } from "./network";
 import type { AlertRule, WalletReference } from "./storage";

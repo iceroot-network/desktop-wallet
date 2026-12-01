@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { Network } from "@iceroot-network/sdk";
+import type { Network } from "./chainTypes";
 import App from "./App";
 import { openHeartwood } from "./heartwoodNetwork";
 import { markReminded } from "./NoWallet";

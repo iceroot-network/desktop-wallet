@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Address, profiles, type Network } from "@iceroot-network/sdk";
+import type { Network } from "./chainTypes";
 import { TrackWalletFlow } from "./TrackWalletFlow";
 import type { WalletReference } from "./storage";
-import { historyOf } from "./walletData";
-import { RELAY, recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
+import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
 
 let net: Network;
 beforeAll(async () => { ({ net } = await recordedNetwork()); });
@@ -42,23 +41,20 @@ test("the first step says what tracking is, word for word", () => {
 });
 
 test("an address of another network is refused at the address step, as is text that is no address", async () => {
-  // A recorded wallet's key, and its address on a devnet of another network byte: well formed and
-  // checksummed, so only the network refuses it.
+  // The recorded wallet's address, and the same address written for another network prefix: well formed and
+  // checksummed (recorded once, computed from the address's own data), so only the network refuses it.
   const [own] = recordedHistories();
-  const { records } = await historyOf(net, own);
-  const key = records.find(record => record.sender === own)!.senderPublicKey;
-  expect(Address.fromPublicKey(key, net).toString()).toBe(own);
-  const elsewhere = Address.fromPublicKey(key, profiles.devnet({ relays: [RELAY], networkByte: 91 })).toString();
-  expect(Address.check(elsewhere, net)).toMatchObject({ ok: false, reason: "wrong-network" });
+  const elsewhere = "tbrt1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzsv7d47k";
+  expect(own.slice("tice".length)).toBe(elsewhere.slice("tbrt".length, -6) + own.slice(-6));
 
   const { onSave } = flow();
   toAddress("Savings", "not an address");
   expect(screen.getByRole("alert").textContent).toMatch(/^This is not an address of the connected network \(.+\)\.$/);
   fireEvent.change(screen.getByLabelText(/^Address/), { target: { value: elsewhere } });
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-  expect(screen.getByRole("alert").textContent).toBe("This is not an address of the connected network (wrong-network).");
+  expect(screen.getByRole("alert").textContent).toBe("This is not an address of the connected network (wrong prefix, expected tice).");
   expect(screen.queryByRole("form", { name: "Notification settings" })).toBeNull();
-  // The same key's address on the connected network goes on to the settings.
+  // The recorded address on the connected network goes on to the settings.
   fireEvent.change(screen.getByLabelText(/^Address/), { target: { value: own } });
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   expect(screen.getByRole("form", { name: "Notification settings" })).toBeTruthy();
@@ -125,5 +121,5 @@ test("a valid run saves the tracked wallet and its rule together, once", async (
   fireEvent.click(screen.getByRole("button", { name: "Incoming" }));
   fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
   await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-  expect(onSave.mock.calls[0][0]).toEqual({ id: expect.any(String), name: "Savings", kind: "watch", address, createdAt: expect.any(String), alerts: { direction: "incoming", minUnits: "100000000" } });
+  expect(onSave.mock.calls[0][0]).toEqual({ id: expect.any(String), name: "Savings", kind: "watch", address, createdAt: expect.any(String), alerts: { direction: "incoming", minUnits: "1000000000000000000" } });
 });

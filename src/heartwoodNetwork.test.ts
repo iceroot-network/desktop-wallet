@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { balanceOf } from "@iceroot-network/sdk";
 import { IceRootError } from "./iceRootErrors";
 import { ChainError } from "./heartwood";
 import { accountDetails, heartwoodOf, lookAtNode, openHeartwood, recordFinality } from "./heartwoodNetwork";
@@ -73,7 +72,7 @@ test("the wallet's data loads from the node: the balance of a funded account and
   const data = await loadWalletData(net, [{ id: "w1", name: "Funded", address: FUNDED_ADDRESS }]);
   expect(data.unreadable).toEqual([]);
   expect(data.wallets[0]?.balance).toBe(BigInt(RECORDED.balance.balances[0]!.value));
-  expect(balanceOf(data.wallets[0]!.info)).toBe(data.wallets[0]!.balance);
+  expect(data.wallets[0]!.info.balances.find(entry => entry.asset === "ROOT")?.amount ?? 0n).toBe(data.wallets[0]!.balance);
   expect(formatAmount(net, data.wallets[0]!.balance)).toMatch(/ ROOT$/);
   expect(accountDetails(data.wallets[0]!.info)).toMatchObject({ exists: true, authentication: { state: "key" } });
   expect(data.validators.length).toBe(RECORDED.validators.validators.length);

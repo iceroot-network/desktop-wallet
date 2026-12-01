@@ -40,24 +40,11 @@ Keys are made, held and used only by the app's native side, for the session: loc
 
 What waits for later releases is in [wallet capabilities](docs/preview.md). The [protocol reference](docs/protocol.md) describes the future IceRoot rules; the wallet reads the connected network's actual rules, token precision and fees.
 
-## The SDK package
+## What the wallet depends on
 
-The wallet depends on `@iceroot-network/sdk` 0.1.0. The SDK publishes its releases on GitHub first and keeps npm clean until its first real release, so a dev-branch build of it is committed in `vendor/`, and `package.json` installs it with `file:vendor/iceroot-network-sdk-0.1.0.tgz`, so a clone builds with `npm ci` alone, in CI too, and `package-lock.json` pins the tarball's integrity hash. A `file:` path outside this repository would not build anywhere else.
+The wallet installs no IceRoot package from npm or from a tarball: `package.json` names no `@iceroot-network` package, `vendor/` holds no tarball and `package-lock.json` has no `file:` entry. The Rust plugin that holds every key and signature is vendored as source under `vendor/iceroot-sdk` and built into the app.
 
-The tarball is the SDK's `npm pack` output, unchanged (SHA-256 `ae9f1406f17618c368c0f9789cfb70103d88d5e5e3d80686693ea7d8d96cefdb`). It is built as the SDK's README describes, from the SDK's development sources, with the fixes of the SDK's security review: messages signed only as text, a website's sign-in signed only through `SignIn.sign`, the `unverified` fee source of a draft read without a network or across a change of the fee table, answers capped at 8 MiB and a `Retry-After` honoured for at most a minute; and with the account-link functions (`Link`), whose text plain message signing refuses. Identify this build by its SHA-256 and the lock's integrity hash, never by its version: two different builds report 0.1.0.
-Its heartwood-crypto is the revision the package's NOTICE names; the public SDK and heartwood-crypto release tags will be cited here once they exist.
-
-When the SDK publishes a GitHub release with these fixes, replace this build with it:
-
-1. Download the release tarball from the SDK's GitHub release and check it against the release's `SHA256SUMS`.
-2. Check that the release notes list these fixes: the wallet's code and tests rely on them, and an earlier build of 0.1.0 lacks them.
-3. Commit the release tarball in `vendor/` in place of this build, let `npm install` update `package-lock.json`, and record the release URL and its SHA-256 here.
-
-The SDK is public, so the install needs no token: no `.npmrc` and no `NODE_AUTH_TOKEN`.
-
-## How the wallet uses the SDK
-
-The page imports only types from `@iceroot-network/sdk` (the shapes its read model passes around) and its vote and keystore modules (the kept-selection check and the password limit). It imports nothing at run time from the SDK's main entry, so the SDK's WebAssembly module, which held classical key derivation and signing, is not in the build; `src/classicalGuard.test.ts` builds the page and fails if a classical entry point, a WebAssembly file or such an import comes back, and scans the app's Rust sources and manifests the same way. Amounts are `src/amount.ts` (checked against the SDK's own `Amount` in its test), errors are `src/iceRootErrors.ts`, the connection is `src/heartwoodNetwork.ts` over `src/heartwood.ts`, and every key and signature is the native plugin's (`src/pqKeys.ts`, `src/pqSend.ts`).
+The shapes the pages read from a connected network (an account, a transaction record, a validator, a page of a listing, the network itself) are written by hand in `src/chainTypes.ts`. They describe only what the pages read and exist at build time only; `src/heartwoodNetwork.ts` is the one place that builds a `Network`. Amounts are `src/amount.ts` (its test compares it with answers of the SDK's own `Amount`, recorded once in `src/test/amount-vectors.json`), errors are `src/iceRootErrors.ts`, the connection is `src/heartwoodNetwork.ts` over `src/heartwood.ts`, and every key and signature is the native plugin's (`src/pqKeys.ts`, `src/pqSend.ts`). The SDK's WebAssembly module, which held classical key derivation and signing, is not in the build; `src/classicalGuard.test.ts` builds the page and fails if a classical entry point or a WebAssembly file comes back, fails on any import of the removed package, and scans the app's Rust sources and manifests the same way.
 
 What is desktop only:
 
@@ -66,6 +53,7 @@ What is desktop only:
 - **The CSP** in `src-tauri/tauri.conf.json` (`csp` and `devCsp`): `script-src` allows the page's own scripts and nothing else (no WebAssembly compile, no eval), and `connect-src` needs no node origin because requests leave from Rust through `node_request`.
 - **The Permissions-Policy header** in `src-tauri/tauri.conf.json` (`app.security.headers`): Tauri adds it to every response of the protocol that serves the built app's pages, and it lists each feature the pages never use with an empty allowlist (`camera=()` and the like), which denies the feature to every origin, the pages' own included. The clipboard write, which the copy buttons use, is not listed. `nativeGuard.v4.test.ts` requires the header and every listed feature; a later feature can be added to the list, and taking one out needs a new guard version. `cargo test` builds the header from this file with Tauri's own calls and checks its exact value. `tauri dev` loads the pages from the Vite server, which sends no such header. Check on each platform before a release that its webview applies the header.
 - **Metadata and keystore storage in Rust** (`load_app_state`, `save_app_state`, `app-state.json`; `save_keystore`, `load_keystore`, the keystore removal commands, `keystores/`): the other wallets keep their settings in their own storage, with the same rule that no phrase or key is ever written unencrypted (rules.md, rule 12).
+- **The pinned-network confirmation.** Each profile pins its network's chain id and genesis hash on first contact, in its `network` setting in `app-state.json`. `save_app_state` (`src-tauri/src/lib.rs`) compares every save with the file on disk, and a save that would replace a pin or clear it is shown to the person in a native dialog (the `rfd` crate, called from Rust only: no Tauri plugin, permission or CSP entry) that the page cannot reach or answer. It names the profile and relay, the pinned and the new chain id and genesis hash, and says to continue only if you reset the network yourself. The default button, Escape and closing the window all keep the old pin, and then nothing at all of that save is written; the banner stays and says the wallet stays on the old identity. A first pin, a new profile and an unchanged pin are saved without a question. A stored file that cannot be read refuses a save that carries a pin.
 - **Session keys** are the native plugin's; the page's lock (`src/keys.ts`) counts locks, tells the screens that show a secret to hide it, and asks the plugin to wipe every key (`src/pqKeys.ts`). The inactivity lock is in `src/lifecycle.ts`.
 - **The UI tests** (`src/*.test.tsx`) run React components in jsdom; the other wallets have their own screens.
 ## Checks
@@ -79,7 +67,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 node src/design-system/verify.mjs wallet
 ```
 
-`npm test` runs the unit tests without a network: [`src/test/replay.ts`](src/test/replay.ts) answers the SDK's requests from [`src/test/devnet-answers.json`](src/test/devnet-answers.json), answers a local devnet gave, so the SDK decodes real node answers. Submissions and the wait for a block go through the replay too: an accepted transaction is found in a block as the devnet answered. `cargo test` needs the platform's Tauri development libraries.
+`npm test` runs the unit tests without a network: [`src/test/replay.ts`](src/test/replay.ts) connects the wallet's own Heartwood network over [`src/test/heartwood-answers.json`](src/test/heartwood-answers.json), answers a local devnet gave (public data only), and answers as a node that has never seen the account for any other address. `cargo test` needs the platform's Tauri development libraries.
 
 Which tests another wallet can copy:
 

@@ -1,8 +1,9 @@
-import { expect, test, vi } from "vitest";
-import { BadResponse, IceRootError, NetworkMismatch, NodeUnavailable, RateLimited, Refused, Timeout } from "@iceroot-network/sdk";
-import { InvalidPassword, Malformed, OutOfMemory, ParamsOutOfRange, WrongPasswordOrCorrupt } from "@iceroot-network/sdk/keystore";
+import { expect, test } from "vitest";
+import { BadResponse, IceRootError, NetworkMismatch } from "./iceRootErrors";
+import { ChainError } from "./heartwood";
 import { changedIdentity, errorText, isNetworkChanged, isNodeFailure } from "./network";
-import { RELAY, recordedAddresses, recordedNetwork, type ReplayOptions } from "./test/replay";
+import { InvalidPassword, Malformed, NodeUnavailable, OutOfMemory, ParamsOutOfRange, RateLimited, Refused, Timeout, WrongPasswordOrCorrupt } from "./test/chainErrors";
+import { recordedAddresses, recordedNetwork, type ReplayOptions } from "./test/replay";
 
 test("recognises a reset devnet and says what went wrong in a sentence", () => {
   expect(isNetworkChanged(new NetworkMismatch("another chain"))).toBe(true);
@@ -33,57 +34,46 @@ test("words the keystore's refusals for the holder", () => {
   expect(errorText(new Malformed("not a keystore", { reason: "magic" }), "Could not open")).toBe("The stored keystore could not be read. Nothing was opened.");
 });
 
-/** An account the recording holds, and the node's path that reads it. */
+/** An account address of the connected network, and the answer it is read with. */
 const [ACCOUNT] = recordedAddresses();
-const LOOKUP = `/wallets/${ACCOUNT}`;
 
-/**
- * The error the SDK raises reading `ACCOUNT` from the replayed node, which answers as `options` say.
- * The SDK connects with its own `init` and `connect` here, not this file's stand-ins.
- */
-async function replayedError(options: ReplayOptions): Promise<IceRootError> {
-  const sdk = await vi.importActual<typeof import("@iceroot-network/sdk")>("@iceroot-network/sdk");
-  await sdk.init();
+/** The error reading `ACCOUNT` from the replayed node gives, which answers as `options` say. */
+async function replayedError(options: ReplayOptions): Promise<unknown> {
   const { net } = await recordedNetwork(options);
   const error: unknown = await net.accounts.get(ACCOUNT).then(() => undefined, (thrown: unknown) => thrown);
-  if (!(error instanceof IceRootError)) throw new Error(`the read gave no SDK error: ${String(error)}`);
+  if (!(error instanceof ChainError)) throw new Error(`the read gave no chain error: ${String(error)}`);
   return error;
 }
 
 test("words a relay's limits in the wallet's own sentences, never in the node's text", async () => {
-  // The relay's wait, when it is one the SDK would honour; a longer one is not repeated.
+  // The relay's wait, when it is one the wallet would honour; a longer one is not repeated.
   expect(errorText(new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 30 }), "Could not read")).toBe("The node is limiting requests. Try again in 30 seconds.");
   expect(errorText(new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 1 }), "Could not read")).toBe("The node is limiting requests. Try again in 1 second.");
   expect(errorText(new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 86_400 }), "Could not read")).toBe("The node is limiting requests. Try again later.");
   expect(errorText(new RateLimited("the node is rate limiting requests"), "Could not read")).toBe("The node is limiting requests. Try again later.");
-  // An answer larger than 8 MiB. The browser path gives BadResponse, as the SDK refuses to read it;
-  // the desktop path gives NodeUnavailable, as `node_request` refuses it first. Both are node failures.
-  const tooLarge = await replayedError({ oversized: LOOKUP });
-  expect(tooLarge).toBeInstanceOf(BadResponse);
-  expect(tooLarge.details).toEqual({ url: `${RELAY}${LOOKUP}`, limit: 8 * 1024 * 1024 });
-  expect(errorText(tooLarge, "Could not read")).toBe("The network is unavailable. Try again in a moment.");
-  // A refusal keeps the node's own text in its details: the sentence uses the SDK's words only.
-  const refused = await replayedError({ unprocessable: LOOKUP });
-  expect(refused).toBeInstanceOf(Refused);
-  expect(refused.details).toEqual({ status: 422, message: "Wallet not valid" });
-  expect(errorText(refused, "Could not read the account")).toBe("Could not read the account: the node refused the request with HTTP 422.");
+  // An answer the wallet refuses to read is a bad response: a node failure.
+  expect(errorText(new BadResponse("answer too large", { limit: 8 * 1024 * 1024 }), "Could not read")).toBe("The network is unavailable. Try again in a moment.");
+  // A refusal keeps the node's own text in its details: the sentence uses the wallet's words only.
+  const refused = await replayedError({ unprocessable: ACCOUNT });
+  expect(refused).toMatchObject({ code: "refused", details: { status: 422, nodeCode: "Unprocessable Entity" } });
+  expect(errorText(refused, "Could not read the account")).toBe("Could not read the account: the node refused the request.");
   // A server error from the only relay is the node failing, not a refusal of the request.
-  const failed = await replayedError({ serverError: LOOKUP });
-  expect(failed).toBeInstanceOf(Refused);
-  expect(failed.details).toEqual({ status: 500, message: "An internal server error occurred" });
-  expect(errorText(failed, "Could not read the account")).toBe("The network is unavailable. Try again in a moment.");
+  const failed = await replayedError({ serverError: ACCOUNT });
+  expect(failed).toMatchObject({ code: "refused", details: { status: 500 } });
+  expect(errorText(new Refused("the node answered with a server error", { status: 500, message: "An internal server error occurred" }), "Could not read the account")).toBe("The network is unavailable. Try again in a moment.");
+  expect((failed as ChainError).message).toBe("The network is unavailable. Try again in a moment.");
 });
 
 test("tells a node that does not answer from every other failure", async () => {
-  const tooLarge = await replayedError({ oversized: LOOKUP });
-  const refused = await replayedError({ unprocessable: LOOKUP });
-  // The SDK raises the only relay's server error as `Refused` with the HTTP status.
-  const failed = await replayedError({ serverError: LOOKUP });
-  for (const error of [new NodeUnavailable("no relay answered"), new Timeout("the request ran out of time"), tooLarge, failed, new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 30 })]) {
+  const refused = await replayedError({ unprocessable: ACCOUNT });
+  // The only relay's server error is `refused` with the HTTP status.
+  const failed = await replayedError({ serverError: ACCOUNT });
+  const down = new ChainError("unavailable", "The network is unavailable. Try again in a moment.");
+  for (const error of [new NodeUnavailable("no relay answered"), new Timeout("the request ran out of time"), new BadResponse("answer too large"), down, failed, new Refused("server error", { status: 503 }), new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 30 })]) {
     expect(isNodeFailure(error)).toBe(true);
   }
   // The app's own save command rejects with its error text as a plain string.
-  for (const error of [new NetworkMismatch("another chain"), refused, new Error("This recovery phrase belongs to another wallet."), "Wallet metadata is too large."]) {
+  for (const error of [new NetworkMismatch("another chain"), refused, new Refused("not found", { status: 404 }), new Error("This recovery phrase belongs to another wallet."), "Wallet metadata is too large."]) {
     expect(isNodeFailure(error)).toBe(false);
   }
 });

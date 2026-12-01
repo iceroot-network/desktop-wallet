@@ -57,7 +57,7 @@ export type WalletReference = {
    * address.
    */
   firstAddress?: string;
-  /** `phrase` wallets: the last vote selection it signed, as voteModes.ts keeps it. */
+  /** `phrase` wallets: the last vote selection it signed, as an earlier version kept it. Kept as stored so old files stay readable and unchanged; no longer read. */
   selection?: string;
   /** `phrase` and `watch` wallets: the rule of the transfers that raise an alert. */
   alerts?: AlertRule;
@@ -135,7 +135,7 @@ export function validAddressReference(value: string): boolean {
 
 /** The largest address index of a derivation path: 2^31 - 1. */
 export const MAX_INDEX = 2_147_483_647;
-/** A kept selection is about 3 KB for 53 picks; see voteModes.ts. */
+/** A kept selection was about 3 KB for 53 picks. It is only validated and passed on now. */
 const MAX_SELECTION_CHARS = 16_384;
 
 /** A public key as lowercase hex: 66 digits on today's devnet, larger for later key schemes. */
@@ -276,6 +276,17 @@ export async function loadAppState(): Promise<AppState> {
   if (isTauri()) return parseState(await invoke("load_app_state"));
   const saved = window.localStorage.getItem(storageKey);
   return saved ? parseState(JSON.parse(saved)) : emptyState;
+}
+
+/**
+ * What the desktop app answers a save when the holder kept the old network pin in its own dialog
+ * (`PIN_NOT_CHANGED` in src-tauri/src/lib.rs; a test there keeps the two equal). Nothing was saved.
+ */
+export const PIN_NOT_CHANGED = "The pinned network was not changed.";
+
+/** Whether `error` is that answer. */
+export function isPinDeclined(error: unknown): boolean {
+  return String(error instanceof Error ? error.message : error).includes(PIN_NOT_CHANGED);
 }
 
 export async function saveAppState(state: AppState): Promise<void> {

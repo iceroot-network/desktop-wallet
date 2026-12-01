@@ -8,7 +8,7 @@
 //
 // Desktop and tests alike: the transport is a parameter of `HeartwoodReader`.
 
-import type { AccountInfo, AssetId, Network, Page, TxRecord, ValidatorInfo } from "@iceroot-network/sdk";
+import type { AccountInfo, AssetId, Network, Page, TxRecord, ValidatorInfo } from "./chainTypes";
 import { ChainError, HeartwoodReader, ROOT_TOKEN, nodePost, type AccountState, type ChainConfiguration, type HistoryEntry, type Post, type RelayStatus, type ValidatorEntry } from "./heartwood";
 import { NetworkMismatch } from "./iceRootErrors";
 import { indexerOf, type NodeBase } from "./networks";

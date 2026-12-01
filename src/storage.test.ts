@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { Mnemonic } from "@iceroot-network/sdk";
+import { nextPhrase } from "./test/phrases";
 import { loadAppState, saveAppState, type AppState, type WalletReference } from "./storage";
 import { defaultNetwork } from "./network";
 import { lockAll } from "./keys";
@@ -21,7 +21,7 @@ function profileWith(wallets: WalletReference[]): AppState {
 }
 
 test("writes addresses and indices while keys are open, never the phrase", async () => {
-  const phrase = Mnemonic.generate();
+  const phrase = nextPhrase();
   const account = { address: "tice1qwallet", publicKey: "ab".repeat(8) };
   const state = profileWith([{ id: "wallet", name: "Wallet", kind: "phrase", address: account.address, publicKey: account.publicKey, index: 3, createdAt: "2026-01-01" }]);
 
@@ -38,7 +38,7 @@ test("writes addresses and indices while keys are open, never the phrase", async
 
 test("refuses a field it does not know, such as a phrase, before anything is written", async () => {
   const state = profileWith([{ id: "wallet", name: "Wallet", kind: "phrase", address: "dAddress", index: 0, createdAt: "2026-01-01" }]);
-  Object.assign(state.userProfiles[0].wallets[0], { phrase: Mnemonic.generate() });
+  Object.assign(state.userProfiles[0].wallets[0], { phrase: nextPhrase() });
   await expect(saveAppState(state)).rejects.toThrow("Invalid wallet reference");
   expect(saved).toBeNull();
   bridge.native = true;
