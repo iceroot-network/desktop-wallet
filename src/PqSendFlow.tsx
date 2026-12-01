@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ArrowUpRight, BookOpen, Copy, Plus, Wallet2, X } from "lucide-react";
-import type { Network } from "@iceroot-network/sdk";
+import type { Network } from "./chainTypes";
 import { Flow } from "./Flow";
 import { afterPaint } from "./afterPaint";
 import { lockCount, subscribeLocks } from "./keys";

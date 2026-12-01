@@ -1,19 +1,27 @@
 import { beforeAll, expect, test } from "vitest";
-import { Amount, NodeUnavailable, type Network, type TxRecord } from "@iceroot-network/sdk";
+import type { Network, TxRecord } from "./chainTypes";
+import { Amount } from "./amount";
+import { NodeUnavailable } from "./test/chainErrors";
 import { alertTargets, alertText, alertToast, boundText, createAlertReader, parseBound, readErrorText, ruleFrom, ruleSummary, savedName, shownAlert, transferAlert, type Alert, type AlertTarget, type IdentityGate, type ReadFailure } from "./alerts";
 import type { AlertRule, Contact, WalletReference } from "./storage";
 import { formatAmount, historyOf, loadWalletData, type WalletData } from "./walletData";
-import { recordedHistories, recordedNetwork } from "./test/replay";
+import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
 
-// The recorded devnet history of MAIN, the wallet whose history the recording holds: `sent` pays
-// SECOND 150000000 and FUNDER 25000000 with the memo "desktop wallet check"; `funding` pays MAIN
-// 10000000000 from FUNDER with the memo "funding". devnet.test.ts sends both with these amounts
-// and memos to wallets it makes anew each time, so the addresses and transaction ids are read from
-// the recording. Each case that expects no alert also expects one on the same input, so a matcher
-// that never alerts fails it.
+// MAIN is the funded account of the recording, the wallet whose history the recording holds. The two transfers the
+// cases use are built on its recorded records (ids, blocks, fees) with amounts and memos of their own, in ROOT's
+// 18 decimals: `sent` pays SECOND 1.5 and FUNDER 0.25 with the memo "desktop wallet check"; `funding` pays MAIN 100
+// from FUNDER with the memo "funding". SECOND and FUNDER are addresses of the recorded network the chain has never
+// seen. Each case that expects no alert also expects one on the same input, so a matcher that never alerts fails it.
 let MAIN: string;
 let SECOND: string;
 let FUNDER: string;
+
+/** `whole` ROOT and `hundredths` hundredths of one, in base units. */
+const ROOT = (whole: bigint, hundredths = 0n): bigint => whole * 10n ** 18n + hundredths * 10n ** 16n;
+const TO_SECOND = ROOT(1n, 50n);
+const TO_FUNDER = ROOT(0n, 25n);
+const TOTAL = TO_SECOND + TO_FUNDER;
+const FUNDING = ROOT(100n);
 
 let net: Network;
 let sent: TxRecord;
@@ -25,16 +33,11 @@ let contacts: Contact[];
 beforeAll(async () => {
   ({ net } = await recordedNetwork());
   [MAIN] = recordedHistories();
+  [, FUNDER, SECOND] = recordedAddresses();
   const { records } = await historyOf(net, MAIN);
-  const transfer = (memo: string) => records.find(record => record.memo === memo && record.details.kind === "transfer");
-  const found = { sent: transfer("desktop wallet check"), funding: transfer("funding") };
-  expect(found, "both recorded transfers of MAIN, found by their memos").toEqual({ sent: expect.anything(), funding: expect.anything() });
-  sent = found.sent!;
-  funding = found.funding!;
-  FUNDER = funding.sender;
-  const paid = sent.details.kind === "transfer" ? sent.details.recipients.map(payment => payment.address) : [];
-  expect(paid).toContain(FUNDER);
-  SECOND = paid.find(address => address !== FUNDER)!;
+  expect(records.length, "two recorded transfers of MAIN to build on").toBeGreaterThanOrEqual(2);
+  sent = { ...records[0], memo: "desktop wallet check", direction: "sent", sender: MAIN, details: { kind: "transfer", recipients: [{ address: SECOND, amount: TO_SECOND }, { address: FUNDER, amount: TO_FUNDER }] } };
+  funding = { ...records[1], memo: "funding", direction: "received", sender: FUNDER, details: { kind: "transfer", recipients: [{ address: MAIN, amount: FUNDING }] } };
   read = await loadWalletData(net, [{ id: "w1", name: "Main", address: MAIN }, { id: "w2", name: "Funder", address: FUNDER }]);
   wallets = [{ id: "w1", name: "Main", kind: "watch", address: MAIN, createdAt: "2026-01-01" }];
   contacts = [{ id: "c1", name: "Funding", address: FUNDER, note: "" }];
@@ -46,8 +49,8 @@ const words = (alert: Alert, privacy = false, nameOf = names) => alertText(alert
 
 test("a wallet's transfers both ways alert at minimum 0, and each direction alone takes its own", () => {
   const both = target(MAIN, { direction: "both", minUnits: "0" });
-  expect(transferAlert(sent, both)).toEqual({ key: `${sent.id}:w1`, walletId: "w1", direction: "outgoing", units: 175000000n, from: MAIN, to: [SECOND, FUNDER] });
-  expect(transferAlert(funding, both)).toEqual({ key: `${funding.id}:w1`, walletId: "w1", direction: "incoming", units: 10000000000n, from: FUNDER, to: [MAIN] });
+  expect(transferAlert(sent, both)).toEqual({ key: `${sent.id}:w1`, walletId: "w1", direction: "outgoing", units: TOTAL, from: MAIN, to: [SECOND, FUNDER] });
+  expect(transferAlert(funding, both)).toEqual({ key: `${funding.id}:w1`, walletId: "w1", direction: "incoming", units: FUNDING, from: FUNDER, to: [MAIN] });
   const incoming = target(MAIN, { direction: "incoming", minUnits: "0" });
   expect(transferAlert(sent, incoming)).toBeNull();
   expect(transferAlert(funding, incoming)?.direction).toBe("incoming");
@@ -57,15 +60,15 @@ test("a wallet's transfers both ways alert at minimum 0, and each direction alon
 });
 
 test("both bounds are inclusive, and a transfer outside them raises nothing", () => {
-  expect(transferAlert(sent, target(SECOND, { direction: "both", minUnits: "150000000", maxUnits: "150000000" }))).toMatchObject({ direction: "incoming", units: 150000000n, from: MAIN, to: [SECOND] });
-  expect(transferAlert(sent, target(SECOND, { direction: "both", minUnits: "150000001" }))).toBeNull();
-  expect(transferAlert(sent, target(SECOND, { direction: "both", maxUnits: "149999999" }))).toBeNull();
+  expect(transferAlert(sent, target(SECOND, { direction: "both", minUnits: String(TO_SECOND), maxUnits: String(TO_SECOND) }))).toMatchObject({ direction: "incoming", units: TO_SECOND, from: MAIN, to: [SECOND] });
+  expect(transferAlert(sent, target(SECOND, { direction: "both", minUnits: String(TO_SECOND + 1n) }))).toBeNull();
+  expect(transferAlert(sent, target(SECOND, { direction: "both", maxUnits: String(TO_SECOND - 1n) }))).toBeNull();
 });
 
 test("an incoming alert counts what the wallet was paid, an outgoing one the transfer's total", () => {
   const rule: AlertRule = { direction: "both", minUnits: "0" };
-  expect(transferAlert(sent, target(FUNDER, rule))).toMatchObject({ direction: "incoming", units: 25000000n });
-  expect(transferAlert(funding, target(FUNDER, rule))).toMatchObject({ direction: "outgoing", units: 10000000000n, to: [MAIN] });
+  expect(transferAlert(sent, target(FUNDER, rule))).toMatchObject({ direction: "incoming", units: TO_FUNDER });
+  expect(transferAlert(funding, target(FUNDER, rule))).toMatchObject({ direction: "outgoing", units: FUNDING, to: [MAIN] });
   // A wallet the transfer does not touch.
   expect(transferAlert(funding, target(SECOND, rule))).toBeNull();
 });
@@ -75,11 +78,11 @@ test("a transfer a wallet sends to itself among others is outgoing, with the tra
   // `sent`, paying MAIN itself 1 base unit before its two recipients.
   const self: TxRecord = { ...sent, details: { ...sent.details, recipients: [{ address: MAIN, amount: 1n }, ...sent.details.recipients] } };
   for (const direction of ["both", "outgoing"] as const) {
-    expect(transferAlert(self, target(MAIN, { direction, minUnits: "0" }))).toEqual({ key: `${sent.id}:w1`, walletId: "w1", direction: "outgoing", units: 175000001n, from: MAIN, to: [MAIN, SECOND, FUNDER] });
+    expect(transferAlert(self, target(MAIN, { direction, minUnits: "0" }))).toEqual({ key: `${sent.id}:w1`, walletId: "w1", direction: "outgoing", units: TOTAL + 1n, from: MAIN, to: [MAIN, SECOND, FUNDER] });
   }
   expect(transferAlert(self, target(MAIN, { direction: "incoming", minUnits: "0" }))).toBeNull();
   // A wallet the same transfer pays, which did not send it, is told of what it was paid.
-  expect(transferAlert(self, target(SECOND, { direction: "incoming", minUnits: "0" }))).toMatchObject({ direction: "incoming", units: 150000000n, to: [SECOND] });
+  expect(transferAlert(self, target(SECOND, { direction: "incoming", minUnits: "0" }))).toMatchObject({ direction: "incoming", units: TO_SECOND, to: [SECOND] });
 });
 
 test("only a confirmed transfer alerts", () => {
@@ -96,26 +99,26 @@ test("only the wallets with a rule are alert targets", () => {
 
 test("a saved name goes before an exact address only; a look-alike shows its address alone", () => {
   const alert = transferAlert(funding, target(MAIN, { direction: "both", minUnits: "0" }))!;
-  expect(words(alert)).toEqual({ title: "Received", body: `100 dRT from Funding ${FUNDER} to Main ${MAIN}` });
+  expect(words(alert)).toEqual({ title: "Received", body: `100 ROOT from Funding ${FUNDER} to Main ${MAIN}` });
   // The same first and last four characters, another middle.
   const lookAlike = `${FUNDER.slice(0, 4)}${"Z".repeat(FUNDER.length - 8)}${FUNDER.slice(-4)}`;
   const nameOf = (address: string) => savedName(address, wallets, [{ id: "c2", name: "Funding", address: lookAlike, note: "" }]);
   expect(nameOf(lookAlike)).toBe("Funding");
-  expect(words(alert, false, nameOf)).toEqual({ title: "Received", body: `100 dRT from ${FUNDER} to Main ${MAIN}` });
+  expect(words(alert, false, nameOf)).toEqual({ title: "Received", body: `100 ROOT from ${FUNDER} to Main ${MAIN}` });
   // A wallet's name comes first, then a contact's.
   expect(savedName(MAIN, wallets, [{ id: "c3", name: "Contact", address: MAIN, note: "" }])).toBe("Main");
 });
 
 test("an outgoing alert lists every recipient in full", () => {
   const alert = transferAlert(sent, target(MAIN, { direction: "both", minUnits: "0" }))!;
-  expect(words(alert)).toEqual({ title: "Sent", body: `1.75 dRT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}` });
+  expect(words(alert)).toEqual({ title: "Sent", body: `1.75 ROOT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}` });
 });
 
 test("in privacy mode an alert holds no amount and no address, and never the memo", () => {
   const rule = target(MAIN, { direction: "both", minUnits: "0" });
   const cases = [
-    [sent, "Sent", 175000000n, `1.75 dRT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}`],
-    [funding, "Received", 10000000000n, `100 dRT from Funding ${FUNDER} to Main ${MAIN}`],
+    [sent, "Sent", TOTAL, `1.75 ROOT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}`],
+    [funding, "Received", FUNDING, `100 ROOT from Funding ${FUNDER} to Main ${MAIN}`],
   ] as const;
   for (const [record, title, amount, body] of cases) {
     const alert = transferAlert(record, rule)!;
@@ -137,24 +140,24 @@ test("in privacy mode an alert holds no amount and no address, and never the mem
 test("a shown alert keeps both texts, and the toast says one or counts several", () => {
   const rule = target(MAIN, { direction: "both", minUnits: "0" });
   const one = shownAlert(transferAlert(sent, rule)!, { net, walletName: "Main", nameOf: names });
-  expect(one).toEqual({ key: `${sent.id}:w1`, walletId: "w1", text: { title: "Sent", body: `1.75 dRT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}` }, hidden: { title: "Sent", body: "Main. Open IceRoot for the details." } });
-  expect(alertToast([one], false)).toBe(`Sent: 1.75 dRT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}`);
+  expect(one).toEqual({ key: `${sent.id}:w1`, walletId: "w1", text: { title: "Sent", body: `1.75 ROOT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}` }, hidden: { title: "Sent", body: "Main. Open IceRoot for the details." } });
+  expect(alertToast([one], false)).toBe(`Sent: 1.75 ROOT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}`);
   expect(alertToast([one], true)).toBe("Sent: Main. Open IceRoot for the details.");
   const two = shownAlert(transferAlert(funding, rule)!, { net, walletName: "Main", nameOf: names });
   expect(alertToast([one, two], false)).toBe("2 new alerts. See Notifications.");
 });
 
 test("a rule in one line, with its amounts hidden in privacy mode and only its direction offline", () => {
-  const range: AlertRule = { direction: "incoming", minUnits: "100000000", maxUnits: "50000000000" };
-  const atLeast: AlertRule = { direction: "both", minUnits: "100000000" };
-  const upTo: AlertRule = { direction: "outgoing", maxUnits: "50000000000" };
-  expect(ruleSummary(net, range, false)).toBe("Incoming · 1 to 500 dRT");
-  expect(ruleSummary(net, atLeast, false)).toBe("Both · at least 1 dRT");
-  expect(ruleSummary(net, upTo, false)).toBe("Outgoing · up to 500 dRT");
+  const range: AlertRule = { direction: "incoming", minUnits: String(ROOT(1n)), maxUnits: String(ROOT(500n)) };
+  const atLeast: AlertRule = { direction: "both", minUnits: String(ROOT(1n)) };
+  const upTo: AlertRule = { direction: "outgoing", maxUnits: String(ROOT(500n)) };
+  expect(ruleSummary(net, range, false)).toBe("Incoming · 1 to 500 ROOT");
+  expect(ruleSummary(net, atLeast, false)).toBe("Both · at least 1 ROOT");
+  expect(ruleSummary(net, upTo, false)).toBe("Outgoing · up to 500 ROOT");
   expect(ruleSummary(net, undefined, false)).toBe("No alerts");
-  expect(ruleSummary(net, range, true)).toBe("Incoming · •••• to •••• dRT");
-  expect(ruleSummary(net, atLeast, true)).toBe("Both · at least •••• dRT");
-  expect(ruleSummary(net, upTo, true)).toBe("Outgoing · up to •••• dRT");
+  expect(ruleSummary(net, range, true)).toBe("Incoming · •••• to •••• ROOT");
+  expect(ruleSummary(net, atLeast, true)).toBe("Both · at least •••• ROOT");
+  expect(ruleSummary(net, upTo, true)).toBe("Outgoing · up to •••• ROOT");
   for (const rule of [range, atLeast, upTo]) expect(ruleSummary(net, rule, true)).not.toMatch(/[0-9]/);
   expect(ruleSummary(net, undefined, true)).toBe("No alerts");
   // Without a connection the token's decimals and symbol are unknown.
@@ -162,19 +165,20 @@ test("a rule in one line, with its amounts hidden in privacy mode and only its d
 });
 
 test("the settings read bounds in the network's token and refuse what no rule can hold", () => {
-  expect(ruleFrom(net, "both", " 1.5 ", "")).toEqual({ direction: "both", minUnits: "150000000" });
-  expect(ruleFrom(net, "incoming", "1", "500")).toEqual({ direction: "incoming", minUnits: "100000000", maxUnits: "50000000000" });
+  expect(ruleFrom(net, "both", " 1.5 ", "")).toEqual({ direction: "both", minUnits: String(TO_SECOND) });
+  expect(ruleFrom(net, "incoming", "1", "500")).toEqual({ direction: "incoming", minUnits: String(ROOT(1n)), maxUnits: String(ROOT(500n)) });
   expect(ruleFrom(net, "outgoing", "", "0")).toEqual({ direction: "outgoing", maxUnits: "0" });
   expect(() => ruleFrom(net, "both", "", " ")).toThrow("Enter a minimum, a maximum, or both.");
   expect(() => ruleFrom(net, "both", "2", "1")).toThrow("The minimum is larger than the maximum.");
-  expect(ruleFrom(net, "both", "1", "1")).toEqual({ direction: "both", minUnits: "100000000", maxUnits: "100000000" });
+  expect(ruleFrom(net, "both", "1", "1")).toEqual({ direction: "both", minUnits: String(ROOT(1n)), maxUnits: String(ROOT(1n)) });
   const largest = Amount.format(net.rules.maxAmount, net.token.decimals);
   expect(parseBound(net, largest)).toBe(net.rules.maxAmount);
-  expect(() => parseBound(net, Amount.format(net.rules.maxAmount + 1n, net.token.decimals))).toThrow("Enter a smaller amount.");
+  // One base unit more than the largest amount: the same text with its last digit raised.
+  expect(() => parseBound(net, `${largest.slice(0, -1)}${Number(largest.slice(-1)) + 1}`)).toThrow("Enter a smaller amount.");
   expect(parseBound(net, "")).toBeUndefined();
-  expect(boundText(net, "150000000")).toBe("1.5");
+  expect(boundText(net, String(TO_SECOND))).toBe("1.5");
   expect(boundText(net, undefined)).toBe("");
-  expect(ruleFrom(net, "both", boundText(net, "150000000"), "")).toEqual({ direction: "both", minUnits: "150000000" });
+  expect(ruleFrom(net, "both", boundText(net, String(TO_SECOND)), "")).toEqual({ direction: "both", minUnits: String(TO_SECOND) });
 });
 
 // The reader across wallet reads. `read` is the wallet read the lifecycle delivers; `moved` changes
@@ -239,7 +243,7 @@ test("a wallet's first read only records its history, an unchanged wallet is not
   alerting.update(moved(1n), [MAIN_TARGET()]);
   await flush();
   expect(history.count(MAIN)).toBe(2);
-  expect(alerts).toEqual([[expect.objectContaining({ key: `${"ab".repeat(32)}:w1`, direction: "incoming", units: 10000000000n })]]);
+  expect(alerts).toEqual([[expect.objectContaining({ key: `${"ab".repeat(32)}:w1`, direction: "incoming", units: FUNDING })]]);
   alerting.update(moved(1n), [MAIN_TARGET()]);
   await flush();
   expect(history.count(MAIN)).toBe(2);

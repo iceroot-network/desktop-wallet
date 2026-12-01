@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { connect, init, profiles, type Transport } from "@iceroot-network/sdk";
 import { WalletActivity, WalletOverview, WalletReceive } from "./WalletPages";
 import { addressProblem, formatAmount, historyOf, loadWalletData, safeText } from "./walletData";
 import type { WalletReference } from "./storage";
-import { RELAY, recordedAddresses, recordedHistories, recordedNetwork, replayTransport } from "./test/replay";
+import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
 
 afterEach(cleanup);
 
@@ -45,33 +44,19 @@ test("an expanded transfer shows its sender's whole address, as the node reporte
   }
 });
 
-/**
- * A network connected through the replay whose relay lists the first record of a history's first
- * page under `id` in place of its recorded id.
- */
-async function relayListing(id: string) {
-  await init();
-  const { transport } = replayTransport();
-  const relay: Transport = async (input, options) => {
-    const answer = await transport(input, options);
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    if (!/^\/wallets\/[^/?]+\/transactions\?page=1&/.test(url.slice(RELAY.length))) return answer;
-    const body = JSON.parse(await answer.text()) as { data: { id: string }[] };
-    body.data[0].id = id;
-    return new Response(JSON.stringify(body), { status: answer.status, headers: answer.headers });
-  };
-  return connect(profiles.devnet({ relays: [RELAY] }), { transport: relay, rateLimit: false });
-}
-
 test("Activity escapes a listed transaction id as safeText does", async () => {
   const [address] = recordedHistories();
-  const { net: recorded } = await recordedNetwork();
-  const [listed] = (await historyOf(recorded, address)).records;
-  // U+202E in the middle of the recorded id: shown as it is, it reverses the text after it.
+  const { net } = await recordedNetwork();
+  const forAccount = net.history.forAccount.bind(net.history);
+  const [listed] = (await historyOf(net, address)).records;
+  // U+202E in the middle of the recorded id: shown as it is, it reverses the text after it. The node's ids
+  // are hex, so a relay that lists one like this is simulated at the network's read, which the page trusts.
   const [head, tail] = [listed.id.slice(0, 32), listed.id.slice(32)];
   const id = `${head}${String.fromCodePoint(0x202e)}${tail}`;
-  const net = await relayListing(id);
-  // The SDK hands a listed id on as the relay wrote it.
+  vi.spyOn(net.history, "forAccount").mockImplementation(async (...args) => {
+    const page = await forAccount(...args);
+    return { ...page, items: page.items.map((record, index) => index === 0 ? { ...record, id } : record) };
+  });
   expect((await historyOf(net, address)).records[0].id).toBe(id);
 
   const wallet: WalletReference = { id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" };
@@ -87,22 +72,23 @@ test("Activity escapes a listed transaction id as safeText does", async () => {
 /** The amount the portfolio card shows. */
 const portfolioAmount = () => document.querySelector(".portfolio-copy h2")?.textContent;
 
-test("the overview totals the wallets with a key, and the picker narrows it to one wallet", async () => {
-  const { net } = await recordedNetwork();
+test("the overview totals every wallet the connected network reads, and the picker narrows it to one wallet", async () => {
   const [first, second] = recordedAddresses();
+  const { net } = await recordedNetwork({ balances: { [second]: 5n * 10n ** 18n } });
   const refs: WalletReference[] = [
     { id: "held", name: "Main", kind: "watch", address: first, createdAt: "2026-01-01" },
     { id: "watched", name: "Watched", kind: "watch", address: second, createdAt: "2026-01-01" },
   ];
   const data = await loadWalletData(net, refs);
   const [held, watched] = data.wallets;
+  expect(watched.balance).toBe(5n * 10n ** 18n);
   const onSelectWallet = vi.fn();
   render(<WalletOverview net={net} data={data} selectedWalletId="held" onSelectWallet={onSelectWallet} heldIds={new Set(["held"])} onSend={() => {}} onReceive={() => {}} onActivity={() => {}} onGovernance={() => {}} />);
 
-  // By default: the total of the wallets with a key; a watched address is never counted.
+  // By default: the total of the wallets the network reads; on a network that signs nothing here, a tracked address counts too.
   expect(screen.getByText("TOTAL PORTFOLIO")).toBeTruthy();
-  expect(portfolioAmount()).toBe(formatAmount(net, held.balance));
-  expect(screen.getByText(/Tracked addresses are not counted/)).toBeTruthy();
+  expect(portfolioAmount()).toBe(formatAmount(net, held.balance + watched.balance));
+  expect(screen.queryByText(/Tracked addresses are not counted/)).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "Showing All wallets, choose a wallet" }));
   fireEvent.click(screen.getByRole("button", { name: /^Watched/ }));

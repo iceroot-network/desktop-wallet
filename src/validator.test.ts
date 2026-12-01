@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "vitest";
-import type { Network, ValidatorInfo } from "@iceroot-network/sdk";
+import type { Network, ValidatorInfo } from "./chainTypes";
 import { ownValidator } from "./validator";
 import { loadWalletData, type WalletData, type WalletView } from "./walletData";
 import type { WalletReference } from "./storage";

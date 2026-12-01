@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, expect, test } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
-import type { Network, ValidatorStatus } from "@iceroot-network/sdk";
+import type { Network, ValidatorStatus } from "./chainTypes";
 import { WalletGovernance } from "./GovernancePage";
 import { formatShare } from "./WalletPages";
 import { formatAmount, loadWalletData, safeText, uptime, type WalletData } from "./walletData";
@@ -28,11 +28,18 @@ beforeAll(async () => {
 });
 afterEach(() => { cleanup(); });
 
-/** A tracked wallet on the first recorded address, which votes in the recording, and its data. */
+/**
+ * A tracked wallet on the first recorded address and its data, as read from the recorded node. The current API
+ * reports no vote, so the wallet's account is given a vote naming the first two validators of the directory, as
+ * a node that reports votes would.
+ */
 async function trackedWallet(): Promise<{ wallet: WalletReference; data: WalletData }> {
   const [address] = recordedAddresses();
   const wallet: WalletReference = { id: "tracked", name: "Tracked", kind: "watch", address, createdAt: "2026-01-01" };
-  return { wallet, data: await loadWalletData(net, [wallet]) };
+  const read = await loadWalletData(net, [wallet]);
+  const [first, second] = read.validators;
+  const vote = [{ validator: first.name, basisPoints: 6_000 }, { validator: second.name, basisPoints: 4_000 }];
+  return { wallet, data: { ...read, wallets: read.wallets.map(view => ({ ...view, info: { ...view.info, vote } })) } };
 }
 
 /** The "This wallet's vote" panel. */
@@ -99,7 +106,8 @@ test("a profile without a wallet is told there is no vote to show", async () => 
 test("the directory words each validator's status", async () => {
   const { wallet, data } = await trackedWallet();
   const words: [ValidatorStatus, string][] = [["active", "active"], ["standby", "on standby"], ["resigned-temporary", "resigned for now"], ["resigned-permanent", "resigned for good"]];
-  const spread = { ...data, validators: data.validators.slice(0, words.length).map((validator, index) => ({ ...validator, status: words[index][0] })) };
+  // The recording lists two validators; the four statuses are spread over copies of them.
+  const spread = { ...data, validators: words.map(([status], index) => ({ ...data.validators[index % data.validators.length], name: `validator-${index}`, status })) };
   const { container } = render(<WalletGovernance net={net} data={spread} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
   const rows = [...container.querySelectorAll(".validator-row")];
   expect(rows.map(row => row.querySelector("span")?.textContent)).toEqual(words.map(([, word]) => word));

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Network } from "@iceroot-network/sdk";
+import type { Network } from "./chainTypes";
 import { errorText } from "./network";
 import { heartwoodOf } from "./heartwoodNetwork";
 import type { BlockSummary, IndexerStatus, RelayStatus } from "./heartwood";

@@ -2,7 +2,7 @@
 import { createElement } from "react";
 import { afterEach, beforeAll, expect, test } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
-import type { Network, ValidatorInfo, ValidatorStatus } from "@iceroot-network/sdk";
+import type { Network, ValidatorInfo, ValidatorStatus } from "./chainTypes";
 import { ValidatorProfile } from "./ValidatorProfile";
 import { formatAmount, loadWalletData, uptime, type WalletData, type WalletView } from "./walletData";
 import type { WalletReference } from "./storage";

@@ -11,7 +11,7 @@
 // What `errorText` words for the holder: a node that is not reachable, limits requests, serves another chain than
 // the pinned one, or answers in a form this wallet does not read, and the refusals of the plugin's keystore.
 
-import type { Network } from "@iceroot-network/sdk";
+import type { Network } from "./chainTypes";
 import { isIceRootError, type IceRootError } from "./iceRootErrors";
 import { openHeartwood } from "./heartwoodNetwork";
 import { ChainError } from "./heartwood";

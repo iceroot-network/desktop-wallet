@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { Network } from "@iceroot-network/sdk";
+import type { Network } from "./chainTypes";
 import App from "./App";
 import type { Alert, AlertReader, IdentityGate, ReadFailure } from "./alerts";
 import { lockMs } from "./autoLock";
@@ -83,8 +83,8 @@ test("a rule saved from a wallet's row is kept on that wallet alone, and Turn of
   fireEvent.click(row.getByRole("button", { name: "Set alerts, Watched" }));
   fireEvent.change(screen.getByLabelText("Minimum"), { target: { value: "1" } });
   fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
-  await row.findByText("Both · at least 1 dRT");
-  const rule = { direction: "both", minUnits: "100000000" };
+  await row.findByText("Both · at least 1 ROOT");
+  const rule = { direction: "both", minUnits: "1000000000000000000" };
   const profile = before.userProfiles[0];
   expect(lastSaved()).toEqual({ ...before, userProfiles: [{ ...profile, wallets: [{ ...profile.wallets[0], alerts: rule }, profile.wallets[1]] }] });
   expect(lastSaved().userProfiles[0].wallets[1]).toStrictEqual(other);
@@ -102,7 +102,7 @@ test("a rule saved from a wallet's row is kept on that wallet alone, and Turn of
 
 /** The page heading's own buttons. */
 const heading = () => within(document.querySelector<HTMLElement>(".page-heading")!);
-const RULE = { direction: "both", minUnits: "100000000" } as const;
+const RULE = { direction: "both", minUnits: "1000000000000000000" } as const;
 
 test("the page heading offers to track a wallet once a rule exists and the profile is connected", async () => {
   loadProfile([tracked()]);
@@ -136,7 +136,7 @@ test("tracking from the page saves the wallet with its rule, keeps the wallet in
   const profile = lastSaved().userProfiles[0];
   expect(profile.wallets).toEqual([tracked(), { id: expect.any(String), name: "Savings", kind: "watch", address, createdAt: expect.any(String), alerts: RULE }]);
   expect(profile.selectedWalletId).toBe("wallet");
-  expect(screen.getByText("Both · at least 1 dRT")).toBeTruthy();
+  expect(screen.getByText("Both · at least 1 ROOT")).toBeTruthy();
   // The connection's reader follows the tracked wallet from the next wallet read on.
   await vi.waitFor(() => expect(newestReader().reader.update).toHaveBeenLastCalledWith(expect.anything(), [{ id: profile.wallets[1].id, address, rule: RULE }]));
 });
@@ -170,9 +170,9 @@ const SENDER = "dSenderOfTheTransferWithNoSavedName";
 /** An alert of the tracked wallet, `n` telling it apart. */
 function incoming(n: number): Alert {
   const [address] = recordedAddresses();
-  return { key: `t${n}:wallet`, walletId: "wallet", direction: "incoming", units: BigInt(n) * 100000000n, from: SENDER, to: [address] };
+  return { key: `t${n}:wallet`, walletId: "wallet", direction: "incoming", units: BigInt(n) * 10n ** 18n, from: SENDER, to: [address] };
 }
-const words = (n: number) => `${n} dRT from ${SENDER} to Watched ${recordedAddresses()[0]}`;
+const words = (n: number) => `${n} ROOT from ${SENDER} to Watched ${recordedAddresses()[0]}`;
 const toast = () => document.querySelector(".toast")?.textContent;
 const entries = () => Array.from(document.querySelectorAll(".alert-list li"), item => item.textContent);
 
@@ -207,11 +207,11 @@ test("an alert read under a rule since narrowed or turned off is not shown, nor 
   await openNotifications();
   const ofSecond = (n: number): Alert => ({ ...incoming(n), key: `t${n}:second`, walletId: "second", to: [address] });
   const row = (name: string) => within(screen.getByText(name, { selector: ".notification-wallet strong" }).closest("li")!);
-  // Watched's minimum goes from 1 to 5 dRT while its read is under way: 1 dRT no longer counts, 6 dRT does.
+  // Watched's minimum goes from 1 to 5 ROOT while its read is under way: 1 ROOT no longer counts, 6 ROOT does.
   fireEvent.click(row("Watched").getByRole("button", { name: "Edit alerts, Watched" }));
   fireEvent.change(screen.getByLabelText("Minimum"), { target: { value: "5" } });
   fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
-  await row("Watched").findByText("Both · at least 5 dRT");
+  await row("Watched").findByText("Both · at least 5 ROOT");
   act(() => newestReader().handlers.onAlerts([incoming(1), incoming(6)]));
   expect(entries()).toEqual([`Received${words(6)}`]);
   expect(toast()).toBe(`Received: ${words(6)}`);
@@ -219,7 +219,7 @@ test("an alert read under a rule since narrowed or turned off is not shown, nor 
   fireEvent.click(row("Watched").getByRole("button", { name: "Edit alerts, Watched" }));
   fireEvent.click(screen.getByRole("button", { name: "Turn off alerts" }));
   await row("Watched").findByText("No alerts");
-  const second = `8 dRT from ${SENDER} to Second ${address}`;
+  const second = `8 ROOT from ${SENDER} to Second ${address}`;
   act(() => newestReader().handlers.onAlerts([incoming(7), ofSecond(8)]));
   expect(entries()).toEqual([`Received${second}`, `Received${words(6)}`]);
   expect(toast()).toBe(`Received: ${second}`);
@@ -330,7 +330,7 @@ test("deleting a wallet takes its listed alerts off the Notifications page at on
   const [, address] = recordedAddresses();
   loadProfile([{ ...tracked(), alerts: RULE }, { id: "second", name: "Second", kind: "watch", address, createdAt: "2026-01-01", alerts: RULE }]);
   await openNotifications();
-  const second = `8 dRT from ${SENDER} to Second ${address}`;
+  const second = `8 ROOT from ${SENDER} to Second ${address}`;
   act(() => newestReader().handlers.onAlerts([incoming(1), { ...incoming(8), key: "t8:second", walletId: "second", to: [address] }]));
   expect(entries()).toEqual([`Received${second}`, `Received${words(1)}`]);
 

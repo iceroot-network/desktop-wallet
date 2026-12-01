@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { Network } from "@iceroot-network/sdk";
+import type { Network } from "./chainTypes";
 import { NotificationsPage } from "./NotificationsPage";
 import type { ShownAlert } from "./alerts";
 import type { AlertRule, WalletReference } from "./storage";
@@ -10,7 +10,7 @@ import { declared, loadSheet } from "./test/stylesheets";
 
 const MAIN = "dYjwUwXfF71ueVynCw9wBeYDvhm9mYZFXW";
 const TRACKED = "dZ1W1GsDCSyhR148oMhuHy3PkhnnSGCqVn";
-const RULE: AlertRule = { direction: "incoming", minUnits: "100000000", maxUnits: "50000000000" };
+const RULE: AlertRule = { direction: "incoming", minUnits: "1000000000000000000", maxUnits: "500000000000000000000" };
 
 let net: Network;
 beforeAll(async () => { ({ net } = await recordedNetwork()); });
@@ -58,7 +58,7 @@ test("each row shows the wallet's name, kind, full address and rule", () => {
   const ruled = within(row("Main"));
   expect(ruled.getByText("Wallet")).toBeTruthy();
   expect(row("Main").querySelector("code")?.textContent).toBe(MAIN);
-  expect(ruled.getByText("Incoming · 1 to 500 dRT")).toBeTruthy();
+  expect(ruled.getByText("Incoming · 1 to 500 ROOT")).toBeTruthy();
   expect(ruled.getByRole("button", { name: "Edit alerts, Main" })).toBeTruthy();
   const plain = within(row("Tracked"));
   expect(plain.getByText("Tracked", { selector: "small" })).toBeTruthy();
@@ -85,7 +85,7 @@ test("privacy mode hides each address and the rule's amounts, while the open set
   expect(row("Main").querySelector("code")?.textContent).toBe("••••••••••••");
   expect(row("Tracked").querySelector("code")?.textContent).toBe("••••••••••••");
   expect(screen.queryByText(MAIN)).toBeNull();
-  expect(within(row("Main")).getByText("Incoming · •••• to •••• dRT")).toBeTruthy();
+  expect(within(row("Main")).getByText("Incoming · •••• to •••• ROOT")).toBeTruthy();
   for (const text of Array.from(document.querySelectorAll(".notification-wallet span"), span => span.textContent)) expect(text).not.toMatch(/[0-9]/);
   fireEvent.click(within(row("Main")).getByRole("button", { name: "Edit alerts, Main" }));
   expect(screen.getByLabelText<HTMLInputElement>("Minimum").value).toBe("1");
@@ -106,7 +106,7 @@ test("the settings refuse a rule without a bound or with the minimum above the m
   const settings = within(screen.getByRole("form", { name: "Notification settings" }));
   // On the page the settings carry their own heading, which names them.
   expect(settings.getByRole("heading", { name: "Notification settings", level: 3 })).toBeTruthy();
-  expect(settings.getByText("Amount in dRT")).toBeTruthy();
+  expect(settings.getByText("Amount in ROOT")).toBeTruthy();
   expect(settings.getByText("You're notified when a transfer to or from this wallet falls within this range. It's checked with each new block while IceRoot is open and connected. Transfers made while it's closed aren't reported.")).toBeTruthy();
   expect(settings.getByRole("group", { name: "Direction" }).textContent).toBe("IncomingOutgoingBoth");
   fireEvent.click(settings.getByRole("button", { name: "Save settings" }));
@@ -117,13 +117,13 @@ test("the settings refuse a rule without a bound or with the minimum above the m
   expect((await settings.findByRole("alert")).textContent).toBe("The minimum is larger than the maximum.");
   fireEvent.change(settings.getByLabelText("Maximum"), { target: { value: "abc" } });
   fireEvent.click(settings.getByRole("button", { name: "Save settings" }));
-  expect((await settings.findByRole("alert")).textContent).toMatch(/^Enter an amount in dRT/);
+  expect((await settings.findByRole("alert")).textContent).toMatch(/^Enter an amount in ROOT/);
   expect(onSave).not.toHaveBeenCalled();
   fireEvent.change(settings.getByLabelText("Maximum"), { target: { value: "" } });
   fireEvent.click(settings.getByRole("button", { name: "Outgoing" }));
   fireEvent.click(settings.getByRole("button", { name: "Save settings" }));
   await vi.waitFor(() => expect(screen.queryByRole("form", { name: "Notification settings" })).toBeNull());
-  expect(onSave.mock.calls).toEqual([["w2", { direction: "outgoing", minUnits: "200000000" }]]);
+  expect(onSave.mock.calls).toEqual([["w2", { direction: "outgoing", minUnits: "2000000000000000000" }]]);
 });
 
 test("Turn off alerts saves no rule, and a failed save says so instead of blaming the amount", async () => {
@@ -190,7 +190,7 @@ test("closing a row's settings gives focus back to the row's button, unless focu
 });
 
 test("the list shows each alert's words, and its hidden words in privacy mode", () => {
-  const alert: ShownAlert = { key: "t:w1", walletId: "w1", text: { title: "Received", body: `100 dRT from ${TRACKED} to Main ${MAIN}` }, hidden: { title: "Received", body: "Main. Open IceRoot for the details." } };
+  const alert: ShownAlert = { key: "t:w1", walletId: "w1", text: { title: "Received", body: `100 ROOT from ${TRACKED} to Main ${MAIN}` }, hidden: { title: "Received", body: "Main. Open IceRoot for the details." } };
   page({ alerts: [alert] });
   const list = within(screen.getByRole("list", { name: "Alerts while this profile is open" }));
   expect(list.getByText("Received")).toBeTruthy();
@@ -211,10 +211,10 @@ test("a read error shows as one alert line with its text alone", () => {
 });
 
 test("addresses and alert text wrap and are never cut short", () => {
-  const alert: ShownAlert = { key: "t:w1", walletId: "w1", text: { title: "Received", body: `100 dRT from ${TRACKED} to Main ${MAIN}` }, hidden: { title: "Received", body: "Main. Open IceRoot for the details." } };
+  const alert: ShownAlert = { key: "t:w1", walletId: "w1", text: { title: "Received", body: `100 ROOT from ${TRACKED} to Main ${MAIN}` }, hidden: { title: "Received", body: "Main. Open IceRoot for the details." } };
   page({ alerts: [alert] });
   const sheet = loadSheet("notifications.css");
-  const summary = within(row("Main")).getByText("Incoming · 1 to 500 dRT");
+  const summary = within(row("Main")).getByText("Incoming · 1 to 500 ROOT");
   const entry = within(screen.getByRole("list", { name: "Alerts while this profile is open" })).getByText(alert.text.body);
   for (const element of [row("Main").querySelector("code")!, summary, entry]) expect(declared(sheet, element, "overflow-wrap")).toContain("anywhere");
   expect(sheet.ownerNode?.textContent).not.toContain("text-overflow");

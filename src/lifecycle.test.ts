@@ -1,14 +1,16 @@
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { Mnemonic, NetworkMismatch, NodeUnavailable, RateLimited, Timeout, connect, init, profiles, type Network, type Transport, type ValidatorInfo, type WatchEvent } from "@iceroot-network/sdk";
-import { VoteSnapshot } from "@iceroot-network/sdk/vote";
-import { checkKeptSelections, connectProfile, followWallets, identityChecked, identitySettled, keepConnecting, keptSelectionWarnings, newestOnly, reconnectDelay, retriesConnect, startInactivityLock } from "./lifecycle";
+import type { Network, WatchEvent } from "./chainTypes";
+import { NetworkMismatch } from "./iceRootErrors";
+import { ChainError, type Post } from "./heartwood";
+import { openHeartwood } from "./heartwoodNetwork";
+import { NodeUnavailable, RateLimited, Timeout } from "./test/chainErrors";
+import { connectProfile, followWallets, identityChecked, identitySettled, keepConnecting, newestOnly, reconnectDelay, retriesConnect, startInactivityLock } from "./lifecycle";
 import { anyOpen, lockAll, lockCount } from "./keys";
 import { holdKey } from "./test/openKey";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
 import { changedIdentity, defaultNetwork } from "./network";
-import { choose, keepSelection } from "./test/keptSelection";
-import { loadWalletData, type WalletData } from "./walletData";
-import { RELAY, blockEvent, recordedAddresses, recordedNetwork, replayTransport, switchableNetwork } from "./test/replay";
+import type { WalletData } from "./walletData";
+import { INDEXER, MORE_ADDRESSES, RELAY, blockEvent, recordedAddresses, recordedNetwork, recordedPost, switchableNetwork } from "./test/replay";
 
 // `openNetwork` connects through the page's fetch; here it connects to the recorded devnet, after
 // throwing each of `failures` in turn. A promise among them is awaited first, so a connect can be
@@ -43,7 +45,7 @@ test("pins the chain identity on first contact, before the network is handed out
 
 test("names both identities when the node serves another chain than the pinned one", async () => {
   const pinned = "00".repeat(32);
-  const error = await connect(profiles.devnet({ relays: [RELAY], nethash: pinned }), { transport: replayTransport().transport, rateLimit: false }).catch((reason: unknown) => reason);
+  const error = await openHeartwood({ relay: RELAY, indexer: INDEXER, nethash: pinned }, recordedPost().post).catch((reason: unknown) => reason);
   expect(changedIdentity(error)).toEqual({ pinned, served: net.chain.nethash });
 });
 
@@ -177,27 +179,25 @@ test("follows the wallets until stopped", async () => {
 });
 
 /**
- * A network connected through the replay whose account answers (`GET /wallets/{address}`) can be
- * held: from `hold` until `release` each one waits, and `heldAnswers` counts the waiting ones.
- * `requests` is the replay's list of what the SDK asked for.
+ * A network connected through the replay whose account answers (`/account/balance`) can be held: from `hold`
+ * until `release` each one waits, and `heldAnswers` counts the waiting ones. `requests` is the replay's list of
+ * what was asked.
  */
 async function holdingNetwork() {
-  await init();
-  const { transport, requests } = replayTransport();
+  const { post, requests } = recordedPost();
   let gate: Promise<void> | undefined;
   let open = () => {};
   let held = 0;
-  const holding: Transport = async (input, options) => {
-    const answer = await transport(input, options);
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    if (gate && /^\/wallets\/[^/?]+$/.test(url.slice(RELAY.length))) {
+  const holding: Post = async (base, route, body) => {
+    const answer = await post(base, route, body);
+    if (gate && route === "/account/balance") {
       held += 1;
       await gate;
       held -= 1;
     }
     return answer;
   };
-  const net = await connect(profiles.devnet({ relays: [RELAY] }), { transport: holding, rateLimit: false });
+  const { net } = await openHeartwood({ relay: RELAY, indexer: INDEXER }, holding);
   return {
     net,
     requests,
@@ -211,21 +211,15 @@ test("keeps at most one wallet read in flight and one waiting, however many bloc
   const { net: followed, requests, hold, release, heldAnswers } = await holdingNetwork();
   let report: ((event: WatchEvent) => void) | undefined;
   vi.spyOn(followed, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
-  // Twelve wallets: the two accounts the recording holds and ten addresses of one new phrase.
-  const addresses = recordedAddresses();
-  const phrase = Mnemonic.generate();
-  for (let index = 0; addresses.length < 12; index += 1) {
-    const account = followed.keys.fromPhrase(phrase, { index });
-    addresses.push(account.address);
-    account.release();
-  }
+  // Twelve wallets: the addresses the recording names and more addresses of the network.
+  const addresses = [...recordedAddresses(), ...MORE_ADDRESSES].slice(0, 12);
   const onData = vi.fn();
   const onError = vi.fn();
   const { refresh, stop } = followWallets(followed, addresses.map((address, index) => ({ id: `w${index}`, name: `W${index}`, address })), { onData, onError });
   await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
   // Every wallet read asks for each wallet's account once, so the first wallet's account requests
   // count the reads.
-  const accountRequests = () => requests.filter(request => request === `GET /wallets/${addresses[0]}`).length;
+  const accountRequests = () => requests.filter(request => request === `POST /account/balance ${addresses[0]}`).length;
   const atFirstAnswer = accountRequests();
   const readsStarted = () => accountRequests() - atFirstAnswer;
 
@@ -252,7 +246,7 @@ test("takes a block's height from the watch, and asks the node for it on the fir
   const { net: followed, requests } = await recordedNetwork();
   let report: ((event: WatchEvent) => void) | undefined;
   vi.spyOn(followed, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
-  const statusRequests = () => requests.filter(request => request === "GET /node/status").length;
+  const statusRequests = () => requests.filter(request => request === "POST /network/status").length;
   const atConnect = statusRequests();
   const [address] = recordedAddresses();
   const onData = vi.fn();
@@ -279,7 +273,7 @@ test("a read that waits for blocks only takes the watch's height, and one that a
   const { net: followed, requests, hold, release, heldAnswers } = await holdingNetwork();
   let report: ((event: WatchEvent) => void) | undefined;
   vi.spyOn(followed, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
-  const statusRequests = () => requests.filter(request => request === "GET /node/status").length;
+  const statusRequests = () => requests.filter(request => request === "POST /network/status").length;
   const [address] = recordedAddresses();
   const onData = vi.fn();
   const onError = vi.fn();
@@ -329,7 +323,7 @@ test("after a failed poll, uses the next answer only from a node that still serv
   // The block watch, driven here with the events the SDK reports.
   let report: ((event: WatchEvent) => void) | undefined;
   vi.spyOn(followed, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
-  const configurationReads = () => requests.filter(request => request === "GET /node/configuration").length;
+  const configurationReads = () => requests.filter(request => request === "POST /network/configuration").length;
   const [address] = recordedAddresses();
   const onData = vi.fn();
   const onError = vi.fn();
@@ -344,7 +338,7 @@ test("after a failed poll, uses the next answer only from a node that still serv
   // A poll fails, and the node comes back serving another chain: its answer is refused.
   node.state = "down";
   report!({ type: "error", error: await followed.refresh().catch((error: unknown) => error) });
-  expect(onError).toHaveBeenLastCalledWith("The network is unavailable. Try again in a moment.", expect.any(NodeUnavailable));
+  expect(onError).toHaveBeenLastCalledWith("The network is unavailable. Try again in a moment.", expect.any(ChainError));
   node.state = "reset";
   report!(blockEvent());
   await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
@@ -375,7 +369,7 @@ test("after a failed read, with no failed poll, uses the next answer only from a
   node.state = "down";
   report!(blockEvent());
   await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
-  expect(onError).toHaveBeenLastCalledWith("The network is unavailable. Try again in a moment.", expect.any(NodeUnavailable));
+  expect(onError).toHaveBeenLastCalledWith("The network is unavailable. Try again in a moment.", expect.any(ChainError));
   // It comes back as a reset devnet: the next read's answer is refused.
   node.state = "reset";
   report!(blockEvent());
@@ -439,7 +433,7 @@ test("a refresh reads at once, and one that fails is followed by an identity che
 
   node.state = "down";
   await refresh();
-  expect(onError).toHaveBeenLastCalledWith("The network is unavailable. Try again in a moment.", expect.any(NodeUnavailable));
+  expect(onError).toHaveBeenLastCalledWith("The network is unavailable. Try again in a moment.", expect.any(ChainError));
   node.state = "up";
   await vi.advanceTimersByTimeAsync(2_000);
   await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(3));
@@ -564,7 +558,7 @@ test("a read that fails while the next block's read waits is reported, and the i
   node.state = "down";
   release();
   await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
-  expect(onError).toHaveBeenLastCalledWith("The network is unavailable. Try again in a moment.", expect.any(NodeUnavailable));
+  expect(onError).toHaveBeenLastCalledWith("The network is unavailable. Try again in a moment.", expect.any(ChainError));
   expect(reading).toHaveBeenCalledTimes(2);
   expect(identityChecked(followed)).toBe(false);
   node.state = "up";
@@ -631,47 +625,6 @@ test("a check refused with a NetworkMismatch that names no other chain refuses a
   expect(settled).toHaveBeenCalledExactlyOnceWith(otherRules);
   expect(await identitySettled(followed).catch((error: unknown) => error)).toBe(otherRules);
   stop();
-});
-
-test("reports the picks of a kept selection that no longer meet their criteria, and nothing else", async () => {
-  const validators: ValidatorInfo[] = [...(await loadWalletData(net, [])).validators];
-  const snapshotOf = (list: readonly ValidatorInfo[]) => VoteSnapshot.fromValidators(net.chain, net.height, list);
-  const account = net.keys.fromPhrase(Mnemonic.generate());
-  const selection = choose(net, snapshotOf(validators), account.address, "diversity", 20, 0);
-  account.release();
-  const wallets = [{ id: "a", name: "Savings", address: account.address, selection: keepSelection(selection) }, { id: "b", name: "Spending", address: recordedAddresses()[1] }];
-  // Savings's account votes for exactly the validators of its kept selection.
-  const votes = new Map([["a", selection.entries.map(entry => entry.validator)]]);
-  expect(keptSelectionWarnings(wallets, snapshotOf(validators), votes)).toEqual([]);
-
-  const gone = selection.entries[0].validator;
-  const later = validators.map(validator => validator.name === gone ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator);
-  const warnings = keptSelectionWarnings(wallets, snapshotOf(later), votes);
-  expect(warnings).toEqual([{ walletId: "a", text: expect.stringMatching(new RegExp(`^Savings: ${gone}: `)) }]);
-
-  // No kept selection: no snapshot is read at all.
-  const { net: quiet, requests } = await recordedNetwork();
-  const before = requests.length;
-  expect(await checkKeptSelections(quiet, [{ id: "b", name: "Spending", address: recordedAddresses()[1] }])).toEqual([]);
-  expect(requests.length).toBe(before);
-});
-
-test("reports a kept selection only while the account votes for exactly its validators", async () => {
-  const validators: ValidatorInfo[] = [...(await loadWalletData(net, [])).validators];
-  const snapshotOf = (list: readonly ValidatorInfo[]) => VoteSnapshot.fromValidators(net.chain, net.height, list);
-  const [address] = recordedAddresses();
-  const selection = choose(net, snapshotOf(validators), address, "diversity", 20, 0);
-  const gone = selection.entries[0].validator;
-  const later = snapshotOf(validators.map(validator => validator.name === gone ? { ...validator, status: "resigned-temporary" as const, rank: undefined } : validator));
-  const wallets = [{ id: "a", name: "Savings", address, selection: keepSelection(selection) }];
-  const names = selection.entries.map(entry => entry.validator);
-  const other = validators.find(validator => !names.includes(validator.name))!.name;
-  const warned = (vote: readonly string[]) => keptSelectionWarnings(wallets, later, new Map([["a", vote]]));
-  // The account votes for nobody, as after a devnet reset, or for other validators: the kept
-  // selection is not its vote, so nothing is reported.
-  for (const vote of [[], names.slice(1), [...names, other], [...names.slice(1), other]]) expect(warned(vote)).toEqual([]);
-  // The same validators in another order are the same vote.
-  expect(warned([...names].reverse())).toEqual([{ walletId: "a", text: expect.stringMatching(new RegExp(`^Savings: ${gone}: `)) }]);
 });
 
 test("releases every key after the inactivity period, or at once when the page goes away", () => {

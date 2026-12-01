@@ -10,7 +10,7 @@
 // Also here: the wallet's rule for a password (`MIN_PASSWORD_CHARS`) and the canonical form of a tracked address
 // (`watchAddress`), which needs no key.
 
-import type { Network, ProfileSource } from "@iceroot-network/sdk";
+import type { Network } from "./chainTypes";
 import { addressProblem } from "./walletData";
 
 /** The shortest password of a new keystore, in characters. The plugin enforces the same rule; this is the screens' copy of it. */
@@ -72,10 +72,10 @@ export function anyOpen(): boolean {
 
 /**
  * The canonical form of an address of the connected network, for a watch-only wallet or a contact. Throws with a
- * sentence for text that is not an address of the network `source` is connected to.
+ * sentence for text that is not an address of the network `net` is connected to.
  */
-export function watchAddress(source: ProfileSource, text: string): string {
-  const problem = addressProblem(source as Network, text);
+export function watchAddress(net: Network, text: string): string {
+  const problem = addressProblem(net, text);
   if (problem !== null) throw new Error(problem);
   return text.trim();
 }

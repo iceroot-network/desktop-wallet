@@ -13,12 +13,13 @@ import { AssetIllustration, IceLandscape } from "./Illustrations";
 import { emptyState, isPinDeclined, loadAppState, saveAppState } from "./storage";
 import type { AppState, Contact, UserProfile, WalletReference } from "./storage";
 import Brand from "./Brand";
+import { VoteWarningBanner, type VoteWarning } from "./VoteWarningBanner";
 import { Avatar } from "./Avatar";
 import { BackgroundMotionToggle, WalletBackdrop, backgroundName } from "./Background";
 import { AppearanceFlow } from "./AppearanceFlow";
-import type { Network } from "@iceroot-network/sdk";
+import type { Network } from "./chainTypes";
 import { formatAmount, historyOf, type WalletData } from "./walletData";
-import { checkKeptSelections, followWallets, identityChecked, identitySettled, keepConnecting, startInactivityLock, type FollowedWallets, type InactivityLock } from "./lifecycle";
+import { followWallets, identityChecked, identitySettled, keepConnecting, startInactivityLock, type FollowedWallets, type InactivityLock } from "./lifecycle";
 import { MAX_SHOWN_ALERTS, alertTargets, alertToast, createAlertReader, readErrorText, ruleReports, savedName, shownAlert, type AlertReader, type ReadFailure, type ShownAlert } from "./alerts";
 import { DEFAULT_LOCK_MINUTES, LOCK_MINUTES, LOCK_PERIOD_WORDS, lockMs, parseLockMinutes, readLockMinutes, writeLockMinutes, type LockMinutes } from "./autoLock";
 import { clearDeviceSettings, readSetting, writeSetting, type DeviceSetting } from "./deviceSettings";
@@ -189,7 +190,9 @@ export default function App() {
   const lastCheckedNet = useRef<{ net: Network; pinned: string | undefined } | null>(null);
   // Whether the last render kept such a flow's screen (`keep`).
   const keptBefore = useRef(false);
-  const [voteWarnings, setVoteWarnings] = useState<{ walletId: string; text: string }[]>([]);
+  // The vote banner below. The check that filled it needed the SDK's WebAssembly vote library, which the page does
+  // not ship; nothing sets the warnings now, and the banner stays for the post-quantum voting lane to feed.
+  const [voteWarnings] = useState<readonly VoteWarning[]>([]);
   const [retry, setRetry] = useState(0);
   // Changes when the profile switches to another node, so the connection is made again without a restart.
   const networkKey = (() => { const found = appState.userProfiles.find(profile => profile.id === activeProfileId)?.network; return found ? `${found.kind}|${found.relay}|${found.indexer ?? ""}` : ""; })();
@@ -407,20 +410,8 @@ export default function App() {
     connectionStore.failed("reconnecting", message);
   }
 
-  // Step 3, once per connection: for each kept vote selection whose validators are still exactly
-  // the ones the account votes for, report the picks that no longer meet their criteria. The vote
-  // itself is never changed here.
-  useEffect(() => {
-    let cancelled = false;
-    setVoteWarnings([]);
-    if (net) void checkKeptSelections(net, activeProfile?.wallets ?? []).then(
-      warnings => { if (!cancelled) setVoteWarnings(warnings); },
-      error => { if (!cancelled) setVoteWarnings([{ walletId: "", text: errorText(error, "Could not check your kept vote selections") }]); });
-    return () => { cancelled = true; };
-  }, [net]);
   // The banner shows only the warnings of wallets the profile still holds, so a wallet's warnings
-  // leave with it, also when its check answers after it left. A check that failed names no wallet
-  // (`walletId` is empty) and stays.
+  // leave with it. A warning that names no wallet (`walletId` is empty) stays.
   const shownWarnings = voteWarnings.filter(warning => !warning.walletId || state.profiles.some(wallet => wallet.id === warning.walletId));
 
   // Step 4: release every key after the auto-lock period without input, and when the window goes
@@ -877,7 +868,7 @@ export default function App() {
       <main className="content" data-page={page}><div key={page} className="page-frame">
         {!action && page !== "send" && <div className="page-heading"><div><h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile?.network ?? null} name={chainName} onChoose={() => setAction({ kind: "network" })} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}{page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}</div>}
         {activeProfile && <ConnectionNotes setting={activeProfile.network} name={chainName ?? undefined} />}
-        {shownWarnings.length > 0 && <div className="error-banner" role="note"><div>{shownWarnings.map((warning, index) => <p key={index}>{warning.text}</p>)}<p>Your vote stays as it is until you sign a new one.</p></div></div>}
+        <VoteWarningBanner warnings={shownWarnings} />
         {networkError && <IdentityBanner error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => { setPinNote(""); setConfirmingIdentity(true); }} onKeep={() => setConfirmingIdentity(false)}
           note={pinNote} busy={pinning} onPin={pinNewIdentity} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}

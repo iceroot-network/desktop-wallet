@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react";
-import type { Network, TxRecord, ValidatorInfo } from "@iceroot-network/sdk";
+import type { Network, TxRecord, ValidatorInfo } from "./chainTypes";
 import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
 import { accountDetails, heartwoodOf, recordFinality } from "./heartwoodNetwork";
