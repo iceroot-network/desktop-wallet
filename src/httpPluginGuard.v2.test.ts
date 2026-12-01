@@ -1,5 +1,5 @@
-// The app carries no Tauri HTTP plugin. No JavaScript or TypeScript source file of the repository,
-// and no source file of the vendored SDK's web and node builds, names the plugin's module
+// The app carries no Tauri HTTP plugin. No JavaScript or TypeScript source file of the repository
+// names the plugin's module
 // (`@tauri-apps/plugin-http`), a command of that plugin (`plugin:http`) or Tauri's globals
 // (`__TAURI_INTERNALS__`, `__TAURI__`). package.json and package-lock.json name no
 // `@tauri-apps/plugin-http`; src-tauri/Cargo.toml, src-tauri/Cargo.lock, src-tauri/build.rs and the
@@ -14,9 +14,7 @@
 // dist or target, src/test/ and test files (`.test.` in the name) are skipped. So is each directory
 // below the root that holds a `.git` entry, a file or a directory: another checkout, such as a
 // worktree or a clone, whose files are not this checkout's sources. Every other file on disk is
-// read, untracked ones included. The SDK's builds are the source files at any depth under
-// node_modules/@iceroot-network/sdk/dist/web and dist/node, which the app's build (the `default`
-// export condition) and the tests (the `node` condition) load.
+// read, untracked ones included.
 //
 // A text scan of names, not of the property: it does not see a name put together at run time, or
 // a module that reaches the plugin under another name. An earlier version let src/network.ts name
@@ -53,8 +51,6 @@ const SKIPPED_DIRECTORIES = new Set(["node_modules", ".git", "dist", "target"]);
 const SKIPPED_PATH = "src/test";
 /** JavaScript and TypeScript file names: .js, .ts, .cjs, .mjs, .cts, .mts, .jsx and .tsx. */
 const SOURCE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
-/** The vendored SDK's builds that the app's build and the tests load. */
-const SDK_BUILDS = ["node_modules/@iceroot-network/sdk/dist/web", "node_modules/@iceroot-network/sdk/dist/node"];
 /** The files that declare what the app installs and builds, besides the Rust sources and the capabilities. */
 const NATIVE_FILES = ["package.json", "package-lock.json", "src-tauri/Cargo.toml", "src-tauri/Cargo.lock", "src-tauri/build.rs"];
 
@@ -243,15 +239,6 @@ test("no source names the HTTP plugin, a plugin command or Tauri's globals", () 
   const holdsGit = (directory: string) => onDisk(directory).some(entry => entry.name === ".git");
   const above = (file: string) => file.split("/").slice(0, -1).map((_, index, segments) => segments.slice(0, index + 1).join("/"));
   expect(files.filter(file => above(file).some(holdsGit))).toEqual([]);
-  expect(pluginNames(texts(files))).toEqual([]);
-});
-
-test("the vendored SDK's web and node builds name none of them", () => {
-  const files = SDK_BUILDS.flatMap(directory => filesUnder(directory));
-  // The builds were read: each one's entry is among them and holds the SDK's request options.
-  const entries = SDK_BUILDS.map(directory => `${directory}/index.js`);
-  expect(files).toEqual(expect.arrayContaining(entries));
-  for (const entry of entries) expect(read(entry)).toContain("maxRedirections");
   expect(pluginNames(texts(files))).toEqual([]);
 });
 

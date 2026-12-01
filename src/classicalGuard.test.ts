@@ -7,8 +7,8 @@
 // 2. The Rust sources of the app's crate (src-tauri/src, src-tauri/tests, build.rs) and the manifests that decide
 //    which crates and features are built: no classical proof, key or relay name, no `legacy` or `fixed-aux` feature
 //    and no classical proof crate in a manifest or the lock.
-// 3. The page's sources import nothing at run time from the SDK's main entry (its loader pulls the WebAssembly
-//    module into a bundle); only `import type` is left.
+// 3. No source file of the page or of its tests imports the SDK package at all, not even as a type, vendor/ holds no
+//    tarball, and package.json names no `@iceroot-network` package: the page's types are src/chainTypes.ts.
 
 import { expect, test } from "vitest";
 
@@ -113,16 +113,23 @@ test("the vendored Rust sources hold no classical derivation or signing, no swit
   expect(holds("#[cfg(feature = \"legacy\")] mod legacy; SolarKey::from_passphrase", names)).toEqual(["feature = \"legacy\"", "SolarKey", "from_passphrase"]);
 });
 
-test("the page imports nothing at run time from the SDK's main entry, which loads the WebAssembly module", () => {
-  const sources = files("src", /\.(?:ts|tsx)$/).filter(path => !path.includes(".test.") && !path.startsWith("src/test/"));
+/** An import, a dynamic import or a `typeof import` of the SDK package or any of its entries, as text. */
+const SDK_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']@iceroot-network\/sdk(?:\/[\w./-]*)?["']/;
+
+test("no source file of the page or of its tests imports the SDK package, and nothing installs it", () => {
+  const sources = files("src", /\.(?:ts|tsx)$/).filter(path => path !== "src/classicalGuard.test.ts" && path !== "src/nativeGuard.v4.test.ts");
   expect(sources).toContain("src/App.tsx");
-  expect(sources).toContain("src/iceRootErrors.ts");
-  const runtime = /^\s*import\s+(?!type\b)(?:[^"';]*?\s+from\s+)?["']@iceroot-network\/sdk["']/m;
-  // A named import that holds only `type` members is erased: `import { type A } from` has no run-time part either.
-  const typeOnly = /^\s*import\s*\{\s*(?:type\s+[A-Za-z_$][\w$]*\s*,?\s*)+\}\s*from\s*["']@iceroot-network\/sdk["']/m;
-  const offenders = sources.filter(path => { const text = read(path); return runtime.test(text) && !typeOnly.test(text); });
-  expect(offenders).toEqual([]);
-  // The control: the rule sees a run-time import and a type import.
-  expect(runtime.test('import { IceRootError } from "@iceroot-network/sdk";')).toBe(true);
-  expect(runtime.test('import type { Network } from "@iceroot-network/sdk";')).toBe(false);
+  expect(sources).toContain("src/chainTypes.ts");
+  expect(sources).toContain("src/test/replay.ts");
+  expect(sources.filter(path => SDK_IMPORT.test(read(path)))).toEqual([]);
+  // The control: the rule sees a run-time import, a type import, a subpath, a dynamic import and a type of an import.
+  for (const text of ['import { IceRootError } from "@iceroot-network/sdk";', 'import type { Network } from "@iceroot-network/sdk";', 'import { check } from "@iceroot-network/sdk/vote";',
+    'const sdk = await import("@iceroot-network/sdk");', 'vi.importActual<typeof import("@iceroot-network/sdk/keystore")>("@iceroot-network/sdk/keystore");']) expect(SDK_IMPORT.test(text), text).toBe(true);
+  expect(SDK_IMPORT.test('import type { Network } from "./chainTypes";')).toBe(false);
+  // Nothing is installed from vendor/ as a package, and no manifest or lock names the package.
+  expect(files("vendor", /\.tgz$/)).toEqual([]);
+  const manifest: { dependencies?: Record<string, string>; devDependencies?: Record<string, string> } = JSON.parse(read("package.json"));
+  expect([...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.devDependencies ?? {})].filter(name => name.startsWith("@iceroot-network/"))).toEqual([]);
+  expect(read("package-lock.json")).not.toContain("@iceroot-network");
+  expect(read("vite.config.ts")).not.toContain("@iceroot-network");
 });

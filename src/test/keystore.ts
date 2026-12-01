@@ -1,5 +1,5 @@
-// A keystore made by the SDK (`encrypt` with the web preset, then `armor`, from
-// `@iceroot-network/sdk/keystore`), for tests that need a real one. It seals the 24-word recovery
+// A keystore made once by the SDK's keystore tool (the web preset, armored), before the package was removed from
+// this repository, for tests that need a real one. It seals the 24-word recovery
 // phrase of all-zero entropy ("abandon" 23 times, then "art") under the password
 // "correct horse battery", so a test can open it.
 
