@@ -222,6 +222,31 @@ test("a node that serves another chain is never asked again by itself, so its ap
   } finally { vi.useRealTimers(); }
 });
 
+test("keeping the old pin in the app's own dialog leaves the banner up with a sentence, saves nothing, and a second Pin can succeed", async () => {
+  const pinned = "00".repeat(32);
+  loadPinnedProfile(pinned);
+  mocks.open.mockRejectedValue(anotherChain(pinned));
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Review the new identity" }));
+  mocks.save.mockClear();
+  mocks.save.mockRejectedValueOnce("The pinned network was not changed.");
+  fireEvent.click(await screen.findByRole("button", { name: "Pin the new identity" }));
+  await screen.findByText("The new network identity was not pinned. This wallet stays on the old one.");
+  // The banner stays with both buttons, nothing was marked as pinned, and no reconnect started.
+  expect(screen.getByText(pinned)).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Pin the new identity" }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.getByRole("button", { name: "Keep the old one" })).toBeTruthy();
+  expect(mocks.open).toHaveBeenCalledTimes(1);
+  expect(mocks.save).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText(/Could not save local wallet data/)).toBeNull();
+  // A second try, accepted this time, saves the new identity and reconnects.
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  fireEvent.click(screen.getByRole("button", { name: "Pin the new identity" }));
+  await vi.waitFor(() => expect(mocks.open).toHaveBeenCalledTimes(2));
+  expect(mocks.save).toHaveBeenLastCalledWith(expect.objectContaining({ userProfiles: [expect.objectContaining({ network: { ...PQ_NETWORK, nethash: net.chain.nethash } })] }));
+});
+
 test("a node that comes back serving another chain asks the holder, and the wallet stops trying", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {

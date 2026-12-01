@@ -278,6 +278,17 @@ export async function loadAppState(): Promise<AppState> {
   return saved ? parseState(JSON.parse(saved)) : emptyState;
 }
 
+/**
+ * What the desktop app answers a save when the holder kept the old network pin in its own dialog
+ * (`PIN_NOT_CHANGED` in src-tauri/src/lib.rs; a test there keeps the two equal). Nothing was saved.
+ */
+export const PIN_NOT_CHANGED = "The pinned network was not changed.";
+
+/** Whether `error` is that answer. */
+export function isPinDeclined(error: unknown): boolean {
+  return String(error instanceof Error ? error.message : error).includes(PIN_NOT_CHANGED);
+}
+
 export async function saveAppState(state: AppState): Promise<void> {
   const projected = parseV2(state as unknown as Record<string, unknown>);
   if (isTauri()) {
