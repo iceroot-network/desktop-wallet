@@ -1,17 +1,16 @@
 The IceRoot SDK's Tauri plugin, the SDK crates it needs and the node's key crates, copied so that
 this repository builds on its own (no path outside the repository, no git dependency).
 
-source: the SDK repository (sdk-rust), branch w2-plumbing, commit 2e73c22
-        "Answer recovery words as bytes the page overwrites, check the lock again before a send and before the
-        words leave, and write a keystore only under a password of 12 characters or more"
-        (on top of a47a2d7, the transfer amount parse, with six commits since: the preview read back from the
-        unsigned bytes and the relay's token held to ROOT, the native lock, native profile resolution with the
-        relay asked again before a submission and no proxy, the wallet commands with the keystore rules, the
-        readme, and the fixes of the re-check)
+source: IceRoot SDK, branch sdk-main, commit be1e602b1133a59b19e4e9d7eff61b8387591cae.
+        The SDK mirrors Heartwood Core at 385778a9. The plugin builds the burn, vote, name
+        registration, name claim, name authorization and asset transfer through SDK bindings.
+        This refresh uses the same filtered SDK snapshot as the phone wallet. The desktop
+        build uses the plugin's default features and keeps the desktop keystore preset.
 node crates: vendor/heartwood is the SDK's own mirror of the node's crypto, primitives and finality
-        crates (commit 9e99665d of branch fix-int, recorded in vendor/heartwood/SOURCE); its sources
-        are copied unchanged. The other twelve directories under vendor/ are the crates that decide
-        whether an ML-DSA-65 signature is valid, byte for byte as the SDK commits them.
+        crates (the frozen core, commit 385778a9 of branch fix-int, recorded in vendor/heartwood/SOURCE), with
+        the node's LICENSE and NOTICE; its sources are copied unchanged. The other twelve directories under
+        vendor/ are the crates that decide whether an ML-DSA-65 signature is valid, byte for byte as the SDK
+        commits them.
 
 Copied: crates/{iceroot-keystore, iceroot-sdk, iceroot-sdk-api, iceroot-sdk-bindings,
 iceroot-sdk-core, iceroot-sdk-id, iceroot-vote, tauri-plugin-iceroot}, vendor/ (the twelve consensus

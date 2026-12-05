@@ -16,6 +16,7 @@
 
 use iceroot_sdk::Amount;
 use iceroot_sdk::profile::Hrp;
+use iceroot_sdk_id::relay::MilestoneFacts;
 use iceroot_sdk_id::wire::{
     AnyPublicKey, AnySignature, Authentication, AuthorizationEntry, BuildError, CrossCheckPolicy,
     KeyRole, Operation, OperationKind, ProvenKey, RotateTarget, Sampling, SchemeId, TxRules,
@@ -174,10 +175,11 @@ pub struct Builder {
 impl Builder {
     /// A builder for a transaction of `sender` (address text) with `nonce` (a decimal string, the
     /// account's next nonce, from 1) on `chain`, paying fees by `fees`. `options` is a JSON object
-    /// (or empty text): `{ memo?, fee?, signers?, nameListVersion? }` with the memo at most 255
-    /// bytes, the fee choice (see [`Builder`]'s module), the members that will sign (default
-    /// `[0]`) and the version of the name lists in force (default 1). The transaction rules are
-    /// the fresh genesis's.
+    /// (or empty text): `{ memo?, fee?, signers?, nameListVersion?, assets? }` with the memo at
+    /// most 255 bytes, the fee choice (see [`Builder`]'s module), the members that will sign
+    /// (default `[0]`), the version of the name lists in force (default 1) and whether the asset
+    /// release is in force (default `false`). The transaction rules are otherwise the fresh
+    /// genesis's.
     pub fn new(
         chain: &IdChainHandle,
         fees: &FeeScheduleHandle,
@@ -216,9 +218,16 @@ impl Builder {
         let options = json::parse_object(options, "the options")?;
         only(
             &options,
-            &["memo", "fee", "signers", "nameListVersion"],
+            &["memo", "fee", "signers", "nameListVersion", "assets"],
             "the options",
         )?;
+        if let Some(assets) = json::optional(&options, "assets") {
+            match assets.as_bool() {
+                Some(true) => inner = inner.with_assets(),
+                Some(false) => {}
+                None => return Err(BindingError::argument("assets is not true or false")),
+            }
+        }
         if let Some(version) = json::optional(&options, "nameListVersion") {
             let version = version
                 .as_u64()
@@ -249,6 +258,20 @@ impl Builder {
         Ok(Builder { inner, hrp })
     }
 
+    /// The same builder with what the milestone in force says
+    /// ([`iceroot_sdk_id::relay::milestone_facts`] of the relay's checked configuration): the name
+    /// lists of its `names.listVersion`, when it sets one, and the asset release when its
+    /// `seedbed.assets` is on. A version this release does not know is refused.
+    pub fn with_milestone(mut self, facts: MilestoneFacts) -> Result<Builder> {
+        if let Some(version) = facts.name_list_version {
+            self.inner = self.inner.with_name_rules(NameRules::for_version(version)?);
+        }
+        if facts.assets {
+            self.inner = self.inner.with_assets();
+        }
+        Ok(self)
+    }
+
     /// The proof of possession of `key` for the slot `role` (`account`, `second`, `consensus` or
     /// `node`), bound to this builder's sender, nonce and chain, as `{ publicKey, proof }`. The
     /// proof goes into a second key, a key rotation, a validator registration or an update.
@@ -268,10 +291,27 @@ impl Builder {
     /// `TRANSFER` of ROOT: `outputs` is `[{ address, amount }]`, 1 to 256 recipients in the order
     /// given, each amount above 0.
     pub fn transfer(&self, outputs: &str) -> Result<Draft> {
+        let lines = self.outputs(outputs)?;
+        Ok(self.draft(self.inner.transfer(&lines)?))
+    }
+
+    /// `TRANSFER` of the asset `asset` (its id: 64 lower-case hexadecimal digits): `outputs` as
+    /// for [`Builder::transfer`], each amount in the asset's base units. The fee is in ROOT, at a
+    /// transfer's floor. Another asset than ROOT is built only under the asset release (the
+    /// milestone's `seedbed.assets`, [`Builder::with_milestone`], or the option `assets`), as
+    /// Heartwood's decoder reads it; before it the refusal is `BuildRefused` with the problem
+    /// `asset_not_accepted`. The asset id of ROOT gives the transfer of ROOT.
+    pub fn transfer_asset(&self, asset: &str, outputs: &str) -> Result<Draft> {
+        let asset = iceroot_sdk_id::amount::parse_asset_id(asset)?;
+        let lines = self.outputs(outputs)?;
+        Ok(self.draft(self.inner.transfer_asset(asset, &lines)?))
+    }
+
+    fn outputs(&self, outputs: &str) -> Result<Vec<(IdAddress, Amount)>> {
         let value: Value = serde_json::from_str(outputs).map_err(|error| {
             BindingError::argument(format!("the outputs are not JSON: {error}"))
         })?;
-        let lines = value
+        value
             .as_array()
             .ok_or_else(|| BindingError::argument("the outputs are not an array"))?
             .iter()
@@ -283,8 +323,7 @@ impl Builder {
                     amount_member(line, "amount")?,
                 ))
             })
-            .collect::<Result<Vec<(IdAddress, Amount)>>>()?;
-        Ok(self.draft(self.inner.transfer(&lines)?))
+            .collect()
     }
 
     /// `BURN` of `amount` (a decimal string) of ROOT.
@@ -429,18 +468,35 @@ impl Builder {
 }
 
 /// The fields of an operation a person reads before signing: a transfer (`{ outputs: [{ address,
-/// amount }] }`), a burn (`{ amount }`), a vote (`{ entries }`), a name registration (`{ name }`)
-/// and a share declaration; `null` for the others. Shared by [`Draft::preview`] and
+/// amount }] }`), a burn (`{ amount }`), a vote (`{ entries }`), a name registration (`{ name }`),
+/// a name claim (`{ name, holder, holderNonce, expiry }`) and a share declaration; `null` for the
+/// others. Shared by [`Draft::preview`] and
 /// [`Signed::summary`], so both write the same operation from the same code.
 fn operation_json(operation: &Operation, hrp: Hrp) -> Value {
     let text = |bytes: &[u8; 32]| IdAddress::from_bytes(*bytes).to_text(hrp);
     match operation {
-        Operation::Transfer(transfer) => json!({
-            "outputs": transfer.lines.iter().map(|line| json!({
-                "address": text(&line.recipient),
-                "amount": line.amount.to_string(),
-            })).collect::<Vec<_>>(),
-        }),
+        Operation::Transfer(transfer) => {
+            let mut body = Map::new();
+            // A transfer of ROOT reads as it always has; any other asset is named, so that a
+            // holder never takes it for ROOT.
+            if transfer.asset_id != [0; 32] {
+                body.insert("asset".into(), json!(hex_encode(&transfer.asset_id)));
+            }
+            body.insert(
+                "outputs".into(),
+                json!(
+                    transfer
+                        .lines
+                        .iter()
+                        .map(|line| json!({
+                            "address": text(&line.recipient),
+                            "amount": line.amount.to_string(),
+                        }))
+                        .collect::<Vec<_>>()
+                ),
+            );
+            Value::Object(body)
+        }
         Operation::Burn(burn) => json!({ "amount": burn.amount.to_string() }),
         Operation::Vote(vote) => json!({
             "entries": vote.entries.iter().map(|entry| json!({
@@ -449,6 +505,12 @@ fn operation_json(operation: &Operation, hrp: Hrp) -> Value {
             })).collect::<Vec<_>>(),
         }),
         Operation::NameRegister(name) => json!({ "name": name }),
+        Operation::NameClaim(claim) => json!({
+            "name": claim.name,
+            "holder": text(&claim.holder),
+            "holderNonce": claim.holder_nonce.to_string(),
+            "expiry": claim.expiry,
+        }),
         Operation::ShareDeclare(terms) => json!({
             "shareBasisPoints": terms.share_basis_points,
             "intervalDays": terms.interval_days,
@@ -716,7 +778,8 @@ impl Signed {
     /// signatureCount, members, carriedKey, operation }`, the sender as address text with the
     /// prefix `hrp` (`tice` or `ice`). `operation` holds the fields of a transfer
     /// (`{ outputs: [{ address, amount }] }`), a burn (`{ amount }`), a vote (`{ entries }`), a
-    /// name registration (`{ name }`) and a share declaration; it is `null` for the others.
+    /// name registration (`{ name }`), a name claim (`{ name, holder, holderNonce, expiry }`) and
+    /// a share declaration; it is `null` for the others.
     pub fn summary(&self, hrp: &str) -> Result<String> {
         let hrp = super::parse_hrp(hrp)?;
         let transaction = self.inner.inner();
@@ -819,5 +882,74 @@ impl Authorization {
     /// The entries made so far, as a JSON array of `{ member, signature }`.
     pub fn entries(&self) -> String {
         Value::Array(self.inner.entries().iter().map(entry_json).collect()).to_string()
+    }
+
+    /// The authorization as the holder hands it to the claimant, in JSON: `{ name, holder,
+    /// claimant, holderNonce, expiry, entries }`, the addresses as text with the prefix of the
+    /// chain the authorization was made on, the holder's nonce a decimal string and the expiry a
+    /// number. [`Authorization::from_json`] reads it back.
+    pub fn to_json(&self, chain: &IdChainHandle) -> String {
+        let hrp = chain.hrp();
+        json!({
+            "name": self.inner.name(),
+            "holder": self.inner.holder().to_text(hrp),
+            "claimant": self.inner.claimant().to_text(hrp),
+            "holderNonce": self.inner.holder_nonce().to_string(),
+            "expiry": self.inner.expiry(),
+            "entries": self.inner.entries().iter().map(entry_json).collect::<Vec<_>>(),
+        })
+        .to_string()
+    }
+
+    /// The authorization of [`Authorization::to_json`]'s form, on `chain`, with its entries (at
+    /// least one). The entries are not verified here: the node verifies them against the holder's
+    /// keys when the claim is applied.
+    pub fn from_json(chain: &IdChainHandle, text: &str) -> Result<Authorization> {
+        let object = json::parse_object(text, "the authorization")?;
+        only(
+            &object,
+            &[
+                "name",
+                "holder",
+                "claimant",
+                "holderNonce",
+                "expiry",
+                "entries",
+            ],
+            "the authorization",
+        )?;
+        let expiry = u32::try_from(json::unsigned(&object, "expiry", u64::from(u32::MAX))?)
+            .map_err(|_| BindingError::argument("expiry is out of range"))?;
+        let authorization = Authorization::new(
+            chain,
+            json::string(&object, "name")?,
+            json::string(&object, "holder")?,
+            json::string(&object, "claimant")?,
+            json::string(&object, "holderNonce")?,
+            expiry,
+        )?;
+        let entries = json::member(&object, "entries")?.to_string();
+        authorization.with_entries(&entries)
+    }
+
+    /// What the holder reads before signing the authorization, in JSON: `{ kind:
+    /// "name-authorization", name, holder, claimant, holderNonce, expiry }`, in the words of
+    /// [`Authorization::to_json`]. Nothing of a signature is in it.
+    pub fn preview(&self, chain: &IdChainHandle) -> String {
+        let hrp = chain.hrp();
+        json!({
+            "kind": "name-authorization",
+            "name": self.inner.name(),
+            "holder": self.inner.holder().to_text(hrp),
+            "claimant": self.inner.claimant().to_text(hrp),
+            "holderNonce": self.inner.holder_nonce().to_string(),
+            "expiry": self.inner.expiry(),
+        })
+        .to_string()
+    }
+
+    /// The holder's address.
+    pub fn holder(&self, chain: &IdChainHandle) -> String {
+        self.inner.holder().to_text(chain.hrp())
     }
 }

@@ -47,10 +47,14 @@ struct Relay {
     accept: Arc<Mutex<Option<String>>>,
     /// The nonces `/account/details` answers: (confirmed, pending).
     nonces: Arc<Mutex<(u64, u64)>>,
+    /// The nonces `/account/details` answers for one address in place of `nonces`.
+    account_nonces: Arc<Mutex<std::collections::HashMap<String, (u64, u64)>>>,
     /// The refusal code `/transaction/submit` names for the transaction while `accept` is none.
     refusal: Arc<Mutex<Option<String>>>,
     /// What `/network/configuration` answers.
     configuration: Arc<Mutex<String>>,
+    /// A route that waits this many milliseconds before it answers.
+    slow: Arc<Mutex<Option<(String, u64)>>>,
 }
 
 impl Relay {
@@ -62,16 +66,20 @@ impl Relay {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let accept = Arc::new(Mutex::new(None));
         let nonces = Arc::new(Mutex::new((4, 6)));
+        let account_nonces = Arc::new(Mutex::new(std::collections::HashMap::new()));
         let refusal = Arc::new(Mutex::new(None));
         let configuration = Arc::new(Mutex::new(CONFIGURATION.to_owned()));
-        let (s, v, a, n, r, c) = (
+        let slow = Arc::new(Mutex::new(None));
+        let (s, v, a, n, r, c, w) = (
             stop.clone(),
             seen.clone(),
             accept.clone(),
             nonces.clone(),
             refusal.clone(),
             configuration.clone(),
+            slow.clone(),
         );
+        let m = account_nonces.clone();
         std::thread::spawn(move || {
             while !s.load(Ordering::SeqCst) {
                 let Ok((mut stream, _)) = listener.accept() else {
@@ -114,6 +122,15 @@ impl Relay {
                     .trim_start_matches("/api")
                     .to_owned();
                 v.lock().unwrap().push(path.clone());
+                let wait = w
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .filter(|(route, _)| *route == path)
+                    .map(|(_, ms)| ms);
+                if let Some(ms) = wait {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
                 let request: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
                 let (status, reply) = match path.as_str() {
                     "/network/list" => (
@@ -124,10 +141,15 @@ impl Relay {
                     "/network/configuration" => (200, c.lock().unwrap().clone()),
                     "/network/fees" => (200, FEES.to_owned()),
                     "/account/details" => {
-                        let (confirmed, pending) = *n.lock().unwrap();
                         let address = request["account_identifier"]["address"]
                             .as_str()
                             .unwrap_or(OTHER);
+                        let (confirmed, pending) = m
+                            .lock()
+                            .unwrap()
+                            .get(address)
+                            .copied()
+                            .unwrap_or(*n.lock().unwrap());
                         (
                             200,
                             json!({
@@ -199,8 +221,10 @@ impl Relay {
             seen,
             accept,
             nonces,
+            account_nonces,
             refusal,
             configuration,
+            slow,
         }
     }
 
@@ -436,6 +460,314 @@ fn a_transfer_is_previewed_signed_and_read_back_as_the_same_transaction() {
     );
 }
 
+/// Signs `draft` and checks that what was signed reads back as its preview, with nothing of a
+/// signature in either, and that the draft is spent.
+fn confirm(state: &Iceroot, page: &Page, draft: &DraftInfo) -> Value {
+    let preview: Value = serde_json::from_str(&draft.preview).unwrap();
+    let signed = id::sign(state, page, draft.draft).unwrap();
+    let summary: Value = serde_json::from_str(&signed.summary).unwrap();
+    for member in ["id", "kind", "sender", "nonce", "fee", "memo", "operation"] {
+        assert_eq!(summary[member], preview[member], "{member}");
+    }
+    assert_eq!(signed.id, preview["id"].as_str().unwrap());
+    assert_eq!(
+        id::sign(state, page, draft.draft).unwrap_err().code(),
+        "KeyReleased"
+    );
+    let text = format!("{} {}", draft.preview, signed.summary);
+    assert!(
+        !text.contains("\"signature\"")
+            && !text.contains("signingPayload")
+            && !text.contains("witness")
+    );
+    preview
+}
+
+/// The address of the fixture phrase's account 1.
+const SECOND: &str = "tice1xrrcjmrhxnpuf7c6sxm3g6p8gj87kfufdz22gu4ln36fefxdrmwq2cpjpk";
+
+#[test]
+fn a_burn_a_vote_and_a_name_are_previewed_signed_and_read_back() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let burn = run(id::draft_burn(
+        &state,
+        &page,
+        link,
+        key,
+        "20000000000000000",
+        Some("gone"),
+    ))
+    .unwrap();
+    let preview = confirm(&state, &page, &burn);
+    assert_eq!(preview["kind"], "burn");
+    assert_eq!(preview["nonce"], "7");
+    assert_eq!(preview["memo"], "gone");
+    assert_eq!(preview["network"], "devnet");
+    assert_eq!(preview["chainId"], "27668");
+    assert_eq!(
+        preview["operation"],
+        json!({ "amount": "20000000000000000" })
+    );
+
+    let entries: Vec<Value> = (0..20u8)
+        .map(|i| json!({ "validator": format!("v{}", char::from(b'a' + i)), "basisPoints": 500 }))
+        .collect();
+    let entries = Value::Array(entries).to_string();
+    let vote = run(id::draft_vote(&state, &page, link, key, &entries, None)).unwrap();
+    let preview = confirm(&state, &page, &vote);
+    assert_eq!(preview["kind"], "vote");
+    assert_eq!(
+        preview["operation"]["entries"].as_array().unwrap().len(),
+        20
+    );
+    let few = json!([{ "validator": "va", "basisPoints": 10_000 }]).to_string();
+    assert_eq!(
+        run(id::draft_vote(&state, &page, link, key, &few, None))
+            .unwrap_err()
+            .code(),
+        "BuildRefused"
+    );
+
+    let name = run(id::draft_name_register(
+        &state, &page, link, key, "alice", None,
+    ))
+    .unwrap();
+    let preview = confirm(&state, &page, &name);
+    assert_eq!(preview["kind"], "name-register");
+    assert_eq!(preview["operation"], json!({ "name": "alice" }));
+    // The configuration was read again for the name lists in force.
+    assert!(
+        relay
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| *path == "/network/configuration")
+            .count()
+            >= 2
+    );
+    for refused in ["Alice", "iceroothq"] {
+        let error = run(id::draft_name_register(
+            &state, &page, link, key, refused, None,
+        ))
+        .unwrap_err();
+        assert_eq!(error.code(), "InvalidName", "{refused}");
+    }
+    assert_eq!(
+        run(id::draft_burn(&state, &page, link, key, "0", None))
+            .unwrap_err()
+            .code(),
+        "BuildRefused"
+    );
+}
+
+#[test]
+fn an_asset_transfer_is_built_only_under_the_asset_release_the_relay_states() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let asset = "ab".repeat(32);
+    let outputs = json!([{ "address": SECOND, "amount": "700" }]).to_string();
+    // The fixture's milestone has no asset release: nothing is built or held.
+    let refused = run(id::draft_asset_transfer(
+        &state, &page, link, key, &asset, &outputs, None,
+    ))
+    .unwrap_err();
+    assert_eq!(refused.code(), "BuildRefused");
+    assert_eq!(refused.details()["reason"], "asset_not_accepted");
+    assert!(state.with("main", |handles| handles.drafts.is_empty()));
+
+    // The relay's configuration now states a milestone with the release on; it is read again.
+    let mut configuration: Value = serde_json::from_str(CONFIGURATION).unwrap();
+    configuration["milestone"]["seedbed.assets"] = json!(true);
+    *relay.configuration.lock().unwrap() = configuration.to_string();
+    let drafted = run(id::draft_asset_transfer(
+        &state,
+        &page,
+        link,
+        key,
+        &asset,
+        &outputs,
+        Some("stock"),
+    ))
+    .unwrap();
+    let preview = confirm(&state, &page, &drafted);
+    assert_eq!(preview["kind"], "transfer");
+    assert_eq!(preview["memo"], "stock");
+    assert_eq!(preview["operation"]["asset"], asset);
+    assert_eq!(preview["operation"]["outputs"][0]["amount"], "700");
+    // The fee is in ROOT, at the floor of a ROOT transfer of the same length, which names no
+    // asset.
+    let root = run(id::draft_transfer(
+        &state,
+        &page,
+        link,
+        key,
+        &outputs,
+        Some("stock"),
+    ))
+    .unwrap();
+    let root: Value = serde_json::from_str(&root.preview).unwrap();
+    assert_eq!(root["fee"], preview["fee"]);
+    assert!(root["operation"].get("asset").is_none());
+    assert_eq!(
+        run(id::draft_asset_transfer(
+            &state,
+            &page,
+            link,
+            key,
+            &"AB".repeat(32),
+            &outputs,
+            None,
+        ))
+        .unwrap_err()
+        .code(),
+        "InvalidAsset"
+    );
+}
+
+#[test]
+fn a_name_moves_to_a_new_account_on_an_authorization_the_holder_confirmed() {
+    let relay = Relay::start();
+    let (state, page, holder, link) = setup(&relay);
+    let profile = relay.profile();
+    let claimant = id::key_from_phrase(&state, &page, &profile, secret(PHRASE.trim()), 0, 1)
+        .unwrap()
+        .key;
+    // The holder (account 0) has sent four transactions; the claimant (account 1) none.
+    relay
+        .account_nonces
+        .lock()
+        .unwrap()
+        .insert(OTHER.to_owned(), (4, 4));
+    relay
+        .account_nonces
+        .lock()
+        .unwrap()
+        .insert(SECOND.to_owned(), (0, 0));
+
+    let drafted = run(id::draft_name_authorization(
+        &state, &page, link, holder, "alice", SECOND, 2_000,
+    ))
+    .unwrap();
+    let preview: Value = serde_json::from_str(&drafted.preview).unwrap();
+    assert_eq!(preview["kind"], "name-authorization");
+    assert_eq!(preview["name"], "alice");
+    assert_eq!(preview["holder"], OTHER);
+    assert_eq!(preview["claimant"], SECOND);
+    assert_eq!(preview["holderNonce"], "4");
+    assert_eq!(preview["expiry"], 2_000);
+    assert_eq!(preview["chainId"], "27668");
+    // An authorization is not a transaction.
+    assert_eq!(
+        id::sign(&state, &page, drafted.draft).unwrap_err().code(),
+        "InvalidArgument"
+    );
+    // A preview changed after it was shown signs nothing.
+    let changed = run(id::draft_name_authorization(
+        &state, &page, link, holder, "alice", SECOND, 2_000,
+    ))
+    .unwrap();
+    state.with("main", |handles| {
+        let held = handles.drafts.get_mut(&changed.draft).unwrap();
+        held.preview["claimant"] = json!(OTHER);
+    });
+    assert_eq!(
+        id::sign_name_authorization(&state, &page, changed.draft)
+            .unwrap_err()
+            .code(),
+        "PreviewMismatch"
+    );
+    let signed = id::sign_name_authorization(&state, &page, drafted.draft).unwrap();
+    let carried: Value = serde_json::from_str(&signed.authorization).unwrap();
+    assert_eq!(carried["holder"], OTHER);
+    assert_eq!(carried["claimant"], SECOND);
+    assert_eq!(carried["holderNonce"], "4");
+    assert_eq!(carried["entries"][0]["member"], 0);
+    assert_eq!(
+        id::sign_name_authorization(&state, &page, drafted.draft)
+            .unwrap_err()
+            .code(),
+        "KeyReleased"
+    );
+
+    // The holder's own key cannot claim; the claimant's can, at its first transaction.
+    let refused = run(id::draft_name_claim(
+        &state,
+        &page,
+        link,
+        holder,
+        &signed.authorization,
+        None,
+    ))
+    .unwrap_err();
+    assert_eq!(refused.code(), "BuildRefused");
+    let claim = run(id::draft_name_claim(
+        &state,
+        &page,
+        link,
+        claimant,
+        &signed.authorization,
+        None,
+    ))
+    .unwrap();
+    assert_eq!(
+        id::sign_name_authorization(&state, &page, claim.draft)
+            .unwrap_err()
+            .code(),
+        "InvalidArgument"
+    );
+    let preview = confirm(&state, &page, &claim);
+    assert_eq!(preview["kind"], "name-claim");
+    assert_eq!(preview["sender"], SECOND);
+    assert_eq!(preview["nonce"], "1");
+    assert_eq!(
+        preview["operation"],
+        json!({ "name": "alice", "holder": OTHER, "holderNonce": "4", "expiry": 2_000 })
+    );
+
+    // The holder's nonce moved on: the authorization is stale, and nothing is built.
+    relay
+        .account_nonces
+        .lock()
+        .unwrap()
+        .insert(OTHER.to_owned(), (5, 5));
+    let stale = run(id::draft_name_claim(
+        &state,
+        &page,
+        link,
+        claimant,
+        &signed.authorization,
+        None,
+    ))
+    .unwrap_err();
+    assert_eq!(stale.code(), "BuildRefused");
+    assert_eq!(stale.details()["problem"], "stale-authorization");
+    // An authorization void from a height the chain has reached is refused as well (the relay's
+    // tip is 937).
+    relay
+        .account_nonces
+        .lock()
+        .unwrap()
+        .insert(OTHER.to_owned(), (4, 4));
+    let short = run(id::draft_name_authorization(
+        &state, &page, link, holder, "alice", SECOND, 938,
+    ))
+    .unwrap();
+    let short = id::sign_name_authorization(&state, &page, short.draft).unwrap();
+    let expired = run(id::draft_name_claim(
+        &state,
+        &page,
+        link,
+        claimant,
+        &short.authorization,
+        None,
+    ))
+    .unwrap_err();
+    assert_eq!(expired.code(), "BuildRefused");
+    assert_eq!(expired.details()["problem"], "authorization-expired");
+}
+
 #[test]
 fn a_draft_cannot_be_signed_once_its_key_or_link_is_gone_or_by_another_webview() {
     let relay = Relay::start();
@@ -486,8 +818,14 @@ fn a_submission_the_relay_does_not_admit_is_not_sent_and_the_signed_transaction_
     let (state, page, key, link) = setup(&relay);
     let draft = transfer(&state, &page, link, key, None);
     let signed = id::sign(&state, &page, draft.draft).unwrap();
-    let refused = run(id::submit(&state, &page, signed.signed));
-    assert!(refused.is_err());
+    // A reply that says nothing about this transaction is not "not sent": it may have been taken.
+    let silent = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+    assert_eq!(silent.code(), "BadResponse");
+    // A refusal that names the transaction is "not sent", with the node's stable code.
+    *relay.refusal.lock().unwrap() = Some("fee_below_floor".to_owned());
+    let refused = run(id::submit(&state, &page, signed.signed)).unwrap_err();
+    assert_eq!(refused.code(), "NotSent");
+    *relay.refusal.lock().unwrap() = None;
     // Kept: it can be sent again, and this time the relay admits it.
     *relay.accept.lock().unwrap() = Some(signed.id.clone());
     let sent = run(id::submit(&state, &page, signed.signed)).unwrap();
@@ -768,6 +1106,100 @@ fn a_lock_drops_the_draft_and_the_signed_transaction_and_nothing_can_be_signed_o
     drop(old_page);
 }
 
+#[test]
+fn a_lock_from_native_code_wipes_every_webview_and_a_send_in_flight_is_refused_after_it() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let drafted = transfer(&state, &page, link, key, None);
+    let signed = id::sign(&state, &page, drafted.draft).unwrap();
+    let second = transfer(&state, &page, link, key, None);
+    // A second webview holds a key and a phrase, and a held phrase of the first is kept too.
+    let side = state.page("side", "side");
+    let side_key =
+        id::key_from_phrase(&state, &side, &relay.profile(), secret(PHRASE.trim()), 0, 0).unwrap();
+    let held = crate::wallet::phrase_new(&state, &page).unwrap();
+    let before_lock = state.page("main", "main");
+    assert_eq!(state.lock_all(), 2);
+    // Keys, drafts, the signed transaction and the phrase are gone, for both webviews.
+    *relay.accept.lock().unwrap() = Some(signed.id.clone());
+    assert_eq!(
+        run(id::submit(&state, &page, signed.signed))
+            .unwrap_err()
+            .code(),
+        "KeyReleased"
+    );
+    assert!(
+        !relay
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p == "/transaction/submit")
+    );
+    assert_eq!(
+        id::sign(&state, &page, second.draft).unwrap_err().code(),
+        "KeyReleased"
+    );
+    assert_eq!(
+        id::key_info(&state, "side", side_key.key, "tice")
+            .unwrap_err()
+            .code(),
+        "KeyReleased"
+    );
+    assert_eq!(
+        state.copy_phrase("main", held).unwrap_err().code(),
+        "KeyReleased"
+    );
+    // A command that began before the lock cannot hold its result after it.
+    assert_eq!(
+        state
+            .add_id_key(
+                &before_lock,
+                IdKey::from_phrase(
+                    &relay.profile(),
+                    PHRASE.trim().to_owned(),
+                    0,
+                    0,
+                    String::new()
+                )
+                .unwrap()
+            )
+            .unwrap_err()
+            .code(),
+        "KeyReleased"
+    );
+    // The same webview holds again from a new command.
+    id::key_from_phrase(
+        &state,
+        &state.page("main", "main"),
+        &relay.profile(),
+        secret(PHRASE.trim()),
+        0,
+        0,
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_public_native_lock_reaches_the_plugin_state_of_an_app_and_does_nothing_before_setup() {
+    let app = tauri::test::mock_builder()
+        .plugin(crate::init())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let state = tauri::Manager::state::<Iceroot>(&app);
+    let page = state.page("main", "main");
+    let held = crate::wallet::phrase_new(&state, &page).unwrap();
+    crate::lock_all(&app);
+    assert_eq!(
+        state.copy_phrase("main", held).unwrap_err().code(),
+        "KeyReleased"
+    );
+    let bare = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    crate::lock_all(&bare);
+}
+
 struct Saved(Vec<(&'static str, String)>);
 
 impl crate::ProfileSource for Saved {
@@ -826,4 +1258,117 @@ fn a_relay_that_answers_as_another_chain_after_the_signing_is_not_handed_the_tra
     // The signed transaction is kept: when the relay is itself again it goes.
     *relay.configuration.lock().unwrap() = CONFIGURATION.to_owned();
     assert!(run(id::submit(&state, &page, signed.signed)).is_ok());
+}
+
+/// Runs `work` on this thread while another thread locks the webview `label` after `after`.
+fn lock_after<T>(state: &Iceroot, label: &str, after: Duration, work: impl FnOnce() -> T) -> T {
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(after);
+            state.lock_wallets(label);
+        });
+        work()
+    })
+}
+
+#[test]
+fn a_lock_while_the_relay_is_asked_to_confirm_stops_the_send_before_any_submit() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let drafted = transfer(&state, &page, link, key, None);
+    let signed = id::sign(&state, &page, drafted.draft).unwrap();
+    *relay.accept.lock().unwrap() = Some(signed.id.clone());
+    // The relay is slow to answer who it is: the lock arrives while the page waits for that.
+    *relay.slow.lock().unwrap() = Some(("/network/configuration".to_owned(), 700));
+    let started = std::time::Instant::now();
+    let refused = lock_after(&state, "main", Duration::from_millis(150), || {
+        run(id::submit(&state, &page, signed.signed)).unwrap_err()
+    });
+    assert_eq!(refused.code(), "KeyReleased");
+    // The page was not held until the slow answer came.
+    assert!(started.elapsed() < Duration::from_millis(600));
+    std::thread::sleep(Duration::from_millis(900));
+    assert!(
+        !relay
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p == "/transaction/submit"),
+        "no submit may be made after the lock"
+    );
+    // The signed transaction is gone too.
+    assert!(!state.signed_is_current(&page, signed.signed));
+}
+
+#[test]
+fn a_lock_while_the_submit_waits_stops_the_wait_and_the_answer_is_not_trusted() {
+    let relay = Relay::start();
+    let (state, page, key, link) = setup(&relay);
+    let drafted = transfer(&state, &page, link, key, None);
+    let signed = id::sign(&state, &page, drafted.draft).unwrap();
+    *relay.accept.lock().unwrap() = Some(signed.id.clone());
+    *relay.slow.lock().unwrap() = Some(("/transaction/submit".to_owned(), 700));
+    let started = std::time::Instant::now();
+    let refused = lock_after(&state, "main", Duration::from_millis(250), || {
+        run(id::submit(&state, &page, signed.signed)).unwrap_err()
+    });
+    // The page is told the wallet was locked and that the node may have the transaction: never a
+    // success, and it does not wait for the slow relay.
+    assert_eq!(refused.code(), "KeyReleased");
+    assert_eq!(refused.details()["maybeSent"], true);
+    assert!(started.elapsed() < Duration::from_millis(600));
+    assert!(!state.signed_is_current(&page, signed.signed));
+}
+
+#[test]
+fn a_key_of_one_profile_is_not_used_on_the_link_of_another() {
+    let relay = Relay::start();
+    let (state, page, _key, link) = setup(&relay);
+    // A key opened for a profile with another relay address (the same chain, another wallet's profile).
+    let other = Profile::id_devnet(IdDevnetOptions {
+        relays: vec![format!("{}/", relay.url)],
+        chain_id: Some("27668".to_owned()),
+        genesis_hash: Some(GENESIS.to_owned()),
+        ..IdDevnetOptions::default()
+    })
+    .unwrap();
+    let foreign = id::key_from_phrase(&state, &page, &other, secret(PHRASE.trim()), 0, 0).unwrap();
+    let outputs = json!([{"address": OTHER, "amount": "1"}]).to_string();
+    let refused = run(id::draft_transfer(
+        &state,
+        &page,
+        link,
+        foreign.key,
+        &outputs,
+        None,
+    ))
+    .unwrap_err();
+    assert_eq!(refused.code(), "InvalidProfile");
+    assert!(
+        !relay
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p == "/account/details")
+    );
+}
+
+#[test]
+fn a_secret_answer_is_handed_over_only_while_no_lock_has_run_since_the_command_began() {
+    let state = Iceroot::default();
+    let page = state.page("main", "main");
+    // Nothing locked: handed over.
+    assert_eq!(state.deliver(&page, 7_u8).unwrap(), 7);
+    // A lock between the work and the answer (the reveal's last step): refused, value dropped.
+    let during = state.page("main", "main");
+    state.lock_wallets("main");
+    assert_eq!(
+        state.deliver(&during, 7_u8).unwrap_err().code(),
+        "KeyReleased"
+    );
+    // A command that begins after the lock is current again.
+    let after = state.page("main", "main");
+    assert_eq!(state.deliver(&after, 7_u8).unwrap(), 7);
 }

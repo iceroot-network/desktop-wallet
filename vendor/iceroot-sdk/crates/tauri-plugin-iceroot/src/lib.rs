@@ -61,6 +61,18 @@ pub use crate::codec::Secret;
 pub use crate::error::{Error, Result};
 pub use crate::state::Iceroot;
 
+/// Locks every wallet of the application from native code: each key, draft, signed transaction and
+/// held phrase of every webview is wiped before this returns, and the lock generation of each
+/// moves on, so a send or a reveal still working is refused after it. It is the same lock the
+/// `wallet_lock` command runs, for the platform's own lifecycle code (a phone going to the
+/// background) that cannot count on the webview to run script. A call before the plugin is set up
+/// does nothing. It is not a command: no page can call it.
+pub fn lock_all<R: Runtime, M: Manager<R>>(app: &M) {
+    if let Some(state) = app.try_state::<Iceroot>() {
+        state.lock_all();
+    }
+}
+
 /// The plugin's commands.
 macro_rules! handler {
     ($($seam:path),* $(,)?) => {
@@ -97,6 +109,13 @@ macro_rules! handler {
             commands::id_link_close,
             commands::id_pending_nonce,
             commands::id_draft_transfer,
+            commands::id_draft_asset_transfer,
+            commands::id_draft_burn,
+            commands::id_draft_vote,
+            commands::id_draft_name_register,
+            commands::id_draft_name_claim,
+            commands::id_draft_name_authorization,
+            commands::id_name_authorization_sign,
             commands::id_draft_sign,
             commands::id_draft_release,
             commands::id_signed_submit,
