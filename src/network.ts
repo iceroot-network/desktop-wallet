@@ -118,6 +118,7 @@ export function errorText(error: unknown, fallback: string): string {
         // network rules than the ones this connection loaded, or under rules that changed since.
         if (error.details["reason"] === "configuration") return "This transaction was prepared under other network rules than the connected network's. Prepare it again.";
         if (error.details["reason"] === "chain-id") return `This node serves chain ${String(error.details["actual"])}, not the pinned chain ${String(error.details["expected"])}. It was not used.`;
+        if (error.details["reason"] === "preset") return error.message;
         return "The devnet was reset: it now has another identity.";
       case "WrongPasswordOrCorrupt":
         // Also a changed keystore: the SDK cannot tell the two apart, by design, and its guide says

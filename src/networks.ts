@@ -8,19 +8,9 @@
 // Porting: the browser wallet and the mobile wallet read the same endpoints and apply the same
 // checks; only where the setting is stored differs.
 
-/** The relay port and the indexer port of a development network that nobody configured otherwise. */
-export const DEFAULT_DEVNET_RELAY_PORT = 27669;
+import { PRESET_ENDPOINTS } from "./shared/wallet-ops/networks";
 
-/**
- * The endpoints of the preset networks. Mainnet has none until launch. The testnet entry is a
- * placeholder, empty until the public test network exists; a preset without endpoints is shown but
- * cannot be chosen. An endpoint is `host:port` of the node's relay API; the indexer is `relay + 1`
- * unless the entry names one.
- */
-export const PRESET_ENDPOINTS: Readonly<Record<"mainnet" | "testnet", { readonly relay: string; readonly indexer?: string } | null>> = {
-  mainnet: null,
-  testnet: null,
-};
+export { DEFAULT_DEVNET_RELAY_PORT, PRESET_ENDPOINTS } from "./shared/wallet-ops/networks";
 
 /** A node API address as it is stored and sent: scheme, host, port and the `/api` base path. */
 export type NodeBase = string;

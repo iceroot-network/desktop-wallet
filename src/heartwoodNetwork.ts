@@ -11,7 +11,8 @@
 import type { AccountInfo, AssetId, Network, Page, TxRecord, ValidatorInfo } from "./chainTypes";
 import { ChainError, HeartwoodReader, ROOT_TOKEN, nodePost, type AccountState, type ChainConfiguration, type HistoryEntry, type Post, type RelayStatus, type ValidatorEntry } from "./heartwood";
 import { NetworkMismatch } from "./iceRootErrors";
-import { indexerOf, type NodeBase } from "./networks";
+import { indexerOf, PRESET_ENDPOINTS, type NodeBase } from "./networks";
+import { presetPinProblem } from "./shared/wallet-ops/networks";
 
 /** The network's own asset, ROOT, as the pages name an asset. */
 const ROOT_ASSET = "ROOT" as AssetId;
@@ -52,6 +53,15 @@ function checkPin(setting: HeartwoodSetting, config: ChainConfiguration): void {
   if (setting.nethash !== undefined && setting.nethash !== config.genesisHash) throw mismatch("nethash", setting.nethash, config.genesisHash);
 }
 
+/** The published DNS endpoints have fixed identities before a profile is saved. */
+function checkPreset(relay: NodeBase, config: ChainConfiguration): void {
+  const preset = Object.values(PRESET_ENDPOINTS).find(entry => entry?.relay === relay);
+  const pin = preset?.pin;
+  if (pin && pin.chainId !== String(config.chainId)) throw mismatch("chain-id", pin.chainId, String(config.chainId));
+  const problem = presetPinProblem(pin, config);
+  if (problem !== null) throw new NetworkMismatch(problem, { reason: "preset" });
+}
+
 /** The result of reading a node before the holder confirms it, and of connecting. */
 export type NodeLook = {
   readonly config: ChainConfiguration;
@@ -70,6 +80,7 @@ export async function lookAtNode(setting: HeartwoodSetting, post: Post = nodePos
   const indexer = setting.indexer ?? indexerOf(setting);
   const reader = new HeartwoodReader({ relay: setting.relay, indexer }, post);
   const config = await reader.configuration();
+  checkPreset(setting.relay, config);
   const status = await reader.status();
   if (status.chainId !== config.chainId || status.genesisHash !== config.genesisHash) throw new ChainError("wrong-chain", "The node answered for two different chains.");
   let look: NodeLook["indexer"] = null;
@@ -190,6 +201,7 @@ function buildNetwork(state: HeartwoodState, setting: HeartwoodSetting): Network
       status: read,
       configuration: async () => {
         const now = await new HeartwoodReader(reader.target, reader.post).configuration();
+        checkPreset(setting.relay, now);
         checkPin({ relay: setting.relay, nethash: config.genesisHash, chainId: String(config.chainId) }, now);
         return { blockTime: now.blockTime };
       },
