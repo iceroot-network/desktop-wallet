@@ -33,6 +33,7 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { MIN_PASSWORD_CHARS, registerOpenCheck, subscribeLocks } from "./keys";
+import { PqError } from "./shared/wallet-ops/errors";
 import { sentenceFor, type Details, type Phase } from "./pqSentences";
 
 /** The keystore format's cap on a password, in bytes of UTF-8 (`MAX_PASSWORD_BYTES` of the keystore crate). */
@@ -44,18 +45,7 @@ export type PqKey = { readonly handle: number; readonly address: string; readonl
 /** A wallet's place in its phrase: the address index and the address saved for it. */
 export type PqPlace = { readonly index: number; readonly address: string };
 
-/** A refusal of a command: the SDK's stable code and its message, which never holds a secret. */
-export class PqError extends Error {
-  readonly code: string;
-  /** The structured details of the refusal (no secret): for a node's refusal, its stable codes. */
-  readonly details: Details;
-  constructor(code: string, message: string, details: Details = {}) {
-    super(message);
-    this.name = "PqError";
-    this.code = code;
-    this.details = details;
-  }
-}
+export { PqError };
 
 const SENTENCES: Readonly<Record<string, string>> = {
   WrongPasswordOrCorrupt: "The password is wrong, or this keystore is damaged.",
