@@ -303,11 +303,11 @@ fn post(base: &str, route: &str, body: &Value) -> Value {
     serde_json::from_str(&body[start..=end]).expect("json")
 }
 
-/// Sends one VALID transfer on the first devnet from a public funded fixture wallet, through the plugin's
+/// Sends one transfer to two recipients on devnet from a public funded fixture wallet, through the plugin's
 /// commands, and waits until the indexer lists it in a block. The result is checked exactly: the indexer
 /// finds the transaction by the id the preview named and lists it once, the relay's block at that height
 /// holds the same id, the height is after the chain's tip when the transaction was sent, and the
-/// operations are the recipient's credit of the typed amount and the sender's fee as previewed.
+/// operations are both recipients' credits of the typed amounts and the sender's fee as previewed.
 ///
 /// Environment: `ICEROOT_RELAY` (the relay's API URL), `ICEROOT_INDEXER` (the indexer's API URL),
 /// `ICEROOT_FUNDED_PHRASE_FILE` (the public fixture phrase), `ICEROOT_FUNDED_INDEX` (its funded address
@@ -360,13 +360,18 @@ fn live_a_valid_transfer_is_accepted_by_the_first_devnet() {
         "the fixture phrase does not give the funded address"
     );
 
-    // A fresh recipient: a new phrase's first address (natively made, never funded before).
-    let held = w.ok("wallet_phrase_new", json!({}));
-    let recipient = w.ok(
-        "wallet_seal_new",
-        json!({ "profile": PROFILE_ID, "phrase": held, "password": bytes(PASSWORD) }),
-    );
-    let recipient_address = recipient["address"].as_str().expect("address").to_owned();
+    // Create two independent recipient addresses through the plugin.
+    let new_recipient = || {
+        let held = w.ok("wallet_phrase_new", json!({}));
+        let recipient = w.ok(
+            "wallet_seal_new",
+            json!({ "profile": PROFILE_ID, "phrase": held, "password": bytes(PASSWORD) }),
+        );
+        recipient["address"].as_str().expect("address").to_owned()
+    };
+    let recipient_address = new_recipient();
+    let second_address = new_recipient();
+    assert_ne!(recipient_address, second_address);
 
     let link = w.ok("id_link_open", json!({ "profile": PROFILE_ID }));
     assert_eq!(link["token"], json!({ "symbol": "ROOT", "decimals": 18 }));
@@ -375,21 +380,18 @@ fn live_a_valid_transfer_is_accepted_by_the_first_devnet() {
     let amount = w.ok("id_amount_parse", json!({ "text": "1" }));
     assert_eq!(amount["display"], "1");
     assert_eq!(amount["baseUnits"], "1000000000000000000");
-    let outputs =
-        json!([{ "address": recipient_address, "amount": amount["baseUnits"] }]).to_string();
-    let draft = w.ok("id_draft_transfer", json!({ "link": link["link"], "key": key["key"], "outputs": outputs, "memo": "native flow test" }));
+    let second_amount = w.ok("id_amount_parse", json!({ "text": "0.25" }));
+    assert_eq!(second_amount["baseUnits"], "250000000000000000");
+    let outputs = json!([
+        { "address": recipient_address, "amount": amount["baseUnits"] },
+        { "address": second_address, "amount": second_amount["baseUnits"] },
+    ]);
+    let draft = w.ok("id_draft_transfer", json!({ "link": link["link"], "key": key["key"], "outputs": outputs.to_string(), "memo": "native flow test" }));
     let preview: Value =
         serde_json::from_str(draft["preview"].as_str().expect("preview")).expect("preview json");
     assert_eq!(preview["kind"], "transfer");
     assert_eq!(preview["sender"], json!(expected));
-    assert_eq!(
-        preview["operation"]["outputs"][0]["address"],
-        json!(recipient_address)
-    );
-    assert_eq!(
-        preview["operation"]["outputs"][0]["amount"],
-        amount["baseUnits"]
-    );
+    assert_eq!(preview["operation"]["outputs"], outputs);
     assert_eq!(preview["memo"], "native flow test");
     assert_eq!(preview["chainId"], json!(chain_id));
     assert_eq!(preview["genesisHash"], json!(genesis));
@@ -474,10 +476,20 @@ fn live_a_valid_transfer_is_accepted_by_the_first_devnet() {
         "the recipient was credited the typed amount"
     );
     assert_eq!(
+        value_of(&second_address, "TRANSFER"),
+        Some(
+            second_amount["baseUnits"]
+                .as_str()
+                .expect("units")
+                .to_owned()
+        ),
+        "the second recipient was credited the typed amount"
+    );
+    assert_eq!(
         value_of(&expected, "FEE"),
         Some(format!("-{fee}")),
         "the sender paid the previewed fee"
     );
-    println!("LIVE tx {id} block {height} sender {expected} recipient {recipient_address}");
+    println!("LIVE tx {id} block {height} sender {expected} recipients {recipient_address} {second_address}");
     w.ok("id_link_close", json!({ "link": link["link"] }));
 }
