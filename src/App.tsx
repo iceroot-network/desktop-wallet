@@ -6,7 +6,7 @@ import {
   ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download, FileKey, Flame,
   Globe2, IdCard, KeyRound, Layers3, LayoutDashboard, Megaphone, Menu, Network as NetworkIcon,
   PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Search, Server, Settings2, ShieldCheck, Signature, Trash2,
-  Users, Wallet2, WalletMinimal, X
+  Users, Vote, Wallet2, WalletMinimal, X
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { AssetIllustration, IceLandscape } from "./Illustrations";
@@ -45,6 +45,7 @@ import { createConnection } from "./connection";
 import { askedOnLock, subscribeOnLock } from "./onLock";
 import { PqSendFlow } from "./PqSendFlow";
 import { BurnPage } from "./BurnPage";
+import { VotePage } from "./VotePage";
 import { walletOperations } from "./walletOperations";
 import { WalletActionFlow } from "./WalletFlows";
 import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
@@ -76,7 +77,7 @@ function viewFor(profile: UserProfile | null, theme: AppState["theme"]): WalletV
 /** A flow opened from a wallet's row in Settings, for that row's own wallet. */
 type RowFlow = { kind: "renameWallet" | "deleteWallet" | "showPhrase"; wallet: WalletReference };
 
-type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "burn" | "receive" | "contacts" | "governance" | "settings" | "connection" | "notifications" | "validatorProfile";
+type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "burn" | "receive" | "contacts" | "governance" | "vote" | "settings" | "connection" | "notifications" | "validatorProfile";
 
 /** Why the inactivity lock ended a wallet creation, after `minutes` without input. */
 function creationStopped(minutes: LockMinutes): string {
@@ -111,7 +112,8 @@ const navSections: { label: string; named?: true; items: NavItem[] }[] = [
     { page: "contacts", label: "Contacts", icon: Users }
   ] },
   { label: "Governance", items: [
-    { page: "governance", label: "Validators", icon: Server }
+    { page: "governance", label: "Validators", icon: Server },
+    { page: "vote", label: "Vote", icon: Vote, needsKey: true }
   ] },
   { label: "My validator", named: true, items: [
     { label: "Proposal", icon: Megaphone, standard: true, description: "Validator proposals are made in the validator portal." },
@@ -140,6 +142,7 @@ const titles: Record<Page, { title: string; sub: string }> = {
   receive: { title: "Receive", sub: "A place for your next transfer." },
   contacts: { title: "Contacts", sub: "Familiar names for the people you transact with." },
   governance: { title: "Validators", sub: "Follow the validators on the network." },
+  vote: { title: "Vote", sub: "Set or withdraw this wallet’s vote for validators." },
   settings: { title: "Settings", sub: "Preferences, privacy, local data, and wallets." },
   connection: { title: "Connection", sub: "How this wallet reaches the IceRoot network." },
   notifications: { title: "Notifications", sub: "Alerts for transfers of your wallets and the wallets you track." },
@@ -310,7 +313,7 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [activeProfileId, walletCount, action, reminding]);
   // A signing page is left when the profile no longer holds a wallet that can sign.
-  useEffect(() => { if (!canSign && (page === "send" || page === "receive" || page === "burn")) setPage("overview"); }, [canSign, page]);
+  useEffect(() => { if (!canSign && (page === "send" || page === "receive" || page === "burn" || page === "vote")) setPage("overview"); }, [canSign, page]);
   const operationNet = identityPending ? null : net;
   const operationSetting = activeProfile?.network;
   const operationProfile = activeProfile?.id;
@@ -900,6 +903,9 @@ export default function App() {
           {page === "receive" && (walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} onSetup={openSetup} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
           {page === "governance" && walletProps && <WalletGovernance {...walletProps} selected={selected} />}
+          {page === "vote" && (operations && selected
+            ? <VotePage key={selected.id} operations={operations} walletName={selected.name} canSign={selected.kind === "phrase"} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("governance")} />
+            : <p>Connect to the confirmed network to read the vote.</p>)}
           {page === "validatorProfile" && walletProps && <ValidatorProfile {...walletProps} selected={selected} />}
           {/* Send and Account link start over for each wallet through their key. Voting, Registration and Resignation start over below their Wallet selector, which keeps focus (WalletPanel, WalletPages.tsx). */}
           {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={listedAlerts} error={alertError} privacy={state.hideBalances}
