@@ -56,7 +56,7 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
   return {
     isUnlocked,
     unlock,
-    requireIdentity,
+    requireIdentity: () => { requireIdentity(); },
     identity: () => read(current => current.accountIdentity(wallet.address)),
     votingOptions: () => read(current => current.votingOptions(wallet.address)),
     assetBalances: () => read(current => current.assetBalances(wallet.address)),

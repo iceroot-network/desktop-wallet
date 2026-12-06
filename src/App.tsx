@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { FormEvent, ReactNode } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check,
-  ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download, FileKey,
+  ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download, FileKey, Flame,
   Globe2, IdCard, KeyRound, Layers3, LayoutDashboard, Megaphone, Menu, Network as NetworkIcon,
   PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Search, Server, Settings2, ShieldCheck, Signature, Trash2,
   Users, Wallet2, WalletMinimal, X
@@ -44,6 +44,8 @@ import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletSco
 import { createConnection } from "./connection";
 import { askedOnLock, subscribeOnLock } from "./onLock";
 import { PqSendFlow } from "./PqSendFlow";
+import { BurnPage } from "./BurnPage";
+import { walletOperations } from "./walletOperations";
 import { WalletActionFlow } from "./WalletFlows";
 import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
 import { ShowPhraseFlow } from "./ShowPhraseFlow";
@@ -74,7 +76,7 @@ function viewFor(profile: UserProfile | null, theme: AppState["theme"]): WalletV
 /** A flow opened from a wallet's row in Settings, for that row's own wallet. */
 type RowFlow = { kind: "renameWallet" | "deleteWallet" | "showPhrase"; wallet: WalletReference };
 
-type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "receive" | "contacts" | "governance" | "settings" | "connection" | "notifications" | "validatorProfile";
+type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "burn" | "receive" | "contacts" | "governance" | "settings" | "connection" | "notifications" | "validatorProfile";
 
 /** Why the inactivity lock ended a wallet creation, after `minutes` without input. */
 function creationStopped(minutes: LockMinutes): string {
@@ -105,6 +107,7 @@ const navSections: { label: string; named?: true; items: NavItem[] }[] = [
   { label: "Operations", items: [
     { page: "send", label: "Send", icon: ArrowUpRight, needsKey: true },
     { page: "receive", label: "Receive", icon: ArrowDownLeft, needsKey: true },
+    { page: "burn", label: "Burn", icon: Flame, needsKey: true },
     { page: "contacts", label: "Contacts", icon: Users }
   ] },
   { label: "Governance", items: [
@@ -133,6 +136,7 @@ const titles: Record<Page, { title: string; sub: string }> = {
   assets: { title: "Assets", sub: "Every asset. Its whole story." },
   activity: { title: "Activity", sub: "Your transactions, in order." },
   send: { title: "Send", sub: "Prepare a transfer and review every detail." },
+  burn: { title: "Burn", sub: "Permanently remove ROOT from your wallet." },
   receive: { title: "Receive", sub: "A place for your next transfer." },
   contacts: { title: "Contacts", sub: "Familiar names for the people you transact with." },
   governance: { title: "Validators", sub: "Follow the validators on the network." },
@@ -306,7 +310,13 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [activeProfileId, walletCount, action, reminding]);
   // A signing page is left when the profile no longer holds a wallet that can sign.
-  useEffect(() => { if (!canSign && (page === "send" || page === "receive")) setPage("overview"); }, [canSign, page]);
+  useEffect(() => { if (!canSign && (page === "send" || page === "receive" || page === "burn")) setPage("overview"); }, [canSign, page]);
+  const operationNet = identityPending ? null : net;
+  const operationSetting = activeProfile?.network;
+  const operationProfile = activeProfile?.id;
+  const operations = useMemo(() => operationNet && operationSetting && operationProfile && selected
+    ? walletOperations(operationNet, operationSetting, operationProfile, selected) : null,
+  [operationNet, operationSetting, operationProfile, selected]);
   // The link to the chain, as the lifecycle below reports it (connection.ts): the chip and the
   // Connection page read it.
   const [connectionStore] = useState(() => createConnection());
@@ -866,7 +876,7 @@ export default function App() {
       </header>
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
       <main className="content" data-page={page}><div key={page} className="page-frame">
-        {!action && page !== "send" && <div className="page-heading"><div><h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile?.network ?? null} name={chainName} onChoose={() => setAction({ kind: "network" })} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}{page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}</div>}
+        {!action && (page !== "send" && (page !== "burn" || !operations || selected?.kind !== "phrase")) && <div className="page-heading"><div><h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile?.network ?? null} name={chainName} onChoose={() => setAction({ kind: "network" })} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}{page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}</div>}
         {activeProfile && <ConnectionNotes setting={activeProfile.network} name={chainName ?? undefined} />}
         <VoteWarningBanner warnings={shownWarnings} />
         {networkError && <IdentityBanner error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => { setPinNote(""); setConfirmingIdentity(true); }} onKeep={() => setConfirmingIdentity(false)}
@@ -884,6 +894,9 @@ export default function App() {
           {page === "assets" && noWallet(walletProps ? <WalletAssets {...walletProps} /> : <Assets />, assetsCopy)}
           {page === "activity" && noWallet(walletProps ? <WalletActivity {...walletProps} /> : <ActivityPage />, activityCopy)}
           {page === "send" && flowNet && <PqSendFlow key={selected?.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />}
+          {page === "burn" && (operations && selected?.kind === "phrase"
+            ? <BurnPage key={selected.id} operations={operations} walletName={selected.name} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />
+            : <p>{selected?.kind === "watch" ? "Select a wallet that can sign to burn ROOT." : "Connect to the confirmed network to burn ROOT."}</p>)}
           {page === "receive" && (walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} onSetup={openSetup} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
           {page === "governance" && walletProps && <WalletGovernance {...walletProps} selected={selected} />}
