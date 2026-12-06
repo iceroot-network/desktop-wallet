@@ -425,12 +425,20 @@ const PINNED_BINS: Record<string, string> = { tauri: "node_modules/@tauri-apps/c
 /**
  * One Cargo package, one Tauri configuration, one Vite configuration and one tsconfig: a Cargo
  * workspace, a platform Tauri file merged over tauri.conf.json, a `vitest.config.*` that Vitest
- * prefers to vite.config.ts, or a second tsconfig changes what builds or which tests run. No Cargo
- * config, toolchain or PostCSS file.
+ * prefers to vite.config.ts, or a second tsconfig changes what builds or which tests run. No PostCSS
+ * file, no toolchain file, and no Cargo config but one: `.cargo/config.toml` at the repository root,
+ * pinned by its digest (`CARGO_CONFIG_SHA256`). It forces the portable Keccak code on aarch64, without
+ * which every signature fails on Apple Silicon and arm64 Linux. Any other `.cargo` file, any other
+ * content, and a config anywhere else is refused.
  */
+const CARGO_CONFIG = ".cargo/config.toml";
+/** The SHA-256 of the one Cargo config the tree may hold, as its LF text; held here so a pins edit cannot change it. */
+const CARGO_CONFIG_SHA256 = "cc30dbaf44f565a7cbcec6309cdfd54a274f8eca0150f20333d6f572e450eeff";
+/** Tracked paths with a segment that is a `.cargo` directory or a Rust toolchain file, in any letter case. */
+const toolchainPaths = (paths: readonly string[]) => paths.filter(path => path.split("/").some(segment => /^(\.cargo|rust-toolchain(\.toml)?)$/i.test(segment)));
 const TREE_SETS: Record<string, string[]> = {
   cargoFiles: ["src-tauri/Cargo.lock", "src-tauri/Cargo.toml"],
-  toolchainFiles: [],
+  toolchainFiles: [CARGO_CONFIG],
   tauriConfigs: ["src-tauri/tauri.conf.json"],
   viteConfigs: ["vite.config.ts"],
   tsConfigs: ["tsconfig.json"],
@@ -444,7 +452,7 @@ const TREE_SETS: Record<string, string[]> = {
 const floor = {
   text: ["src-tauri/Cargo.toml", "src-tauri/build.rs", "src-tauri/src/main.rs", "tsconfig.json", "vite.config.ts"],
   json: ["package.json", "src-tauri/tauri.conf.json"],
-  sha256: [".github/workflows/production.yml", "package-lock.json", "src-tauri/Cargo.lock"],
+  sha256: [".cargo/config.toml", ".github/workflows/production.yml", "package-lock.json", "src-tauri/Cargo.lock"],
   /**
    * Names that reach the generated context, the runtime authority, the plugin store, a local protocol,
    * a process, or compile-time text and code; each is checked in the source text (comments and
@@ -590,6 +598,7 @@ function ceilingProblems(value: unknown): string[] {
   found.push(...listAt(value, "tree", "srcTauri").filter(path => !ceiling.srcTauriPath.test(path)).map(path => `tree.srcTauri adds ${path}`));
   found.push(...listAt(value, "tree", "github").filter(path => !ceiling.githubPath.test(path)).map(path => `tree.github adds ${path}`));
   for (const [key, allowed] of Object.entries(ceiling.treeSets)) if (!sameValue(member(value, "tree", key), allowed)) found.push(`tree.${key} is not ${JSON.stringify(allowed)}`);
+  if (member(value, "sha256", CARGO_CONFIG) !== CARGO_CONFIG_SHA256) found.push(`sha256.${CARGO_CONFIG} is not the digest held here`);
   found.push(...beyond("tree.checkoutConfigs", listAt(value, "tree", "checkoutConfigs"), ceiling.checkoutConfigs));
   found.push(...beyond("tree.srcTauriListing", listAt(value, "tree", "srcTauriListing"), ceiling.srcTauriListing));
   const text = member(value, "text");
@@ -2218,7 +2227,12 @@ describe("the pins file", () => {
     fires(copy => { copy.tree.srcTauri = [...copy.tree.srcTauri, "src-tauri/permissions/x.toml"].sort(); }, "tree.srcTauri adds src-tauri/permissions/x.toml");
     fires(copy => { copy.tree.github = [...copy.tree.github, ".github/workflows/other.yml"].sort(); }, "tree.github adds .github/workflows/other.yml");
     fires(copy => { copy.tree.cargoFiles = ["Cargo.toml", ...copy.tree.cargoFiles]; }, 'tree.cargoFiles is not ["src-tauri/Cargo.lock","src-tauri/Cargo.toml"]');
-    fires(copy => { copy.tree.toolchainFiles = ["rust-toolchain.toml"]; }, "tree.toolchainFiles is not []");
+    fires(copy => { copy.tree.toolchainFiles = ["rust-toolchain.toml"]; }, 'tree.toolchainFiles is not [".cargo/config.toml"]');
+    fires(copy => { copy.tree.toolchainFiles = []; }, 'tree.toolchainFiles is not [".cargo/config.toml"]');
+    fires(copy => { copy.tree.toolchainFiles = [".cargo/config.toml", ".cargo/extra.toml"]; }, 'tree.toolchainFiles is not [".cargo/config.toml"]');
+    fires(copy => { copy.tree.toolchainFiles = ["src-tauri/.cargo/config.toml"]; }, 'tree.toolchainFiles is not [".cargo/config.toml"]');
+    fires(copy => { copy.sha256[".cargo/config.toml"] = EMPTY_SHA256; }, "sha256..cargo/config.toml is not the digest held here");
+    fires(copy => { delete copy.sha256[".cargo/config.toml"]; }, "sha256 lacks .cargo/config.toml");
     fires(copy => { copy.tree.tauriConfigs = [...copy.tree.tauriConfigs, "src-tauri/tauri.windows.conf.json"]; }, 'tree.tauriConfigs is not ["src-tauri/tauri.conf.json"]');
     fires(copy => { copy.tree.viteConfigs = [...copy.tree.viteConfigs, "vitest.config.ts"]; }, 'tree.viteConfigs is not ["vite.config.ts"]');
     fires(copy => { copy.tree.tsConfigs = [...copy.tree.tsConfigs, "tsconfig.app.json"].sort(); }, 'tree.tsConfigs is not ["tsconfig.json"]');
@@ -3071,7 +3085,7 @@ describe("the tree, and the structural rules", () => {
     // A Cargo workspace or a Cargo config (`[env]`, `[patch]`, `links` overrides, `rustflags`) above
     // or beside src-tauri, a toolchain file, or a second Tauri app the CLI could pick.
     expect(named(/^cargo\.(toml|lock)$/i)).toEqual(t.cargoFiles);
-    expect(named(/^(\.cargo|rust-toolchain(\.toml)?)$/i)).toEqual(t.toolchainFiles);
+    expect(toolchainPaths(ownPaths)).toEqual(t.toolchainFiles);
     expect(named(/^tauri(\.[^/]*)?\.(json5?|toml)$/i)).toEqual(t.tauriConfigs);
     // vitest prefers a `vitest.config.*` and vite a `vite.config.js` to vite.config.ts; a second
     // tsconfig changes what `tsc -b` emits and how Vite compiles; `.npmrc` sets npm's registry and
@@ -3093,6 +3107,30 @@ describe("the tree, and the structural rules", () => {
     expect(vendoredTree(trackedPaths, path => contentDigest(fs.readFileSync(at(path))))).toEqual(pins.vendored);
   });
 
+  test("only the pinned .cargo/config.toml is accepted: an edited copy, a second .cargo file or a config elsewhere is refused", () => {
+    // The tracked config is the pinned one, by its digest and by the digest held in this file.
+    expect(pins.tree.toolchainFiles).toEqual([CARGO_CONFIG]);
+    expect(toolchainPaths(ownPaths)).toEqual([CARGO_CONFIG]);
+    expect(sha256(read(CARGO_CONFIG))).toBe(CARGO_CONFIG_SHA256);
+    expect(pins.sha256[CARGO_CONFIG]).toBe(CARGO_CONFIG_SHA256);
+    // An edited config, even with its pin edited to match, is not the one held here.
+    const edited = `${read(CARGO_CONFIG)}# one more line\n`;
+    expect(sha256(edited)).not.toBe(CARGO_CONFIG_SHA256);
+    const retargeted: Pins = JSON.parse(pinsText);
+    retargeted.sha256[CARGO_CONFIG] = sha256(edited);
+    expect(ceilingProblems(retargeted)).toContain(`sha256.${CARGO_CONFIG} is not the digest held here`);
+    // A second file under .cargo, a config in another directory and a toolchain file are seen and differ from the pinned set.
+    for (const extra of [".cargo/config", ".cargo/extra.toml", ".cargo/CONFIG.TOML", "src-tauri/.cargo/config.toml", "vendor/.cargo/config.toml", "rust-toolchain.toml", "rust-toolchain"]) {
+      expect(toolchainPaths([...ownPaths, extra]), extra).not.toEqual(pins.tree.toolchainFiles);
+    }
+    // The pins file cannot list them either.
+    for (const files of [[CARGO_CONFIG, ".cargo/extra.toml"], [".cargo/extra.toml"], ["src-tauri/.cargo/config.toml"], []]) {
+      const copy: Pins = JSON.parse(pinsText);
+      copy.tree.toolchainFiles = files;
+      expect(ceilingProblems(copy), files.join(" ")).toContain(`tree.toolchainFiles is not ${JSON.stringify([CARGO_CONFIG])}`);
+    }
+  });
+
   test("no untracked file beside them changes a local build or test run", () => {
     expect(list("src-tauri/capabilities", true)).toEqual(Object.keys(pins.capabilities).sort());
     // The vendored tree on disk is the tracked tree: no untracked file in it (a `build.rs` or a source Cargo would
@@ -3111,7 +3149,9 @@ describe("the tree, and the structural rules", () => {
     expect(["git", "GIT.EXE", "git.com", "Git.Cmd", "git.bat", "git.vbs", "git.vbe", "git.js", "git.jse", "git.wsf", "git.wsh", "git.msc", "git.ps1", "git.py"].filter(name => !rootGit(name))).toEqual([]);
     expect([".git", ".gitignore", ".gitattributes", ".gitmodules", ".github", "gitx", "git-lfs", "legit.exe"].filter(name => rootGit(name))).toEqual([]);
     expect(list(".", false).filter(name => rootGit(name))).toEqual([]);
-    const pinnedAtRoot = pinnedPaths().filter(path => !path.includes("/"));
+    // The one Cargo config: its directory holds that file and nothing else, tracked or not.
+    expect(list(".cargo", true)).toEqual(["config.toml"]);
+    const pinnedAtRoot = [...pinnedPaths().filter(path => !path.includes("/")), ".cargo"];
     expect(
       list(".", false).filter(
         name =>

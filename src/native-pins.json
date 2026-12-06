@@ -311,6 +311,7 @@
     }
   },
   "sha256": {
+    ".cargo/config.toml": "cc30dbaf44f565a7cbcec6309cdfd54a274f8eca0150f20333d6f572e450eeff",
     ".github/scripts/README.md": "0bd8fad52b7d7a44c799b2b4cddb3a14a1880ac92e59c84f745f8a1d9d2edd6f",
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
     ".github/workflows/production.yml": "7c548bd96a3a9b15614a74791b6ca3cbfa2a3c91a68ab8817020f7f32970f3fe",
@@ -901,7 +902,9 @@
       "src-tauri/Cargo.lock",
       "src-tauri/Cargo.toml"
     ],
-    "toolchainFiles": [],
+    "toolchainFiles": [
+      ".cargo/config.toml"
+    ],
     "tauriConfigs": [
       "src-tauri/tauri.conf.json"
     ],
