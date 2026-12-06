@@ -164,10 +164,21 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
   </Flow>;
 }
 
+/**
+ * A review row as the page shows it: an amount of base units is written in ROOT when the review states the amount
+ * (a burn), and a single unit is not pluralised ("1 base unit").
+ */
+export function shownRow<Row extends { readonly label: string; readonly value: string }>(row: Row, amount?: { readonly value: string; readonly symbol: string }): Row {
+  const units = /^(\d+) base units?$/.exec(row.value);
+  if (!units) return row;
+  if (amount && row.label === "Burned") return { ...row, value: `${amount.value} ${amount.symbol}` };
+  return { ...row, value: `${units[1]} base ${units[1] === "1" ? "unit" : "units"}` };
+}
+
 function OperationReview({ review }: { review: Review }) {
   const transaction = review.kind === "transaction" ? review : null;
   const amount = transaction?.details.amount;
-  const rows = review.kind === "permission" ? permissionRows(review.preview) : review.details.rows;
+  const rows = (review.kind === "permission" ? permissionRows(review.preview) : review.details.rows).map(row => shownRow(row, amount));
   return <div className="transfer-review">
     {amount && <div className="transfer-total"><span className="eyebrow">{amount.label}</span><strong>{amount.value} {safeText(amount.symbol)}</strong></div>}
     <p className="flow-intro">{copy.reviewIntro}</p>

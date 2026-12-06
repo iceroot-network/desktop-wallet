@@ -57,6 +57,8 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     isUnlocked,
     unlock,
     requireIdentity: () => { requireIdentity(); },
+    /** The smallest ROOT burn the connected network accepts, in base units, from its configuration; null when it does not state one. */
+    burnMinimum: (): bigint | null => connected?.config.burnMinimum ?? null,
     identity: () => read(current => current.accountIdentity(wallet.address)),
     votingOptions: () => read(current => current.votingOptions(wallet.address)),
     assetBalances: () => read(current => current.assetBalances(wallet.address)),

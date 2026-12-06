@@ -33,6 +33,7 @@ export function testOperationScreen(details: Record<string, unknown>) {
         isUnlocked: () => true,
         unlock: vi.fn(),
         requireIdentity: vi.fn(),
+        burnMinimum: (): bigint | null => null,
         assetBalances: vi.fn(),
         identity: vi.fn(),
         votingOptions: vi.fn(),

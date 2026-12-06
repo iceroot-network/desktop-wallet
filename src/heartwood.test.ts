@@ -152,3 +152,11 @@ test("an address is checked as Bech32m with the network's prefix and 32 bytes", 
   expect(addressProblemFor("tice1lllllllllllllllllllllllllllllllllllllllllllllllllllszycf9u", "tice")).toBeNull();
   expect(addressProblemFor("tice1llllllllllllllllllllllllllllllllllllllllllllllllllllaft46y", "tice")).toBe("bad padding");
 });
+
+test("reads the network's smallest burn from its configuration, and none when it does not state one", async () => {
+  const stated = { ...RECORDED.configuration, milestone: { ...RECORDED.configuration.milestone, "burn.minimumAmount": "20000000000000000" } };
+  expect((await new HeartwoodReader(target, replay({ "/network/configuration": stated }).post).configuration()).burnMinimum).toBe(20_000_000_000_000_000n);
+  expect((await new HeartwoodReader(target, replay().post).configuration()).burnMinimum).toBeNull();
+  const bad = { ...RECORDED.configuration, milestone: { ...RECORDED.configuration.milestone, "burn.minimumAmount": "0.02" } };
+  await expect(new HeartwoodReader(target, replay({ "/network/configuration": bad }).post).configuration()).rejects.toBeInstanceOf(ChainError);
+});
