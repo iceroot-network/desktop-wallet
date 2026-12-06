@@ -29,6 +29,8 @@ export type ChainErrorCode =
   | "bad-answer"
   /** The node answered with an error; `details.nodeCode` is its code. */
   | "refused"
+  /** The node limits requests (HTTP 429); `details.retryAfterSeconds` is the wait it asked for, when it gave one. */
+  | "rate-limited"
   /** The node serves another chain than the one pinned. */
   | "wrong-chain";
 
@@ -52,17 +54,27 @@ export type Post = (base: NodeBase, route: string, body: unknown) => Promise<unk
 
 type NodeAnswer = { status: number; headers: [string, string][]; body: number[] };
 
+/** The wait of a `Retry-After` header given as a whole number of seconds; a date, a fraction or anything else gives none. */
+export function retryAfterSeconds(value: string | null | undefined): number | undefined {
+  const text = value?.trim() ?? "";
+  if (!/^[0-9]{1,9}$/.test(text)) return undefined;
+  const seconds = Number(text);
+  return seconds > 0 ? seconds : undefined;
+}
+
 /** The transport: `node_request` inside Tauri, `fetch` elsewhere. */
 export const nodePost: Post = async (base, route, body) => {
   const text = JSON.stringify(body);
   let status: number;
   let answer: string;
+  let retryAfter: string | null | undefined;
   try {
     if (isTauri()) {
       const reply = await invoke<NodeAnswer>("node_request", {
         request: { base, method: "POST", target: route, headers: [["accept", "application/json"], ["content-type", "application/json"]], body: text },
       });
       status = reply.status;
+      retryAfter = reply.headers.find(([name]) => name.toLowerCase() === "retry-after")?.[1];
       if (reply.body.length > MAX_ANSWER_BYTES) throw new Error("answer too large");
       answer = new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(reply.body));
     } else {
@@ -74,12 +86,18 @@ export const nodePost: Post = async (base, route, body) => {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
       status = reply.status;
+      retryAfter = reply.headers.get("retry-after");
       const bytes = new Uint8Array(await reply.arrayBuffer());
       if (bytes.length > MAX_ANSWER_BYTES) throw new Error("answer too large");
       answer = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     }
   } catch {
     throw new ChainError("unavailable", "The network is unavailable. Try again in a moment.");
+  }
+  // A node that limits requests says so with a status, whatever its body is (a front door may answer in HTML).
+  if (status === 429) {
+    const seconds = retryAfterSeconds(retryAfter);
+    throw new ChainError("rate-limited", "The node is limiting requests. Try again later.", { status, ...(seconds === undefined ? {} : { retryAfterSeconds: seconds }) });
   }
   let decoded: unknown;
   try {

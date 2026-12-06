@@ -17,6 +17,22 @@ import { openHeartwood } from "./heartwoodNetwork";
 import { ChainError } from "./heartwood";
 
 /**
+ * The wait a rate-limited node asked for, in whole seconds, from either kind of error that carries it: the transport's
+ * (`ChainError` "rate-limited") or the SDK's (`RateLimited`). Only a wait of 1 to 60 seconds counts, the waits the SDK
+ * honours too; any other is left to the reconnect backoff and to the general sentence.
+ */
+export function retryAfterOf(error: unknown): number | undefined {
+  const asked = (error instanceof ChainError && error.code === "rate-limited") || (isIceRootError(error) && error.code === "RateLimited") ? (error as { details: Readonly<Record<string, unknown>> }).details["retryAfterSeconds"] : undefined;
+  return typeof asked === "number" && Number.isInteger(asked) && asked > 0 && asked <= 60 ? asked : undefined;
+}
+
+/** The sentence for a node that limits requests, with its wait when it gave one. */
+function rateLimitText(error: unknown): string {
+  const seconds = retryAfterOf(error);
+  return seconds === undefined ? "The node is limiting requests. Try again later." : `The node is limiting requests. Try again in ${seconds} second${seconds === 1 ? "" : "s"}.`;
+}
+
+/**
  * The network a profile connects to, as the profile stores it: a node of the current API by its relay address
  * (`http://host:port/api`) and, when it is not the relay's next port, its indexer address. `nethash` (the genesis
  * hash) and `chainId` (decimal text) are the chain identity pinned on first contact; absent until then. Public, not
@@ -69,7 +85,7 @@ export function changedIdentity(error: unknown): { readonly pinned: string; read
  * connected; any other failure keeps its own sentence, since the node is not what failed.
  */
 export function isNodeFailure(error: unknown): boolean {
-  if (error instanceof ChainError) return error.code === "unavailable" || (error.code === "refused" && typeof error.details["status"] === "number" && error.details["status"] >= 500);
+  if (error instanceof ChainError) return error.code === "unavailable" || error.code === "rate-limited" || (error.code === "refused" && typeof error.details["status"] === "number" && error.details["status"] >= 500);
   return isIceRootError(error) && (error.code === "NodeUnavailable" || error.code === "Timeout" || error.code === "BadResponse" || error.code === "RateLimited" || isServerError(error));
 }
 
@@ -92,6 +108,7 @@ export function errorText(error: unknown, fallback: string): string {
       case "unavailable": return error.message;
       case "bad-answer": return `${fallback}: the node's answer was not in the form this wallet reads.`;
       case "refused": return `${fallback}: the node refused the request.`;
+      case "rate-limited": return rateLimitText(error);
       case "wrong-chain": return "The node answered for two different chains. It was not used.";
     }
   }
@@ -105,14 +122,10 @@ export function errorText(error: unknown, fallback: string): string {
         // record than the one asked for, or a chain configuration it does not load. On the desktop
         // `node_request` refuses an answer over 8 MiB first, and the SDK reports NodeUnavailable.
         return "The network is unavailable. Try again in a moment.";
-      case "RateLimited": {
+      case "RateLimited":
         // The SDK honours a relay's Retry-After for at most a minute and then asks the next relay;
         // this is the answer of the last one. Its wait, when it gave one, is its own figure.
-        const seconds = error.details["retryAfterSeconds"];
-        return typeof seconds === "number" && Number.isInteger(seconds) && seconds > 0 && seconds <= 60
-          ? `The node is limiting requests. Try again in ${seconds} second${seconds === 1 ? "" : "s"}.`
-          : "The node is limiting requests. Try again later.";
-      }
+        return rateLimitText(error);
       case "NetworkMismatch":
         // A draft read on the connection (session.ts, `reviewDraft`) that was built under other
         // network rules than the ones this connection loaded, or under rules that changed since.
