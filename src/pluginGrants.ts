@@ -1,6 +1,6 @@
 // The native plugin commands the desktop capability grants, shared by the configuration test and the plugin grants test.
 
-/** The commands of the SDK's native plugin the wallet's key, keystore, recovery phrase and transfer flows use (pqKeys.ts, pqSend.ts), and no other. */
+/** The commands of the SDK's native plugin the wallet's key, keystore, recovery phrase and transaction flows use (pqKeys.ts, pqSend.ts), and no other. */
 export const PLUGIN_GRANTS = [
   // The wallet (pqKeys.ts): a recovery phrase's check, new phrases held and sealed natively, the keystore's rules
   // decided in Rust, the keys they open, the native lock and the release of one key.
@@ -16,13 +16,19 @@ export const PLUGIN_GRANTS = [
   "iceroot:allow-wallet-restore",
   "iceroot:allow-wallet-lock",
   "iceroot:allow-id-key-release",
-  // The transfer (pqSend.ts): the link to the profile's relay, the SDK's amount parser, the draft with its
-  // native preview, its signing and the sending of the signed transaction. No command returns a signature.
+  // Link, amount, draft and submission commands for the shared wallet operations.
   "iceroot:allow-id-link-open",
   "iceroot:allow-id-link-close",
   "iceroot:allow-id-amount-parse",
   "iceroot:allow-id-amount-format",
   "iceroot:allow-id-draft-transfer",
+  "iceroot:allow-id-draft-asset-transfer",
+  "iceroot:allow-id-draft-burn",
+  "iceroot:allow-id-draft-vote",
+  "iceroot:allow-id-draft-name-register",
+  "iceroot:allow-id-draft-name-claim",
+  "iceroot:allow-id-draft-name-authorization",
+  "iceroot:allow-id-name-authorization-sign",
   "iceroot:allow-id-draft-sign",
   "iceroot:allow-id-draft-release",
   "iceroot:allow-id-signed-submit",

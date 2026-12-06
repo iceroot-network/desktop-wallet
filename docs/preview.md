@@ -17,7 +17,7 @@ This release connects to a devnet through the IceRoot TypeScript SDK. Every figu
 
 ## Waiting for later releases
 
-- **Votes, validator registration and resignation, account links.** They signed with classical keys, which no account of the network has; they are removed, and come back as post-quantum versions built from the history of the repository.
+- **Votes, validator registration and resignation, account links.** They are removed from this version, and come back as post-quantum versions built from the history of the repository.
 - **The desktop keystore preset** waits for the SDK's native plugin: keystores are written today through its WebAssembly entry with the web preset. The wallet does not design a vault of its own.
 - **Passwords for other wallets.** Changing a password, and a password for wallets imported or added from the wallet page or the Accounts page, come in later releases; those wallets ask for their phrase to sign.
 - **Message signing and website sign-in** have no screen: the desktop receives no website's requests. `src/messages.ts` signs messages only as text and a sign-in only after its checks, for the browser wallet to copy and for the devnet test.

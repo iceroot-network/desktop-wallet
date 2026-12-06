@@ -1,15 +1,19 @@
-//! The wallet's own use of recovery phrases and keystores, with the rules of the wallet decided
-//! here and not by the page: the page cannot choose the parameters, the memory ceiling, the
+//! The wallet's own use of recovery phrases and keystores. The rules (policy, password, ceiling,
+//! never weaker, reopened before trusted) live in `iceroot_sdk_bindings::id::wallet`, one
+//! implementation shared with the browser's module; this module binds them to the desktop or
+//! phone policy and to the plugin's handles. The rules, decided here and not by the page: the page cannot choose the parameters, the memory ceiling, the
 //! password rule or whether a keystore moves to weaker parameters.
 //!
 //! - **Phrases made here stay here.** A new phrase is held by the plugin under a number. The page
 //!   asks once to be shown its words (to write them down) and seals the phrase by its number: the
 //!   phrase never comes back to native from the page.
 //! - **Policy.** A new keystore is Argon2id and XChaCha20-Poly1305 at the desktop preset (256 MiB,
-//!   3 passes, 4 lanes). A password has at least 12 characters and at most the format's cap. A
+//!   3 passes, 4 lanes), or at the mobile preset (128 MiB, 3 passes, 4 lanes) in a build with the
+//!   feature `mobile`. A password has at least 12 characters and at most the format's cap. A
 //!   keystore is opened only if its header is one of the three presets (desktop, mobile, web) and
-//!   its payload is a phrase's entropy; the memory ceiling is the desktop preset's, whatever the
-//!   page says. A keystore is never written with fewer resources than it had, except the export
+//!   its payload is a phrase's entropy; the memory ceiling is that of the preset this build
+//!   writes, whatever the page says, so a `mobile` build refuses a desktop-preset keystore before
+//!   any key derivation. A keystore is never written with fewer resources than it had, except the export
 //!   for another wallet, which is the web preset by design.
 //! - **Reopened before it is trusted.** A keystore this module writes is opened once more with the
 //!   password and must give the same address before it is returned, so the old keystore is
@@ -19,86 +23,37 @@
 //! [`phrase_words`] and [`reveal`] only, the words of a recovery phrase.
 
 use iceroot_sdk::Profile;
-use iceroot_sdk::keystore::{self, Header, MAX_PASSWORD_BYTES, Params, PayloadKind, Preset};
 use iceroot_sdk::phrase::Mnemonic;
-use iceroot_sdk_bindings::id::hex_encode;
 use iceroot_sdk_bindings::id::keys::IdKey;
-use serde::Serialize;
-use zeroize::{Zeroize, Zeroizing};
+use iceroot_sdk_bindings::id::wallet::{self, Policy};
+use zeroize::Zeroizing;
 
 use crate::codec::{Secret, SecretText};
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::id::{self, KeyInfo};
+#[cfg(test)]
 use crate::link::hrp_of;
 use crate::state::{Iceroot, Page};
 
-/// The fewest characters of a wallet password.
-pub(crate) const MIN_PASSWORD_CHARS: usize = 12;
+pub(crate) use iceroot_sdk_bindings::id::wallet::{Restored, Sealed};
+
+/// The policy of this build: the desktop preset (256 MiB, 3 passes, 4 lanes), or the mobile preset
+/// (128 MiB, 3 passes, 4 lanes) in a build with the feature `mobile`, which also lowers the
+/// memory ceiling to that preset's.
+#[cfg(not(feature = "mobile"))]
+const POLICY: Policy = Policy::DESKTOP;
+/// The policy of this build (feature `mobile`).
+#[cfg(feature = "mobile")]
+const POLICY: Policy = Policy::MOBILE;
 
 /// The parameters of every keystore this wallet writes.
-const WRITTEN: Preset = Preset::Desktop;
+#[cfg(test)]
+const WRITTEN: iceroot_sdk::keystore::Preset = POLICY.written();
 
-/// The most memory a keystore may ask for: the desktop preset's, the largest preset.
+/// The most memory a keystore may ask for.
+#[cfg(test)]
 fn ceiling_kib() -> u32 {
-    WRITTEN.params().memory_kib()
-}
-
-/// A new keystore's public side: the first address and public key of its phrase, and the
-/// keystore in its text form (`irks:`).
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Sealed {
-    address: String,
-    public_key: String,
-    keystore: String,
-}
-
-/// A keystore moved or kept, with whether it moved.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Restored {
-    address: String,
-    public_key: String,
-    keystore: String,
-    moved: bool,
-}
-
-fn invalid_password(message: &'static str) -> Error {
-    Error::coded("InvalidPassword", message)
-}
-
-/// The password as text, refused unless it is a password this wallet accepts for a new keystore.
-fn new_password(password: &Secret) -> Result<&str> {
-    let text = password.text("the password")?;
-    if text.chars().count() < MIN_PASSWORD_CHARS {
-        return Err(invalid_password("a password has at least 12 characters"));
-    }
-    if text.len() > MAX_PASSWORD_BYTES {
-        return Err(invalid_password(
-            "this password is longer than a keystore takes",
-        ));
-    }
-    Ok(text)
-}
-
-/// The keystore text as bytes, with the header checked before any key derivation: it must be one
-/// of the three presets and hold a phrase's entropy.
-fn checked(text: &str) -> Result<(Vec<u8>, Header)> {
-    let bytes = keystore::dearmor(text).map_err(iceroot_sdk_bindings::BindingError::from)?;
-    let header = keystore::inspect(&bytes).map_err(iceroot_sdk_bindings::BindingError::from)?;
-    let params = header.params();
-    let known = Preset::ALL.iter().any(|preset| preset.params() == params);
-    if header.payload_kind() != PayloadKind::Bip39Entropy || !known {
-        return Err(Error::coded(
-            "ParamsOutOfRange",
-            "this keystore was not written with this wallet's settings, so it was not opened",
-        ));
-    }
-    Ok((bytes, header))
-}
-
-fn wrong_wallet() -> Error {
-    Error::coded("WrongWallet", "this keystore belongs to another wallet")
+    POLICY.ceiling_kib()
 }
 
 // ---- phrases made here -------------------------------------------------------------------------
@@ -120,45 +75,23 @@ pub(crate) fn phrase_words(state: &Iceroot, label: &str, phrase: u64) -> Result<
 /// Seals `mnemonic` under `password` for a new wallet at index 0. The keystore is opened again with
 /// the password and must give the phrase's own address.
 pub(crate) fn seal(profile: &Profile, mnemonic: &Mnemonic, password: &Secret) -> Result<Sealed> {
-    let text = new_password(password)?;
-    let hrp = hrp_of(profile)?;
-    let mut copy = Zeroizing::new(mnemonic.phrase().as_bytes().to_vec());
-    let derived = IdKey::from_phrase_secrets(profile, &mut copy, 0, 0, &mut [])?;
-    let payload = keystore::Payload::bip39_entropy(mnemonic.entropy())
-        .map_err(iceroot_sdk_bindings::BindingError::from)?;
-    let stored = keystore::encrypt(&payload, text, WRITTEN.params())
-        .map_err(iceroot_sdk_bindings::BindingError::from)?;
-    let address = derived.address(hrp)?;
-    let public_key = hex_encode(&derived.public_key()?);
-    let mut again = Zeroizing::new(text.as_bytes().to_vec());
-    let reopened = IdKey::from_keystore(
+    Ok(wallet::seal(
         profile,
-        &stored,
-        &mut again,
-        0,
-        0,
-        &mut [],
-        Some(ceiling_kib()),
-    )?;
-    if reopened.address(hrp)? != address {
-        return Err(Error::coded(
-            "WrongPasswordOrCorrupt",
-            "the keystore did not open to the phrase's own address, so nothing was saved",
-        ));
-    }
-    Ok(Sealed {
-        address,
-        public_key,
-        keystore: keystore::armor(&stored),
-    })
+        mnemonic,
+        &mut password.copy(),
+        POLICY,
+    )?)
 }
 
 /// Seals a phrase the holder typed (an import). The phrase is wiped when the call ends.
 pub(crate) fn seal_typed(profile: &Profile, phrase: Secret, password: &Secret) -> Result<Sealed> {
     let mut phrase = phrase;
-    let mnemonic = Mnemonic::parse_utf8(phrase.bytes_mut())?;
-    phrase.bytes_mut().zeroize();
-    seal(profile, &mnemonic, password)
+    Ok(wallet::seal_typed(
+        profile,
+        phrase.bytes_mut(),
+        &mut password.copy(),
+        POLICY,
+    )?)
 }
 
 // ---- opening -------------------------------------------------------------------------------------
@@ -173,21 +106,15 @@ pub(crate) fn derive(
     index: u32,
     expected: &str,
 ) -> Result<IdKey> {
-    let (bytes, _) = checked(text)?;
     let mut password = password;
-    let key = IdKey::from_keystore(
+    Ok(wallet::derive(
         profile,
-        &bytes,
+        text,
         password.bytes_mut(),
-        0,
         index,
-        &mut [],
-        Some(ceiling_kib()),
-    )?;
-    if key.address(hrp_of(profile)?)? != expected {
-        return Err(wrong_wallet());
-    }
-    Ok(key)
+        expected,
+        POLICY,
+    )?)
 }
 
 /// Holds a key [`derive`] made, for `page` (dropped when the wallets locked meanwhile).
@@ -204,18 +131,8 @@ pub(crate) fn reveal(
     index: u32,
     expected: &str,
 ) -> Result<SecretText> {
-    let (bytes, _) = checked(text)?;
     let mut password = password;
-    let mnemonic = iceroot_sdk_bindings::keystore::keystore_decrypt(
-        &bytes,
-        password.bytes_mut(),
-        Some(ceiling_kib()),
-    )?;
-    let mut copy = Zeroizing::new(mnemonic.phrase().as_bytes().to_vec());
-    let key = IdKey::from_phrase_secrets(profile, &mut copy, 0, index, &mut [])?;
-    if key.address(hrp_of(profile)?)? != expected {
-        return Err(wrong_wallet());
-    }
+    let mnemonic = wallet::reveal(profile, text, password.bytes_mut(), index, expected, POLICY)?;
     Ok(SecretText(Zeroizing::new(mnemonic.phrase().to_owned())))
 }
 
@@ -223,88 +140,22 @@ pub(crate) fn reveal(
 /// every platform opens. The one place a keystore is written with less than it had, and only for
 /// the copy that leaves.
 pub(crate) fn export(text: &str, password: Secret) -> Result<String> {
-    // A keystore is only written under a password this wallet accepts for a new one.
-    new_password(&password)?;
-    let (bytes, _) = checked(text)?;
     let mut password = password;
-    let moved = iceroot_sdk_bindings::keystore::keystore_reencrypt_with_bounds(
-        &bytes,
-        password.bytes_mut(),
-        &params_json(Preset::Web.params()),
-        Some(ceiling_kib()),
-    )?;
-    Ok(keystore::armor(&moved))
+    Ok(wallet::export(text, password.bytes_mut(), POLICY)?)
 }
 
 /// Restores a wallet from a keystore file and its password: its first address and public key, and
-/// the keystore moved to the desktop preset when it is weaker (never to less memory). A moved
+/// the keystore moved to this build's preset when it is weaker (never to less memory). A moved
 /// keystore is opened again and must give the same address before it is returned; otherwise the
 /// original comes back unmoved with a refusal.
 pub(crate) fn restore(profile: &Profile, text: &str, password: Secret) -> Result<Restored> {
-    let (bytes, header) = checked(text)?;
-    let hrp = hrp_of(profile)?;
     let mut password = password;
-    let held = Zeroizing::new(password.bytes_mut().to_vec());
-    let key = IdKey::from_keystore(
+    Ok(wallet::restore(
         profile,
-        &bytes,
+        text,
         password.bytes_mut(),
-        0,
-        0,
-        &mut [],
-        Some(ceiling_kib()),
-    )?;
-    let address = key.address(hrp)?;
-    let public_key = hex_encode(&key.public_key()?);
-    let params = header.params();
-    if !params.is_weaker_than(&WRITTEN.params()) {
-        return Ok(Restored {
-            address,
-            public_key,
-            keystore: keystore::armor(&bytes),
-            moved: false,
-        });
-    }
-    // The moved keystore is written under the same rule as a new one.
-    new_password(&password)?;
-    let mut copy = held.clone();
-    let moved = iceroot_sdk_bindings::keystore::keystore_reencrypt_with_bounds(
-        &bytes,
-        &mut copy,
-        &params_json(WRITTEN.params()),
-        Some(ceiling_kib()),
-    )?;
-    let mut again = held;
-    let reopened = IdKey::from_keystore(
-        profile,
-        &moved,
-        &mut again,
-        0,
-        0,
-        &mut [],
-        Some(ceiling_kib()),
-    )?;
-    if reopened.address(hrp)? != address {
-        return Err(Error::coded(
-            "WrongPasswordOrCorrupt",
-            "the moved keystore did not open to the same address, so the old one was kept",
-        ));
-    }
-    Ok(Restored {
-        address,
-        public_key,
-        keystore: keystore::armor(&moved),
-        moved: true,
-    })
-}
-
-fn params_json(params: Params) -> String {
-    format!(
-        "{{\"memoryKib\":{},\"iterations\":{},\"parallelism\":{}}}",
-        params.memory_kib(),
-        params.iterations(),
-        params.parallelism()
-    )
+        POLICY,
+    )?)
 }
 
 #[cfg(test)]

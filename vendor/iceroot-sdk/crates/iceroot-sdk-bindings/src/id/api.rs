@@ -63,7 +63,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::build::kind_from_text;
-use super::chain::FeeScheduleHandle;
+use super::chain::{FeeScheduleHandle, IdChainHandle};
 use super::{decimal_u64, hex_decode, only};
 use crate::api::{request_json, response};
 use crate::error::{BindingError, Result};
@@ -289,6 +289,8 @@ impl Session {
             State::Unchecked(unchecked) => unchecked.configuration().decode(response)?,
             State::Checked { api, .. } => api.configuration().decode(response)?,
         };
+        // The relay's token is held to ROOT with 18 decimals before anything else of it is used.
+        super::signing::check_token(&configuration.token.symbol, configuration.token.decimals)?;
         match &mut self.state {
             State::Unchecked(unchecked) => {
                 let api = unchecked.accept(&configuration)?;
@@ -318,6 +320,32 @@ impl Session {
         Some(pin_json(api))
     }
 
+    /// The chain the checked configuration describes, for `profile` (an IceRoot profile in the
+    /// chain's own formats): the description is made from the configuration the relay gave, held
+    /// to the profile (address prefix, coin type, pinned chain id and genesis hash) and to the
+    /// SDK's own reading of the configuration. Refused with `RelayNotChecked` until the
+    /// configuration was accepted.
+    pub fn id_chain(&self, profile: &Profile) -> Result<IdChainHandle> {
+        let State::Checked { configuration, .. } = &self.state else {
+            return Err(unchecked());
+        };
+        let description = json!({
+            "name": configuration.network,
+            "chainId": configuration.chain_id,
+            "hrp": configuration.hrp,
+            "genesisHash": configuration.genesis_hash.to_hex(),
+            "epoch": configuration.epoch,
+            "token": {
+                "symbol": iceroot_sdk_id::amount::ROOT_SYMBOL,
+                "decimals": iceroot_sdk_id::amount::ROOT_DECIMALS,
+            },
+            "slip44": profile.coin_type(),
+        });
+        let chain = IdChainHandle::load(profile, &description.to_string())?;
+        relay::check_configuration(chain.chain(), configuration)?;
+        Ok(chain)
+    }
+
     /// The fee floor the checked configuration states (the milestone in force at the tip). The
     /// schedule that judges the next block comes from the `networkFees` answer
     /// ([`FeeScheduleHandle::from_next_block_fees`]).
@@ -328,6 +356,17 @@ impl Session {
         let text = serde_json::to_string(&**configuration)
             .map_err(|error| BindingError::argument(error.to_string()))?;
         FeeScheduleHandle::from_configuration(&text)
+    }
+
+    /// What the milestone the checked configuration states says besides the fee floor: whether
+    /// the asset release is on and the name lists' version ([`relay::milestone_facts`]), for
+    /// [`super::build::Builder::with_milestone`]. Refused with `RelayNotChecked` until the
+    /// configuration was accepted.
+    pub fn milestone_facts(&self) -> Result<relay::MilestoneFacts> {
+        let State::Checked { configuration, .. } = &self.state else {
+            return Err(unchecked());
+        };
+        Ok(relay::milestone_facts(configuration)?)
     }
 
     /// Prepares `operation` with its arguments `args` (a JSON object; see the module's table).

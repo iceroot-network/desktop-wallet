@@ -155,7 +155,7 @@ export function Onboarding({ theme, banner, onFinish, onBack }: { theme: "light"
         </>}
         {step === 2 && <>
           <h2>Select network.</h2>
-          <p className="profile-flow-lead">Mainnet is not live yet. Choose Testnet when it opens, or Custom to connect to a node by its address. You can change this later.</p>
+          <p className="profile-flow-lead">Choose Devnet or enter a custom node address. Mainnet and Testnet will be selectable when they launch.</p>
           <NetworkPicker initial={network} confirmLabel="Review" onConfirm={picked => { setNetwork({ ...picked }); changeStep(3); }} />
           <div className="profile-flow-actions"><button className="button button-ghost" onClick={() => changeStep(1)}><ArrowLeft size={16} /> Back</button></div>
         </>}

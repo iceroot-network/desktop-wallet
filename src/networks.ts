@@ -1,4 +1,4 @@
-// The network picker's rules, without React: the three choices (Mainnet, Testnet, Custom), how a
+// The network picker's rules, without React: how a
 // host:port is read and checked, how the indexer address follows from the relay's, and the
 // warnings a connection earns. A development network is named "devnet..." by its configuration.
 //
@@ -8,19 +8,9 @@
 // Porting: the browser wallet and the mobile wallet read the same endpoints and apply the same
 // checks; only where the setting is stored differs.
 
-/** The relay port and the indexer port of a development network that nobody configured otherwise. */
-export const DEFAULT_DEVNET_RELAY_PORT = 27669;
+import { PRESET_ENDPOINTS } from "./shared/wallet-ops/networks";
 
-/**
- * The endpoints of the preset networks. Mainnet has none until launch. The testnet entry is a
- * placeholder, empty until the public test network exists; a preset without endpoints is shown but
- * cannot be chosen. An endpoint is `host:port` of the node's relay API; the indexer is `relay + 1`
- * unless the entry names one.
- */
-export const PRESET_ENDPOINTS: Readonly<Record<"mainnet" | "testnet", { readonly relay: string; readonly indexer?: string } | null>> = {
-  mainnet: null,
-  testnet: null,
-};
+export { DEFAULT_DEVNET_RELAY_PORT, PRESET_ENDPOINTS, devnetNetwork, isDevnetSetting, networkChoices } from "./shared/wallet-ops/networks";
 
 /** A node API address as it is stored and sent: scheme, host, port and the `/api` base path. */
 export type NodeBase = string;
@@ -91,23 +81,6 @@ export function isLoopback(host: string): boolean {
 /** The network setting a picker choice leads to, as the profile stores it. */
 export type PickedNetwork =
   | { readonly kind: "testnet" | "custom"; readonly relay: NodeBase; readonly indexer?: NodeBase };
-
-/** What the picker lists, in order. */
-export type NetworkChoice = {
-  readonly id: "mainnet" | "testnet" | "custom";
-  readonly name: string;
-  readonly detail: string;
-  /** False for a choice the holder cannot make now. */
-  readonly available: boolean;
-};
-
-export function networkChoices(endpoints: typeof PRESET_ENDPOINTS = PRESET_ENDPOINTS): readonly NetworkChoice[] {
-  return [
-    { id: "mainnet", name: "Mainnet", detail: "Not live yet", available: false },
-    { id: "testnet", name: "Testnet", detail: endpoints.testnet ? "Public test network" : "Not available yet", available: endpoints.testnet !== null },
-    { id: "custom", name: "Custom", detail: "Enter the address of a node, host:port", available: true },
-  ];
-}
 
 /**
  * The setting for a Custom choice: the relay typed, and the indexer typed or derived. Throws a

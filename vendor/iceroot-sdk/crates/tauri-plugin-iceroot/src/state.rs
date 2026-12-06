@@ -16,11 +16,13 @@
 //! until it next holds one.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Poll, Waker};
 
 use iceroot_sdk::phrase::Mnemonic;
-use iceroot_sdk_bindings::id::build::{Draft, Signed};
+use iceroot_sdk_bindings::id::build::{Authorization, Draft, Signed};
 use iceroot_sdk_bindings::id::chain::IdChainHandle;
 use iceroot_sdk_bindings::id::keys::IdKey;
 use serde_json::Value;
@@ -36,10 +38,17 @@ const MOST_HELD: usize = 32;
 /// decoy words another).
 const MOST_PHRASES: usize = 4;
 
-/// A transaction built and shown, waiting for the holder's confirmation: the draft, the key that
-/// will sign it, and the preview the holder was shown.
+/// What a held draft is: a transaction, or a name authorization (signed off chain by a holder for
+/// a claimant).
+pub(crate) enum Pending {
+    Transaction(Box<Draft>),
+    Authorization(Box<Authorization>),
+}
+
+/// A transaction or a name authorization built and shown, waiting for the holder's confirmation:
+/// what will be signed, the key that will sign it, and the preview the holder was shown.
 pub(crate) struct HeldDraft {
-    pub(crate) draft: Draft,
+    pub(crate) pending: Pending,
     pub(crate) key: u64,
     pub(crate) chain: IdChainHandle,
     pub(crate) link: u64,
@@ -56,6 +65,59 @@ pub(crate) struct HeldPhrase {
 pub(crate) struct HeldSigned {
     pub(crate) signed: Signed,
     pub(crate) link: u64,
+}
+
+/// The switch that stops a send that is waiting on the relay. A lock (or a page that goes away) turns
+/// it on; a request that has not been written yet, and every retry of one, is then never made.
+#[derive(Default)]
+pub(crate) struct Cancel {
+    stopped: AtomicBool,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl Cancel {
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        let waker = self
+            .waker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    /// Runs `work` until it ends or the switch is turned on; `None` when it was stopped (the work
+    /// is dropped at its next await point, so what it had not yet sent is never sent).
+    pub(crate) async fn run<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+        let mut work = std::pin::pin!(work);
+        std::future::poll_fn(|cx| {
+            if self.stopped.load(Ordering::SeqCst) {
+                return Poll::Ready(None);
+            }
+            *self.waker.lock().unwrap_or_else(PoisonError::into_inner) = Some(cx.waker().clone());
+            // A lock that ran between the two looks at the switch.
+            if self.stopped.load(Ordering::SeqCst) {
+                return Poll::Ready(None);
+            }
+            work.as_mut().poll(cx).map(Some)
+        })
+        .await
+    }
+}
+
+/// The switches of the sends in flight for one page. Dropping them (a lock, a reload, a closed
+/// window) turns each one on.
+#[derive(Default)]
+pub(crate) struct Sending(HashMap<u64, Arc<Cancel>>);
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        for cancel in self.0.values() {
+            cancel.stop();
+        }
+    }
 }
 
 /// The page a command was called from: the webview's label and the number of the page it showed
@@ -79,10 +141,15 @@ pub(crate) struct Handles {
     /// The label of the window the webview was in when it last asked to hold a value.
     window: Option<String>,
     pub(crate) id_keys: HashMap<u64, IdKey>,
+    /// The profile each key was opened for ([`crate::link::profile_tag`]); a draft needs the same
+    /// tag on its key and on its link.
+    key_tags: HashMap<u64, String>,
     pub(crate) phrases: HashMap<u64, HeldPhrase>,
     pub(crate) links: HashMap<u64, Link>,
     pub(crate) drafts: HashMap<u64, HeldDraft>,
     pub(crate) signed: HashMap<u64, HeldSigned>,
+    /// The sends that wait on a relay, by the signed transaction they carry.
+    sending: Sending,
 }
 
 /// The plugin's state: the handles of every webview.
@@ -168,12 +235,48 @@ impl Iceroot {
 
     /// Whether the signed transaction `signed` is still held by `page` (no lock has run since the
     /// command started).
+    #[cfg(test)]
     pub(crate) fn signed_is_current(&self, page: &Page, signed: u64) -> bool {
         self.with(&page.label, |handles| {
             handles.page == page.number
                 && handles.lock == page.lock
                 && handles.signed.contains_key(&signed)
         })
+    }
+
+    /// Hands `value` to the command's caller only if no lock has run since the command started and
+    /// the page is still shown; otherwise it is dropped (and wiped) and the refusal is `KeyReleased`.
+    /// A secret answer goes through here as its last step.
+    pub(crate) fn deliver<T>(&self, page: &Page, value: T) -> Result<T> {
+        if self.is_current(page) {
+            Ok(value)
+        } else {
+            drop(value);
+            Err(Error::key_released())
+        }
+    }
+
+    /// Registers a send of the signed transaction `signed` and returns its switch, only if `page`
+    /// is current and still holds it. Registering and the check are one step under the state's
+    /// lock, so a lock either comes first (nothing is registered) or finds the send and stops it.
+    pub(crate) fn begin_send(&self, page: &Page, signed: u64) -> Result<Arc<Cancel>> {
+        self.with(&page.label, |handles| {
+            if handles.page != page.number
+                || handles.lock != page.lock
+                || !handles.signed.contains_key(&signed)
+            {
+                return Err(Error::key_released());
+            }
+            let cancel = Arc::new(Cancel::default());
+            handles.sending.0.insert(signed, cancel.clone());
+            Ok(cancel)
+        })
+    }
+
+    /// Forgets the switch of a send that ended.
+    pub(crate) fn end_send(&self, label: &str, signed: u64) {
+        let removed = self.with(label, |handles| handles.sending.0.remove(&signed));
+        drop(removed);
     }
 
     /// Runs `insert` with the handles of `page` if the webview still shows it, and returns a new
@@ -211,18 +314,46 @@ impl Iceroot {
     /// a command that is still working makes afterwards is dropped too. Links stay: they hold no
     /// secret. Returns the new generation.
     pub(crate) fn lock_wallets(&self, label: &str) -> u64 {
-        let (keys, drafts, signed, lock) = self.with(label, |handles| {
+        let (keys, drafts, signed, sending, lock) = self.with(label, |handles| {
             handles.lock = handles.lock.saturating_add(1);
             drop(std::mem::take(&mut handles.phrases));
             (
                 std::mem::take(&mut handles.id_keys),
                 std::mem::take(&mut handles.drafts),
                 std::mem::take(&mut handles.signed),
+                std::mem::take(&mut handles.sending),
                 handles.lock,
             )
         });
-        drop((keys, drafts, signed));
+        // Dropping the switches stops every send that waits on a relay.
+        drop((keys, drafts, signed, sending));
         lock
+    }
+
+    /// Locks the wallets of every webview, as [`Iceroot::lock_wallets`] does for one: for a caller
+    /// that is not a webview (the platform's own lifecycle code). Everything is wiped before this
+    /// returns. Returns how many webviews were locked.
+    pub(crate) fn lock_all(&self) -> usize {
+        let taken: Vec<_> = {
+            let mut webviews = self.lock();
+            webviews
+                .values_mut()
+                .map(|handles| {
+                    handles.lock = handles.lock.saturating_add(1);
+                    (
+                        std::mem::take(&mut handles.phrases),
+                        std::mem::take(&mut handles.id_keys),
+                        std::mem::take(&mut handles.drafts),
+                        std::mem::take(&mut handles.signed),
+                        std::mem::take(&mut handles.sending),
+                    )
+                })
+                .collect()
+        };
+        let count = taken.len();
+        // Dropped outside the map's lock; the keys are wiped as they drop.
+        drop(taken);
+        count
     }
 
     /// Drops everything the webview `label` holds; its keys are wiped.
@@ -252,13 +383,31 @@ impl Iceroot {
 
     /// Holds an ID chain key for `page` and returns its number; a page that has gone gets
     /// `KeyReleased`, and the key is wiped.
+    #[cfg(test)]
     pub(crate) fn add_id_key(&self, page: &Page, key: IdKey) -> Result<u64> {
+        self.add_id_key_for(page, key, String::new())
+    }
+
+    /// As [`Iceroot::add_id_key`], for the profile named by `tag`: the key can then be used only
+    /// with a link opened for that same profile.
+    pub(crate) fn add_id_key_for(&self, page: &Page, key: IdKey, tag: String) -> Result<u64> {
         self.hold(
             page,
-            key,
-            |handles, id, key| drop(handles.id_keys.insert(id, key)),
+            (key, tag),
+            |handles, id, (key, tag)| {
+                handles.key_tags.insert(id, tag);
+                drop(handles.id_keys.insert(id, key));
+            },
             Error::key_released,
         )
+    }
+
+    /// The profile tag the key `id` was opened for; `KeyReleased` when the key is gone.
+    pub(crate) fn key_tag(&self, label: &str, id: u64) -> Result<String> {
+        self.with(label, |handles| match handles.id_keys.contains_key(&id) {
+            true => Ok(handles.key_tags.get(&id).cloned().unwrap_or_default()),
+            false => Err(Error::key_released()),
+        })
     }
 
     /// Runs `f` with the ID chain key `id` of the webview `label`; `KeyReleased` when it has none.
@@ -279,6 +428,7 @@ impl Iceroot {
     pub(crate) fn release_id_key(&self, label: &str, id: u64) {
         let removed = self.with(label, |handles| {
             let key = handles.id_keys.remove(&id);
+            handles.key_tags.remove(&id);
             handles.drafts.retain(|_, held| held.key != id);
             key
         });

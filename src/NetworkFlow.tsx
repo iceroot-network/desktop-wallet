@@ -11,7 +11,7 @@ import type { PickedNetwork } from "./networks";
  * network it was not made on.
  */
 export function NetworkFlow({ current, onSwitch, onExit }: { current: NetworkSetting; onSwitch: (picked: PickedNetwork) => void | Promise<void>; onExit: () => void }) {
-  return <Flow title="Select network" steps={[{ id: "network", title: "Network", summary: "Mainnet, Testnet or Custom" }]} current={0} onExit={onExit}>
+  return <Flow title="Select network" steps={[{ id: "network", title: "Network", summary: "Mainnet, Testnet, Devnet or Custom" }]} current={0} onExit={onExit}>
     <div className="flow-form">
       <p className="flow-intro">Choose the network this profile connects to. You can change it at any time.</p>
       <NetworkPicker initial={current} confirmLabel="Use this network" onConfirm={onSwitch} />

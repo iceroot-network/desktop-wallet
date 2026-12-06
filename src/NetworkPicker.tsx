@@ -3,7 +3,7 @@ import { ArrowRight } from "lucide-react";
 import { errorText } from "./network";
 import { nodePost, type Post } from "./heartwood";
 import { lookAtNode, type NodeLook } from "./heartwoodNetwork";
-import { DEFAULT_DEVNET_RELAY_PORT, PRESET_ENDPOINTS, checkEndpoint, connectionNotes, customNetwork, indexerOf, networkChoices, testnetNetwork, type PickedNetwork } from "./networks";
+import { DEFAULT_DEVNET_RELAY_PORT, PRESET_ENDPOINTS, checkEndpoint, connectionNotes, customNetwork, devnetNetwork, indexerOf, isDevnetSetting, networkChoices, testnetNetwork, type PickedNetwork } from "./networks";
 import "./network-picker.css";
 
 /** The notes a connection earns, as lines. */
@@ -27,8 +27,7 @@ export function NodeSummary({ look }: { look: NodeLook }) {
 }
 
 /**
- * Select network: Mainnet (shown, not live yet), Testnet (a placeholder until it launches) or
- * Custom (the address of a node, host:port, and optionally of its indexer). Before the holder
+ * Select network: Devnet, Custom, or the Mainnet and Testnet placeholders. Before the holder
  * confirms, the wallet reads the node's configuration and status and shows the network name, the
  * chain id and the current height; a Custom network is confirmed once, here. Nothing is saved by
  * this component: `onConfirm` hands the choice to the caller, which stores it and pins the chain on
@@ -41,7 +40,11 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, post = nodePos
   post?: Post;
 }) {
   const choices = networkChoices(PRESET_ENDPOINTS);
-  const [choice, setChoice] = useState<"testnet" | "custom">(initial?.kind === "testnet" && PRESET_ENDPOINTS.testnet ? "testnet" : "custom");
+  const [choice, setChoice] = useState<"testnet" | "devnet" | "custom">(() => {
+    if (initial?.kind === "testnet" && PRESET_ENDPOINTS.testnet) return "testnet";
+    if (initial && isDevnetSetting(initial)) return "devnet";
+    return "custom";
+  });
   const [relayText, setRelayText] = useState(initial?.kind === "custom" ? hostPort(initial.relay) : `127.0.0.1:${DEFAULT_DEVNET_RELAY_PORT}`);
   const [indexerText, setIndexerText] = useState(initial?.kind === "custom" && initial.indexer ? hostPort(initial.indexer) : "");
   const [busy, setBusy] = useState(false);
@@ -49,12 +52,10 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, post = nodePos
   const [seen, setSeen] = useState<{ picked: PickedNetwork; look: NodeLook } | null>(null);
 
   function pick(): PickedNetwork {
-    if (choice === "testnet") {
-      const preset = testnetNetwork();
-      if (!preset) throw new Error("The testnet is not available yet.");
-      return preset;
-    }
-    return customNetwork(relayText, indexerText);
+    if (choice === "custom") return customNetwork(relayText, indexerText);
+    const preset = choice === "devnet" ? devnetNetwork() : testnetNetwork();
+    if (!preset) throw new Error("This preset is not available yet.");
+    return preset;
   }
   function edited(setter: (value: string) => void) {
     return (value: string) => { setter(value); setSeen(null); setError(""); };
@@ -82,7 +83,7 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, post = nodePos
 
   return <div className="network-picker">
     <div className="network-picker-choices" role="radiogroup" aria-label="Select network">
-      {choices.map(option => <button key={option.id} type="button" role="radio" aria-checked={option.id === choice} disabled={!option.available} onClick={() => { if (option.id !== "mainnet") { setChoice(option.id as "testnet" | "custom"); setSeen(null); setError(""); } }}>
+      {choices.map(option => <button key={option.id} type="button" role="radio" aria-checked={option.id === choice} disabled={busy || !option.available} onClick={() => { if (option.id !== "mainnet") { setChoice(option.id); setSeen(null); setError(""); } }}>
         <strong>{option.name}</strong><small>{option.detail}</small>
       </button>)}
     </div>

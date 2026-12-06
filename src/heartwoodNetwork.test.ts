@@ -21,6 +21,19 @@ test("looks at a node before it is chosen: name, chain id, height and the indexe
   expect(look.indexerProblem).toBeNull();
 });
 
+test.each([
+  { configuration: { chain_id: 17668, hrp: "tice" }, reason: "chain-id" },
+  { configuration: { chain_id: 27668, hrp: "ice" }, reason: "preset" },
+])("refuses the Devnet DNS endpoint when its $reason pin differs", async ({ configuration, reason }) => {
+  const { post, calls } = replay({ "/network/configuration": { ...RECORDED.configuration, ...configuration } });
+  const relay = "http://api-devnet.iceroot.com:27669/api";
+  await expect(lookAtNode({ relay }, post)).rejects.toMatchObject({
+    code: "NetworkMismatch",
+    details: { reason },
+  });
+  expect(calls.map(call => call.route)).toEqual(["/network/list", "/network/configuration"]);
+});
+
 test("an indexer that cannot be read, or follows another chain, is reported, and connecting then fails", async () => {
   const down = await lookAtNode(setting, replay({ "/indexer/status": new ChainError("unavailable", "down") }).post);
   expect(down.look.indexer).toBeNull();

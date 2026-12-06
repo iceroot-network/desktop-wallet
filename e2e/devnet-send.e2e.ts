@@ -149,15 +149,17 @@ test("send: a bad address, a bad amount and zero are refused before anything is 
   await createWallet(page);
   await page.getByRole("button", { name: "Send", exact: true }).first().click();
   await page.getByLabel(/^Password of/).fill(PASSWORD);
+  // The send form's own errors: scoped to its region, so the connection banner (also an alert) is never matched.
+  const errors = page.getByRole("region", { name: "Send a transfer" }).getByRole("alert");
   await fillSend(page, "not-an-address", "1");
   await page.getByRole("button", { name: "Review transaction" }).click();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(errors.filter({ hasText: "This is not an address of the connected network" })).toBeVisible();
   await fillSend(page, RECIPIENT, "0");
   await page.getByRole("button", { name: "Review transaction" }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "must be more than zero" })).toBeVisible();
+  await expect(errors.filter({ hasText: "must be more than zero" })).toBeVisible();
   await fillSend(page, RECIPIENT, "1,5");
   await page.getByRole("button", { name: "Review transaction" }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "Enter the amount" })).toBeVisible();
+  await expect(errors.filter({ hasText: "Enter the amount" })).toBeVisible();
   expect((await bridgeCalls(page)).some(call => call.command.endsWith("id_draft_transfer"))).toBe(false);
 });
 

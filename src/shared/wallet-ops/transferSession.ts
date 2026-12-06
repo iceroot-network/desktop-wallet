@@ -1,0 +1,327 @@
+// One wallet operation, from the form to where the transaction stands: the page's side of the send rules, apart from
+// the screen so that it is tested against the plugin's contract. The native plugin builds, previews, signs and
+// sends (pqSend.ts); this session keeps the rules the page must keep:
+// - a preview belongs to one exact form; a changed form drops the draft and asks for a new review;
+// - the plugin's preview must say what the form said, on the chain the holder pinned;
+// - the signed id must be the id that was shown;
+// - a failed send keeps the signed transaction (sending the same one again cannot apply it twice), unless the
+//   node's refusal makes it stale; an unanswered try is never turned into "nothing was sent".
+// No key, phrase, password or signature passes through here: the key is a handle number the plugin gave.
+
+import { PqError, pqErrorText } from './errors.ts';
+import { bytes, memoLimitText } from './copy.ts';
+import {
+  closeLink, draftTransfer, formatBaseUnits, formKey, isSettled, openLink, previewProblem, releaseDraft, releaseSigned, sendNeedsNewDraft,
+  sendOutcomeUnknown, sendWasAdmitted, signDraft, submitSigned, transactionState, transferOutputs, TRANSFER_LIMITS,
+} from './pqSend.ts';
+import type { PqLink, TransactionPreview, TransferEntry, TrustedChain, TxState } from './pqSend.ts';
+import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from './pqSentences.ts';
+import type { WalletPlatform } from './platform.ts';
+import type { HeartwoodReader } from './heartwood.ts';
+import { requestOperation, requestPermission, signNamePermission, transferRows } from './pqOperations.ts';
+import type { OperationForm, OperationReview, PermissionPreview } from './pqOperations.ts';
+
+type TransactionReview = {
+  readonly kind: 'transaction';
+  readonly draft: number;
+  readonly preview: TransactionPreview;
+  readonly shown: { readonly sum: string; readonly fee: string; readonly floor: string; readonly total: string };
+  readonly details: OperationReview;
+};
+type PermissionReview = { readonly kind: 'permission'; readonly draft: number; readonly preview: PermissionPreview; readonly shown?: never };
+export type Review = (TransactionReview | PermissionReview) & { readonly form: string };
+type DraftContext = { readonly key: number; readonly pin: TrustedChain; readonly link: PqLink };
+
+export type Sent = { readonly id: string; readonly address: string; readonly total: string };
+
+export type SessionView = {
+  readonly stage: 'details' | 'review' | 'sent';
+  readonly review: Review | null;
+  readonly sent: Sent | null;
+  readonly permission: string | null;
+  readonly txState: TxState;
+  readonly busy: boolean;
+  readonly status: string;
+  readonly error: string;
+  /** A send failed with its signed transaction kept: it may be sent again, or dropped. */
+  readonly kept: boolean;
+  /** An earlier try of this send got no answer: the node may hold the transaction. */
+  readonly unknown: boolean;
+};
+
+export type SessionDeps = {
+  readonly platform: WalletPlatform;
+  readonly profileId: string;
+  readonly wallet: { readonly address: string };
+  /** The wallet's open key handle, or undefined when it is locked. */
+  readonly keyHandle: () => number | undefined;
+  /** The chain the holder confirmed for this network (the saved pin). */
+  readonly pin: TrustedChain | null;
+  /** Why `text` is not an address of this network, or null. */
+  readonly addressCheck: (text: string) => string | null;
+  readonly reader: Pick<HeartwoodReader, 'history'> | null;
+  readonly onSent?: () => void;
+  readonly pollMs?: number;
+  readonly maxPolls?: number;
+};
+
+/**
+ * Sends that may have reached the node and are not settled, by the address that sent them. It outlives a session
+ * (a lock, a new review): a try that got no answer is never forgotten until a send of that wallet is admitted.
+ */
+const UNRESOLVED = new Map<string, string>();
+/** The id of an unsettled send of `address`, or undefined. */
+export const unresolvedSend = (address: string): string | undefined => UNRESOLVED.get(address);
+/** Forgets the unsettled sends (the app's own reset: a wallet is removed or the app starts over). */
+export const forgetUnresolved = (): void => UNRESOLVED.clear();
+
+export const memoTooLong = (memo: string) => bytes(memo.trim()) > TRANSFER_LIMITS.maxMemoBytes;
+
+export class TransferSession {
+  #deps: SessionDeps;
+  #view: SessionView = { stage: 'details', review: null, sent: null, permission: null, txState: { kind: 'waiting' }, busy: false, status: '', error: '', kept: false, unknown: false };
+  #listeners = new Set<() => void>();
+  #link: PqLink | null = null;
+  #signed: number | null = null;
+  #working = false;
+  #closed = false;
+  #poll: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(deps: SessionDeps) {
+    this.#deps = deps;
+    // An earlier try that may have reached the node is still unsettled in a new session.
+    if (UNRESOLVED.has(deps.wallet.address)) this.#view = { ...this.#view, unknown: true };
+  }
+
+  get view(): SessionView { return this.#view; }
+  subscribe = (listener: () => void): (() => void) => { this.#listeners.add(listener); return () => { this.#listeners.delete(listener); }; };
+  #set(change: Partial<SessionView>): void {
+    this.#view = { ...this.#view, ...change };
+    for (const listener of [...this.#listeners]) listener();
+  }
+
+  /** Closing the link drops every draft and signed transaction made on it, natively. A lock does the same. */
+  async close(): Promise<void> {
+    this.#closed = true;
+    if (this.#poll !== null) clearTimeout(this.#poll);
+    this.#signed = null;
+    if (this.#link) { const { link } = this.#link; this.#link = null; await closeLink(this.#deps.platform, link); }
+  }
+
+  async #step(run: () => Promise<void>): Promise<void> {
+    if (this.#working || this.#closed) return;
+    this.#working = true;
+    this.#set({ busy: true, error: '', status: 'Working with the network…' });
+    try { await run(); } finally { this.#working = false; if (!this.#closed) this.#set({ busy: false, status: '' }); }
+  }
+
+  async #dropReview(current: Review | null): Promise<void> {
+    // `unknown` stays: dropping a review settles nothing about a try that got no answer.
+    this.#set({ review: null, kept: false, stage: 'details' });
+    if (current) await releaseDraft(this.#deps.platform, current.draft);
+  }
+
+  /** Builds a draft natively and keeps it only if its preview was checked and can be shown. */
+  #prepare(form: string, memo: string, build: (context: DraftContext, hold: (draft: number) => void) => Promise<TransactionReview | PermissionReview>): Promise<void> {
+    return this.#step(async () => {
+      let draft: number | null = null;
+      try {
+        if (memoTooLong(memo)) throw new Error(memoLimitText);
+        const { pin } = this.#deps;
+        if (pin === null) throw new Error("This network's chain is not confirmed yet. Confirm the network first.");
+        const key = this.#deps.keyHandle();
+        if (key === undefined) throw new PqError('KeyReleased', 'The wallet is locked. Enter its password again.');
+        if (!this.#link) {
+          const opened = await openLink(this.#deps.platform, this.#deps.profileId);
+          if (this.#closed) { void closeLink(this.#deps.platform, opened.link); return; }
+          this.#link = opened;
+        }
+        const review = await build({ key, pin, link: this.#link }, (handle) => { draft = handle; });
+        if (this.#closed) return;
+        this.#set({ stage: 'review', review: { ...review, form } });
+        draft = null;
+      } catch (reason) {
+        if (!this.#closed) this.#set({ error: pqErrorText(reason, 'The transaction could not be prepared.') });
+      } finally {
+        if (draft !== null) await releaseDraft(this.#deps.platform, draft);
+      }
+    });
+  }
+
+  async #transaction(draft: number, preview: TransactionPreview, details: OperationReview, sum?: string): Promise<TransactionReview> {
+    if (!/^[a-f0-9]{64}$/.test(preview.id) || !/^[0-9]{1,39}$/.test(preview.nonce)
+      || !/^[0-9]{1,39}$/.test(preview.fee) || preview.fee !== preview.feeFloor
+      || typeof preview.network !== 'string') {
+      throw new Error('The fee, nonce or transaction id could not be verified. Nothing was signed.');
+    }
+    const [paid, fee, floor, total] = await Promise.all([
+      sum ?? formatBaseUnits(this.#deps.platform, details.rootDebit.toString()), formatBaseUnits(this.#deps.platform, preview.fee),
+      formatBaseUnits(this.#deps.platform, preview.feeFloor), formatBaseUnits(this.#deps.platform, (details.rootDebit + BigInt(preview.fee)).toString()),
+    ]);
+    return { kind: 'transaction', draft, preview, shown: { sum: paid, fee, floor, total }, details };
+  }
+
+  prepare(entries: readonly TransferEntry[], memo: string): Promise<void> {
+    return this.#prepare(formKey(entries, memo), memo, async ({ link, key, pin }, hold) => {
+      const outputs = await transferOutputs(this.#deps.platform, entries, this.#deps.addressCheck);
+      const made = await draftTransfer(this.#deps.platform, link.link, key, outputs, memo);
+      hold(made.draft);
+      const problem = previewProblem(made.preview, outputs, memo, this.#deps.wallet.address, pin, link);
+      if (problem) throw new Error(`${problem} Nothing was signed.`);
+      const lines = made.preview.operation.outputs;
+      const sum = lines.reduce((total, line) => total + BigInt(line.amount), 0n);
+      const [payments, paid] = await Promise.all([
+        Promise.all(lines.map(line => formatBaseUnits(this.#deps.platform, line.amount))), formatBaseUnits(this.#deps.platform, sum.toString()),
+      ]);
+      return this.#transaction(made.draft, made.preview, {
+        title: 'Transfer of ROOT', rootDebit: sum, rows: transferRows(lines, payments, 'ROOT'),
+        amount: { label: 'TRANSFER AMOUNT', value: paid, symbol: 'ROOT' },
+      }, paid);
+    });
+  }
+
+  prepareOperation(form: OperationForm): Promise<void> {
+    const { wallet, addressCheck } = this.#deps;
+    return this.#prepare(JSON.stringify(form), 'memo' in form ? form.memo : '', async ({ link, key, pin }, hold) => {
+      if (form.kind === 'name-authorization') {
+        const request = requestPermission(this.#deps.platform, form, wallet.address, addressCheck);
+        const made = await request.build(link.link, key);
+        hold(made.draft);
+        request.check(made.preview, pin, link);
+        return { kind: 'permission', ...made };
+      }
+      const request = await requestOperation(this.#deps.platform, form, wallet.address, addressCheck);
+      const { draft, preview } = await request.build(link.link, key);
+      hold(draft);
+      const details = request.check(preview, pin, link);
+      if (form.kind === 'burn') {
+        const burned = await formatBaseUnits(this.#deps.platform, details.rootDebit.toString());
+        return this.#transaction(draft, preview, { ...details, amount: { label: 'BURN AMOUNT', value: burned, symbol: 'ROOT' } }, burned);
+      }
+      return this.#transaction(draft, preview, details);
+    });
+  }
+
+  /** Leaves the review for the details: the draft is dropped, a new review is needed. */
+  async editDetails(): Promise<void> {
+    await this.#dropReview(this.#view.review);
+    this.#set({ error: '' });
+  }
+
+  /** Signs the confirmed draft and sends it, if the form is still the one the preview was made from. */
+  confirm(entries: readonly TransferEntry[], memo: string): Promise<void> {
+    return this.#confirm(formKey(entries, memo));
+  }
+
+  confirmOperation(form: OperationForm): Promise<void> {
+    return this.#confirm(JSON.stringify(form));
+  }
+
+  #confirm(form: string): Promise<void> {
+    return this.#step(async () => {
+      const review = this.#view.review;
+      if (!review || !this.#link || this.#view.kept) return;
+      if (form !== review.form) {
+        await this.#dropReview(review);
+        this.#set({ error: 'The details changed after the preview. Nothing was signed. Review the transaction again.' });
+        return;
+      }
+      if (review.kind === 'permission') {
+        try {
+          const permission = await signNamePermission(this.#deps.platform, review.draft, review.preview);
+          if (!this.#closed) this.#set({ stage: 'sent', review: null, permission });
+        } catch (reason) {
+          await this.#dropReview(review);
+          this.#set({ error: pqErrorText(reason, 'The name permission could not be signed.') });
+        }
+        return;
+      }
+      let id: string;
+      try {
+        // The plugin signs this draft only and reads the signed bytes back: a difference from the preview
+        // refuses here (`PreviewMismatch`), and nothing is sent.
+        const made = await signDraft(this.#deps.platform, review.draft);
+        this.#signed = made.signed;
+        id = made.id;
+        if (id !== review.preview.id) throw new Error('The signed transaction is not the one that was shown, so it was not sent.');
+      } catch (reason) {
+        if (this.#signed !== null) { const held = this.#signed; this.#signed = null; await releaseSigned(this.#deps.platform, held); }
+        await this.#dropReview(review);
+        this.#set({ error: pqErrorText(reason, 'The transaction could not be signed.') });
+        return;
+      }
+      await this.#send(id, review);
+    });
+  }
+
+  async #send(id: string, from: TransactionReview): Promise<void> {
+    const handle = this.#signed;
+    if (handle === null || !this.#link) return;
+    this.#set({ status: 'Sending to the network…' });
+    const done = () => {
+      UNRESOLVED.delete(this.#deps.wallet.address);
+      this.#set({ review: null, kept: false, unknown: false, stage: 'sent', sent: { id, address: this.#deps.wallet.address, total: from.shown.total }, txState: { kind: 'waiting' } });
+      this.#deps.onSent?.();
+      this.#watch();
+    };
+    try {
+      await submitSigned(this.#deps.platform, handle);
+      this.#signed = null;
+      done();
+    } catch (reason) {
+      if (sendWasAdmitted(reason)) {
+        // The node already holds this very transaction (in its waiting list or in a block): it was admitted.
+        this.#signed = null;
+        await releaseSigned(this.#deps.platform, handle);
+        done();
+      } else if (sendNeedsNewDraft(reason)) {
+        this.#signed = null;
+        await releaseSigned(this.#deps.platform, handle);
+        const earlier = this.#view.unknown;
+        const maybe = earlier || sendOutcomeUnknown(reason);
+        if (maybe) UNRESOLVED.set(this.#deps.wallet.address, id);
+        await this.#dropReview(null);
+        // A refusal of the nonce can be the answer to an earlier try that was admitted: the uncertainty stays,
+        // for this review, the next one and a new session after a lock.
+        this.#set({ unknown: maybe, error: keepUncertainty(pqErrorText(reason, 'The network did not take the transaction.'), maybe) });
+      } else {
+        // The signed transaction is kept: sending the same one again cannot apply it twice. A later failed try
+        // never erases that an earlier one got no answer: the uncertainty stays until it is settled.
+        const earlier = this.#view.unknown;
+        if (earlier || sendOutcomeUnknown(reason)) UNRESOLVED.set(this.#deps.wallet.address, id);
+        this.#set({ kept: true, unknown: earlier || sendOutcomeUnknown(reason), error: keepUncertainty(pqErrorText(reason, 'The transaction could not be sent.'), earlier) });
+      }
+    }
+  }
+
+  /** Sends the kept signed transaction again. */
+  resend(): Promise<void> {
+    return this.#step(async () => { const review = this.#view.review; if (review?.kind === 'transaction') await this.#send(review.preview.id, review); });
+  }
+
+  /** Drops a kept signed transaction. After an answer that never came nothing is promised. */
+  async cancelSend(): Promise<void> {
+    if (this.#signed !== null) { const held = this.#signed; this.#signed = null; await releaseSigned(this.#deps.platform, held); }
+    const unknown = this.#view.unknown;
+    await this.#dropReview(this.#view.review);
+    this.#set({ error: unknown ? MAY_HAVE_BEEN_RECEIVED : 'Nothing was sent.' });
+  }
+
+  /** Reads where the sent transaction stands until it is settled. */
+  #watch(): void {
+    const sent = this.#view.sent;
+    const reader = this.#deps.reader;
+    if (!sent || !reader) return;
+    const pollMs = this.#deps.pollMs ?? 4_000;
+    const max = this.#deps.maxPolls ?? 150;
+    let polls = 0;
+    const tick = async () => {
+      if (this.#closed) return;
+      let state: TxState | null = null;
+      try { state = await transactionState(reader, sent.address, sent.id); if (!this.#closed) this.#set({ txState: state }); } catch { /* the next read tries again */ }
+      polls += 1;
+      if (!this.#closed && !(state && isSettled(state)) && polls < max) this.#poll = setTimeout(() => void tick(), pollMs);
+    };
+    void tick();
+  }
+}

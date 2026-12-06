@@ -20,6 +20,18 @@ export function devnetFromEnv() {
 }
 export type Devnet = ReturnType<typeof devnetFromEnv>;
 
+/**
+ * Whether the app must flag the configured node as "not encrypted": the relay or the indexer is plain http
+ * (no https:// prefix) to a host that is not this machine (localhost, 127.x.x.x, ::1), as the app itself decides.
+ */
+export function expectsUnencryptedNote(net: Devnet): boolean {
+  return [net.relay, net.indexer].some(address => {
+    if (/^https:\/\//i.test(address)) return false;
+    const host = address.replace(/^http:\/\//i, "").replace(/\/.*$/, "").replace(/:\d+$/, "").replace(/^\[(.*)\]$/, "$1");
+    return !(host === "localhost" || /^127(\.\d{1,3}){3}$/.test(host) || host === "::1");
+  });
+}
+
 /** A host name the page is given for the node in the banner test; the page's requests to it are served by the real node. */
 export const ALIAS_HOST = "devnet.example";
 

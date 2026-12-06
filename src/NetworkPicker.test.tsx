@@ -9,11 +9,12 @@ afterEach(() => { cleanup(); vi.unstubAllEnvs(); });
 
 const field = (name: RegExp) => screen.getByLabelText<HTMLInputElement>(name);
 
-test("offers Mainnet as not live yet, Testnet as not available yet and Custom as the open choice", () => {
+test("offers disabled Mainnet and Testnet, selectable Devnet and selected Custom", () => {
   render(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} post={replay().post} />);
   const choices = within(screen.getByRole("radiogroup", { name: "Select network" }));
   expect(choices.getByRole<HTMLButtonElement>("radio", { name: /Mainnet\s*Not live yet/ }).disabled).toBe(true);
   expect(choices.getByRole<HTMLButtonElement>("radio", { name: /Testnet\s*Not available yet/ }).disabled).toBe(true);
+  expect(choices.getByRole<HTMLButtonElement>("radio", { name: /^Devnet/ }).disabled).toBe(false);
   expect(choices.getByRole("radio", { name: /Custom/ }).getAttribute("aria-checked")).toBe("true");
   expect(choices.queryByRole("radio", { name: /Legacy devnet/ })).toBeNull();
   expect(field(/^Node address/).value).toBe("127.0.0.1:27669");
@@ -86,9 +87,27 @@ test("an indexer that cannot be read blocks the confirmation, and editing an add
   expect(screen.getByRole("button", { name: "Check connection" })).toBeTruthy();
 });
 
-test("no build offers the older devnet: the picker lists the three choices and nothing signs classically", () => {
+test("the picker lists exactly Mainnet, Testnet, Devnet and Custom", () => {
   render(<NetworkPicker confirmLabel="Review" onConfirm={vi.fn()} post={replay().post} />);
   const choices = within(screen.getByRole("radiogroup", { name: "Select network" }));
-  expect(choices.getAllByRole("radio").map(choice => choice.textContent?.replace(/(Mainnet|Testnet|Custom).*/, "$1"))).toEqual(["Mainnet", "Testnet", "Custom"]);
+  expect(choices.getAllByRole("radio").map(choice => choice.querySelector("strong")?.textContent)).toEqual(["Mainnet", "Testnet", "Devnet", "Custom"]);
   expect(choices.queryByRole("radio", { name: /Legacy devnet/ })).toBeNull();
+});
+
+test("Devnet checks the preset DNS endpoints and reopens on the saved preset", async () => {
+  const { post, calls } = replay();
+  const onConfirm = vi.fn();
+  const view = render(<NetworkPicker confirmLabel="Use" onConfirm={onConfirm} post={post} />);
+  fireEvent.click(screen.getByRole("radio", { name: /^Devnet/ }));
+  expect(screen.queryByLabelText(/^Node address/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
+  await screen.findByRole("status", { name: "The node" });
+  const preset = { kind: "custom", relay: "http://api-devnet.iceroot.com:27669/api", indexer: "http://api-devnet.iceroot.com:27670/api" };
+  expect(calls.find(call => call.route === "/network/configuration")?.base).toBe(preset.relay);
+  expect(calls.find(call => call.route === "/indexer/status")?.base).toBe(preset.indexer);
+  fireEvent.click(screen.getByRole("button", { name: "Use" }));
+  expect(onConfirm).toHaveBeenCalledWith(preset, expect.objectContaining({ config: expect.objectContaining({ chainId: 27668, hrp: "tice" }) }));
+  view.unmount();
+  render(<NetworkPicker initial={preset} confirmLabel="Use" onConfirm={onConfirm} post={post} />);
+  expect(screen.getByRole("radio", { name: /^Devnet/ }).getAttribute("aria-checked")).toBe("true");
 });

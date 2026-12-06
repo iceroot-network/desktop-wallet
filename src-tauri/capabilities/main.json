@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Core window APIs for the locally bundled IceRoot wallet interface, and the commands of the SDK's native plugin (iceroot) that the wallet's key, keystore, recovery phrase and transfer flows use. The SDK's node requests leave from Rust through the app's own node_request command, which sends them only to an address a saved profile names (or a read-only probe of the network picker) and needs no permission here. The plugin's grants are exactly the wallet commands (src/pqKeys.ts: new phrases held and sealed natively, the keystore rules decided in Rust, the native lock) and the transfer commands (src/pqSend.ts: the link to the profile's relay, the amount parser, the draft, its signing and the sending of the signed transaction, which stay native). The plugin resolves a profile by the id of a profile this app saved, so the page cannot name a relay or a chain pin. None of the raw phrase, keystore or key commands is granted: no command takes a phrase and a password to write a keystore of the page's choosing, none returns a keystore's phrase without its password and saved address, and none returns a nonce, a key or a signature. Desktop only: the browser wallet sends node requests from its page, with the devnet origin in its connect-src, and the mobile wallet allows its hosted HTTPS devnet endpoint in its own capability file.",
+  "description": "Core window APIs and the native SDK commands for local keys, keystores, recovery phrases, transfers, burns, votes and names. The wallet signs reviewed transactions and name permissions through the SDK. The SDK resolves the saved profile and chain pin by profile id. Node reads use the app's node_request command.",
   "windows": [
     "main"
   ],
@@ -25,6 +25,13 @@
     "iceroot:allow-id-amount-parse",
     "iceroot:allow-id-amount-format",
     "iceroot:allow-id-draft-transfer",
+    "iceroot:allow-id-draft-asset-transfer",
+    "iceroot:allow-id-draft-burn",
+    "iceroot:allow-id-draft-vote",
+    "iceroot:allow-id-draft-name-register",
+    "iceroot:allow-id-draft-name-claim",
+    "iceroot:allow-id-draft-name-authorization",
+    "iceroot:allow-id-name-authorization-sign",
     "iceroot:allow-id-draft-sign",
     "iceroot:allow-id-draft-release",
     "iceroot:allow-id-signed-submit",

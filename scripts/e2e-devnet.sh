@@ -5,8 +5,8 @@
 #  - devnet-send: create, receive, send and restore through the screens with a MOCK of the app's native side
 #    (e2e/mockBridge.ts). That part proves the UI and the page's logic ONLY: the mock holds no key, signs
 #    nothing and never broadcasts.
-# The native side (a real plugin, the real capability file, a valid transfer on the devnet) is proven by
-# src-tauri/tests/native_flow.rs; this script ALWAYS runs it, live test included, and fails when it did not run:
+# The real plugin and capability are exercised by src-tauri/tests/native_flow.rs. Both live tests
+# run with the offline custody test, using the public devnet fixture:
 # E2E_NATIVE_PHRASE_FILE must name the public fixture phrase (with E2E_NATIVE_INDEX, its funded address index,
 # default 2; the address that index must give is read from E2E_WALLETS, or E2E_NATIVE_ADDRESS). That test SENDS one
 # valid transfer. A run without it is "not run" (exit 2), never a pass, unless E2E_SKIP_NATIVE=1 is set on purpose,
@@ -73,8 +73,7 @@ export E2E_RELAY="$relay" E2E_INDEXER="$indexer"
 status=$?
 [ "$status" -eq 0 ] || status=1
 
-# The native live test: the same flows through the real plugin commands, one valid transfer. It must have run:
-# both tests of native_flow.rs passed (the offline one and the live one) and the live one printed its transaction.
+# Require the three native tests and the confirmed transactions from both live cases.
 if [ -z "${E2E_NATIVE_PHRASE_FILE:-}" ]; then
   echo "e2e-devnet: the native live test did not run (E2E_SKIP_NATIVE=1): the native proof is MISSING, so this is not a pass" >&2
   exit 2
@@ -87,15 +86,16 @@ if [ -z "$funded" ]; then echo "e2e-devnet: set E2E_WALLETS or E2E_NATIVE_ADDRES
 native_log="$(mktemp)"
 (cd src-tauri && CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}" ICEROOT_RELAY="http://$relay/api" ICEROOT_INDEXER="http://$indexer/api" \
   ICEROOT_FUNDED_PHRASE_FILE="$E2E_NATIVE_PHRASE_FILE" ICEROOT_FUNDED_INDEX="$index" ICEROOT_FUNDED_ADDRESS="$funded" \
-  cargo test --locked --test native_flow -- --include-ignored --nocapture) 2>&1 | tee "$native_log"
+  cargo test --locked --test native_flow -- --include-ignored --test-threads=1 --show-output) 2>&1 | tee "$native_log"
 cargo_status="${PIPESTATUS[0]}"
 [ "$cargo_status" -eq 0 ] || status=1
-# Exit 0 alone is not a pass: the result lines must say that both tests ran and passed, and the live one must have sent.
+# The test summary and transfer output confirm the live cases were exercised.
 if ! grep -q "^test live_a_valid_transfer_is_accepted_by_the_first_devnet ... ok$" "$native_log" \
   || ! grep -q "^test a_phrase_wallet_is_sealed_exported_wiped_and_restored_to_the_same_address ... ok$" "$native_log" \
-  || ! grep -q "^test result: ok. 2 passed; 0 failed; 0 ignored" "$native_log" \
+  || ! grep -q "^test live_wallet_operations_are_confirmed_by_devnet ... ok$" "$native_log" \
+  || ! grep -q "^test result: ok. 3 passed; 0 failed; 0 ignored" "$native_log" \
   || ! grep -Eq "^LIVE tx [0-9a-f]{64} block [0-9]+ sender " "$native_log"; then
-  echo "e2e-devnet: the native live test did not report two passed tests and its transaction: not a pass" >&2
+  echo "e2e-devnet: the native run did not report all three passed tests and the transfer" >&2
   status=1
 fi
 rm -f "$native_log"

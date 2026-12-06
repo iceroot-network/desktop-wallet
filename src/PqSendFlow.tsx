@@ -250,7 +250,9 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         askNow("close");
         await dropReview(null);
         // A refusal of the nonce can be the answer to an earlier try that was admitted: the uncertainty stays.
-        setError(keepUncertainty(pqErrorText(reason, "The network did not take the transaction."), unknown));
+        const maybeSent = unknown || sendOutcomeUnknown(reason);
+        setUnknown(maybeSent);
+        setError(keepUncertainty(pqErrorText(reason, "The network did not take the transaction."), maybeSent));
       } else {
         // The signed transaction is kept: sending the same one again cannot apply it twice. An answer that did
         // not come may follow an admission, so the screen then says to look at the activity.
