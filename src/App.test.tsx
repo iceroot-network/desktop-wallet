@@ -12,6 +12,7 @@ import App, { DESCRIPTION_GAP_PX } from "./App";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
 import { DESCRIPTION_DELAY_MS } from "./DescribedButton";
 import { anyOpen, lockAll, subscribeLocks } from "./keys";
+import { useOnLock } from "./onLock";
 import { holdKey } from "./test/openKey";
 import type { NetworkSetting } from "./network";
 import { formatAmount, loadWalletData } from "./walletData";
@@ -2787,3 +2788,28 @@ test("from Settings, a rename after the words showed saves no word of the phrase
   await renameTo(`${words[0]} ${words[1]}`);
   expect(savedWords()).toBe(true);
 }));
+
+/** A flow beside the app that asks the inactivity lock to leave its screen where it is (onLock.ts, "stay"). */
+function Staying() {
+  useOnLock("stay");
+  return null;
+}
+
+test("the inactivity lock leaves a page whose form asks to stay where it is, says so, and still releases the keys", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    mocks.open.mockReturnValue(new Promise(() => {}));
+    render(<><App /><Staying /></>);
+    fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+    await screen.findByRole("button", { name: "Settings" });
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    await screen.findByRole("region", { name: "Security" });
+    holdKey("wallet");
+    window.dispatchEvent(new Event("pointerdown"));
+    await vi.advanceTimersByTimeAsync(lockMs(5) + 1000);
+    expect(anyOpen()).toBe(false);
+    expect(await screen.findByText(LOCKED_TOAST)).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Security" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Overview", level: 1 })).toBeNull();
+  } finally { lockAll(); vi.useRealTimers(); }
+});

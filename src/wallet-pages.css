@@ -21,7 +21,9 @@
 
 .validator-row { flex-wrap: wrap; }
 .validator-row code { overflow-wrap: anywhere; }
-.asset-row { display: flex; justify-content: space-between; padding: 20px; }
+.asset-row { display: flex; justify-content: space-between; padding: 20px 26px; }
+/* The account facts of a card sit inside its padding, like the heading above them. */
+.panel > .tx-facts { margin: 0 26px; padding-bottom: 10px; }
 .panel-body { display: grid; gap: 12px; padding: 0 26px 24px; min-width: 0; }
 .panel-body p { margin: 0; }
 .vote-current { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
@@ -32,3 +34,21 @@
 /* The current vote: each name and share on one line, the validator's full address on its own line below. */
 .vote-current li { flex-wrap: wrap; row-gap: 2px; }
 .vote-current li > code { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; font-size: 11px; color: var(--muted); }
+
+/* Receive: the wallet, its address in groups, and a QR code of the bare address. */
+.receive-card { display: grid; gap: 14px; padding: 24px 26px 26px; justify-items: start; }
+.receive-card > h2 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -.025em; }
+.receive-card > p { margin: 0; color: var(--muted); font-size: 12px; }
+.receive-body { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 24px 32px; width: 100%; min-width: 0; }
+.receive-details { display: grid; justify-items: start; gap: 6px; flex: 1 1 320px; min-width: 0; }
+.receive-label { margin-top: 8px; color: var(--muted); font-size: 11px; letter-spacing: .04em; text-transform: uppercase; }
+.receive-label:first-child { margin-top: 0; }
+.receive-name { font-size: 16px; font-weight: 600; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.receive-address { display: flex; flex-wrap: wrap; gap: 4px 10px; max-width: 100%; margin-bottom: 8px; font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
+.receive-address > span:first-child { color: var(--muted); }
+.qr-code { flex: none; width: 176px; height: 176px; border-radius: 12px; border: 1px solid var(--border); }
+
+/* A collapsed history row: kind, direction, the amount, the other party and where the transaction stands. */
+.tx-detail > summary { cursor: pointer; line-height: 1.6; overflow-wrap: anywhere; }
+.tx-detail .tx-amount { font-weight: 600; font-variant-numeric: tabular-nums; }
+.tx-detail .tx-party { color: var(--muted); font-family: var(--mono); font-size: .92em; }

@@ -43,22 +43,42 @@ function VoteEntries({ entries }: { entries: readonly VoteEntry[] }) {
     : <p>This wallet does not vote.</p>;
 }
 
+/** Why Review is not available yet, in words that name the number still missing, or null when the choice is acceptable. */
+export function voteGuidance(selected: number, rules: VoteRules, problem: string | null): string | null {
+  if (problem === null && selected > 0) return null;
+  if (selected < rules.minEntries) {
+    const missing = rules.minEntries - selected;
+    return `Review opens once you choose at least ${rules.minEntries} validators: ${missing} more needed.`;
+  }
+  if (selected > rules.maxEntries) return `Review needs at most ${rules.maxEntries} validators: remove ${selected - rules.maxEntries}.`;
+  return problem;
+}
+
 function VoteFlow(props: OperationScreenProps & { rules: VoteRules; validators: readonly { name: string; address: string }[] }) {
   const { validators, rules } = props;
   const vote = useVoteForm(rules, validators);
+  const [search, setSearch] = useState("");
+  const needle = search.trim().toLowerCase();
+  const shown = needle === "" ? validators : validators.filter(validator => validator.name.toLowerCase().includes(needle) || validator.address.toLowerCase().includes(needle));
+  const guidance = voteGuidance(vote.names.length, rules, vote.problem);
   return <WalletOperationFlow {...props} title={copy.voteTitle} form={vote.form} ready={vote.problem === null && vote.names.length > 0}>
     <p className="flow-note">{copy.voteHelp}</p>
     {validators.length > 0 ? <>
       <fieldset className="operation-choices">
         <legend>Active validators</legend>
-        <div className="operation-choices-list">{validators.map(validator =>
+        <div className="operation-choices-tools">
+          <label className="field operation-choices-search"><span>Find a validator</span><input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Name or address" autoComplete="off" spellCheck={false} /></label>
+          <button type="button" className="button button-secondary" disabled={vote.names.length === 0} onClick={() => { for (const name of vote.names) vote.toggle(name, false); }}>Clear choice</button>
+        </div>
+        <div className="operation-choices-list">{shown.map(validator =>
           <label key={validator.name} className="operation-choice">
             <input type="checkbox" checked={vote.names.includes(validator.name)} onChange={event => vote.toggle(validator.name, event.target.checked)} />
             <span><strong>{safeText(validator.name)}</strong><code>{safeText(validator.address)}</code></span>
           </label>
-        )}</div>
+        )}{shown.length === 0 && <p className="operation-choices-empty" role="status">No validator matches “{safeText(search.trim())}”.</p>}</div>
       </fieldset>
-      <p className="flow-note" aria-live="polite">{copy.voteSelected(vote.names.length)}{vote.problem && ` · ${vote.problem}`}</p>
+      <p className="flow-note" aria-live="polite">{copy.voteSelected(vote.names.length)} of {validators.length}{needle !== "" && ` · ${shown.length} shown`}</p>
+      {guidance && <p className="flow-note operation-choices-guidance" role="status">{guidance}</p>}
     </> : <p>{copy.noValidators}</p>}
   </WalletOperationFlow>;
 }

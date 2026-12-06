@@ -13,6 +13,9 @@ import { safeText } from "./walletData";
 import type { WalletOperations } from "./walletOperations";
 import "./wallet-flows.css";
 
+/** Shown on the details after a lock released the key while the form was open. */
+const LOCKED_NOTICE = "The wallet is locked. Your details are kept: enter its password to continue.";
+
 const steps = [
   { id: "details", title: "Details" },
   { id: "review", title: "Review" },
@@ -34,25 +37,39 @@ export function WalletOperationFlow(props: FlowProps) {
   const changed = useRef(onChanged);
   changed.current = onChanged;
   const [active, setActive] = useState<{ session: TransferSession; signal: AbortSignal } | null>(null);
-  useOnLock("close");
+  // Set when a lock released the key while the form was open: the form stays and asks for the password.
+  const [locked, setLocked] = useState(false);
+  useOnLock("stay");
   useLayoutEffect(() => {
-    const session = operations.session(() => changed.current());
-    const controller = new AbortController();
-    const close = () => {
-      if (controller.signal.aborted) return;
-      controller.abort();
-      void session.close();
+    const open = () => {
+      const session = operations.session(() => changed.current());
+      const controller = new AbortController();
+      setActive({ session, signal: controller.signal });
+      return { session, controller };
+    };
+    let current = open();
+    // A lock drops the session (its review and signed transaction are wiped with the key) and starts a new
+    // one on the details, so the page's form keeps what was typed. A sent transaction's outcome stays.
+    const lock = () => {
+      if (current.controller.signal.aborted || current.session.view.stage === "sent") return;
+      current.controller.abort();
+      void current.session.close();
+      current = open();
+      setLocked(true);
+    };
+    const unsubscribe = subscribeLocks(lock);
+    return () => {
+      unsubscribe();
+      current.controller.abort();
+      void current.session.close();
       setActive(null);
     };
-    const unsubscribe = subscribeLocks(close);
-    setActive({ session, signal: controller.signal });
-    return () => { unsubscribe(); close(); };
   }, [operations]);
-  return active && <OperationPane {...props} {...active} />;
+  return active && <OperationPane {...props} {...active} locked={locked} />;
 }
 
-function OperationPane({ operations, walletName, title, form, ready, children, onExit, onActivity, session, signal }: FlowProps & {
-  session: TransferSession; signal: AbortSignal;
+function OperationPane({ operations, walletName, title, form, ready, children, onExit, onActivity, session, signal, locked }: FlowProps & {
+  session: TransferSession; signal: AbortSignal; locked: boolean;
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
   const [opening, setOpening] = useState(false);
@@ -113,6 +130,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
       <fieldset className="flow-form transaction-fields" disabled={busy}>
         <p className="flow-intro">From {walletName}</p>
         {children}
+        {locked && !operations.isUnlocked() && <p className="flow-note" role="status">{LOCKED_NOTICE}</p>}
         {!operations.isUnlocked() && <label className="field"><span>Password of {walletName}</span><input ref={password} type="password" autoComplete="current-password" required /></label>}
         <button className="button button-primary" type="submit" disabled={!ready}>{permission ? copy.reviewPermission : copy.reviewTransaction}</button>
       </fieldset>
@@ -146,10 +164,21 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
   </Flow>;
 }
 
+/**
+ * A review row as the page shows it: an amount of base units is written in ROOT when the review states the amount
+ * (a burn), and a single unit is not pluralised ("1 base unit").
+ */
+export function shownRow<Row extends { readonly label: string; readonly value: string }>(row: Row, amount?: { readonly value: string; readonly symbol: string }): Row {
+  const units = /^(\d+) base units?$/.exec(row.value);
+  if (!units) return row;
+  if (amount && row.label === "Burned") return { ...row, value: `${amount.value} ${amount.symbol}` };
+  return { ...row, value: `${units[1]} base ${units[1] === "1" ? "unit" : "units"}` };
+}
+
 function OperationReview({ review }: { review: Review }) {
   const transaction = review.kind === "transaction" ? review : null;
   const amount = transaction?.details.amount;
-  const rows = review.kind === "permission" ? permissionRows(review.preview) : review.details.rows;
+  const rows = (review.kind === "permission" ? permissionRows(review.preview) : review.details.rows).map(row => shownRow(row, amount));
   return <div className="transfer-review">
     {amount && <div className="transfer-total"><span className="eyebrow">{amount.label}</span><strong>{amount.value} {safeText(amount.symbol)}</strong></div>}
     <p className="flow-intro">{copy.reviewIntro}</p>

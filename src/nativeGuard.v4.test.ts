@@ -412,8 +412,33 @@ const listAt = (value: unknown, ...path: string[]): string[] => {
 
 /** Printable ASCII, the only characters of a file pinned as its lines. */
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
-/** The build script, held here whole: it runs at compile time, before any other check could. */
-const BUILD_RS = ["fn main() {", "    tauri_build::build()", "}", ""];
+/**
+ * The build script, held here whole: it runs at compile time, before any other check could. Beside tauri-build's default
+ * build it holds one Windows-only function, which prints the two link arguments that give the test programs the Common
+ * Controls version 6 manifest dependency of the native dialog (see the build script's own comment).
+ */
+const BUILD_RS = [
+  "fn main() {",
+  "    common_controls_for_tests();",
+  "    tauri_build::build()",
+  "}",
+  "",
+  "// On Windows the wallet's native confirmation dialog needs Common Controls version 6, which an",
+  "// application gets from its manifest. The app's own manifest comes from tauri_build and reaches the",
+  "// program only; a test program has none, and fails to start with 0xC0000139 once it links the dialog.",
+  "// So the test programs carry the same dependency: the linker writes a manifest of it, with no file.",
+  "#[cfg(not(unix))]",
+  "fn common_controls_for_tests() {",
+  "    if std::env::var(\"CARGO_CFG_TARGET_ENV\").as_deref() == Ok(\"msvc\") {",
+  "        println!(\"cargo:rustc-link-arg-tests=/MANIFEST:EMBED\");",
+  "        println!(\"cargo:rustc-link-arg-tests=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\");",
+  "    }",
+  "}",
+  "",
+  "#[cfg(unix)]",
+  "fn common_controls_for_tests() {}",
+  "",
+];
 /** The app's Rust sources: the build script, the library and the binary that calls its run(). */
 const APP_SOURCES = ["src-tauri/build.rs", "src-tauri/src/lib.rs", "src-tauri/src/main.rs"];
 /** The one finding a source may carry: main.rs clearing a variable before the runtime reads it. */
@@ -2461,14 +2486,18 @@ describe("the Rust sources", () => {
     expect(rustFindings(['use std::fs::{self, File};\nfn f(p: &str) { let _ = File::open(p); }'])).toEqual([]);
   });
 
-  test("build.rs runs tauri-build's default build and nothing else", () => {
+  test("build.rs runs tauri-build's default build, and beside it only the two link arguments of the Windows test manifest", () => {
     // `tauri_build::build()` is `try_build(Attributes::default())` (tauri-build-2.7.3 src/lib.rs:634-635).
     // `try_build` with `capabilities_path_pattern` replaces the `./capabilities/**/*` glob, `plugin()`
     // adds an inlined plugin whose manifest replaces a crate's of the same name (src/acl.rs:408-483),
     // and `codegen()` writes a context of its own. Any statement beside the call can print
     // `cargo:rustc-env=TAURI_CONFIG=...`, which `generate_context!` merges over the configuration
     // (tauri-codegen-2.7.3 src/lib.rs:85-89), or rewrite the files it reads from `OUT_DIR`. The file is
-    // held here whole, whatever the pins say.
+    // held here whole, whatever the pins say. Its one other function prints `cargo:rustc-link-arg-tests`
+    // twice, on a Windows MSVC build only: `/MANIFEST:EMBED` and a `/MANIFESTDEPENDENCY` on Common Controls
+    // 6.0.0.0, which the test programs need to start once the dialog's `TaskDialogIndirect` is linked in.
+    // `-tests` reaches integration tests only, never the program or the library, which carry tauri-build's
+    // manifest (tauri-build-2.7.3 src/lib.rs:795-830, which links its resource into binaries only).
     expect(read("src-tauri/build.rs")).toBe(BUILD_RS.join("\n"));
     expect(read("src-tauri/build.rs")).toBe(pins.text["src-tauri/build.rs"].join("\n"));
   });

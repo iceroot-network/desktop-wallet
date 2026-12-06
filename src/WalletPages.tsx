@@ -1,9 +1,10 @@
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import type { Network, TxRecord, ValidatorInfo } from "./chainTypes";
 import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
 import { accountDetails, heartwoodOf, recordFinality } from "./heartwoodNetwork";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
+import { QrCode } from "./QrCode";
 import { formatAmount, historyOf, safeText, type WalletData, type WalletView } from "./walletData";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
 import "./wallet-pages.css";
@@ -82,12 +83,20 @@ export function WalletOverview(props: WalletPageProps & { onSend: () => void; on
   const pick = (next: WalletScope) => { setScope(next); const id = scopedWalletId(next); if (id) props.onSelectWallet(id); };
   return <div className="dashboard-view">
     <Unreadable data={props.data} />
-    <section className="portfolio-hero"><div className="portfolio-copy">{wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={pick} />}<span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span><h2>{amount}</h2><span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Tracked addresses are not counted." : ""}</span>{(!held || held.size > 0) && heartwoodOf(props.net) === null && <div className="portfolio-actions"><button className="button button-primary" onClick={props.onSend}>Send</button><button className="button button-secondary" onClick={props.onReceive}>Receive</button></div>}</div><IceLandscape /></section>
+    <section className="portfolio-hero"><div className="portfolio-copy">{wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={pick} />}<span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span><h2><PortfolioAmount amount={amount} symbol={props.net.token.symbol} /></h2><span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Tracked addresses are not counted." : ""}</span>{(!held || held.size > 0) && heartwoodOf(props.net) === null && <div className="portfolio-actions"><button className="button button-primary" onClick={props.onSend}>Send</button><button className="button button-secondary" onClick={props.onReceive}>Receive</button></div>}</div><IceLandscape /></section>
     <div className="overview-summary"><button onClick={props.onActivity}>View activity</button><button onClick={props.onGovernance}>Validators and your vote</button></div>
     <WalletAssets {...props} />
     <NetworkStatusPanel net={props.net} height={props.data.height} />
     <WalletActivity {...props} compact />
   </div>;
+}
+
+/** The portfolio figure: the number sized to the card by its length (styles.css), the symbol small beside it. Other text stays as it is. */
+function PortfolioAmount({ amount, symbol }: { amount: string; symbol: string }) {
+  const suffix = ` ${symbol}`;
+  if (!amount.endsWith(suffix)) return <>{amount}</>;
+  const number = amount.slice(0, -suffix.length);
+  return <><span className="portfolio-number" style={{ "--chars": number.length } as CSSProperties}>{number}</span>{" "}<span>{symbol}</span></>;
 }
 
 export function WalletAssets(props: WalletPageProps) {
@@ -122,13 +131,62 @@ export function WalletReceive(props: WalletPageProps) {
   useEffect(() => setMessage(""), [wallet?.ref.id]);
   // The address was checked against the connected network when the data was read. The wallet's
   // name is always shown, so a fallback from a tracked selection never reads as that address.
-  return <section className="panel receive-card"><WalletSelect {...own} selectedWalletId={wallet?.ref.id ?? ""} /><h2>Receive {props.net.token.symbol}</h2>{wallet ? <><strong>{wallet.ref.name}</strong><code>{props.hideBalances ? hidden : wallet.ref.address}</code><button className="button button-secondary" onClick={() => { void navigator.clipboard.writeText(wallet.ref.address).then(() => setMessage("Address copied"), () => setMessage("Clipboard unavailable")); }}>Copy address</button></> : <p>Add a wallet first.</p>}<p role="status">{message}</p></section>;
+  return <section className="panel receive-card"><WalletSelect {...own} selectedWalletId={wallet?.ref.id ?? ""} /><h2>Receive {props.net.token.symbol}</h2>{wallet
+    ? <div className="receive-body">
+      <div className="receive-details">
+        <span className="receive-label">Wallet</span>
+        <strong className="receive-name">{wallet.ref.name}</strong>
+        <span className="receive-label">Address</span>
+        {props.hideBalances ? <code className="receive-address">{hidden}</code> : <GroupedAddress address={wallet.ref.address} />}
+        <button className="button button-secondary" onClick={() => { void navigator.clipboard.writeText(wallet.ref.address).then(() => setMessage("Address copied"), () => setMessage("Clipboard unavailable")); }}>Copy address</button>
+      </div>
+      {!props.hideBalances && <QrCode text={wallet.ref.address} label={`QR code of the address of ${wallet.ref.name}`} />}
+    </div>
+    : <p>Add a wallet first.</p>}<p role="status">{message}</p></section>;
+}
+
+/**
+ * An address written in groups of four characters after its prefix, so that it can be read and compared. The groups are
+ * separated by space in the layout only: the text of the element, and so a selection of it, is the bare address.
+ */
+function GroupedAddress({ address }: { address: string }) {
+  const split = address.lastIndexOf("1") + 1;
+  const groups = [address.slice(0, split), ...(address.slice(split).match(/.{1,4}/g) ?? [])];
+  return <code className="receive-address">{groups.map((group, index) => <span key={index}>{group}</span>)}</code>;
 }
 
 /** The kind of a record as the summary words it: the current API's operation name, else the SDK's kind. */
 function recordKind(record: TxRecord): string {
   const named = (record as unknown as { typeName?: string }).typeName;
   return named ? safeText(named.toLowerCase().replaceAll("_", " ")) : record.details.kind;
+}
+
+/** An address shortened for a collapsed row: its start and its end. The whole address is in the row's details. */
+export function shortAddress(address: string): string {
+  return address.length > 24 ? `${address.slice(0, 10)}…${address.slice(-6)}` : address;
+}
+
+/**
+ * What a collapsed history row says besides its kind and direction: the amount in ROOT and the other party. A transfer
+ * you sent shows what all its recipients got and the first recipient; one you received shows what reached this wallet
+ * and the sender; a burn shows the amount. Other records show nothing more. Privacy mode leaves the amount out.
+ */
+function summaryOf(record: TxRecord, own: string | undefined, net: Network, concealed: boolean): { key: string; element: ReactNode }[] {
+  const parts: { key: string; element: ReactNode }[] = [];
+  const amount = (units: bigint) => <strong className="tx-amount">{concealed ? hidden : formatAmount(net, units)}</strong>;
+  const { details } = record;
+  if (details.kind === "burn") parts.push({ key: "amount", element: amount(BigInt(details.amount)) });
+  if (details.kind !== "transfer" || details.recipients.length === 0) return parts;
+  const direction = record.direction ?? "other";
+  const counted = direction === "received" ? details.recipients.filter(recipient => recipient.address === own) : details.recipients;
+  parts.push({ key: "amount", element: amount(counted.reduce((sum, recipient) => sum + BigInt(recipient.amount), 0n)) });
+  if (direction === "received") parts.push({ key: "party", element: <span className="tx-party" title={safeText(record.sender)}>from {shortAddress(safeText(record.sender))}</span> });
+  else if (direction !== "to-self") {
+    const first = safeText(details.recipients[0]!.address);
+    const more = details.recipients.length - 1;
+    parts.push({ key: "party", element: <span className="tx-party" title={first}>to {shortAddress(first)}{more > 0 ? ` and ${more} more` : ""}</span> });
+  }
+  return parts;
 }
 
 const DIRECTION: Record<string, string> = { sent: "Sent", received: "Received", "to-self": "To yourself", other: "Other" };
@@ -158,7 +216,7 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
     {!error && !records && wallet && <p role="status">Reading the history…</p>}
     {records?.length === 0 && <p>No transactions {page === 1 ? "yet" : "on this page"}.</p>}
     {shown?.map(record => <details className="tx-detail" key={record.id}>
-      <summary>{recordKind(record)} · {DIRECTION[record.direction ?? "other"]} · {record.block ? `confirmed in block ${record.block.height} · ${recordFinality(record) === null ? notFinalText(props.net) : recordFinality(record) ? "Final." : "Not final yet."}` : "pending"}</summary>
+      <summary>{recordKind(record)} · {DIRECTION[record.direction ?? "other"]}{summaryOf(record, wallet?.ref.address, props.net, props.hideBalances === true).map(part => <Fragment key={part.key}> · {part.element}</Fragment>)} · {record.block ? `confirmed in block ${record.block.height} · ${recordFinality(record) === null ? notFinalText(props.net) : recordFinality(record) ? "Final." : "Not final yet."}` : "pending"}</summary>
       <dl className="tx-facts">
         <div><dt>Transaction</dt><dd><code>{safeText(record.id)}</code></dd></div>
         <div><dt>Sender</dt><dd><code>{safeText(record.sender)}</code></dd></div>

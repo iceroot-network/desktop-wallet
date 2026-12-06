@@ -7,6 +7,8 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Network } from "./chainTypes";
+import { clearSendForm, savedSendForm } from "./sendForm";
+import { askedOnLock } from "./onLock";
 import { PqSendFlow } from "./PqSendFlow";
 import { lockAll } from "./keys";
 import type { NetworkSetting } from "./network";
@@ -118,6 +120,7 @@ const named = (name: string) => calls.filter(call => call.name === name);
 const onChanged = vi.fn(async () => {});
 
 beforeEach(() => {
+  clearSendForm();
   calls = []; drafts = new Map(); signedFor = new Map(); counter = 1; keys = new Set(); behavior = { submit: [] };
   native.invoke.mockReset(); native.invoke.mockImplementation(fake);
   chain.history.mockClear(); onChanged.mockClear();
@@ -332,6 +335,24 @@ test("a refusal because the nonce is taken drops the signed transaction and asks
   expect(signedFor.size).toBe(0);
 });
 
+test("after a taken nonce the form keeps its recipient, amount and memo and clears only the password", async () => {
+  behavior.submit = [() => refuse("NotSent", { reason: "bad_nonce", refusal: "bad_nonce" })];
+  mount();
+  await screen.findByText("Password of Main");
+  fill(FIRST, "1.5");
+  fireEvent.change(screen.getByLabelText("Memo", { exact: false }), { target: { value: "rent" } });
+  typePassword();
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await findReview();
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  await screen.findByRole("alert");
+  expect((screen.getByLabelText("Recipient address") as HTMLInputElement).value).toBe(FIRST);
+  expect((screen.getByLabelText("Amount in ROOT") as HTMLInputElement).value).toBe("1.5");
+  expect((screen.getByLabelText("Memo", { exact: false }) as HTMLTextAreaElement).value).toBe("rent");
+  // The key stays open, so no password is asked again.
+  expect(document.querySelector('input[type="password"]')).toBeNull();
+});
+
 test("a full pool says nothing was sent and offers to send the same transaction again", async () => {
   behavior.submit = [() => refuse("NotSent", { reason: "pool_full" })];
   await reachReview();
@@ -404,7 +425,7 @@ test("a fee below the floor, as the node's stable code says it, drops the signed
   expect(signedFor.size).toBe(0);
 });
 
-test("a lock after signing wipes the signed transaction natively: sending again is refused, and the wallet asks for its password", async () => {
+test("a lock after signing wipes the signed transaction natively: the screen stays, says the transaction may have arrived, and asks for the password", async () => {
   behavior.submit = [() => refuse("NodeUnavailable", {}, "unreachable")];
   await reachReview();
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
@@ -414,23 +435,82 @@ test("a lock after signing wipes the signed transaction natively: sending again 
   await act(async () => { lockAll(); });
   await waitFor(() => expect(named("wallet_lock").length).toBeGreaterThan(0));
   expect(signedFor.size).toBe(0);
-  behavior.submit = [() => refuse("KeyReleased", {}, "gone")];
-  fireEvent.click(screen.getByRole("button", { name: "Send again" }));
-  // The first try got no answer, so the lock's sentence keeps that the node may hold the transaction.
-  expect((await screen.findByRole("alert")).textContent).toBe("The wallet is locked. Enter its password again. The network may already have received this transaction. Look at the activity before sending anything again.");
+  // The first try got no answer, so the screen keeps that the node may hold the transaction.
+  expect((await screen.findByRole("alert")).textContent).toBe("The network may already have received this transaction. Look at the activity before sending anything again.");
   expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
   expect(screen.getByRole("button", { name: "Review transaction" })).toBeTruthy();
   expect(await screen.findByText("Password of Main")).toBeTruthy();
 });
 
-test("a lock the plugin did not confirm blocks signing and sending until one is confirmed", async () => {
+test("a lock the plugin did not confirm blocks the next review until one is confirmed", async () => {
   await reachReview();
   native.invoke.mockImplementation((command: string, args: Record<string, unknown>) => command.endsWith("wallet_lock") ? Promise.reject({ code: "Unavailable", message: "x", details: {} }) : fake(command, args));
   await act(async () => { lockAll(); });
-  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  await screen.findByText("Password of Main");
+  typePassword();
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   expect((await screen.findByRole("alert")).textContent).toMatch(/could not confirm that its keys were wiped/);
   expect(named("id_draft_sign")).toHaveLength(0);
   expect(named("id_signed_submit")).toHaveLength(0);
+});
+
+test("a lock while the form is open keeps the screen and what was typed, drops the review and asks for the password", async () => {
+  mount();
+  await screen.findByText("Password of Main");
+  fill(FIRST, "2.5");
+  fireEvent.change(screen.getByLabelText("Memo", { exact: false }), { target: { value: "rent" } });
+  typePassword();
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await findReview();
+  expect(askedOnLock("stay")).toBe(true);
+  expect(askedOnLock("close")).toBe(false);
+  await act(async () => { lockAll(); });
+  await waitFor(() => expect(screen.queryByLabelText("What you sign")).toBeNull());
+  expect(drafts.size).toBe(0);
+  expect((screen.getByLabelText("Recipient address") as HTMLInputElement).value).toBe(FIRST);
+  expect((screen.getByLabelText("Amount in ROOT") as HTMLInputElement).value).toBe("2.5");
+  expect((screen.getByLabelText("Memo", { exact: false }) as HTMLTextAreaElement).value).toBe("rent");
+  expect((await screen.findByText("The wallet is locked. Your details are kept: enter its password to continue.")).getAttribute("role")).toBe("status");
+  expect(await screen.findByText("Password of Main")).toBeTruthy();
+  // The password opens the key again and a new review follows.
+  typePassword();
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await findReview();
+  await waitFor(() => expect(screen.queryByText("The wallet is locked. Your details are kept: enter its password to continue.")).toBeNull());
+});
+
+test("a lock after the transfer was sent leaves its outcome on screen", async () => {
+  await reachReview();
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  await screen.findByRole("button", { name: "Done" });
+  expect(askedOnLock("keep")).toBe(true);
+  await act(async () => { lockAll(); });
+  expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
+});
+
+test("the details survive the page going away and coming back, and end with the flow", async () => {
+  const first = mount();
+  await screen.findByText("Password of Main");
+  fill(FIRST, "3");
+  fireEvent.change(screen.getByLabelText("Memo", { exact: false }), { target: { value: "lunch" } });
+  first.unmount();
+  mount();
+  await screen.findByText("Password of Main");
+  expect((screen.getByLabelText("Recipient address") as HTMLInputElement).value).toBe(FIRST);
+  expect((screen.getByLabelText("Amount in ROOT") as HTMLInputElement).value).toBe("3");
+  expect((screen.getByLabelText("Memo", { exact: false }) as HTMLTextAreaElement).value).toBe("lunch");
+  // Another wallet or profile does not see it, and Cancel drops it.
+  expect(savedSendForm("profile", "other-wallet")).toBeNull();
+  expect(savedSendForm("other-profile", WALLET.id)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Cancel/ }));
+  expect(savedSendForm("profile", WALLET.id)).toBeNull();
+});
+
+test("the balance says at which block it was read and that the fee is on top", async () => {
+  render(<PqSendFlow profileId="profile" selected={WALLET} contacts={[]} privateMode={false} net={net} setting={SETTING} balance={1_500_000_000n} height={1234n} onChanged={onChanged} onExit={() => {}} />);
+  await screen.findByText("Password of Main");
+  expect(screen.getByText(/available$/)).toBeTruthy();
+  expect(screen.getByText(/Read at block 1,234\. The network fee is paid on top of what you send/)).toBeTruthy();
 });
 
 test("the screen names no relay and no chain: the link is opened by the profile's id, and a pin that is not saved refuses before any key opens", async () => {

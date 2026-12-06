@@ -64,8 +64,24 @@
     ],
     "src-tauri/build.rs": [
       "fn main() {",
+      "    common_controls_for_tests();",
       "    tauri_build::build()",
       "}",
+      "",
+      "// On Windows the wallet's native confirmation dialog needs Common Controls version 6, which an",
+      "// application gets from its manifest. The app's own manifest comes from tauri_build and reaches the",
+      "// program only; a test program has none, and fails to start with 0xC0000139 once it links the dialog.",
+      "// So the test programs carry the same dependency: the linker writes a manifest of it, with no file.",
+      "#[cfg(not(unix))]",
+      "fn common_controls_for_tests() {",
+      "    if std::env::var(\"CARGO_CFG_TARGET_ENV\").as_deref() == Ok(\"msvc\") {",
+      "        println!(\"cargo:rustc-link-arg-tests=/MANIFEST:EMBED\");",
+      "        println!(\"cargo:rustc-link-arg-tests=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\");",
+      "    }",
+      "}",
+      "",
+      "#[cfg(unix)]",
+      "fn common_controls_for_tests() {}",
       ""
     ],
     "src-tauri/src/main.rs": [
@@ -137,6 +153,7 @@
         "@fontsource/hanken-grotesk": "^5.3.0",
         "@tauri-apps/api": "2.12.0",
         "lucide-react": "^1.48.0",
+        "qrcode-generator": "^2.0.4",
         "react": "^19.3.0",
         "react-dom": "^19.3.0"
       },
@@ -316,9 +333,9 @@
     ".github/scripts/README.md": "0bd8fad52b7d7a44c799b2b4cddb3a14a1880ac92e59c84f745f8a1d9d2edd6f",
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
     ".github/workflows/production.yml": "7c548bd96a3a9b15614a74791b6ca3cbfa2a3c91a68ab8817020f7f32970f3fe",
-    "package-lock.json": "e32bc7c3ea6c8077f0bf70324ce789d773d61748ea9d9fdfb616347296d8dc3a",
+    "package-lock.json": "d1f888994d5c7be36b8bacba14beda450c842dd3fd1ba8a9bb31a373ac5e8a97",
     "src-tauri/Cargo.lock": "901ae94b65a6d59a0d0168607630a51e6eb75afd0dbea0a0de773bb8cd1c311e",
-    "src-tauri/tests/native_flow.rs": "72efec281f2ce1a6e772ae08e7f119318ec07eea2b471af78e91921c5812dee3"
+    "src-tauri/tests/native_flow.rs": "75a557fa1b15ab66f90c46f1ac29d9a92587ec740ff37cfc141ea868479c4bee"
   },
   "rust": {
     "appSources": [

@@ -144,6 +144,8 @@ export type ChainConfiguration = {
   readonly blockTime: number;
   readonly activeValidators: number;
   readonly minFee: bigint | null;
+  /** The smallest ROOT burn the network accepts, in base units (`burn.minimumAmount`), or null when the configuration does not say. */
+  readonly burnMinimum: bigint | null;
   readonly signatureScheme: string | null;
 };
 
@@ -297,6 +299,7 @@ export class HeartwoodReader {
       blockTime: typeof milestone["blockTime"] === "number" && milestone["blockTime"] >= 1 ? milestone["blockTime"] : 8,
       activeValidators: typeof milestone["activeValidators"] === "number" ? milestone["activeValidators"] : 53,
       minFee: typeof milestone["dynamicFees.minFee"] === "string" ? units(milestone["dynamicFees.minFee"], "minFee") : null,
+      burnMinimum: typeof milestone["burn.minimumAmount"] === "string" ? units(milestone["burn.minimumAmount"], "burn minimum") : null,
       signatureScheme: typeof crypto["signature_scheme"] === "string" ? crypto["signature_scheme"] : null,
     };
   }
