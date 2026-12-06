@@ -1,5 +1,5 @@
 import { beforeAll, expect, test, vi } from "vitest";
-import type { Network, ValidatorInfo } from "./chainTypes";
+import type { AssetId, Network, ValidatorInfo } from "./chainTypes";
 import { BadResponse } from "./iceRootErrors";
 import { STATUS_WORDS, addressProblem, formatAmount, historyOf, loadWalletData, productionText, safeText, uptime } from "./walletData";
 import { RECORDED } from "./test/heartwoodReplay";
@@ -23,6 +23,26 @@ test("reads each wallet's balance in base units and every page of validators", a
   expect(requests).toContain("POST /validator/list");
   expect(data.height).toBe(BigInt(RECORDED.status.current_block_identifier.index));
   expect(data.unreadable).toEqual([]);
+});
+
+test("reads each balance under the network's own token asset id, not a fixed name", async () => {
+  const [address] = recordedAddresses();
+  const recorded = await net.accounts.get(address);
+  const root = "ROOT" as AssetId;
+  const other = "OTHER" as AssetId;
+  const original = net.token;
+  Object.defineProperty(net, "token", { value: { ...original, assetId: other }, configurable: true, writable: true });
+  const get = vi.spyOn(net.accounts, "get").mockResolvedValue({
+    ...recorded,
+    balances: [{ asset: root, amount: 7n }, { asset: other, amount: 42n }],
+  });
+  try {
+    const data = await loadWalletData(net, [{ id: "w0", name: "Wallet", address }]);
+    expect(data.wallets[0]?.balance).toBe(42n);
+  } finally {
+    Object.defineProperty(net, "token", { value: original, configurable: true, writable: true });
+    get.mockRestore();
+  }
 });
 
 /**

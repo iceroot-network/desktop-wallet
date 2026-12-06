@@ -60,7 +60,7 @@ export async function loadWalletData(net: Network, refs: readonly WalletRef[], o
     readable.map(async (ref) => {
       // An address the chain has never seen reads as an empty account, not as an error.
       const info = await net.accounts.get(ref.address);
-      return { ref, info, balance: info.balances.find(balance => balance.asset === "ROOT")?.amount ?? 0n };
+      return { ref, info, balance: info.balances.find(balance => balance.asset === net.token.assetId)?.amount ?? 0n };
     }),
   );
   const validators = await readDirectory(net);
