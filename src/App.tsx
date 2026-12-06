@@ -47,6 +47,7 @@ import { PqSendFlow } from "./PqSendFlow";
 import { BurnPage } from "./BurnPage";
 import { VotePage } from "./VotePage";
 import { NamesPage } from "./NamesPage";
+import { AssetPage } from "./AssetPage";
 import { walletOperations } from "./walletOperations";
 import { WalletActionFlow } from "./WalletFlows";
 import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
@@ -793,6 +794,10 @@ export default function App() {
   if (checkedNet) lastCheckedNet.current = { net: checkedNet, pinned };
   const pageProps = (pageNet: Network, pageData: WalletData) => ({ net: pageNet, data: pageData, selectedWalletId: selected?.id ?? "", onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })), hideBalances: state.hideBalances, heldIds: new Set(state.profiles.filter(profile => profile.kind === "phrase").map(profile => profile.id)) });
   const walletProps = checkedNet && data ? pageProps(checkedNet, data) : null;
+  const operationProps = operations && selected ? {
+    operations, walletName: selected.name, canSign: selected.kind === "phrase", height: data?.height,
+    onChanged: refreshData, onActivity: () => navigate("activity"),
+  } : null;
   // Except a flow that submitted a transaction or signed a record: it keeps its screen, on the last
   // checked connection and the last data read through a checked one, also once a check found
   // another chain and the connection was dropped, and until a new connection's first read answers.
@@ -897,20 +902,24 @@ export default function App() {
           : action?.kind === "deleteAllWallets" ? <DeleteAllWalletsFlow profileName={state.profileName} wallets={state.profiles} kindLabel={kind => KIND_LABEL[kind]} privateMode={state.hideBalances} onDelete={ids => deleteWalletsNow(ids, true)} onExit={closeLocalData} /> : action?.kind === "clearSettings" ? <ClearSettingsFlow resets={Object.values(DEVICE_RESETS)} onClear={clearSettings} onExit={closeLocalData} /> : action ? <WalletActionFlow onWallet={mode => { setAction(null); createFirstWallet(mode); }} key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
           {page === "overview" && noWallet(walletProps ? <WalletOverview {...walletProps} onSend={() => navigate("send")} onReceive={() => navigate("receive")} onActivity={() => navigate("activity")} onGovernance={() => navigate("governance")} /> : <Overview state={state} onNavigate={navigate} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} />, overviewCopy)}
           {page === "wallets" && <Wallets profileId={activeProfile.id} data={data} net={checkedNet} state={state} selected={selected} onSetup={openSetup} onSelect={id => updateState(current => ({ ...current, selectedWalletId: id }))} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} />}
-          {page === "assets" && noWallet(walletProps ? <WalletAssets {...walletProps} /> : <Assets />, assetsCopy)}
+          {page === "assets" && noWallet(walletProps
+            ? operationProps
+              ? <AssetPage key={selected?.id} {...operationProps} privateMode={state.hideBalances}><WalletAssets {...walletProps} /></AssetPage>
+              : <WalletAssets {...walletProps} />
+            : <Assets />, assetsCopy)}
           {page === "activity" && noWallet(walletProps ? <WalletActivity {...walletProps} /> : <ActivityPage />, activityCopy)}
           {page === "send" && flowNet && <PqSendFlow key={selected?.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />}
-          {page === "burn" && (operations && selected?.kind === "phrase"
-            ? <BurnPage key={selected.id} operations={operations} walletName={selected.name} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />
+          {page === "burn" && (operationProps?.canSign
+            ? <BurnPage key={selected?.id} {...operationProps} onExit={() => navigate("overview")} />
             : <p>{selected?.kind === "watch" ? "Select a wallet that can sign to burn ROOT." : "Connect to the confirmed network to burn ROOT."}</p>)}
-          {page === "names" && (operations && selected
-            ? <NamesPage key={selected.id} operations={operations} walletName={selected.name} canSign={selected.kind === "phrase"} height={data?.height} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />
+          {page === "names" && (operationProps
+            ? <NamesPage key={selected?.id} {...operationProps} />
             : <p>{selected ? "Connect to the confirmed network to read the wallet’s name." : "Add a wallet to manage names."}</p>)}
           {page === "receive" && (walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} onSetup={openSetup} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
           {page === "governance" && walletProps && <WalletGovernance {...walletProps} selected={selected} />}
-          {page === "vote" && (operations && selected
-            ? <VotePage key={selected.id} operations={operations} walletName={selected.name} canSign={selected.kind === "phrase"} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("governance")} />
+          {page === "vote" && (operationProps
+            ? <VotePage key={selected?.id} {...operationProps} />
             : <p>Connect to the confirmed network to read the vote.</p>)}
           {page === "validatorProfile" && walletProps && <ValidatorProfile {...walletProps} selected={selected} />}
           {/* Send and Account link start over for each wallet through their key. Voting, Registration and Resignation start over below their Wallet selector, which keeps focus (WalletPanel, WalletPages.tsx). */}

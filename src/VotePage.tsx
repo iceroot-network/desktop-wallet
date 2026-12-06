@@ -7,11 +7,11 @@ import { WalletOperationFlow, type OperationScreenProps } from "./WalletOperatio
 import { safeText } from "./walletData";
 import "./wallet-operations.css";
 
-export type VotePageProps = OperationScreenProps & { canSign: boolean };
+type VotePageProps = Omit<OperationScreenProps, "onExit"> & { canSign: boolean; height?: bigint };
 
 export function VotePage(props: VotePageProps) {
   const [action, setAction] = useState<"vote" | "withdraw" | null>(null);
-  const { value, error, retry } = useOperationRead(props.operations.votingOptions, copy.voteError);
+  const { value, error, retry } = useOperationRead(props.operations.votingOptions, copy.voteError, action === null ? props.height : undefined);
   const close = () => { setAction(null); retry(); };
   if (value && action === "vote") return <VoteFlow {...props} rules={value.rules} validators={value.validators} onExit={close} />;
   if (value && action === "withdraw") return <WalletOperationFlow {...props} title={copy.withdraw} form={withdrawVote} ready onExit={close}>

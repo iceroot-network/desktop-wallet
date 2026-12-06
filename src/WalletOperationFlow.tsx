@@ -111,7 +111,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
     onStep={stage === 1 && !busy && !view.kept ? returnToDetails : undefined}>
     {stage === 0 && <form onSubmit={prepare}>
       <fieldset className="flow-form transaction-fields" disabled={busy}>
-        <p className="flow-intro">Wallet: {walletName}</p>
+        <p className="flow-intro">From {walletName}</p>
         {children}
         {!operations.isUnlocked() && <label className="field"><span>Password of {walletName}</span><input ref={password} type="password" autoComplete="current-password" required /></label>}
         <button className="button button-primary" type="submit" disabled={!ready}>{permission ? copy.reviewPermission : copy.reviewTransaction}</button>

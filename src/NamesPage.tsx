@@ -11,7 +11,7 @@ const actions = {
   "name-authorization": copy.authorize,
 } satisfies Record<NameAction, string>;
 
-type NamesPageProps = OperationScreenProps & { canSign: boolean; height?: bigint };
+type NamesPageProps = Omit<OperationScreenProps, "onExit"> & { canSign: boolean; height?: bigint };
 
 export function NamesPage(props: NamesPageProps) {
   const { value, error, retry } = useOperationRead(props.operations.identity, copy.namesError, props.height);
