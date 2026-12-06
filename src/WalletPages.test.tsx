@@ -2,6 +2,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { WalletActivity, WalletOverview, WalletReceive } from "./WalletPages";
+import { qrModules, qrPath } from "./QrCode";
 import { addressProblem, formatAmount, historyOf, loadWalletData, safeText } from "./walletData";
 import type { WalletReference } from "./storage";
 import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
@@ -98,6 +99,9 @@ test("the overview totals every wallet the connected network reads, and the pick
   expect(screen.getByRole("button", { name: "Showing Watched, choose a wallet" })).toBeTruthy();
 });
 
+/** The address as Receive shows it: one element whose text is the bare address, written in groups. */
+const address = (text: string) => [...document.querySelectorAll("code.receive-address")].find(element => element.textContent === text) ?? null;
+
 test("Receive offers only wallets from a recovery phrase, never a tracked address", async () => {
   const { net } = await recordedNetwork();
   const [own, tracked] = recordedAddresses();
@@ -108,14 +112,14 @@ test("Receive offers only wallets from a recovery phrase, never a tracked addres
   const data = await loadWalletData(net, refs);
   // The tracked address is the selected wallet, yet Receive shows the wallet that can sign.
   render(<WalletReceive net={net} data={data} selectedWalletId="tracked" onSelectWallet={() => {}} heldIds={new Set(["own"])} />);
-  expect(screen.getByText(own)).toBeTruthy();
-  expect(screen.queryByText(tracked)).toBeNull();
+  expect(address(own)).toBeTruthy();
+  expect(address(tracked)).toBeNull();
   expect(screen.queryByRole("option", { name: "Tracked" })).toBeNull();
   cleanup();
 
   // Without the set of held wallets, no address is offered at all.
   render(<WalletReceive net={net} data={data} selectedWalletId="own" onSelectWallet={() => {}} />);
-  expect(screen.queryByText(own)).toBeNull();
+  expect(address(own)).toBeNull();
   expect(screen.getByText("Add a wallet first.")).toBeTruthy();
 });
 
@@ -144,7 +148,7 @@ test("Receive names the wallet it shows, copies that address, and keeps its pick
     render(<WalletReceive net={net} data={mixed} selectedWalletId="tracked" onSelectWallet={() => {}} heldIds={new Set(["a", "b"])} />);
     expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("a");
     expect(screen.getByText("First", { selector: "strong" })).toBeTruthy();
-    expect(screen.getByText(first)).toBeTruthy();
+    expect(address(first)).toBeTruthy();
     expect(screen.queryByRole("option", { name: "Tracked" })).toBeNull();
     writeText.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "Copy address" }));
@@ -156,6 +160,29 @@ test("Receive names the wallet it shows, copies that address, and keeps its pick
     const held = await loadWalletData(net, bothHeld);
     render(<WalletReceive net={net} data={held} selectedWalletId="b" onSelectWallet={() => {}} heldIds={new Set(["a", "b"])} />);
     expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("b");
-    expect(screen.getByText(second)).toBeTruthy();
+    expect(address(second)).toBeTruthy();
   } finally { vi.unstubAllGlobals(); }
+});
+
+test("Receive writes the address in groups of four, its text stays the bare address, and a QR code carries that address", async () => {
+  const { net } = await recordedNetwork();
+  const [own] = recordedAddresses();
+  const refs: WalletReference[] = [{ id: "own", name: "Main", kind: "phrase", address: own, index: 0, createdAt: "2026-01-01" }];
+  const data = await loadWalletData(net, refs);
+  const { container, rerender } = render(<WalletReceive net={net} data={data} selectedWalletId="own" onSelectWallet={() => {}} heldIds={new Set(["own"])} />);
+  const groups = [...container.querySelectorAll("code.receive-address > span")].map(span => span.textContent ?? "");
+  expect(groups.join("")).toBe(own);
+  expect(groups[0]).toMatch(/^[a-z]+1$/);
+  for (const group of groups.slice(1, -1)) expect(group).toHaveLength(4);
+  // The name and the address are separate, labelled lines.
+  expect(screen.getByText("Wallet")).toBeTruthy();
+  expect(screen.getByText("Address")).toBeTruthy();
+  const image = screen.getByRole("img", { name: "QR code of the address of Main" });
+  const modules = qrModules(own);
+  expect(image.getAttribute("viewBox")).toBe(`0 0 ${modules.length + 8} ${modules.length + 8}`);
+  expect(image.querySelector("path")?.getAttribute("d")).toBe(qrPath(modules));
+  // Privacy mode shows no address and no code.
+  rerender(<WalletReceive net={net} data={data} selectedWalletId="own" onSelectWallet={() => {}} heldIds={new Set(["own"])} hideBalances />);
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(address(own)).toBeNull();
 });
