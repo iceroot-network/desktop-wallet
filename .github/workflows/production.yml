@@ -247,8 +247,6 @@ jobs:
         with:
           dotnet-version: '8.0.x'
       - run: npm ci --no-audit --no-fund
-      - name: Install pinned Azure signing client
-        run: cargo install artifact-signing-cli --version 0.11.0 --locked
       - name: Compile Windows application
         run: npm run tauri -- build --ci --no-bundle
       - name: Configure hardware-backed Windows signing
@@ -261,24 +259,26 @@ jobs:
           AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
         shell: pwsh
         run: |
-          $libDir = Join-Path $env:USERPROFILE '.artifact-signing-cli\lib'
+          $signDir = Join-Path $env:RUNNER_TEMP 'azure-artifact-signing'
+          $libDir = Join-Path $signDir 'lib'
           $dlib = Join-Path $libDir 'bin\x64\Azure.CodeSigning.Dlib.dll'
-          if (-not (Test-Path $dlib)) {
-            New-Item -ItemType Directory -Force $libDir | Out-Null
-            $pkg = Join-Path $env:RUNNER_TEMP 'Microsoft.ArtifactSigning.Client.1.0.128.zip'
-            Invoke-WebRequest -Uri 'https://api.nuget.org/v3-flatcontainer/microsoft.artifactsigning.client/1.0.128/microsoft.artifactsigning.client.1.0.128.nupkg' -OutFile $pkg
-            Expand-Archive -Path $pkg -DestinationPath $libDir -Force
-            Remove-Item $pkg -Force
-          }
-          $probe = Join-Path $env:RUNNER_TEMP 'iceroot-sign-probe.exe'
+          New-Item -ItemType Directory -Force $libDir | Out-Null
+          $pkg = Join-Path $signDir 'Microsoft.ArtifactSigning.Client.1.0.128.zip'
+          Invoke-WebRequest -Uri 'https://api.nuget.org/v3-flatcontainer/microsoft.artifactsigning.client/1.0.128/microsoft.artifactsigning.client.1.0.128.nupkg' -OutFile $pkg
+          Expand-Archive -Path $pkg -DestinationPath $libDir -Force
+          Remove-Item $pkg -Force
+          $meta = Join-Path $signDir 'metadata.json'
+          @{Endpoint = $env:AZURE_SIGNING_ENDPOINT; CodeSigningAccountName = $env:AZURE_SIGNING_ACCOUNT; CertificateProfileName = $env:AZURE_SIGNING_PROFILE} | ConvertTo-Json | Set-Content -Encoding utf8 $meta
+          $signtool = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe'
+          $probe = Join-Path $signDir 'iceroot-sign-probe.exe'
           Copy-Item src-tauri/target/release/iceroot-wallet.exe $probe -Force
           try {
-            & artifact-signing-cli -e $env:AZURE_SIGNING_ENDPOINT -a $env:AZURE_SIGNING_ACCOUNT -c $env:AZURE_SIGNING_PROFILE -d 'IceRoot Wallet' $probe
-            if ($LASTEXITCODE -ne 0) { throw "artifact-signing-cli exited with $LASTEXITCODE" }
+            & $signtool sign /v /debug /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib $dlib /dmdf $meta /d 'IceRoot Wallet' $probe
+            if ($LASTEXITCODE -ne 0) { throw "signtool exited with $LASTEXITCODE" }
           } finally {
             Remove-Item $probe -Force -ErrorAction SilentlyContinue
           }
-          $command = @{cmd = 'artifact-signing-cli'; args = @('-e', $env:AZURE_SIGNING_ENDPOINT, '-a', $env:AZURE_SIGNING_ACCOUNT, '-c', $env:AZURE_SIGNING_PROFILE, '-d', 'IceRoot Wallet', '%1')}
+          $command = @{cmd = $signtool; args = @('sign', '/v', '/fd', 'SHA256', '/tr', 'http://timestamp.acs.microsoft.com', '/td', 'SHA256', '/dlib', $dlib, '/dmdf', $meta, '/d', 'IceRoot Wallet', '%1')}
           @{bundle = @{windows = @{signCommand = $command}}} | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 .github/scripts/windows-signing.json
       - name: Bundle signed Windows installers
         env:
