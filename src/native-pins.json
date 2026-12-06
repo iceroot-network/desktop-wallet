@@ -60,6 +60,12 @@
       "# message box on Windows and macOS. `common-controls-v6` only matters on Windows (button labels); it adds nothing elsewhere.",
       "rfd = { version = \"=0.17.2\", default-features = false, features = [\"gtk3\", \"common-controls-v6\"] }",
       "",
+      "# Opens one of the wallet's fixed public pages (`open_public_page` in src/lib.rs) in the system browser. Used",
+      "# only through that command, which maps a page name to its https address held in this crate, so a page of",
+      "# the app can never name an address of its own. Not a Tauri plugin: no plugin is registered and no",
+      "# capability or permission is granted for it. Exact version; no `reveal` feature (it adds the D-Bus stack).",
+      "opener = { version = \"=0.9.0\", default-features = false }",
+      "",
       "[dev-dependencies]",
       "# The mock runtime of tests/native_flow.rs, which sends the page's plugin commands through the real",
       "# capability file without a display. Only `cargo test` builds it; the app does not.",
@@ -375,7 +381,7 @@
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
     ".github/workflows/production.yml": "7c548bd96a3a9b15614a74791b6ca3cbfa2a3c91a68ab8817020f7f32970f3fe",
     "package-lock.json": "a9b11450a5aea9757e3d8ab3e334f3e765097ba50717d601bb8193759a4ab5b4",
-    "src-tauri/Cargo.lock": "901ae94b65a6d59a0d0168607630a51e6eb75afd0dbea0a0de773bb8cd1c311e",
+    "src-tauri/Cargo.lock": "08407a666137c6be4ce2820788306b883e28350a75425e7b515f81a4c3d40c19",
     "src-tauri/tests/native_flow.rs": "75a557fa1b15ab66f90c46f1ac29d9a92587ec740ff37cfc141ea868479c4bee"
   },
   "rust": {
@@ -430,13 +436,15 @@
       "            remove_all_keystores,",
       "            start_over,",
       "            list_orphan_keystores,",
-      "            node_request",
+      "            node_request,",
+      "            open_public_page",
       "        ])",
       "        .run(tauri::generate_context!())",
       "        .expect(\"error while running IceRoot Wallet\");",
       "}"
     ],
     "crateRoots": [
+      "opener",
       "reqwest",
       "tauri",
       "tauri_build",
@@ -580,6 +588,7 @@
       "name": "iceroot-wallet",
       "version": "0.1.0",
       "dependencies": [
+        "opener",
         "reqwest",
         "rfd",
         "serde",

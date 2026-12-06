@@ -52,3 +52,9 @@
 .tx-detail > summary { cursor: pointer; line-height: 1.6; overflow-wrap: anywhere; }
 .tx-detail .tx-amount { font-weight: 600; font-variant-numeric: tabular-nums; }
 .tx-detail .tx-party { color: var(--muted); font-family: var(--mono); font-size: .92em; }
+
+/* The zero-balance line's Open in browser: a link-looking button, as the consent line's. */
+.zero-balance-open { padding: 0; border: 0; border-radius: 3px; background: none; color: var(--ir-color-accent-text); font: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.zero-balance-open:hover { text-decoration-thickness: 2px; }
+.zero-balance-open:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.zero-balance-open:active:not(:disabled) { transform: none; }

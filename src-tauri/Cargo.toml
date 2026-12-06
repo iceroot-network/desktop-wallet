@@ -36,6 +36,12 @@ tauri-plugin-iceroot = { path = "../vendor/iceroot-sdk/crates/tauri-plugin-icero
 # message box on Windows and macOS. `common-controls-v6` only matters on Windows (button labels); it adds nothing elsewhere.
 rfd = { version = "=0.17.2", default-features = false, features = ["gtk3", "common-controls-v6"] }
 
+# Opens one of the wallet's fixed public pages (`open_public_page` in src/lib.rs) in the system browser. Used
+# only through that command, which maps a page name to its https address held in this crate, so a page of
+# the app can never name an address of its own. Not a Tauri plugin: no plugin is registered and no
+# capability or permission is granted for it. Exact version; no `reveal` feature (it adds the D-Bus stack).
+opener = { version = "=0.9.0", default-features = false }
+
 [dev-dependencies]
 # The mock runtime of tests/native_flow.rs, which sends the page's plugin commands through the real
 # capability file without a display. Only `cargo test` builds it; the app does not.

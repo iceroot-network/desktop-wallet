@@ -15,6 +15,11 @@
 //! read-only probes the network picker uses before a profile exists. The client takes no proxy and
 //! follows no redirect.
 //!
+//! `open_public_page` opens one of three fixed public pages in the system browser. The page names
+//! which one (`terms`, `privacy` or `test-root`), never an address: the https addresses are held
+//! here, the opener crate is called with nothing else, and no opener plugin is registered or
+//! granted to the page.
+//!
 //! Elsewhere: the browser wallet keeps the same kind of metadata in its extension storage and its
 //! identity metadata next to the encrypted vault; the mobile wallet in its preferences, with the
 //! hosted endpoint's token. Neither needs this file or these commands.
@@ -1489,6 +1494,52 @@ async fn send_node_request(relay: &str, request: NodeRequest) -> Result<NodeAnsw
     })
 }
 
+/// The public pages the wallet may open in the system browser, by name. The page sends the name
+/// and nothing else; an unknown name does not deserialize.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum PublicPage {
+    Terms,
+    Privacy,
+    TestRoot,
+}
+
+/// Where a holder reads how to get test ROOT. Held: the way to obtain it is not decided, so the
+/// page has no address yet. Set it here and in `TEST_ROOT_URL` (`src/testRoot.ts`) in one change;
+/// a test keeps the two equal.
+const TEST_ROOT_ADDRESS: Option<&str> = None;
+
+impl PublicPage {
+    /// The exact https address of the page, or none while it is held.
+    fn address(self) -> Option<&'static str> {
+        match self {
+            PublicPage::Terms => Some("https://iceroot.com/terms"),
+            PublicPage::Privacy => Some("https://iceroot.com/privacy"),
+            PublicPage::TestRoot => TEST_ROOT_ADDRESS,
+        }
+    }
+}
+
+/// Opens `page` with `open`, which gets the page's fixed address and nothing else. A held page is
+/// refused without calling `open`.
+fn open_page_with(
+    page: PublicPage,
+    open: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let address = page
+        .address()
+        .ok_or_else(|| "This page is not available yet.".to_string())?;
+    open(address)
+}
+
+#[tauri::command]
+fn open_public_page(page: PublicPage) -> Result<(), String> {
+    open_page_with(page, |address| {
+        opener::open_browser(address)
+            .map_err(|_| "The page could not be opened in your browser.".to_string())
+    })
+}
+
 /// The routes the picker may read from an address that is not saved yet, to show the holder the
 /// chain before they confirm it. All are read-only POSTs of the node API.
 const PROBE_TARGETS: [&str; 5] = [
@@ -1683,7 +1734,8 @@ pub fn run() {
             remove_all_keystores,
             start_over,
             list_orphan_keystores,
-            node_request
+            node_request,
+            open_public_page
         ])
         .run(tauri::generate_context!())
         .expect("error while running IceRoot Wallet");
@@ -3705,6 +3757,94 @@ mod tests {
         pinned.network.relay = OTHER_RELAY.into();
         save_with(&path, state_of(vec![pinned]), &again).expect("first pin");
         assert_eq!(again.asked.get(), 0);
+    }
+
+    #[test]
+    fn a_public_page_opens_its_fixed_address_and_nothing_else() {
+        let mut opened = Vec::new();
+        for (page, address) in [
+            (PublicPage::Terms, "https://iceroot.com/terms"),
+            (PublicPage::Privacy, "https://iceroot.com/privacy"),
+        ] {
+            open_page_with(page, |got| {
+                opened.push(got.to_string());
+                Ok(())
+            })
+            .expect("opened");
+            assert_eq!(opened.last().map(String::as_str), Some(address));
+        }
+        assert_eq!(opened.len(), 2);
+    }
+
+    #[test]
+    fn a_held_public_page_is_refused_and_opens_nothing() {
+        // Only meaningful while the test ROOT page is held; once it has an address this is the
+        // exact-address check below.
+        if TEST_ROOT_ADDRESS.is_none() {
+            let mut called = false;
+            let refused = open_page_with(PublicPage::TestRoot, |_| {
+                called = true;
+                Ok(())
+            })
+            .expect_err("held");
+            assert_eq!(refused, "This page is not available yet.");
+            assert!(!called);
+        }
+    }
+
+    #[test]
+    fn an_opener_that_fails_gives_its_error_back_and_calls_it_once() {
+        let mut calls = 0;
+        let error = open_page_with(PublicPage::Terms, |_| {
+            calls += 1;
+            Err("no browser".into())
+        })
+        .expect_err("failed");
+        assert_eq!(error, "no browser");
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn every_public_address_is_one_exact_https_page_of_iceroot_com() {
+        for page in [PublicPage::Terms, PublicPage::Privacy, PublicPage::TestRoot] {
+            let Some(address) = page.address() else {
+                continue;
+            };
+            let path = address
+                .strip_prefix("https://iceroot.com/")
+                .expect("an https page of iceroot.com");
+            assert!(!path.is_empty());
+            assert!(path
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'-' || byte == b'/'));
+            assert!(!path.contains("//") && !path.contains(".."));
+        }
+    }
+
+    #[test]
+    fn the_page_can_name_a_page_but_never_an_address() {
+        for name in ["terms", "privacy", "test-root"] {
+            assert!(serde_json::from_value::<PublicPage>(serde_json::json!(name)).is_ok());
+        }
+        for other in [
+            "https://iceroot.com/terms",
+            "https://example.com/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "Terms",
+            "test_root",
+            "",
+        ] {
+            assert!(
+                serde_json::from_value::<PublicPage>(serde_json::json!(other)).is_err(),
+                "{other}"
+            );
+        }
+        assert!(serde_json::from_value::<PublicPage>(
+            serde_json::json!({ "url": "https://example.com/" })
+        )
+        .is_err());
+        assert!(serde_json::from_value::<PublicPage>(serde_json::json!(null)).is_err());
     }
 
     #[test]

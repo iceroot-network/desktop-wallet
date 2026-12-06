@@ -6,6 +6,7 @@ import { accountDetails, heartwoodOf, recordFinality } from "./heartwoodNetwork"
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { QrCode } from "./QrCode";
 import { TEST_ROOT_URL, isTestNetwork } from "./testRoot";
+import { canOpenPages, openPublicPage } from "./openPage";
 import { formatAmount, historyOf, safeText, type WalletData, type WalletView } from "./walletData";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
 import "./wallet-pages.css";
@@ -106,8 +107,11 @@ function PortfolioAmount({ amount, symbol }: { amount: string; symbol: string })
  * network whose tokens have value.
  */
 export function ZeroBalanceNote({ net, wallet, hidden: concealed = false, url = TEST_ROOT_URL }: { net: Network; wallet: WalletView | undefined; hidden?: boolean; url?: string | null }) {
+  const [failed, setFailed] = useState(false);
   if (!wallet || concealed || wallet.balance !== 0n || !isTestNetwork(net.chain.name)) return null;
-  return <p className="settings-copy zero-balance-note" role="note">This wallet holds no test {net.token.symbol} yet.{url !== null && <> How to get some is explained at <code>{url}</code>.</>}</p>;
+  // Inside the app the address can be opened in the system browser by the page's name; the address stays on the line, to copy, whatever happens.
+  const open = async () => { setFailed(false); setFailed(!(await openPublicPage("test-root")).opened); };
+  return <p className="settings-copy zero-balance-note" role="note">This wallet holds no test {net.token.symbol} yet.{url !== null && <> How to get some is explained at <code>{url}</code>.{canOpenPages() && <> <button type="button" className="zero-balance-open" onClick={() => { void open(); }}>Open in browser</button></>}{failed && <> Your browser could not be opened. Copy the address instead.</>}</>}</p>;
 }
 
 export function WalletAssets(props: WalletPageProps) {
