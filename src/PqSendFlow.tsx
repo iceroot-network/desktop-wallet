@@ -17,6 +17,7 @@ import {
   type Output, type PqLink, type TransferEntry, type TransferPreview, type TxState
 } from "./pqSend";
 import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
+import { clearSendForm, saveSendForm, savedSendForm } from "./sendForm";
 import type { Contact, WalletReference } from "./storage";
 import { addressProblem, formatAmount, safeText } from "./walletData";
 import "./wallet-flows.css";
@@ -60,14 +61,18 @@ type Sent = { readonly id: string; readonly address: string; readonly total: str
  *   differently from the preview.
  * - Result: the transaction id and where it stands: waiting, in a block, final.
  */
-export function PqSendFlow({ profileId, selected, contacts, privateMode, net, setting, balance, onChanged, onActivity, onExit }: {
+export function PqSendFlow({ profileId, selected, contacts, privateMode, net, setting, balance, height, onChanged, onActivity, onExit }: {
   profileId: string; selected: WalletReference | null; contacts: Contact[]; privateMode: boolean; net: Network; setting: NetworkSetting;
-  balance?: bigint; onChanged: () => Promise<void>; onActivity?: () => void; onExit: () => void;
+  balance?: bigint; height?: bigint; onChanged: () => Promise<void>; onActivity?: () => void; onExit: () => void;
 }) {
-  const [mode, setMode] = useState<"single" | "multiple">("single");
-  const [single, setSingle] = useState<Entry>(entry);
-  const [rows, setRows] = useState<Entry[]>(() => [entry(), entry()]);
-  const [memo, setMemo] = useState("");
+  // What was typed before the page went away and came back (sendForm.ts); never a password or a preview.
+  const [restored] = useState(() => savedSendForm(profileId, selected?.id ?? ""));
+  const [mode, setMode] = useState<"single" | "multiple">(restored?.mode ?? "single");
+  const [single, setSingle] = useState<Entry>(() => restored?.single ?? entry());
+  const [rows, setRows] = useState<Entry[]>(() => restored ? [...restored.rows] : [entry(), entry()]);
+  const [memo, setMemo] = useState(restored?.memo ?? "");
+  // Set when a lock released the key while this form was open: the form stays and asks for the password.
+  const [lockedNotice, setLockedNotice] = useState(false);
   const [showContacts, setShowContacts] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
   const [sent, setSent] = useState<Sent | null>(null);
@@ -91,12 +96,41 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
   const symbol = ROOT_TOKEN.symbol;
   const walletId = selected?.id ?? "";
   const [, relock] = useState(0);
+  const reviewNow = useRef<Review | null>(null);
+  reviewNow.current = review;
+  const sentNow = useRef(false);
+  sentNow.current = sent !== null;
+  const unknownNow = useRef(false);
+  unknownNow.current = unknown;
   const locked = selected !== null && pqKeyFor(walletId) === undefined;
   // The form asked for the lock to close the screen at every step but a sent transaction's outcome.
-  const askNow = useOnLock(sent ? "keep" : "close");
+  const askNow = useOnLock(sent ? "keep" : "stay");
 
   // A lock (the holder's, the inactivity lock, a switch) shows at once: the wallet asks for its password again.
-  useEffect(() => subscribeLocks(() => relock(count => count + 1)), []);
+  // The form stays where it is with what was typed. A review is dropped, since the plugin wipes its draft with
+  // the key, and a signed transaction kept after a failed send goes the same way; a step in progress ends by
+  // itself and a sent transaction's outcome stays on screen.
+  useEffect(() => subscribeLocks(() => {
+    relock(count => count + 1);
+    if (sentNow.current || working.current) return;
+    setLockedNotice(true);
+    const held = reviewNow.current;
+    if (held) { setReview(null); setKept(false); void releaseDraft(held.draft).catch(() => undefined); }
+    if (signed.current !== null) {
+      const handle = signed.current; signed.current = null;
+      void releaseSigned(handle).catch(() => undefined);
+      // After an answer that never came the node may hold the transaction: nothing is promised.
+      setError(unknownNow.current ? MAY_HAVE_BEEN_RECEIVED : "Nothing was sent.");
+      setUnknown(false);
+    }
+  }), []);
+
+  // The details are kept in memory while this page is open, so that a gate that closes and reopens the page
+  // does not empty them (sendForm.ts). A sent transfer ends them.
+  useEffect(() => {
+    if (!selected) return;
+    if (sent) clearSendForm(); else saveSendForm(profileId, selected.id, { mode, single, rows, memo });
+  }, [profileId, selected, sent, mode, single, rows, memo]);
 
   useEffect(() => {
     mounted.current = true;
@@ -172,6 +206,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         if (!mounted.current) return;
         key = await unlockWallet(walletId, profileId, keystore, password, { index: selected.index ?? 0, address: selected.address });
         relock(count => count + 1);
+        setLockedNotice(false);
         setStatus("Working with the network…");
       }
       if (!link.current) {
@@ -216,7 +251,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       id = made.id;
       if (id !== review.preview.id) throw new Error("The signed transaction is not the one that was shown, so it was not sent.");
     } catch (reason) {
-      askNow("close");
+      askNow("stay");
       if (signed.current !== null) { await releaseSigned(signed.current); signed.current = null; }
       await dropReview(review);
       setError(pqErrorText(reason, "The transaction could not be signed."));
@@ -247,7 +282,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         void onChanged().catch(() => undefined);
       } else if (sendNeedsNewDraft(reason)) {
         await releaseSigned(handle); signed.current = null;
-        askNow("close");
+        askNow("stay");
         await dropReview(null);
         // A refusal of the nonce can be the answer to an earlier try that was admitted: the uncertainty stays.
         const maybeSent = unknown || sendOutcomeUnknown(reason);
@@ -268,24 +303,25 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
 
   const cancelSend = async () => {
     if (signed.current !== null) { await releaseSigned(signed.current); signed.current = null; }
-    askNow("close");
+    askNow("stay");
     await dropReview(review);
     // After an answer that never came the node may hold the transaction: nothing is promised.
     setError(unknown ? MAY_HAVE_BEEN_RECEIVED : "Nothing was sent.");
     setUnknown(false);
   };
 
+  const exit = () => { clearSendForm(); onExit(); };
   const copy = (text: string, label: string) => { void navigator.clipboard.writeText(text).then(() => setCopied(label), () => setCopied("Clipboard unavailable")); };
 
   const stage = sent ? 2 : review ? 1 : 0;
   const askPassword = locked && typeof keystore === "string";
 
-  return <Flow title="Send a transfer" steps={[{ id: "details", title: "Details" }, { id: "review", title: "Review" }, { id: "result", title: "Result" }]} current={stage} onExit={busy ? undefined : onExit} exitLabel={sent ? "Close" : "Cancel"}>
+  return <Flow title="Send a transfer" steps={[{ id: "details", title: "Details" }, { id: "review", title: "Review" }, { id: "result", title: "Result" }]} current={stage} onExit={busy ? undefined : exit} exitLabel={sent ? "Close" : "Cancel"}>
     <fieldset disabled={busy} className="flow-form transaction-fields">
       {stage === 0 && <>
         <p className="flow-intro">Who would you like to send to?</p>
         <div className="segmented" role="group" aria-label="Transfer type"><button type="button" aria-pressed={mode === "single"} className={mode === "single" ? "selected" : ""} onClick={() => setMode("single")}>One recipient</button><button type="button" aria-pressed={mode === "multiple"} className={mode === "multiple" ? "selected" : ""} onClick={() => setMode("multiple")}>Multiple recipients</button></div>
-        <div className="field"><span>From</span><div className="display-field"><span className="mini-avatar"><Wallet2 size={16} /></span><strong>{selected.name}</strong><small>{privateMode ? "••••" : balance === undefined ? "Balance unavailable" : `${formatAmount(net, balance)} available`}</small></div></div>
+        <div className="field"><span>From</span><div className="display-field"><span className="mini-avatar"><Wallet2 size={16} /></span><strong>{selected.name}</strong><small>{privateMode ? "••••" : balance === undefined ? "Balance unavailable" : `${formatAmount(net, balance)} available`}</small></div>{!privateMode && balance !== undefined && <small>{height === undefined ? "Read from the network." : `Read at block ${height.toLocaleString("en")}.`} The network fee is paid on top of what you send, and a transfer sent since is not in this figure.</small>}</div>
         {mode === "single" ? <>
           <div className="field"><label htmlFor="send-recipient">Recipient address</label><div className="input-with-action"><input id="send-recipient" className="mono-input" value={single.recipient} maxLength={200} onChange={event => setSingle(current => ({ ...current, recipient: event.target.value }))} placeholder="Enter an address or choose a contact" autoComplete="off" spellCheck={false} /><button type="button" onClick={() => setShowContacts(!showContacts)} aria-label="Choose from contacts" aria-expanded={showContacts}><BookOpen size={18} /></button></div>
             {showContacts && <div className="contact-picker">{contacts.length ? contacts.map(contact => <button type="button" key={contact.id} onClick={() => { setSingle(current => ({ ...current, recipient: contact.address })); setShowContacts(false); }}><span className="mini-avatar">{contact.name.slice(0, 2).toUpperCase()}</span><span>{contact.name}<small>{privateMode ? "••••••••" : contact.address}</small></span></button>) : <p>No contacts saved yet.</p>}</div>}
@@ -296,6 +332,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         {memoTooLong && <p className="flow-error" role="alert">A memo holds at most {TRANSFER_LIMITS.maxMemoBytes} bytes. Some characters use more than one byte.</p>}
         {locked && keystore === undefined && <p className="flow-note" role="status">Looking for the wallet’s keystore…</p>}
         {keystoreError && <p className="flow-note" role="alert">{keystoreError}</p>}
+        {lockedNotice && askPassword && <p className="flow-note" role="status">The wallet is locked. Your details are kept: enter its password to continue.</p>}
         {askPassword && <label className="field"><span>Password of {selected.name}</span><input ref={passwordField} type="password" autoComplete="off" /><small>Opens the wallet’s key from its keystore, and keeps it open for this session.</small></label>}
         <p className="flow-note">The review shows the network fee and exactly what you sign. Nothing is sent before you confirm.</p>
         <button className="button button-primary" disabled={locked && keystore === undefined} onClick={() => void prepare()}>Review transaction</button>
@@ -325,7 +362,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         <div className="flow-actions">
           <button className="button button-secondary" onClick={() => copy(sent.id, "Transaction id copied")}><Copy size={16} /> Copy id</button>
           {onActivity && <button className="button button-secondary" onClick={onActivity}>View activity <ArrowRight size={16} /></button>}
-          <button className="button button-primary" onClick={onExit}>Done</button>
+          <button className="button button-primary" onClick={exit}>Done</button>
         </div>
         {copied && <p role="status">{copied}</p>}
       </div>}

@@ -43,6 +43,7 @@ import type { PickedNetwork } from "./networks";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
 import { createConnection } from "./connection";
 import { askedOnLock, subscribeOnLock } from "./onLock";
+import { clearSendForm } from "./sendForm";
 import { PqSendFlow } from "./PqSendFlow";
 import { BurnPage } from "./BurnPage";
 import { VotePage } from "./VotePage";
@@ -254,6 +255,8 @@ export default function App() {
   const [deleting, setDeleting] = useState(false);
   const deletingNow = useRef(false);
 
+  // The Send page's half-filled form is kept only while that page stays open (sendForm.ts).
+  useEffect(() => { if (page !== "send") clearSendForm(); }, [page]);
   useEffect(() => {
     const query = window.matchMedia("(max-width: 800px)");
     const resize = () => setCompactWindow(query.matches);
@@ -437,7 +440,8 @@ export default function App() {
   // closed one or a key was open: with no key open, a page or flow that holds no secret stays as it
   // is, without a notice. A transaction submitted before the lock keeps its wait and outcome on
   // screen, and a signed link its record ("keep"): the key is released all the same, and signing
-  // again asks for it. A profile's first wallet creation renders outside the shell. Leaving it
+  // again asks for it. A transaction form that holds no secret ("stay") is not left: the key is
+  // released, the form keeps what was typed and asks for the password to continue. A profile's first wallet creation renders outside the shell. Leaving it
   // unmounts it, which drops the phrase, the word check and any typed password: one opened from a
   // profile's pages returns there, with the reason on the page's offer; a new profile's returns to
   // its welcome step.
@@ -455,7 +459,7 @@ export default function App() {
       const creating = setup?.stage === "create";
       const closing = creating || askedOnLock("close");
       if (!closing && !keysWereOpen) return;
-      if (closing || !askedOnLock("keep")) { setAction(null); setPage("overview"); }
+      if (closing || !(askedOnLock("keep") || askedOnLock("stay"))) { setAction(null); setPage("overview"); }
       setToast(LOCK_NOTICE);
       if (!creating) return;
       const stopped = creationStopped(lockMinutesNow.current);
@@ -675,7 +679,7 @@ export default function App() {
    * then nothing opens and the holder is told.
    */
   function openDeletion<T extends LocalDataAction>(next: T, open: (next: T) => void = setAction) {
-    if (askedOnLock("close") || askedOnLock("keep")) { setToast(DELETION_REFUSED); return; }
+    if (askedOnLock("close") || askedOnLock("keep") || askedOnLock("stay")) { setToast(DELETION_REFUSED); return; }
     open(next);
   }
   /**
@@ -687,7 +691,7 @@ export default function App() {
    * every wallet asked for is deleted, the profile's keystore folder goes too.
    */
   async function deleteWalletsNow(walletIds: readonly string[], all = false): Promise<DeletionOutcome> {
-    if (!activeProfile || deletingNow.current || askedOnLock("close") || askedOnLock("keep")) throw new Error(DELETION_REFUSED);
+    if (!activeProfile || deletingNow.current || askedOnLock("close") || askedOnLock("keep") || askedOnLock("stay")) throw new Error(DELETION_REFUSED);
     const profileId = activeProfile.id;
     if (!stillListed(latestState.current, profileId, walletIds)) throw new Error("The wallet list changed since this screen opened. Nothing was deleted.");
     deletingNow.current = true; setDeleting(true);
@@ -908,7 +912,7 @@ export default function App() {
               : <WalletAssets {...walletProps} />
             : <Assets />, assetsCopy)}
           {page === "activity" && noWallet(walletProps ? <WalletActivity {...walletProps} /> : <ActivityPage />, activityCopy)}
-          {page === "send" && flowNet && <PqSendFlow key={selected?.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />}
+          {page === "send" && flowNet && <PqSendFlow key={selected?.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={data?.wallets.find(wallet => wallet.ref.id === selected?.id)?.balance} height={data?.height} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />}
           {page === "burn" && (operationProps?.canSign
             ? <BurnPage key={selected?.id} {...operationProps} onExit={() => navigate("overview")} />
             : <p>{selected?.kind === "watch" ? "Select a wallet that can sign to burn ROOT." : "Connect to the confirmed network to burn ROOT."}</p>)}

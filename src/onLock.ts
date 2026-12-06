@@ -12,9 +12,15 @@ import { useLayoutEffect, useRef } from "react";
  *   was signed. The lock leaves the screen as it is, so the outcome is never lost; signing again
  *   from there asks for the key, as after any lock.
  *
+ * - "stay": a transaction form that holds no secret in the page (addresses, amounts, a memo) and has
+ *   not signed. The lock releases every key as always but leaves the screen where it is: the flow
+ *   drops whatever the plugin held for it (a review), keeps what the holder typed, and says that the
+ *   wallet is locked and asks for its password to continue. It is still a flow that may hold a
+ *   keystore's text, so a deletion is refused while it is open, as for "close".
+ *
  * A screen that asks nothing holds no secret: with no key open, the lock leaves it as it is.
  */
-export type OnLock = "close" | "keep";
+export type OnLock = "close" | "keep" | "stay";
 
 const asked = new Map<object, OnLock>();
 const listeners = new Set<() => void>();
