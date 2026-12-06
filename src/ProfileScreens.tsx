@@ -121,6 +121,8 @@ export function Onboarding({ theme, banner, onFinish, onBack }: { theme: "light"
   const [backgroundId, setBackgroundId] = useState("roots");
   const [backgroundMotion, setBackgroundMotion] = useState(false);
   const [network, setNetwork] = useState<NetworkSetting | null>(null);
+  // Whether the network was kept without reading its node: the profile then has no pin yet.
+  const [unread, setUnread] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -158,7 +160,7 @@ export function Onboarding({ theme, banner, onFinish, onBack }: { theme: "light"
         {step === 2 && <>
           <h2>Select network.</h2>
           <p className="profile-flow-lead">{pickerLead()}</p>
-          <NetworkPicker initial={network} confirmLabel="Review" onConfirm={picked => { setNetwork({ ...picked }); changeStep(3); }} />
+          <NetworkPicker initial={network} confirmLabel="Review" onConfirm={picked => { setNetwork({ ...picked }); setUnread(false); changeStep(3); }} onOffline={picked => { setNetwork({ ...picked }); setUnread(true); changeStep(3); }} />
           <div className="profile-flow-actions"><button className="button button-ghost" onClick={() => changeStep(1)}><ArrowLeft size={16} /> Back</button></div>
         </>}
         {step === 3 && <>
@@ -166,6 +168,7 @@ export function Onboarding({ theme, banner, onFinish, onBack }: { theme: "light"
           <p className="profile-flow-lead">Check these details, then create your profile.</p>
           <div className="profile-review-identity"><Avatar avatarId={avatarId} name={profileName} className="profile-selected-avatar" /><div><strong>{profileName.trim()}</strong><span>{avatarName(avatarId)} · {backgroundName(backgroundId)}</span></div></div>
           <dl className="profile-flow-review"><div><dt>Profile name</dt><dd>{profileName.trim()}</dd></div><div><dt>Network</dt><dd>{network ? networkLabel(network) : ""}</dd></div></dl>
+          {unread && <p className="profile-flow-note">The node was not reached, so the network is kept as chosen. The wallet pins the node's identity the first time it connects, and says Not connected until then.</p>}
           <p className="profile-flow-note">No keys or funds are created.</p>
           {error && <p className="onboarding-error" role="alert">{error}</p>}
           <div className="profile-flow-actions"><button className="button button-ghost" disabled={busy} onClick={() => changeStep(2)}><ArrowLeft size={16} /> Back</button><button className="button button-primary" disabled={busy || !network} onClick={finish}>{busy ? "Creating…" : "Create profile"} {!busy && <ArrowRight size={16} />}</button></div>
