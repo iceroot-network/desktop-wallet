@@ -5,7 +5,7 @@ import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check,
   ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download, FileKey, Flame,
   Globe2, IdCard, KeyRound, Layers3, LayoutDashboard, Megaphone, Menu, Network as NetworkIcon,
-  PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Search, Server, Settings2, ShieldCheck, Signature, Trash2,
+  PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Search, Server, Settings2, ShieldCheck, Signature, Tag, Trash2,
   Users, Vote, Wallet2, WalletMinimal, X
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -46,6 +46,7 @@ import { askedOnLock, subscribeOnLock } from "./onLock";
 import { PqSendFlow } from "./PqSendFlow";
 import { BurnPage } from "./BurnPage";
 import { VotePage } from "./VotePage";
+import { NamesPage } from "./NamesPage";
 import { walletOperations } from "./walletOperations";
 import { WalletActionFlow } from "./WalletFlows";
 import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
@@ -77,7 +78,7 @@ function viewFor(profile: UserProfile | null, theme: AppState["theme"]): WalletV
 /** A flow opened from a wallet's row in Settings, for that row's own wallet. */
 type RowFlow = { kind: "renameWallet" | "deleteWallet" | "showPhrase"; wallet: WalletReference };
 
-type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "burn" | "receive" | "contacts" | "governance" | "vote" | "settings" | "connection" | "notifications" | "validatorProfile";
+type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "burn" | "names" | "receive" | "contacts" | "governance" | "vote" | "settings" | "connection" | "notifications" | "validatorProfile";
 
 /** Why the inactivity lock ended a wallet creation, after `minutes` without input. */
 function creationStopped(minutes: LockMinutes): string {
@@ -109,6 +110,7 @@ const navSections: { label: string; named?: true; items: NavItem[] }[] = [
     { page: "send", label: "Send", icon: ArrowUpRight, needsKey: true },
     { page: "receive", label: "Receive", icon: ArrowDownLeft, needsKey: true },
     { page: "burn", label: "Burn", icon: Flame, needsKey: true },
+    { page: "names", label: "Names", icon: Tag },
     { page: "contacts", label: "Contacts", icon: Users }
   ] },
   { label: "Governance", items: [
@@ -139,6 +141,7 @@ const titles: Record<Page, { title: string; sub: string }> = {
   activity: { title: "Activity", sub: "Your transactions, in order." },
   send: { title: "Send", sub: "Prepare a transfer and review every detail." },
   burn: { title: "Burn", sub: "Permanently remove ROOT from your wallet." },
+  names: { title: "Names", sub: "Register, claim or transfer this wallet’s name." },
   receive: { title: "Receive", sub: "A place for your next transfer." },
   contacts: { title: "Contacts", sub: "Familiar names for the people you transact with." },
   governance: { title: "Validators", sub: "Follow the validators on the network." },
@@ -900,6 +903,9 @@ export default function App() {
           {page === "burn" && (operations && selected?.kind === "phrase"
             ? <BurnPage key={selected.id} operations={operations} walletName={selected.name} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />
             : <p>{selected?.kind === "watch" ? "Select a wallet that can sign to burn ROOT." : "Connect to the confirmed network to burn ROOT."}</p>)}
+          {page === "names" && (operations && selected
+            ? <NamesPage key={selected.id} operations={operations} walletName={selected.name} canSign={selected.kind === "phrase"} height={data?.height} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />
+            : <p>{selected ? "Connect to the confirmed network to read the wallet’s name." : "Add a wallet to manage names."}</p>)}
           {page === "receive" && (walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} onSetup={openSetup} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
           {page === "governance" && walletProps && <WalletGovernance {...walletProps} selected={selected} />}
