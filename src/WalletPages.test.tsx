@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { WalletActivity, WalletOverview, WalletReceive } from "./WalletPages";
+import { WalletActivity, WalletOverview, WalletReceive, shortAddress } from "./WalletPages";
 import { qrModules, qrPath } from "./QrCode";
 import { addressProblem, formatAmount, historyOf, loadWalletData, safeText } from "./walletData";
 import type { WalletReference } from "./storage";
@@ -185,4 +185,47 @@ test("Receive writes the address in groups of four, its text stays the bare addr
   rerender(<WalletReceive net={net} data={data} selectedWalletId="own" onSelectWallet={() => {}} heldIds={new Set(["own"])} hideBalances />);
   expect(screen.queryByRole("img")).toBeNull();
   expect(address(own)).toBeNull();
+});
+
+test("a collapsed transfer row shows the amount in ROOT and the other party, short, with the whole address kept in its title", async () => {
+  const { net } = await recordedNetwork();
+  const [address] = recordedHistories();
+  const wallet: WalletReference = { id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" };
+  const data = await loadWalletData(net, [wallet]);
+  const { records } = await historyOf(net, address);
+  const { container } = render(<WalletActivity net={net} data={data} selectedWalletId="wallet" onSelectWallet={() => {}} />);
+  await screen.findAllByText(/confirmed in block \d+/);
+  const rows = [...container.querySelectorAll("details.tx-detail")];
+  expect(rows.length).toBe(records.length);
+  let checked = 0;
+  records.forEach((record, index) => {
+    if (record.details.kind !== "transfer" || record.details.recipients.length === 0) return;
+    const summary = rows[index]!.querySelector("summary")!;
+    const direction = record.direction;
+    const counted = direction === "received" ? record.details.recipients.filter(recipient => recipient.address === address) : record.details.recipients;
+    expect(summary.querySelector(".tx-amount")?.textContent).toBe(formatAmount(net, counted.reduce((sum, recipient) => sum + recipient.amount, 0n)));
+    expect(summary.querySelector(".tx-amount")?.textContent).toMatch(/ ROOT$/);
+    const party = summary.querySelector(".tx-party");
+    if (direction === "to-self") expect(party).toBeNull();
+    else {
+      const full = direction === "received" ? record.sender : record.details.recipients[0]!.address;
+      expect(party?.getAttribute("title")).toBe(safeText(full));
+      expect(party?.textContent).toContain(shortAddress(safeText(full)));
+      expect(party?.textContent).toMatch(direction === "received" ? /^from / : /^to /);
+    }
+    checked += 1;
+  });
+  expect(checked).toBeGreaterThan(0);
+});
+
+test("privacy mode leaves the amount out of a collapsed row", async () => {
+  const { net } = await recordedNetwork();
+  const [address] = recordedHistories();
+  const wallet: WalletReference = { id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" };
+  const data = await loadWalletData(net, [wallet]);
+  const { container } = render(<WalletActivity net={net} data={data} selectedWalletId="wallet" onSelectWallet={() => {}} hideBalances />);
+  await screen.findAllByText(/confirmed in block \d+/);
+  const amounts = [...container.querySelectorAll("summary .tx-amount")].map(element => element.textContent);
+  expect(amounts.length).toBeGreaterThan(0);
+  for (const amount of amounts) expect(amount).toBe("••••");
 });

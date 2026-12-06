@@ -161,6 +161,34 @@ function recordKind(record: TxRecord): string {
   return named ? safeText(named.toLowerCase().replaceAll("_", " ")) : record.details.kind;
 }
 
+/** An address shortened for a collapsed row: its start and its end. The whole address is in the row's details. */
+export function shortAddress(address: string): string {
+  return address.length > 24 ? `${address.slice(0, 10)}…${address.slice(-6)}` : address;
+}
+
+/**
+ * What a collapsed history row says besides its kind and direction: the amount in ROOT and the other party. A transfer
+ * you sent shows what all its recipients got and the first recipient; one you received shows what reached this wallet
+ * and the sender; a burn shows the amount. Other records show nothing more. Privacy mode leaves the amount out.
+ */
+function summaryOf(record: TxRecord, own: string | undefined, net: Network, concealed: boolean): { key: string; element: ReactNode }[] {
+  const parts: { key: string; element: ReactNode }[] = [];
+  const amount = (units: bigint) => <strong className="tx-amount">{concealed ? hidden : formatAmount(net, units)}</strong>;
+  const { details } = record;
+  if (details.kind === "burn") parts.push({ key: "amount", element: amount(BigInt(details.amount)) });
+  if (details.kind !== "transfer" || details.recipients.length === 0) return parts;
+  const direction = record.direction ?? "other";
+  const counted = direction === "received" ? details.recipients.filter(recipient => recipient.address === own) : details.recipients;
+  parts.push({ key: "amount", element: amount(counted.reduce((sum, recipient) => sum + BigInt(recipient.amount), 0n)) });
+  if (direction === "received") parts.push({ key: "party", element: <span className="tx-party" title={safeText(record.sender)}>from {shortAddress(safeText(record.sender))}</span> });
+  else if (direction !== "to-self") {
+    const first = safeText(details.recipients[0]!.address);
+    const more = details.recipients.length - 1;
+    parts.push({ key: "party", element: <span className="tx-party" title={first}>to {shortAddress(first)}{more > 0 ? ` and ${more} more` : ""}</span> });
+  }
+  return parts;
+}
+
 const DIRECTION: Record<string, string> = { sent: "Sent", received: "Received", "to-self": "To yourself", other: "Other" };
 
 /**
@@ -188,7 +216,7 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
     {!error && !records && wallet && <p role="status">Reading the history…</p>}
     {records?.length === 0 && <p>No transactions {page === 1 ? "yet" : "on this page"}.</p>}
     {shown?.map(record => <details className="tx-detail" key={record.id}>
-      <summary>{recordKind(record)} · {DIRECTION[record.direction ?? "other"]} · {record.block ? `confirmed in block ${record.block.height} · ${recordFinality(record) === null ? notFinalText(props.net) : recordFinality(record) ? "Final." : "Not final yet."}` : "pending"}</summary>
+      <summary>{recordKind(record)} · {DIRECTION[record.direction ?? "other"]}{summaryOf(record, wallet?.ref.address, props.net, props.hideBalances === true).map(part => <Fragment key={part.key}> · {part.element}</Fragment>)} · {record.block ? `confirmed in block ${record.block.height} · ${recordFinality(record) === null ? notFinalText(props.net) : recordFinality(record) ? "Final." : "Not final yet."}` : "pending"}</summary>
       <dl className="tx-facts">
         <div><dt>Transaction</dt><dd><code>{safeText(record.id)}</code></dd></div>
         <div><dt>Sender</dt><dd><code>{safeText(record.sender)}</code></dd></div>

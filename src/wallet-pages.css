@@ -47,3 +47,8 @@
 .receive-address { display: flex; flex-wrap: wrap; gap: 4px 10px; max-width: 100%; margin-bottom: 8px; font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
 .receive-address > span:first-child { color: var(--muted); }
 .qr-code { flex: none; width: 176px; height: 176px; border-radius: 12px; border: 1px solid var(--border); }
+
+/* A collapsed history row: kind, direction, the amount, the other party and where the transaction stands. */
+.tx-detail > summary { cursor: pointer; line-height: 1.6; overflow-wrap: anywhere; }
+.tx-detail .tx-amount { font-weight: 600; font-variant-numeric: tabular-nums; }
+.tx-detail .tx-party { color: var(--muted); font-family: var(--mono); font-size: .92em; }
