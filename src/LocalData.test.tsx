@@ -335,12 +335,12 @@ test("the auto-lock period passing while a keystore removal waits leaves the del
 });
 
 /** A flow beside the app that asks the inactivity lock to keep or close its screen (onLock.ts). */
-function Asking({ ask }: { ask: "keep" | "close" | null }) {
+function Asking({ ask }: { ask: "keep" | "close" | "stay" | null }) {
   useOnLock(ask);
   return null;
 }
 
-test.each(["keep", "close"] as const)("a deletion is refused while a flow asks the lock to %s its screen, when it opens and when it starts", async ask => {
+test.each(["keep", "close", "stay"] as const)("a deletion is refused while a flow asks the lock to %s its screen, when it opens and when it starts", async ask => {
   mocks.open.mockReturnValue(new Promise(() => {}));
   const { rerender } = render(<><App /><Asking ask={ask} /></>);
   await showWalletPage("Watched");
