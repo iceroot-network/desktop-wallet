@@ -185,8 +185,8 @@ jobs:
           set -euo pipefail
           app="src-tauri/target/universal-apple-darwin/release/bundle/macos/IceRoot Wallet.app"
           codesign --verify --deep --strict "$app"
-          codesign -dv "$app" 2>&1 | grep -q 'Authority=Developer ID Application:'
-          codesign -dv "$app" 2>&1 | grep -Eq 'flags=0x[0-9a-f]+\([^)]*runtime'
+          codesign -dvv "$app" 2>&1 | grep -q 'Authority=Developer ID Application:'
+          codesign -dvv "$app" 2>&1 | grep -Eq 'flags=0x[0-9a-f]+\([^)]*runtime'
           xcrun stapler validate "$app"
           spctl --assess --type execute "$app"
       - name: Collect the disk image with its checksums and verification report
@@ -253,11 +253,31 @@ jobs:
         run: npm run tauri -- build --ci --no-bundle
       - name: Configure hardware-backed Windows signing
         env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
           AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
           AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
         shell: pwsh
         run: |
+          $libDir = Join-Path $env:USERPROFILE '.artifact-signing-cli\lib'
+          $dlib = Join-Path $libDir 'bin\x64\Azure.CodeSigning.Dlib.dll'
+          if (-not (Test-Path $dlib)) {
+            New-Item -ItemType Directory -Force $libDir | Out-Null
+            $pkg = Join-Path $env:RUNNER_TEMP 'Microsoft.ArtifactSigning.Client.1.0.128.zip'
+            Invoke-WebRequest -Uri 'https://api.nuget.org/v3-flatcontainer/microsoft.artifactsigning.client/1.0.128/microsoft.artifactsigning.client.1.0.128.nupkg' -OutFile $pkg
+            Expand-Archive -Path $pkg -DestinationPath $libDir -Force
+            Remove-Item $pkg -Force
+          }
+          $probe = Join-Path $env:RUNNER_TEMP 'iceroot-sign-probe.exe'
+          Copy-Item src-tauri/target/release/iceroot-wallet.exe $probe -Force
+          try {
+            & artifact-signing-cli -e $env:AZURE_SIGNING_ENDPOINT -a $env:AZURE_SIGNING_ACCOUNT -c $env:AZURE_SIGNING_PROFILE -d 'IceRoot Wallet' $probe
+            if ($LASTEXITCODE -ne 0) { throw "artifact-signing-cli exited with $LASTEXITCODE" }
+          } finally {
+            Remove-Item $probe -Force -ErrorAction SilentlyContinue
+          }
           $command = @{cmd = 'artifact-signing-cli'; args = @('-e', $env:AZURE_SIGNING_ENDPOINT, '-a', $env:AZURE_SIGNING_ACCOUNT, '-c', $env:AZURE_SIGNING_PROFILE, '-d', 'IceRoot Wallet', '%1')}
           @{bundle = @{windows = @{signCommand = $command}}} | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 .github/scripts/windows-signing.json
       - name: Bundle signed Windows installers
