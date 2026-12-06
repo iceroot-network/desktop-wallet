@@ -21,6 +21,12 @@ import type { NodeBase } from "./networks";
 export const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
 /** How long one request may take. */
 export const REQUEST_TIMEOUT_MS = 15_000;
+/**
+ * How long a failed request had waited when it counts as "did not answer in time": the app's own limit is
+ * `NODE_REQUEST_SECONDS` (12) in src-tauri/src/lib.rs, which reports a timeout as a plain failure, so the page tells
+ * the two apart by the wait. A failure that came sooner is a node that could not be reached.
+ */
+export const TIMED_OUT_AFTER_MS = 11_000;
 
 export type ChainErrorCode =
   /** The node did not answer, or answered with something that is not an API answer. */
@@ -29,6 +35,8 @@ export type ChainErrorCode =
   | "bad-answer"
   /** The node answered with an error; `details.nodeCode` is its code. */
   | "refused"
+  /** The node limits requests (HTTP 429); `details.retryAfterSeconds` is the wait it asked for, when it gave one. */
+  | "rate-limited"
   /** The node serves another chain than the one pinned. */
   | "wrong-chain";
 
@@ -52,17 +60,42 @@ export type Post = (base: NodeBase, route: string, body: unknown) => Promise<unk
 
 type NodeAnswer = { status: number; headers: [string, string][]; body: number[] };
 
+/** The sentences of a node that could not be reached and of one that did not answer in time. */
+export const UNREACHABLE_TEXT = "The wallet could not reach the node. Try again in a moment.";
+export const TIMED_OUT_TEXT = "The node did not answer in time. Try again in a moment.";
+
+/** The error of a request that failed before an answer: the node was not reached, or it did not answer in time. */
+export function noAnswer(error: unknown, waitedMs: number): ChainError {
+  const named = typeof error === "object" && error !== null && "name" in error ? String((error as { name: unknown }).name) : "";
+  const timedOut = named === "TimeoutError" || named === "AbortError" || waitedMs >= TIMED_OUT_AFTER_MS || /timed out|timeout/i.test(String(error instanceof Error ? error.message : error));
+  return new ChainError("unavailable", timedOut ? TIMED_OUT_TEXT : UNREACHABLE_TEXT, { reason: timedOut ? "timeout" : "unreachable" });
+}
+
+/** The wait of a `Retry-After` header given as a whole number of seconds; a date, a fraction or anything else gives none. */
+export function retryAfterSeconds(value: string | null | undefined): number | undefined {
+  const text = value?.trim() ?? "";
+  if (!/^[0-9]{1,9}$/.test(text)) return undefined;
+  const seconds = Number(text);
+  return seconds > 0 ? seconds : undefined;
+}
+
 /** The transport: `node_request` inside Tauri, `fetch` elsewhere. */
 export const nodePost: Post = async (base, route, body) => {
   const text = JSON.stringify(body);
   let status: number;
   let answer: string;
+  let retryAfter: string | null | undefined;
+  const started = Date.now();
+  // Set once the node answered: a failure after that is the answer's, not a node that was not reached.
+  let answered = false;
   try {
     if (isTauri()) {
       const reply = await invoke<NodeAnswer>("node_request", {
         request: { base, method: "POST", target: route, headers: [["accept", "application/json"], ["content-type", "application/json"]], body: text },
       });
       status = reply.status;
+      answered = true;
+      retryAfter = reply.headers.find(([name]) => name.toLowerCase() === "retry-after")?.[1];
       if (reply.body.length > MAX_ANSWER_BYTES) throw new Error("answer too large");
       answer = new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(reply.body));
     } else {
@@ -74,12 +107,19 @@ export const nodePost: Post = async (base, route, body) => {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
       status = reply.status;
+      answered = true;
+      retryAfter = reply.headers.get("retry-after");
       const bytes = new Uint8Array(await reply.arrayBuffer());
       if (bytes.length > MAX_ANSWER_BYTES) throw new Error("answer too large");
       answer = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     }
-  } catch {
-    throw new ChainError("unavailable", "The network is unavailable. Try again in a moment.");
+  } catch (error) {
+    throw answered ? new ChainError("unavailable", "The network is unavailable. Try again in a moment.") : noAnswer(error, Date.now() - started);
+  }
+  // A node that limits requests says so with a status, whatever its body is (a front door may answer in HTML).
+  if (status === 429) {
+    const seconds = retryAfterSeconds(retryAfter);
+    throw new ChainError("rate-limited", "The node is limiting requests. Try again later.", { status, ...(seconds === undefined ? {} : { retryAfterSeconds: seconds }) });
   }
   let decoded: unknown;
   try {

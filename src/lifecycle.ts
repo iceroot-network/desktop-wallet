@@ -24,7 +24,7 @@
 import type { Network } from "./chainTypes";
 import { isIceRootError } from "./iceRootErrors";
 import { anyOpen, lockAll } from "./keys";
-import { errorText, isNetworkChanged, openNetwork, type NetworkSetting } from "./network";
+import { errorText, isNetworkChanged, openNetwork, retryAfterOf, type NetworkSetting } from "./network";
 import { loadWalletData, type WalletData, type WalletRef } from "./walletData";
 
 /**
@@ -59,8 +59,8 @@ export function retriesConnect(error: unknown): boolean {
  */
 export function reconnectDelay(failures: number, error: unknown): number {
   const backoff = Math.min(RECONNECT_MAX_MS, RECONNECT_FIRST_MS * 2 ** Math.max(0, failures - 1));
-  const asked = isIceRootError(error) && error.code === "RateLimited" ? error.details["retryAfterSeconds"] : undefined;
-  return typeof asked === "number" && Number.isInteger(asked) && asked > 0 && asked <= 60 ? Math.max(backoff, asked * 1000) : backoff;
+  const asked = retryAfterOf(error);
+  return asked === undefined ? backoff : Math.max(backoff, asked * 1000);
 }
 
 /**

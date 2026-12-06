@@ -1,0 +1,102 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { Network } from "./chainTypes";
+import App from "./App";
+import { APP_VERSION } from "./appVersion";
+import { NodeUnavailable } from "./test/chainErrors";
+import { markReminded } from "./NoWallet";
+import { TEST_ROOT_URL, isTestNetwork } from "./testRoot";
+import { recordedAddresses, recordedNetwork } from "./test/replay";
+import type { WalletView } from "./walletData";
+import { ZeroBalanceNote } from "./WalletPages";
+
+const mocks = vi.hoisted(() => ({ open: vi.fn(), load: vi.fn(), save: vi.fn() }));
+vi.mock("./network", async original => ({ ...await original<typeof import("./network")>(), openNetwork: mocks.open }));
+vi.mock("./storage", async original => ({ ...await original<typeof import("./storage")>(), loadAppState: mocks.load, saveAppState: mocks.save }));
+
+let net: Network;
+beforeEach(async () => {
+  markReminded();
+  ({ net } = await recordedNetwork());
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  const [address] = recordedAddresses();
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: { kind: "custom", relay: "http://127.0.0.1:27669/api" }, currency: "EUR", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" }], contacts: [] }] });
+  mocks.save.mockResolvedValue(undefined);
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+});
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+
+async function openProfile() {
+  render(<App />);
+  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+}
+
+test("Settings offers no display currency, keeps the stored one, and shows the version", async () => {
+  await openProfile();
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  await screen.findByRole("heading", { name: "Display & privacy" });
+  expect(screen.queryByText("Display currency")).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Display currency" })).toBeNull();
+  expect(screen.getByRole("heading", { name: "About" })).toBeTruthy();
+  expect(screen.getByText(`Version ${APP_VERSION}`)).toBeTruthy();
+  // The field stays in the saved profile: a save from this page writes it as it was.
+  fireEvent.click(screen.getByRole("switch", { name: "Privacy mode" }));
+  await vi.waitFor(() => expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ userProfiles: [expect.objectContaining({ currency: "EUR", hideBalances: true })] })));
+});
+
+test("with no connection the overview shows no dash and no currency in place of a balance", async () => {
+  mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
+  await openProfile();
+  await screen.findByText("Network connection unavailable");
+  expect(document.querySelector(".portfolio-copy h2")).toBeNull();
+  expect(document.querySelector(".portfolio-copy")!.textContent).not.toMatch(/USD|EUR/);
+});
+
+test("the assets page says that creating assets is not in this version", async () => {
+  await openProfile();
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  fireEvent.click(screen.getByRole("button", { name: "Assets" }));
+  expect((await screen.findAllByText("Creating assets is not in this version.")).length).toBeGreaterThan(0);
+});
+
+const wallet = (balance: bigint) => ({ balance } as unknown as WalletView);
+const chain = (name: string): Network => ({ ...net, chain: { ...net.chain, name } });
+
+test("the zero-balance line shows on a test network for an empty wallet only, and gives no address until one is set", () => {
+  expect(TEST_ROOT_URL).toBeNull();
+  const { container, rerender } = render(<ZeroBalanceNote net={chain("devnet")} wallet={wallet(0n)} />);
+  expect(container.textContent).toBe("This wallet holds no test ROOT yet.");
+  expect(container.querySelector("code")).toBeNull();
+  rerender(<ZeroBalanceNote net={chain("testnet")} wallet={wallet(0n)} />);
+  expect(container.textContent).toBe("This wallet holds no test ROOT yet.");
+  rerender(<ZeroBalanceNote net={chain("devnet")} wallet={wallet(1n)} />);
+  expect(container.textContent).toBe("");
+  rerender(<ZeroBalanceNote net={chain("mainnet")} wallet={wallet(0n)} />);
+  expect(container.textContent).toBe("");
+  rerender(<ZeroBalanceNote net={chain("devnet")} wallet={wallet(0n)} hidden />);
+  expect(container.textContent).toBe("");
+  rerender(<ZeroBalanceNote net={chain("devnet")} wallet={undefined} />);
+  expect(container.textContent).toBe("");
+  expect(isTestNetwork("devnet-3")).toBe(true);
+  expect(isTestNetwork(undefined)).toBe(false);
+});
+
+test("once the address is set, the zero-balance line names it", () => {
+  const { container } = render(<ZeroBalanceNote net={chain("testnet")} wallet={wallet(0n)} url="https://iceroot.example/test-root" />);
+  expect(container.textContent).toBe("This wallet holds no test ROOT yet. How to get some is explained at https://iceroot.example/test-root.");
+  expect(container.querySelector("code")!.textContent).toBe("https://iceroot.example/test-root");
+});
+
+test("an empty wallet on the connected devnet shows the line on the assets page", async () => {
+  // An address the chain has never seen: no balance.
+  const [, unseen] = recordedAddresses();
+  const saved = await mocks.load();
+  mocks.load.mockResolvedValue({ ...saved, userProfiles: [{ ...saved.userProfiles[0], wallets: [{ ...saved.userProfiles[0].wallets[0], address: unseen }] }] });
+  await openProfile();
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  fireEvent.click(screen.getByRole("button", { name: "Assets" }));
+  await screen.findAllByText("Creating assets is not in this version.");
+  expect(screen.getAllByText(/This wallet holds no test ROOT yet\./).length).toBeGreaterThan(0);
+});

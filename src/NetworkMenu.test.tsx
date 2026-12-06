@@ -12,7 +12,8 @@ test("the network is labelled by its configured name once connected, else by the
   expect(networkLabel(custom, "devnet")).toBe("Devnet");
   expect(networkLabel(custom)).toBe("Custom network");
   expect(networkLabel({ kind: "testnet", relay: "https://api-testnet.iceroot.com/api" })).toBe("Testnet");
-  expect(networkLabel(null)).toBe("Devnet");
+  // No profile open: no network is named, and none is guessed.
+  expect(networkLabel(null)).toBe("Network");
 });
 
 test("the Devnet preset is stored as a custom network and still reads Devnet before the node answers", () => {

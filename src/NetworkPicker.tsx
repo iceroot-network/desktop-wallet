@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ArrowRight } from "lucide-react";
-import { errorText } from "./network";
+import { errorText, isNodeFailure } from "./network";
 import { nodePost, type Post } from "./heartwood";
 import { lookAtNode, type NodeLook } from "./heartwoodNetwork";
 import { DEFAULT_DEVNET_RELAY_PORT, PRESET_ENDPOINTS, checkEndpoint, connectionNotes, customNetwork, devnetNetwork, indexerOf, isDevnetSetting, networkChoices, testnetNetwork, type PickedNetwork } from "./networks";
@@ -32,11 +32,17 @@ export function NodeSummary({ look }: { look: NodeLook }) {
  * chain id and the current height; a Custom network is confirmed once, here. Nothing is saved by
  * this component: `onConfirm` hands the choice to the caller, which stores it and pins the chain on
  * first connection.
+ *
+ * When the node could not be read (not reached, no answer in time, rate limiting) the choice stays and
+ * the button reads Try again. With `onOffline`, a second button, Continue without a connection, hands the
+ * choice on as it is, unread: the profile keeps it without a pin, and the wallet pins the node's identity
+ * the first time it reaches it (lifecycle.ts, `connectProfile`).
  */
-export function NetworkPicker({ initial, confirmLabel, onConfirm, post = nodePost }: {
+export function NetworkPicker({ initial, confirmLabel, onConfirm, onOffline, post = nodePost }: {
   initial?: { readonly kind: string; readonly relay: string; readonly indexer?: string } | null;
   confirmLabel: string;
   onConfirm: (picked: PickedNetwork, look: NodeLook | null) => void | Promise<void>;
+  onOffline?: (picked: PickedNetwork) => void;
   post?: Post;
 }) {
   const choices = networkChoices(PRESET_ENDPOINTS);
@@ -50,6 +56,8 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, post = nodePos
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [seen, setSeen] = useState<{ picked: PickedNetwork; look: NodeLook } | null>(null);
+  // The choice whose node could not be read, kept for Try again and Continue without a connection.
+  const [unread, setUnread] = useState<PickedNetwork | null>(null);
 
   function pick(): PickedNetwork {
     if (choice === "custom") return customNetwork(relayText, indexerText);
@@ -58,15 +66,20 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, post = nodePos
     return preset;
   }
   function edited(setter: (value: string) => void) {
-    return (value: string) => { setter(value); setSeen(null); setError(""); };
+    return (value: string) => { setter(value); setSeen(null); setUnread(null); setError(""); };
   }
   async function check() {
     if (busy) return;
-    setBusy(true); setError(""); setSeen(null);
+    setBusy(true); setError(""); setSeen(null); setUnread(null);
     try {
       const picked = pick();
-      const { look } = await lookAtNode({ relay: picked.relay, ...(picked.indexer ? { indexer: picked.indexer } : {}) }, post);
-      setSeen({ picked, look });
+      try {
+        const { look } = await lookAtNode({ relay: picked.relay, ...(picked.indexer ? { indexer: picked.indexer } : {}) }, post);
+        setSeen({ picked, look });
+      } catch (reason) {
+        if (isNodeFailure(reason)) setUnread(picked);
+        throw reason;
+      }
     } catch (reason) {
       setError(errorText(reason, "Could not read the node"));
     } finally { setBusy(false); }
@@ -83,7 +96,7 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, post = nodePos
 
   return <div className="network-picker">
     <div className="network-picker-choices" role="radiogroup" aria-label="Select network">
-      {choices.map(option => <button key={option.id} type="button" role="radio" aria-checked={option.id === choice} disabled={busy || !option.available} onClick={() => { if (option.id !== "mainnet") { setChoice(option.id); setSeen(null); setError(""); } }}>
+      {choices.map(option => <button key={option.id} type="button" role="radio" aria-checked={option.id === choice} disabled={busy || !option.available} onClick={() => { if (option.id !== "mainnet") { setChoice(option.id); setSeen(null); setUnread(null); setError(""); } }}>
         <strong>{option.name}</strong><small>{option.detail}</small>
       </button>)}
     </div>
@@ -99,7 +112,10 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, post = nodePos
       <p className="profile-flow-note">The chain id and genesis hash are pinned on first connection{indexerShown ? ` (indexer ${indexerShown.replace(/^https?:\/\//, "").replace(/\/api$/, "")})` : ""}. A node that later answers for another chain is refused.</p>
     </>}
     <div className="profile-flow-actions">
-      {!seen && <button className="button button-primary" type="button" onClick={check} disabled={busy}>{busy ? "Checking…" : "Check connection"}</button>}
+      {!seen && <>
+        {unread && onOffline && !busy && <button className="button button-ghost" type="button" onClick={() => onOffline(unread)}>Continue without a connection</button>}
+        <button className="button button-primary" type="button" onClick={check} disabled={busy}>{busy ? "Checking…" : unread ? "Try again" : "Check connection"}</button>
+      </>}
       {seen && <>
         <button className="button button-ghost" type="button" onClick={() => setSeen(null)} disabled={busy}>Change</button>
         <button className="button button-primary" type="button" onClick={confirm} disabled={busy || seen.look.indexerProblem !== null}>{confirmLabel} <ArrowRight size={16} /></button>

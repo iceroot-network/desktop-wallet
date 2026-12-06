@@ -5,6 +5,7 @@ import { Onboarding } from "./ProfileScreens";
 
 const CONSENT = "By continuing, you agree to IceRoot's Terms of Use and Privacy Notice.";
 const DOCUMENTS = ["Terms of Use", "Privacy Notice"];
+const PAGES = ["https://iceroot.com/terms", "https://iceroot.com/privacy"];
 const FIRST_STEP = "What should we call you?";
 
 beforeEach(() => { vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })); });
@@ -59,18 +60,56 @@ test("each document is a button that opens a dialog, with no address", () => {
   }
 });
 
-test("each button opens a modal dialog named after its words, holding only its title and I agree", () => {
+test("each button opens a modal dialog named after its words, with a summary, the address of the full text and I agree", () => {
   renderFirstStep();
   for (const [index, button] of consentButtons().entries()) {
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(button);
     const dialog = screen.getByRole("dialog", { name: DOCUMENTS[index] });
     expect(dialog.getAttribute("aria-modal")).toBe("true");
-    expect(dialog.textContent).toBe(`${DOCUMENTS[index]}I agree`);
-    expect(within(dialog).getAllByRole("button").map(item => item.textContent)).toEqual(["I agree"]);
+    // Not empty: sentences of the published page, then where the full text is.
+    const sentences = within(dialog).getAllByRole("listitem");
+    expect(sentences.length).toBeGreaterThan(2);
+    for (const sentence of sentences) expect(sentence.textContent!.trim().length).toBeGreaterThan(30);
+    expect(within(dialog).getByText(PAGES[index])).toBeTruthy();
+    expect(within(dialog).getAllByRole("button").map(item => item.textContent)).toEqual(["Copy address", "I agree"]);
     expect(declared(dialog, "max-width")).toContain("520px");
     fireEvent.click(within(dialog).getByRole("button", { name: "I agree" }));
   }
+});
+
+test("the Terms of Use summary says the keys stay with the holder, and the Privacy Notice what stays on the device and what leaves it", () => {
+  renderFirstStep();
+  const [terms, privacy] = consentButtons();
+  fireEvent.click(terms);
+  let dialog = screen.getByRole("dialog", { name: "Terms of Use" });
+  expect(dialog.textContent).toContain("You control your own keys. We never hold your keys or funds.");
+  expect(dialog.textContent).toContain("We cannot recover a lost recovery phrase or password.");
+  fireEvent.click(within(dialog).getByRole("button", { name: "I agree" }));
+  fireEvent.click(privacy);
+  dialog = screen.getByRole("dialog", { name: "Privacy Notice" });
+  // What stays on the device.
+  expect(dialog.textContent).toContain("never sends your private keys, recovery phrase or password off the device");
+  expect(dialog.textContent).toContain("Settings and wallet records are stored locally.");
+  // What leaves it: the node requests.
+  expect(dialog.textContent).toContain("connect to a network endpoint");
+  expect(dialog.textContent).toContain("any signed transactions you submit");
+});
+
+test("Copy address puts the page's address on the clipboard and says so", async () => {
+  const writeText = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  renderFirstStep();
+  const [terms, privacy] = consentButtons();
+  fireEvent.click(terms);
+  fireEvent.click(screen.getByRole("button", { name: "Copy address" }));
+  await screen.findByText("Address copied");
+  expect(writeText).toHaveBeenLastCalledWith("https://iceroot.com/terms");
+  fireEvent.click(screen.getByRole("button", { name: "I agree" }));
+  fireEvent.click(privacy);
+  fireEvent.click(screen.getByRole("button", { name: "Copy address" }));
+  await screen.findByText("Address copied");
+  expect(writeText).toHaveBeenLastCalledWith("https://iceroot.com/privacy");
 });
 
 test("opening and closing a document neither submits the form nor changes the step, and the typed name stays", () => {
@@ -120,8 +159,11 @@ test("I agree and Escape close a document, and focus returns to its button", () 
   expect(privacy.closest("[inert]")).toBeNull();
 });
 
-test("the first step holds no link to another site", () => {
+test("the first step holds no link to another site, and an open dialog holds none either", () => {
   const { container } = renderFirstStep();
+  fireEvent.click(consentButtons()[1]);
+  expect(document.body.querySelectorAll("a")).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "I agree" }));
   expect(screen.queryAllByRole("link")).toEqual([]);
   expect(container.querySelectorAll("a")).toHaveLength(0);
 });

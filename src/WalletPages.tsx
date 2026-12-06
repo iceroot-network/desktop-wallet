@@ -5,6 +5,7 @@ import { errorText } from "./network";
 import { accountDetails, heartwoodOf, recordFinality } from "./heartwoodNetwork";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { QrCode } from "./QrCode";
+import { TEST_ROOT_URL, isTestNetwork } from "./testRoot";
 import { formatAmount, historyOf, safeText, type WalletData, type WalletView } from "./walletData";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
 import "./wallet-pages.css";
@@ -99,11 +100,23 @@ function PortfolioAmount({ amount, symbol }: { amount: string; symbol: string })
   return <><span className="portfolio-number" style={{ "--chars": number.length } as CSSProperties}>{number}</span>{" "}<span>{symbol}</span></>;
 }
 
+/**
+ * On a test network, the line under a wallet that holds nothing: it has no test ROOT yet, and where to read how to
+ * get some, when that address is set (`TEST_ROOT_URL`). `url` is for tests. Never in privacy mode, and never on a
+ * network whose tokens have value.
+ */
+export function ZeroBalanceNote({ net, wallet, hidden: concealed = false, url = TEST_ROOT_URL }: { net: Network; wallet: WalletView | undefined; hidden?: boolean; url?: string | null }) {
+  if (!wallet || concealed || wallet.balance !== 0n || !isTestNetwork(net.chain.name)) return null;
+  return <p className="settings-copy zero-balance-note" role="note">This wallet holds no test {net.token.symbol} yet.{url !== null && <> How to get some is explained at <code>{url}</code>.</>}</p>;
+}
+
 export function WalletAssets(props: WalletPageProps) {
   const wallet = walletFor(props);
   // Today's devnet has one asset, ROOT; other assets arrive with the "assets" capability.
   return <section className="panel"><div className="panel-head"><h2>Assets</h2><WalletSelect {...props} /></div><div className="asset-row"><strong>{props.net.token.symbol}</strong><span>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</span></div>
-    <AccountFacts wallet={wallet} hidden={props.hideBalances === true} /></section>;
+    <ZeroBalanceNote net={props.net} wallet={wallet} hidden={props.hideBalances === true} />
+    <AccountFacts wallet={wallet} hidden={props.hideBalances === true} />
+    <p className="settings-copy">Creating assets is not in this version.</p></section>;
 }
 
 /** What the current API reports about an account besides its balance: nonces and how it is authenticated. */

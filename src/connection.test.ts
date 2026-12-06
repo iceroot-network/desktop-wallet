@@ -58,8 +58,8 @@ test("reads a node serving another chain as untrusted, and ignores answers while
   store.connecting(RELAY, NETHASH);
   store.answered(99n);
   expect(store.getSnapshot()).toMatchObject({ state: "connecting", blockHeight: null });
-  store.failed("untrusted-rpc", "The devnet was reset: it now has another identity.");
-  expect(store.getSnapshot()).toMatchObject({ state: "untrusted-rpc", nethash: NETHASH, lastError: { text: "The devnet was reset: it now has another identity." } });
+  store.failed("untrusted-rpc", "The network was reset: it now has another identity.");
+  expect(store.getSnapshot()).toMatchObject({ state: "untrusted-rpc", nethash: NETHASH, lastError: { text: "The network was reset: it now has another identity." } });
   store.closed();
 });
 

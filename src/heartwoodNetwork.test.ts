@@ -72,7 +72,7 @@ test("a pinned genesis hash that the node does not serve is the reset the holder
   const error = await openHeartwood({ ...setting, chainId: "27668", nethash: pinned }, replay().post).catch((reason: unknown) => reason);
   expect(isNetworkChanged(error)).toBe(true);
   expect(changedIdentity(error)).toEqual({ pinned, served: RECORDED.configuration.genesis_hash });
-  expect(errorText(error, "Could not connect")).toBe("The devnet was reset: it now has another identity.");
+  expect(errorText(error, "Could not connect")).toBe("The network was reset: it now has another identity.");
 });
 
 test("a pinned profile reconnects to the same chain", async () => {

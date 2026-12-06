@@ -343,7 +343,7 @@ test("after a failed poll, uses the next answer only from a node that still serv
   report!(blockEvent());
   await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
   const [message, refusal] = onError.mock.calls[1];
-  expect(message).toBe("The devnet was reset: it now has another identity.");
+  expect(message).toBe("The network was reset: it now has another identity.");
   expect(changedIdentity(refusal)).toEqual({ pinned: followed.chain.nethash, served });
   expect(onData).toHaveBeenCalledTimes(2);
 
@@ -375,7 +375,7 @@ test("after a failed read, with no failed poll, uses the next answer only from a
   report!(blockEvent());
   await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
   const [message, refusal] = onError.mock.calls[1];
-  expect(message).toBe("The devnet was reset: it now has another identity.");
+  expect(message).toBe("The network was reset: it now has another identity.");
   expect(changedIdentity(refusal)).toEqual({ pinned: followed.chain.nethash, served });
   expect(onData).toHaveBeenCalledTimes(1);
   stop();
@@ -474,7 +474,7 @@ test("after a failed poll, refuses a devnet reset at a lower height without wait
   await vi.advanceTimersByTimeAsync(2_000);
   await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
   const [message, refusal] = onError.mock.calls[1];
-  expect(message).toBe("The devnet was reset: it now has another identity.");
+  expect(message).toBe("The network was reset: it now has another identity.");
   expect(changedIdentity(refusal)).toEqual({ pinned: followed.chain.nethash, served });
   expect(onData).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(60_000);
@@ -534,7 +534,7 @@ test("a poll that fails while a read runs makes that read's answer wait for the 
   release();
   await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
   const [message, refusal] = onError.mock.calls[1];
-  expect(message).toBe("The devnet was reset: it now has another identity.");
+  expect(message).toBe("The network was reset: it now has another identity.");
   expect(changedIdentity(refusal)).toEqual({ pinned: followed.chain.nethash, served });
   expect(onData).toHaveBeenCalledTimes(1);
   stop();

@@ -112,3 +112,51 @@ test("Devnet checks the preset DNS endpoints and reopens on the saved preset", a
   render(<NetworkPicker initial={preset} confirmLabel="Use" onConfirm={onConfirm} post={post} />);
   expect(screen.getByRole("radio", { name: /^Devnet/ }).getAttribute("aria-checked")).toBe("true");
 });
+
+test("a node that could not be read keeps the choice: Try again checks it again, and the two failures read differently", async () => {
+  const down = new ChainError("unavailable", "The wallet could not reach the node. Try again in a moment.", { reason: "unreachable" });
+  const slow = new ChainError("unavailable", "The node did not answer in time. Try again in a moment.", { reason: "timeout" });
+  let failure: ChainError | null = down;
+  const answers = replay();
+  const post = vi.fn(async (base: string, route: string, body: unknown) => { if (failure) throw failure; return answers.post(base, route, body); });
+  render(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} post={post} />);
+  fireEvent.change(field(/^Node address/), { target: { value: "127.0.0.1:27680" } });
+  fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("The wallet could not reach the node. Try again in a moment.");
+  // The choice and the typed address stay, and the button says Try again.
+  expect(field(/^Node address/).value).toBe("127.0.0.1:27680");
+  failure = slow;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await vi.waitFor(() => expect(screen.getByRole("alert").textContent).toBe("The node did not answer in time. Try again in a moment."));
+  failure = null;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByRole("status", { name: "The node" });
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("Continue without a connection hands the unread choice on, only when the caller offers it and only after the node could not be read", async () => {
+  const down = new ChainError("unavailable", "The wallet could not reach the node. Try again in a moment.", { reason: "unreachable" });
+  const onOffline = vi.fn();
+  const { rerender } = render(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} onOffline={onOffline} post={replay({ "/network/list": down }).post} />);
+  expect(screen.queryByRole("button", { name: "Continue without a connection" })).toBeNull();
+  fireEvent.change(field(/^Node address/), { target: { value: "127.0.0.1:27680" } });
+  fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
+  await screen.findByRole("alert");
+  fireEvent.click(screen.getByRole("button", { name: "Continue without a connection" }));
+  expect(onOffline).toHaveBeenCalledWith({ kind: "custom", relay: "http://127.0.0.1:27680/api" });
+  // Editing the address drops the offer: the new one was not tried.
+  fireEvent.change(field(/^Node address/), { target: { value: "127.0.0.1:27681" } });
+  expect(screen.queryByRole("button", { name: "Continue without a connection" })).toBeNull();
+  // A node that refused, or an address that is no address, is not "offline".
+  fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
+  await screen.findByRole("alert");
+  fireEvent.change(field(/^Node address/), { target: { value: "not an address" } });
+  fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
+  expect(screen.queryByRole("button", { name: "Continue without a connection" })).toBeNull();
+  // Without the callback the picker has no such button at all.
+  rerender(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} post={replay({ "/network/list": down }).post} />);
+  fireEvent.change(field(/^Node address/), { target: { value: "127.0.0.1:27682" } });
+  fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
+  await screen.findByRole("alert");
+  expect(screen.queryByRole("button", { name: "Continue without a connection" })).toBeNull();
+});
