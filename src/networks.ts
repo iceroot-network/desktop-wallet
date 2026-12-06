@@ -1,4 +1,4 @@
-// The network picker's rules, without React: the three choices (Mainnet, Testnet, Custom), how a
+// The network picker's rules, without React: how a
 // host:port is read and checked, how the indexer address follows from the relay's, and the
 // warnings a connection earns. A development network is named "devnet..." by its configuration.
 //
@@ -10,7 +10,7 @@
 
 import { PRESET_ENDPOINTS } from "./shared/wallet-ops/networks";
 
-export { DEFAULT_DEVNET_RELAY_PORT, PRESET_ENDPOINTS } from "./shared/wallet-ops/networks";
+export { DEFAULT_DEVNET_RELAY_PORT, PRESET_ENDPOINTS, devnetNetwork, isDevnetSetting, networkChoices } from "./shared/wallet-ops/networks";
 
 /** A node API address as it is stored and sent: scheme, host, port and the `/api` base path. */
 export type NodeBase = string;
@@ -81,23 +81,6 @@ export function isLoopback(host: string): boolean {
 /** The network setting a picker choice leads to, as the profile stores it. */
 export type PickedNetwork =
   | { readonly kind: "testnet" | "custom"; readonly relay: NodeBase; readonly indexer?: NodeBase };
-
-/** What the picker lists, in order. */
-export type NetworkChoice = {
-  readonly id: "mainnet" | "testnet" | "custom";
-  readonly name: string;
-  readonly detail: string;
-  /** False for a choice the holder cannot make now. */
-  readonly available: boolean;
-};
-
-export function networkChoices(endpoints: typeof PRESET_ENDPOINTS = PRESET_ENDPOINTS): readonly NetworkChoice[] {
-  return [
-    { id: "mainnet", name: "Mainnet", detail: "Not live yet", available: false },
-    { id: "testnet", name: "Testnet", detail: endpoints.testnet ? "Public test network" : "Not available yet", available: endpoints.testnet !== null },
-    { id: "custom", name: "Custom", detail: "Enter the address of a node, host:port", available: true },
-  ];
-}
 
 /**
  * The setting for a Custom choice: the relay typed, and the indexer typed or derived. Throws a
