@@ -59,8 +59,29 @@ test("a followed funded account shows balance, history, newest blocks and valida
   const history = await ask(request, net.indexer, "/search/transactions", { address: net.address, offset: 0, limit: 25 });
   const rows = page.getByText(/ · (Sent|Received|To self) · confirmed in block \d+/);
   await expect(rows).toHaveCount(Math.min(history.total_count, 25));
-  await expect(page.getByText(/genesis issue · Received · confirmed in block 1 /)).toBeVisible();
   await expect(page.getByText(/Not final: this network has no finality\./).first()).toBeVisible();
+
+  // The block-1 genesis credit is the account's oldest record, so on a chain that has grown it is on the last page,
+  // not the first. The indexer says how many pages there are and that its oldest record is in block 1; the page then
+  // gets there the way a holder does, with "Older", one page at a time (the screen has no jump to a page).
+  const oldest = await ask(request, net.indexer, "/search/transactions", { address: net.address, offset: history.total_count - 1, limit: 1 });
+  expect(oldest.transactions[0].block_identifier.index, "the indexer's oldest record of the account is in block 1").toBe(1);
+  const lastPage = Math.ceil(history.total_count / 25);
+  test.setTimeout(60_000 + lastPage * 2_000);
+  const genesis = page.getByText(/genesis issue · Received · confirmed in block 1 /);
+  const older = page.getByRole("button", { name: "Older" });
+  // The chain may add records while the pages are turned, which can add one page at the end: a few spare steps.
+  for (let step = 1; step < lastPage + 3 && !(await genesis.isVisible()); step++) {
+    await expect(older).toBeEnabled();
+    const read = page.waitForResponse(response => response.url().includes("/search/transactions") && response.request().postData()?.includes(`"offset":${step * 25}`) === true, { timeout: 20_000 });
+    await older.click();
+    await read;
+    await expect(page.getByText(`Page ${step + 1}`, { exact: true })).toBeVisible();
+    // Let the page take the answer before the button and the rows are read again.
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => setTimeout(done))));
+  }
+  await expect(genesis).toBeVisible();
+  await expect(older).toBeDisabled();
 
   // Validators: the directory has the node's count and shows addresses and status.
   await openPage(page, "Validators");
