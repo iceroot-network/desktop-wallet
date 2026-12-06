@@ -5,21 +5,60 @@ description = "IceRoot desktop wallet shell"
 authors = ["IceRoot"]
 edition = "2021"
 license = "Apache-2.0"
-# The oldest toolchain that builds the locked dependencies (this crate itself needs 1.82 for
-# `Option::is_none_or`). Raise it with them.
-rust-version = "1.88"
+# The oldest toolchain that builds the locked dependencies: the vendored SDK crates declare 1.98
+# (this crate itself needs 1.82 for `Option::is_none_or`). Raise it with them.
+rust-version = "1.98"
 
 [lib]
 name = "iceroot_wallet_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.6.3", features = [] }
+tauri-build = { version = "=2.7.3", features = [] }
 
 [dependencies]
+# The node requests' client (`node_request` in src/lib.rs): HTTP to a local relay and HTTPS to a hosted
+# one, with no proxy and no redirect. Its default features (HTTP/2, system proxies) stay off; the one
+# feature is TLS (rustls, checking the certificate against the platform's root store).
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2.11.6", features = [] }
+tauri = { version = "=2.12.4", features = [] }
 tempfile = "3"
-tauri-plugin-http = "2"
-tauri-plugin-opener = "=2.5.5"
+# The IceRoot SDK's Tauri plugin: post-quantum keys, the keystore and recovery phrases, held in
+# native memory. Vendored with the SDK crates it needs and the node's key crates (vendor/iceroot-sdk,
+# see its SOURCE file), so this repository builds on its own.
+tauri-plugin-iceroot = { path = "../vendor/iceroot-sdk/crates/tauri-plugin-iceroot" }
+
+# The native confirmation shown before a saved network pin is changed (src/lib.rs, the pin check). Rust-side
+# only: no Tauri plugin, no page permission, no capability or CSP entry. The same release the official
+# dialog plugin builds on; the GTK 3 backend on Linux (the one the webview already loads), the native
+# message box on Windows and macOS. `common-controls-v6` only matters on Windows (button labels); it adds nothing elsewhere.
+rfd = { version = "=0.17.2", default-features = false, features = ["gtk3", "common-controls-v6"] }
+
+# Opens one of the wallet's fixed public pages (`open_public_page` in src/lib.rs) in the system browser. Used
+# only through that command, which maps a page name to its https address held in this crate, so a page of
+# the app can never name an address of its own. Not a Tauri plugin: no plugin is registered and no
+# capability or permission is granted for it. Exact version; no `reveal` feature (it adds the D-Bus stack).
+opener = { version = "=0.9.0", default-features = false }
+
+[dev-dependencies]
+# The mock runtime of tests/native_flow.rs, which sends the page's plugin commands through the real
+# capability file without a display. Only `cargo test` builds it; the app does not.
+tauri = { version = "=2.12.4", features = ["test"] }
+
+# The crates that decide whether an ML-DSA-65 signature is valid, exactly as the node builds them.
+# A patch applies only in the root manifest of a build, so it is repeated here from the SDK's.
+[patch.crates-io]
+cmov = { path = "../vendor/iceroot-sdk/vendor/cmov-0.5.4" }
+cpufeatures = { path = "../vendor/iceroot-sdk/vendor/cpufeatures-0.3.1" }
+crypto-common = { path = "../vendor/iceroot-sdk/vendor/crypto-common-0.2.2" }
+ctutils = { path = "../vendor/iceroot-sdk/vendor/ctutils-0.4.7" }
+digest = { path = "../vendor/iceroot-sdk/vendor/digest-0.11.3" }
+hybrid-array = { path = "../vendor/iceroot-sdk/vendor/hybrid-array-0.4.15" }
+keccak = { path = "../vendor/iceroot-sdk/vendor/keccak-0.2.2" }
+ml-dsa = { path = "../vendor/iceroot-sdk/vendor/ml-dsa-0.1.1" }
+module-lattice = { path = "../vendor/iceroot-sdk/vendor/module-lattice-0.2.3" }
+shake = { path = "../vendor/iceroot-sdk/vendor/shake-0.1.0" }
+signature = { path = "../vendor/iceroot-sdk/vendor/signature-3.0.0" }
+sponge-cursor = { path = "../vendor/iceroot-sdk/vendor/sponge-cursor-0.1.0" }

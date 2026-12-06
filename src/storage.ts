@@ -9,13 +9,25 @@
 // holds no secret.
 //
 // Porting: the browser wallet keeps its settings in its own extension storage, and its identity
-// metadata (scheme, account, index, public key) next to its encrypted vault (browser-wallet.md,
-// step 5); the mobile wallet keeps them in its preferences, with the hosted endpoint's token
-// (mobile-wallet.md, step 1.4). Each keeps the same kind of references and the pinned identity,
-// and a key only in the SDK's keystore format once it adopts it (keystore.md).
+// metadata (scheme, account, index, public key) next to its encrypted vault; the mobile wallet
+// keeps them in its preferences, with the hosted endpoint's token.
+// Each keeps the same kind of references and the pinned identity, and a key only in the SDK's
+// keystore format once it adopts it (keystore.md).
 
-import { defaultNetwork, type NetworkSetting } from "./network";
+import type { NetworkSetting } from "./network";
+import { validNodeBase } from "./networks";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+
+/**
+ * Which confirmed transfers of a wallet raise an alert (alerts.ts): those in `direction` whose
+ * amount, in base units of the network's token written as decimal text, is within the bounds.
+ * Both bounds are inclusive, at least one is set, and a missing one leaves that side open.
+ */
+export type AlertRule = {
+  direction: "incoming" | "outgoing" | "both";
+  minUnits?: string;
+  maxUnits?: string;
+};
 
 /** One wallet of a profile. The address is public; the key is held in keys.ts for the session only. */
 export type WalletReference = {
@@ -24,11 +36,10 @@ export type WalletReference = {
   /**
    * `phrase`: a wallet whose key comes from its recovery phrase, opened from its keystore with its
    * password when it has one (keystores.ts), otherwise from the phrase entered each session; it
-   * can sign. `watch`: an address only, read but never signed for. `workspace`: an entry made by
-   * the earlier preview, with no key and no address; it is shown so the holder can remove it.
+   * can sign. `watch`: an address only, read but never signed for.
    */
-  kind: "phrase" | "watch" | "workspace";
-  /** The address on the connected network; empty only for a `workspace` entry. */
+  kind: "phrase" | "watch";
+  /** The address on the connected network. */
   address: string;
   createdAt: string;
   /** `phrase` wallets: the address index within the phrase, at account 0. */
@@ -46,8 +57,10 @@ export type WalletReference = {
    * address.
    */
   firstAddress?: string;
-  /** `phrase` wallets: the last vote selection it signed, as voteModes.ts keeps it. */
+  /** `phrase` wallets: the last vote selection it signed, as an earlier version kept it. Kept as stored so old files stay readable and unchanged; no longer read. */
   selection?: string;
+  /** `phrase` and `watch` wallets: the rule of the transfers that raise an alert. */
+  alerts?: AlertRule;
 };
 
 export type Contact = {
@@ -85,8 +98,6 @@ export const emptyState: AppState = {
 };
 
 const storageKey = "iceroot.wallet.preview.state.v1";
-const legacyProfileId = "legacy-v1-profile";
-const legacyCreatedAt = "1970-01-01T00:00:00.000Z";
 
 function invalid(message = "Unsupported or invalid wallet metadata. Existing data was not changed."): never {
   throw new Error(message);
@@ -124,7 +135,7 @@ export function validAddressReference(value: string): boolean {
 
 /** The largest address index of a derivation path: 2^31 - 1. */
 export const MAX_INDEX = 2_147_483_647;
-/** A kept selection is about 3 KB for 53 picks; see voteModes.ts. */
+/** A kept selection was about 3 KB for 53 picks. It is only validated and passed on now. */
 const MAX_SELECTION_CHARS = 16_384;
 
 /** A public key as lowercase hex: 66 digits on today's devnet, larger for later key schemes. */
@@ -132,11 +143,29 @@ function validPublicKey(value: unknown): value is string {
   return typeof value === "string" && value.length % 2 === 0 && value.length <= 4096 && /^[0-9a-f]+$/.test(value);
 }
 
+/** Base units as decimal text: no sign, no leading zero, at most 2^128 - 1 (`parse_units` in lib.rs). */
+const MAX_UNITS = (1n << 128n) - 1n;
+function validUnits(value: unknown): value is string {
+  return typeof value === "string" && /^(0|[1-9][0-9]{0,38})$/.test(value) && BigInt(value) <= MAX_UNITS;
+}
+
+/** A rule with only its own fields, a known direction, at least one bound, and min <= max. */
+function validAlertRule(value: unknown): value is AlertRule {
+  if (!isRecord(value)) return false;
+  const bounds = ["minUnits", "maxUnits"].filter(key => Object.hasOwn(value, key));
+  if (bounds.length === 0 || !exactKeys(value, ["direction", ...bounds])) return false;
+  if (value.direction !== "incoming" && value.direction !== "outgoing" && value.direction !== "both") return false;
+  if (!bounds.every(key => validUnits(value[key]))) return false;
+  return bounds.length === 1 || BigInt(value.minUnits as string) <= BigInt(value.maxUnits as string);
+}
+
 function parseWallets(raw: unknown): WalletReference[] {
   if (!Array.isArray(raw) || raw.length > 100) invalid("Invalid wallet references. Existing data was not changed.");
   const ids = new Set<string>();
   return raw.map(value => {
-    const optional = ["index", "publicKey", "firstAddress", "selection"].filter(key => isRecord(value) && Object.hasOwn(value, key));
+    const optional = ["index", "publicKey", "firstAddress", "selection", "alerts"].filter(key => isRecord(value) && Object.hasOwn(value, key));
+    // A tracked address may hold an alert rule, never a signing field.
+    const signing = optional.filter(key => key !== "alerts");
     if (!isRecord(value) || !exactKeys(value, ["id", "name", "kind", "address", "createdAt", ...optional]) || !validId(value.id) || ids.has(value.id) || !validText(value.name, 80) || !validText(value.createdAt, 64) || typeof value.address !== "string") {
       invalid("Invalid wallet reference. Existing data was not changed.");
     }
@@ -146,9 +175,9 @@ function parseWallets(raw: unknown): WalletReference[] {
     // A first address belongs to a wallet above index 0, and is never the wallet's own address.
     const validFirst = value.firstAddress === undefined || (typeof value.firstAddress === "string" && typeof value.index === "number" && value.index > 0
       && validAddressReference(value.firstAddress) && value.firstAddress !== value.address);
-    const valid = value.kind === "phrase" ? validAddressReference(value.address) && validIndex && validKey && validFirst && validKept
-      : value.kind === "watch" ? validAddressReference(value.address) && optional.length === 0
-      : value.kind === "workspace" ? value.address === "" && optional.length === 0
+    const validAlerts = !Object.hasOwn(value, "alerts") || validAlertRule(value.alerts);
+    const valid = value.kind === "phrase" ? validAddressReference(value.address) && validIndex && validKey && validFirst && validKept && validAlerts
+      : value.kind === "watch" ? validAddressReference(value.address) && signing.length === 0 && validAlerts
       : false;
     if (!valid) invalid("Invalid wallet reference. Existing data was not changed.");
     ids.add(value.id);
@@ -157,7 +186,9 @@ function parseWallets(raw: unknown): WalletReference[] {
       ...(typeof value.index === "number" ? { index: value.index } : {}),
       ...(typeof value.publicKey === "string" ? { publicKey: value.publicKey } : {}),
       ...(typeof value.firstAddress === "string" ? { firstAddress: value.firstAddress } : {}),
-      ...(typeof value.selection === "string" ? { selection: value.selection } : {})
+      ...(typeof value.selection === "string" ? { selection: value.selection } : {}),
+      ...(validAlertRule(value.alerts) ? { alerts: { direction: value.alerts.direction, ...(value.alerts.minUnits !== undefined ? { minUnits: value.alerts.minUnits } : {}),
+        ...(value.alerts.maxUnits !== undefined ? { maxUnits: value.alerts.maxUnits } : {}) } } : {})
     };
   });
 }
@@ -179,23 +210,23 @@ function validSelection(selectedWalletId: unknown, wallets: WalletReference[]): 
 }
 
 /**
- * The profile's network: the devnet setting, or "mainnet" or "testnet" from the preview, which
- * saved a preference only and becomes the devnet setting when loaded.
+ * The profile's network: accepted only as `{ kind: "testnet" | "custom", relay, indexer?, nethash?, chainId? }` with
+ * node addresses of the exact form `checkEndpoint` writes (`networks.ts`). Once pinned, `nethash` is 64 lowercase hex
+ * digits and `chainId` decimal text from 1 to 2^64 - 1. Any other value, a word included, is refused and never
+ * replaced (rules.md, rule 14). A record of the removed legacy devnet is refused like any other unknown record.
  *
- * The replacement is silent on purpose, and only here: the preview's preference never connected to
- * anything, Mainnet and Testnet do not exist yet, and every screen of the wallet names the devnet.
- * A wallet whose networks exist must never do this: refuse a stored network it cannot connect to,
- * or ask the holder (rules.md, rule 14).
- *
- * Desktop only: the relay must be `DEVNET_RELAY`, the one the Tauri HTTP permission allows
- * (network.ts; `validate_network` in `src-tauri/src/lib.rs` checks it again). A mobile wallet
- * checks against its hosted HTTPS endpoint instead (mobile-wallet.md, step 1.4); keeping this
- * check there would lock it to a local relay a phone cannot reach.
+ * Desktop only: `validate_network` in `src-tauri/src/lib.rs` checks the same records again, and
+ * `node_request` sends only to an address a saved profile names. A mobile wallet checks against its
+ * hosted HTTPS endpoint instead.
  */
 function validNetwork(value: unknown): boolean {
-  if (value === "mainnet" || value === "testnet") return true;
-  if (!isRecord(value) || !exactKeys(value, ["kind", "relay", ...(Object.hasOwn(value, "nethash") ? ["nethash"] : [])])) return false;
-  return value.kind === "devnet" && value.relay === defaultNetwork.relay && (value.nethash === undefined || (typeof value.nethash === "string" && /^[a-f0-9]{64}$/.test(value.nethash)));
+  if (!isRecord(value)) return false;
+  const pinned = (Object.hasOwn(value, "nethash") ? ["nethash"] : []).concat(Object.hasOwn(value, "chainId") ? ["chainId"] : []);
+  const pinOk = (value.nethash === undefined || (typeof value.nethash === "string" && /^[a-f0-9]{64}$/.test(value.nethash)))
+    && (value.chainId === undefined || (typeof value.chainId === "string" && /^[1-9][0-9]{0,19}$/.test(value.chainId) && BigInt(value.chainId) < (1n << 64n)));
+  if (value.kind !== "testnet" && value.kind !== "custom") return false;
+  const indexer = Object.hasOwn(value, "indexer") ? ["indexer"] : [];
+  return exactKeys(value, ["kind", "relay", ...indexer, ...pinned]) && validNodeBase(value.relay) && (value.indexer === undefined || validNodeBase(value.indexer)) && pinOk;
 }
 
 function parseUserProfile(raw: unknown): UserProfile {
@@ -214,7 +245,7 @@ function parseUserProfile(raw: unknown): UserProfile {
     backgroundId: Object.hasOwn(raw, "backgroundId") ? (typeof raw.backgroundId === "string" ? raw.backgroundId : null) : "roots",
     backgroundMotion: raw.backgroundMotion === true,
     createdAt: raw.createdAt,
-    network: typeof raw.network === "string" ? { ...defaultNetwork } : raw.network as NetworkSetting,
+    network: raw.network as NetworkSetting,
     currency: raw.currency,
     hideBalances: raw.hideBalances,
     selectedWalletId: raw.selectedWalletId,
@@ -235,46 +266,9 @@ function parseV2(raw: Record<string, unknown>): AppState {
   return { version: 2, theme: raw.theme, userProfiles };
 }
 
-function migrateV1(raw: Record<string, unknown>): AppState {
-  const bare = exactKeys(raw, ["version", "currency", "hideBalances", "selectedWalletId", "profiles", "contacts"]);
-  const withOnboarding = exactKeys(raw, ["version", "profileName", "network", "currency", "hideBalances", "selectedWalletId", "profiles", "contacts"]);
-  const withTheme = exactKeys(raw, ["version", "profileName", "network", "theme", "currency", "hideBalances", "selectedWalletId", "profiles", "contacts"]);
-  if ((!bare && !withOnboarding && !withTheme) || (raw.currency !== "USD" && raw.currency !== "EUR") || typeof raw.hideBalances !== "boolean" || ((withOnboarding || withTheme) && (!((raw.profileName === null) || validText(raw.profileName, 80)) || (raw.network !== "mainnet" && raw.network !== "testnet"))) || (withTheme && raw.theme !== "light" && raw.theme !== "dark")) invalid();
-
-  const wallets = parseWallets(raw.profiles);
-  const contacts = parseContacts(raw.contacts);
-  if (!validSelection(raw.selectedWalletId, wallets)) invalid("Selected wallet is missing. Existing data was not changed.");
-
-  const name = withOnboarding || withTheme ? raw.profileName as string | null : null;
-  const network = withOnboarding || withTheme ? raw.network as "mainnet" | "testnet" : "mainnet";
-  const theme = withTheme ? raw.theme as "light" | "dark" : "dark";
-  const shouldImport = name !== null || wallets.length > 0 || contacts.length > 0 || network !== "mainnet" || raw.currency !== "USD" || raw.hideBalances;
-  if (!shouldImport) return { version: 2, theme, userProfiles: [] };
-
-  return {
-    version: 2,
-    theme,
-    userProfiles: [{
-      id: legacyProfileId,
-      name: name ?? "Imported profile",
-      avatarId: null,
-      backgroundId: "roots",
-      backgroundMotion: false,
-      createdAt: wallets[0]?.createdAt ?? legacyCreatedAt,
-      network: { ...defaultNetwork },
-      currency: raw.currency,
-      hideBalances: raw.hideBalances,
-      selectedWalletId: raw.selectedWalletId,
-      wallets,
-      contacts
-    }]
-  };
-}
-
 function parseState(raw: unknown): AppState {
   if (!isRecord(raw)) invalid();
   if (raw.version === 2) return parseV2(raw);
-  if (raw.version === 1) return migrateV1(raw);
   invalid();
 }
 
@@ -282,6 +276,17 @@ export async function loadAppState(): Promise<AppState> {
   if (isTauri()) return parseState(await invoke("load_app_state"));
   const saved = window.localStorage.getItem(storageKey);
   return saved ? parseState(JSON.parse(saved)) : emptyState;
+}
+
+/**
+ * What the desktop app answers a save when the holder kept the old network pin in its own dialog
+ * (`PIN_NOT_CHANGED` in src-tauri/src/lib.rs; a test there keeps the two equal). Nothing was saved.
+ */
+export const PIN_NOT_CHANGED = "The pinned network was not changed.";
+
+/** Whether `error` is that answer. */
+export function isPinDeclined(error: unknown): boolean {
+  return String(error instanceof Error ? error.message : error).includes(PIN_NOT_CHANGED);
 }
 
 export async function saveAppState(state: AppState): Promise<void> {

@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { connectionStates, createConnection } from "./connection";
+import { connectionOrder, connectionStates, createConnection } from "./connection";
 
 const RELAY = "http://127.0.0.1:6003/api";
 const NETHASH = "ab".repeat(32);
@@ -58,8 +58,8 @@ test("reads a node serving another chain as untrusted, and ignores answers while
   store.connecting(RELAY, NETHASH);
   store.answered(99n);
   expect(store.getSnapshot()).toMatchObject({ state: "connecting", blockHeight: null });
-  store.failed("untrusted-rpc", "The devnet was reset: it now has another identity.");
-  expect(store.getSnapshot()).toMatchObject({ state: "untrusted-rpc", nethash: NETHASH, lastError: { text: "The devnet was reset: it now has another identity." } });
+  store.failed("untrusted-rpc", "The network was reset: it now has another identity.");
+  expect(store.getSnapshot()).toMatchObject({ state: "untrusted-rpc", nethash: NETHASH, lastError: { text: "The network was reset: it now has another identity." } });
   store.closed();
 });
 
@@ -71,4 +71,8 @@ test("the connecting, reconnecting and offline states point to the node and prom
     expect(connectionStates[state].action).not.toMatch(/internet/i);
     expect(connectionStates[state].action).not.toMatch(/out of date/i);
   }
+});
+
+test("the status guide lists every state the link can be in", () => {
+  expect([...connectionOrder].sort()).toEqual(Object.keys(connectionStates).sort());
 });

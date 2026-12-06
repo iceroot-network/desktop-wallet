@@ -1,0 +1,113 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { Network } from "./chainTypes";
+import App from "./App";
+import { openHeartwood } from "./heartwoodNetwork";
+import { markReminded } from "./NoWallet";
+import { FUNDED_ADDRESS, INDEXER_BASE, RECORDED, RELAY_BASE, replay, withFinality } from "./test/heartwoodReplay";
+
+// The app opens its network with openNetwork and keeps its state with storage.ts; both are replaced
+// here: the network by a connection over the recorded answers of the current API.
+const mocks = vi.hoisted(() => ({ open: vi.fn(), load: vi.fn(), save: vi.fn() }));
+vi.mock("./network", async original => ({ ...await original<typeof import("./network")>(), openNetwork: mocks.open }));
+vi.mock("./storage", async original => ({ ...await original<typeof import("./storage")>(), loadAppState: mocks.load, saveAppState: mocks.save }));
+const stores = vi.hoisted(() => ({ save: vi.fn(), load: vi.fn(), remove: vi.fn(), removeProfile: vi.fn(), removeAll: vi.fn() }));
+vi.mock("./keystores", async original => ({ ...await original<typeof import("./keystores")>(), saveKeystore: stores.save, loadKeystore: stores.load, removeKeystore: stores.remove, removeProfileKeystores: stores.removeProfile, removeAllKeystores: stores.removeAll, keystoresPersist: () => false }));
+
+const network = { kind: "custom", relay: RELAY_BASE, indexer: INDEXER_BASE } as const;
+
+function state(wallets = [{ id: "w1", name: "Funded", kind: "watch", address: FUNDED_ADDRESS, createdAt: "2026-01-01" }], pinned = {}) {
+  return { version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: { ...network, ...pinned }, currency: "USD", hideBalances: false, selectedWalletId: wallets[0]?.id ?? null, wallets, contacts: [] }] };
+}
+
+async function connect(overrides: Parameters<typeof replay>[0] = {}): Promise<Network> {
+  const { net } = await openHeartwood(network, replay(overrides).post);
+  return net;
+}
+
+/** Opens the test profile from the chooser. */
+async function openProfile() {
+  const choices = await screen.findAllByRole("button", { name: /Test profile/ });
+  fireEvent.click(choices.find(button => button.classList.contains("profile-choice-open"))!);
+}
+
+beforeEach(() => {
+  markReminded();
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  mocks.save.mockResolvedValue(undefined);
+  for (const store of Object.values(stores)) store.mockResolvedValue(undefined);
+  stores.load.mockResolvedValue(null);
+});
+afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+
+async function open(overrides: Parameters<typeof replay>[0] = {}, loaded = state()) {
+  const net = await connect(overrides);
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash, chainId: "27668" });
+  mocks.load.mockResolvedValue(loaded);
+  render(<App />);
+  await openProfile();
+  await screen.findByRole("heading", { name: "Overview" });
+  return net;
+}
+
+test("a profile on a custom node loads the balance of a funded address, the network and its newest blocks", async () => {
+  await open();
+  // The sidebar names the network the node's configuration gave, and the banner says it is a development network.
+  expect((await screen.findAllByRole("button", { name: "Devnet, choose network" })).length).toBeGreaterThan(0);
+  expect(await screen.findByText("Development network. Its tokens have no value.")).toBeTruthy();
+  // The tracked address counts in the total, with the balance the node reported.
+  const balance = BigInt(RECORDED.balance.balances[0]!.value) / 10n ** 18n;
+  await vi.waitFor(() => expect(document.body.textContent).toContain(balance.toLocaleString("en")));
+  // The network panel: name, chain id, finality and the newest blocks from the indexer.
+  const panel = await screen.findByRole("region", { name: "Network status" });
+  expect(panel.textContent).toContain("27668");
+  expect(panel.textContent).toContain("Not enforced on this network");
+  await vi.waitFor(() => expect(within(panel).getAllByText(/^Block /).length).toBe(RECORDED.blocks.blocks.length));
+  expect(panel.textContent).toContain("no finality");
+  // The account facts and the history come from the node too.
+  expect(document.body.textContent).toContain("Authentication");
+  await vi.waitFor(() => expect(document.body.textContent).toContain("transfer · Sent"));
+});
+
+test("a network that enforces finality shows its finalized height", async () => {
+  await open({ "/network/status": withFinality(RECORDED.status.current_block_identifier.index - 2) });
+  const panel = await screen.findByRole("region", { name: "Network status" });
+  await vi.waitFor(() => expect(panel.textContent).toContain(`Final up to block ${(RECORDED.status.current_block_identifier.index - 2).toLocaleString("en")}`));
+});
+
+test("a wallet with a phrase is offered Send and Receive on a network of the current API, and no page of the removed classical signing", async () => {
+  const held = [{ id: "w1", name: "Funded", kind: "phrase", address: FUNDED_ADDRESS, createdAt: "2026-01-01", index: 0 }];
+  await open({}, state(held as never));
+  expect(screen.getByRole("button", { name: /^Send/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^Receive/ })).toBeTruthy();
+  for (const name of ["Voting", "Registration", "Resignation", "Accounts", "Account link"]) expect(screen.queryByRole("button", { name: new RegExp(`^${name}$`) }), name).toBeNull();
+});
+
+test("a profile without a wallet can create or import a wallet on this network", async () => {
+  await open({}, state([]));
+  expect(screen.queryByText(/post-quantum signing library/)).toBeNull();
+  expect((await screen.findByRole<HTMLButtonElement>("button", { name: "Create a wallet" })).disabled).toBe(false);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Import your wallet" }).disabled).toBe(false);
+});
+
+test("the first connection pins the genesis hash and the chain id in the profile", async () => {
+  const net = await connect();
+  mocks.open.mockImplementation(async () => ({ net, nethash: net.chain.nethash, chainId: "27668" }));
+  mocks.load.mockResolvedValue(state());
+  render(<App />);
+  await openProfile();
+  await screen.findByRole("heading", { name: "Overview" });
+  expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({ kind: "custom", relay: RELAY_BASE }));
+});
+
+test("the network can be changed without a restart: Select network opens the picker with Custom as the current choice", async () => {
+  await open();
+  fireEvent.click(screen.getAllByRole("button", { name: "Devnet, choose network" })[0]!);
+  fireEvent.click(within(screen.getByRole("group", { name: "Networks" })).getByRole("button", { name: /Custom/ }));
+  await screen.findByRole("radiogroup", { name: "Select network" });
+  expect((screen.getByLabelText(/^Node address/) as HTMLInputElement).value).toBe("127.0.0.1:27669");
+  expect((screen.getByLabelText(/^Indexer address/) as HTMLInputElement).value).toBe("127.0.0.1:28670");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Cancel" })); });
+  await screen.findByRole("heading", { name: "Overview" });
+});

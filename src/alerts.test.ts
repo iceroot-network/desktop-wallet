@@ -1,0 +1,392 @@
+import { beforeAll, expect, test } from "vitest";
+import type { Network, TxRecord } from "./chainTypes";
+import { Amount } from "./amount";
+import { NodeUnavailable } from "./test/chainErrors";
+import { alertTargets, alertText, alertToast, boundText, createAlertReader, parseBound, readErrorText, ruleFrom, ruleSummary, savedName, shownAlert, transferAlert, type Alert, type AlertTarget, type IdentityGate, type ReadFailure } from "./alerts";
+import type { AlertRule, Contact, WalletReference } from "./storage";
+import { formatAmount, historyOf, loadWalletData, type WalletData } from "./walletData";
+import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
+
+// MAIN is the funded account of the recording, the wallet whose history the recording holds. The two transfers the
+// cases use are built on its recorded records (ids, blocks, fees) with amounts and memos of their own, in ROOT's
+// 18 decimals: `sent` pays SECOND 1.5 and FUNDER 0.25 with the memo "desktop wallet check"; `funding` pays MAIN 100
+// from FUNDER with the memo "funding". SECOND and FUNDER are addresses of the recorded network the chain has never
+// seen. Each case that expects no alert also expects one on the same input, so a matcher that never alerts fails it.
+let MAIN: string;
+let SECOND: string;
+let FUNDER: string;
+
+/** `whole` ROOT and `hundredths` hundredths of one, in base units. */
+const ROOT = (whole: bigint, hundredths = 0n): bigint => whole * 10n ** 18n + hundredths * 10n ** 16n;
+const TO_SECOND = ROOT(1n, 50n);
+const TO_FUNDER = ROOT(0n, 25n);
+const TOTAL = TO_SECOND + TO_FUNDER;
+const FUNDING = ROOT(100n);
+
+let net: Network;
+let sent: TxRecord;
+let funding: TxRecord;
+/** A wallet read of MAIN (w1) and FUNDER (w2) on the recorded devnet. */
+let read: WalletData;
+let wallets: WalletReference[];
+let contacts: Contact[];
+beforeAll(async () => {
+  ({ net } = await recordedNetwork());
+  [MAIN] = recordedHistories();
+  [, FUNDER, SECOND] = recordedAddresses();
+  const { records } = await historyOf(net, MAIN);
+  expect(records.length, "two recorded transfers of MAIN to build on").toBeGreaterThanOrEqual(2);
+  sent = { ...records[0], memo: "desktop wallet check", direction: "sent", sender: MAIN, details: { kind: "transfer", recipients: [{ address: SECOND, amount: TO_SECOND }, { address: FUNDER, amount: TO_FUNDER }] } };
+  funding = { ...records[1], memo: "funding", direction: "received", sender: FUNDER, details: { kind: "transfer", recipients: [{ address: MAIN, amount: FUNDING }] } };
+  read = await loadWalletData(net, [{ id: "w1", name: "Main", address: MAIN }, { id: "w2", name: "Funder", address: FUNDER }]);
+  wallets = [{ id: "w1", name: "Main", kind: "watch", address: MAIN, createdAt: "2026-01-01" }];
+  contacts = [{ id: "c1", name: "Funding", address: FUNDER, note: "" }];
+});
+
+const target = (address: string, rule: AlertRule, id = "w1"): AlertTarget => ({ id, address, rule });
+const names = (address: string) => savedName(address, wallets, contacts);
+const words = (alert: Alert, privacy = false, nameOf = names) => alertText(alert, { net, walletName: "Main", nameOf, privacy });
+
+test("a wallet's transfers both ways alert at minimum 0, and each direction alone takes its own", () => {
+  const both = target(MAIN, { direction: "both", minUnits: "0" });
+  expect(transferAlert(sent, both)).toEqual({ key: `${sent.id}:w1`, walletId: "w1", direction: "outgoing", units: TOTAL, from: MAIN, to: [SECOND, FUNDER] });
+  expect(transferAlert(funding, both)).toEqual({ key: `${funding.id}:w1`, walletId: "w1", direction: "incoming", units: FUNDING, from: FUNDER, to: [MAIN] });
+  const incoming = target(MAIN, { direction: "incoming", minUnits: "0" });
+  expect(transferAlert(sent, incoming)).toBeNull();
+  expect(transferAlert(funding, incoming)?.direction).toBe("incoming");
+  const outgoing = target(MAIN, { direction: "outgoing", minUnits: "0" });
+  expect(transferAlert(sent, outgoing)?.direction).toBe("outgoing");
+  expect(transferAlert(funding, outgoing)).toBeNull();
+});
+
+test("both bounds are inclusive, and a transfer outside them raises nothing", () => {
+  expect(transferAlert(sent, target(SECOND, { direction: "both", minUnits: String(TO_SECOND), maxUnits: String(TO_SECOND) }))).toMatchObject({ direction: "incoming", units: TO_SECOND, from: MAIN, to: [SECOND] });
+  expect(transferAlert(sent, target(SECOND, { direction: "both", minUnits: String(TO_SECOND + 1n) }))).toBeNull();
+  expect(transferAlert(sent, target(SECOND, { direction: "both", maxUnits: String(TO_SECOND - 1n) }))).toBeNull();
+});
+
+test("an incoming alert counts what the wallet was paid, an outgoing one the transfer's total", () => {
+  const rule: AlertRule = { direction: "both", minUnits: "0" };
+  expect(transferAlert(sent, target(FUNDER, rule))).toMatchObject({ direction: "incoming", units: TO_FUNDER });
+  expect(transferAlert(funding, target(FUNDER, rule))).toMatchObject({ direction: "outgoing", units: FUNDING, to: [MAIN] });
+  // A wallet the transfer does not touch.
+  expect(transferAlert(funding, target(SECOND, rule))).toBeNull();
+});
+
+test("a transfer a wallet sends to itself among others is outgoing, with the transfer's total", () => {
+  if (sent.details.kind !== "transfer") throw new Error("the recorded transfer");
+  // `sent`, paying MAIN itself 1 base unit before its two recipients.
+  const self: TxRecord = { ...sent, details: { ...sent.details, recipients: [{ address: MAIN, amount: 1n }, ...sent.details.recipients] } };
+  for (const direction of ["both", "outgoing"] as const) {
+    expect(transferAlert(self, target(MAIN, { direction, minUnits: "0" }))).toEqual({ key: `${sent.id}:w1`, walletId: "w1", direction: "outgoing", units: TOTAL + 1n, from: MAIN, to: [MAIN, SECOND, FUNDER] });
+  }
+  expect(transferAlert(self, target(MAIN, { direction: "incoming", minUnits: "0" }))).toBeNull();
+  // A wallet the same transfer pays, which did not send it, is told of what it was paid.
+  expect(transferAlert(self, target(SECOND, { direction: "incoming", minUnits: "0" }))).toMatchObject({ direction: "incoming", units: TO_SECOND, to: [SECOND] });
+});
+
+test("only a confirmed transfer alerts", () => {
+  const rule = target(MAIN, { direction: "both", minUnits: "0" });
+  expect(transferAlert(sent, rule)).not.toBeNull();
+  expect(transferAlert({ ...sent, details: { kind: "vote", entries: [] } }, rule)).toBeNull();
+  expect(transferAlert({ ...sent, status: "pending", block: undefined }, rule)).toBeNull();
+});
+
+test("only the wallets with a rule are alert targets", () => {
+  const rule: AlertRule = { direction: "incoming", maxUnits: "5" };
+  expect(alertTargets([...wallets, { id: "w2", name: "Ruled", kind: "watch", address: FUNDER, createdAt: "2026-01-01", alerts: rule }])).toEqual([{ id: "w2", address: FUNDER, rule }]);
+});
+
+test("a saved name goes before an exact address only; a look-alike shows its address alone", () => {
+  const alert = transferAlert(funding, target(MAIN, { direction: "both", minUnits: "0" }))!;
+  expect(words(alert)).toEqual({ title: "Received", body: `100 ROOT from Funding ${FUNDER} to Main ${MAIN}` });
+  // The same first and last four characters, another middle.
+  const lookAlike = `${FUNDER.slice(0, 4)}${"Z".repeat(FUNDER.length - 8)}${FUNDER.slice(-4)}`;
+  const nameOf = (address: string) => savedName(address, wallets, [{ id: "c2", name: "Funding", address: lookAlike, note: "" }]);
+  expect(nameOf(lookAlike)).toBe("Funding");
+  expect(words(alert, false, nameOf)).toEqual({ title: "Received", body: `100 ROOT from ${FUNDER} to Main ${MAIN}` });
+  // A wallet's name comes first, then a contact's.
+  expect(savedName(MAIN, wallets, [{ id: "c3", name: "Contact", address: MAIN, note: "" }])).toBe("Main");
+});
+
+test("an outgoing alert lists every recipient in full", () => {
+  const alert = transferAlert(sent, target(MAIN, { direction: "both", minUnits: "0" }))!;
+  expect(words(alert)).toEqual({ title: "Sent", body: `1.75 ROOT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}` });
+});
+
+test("in privacy mode an alert holds no amount and no address, and never the memo", () => {
+  const rule = target(MAIN, { direction: "both", minUnits: "0" });
+  const cases = [
+    [sent, "Sent", TOTAL, `1.75 ROOT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}`],
+    [funding, "Received", FUNDING, `100 ROOT from Funding ${FUNDER} to Main ${MAIN}`],
+  ] as const;
+  for (const [record, title, amount, body] of cases) {
+    const alert = transferAlert(record, rule)!;
+    const plain = words(alert);
+    expect(plain).toEqual({ title, body });
+    expect(plain.body).toContain(formatAmount(net, amount));
+    for (const address of [alert.from, ...alert.to]) expect(plain.body).toContain(address);
+    const hidden = words(alert, true);
+    expect(hidden).toEqual({ title, body: "Main. Open IceRoot for the details." });
+    expect(hidden.body).not.toMatch(/[0-9]/);
+    for (const address of [alert.from, ...alert.to]) expect(hidden.body).not.toContain(address);
+    for (const memo of ["desktop wallet check", "funding"]) {
+      expect(plain.body).not.toContain(memo);
+      expect(hidden.body).not.toContain(memo);
+    }
+  }
+});
+
+test("a shown alert keeps both texts, and the toast says one or counts several", () => {
+  const rule = target(MAIN, { direction: "both", minUnits: "0" });
+  const one = shownAlert(transferAlert(sent, rule)!, { net, walletName: "Main", nameOf: names });
+  expect(one).toEqual({ key: `${sent.id}:w1`, walletId: "w1", text: { title: "Sent", body: `1.75 ROOT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}` }, hidden: { title: "Sent", body: "Main. Open IceRoot for the details." } });
+  expect(alertToast([one], false)).toBe(`Sent: 1.75 ROOT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}`);
+  expect(alertToast([one], true)).toBe("Sent: Main. Open IceRoot for the details.");
+  const two = shownAlert(transferAlert(funding, rule)!, { net, walletName: "Main", nameOf: names });
+  expect(alertToast([one, two], false)).toBe("2 new alerts. See Notifications.");
+});
+
+test("a rule in one line, with its amounts hidden in privacy mode and only its direction offline", () => {
+  const range: AlertRule = { direction: "incoming", minUnits: String(ROOT(1n)), maxUnits: String(ROOT(500n)) };
+  const atLeast: AlertRule = { direction: "both", minUnits: String(ROOT(1n)) };
+  const upTo: AlertRule = { direction: "outgoing", maxUnits: String(ROOT(500n)) };
+  expect(ruleSummary(net, range, false)).toBe("Incoming · 1 to 500 ROOT");
+  expect(ruleSummary(net, atLeast, false)).toBe("Both · at least 1 ROOT");
+  expect(ruleSummary(net, upTo, false)).toBe("Outgoing · up to 500 ROOT");
+  expect(ruleSummary(net, undefined, false)).toBe("No alerts");
+  expect(ruleSummary(net, range, true)).toBe("Incoming · •••• to •••• ROOT");
+  expect(ruleSummary(net, atLeast, true)).toBe("Both · at least •••• ROOT");
+  expect(ruleSummary(net, upTo, true)).toBe("Outgoing · up to •••• ROOT");
+  for (const rule of [range, atLeast, upTo]) expect(ruleSummary(net, rule, true)).not.toMatch(/[0-9]/);
+  expect(ruleSummary(net, undefined, true)).toBe("No alerts");
+  // Without a connection the token's decimals and symbol are unknown.
+  expect([range, atLeast, upTo, undefined].map(rule => ruleSummary(null, rule, false))).toEqual(["Incoming", "Both", "Outgoing", "No alerts"]);
+});
+
+test("the settings read bounds in the network's token and refuse what no rule can hold", () => {
+  expect(ruleFrom(net, "both", " 1.5 ", "")).toEqual({ direction: "both", minUnits: String(TO_SECOND) });
+  expect(ruleFrom(net, "incoming", "1", "500")).toEqual({ direction: "incoming", minUnits: String(ROOT(1n)), maxUnits: String(ROOT(500n)) });
+  expect(ruleFrom(net, "outgoing", "", "0")).toEqual({ direction: "outgoing", maxUnits: "0" });
+  expect(() => ruleFrom(net, "both", "", " ")).toThrow("Enter a minimum, a maximum, or both.");
+  expect(() => ruleFrom(net, "both", "2", "1")).toThrow("The minimum is larger than the maximum.");
+  expect(ruleFrom(net, "both", "1", "1")).toEqual({ direction: "both", minUnits: String(ROOT(1n)), maxUnits: String(ROOT(1n)) });
+  const largest = Amount.format(net.rules.maxAmount, net.token.decimals);
+  expect(parseBound(net, largest)).toBe(net.rules.maxAmount);
+  // One base unit more than the largest amount: the same text with its last digit raised.
+  expect(() => parseBound(net, `${largest.slice(0, -1)}${Number(largest.slice(-1)) + 1}`)).toThrow("Enter a smaller amount.");
+  expect(parseBound(net, "")).toBeUndefined();
+  expect(boundText(net, String(TO_SECOND))).toBe("1.5");
+  expect(boundText(net, undefined)).toBe("");
+  expect(ruleFrom(net, "both", boundText(net, String(TO_SECOND)), "")).toEqual({ direction: "both", minUnits: String(TO_SECOND) });
+});
+
+// The reader across wallet reads. `read` is the wallet read the lifecycle delivers; `moved` changes
+// every wallet's balance, as a transfer does. The history read and the identity gate are fakes.
+
+/** `read` with every wallet's balance moved by `step` base units. */
+const moved = (step: bigint): WalletData => ({ ...read, wallets: read.wallets.map(wallet => ({ ...wallet, balance: wallet.balance + step })) });
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+
+/** A history read that counts its calls, answers from `pages` or fails with `failing`'s error, and waits while `held`. */
+function fakeHistory() {
+  const pages = new Map<string, readonly TxRecord[]>([[MAIN, []], [FUNDER, []]]);
+  const failing = new Map<string, unknown>();
+  const calls: string[] = [];
+  const waiting: (() => void)[] = [];
+  const state = { held: false };
+  const read = async (address: string): Promise<readonly TxRecord[]> => {
+    calls.push(address);
+    if (state.held) await new Promise<void>(resolve => waiting.push(resolve));
+    if (failing.has(address)) throw failing.get(address);
+    return pages.get(address) ?? [];
+  };
+  return { read, pages, failing, state, count: (address: string) => calls.filter(called => called === address).length, release: () => { state.held = false; for (const resume of waiting.splice(0)) resume(); } };
+}
+
+/** An identity gate: checked or not, and settled, pending or refused. */
+function fakeGate() {
+  const state = { checked: true, settled: "yes" as "yes" | "pending" | "refused" };
+  const waits: { pass: () => void; refuse: (error: unknown) => void }[] = [];
+  const gate: IdentityGate = {
+    checked: () => state.checked,
+    settled: () => state.settled === "yes" ? Promise.resolve() : state.settled === "refused" ? Promise.reject(new Error("another chain"))
+      : new Promise((pass, refuse) => { waits.push({ pass, refuse }); }),
+  };
+  return { gate, state, pass: () => { state.settled = "yes"; for (const wait of waits.splice(0)) wait.pass(); }, refuse: () => { state.settled = "refused"; for (const wait of waits.splice(0)) wait.refuse(new Error("another chain")); } };
+}
+
+function reader(history = fakeHistory(), identity = fakeGate()) {
+  const alerts: (readonly Alert[])[] = [];
+  const errors: (ReadFailure | null)[] = [];
+  const created = createAlertReader(history.read, identity.gate, { onAlerts: fresh => alerts.push(fresh), onError: failure => errors.push(failure) });
+  return { reader: created, history, identity, alerts, errors };
+}
+
+const both = (address: string, id: string): AlertTarget => target(address, { direction: "both", minUnits: "0" }, id);
+const MAIN_TARGET = () => both(MAIN, "w1");
+const FUNDER_TARGET = () => both(FUNDER, "w2");
+/** A confirmed transfer to MAIN that the recorded history does not hold. */
+const arrived = () => ({ ...funding, id: "ab".repeat(32) });
+
+test("a wallet's first read only records its history, an unchanged wallet is not read again, and a new transfer alerts once", async () => {
+  const { reader: alerting, history, alerts } = reader();
+  history.pages.set(MAIN, [sent, funding]);
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(1);
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(1);
+  expect(alerts).toEqual([]);
+  history.pages.set(MAIN, [arrived(), sent, funding]);
+  alerting.update(moved(1n), [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(2);
+  expect(alerts).toEqual([[expect.objectContaining({ key: `${"ab".repeat(32)}:w1`, direction: "incoming", units: FUNDING })]]);
+  alerting.update(moved(1n), [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(2);
+  expect(alerts).toHaveLength(1);
+});
+
+test("a moved wallet whose history shows nothing new is read once more at the next wallet read, then kept", async () => {
+  const { reader: alerting, history, alerts } = reader();
+  history.pages.set(MAIN, [sent, funding]);
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  const counts: number[] = [];
+  for (let at = 0; at < 3; at += 1) { alerting.update(moved(1n), [MAIN_TARGET()]); await flush(); counts.push(history.count(MAIN) - 1); }
+  expect(counts).toEqual([1, 2, 2]);
+  expect(alerts).toEqual([]);
+  // The history lags by a block: the read made once more finds the transfer, which alerts once.
+  alerting.update(moved(2n), [MAIN_TARGET()]);
+  await flush();
+  history.pages.set(MAIN, [arrived(), sent, funding]);
+  alerting.update(moved(2n), [MAIN_TARGET()]);
+  await flush();
+  alerting.update(moved(2n), [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(5);
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0].map(alert => alert.key)).toEqual([`${"ab".repeat(32)}:w1`]);
+});
+
+test("a wallet whose rule is removed is no longer read, and a read under way is dropped", async () => {
+  const { reader: alerting, history, alerts } = reader();
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  history.pages.set(MAIN, [arrived()]);
+  history.state.held = true;
+  alerting.update(moved(1n), [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(2);
+  alerting.update(moved(1n), []);
+  history.release();
+  await flush();
+  alerting.update(moved(2n), []);
+  await flush();
+  expect(history.count(MAIN)).toBe(2);
+  expect(alerts).toEqual([]);
+});
+
+test("a failed read shows the newest failure until each failing wallet reads again, and a removed rule no longer counts", async () => {
+  const { reader: alerting, history, errors } = reader();
+  const unavailable = { message: "The network is unavailable. Try again in a moment.", walletId: "w1" };
+  alerting.update(read, [MAIN_TARGET(), FUNDER_TARGET()]);
+  await flush();
+  expect(errors).toEqual([]);
+  history.failing.set(MAIN, new NodeUnavailable("no relay answered"));
+  alerting.update(moved(1n), [MAIN_TARGET(), FUNDER_TARGET()]);
+  await flush();
+  expect(errors.at(-1)).toEqual(unavailable);
+  history.failing.set(FUNDER, "refused");
+  alerting.update(moved(1n), [MAIN_TARGET(), FUNDER_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(3);
+  expect(errors.at(-1)).toEqual({ message: "The history could not be read.", walletId: "w2" });
+  // One of the two reads again: the other's failure stays.
+  history.failing.delete(FUNDER);
+  alerting.update(moved(2n), [MAIN_TARGET(), FUNDER_TARGET()]);
+  await flush();
+  expect(errors.at(-1)).toEqual(unavailable);
+  history.failing.delete(MAIN);
+  alerting.update(moved(2n), [MAIN_TARGET(), FUNDER_TARGET()]);
+  await flush();
+  expect(errors.at(-1)).toBeNull();
+  history.failing.set(MAIN, new NodeUnavailable("no relay answered"));
+  alerting.update(moved(3n), [MAIN_TARGET(), FUNDER_TARGET()]);
+  await flush();
+  expect(errors.at(-1)).toEqual(unavailable);
+  alerting.update(moved(3n), [FUNDER_TARGET()]);
+  expect(errors.at(-1)).toBeNull();
+  expect(readErrorText(unavailable, "Main")).toBe("The network is unavailable. Try again in a moment. (Main)");
+});
+
+test("nothing is read while the identity is unchecked, and an answer waits for the check", async () => {
+  const { reader: alerting, history, identity, alerts } = reader();
+  identity.state.checked = false;
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(0);
+  identity.state.checked = true;
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(1);
+  history.pages.set(MAIN, [arrived()]);
+  identity.state.settled = "pending";
+  alerting.update(moved(1n), [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(2);
+  expect(alerts).toEqual([]);
+  identity.pass();
+  await flush();
+  expect(alerts.map(fresh => fresh.map(alert => alert.key))).toEqual([[`${"ab".repeat(32)}:w1`]]);
+});
+
+test("an answer read before a refused check is dropped, and nothing more is read", async () => {
+  const { reader: alerting, history, identity, alerts, errors } = reader();
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  history.pages.set(MAIN, [arrived()]);
+  identity.state.settled = "pending";
+  alerting.update(moved(1n), [MAIN_TARGET()]);
+  await flush();
+  identity.refuse();
+  await flush();
+  identity.state.settled = "yes";
+  alerting.update(moved(2n), [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(2);
+  expect(alerts).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("a failed read waits for the identity check as an answer does, and is dropped on a refusal", async () => {
+  const passing = reader();
+  passing.reader.update(read, [MAIN_TARGET()]);
+  await flush();
+  passing.history.failing.set(MAIN, new NodeUnavailable("no relay answered"));
+  passing.identity.state.settled = "pending";
+  passing.reader.update(moved(1n), [MAIN_TARGET()]);
+  await flush();
+  expect(passing.errors).toEqual([]);
+  passing.identity.pass();
+  await flush();
+  expect(passing.errors).toEqual([{ message: "The network is unavailable. Try again in a moment.", walletId: "w1" }]);
+
+  const refused = reader();
+  refused.reader.update(read, [MAIN_TARGET()]);
+  await flush();
+  refused.history.failing.set(MAIN, new NodeUnavailable("no relay answered"));
+  refused.identity.state.settled = "pending";
+  refused.reader.update(moved(1n), [MAIN_TARGET()]);
+  await flush();
+  refused.identity.refuse();
+  await flush();
+  refused.identity.state.settled = "yes";
+  refused.reader.update(moved(2n), [MAIN_TARGET()]);
+  await flush();
+  expect(refused.history.count(MAIN)).toBe(2);
+  expect(refused.errors).toEqual([]);
+});

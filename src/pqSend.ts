@@ -1,0 +1,32 @@
+import type { HeartwoodReader } from "./heartwood";
+import * as shared from "./shared/wallet-ops/pqSend";
+import { walletPlatform } from "./walletPlatform";
+import type { TxState } from "./shared/wallet-ops/pqSend";
+
+export {
+  formKey, isSettled, previewProblem, sendNeedsNewDraft, sendOutcomeUnknown, sendWasAdmitted, stateText, trustedChain, TRANSFER_LIMITS,
+  type Output, type PqLink, type TransferEntry, type TransferPreview, type TxState,
+} from "./shared/wallet-ops/pqSend";
+
+// Keep the desktop flow's validation and lock order while using the shared SDK commands.
+export const openLink = (profileId: string) => shared.openLink(walletPlatform, profileId);
+export const closeLink = (link: number) => shared.closeLink(walletPlatform, link);
+export const formatBaseUnits = (baseUnits: string) => shared.formatBaseUnits(walletPlatform, baseUnits);
+export const transferOutputs = (entries: readonly shared.TransferEntry[], addressCheck: (text: string) => string | null) =>
+  shared.transferOutputs(walletPlatform, entries, addressCheck);
+export const draftTransfer = (link: number, key: number, outputs: readonly shared.Output[], memo: string) =>
+  shared.draftTransfer(walletPlatform, link, key, outputs, memo);
+export const releaseDraft = (draft: number) => shared.releaseDraft(walletPlatform, draft);
+export const signDraft = (draft: number) => shared.signDraft(walletPlatform, draft);
+export const submitSigned = (signed: number) => shared.submitSigned(walletPlatform, signed);
+export const releaseSigned = (signed: number) => shared.releaseSigned(walletPlatform, signed);
+
+/** Reads once where transaction `id` of `address` stands: not found, in a block, or final. */
+export async function transactionState(reader: Pick<HeartwoodReader, "history">, address: string, id: string): Promise<TxState> {
+  const page = await reader.history(address, 0, 25);
+  const found = page.entries.find(entry => entry.id === id);
+  if (!found) return { kind: "waiting" };
+  if (found.finalized === true) return { kind: "final", height: found.height };
+  if (found.finalized === false) return { kind: "included", height: found.height };
+  return { kind: "no-finality", height: found.height };
+}

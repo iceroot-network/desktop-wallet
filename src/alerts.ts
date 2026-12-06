@@ -1,0 +1,262 @@
+// Alerts on wallet transfers: which confirmed transfers of a wallet with an alert rule
+// (storage.ts, `AlertRule`) the holder is told about, how they are found, and their words.
+//
+// Found on the wallet reads the lifecycle already makes (lifecycle.ts, `followWallets`): when a
+// wallet with a rule reads with another balance or nonce than at its last read, the newest page of
+// its history is read (walletData.ts, `historyOf`) and each confirmed transfer not seen before is
+// matched against the rule. A wallet's first read only records what is already there, so nothing
+// from before the profile connected or the rule was set is reported. One page holds 25 records:
+// when more of a wallet's transfers arrive between two reads, the older ones are not reported. A
+// read that finds no new record after the balance or nonce moved is made once more, at the next
+// wallet read, for a history that lags the account by a block; then the new state is kept.
+//
+// History is read only while the connection's chain identity is checked (lifecycle.ts,
+// `identityChecked`), and an answer or a failed read is used only once a check covers every
+// failure before it (`identitySettled`). A node found serving another chain stops the reader, and
+// its answer or failure is dropped.
+//
+// The direction comes from the record's addresses, not from the history it was read in, so one
+// record reads the same for every wallet it touches. A saved name is shown only for an exact
+// address match with a wallet or contact of the profile, so a look-alike address never borrows
+// one. A memo is never part of an alert: it is the sender's own text.
+
+import type { Network, TxRecord } from "./chainTypes";
+import { Amount } from "./amount";
+import { InvalidAmount } from "./iceRootErrors";
+import { newestOnly } from "./lifecycle";
+import { errorText } from "./network";
+import type { AlertRule, Contact, WalletReference } from "./storage";
+import { formatAmount, safeText, type WalletData } from "./walletData";
+
+export type Alert = {
+  /** The transaction id and the wallet id: one alert per transfer and wallet. */
+  readonly key: string;
+  readonly walletId: string;
+  readonly direction: "incoming" | "outgoing";
+  /** Incoming: what the transfer paid this wallet. Outgoing: the transfer's total, fee excluded. */
+  readonly units: bigint;
+  readonly from: string;
+  readonly to: readonly string[];
+};
+export type AlertTarget = { readonly id: string; readonly address: string; readonly rule: AlertRule };
+export type AlertText = { readonly title: string; readonly body: string };
+/** An alert as the page and the toast show it: its words, and its words in privacy mode. */
+export type ShownAlert = { readonly key: string; readonly walletId: string; readonly text: AlertText; readonly hidden: AlertText };
+
+/** The in-app list keeps this many alerts, the newest first. */
+export const MAX_SHOWN_ALERTS = 100;
+/** An amount in privacy mode, as the wallet pages show it. */
+const HIDDEN_AMOUNT = "••••";
+
+const COPY = {
+  received: "Received",
+  sent: "Sent",
+  body: (amount: string, from: string, to: readonly string[]) => `${amount} from ${from} to ${to.join(", ")}`,
+  privateBody: (walletName: string) => `${walletName}. Open IceRoot for the details.`,
+  oneToast: (text: AlertText) => `${text.title}: ${text.body}`,
+  manyToast: (count: number) => `${count} new alerts. See Notifications.`,
+  noBound: "Enter a minimum, a maximum, or both.",
+  minAboveMax: "The minimum is larger than the maximum.",
+  tooLarge: "Enter a smaller amount.",
+  direction: { incoming: "Incoming", outgoing: "Outgoing", both: "Both" },
+  noRule: "No alerts",
+};
+
+/** The wallets of a profile that have an alert rule. */
+export function alertTargets(wallets: readonly WalletReference[]): AlertTarget[] {
+  return wallets.flatMap(wallet => wallet.alerts ? [{ id: wallet.id, address: wallet.address, rule: wallet.alerts }] : []);
+}
+
+/**
+ * The alert `record` raises for `target`, or null. Only a confirmed transfer counts; bounds are
+ * inclusive. A transfer the wallet sends, to itself included, is outgoing with the transfer's total.
+ */
+export function transferAlert(record: TxRecord, target: AlertTarget): Alert | null {
+  if (record.details.kind !== "transfer" || record.block === undefined) return null;
+  const { recipients } = record.details;
+  const outgoing = record.sender === target.address;
+  const paid = recipients.filter(payment => payment.address === target.address);
+  if (!outgoing && paid.length === 0) return null;
+  const direction = outgoing ? "outgoing" : "incoming";
+  const units = (outgoing ? recipients : paid).reduce((sum, payment) => sum + payment.amount, 0n);
+  if (!ruleReports(target.rule, { direction, units })) return null;
+  return { key: `${record.id}:${target.id}`, walletId: target.id, direction, units, from: record.sender, to: outgoing ? recipients.map(payment => payment.address) : [target.address] };
+}
+
+/** Whether `rule` reports a transfer in this direction of this amount. Both bounds are inclusive. */
+export function ruleReports(rule: AlertRule, transfer: { readonly direction: Alert["direction"]; readonly units: bigint }): boolean {
+  if (rule.direction !== "both" && rule.direction !== transfer.direction) return false;
+  if (rule.minUnits !== undefined && transfer.units < BigInt(rule.minUnits)) return false;
+  return rule.maxUnits === undefined || transfer.units <= BigInt(rule.maxUnits);
+}
+
+/** The saved name of `address`: a wallet of the profile first, then a contact; exact matches only. */
+export function savedName(address: string, wallets: readonly WalletReference[], contacts: readonly Contact[]): string | null {
+  return wallets.find(wallet => wallet.address === address)?.name ?? contacts.find(contact => contact.address === address)?.name ?? null;
+}
+
+/**
+ * An alert in words. Without `privacy`: "Received" or "Sent", the amount with the network's
+ * symbol, and where it came from and went, each address in full after its saved name. With
+ * `privacy`, as privacy mode hides them in the app: no amount and no address.
+ */
+export function alertText(alert: Alert, options: { readonly net: Network; readonly walletName: string; readonly nameOf: (address: string) => string | null; readonly privacy: boolean }): AlertText {
+  const title = alert.direction === "incoming" ? COPY.received : COPY.sent;
+  if (options.privacy) return { title, body: COPY.privateBody(options.walletName) };
+  const party = (address: string) => { const name = options.nameOf(address); return name ? `${name} ${safeText(address)}` : safeText(address); };
+  return { title, body: COPY.body(formatAmount(options.net, alert.units), party(alert.from), alert.to.map(party)) };
+}
+
+/** An alert with both of its texts, so turning privacy mode on later masks it in the list. */
+export function shownAlert(alert: Alert, options: { readonly net: Network; readonly walletName: string; readonly nameOf: (address: string) => string | null }): ShownAlert {
+  return { key: alert.key, walletId: alert.walletId, text: alertText(alert, { ...options, privacy: false }), hidden: alertText(alert, { ...options, privacy: true }) };
+}
+
+/** The toast for alerts that arrived together. */
+export function alertToast(alerts: readonly ShownAlert[], privacy: boolean): string {
+  if (alerts.length !== 1) return COPY.manyToast(alerts.length);
+  return COPY.oneToast(privacy ? alerts[0].hidden : alerts[0].text);
+}
+
+/**
+ * A wallet's rule in one line; in privacy mode its amounts are hidden. Without a connection the
+ * token's decimals and symbol are unknown, so only the rule's direction is given.
+ */
+export function ruleSummary(net: Network | null, rule: AlertRule | undefined, privacy: boolean): string {
+  if (!rule) return COPY.noRule;
+  const direction = COPY.direction[rule.direction];
+  if (!net) return direction;
+  const amount = (units: string) => privacy ? HIDDEN_AMOUNT : Amount.format(BigInt(units), net.token.decimals, { grouping: true });
+  const symbol = net.token.symbol;
+  if (rule.minUnits !== undefined && rule.maxUnits !== undefined) return `${direction} · ${amount(rule.minUnits)} to ${amount(rule.maxUnits)} ${symbol}`;
+  if (rule.minUnits !== undefined) return `${direction} · at least ${amount(rule.minUnits)} ${symbol}`;
+  // A stored rule holds at least one bound (storage.ts, `validAlertRule`).
+  return `${direction} · up to ${amount(rule.maxUnits ?? "0")} ${symbol}`;
+}
+
+/** A bound typed in the network's token, in base units, or undefined for an empty field. Throws with a sentence. */
+export function parseBound(net: Network, text: string): bigint | undefined {
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  let units: bigint;
+  try {
+    units = Amount.parse(trimmed, net.token.decimals);
+  } catch (error) {
+    // An amount past what an amount can hold is the same refusal as one past the network's largest.
+    if (error instanceof InvalidAmount && error.details["reason"] === "too-large") throw new Error(COPY.tooLarge);
+    throw error;
+  }
+  if (units > net.rules.maxAmount) throw new Error(COPY.tooLarge);
+  return units;
+}
+
+/** A stored bound as the settings show it: the token's decimal text, without grouping or symbol. */
+export function boundText(net: Network, units: string | undefined): string {
+  return units === undefined ? "" : Amount.format(BigInt(units), net.token.decimals);
+}
+
+/** The rule the settings describe. Throws with a sentence when no bound is set or the minimum is above the maximum. */
+export function ruleFrom(net: Network, direction: AlertRule["direction"], minimum: string, maximum: string): AlertRule {
+  const min = parseBound(net, minimum);
+  const max = parseBound(net, maximum);
+  if (min === undefined && max === undefined) throw new Error(COPY.noBound);
+  if (min !== undefined && max !== undefined && min > max) throw new Error(COPY.minAboveMax);
+  return { direction, ...(min !== undefined ? { minUnits: String(min) } : {}), ...(max !== undefined ? { maxUnits: String(max) } : {}) };
+}
+
+/** Keeps no more transaction ids per wallet than this. */
+const SEEN_LIMIT = 1_000;
+
+/** Whether the connection's chain identity is checked now, and a wait until a check covers every failure so far (lifecycle.ts). */
+export type IdentityGate = { readonly checked: () => boolean; readonly settled: () => Promise<void> };
+/** The failure of a wallet's newest history read: its sentence, and the wallet whose read failed. */
+export type ReadFailure = { readonly message: string; readonly walletId: string };
+export type AlertReader = { readonly update: (data: WalletData, targets: readonly AlertTarget[]) => void; readonly stop: () => void };
+
+/** The read-error line of the Notifications page: the failure's sentence and the wallet's name. */
+export function readErrorText(failure: ReadFailure, walletName: string): string {
+  return `${failure.message} (${walletName})`;
+}
+
+/** An identity check refused the connection: the answer or failure is dropped and nothing more is read. */
+const REFUSED = Symbol("refused");
+
+/**
+ * Follows the wallets with an alert rule across wallet reads: `update` takes each read and the
+ * targets as they are then; `read` returns the newest history page of an address. `onError` gets
+ * the newest failure while the newest read of at least one followed wallet has failed, and null
+ * once none has. A failed read waits for the identity check as an answer does. A wallet that is no
+ * longer a target stops counting at once, and a read of it under way is dropped.
+ */
+export function createAlertReader(read: (address: string) => Promise<readonly TxRecord[]>, gate: IdentityGate, handlers: { readonly onAlerts: (alerts: readonly Alert[]) => void; readonly onError: (failure: ReadFailure | null) => void }): AlertReader {
+  type Followed = {
+    /** The target as the newest update gave it: its rule applies to what the next answer finds. */
+    target: AlertTarget;
+    /** `balance:nonce` at the last read the seen set stands for. */
+    state: string | null;
+    /** A moved state whose read found no new record: read once more, then kept. */
+    retried: string | null;
+    seen: Set<string> | null;
+    /** The failure of this wallet's newest read, numbered in the order failures happened. */
+    failure: { readonly message: string; readonly order: number } | null;
+    readonly reads: ReturnType<typeof newestOnly>;
+  };
+  const followed = new Map<string, Followed>();
+  let stopped = false;
+  let failures = 0;
+  let reported: ReadFailure | null = null;
+  const report = () => {
+    let newest: Followed | null = null;
+    for (const entry of followed.values()) if (entry.failure && (!newest?.failure || entry.failure.order > newest.failure.order)) newest = entry;
+    const failure = newest?.failure ? { message: newest.failure.message, walletId: newest.target.id } : null;
+    if (failure?.message === reported?.message && failure?.walletId === reported?.walletId) return;
+    reported = failure;
+    handlers.onError(failure);
+  };
+  const stop = () => { stopped = true; for (const entry of followed.values()) entry.reads.stop(); followed.clear(); };
+  return {
+    update(data, targets) {
+      if (stopped) return;
+      // A wallet whose rule was turned off or removed stops counting, checked or not.
+      const wanted = new Map(targets.map(target => [target.address, target]));
+      for (const [address, entry] of followed) if (!wanted.has(address)) { entry.reads.stop(); followed.delete(address); }
+      report();
+      if (!gate.checked()) return;
+      for (const view of data.wallets) {
+        const target = wanted.get(view.ref.address);
+        if (!target) continue;
+        const state = `${view.balance}:${view.info.nonce}`;
+        const entry = followed.get(target.address) ?? { target, state: null, retried: null, seen: null, failure: null, reads: newestOnly() };
+        entry.target = target;
+        followed.set(target.address, entry);
+        if (entry.seen && entry.state === state) continue;
+        void entry.reads.run(async () => {
+          const outcome = await read(target.address).then(records => ({ records }), (error: unknown) => ({ error }));
+          try { await gate.settled(); } catch { throw REFUSED; }
+          if ("error" in outcome) throw outcome.error;
+          return outcome.records;
+        }, records => {
+          // Oldest first, so the seen set drops the oldest ids when it is full.
+          const confirmed = records.filter(record => record.block !== undefined).reverse();
+          const before = entry.seen;
+          const fresh = before ? confirmed.filter(record => !before.has(record.id)) : [];
+          const seen = before ?? new Set<string>();
+          for (const record of confirmed) { seen.delete(record.id); seen.add(record.id); }
+          for (const id of seen) { if (seen.size <= SEEN_LIMIT) break; seen.delete(id); }
+          entry.seen = seen;
+          entry.failure = null;
+          if (!before || fresh.length > 0 || entry.retried === state) { entry.state = state; entry.retried = null; }
+          else entry.retried = state;
+          report();
+          const alerts = fresh.flatMap(record => transferAlert(record, entry.target) ?? []);
+          if (alerts.length) handlers.onAlerts(alerts);
+        }, error => {
+          if (error === REFUSED) { stop(); return; }
+          entry.failure = { message: errorText(error, "The history could not be read"), order: ++failures };
+          report();
+        });
+      }
+    },
+    stop,
+  };
+}

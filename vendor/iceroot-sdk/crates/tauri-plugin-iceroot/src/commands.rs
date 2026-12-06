@@ -1,0 +1,663 @@
+//! The plugin's commands: the SDK's TypeScript interface, natively.
+//!
+//! Each command reads the same arguments and writes the same answers as the WebAssembly module's
+//! export of the same function, through the shared bindings (`iceroot-sdk-bindings`), so the
+//! TypeScript guest code (`@iceroot-network/sdk/tauri`) converts them with the same code as the
+//! WebAssembly wrapper. Bytes cross as lowercase hex, secrets as UTF-8 bytes, structured values as
+//! JSON text; Solar keys stay in the plugin and cross as numbers ([`crate::state`]).
+//!
+//! Commands whose work is slow on purpose (the keystore's Argon2id) run on a blocking thread, so
+//! the application's async runtime keeps serving other calls.
+
+use iceroot_sdk::Profile;
+use iceroot_sdk_bindings::{keystore, phrase, profile as profiles, vote};
+use serde::Serialize;
+use tauri::{Runtime, State, Webview, command};
+use zeroize::Zeroizing;
+
+use crate::codec::{Secret, SecretBytes, SecretText, from_hex, to_hex};
+use crate::error::{Error, Result};
+use crate::id::{self, AuthorizationInfo, DraftInfo, KeyInfo, SignedInfo, SubmitInfo};
+use crate::link::LinkInfo;
+use crate::state::{Iceroot, Page};
+use crate::wallet::{self, Restored, Sealed};
+
+/// Runs `f` on a blocking thread and waits for it.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|error| Error::argument(format!("the call did not complete: {error}")))?
+}
+
+fn profile(json: &str) -> Result<Profile> {
+    Ok(profiles::from_json(json)?)
+}
+
+/// The profile `named` stands for: its JSON, or (with a [`crate::ProfileSource`]) the id of a
+/// profile the application saved.
+fn resolve<R: Runtime>(state: &Iceroot, webview: &Webview<R>, named: &str) -> Result<Profile> {
+    use tauri::Manager;
+    let dir = webview.path().app_data_dir().ok();
+    state.resolve(dir.as_deref(), named)
+}
+
+/// The page `webview` shows now, recorded with the window it is in.
+fn page_of<R: Runtime>(state: &Iceroot, webview: &Webview<R>) -> Page {
+    state.page(webview.label(), webview.window().label())
+}
+
+// ---- the plugin ---------------------------------------------------------------------------------
+
+/// The plugin's version, and whether it was built with the test seams.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Version {
+    plugin: &'static str,
+    test_seams: bool,
+}
+
+/// The plugin's version.
+#[command]
+pub(crate) async fn version() -> Result<Version> {
+    Ok(Version {
+        plugin: env!("CARGO_PKG_VERSION"),
+        test_seams: false,
+    })
+}
+
+// ---- profiles and phrases ----------------------------------------------------------------------
+
+/// The capabilities of a profile (JSON), by name.
+#[command]
+pub(crate) async fn profile_capabilities(profile: String) -> Result<Vec<String>> {
+    Ok(profiles::capabilities(&self::profile(&profile)?))
+}
+
+/// A new 24-word recovery phrase, to show the holder once to write down. The plugin's copy of the
+/// answer is overwritten with zeros once it is written into the IPC message.
+#[command]
+pub(crate) async fn phrase_generate() -> Result<SecretText> {
+    let mnemonic = phrase::generate_phrase()?;
+    Ok(SecretText(Zeroizing::new(mnemonic.phrase().to_owned())))
+}
+
+/// What is wrong with `text` as a recovery phrase, in JSON.
+#[command]
+pub(crate) async fn phrase_check(text: Secret) -> Result<String> {
+    Ok(phrase::check_phrase(text.into_string("the phrase")?))
+}
+
+// ---- the vote library -----------------------------------------------------------------------
+
+/// One of the vote library's JSON functions, as the WebAssembly module's `voteCall`.
+#[command]
+pub(crate) async fn vote_call(
+    operation: String,
+    first: String,
+    second: String,
+    third: String,
+) -> Result<String> {
+    blocking(move || Ok(vote::vote_call(&operation, &first, &second, &third)?)).await
+}
+
+// ---- the keystore ---------------------------------------------------------------------------
+
+/// A new keystore (hex) of a recovery phrase under a password.
+#[command]
+pub(crate) async fn keystore_encrypt(
+    phrase: Secret,
+    password: Secret,
+    params: String,
+) -> Result<String> {
+    blocking(move || {
+        let (mut phrase, mut password) = (phrase, password);
+        let stored = keystore::keystore_encrypt(phrase.bytes_mut(), password.bytes_mut(), &params)?;
+        Ok(to_hex(&stored))
+    })
+    .await
+}
+
+/// The recovery phrase a keystore holds, as UTF-8 bytes. The page that asks sees the phrase, so
+/// the default permission set does not allow this command.
+#[command]
+pub(crate) async fn keystore_decrypt(
+    keystore: String,
+    password: Secret,
+    max_memory_kib: Option<u32>,
+) -> Result<SecretBytes> {
+    let stored = from_hex(&keystore, "the keystore")?;
+    blocking(move || {
+        let mut password = password;
+        let mnemonic =
+            self::keystore::keystore_decrypt(&stored, password.bytes_mut(), max_memory_kib)?;
+        Ok(SecretBytes(Zeroizing::new(
+            mnemonic.phrase().as_bytes().to_vec(),
+        )))
+    })
+    .await
+}
+
+/// A keystore's header, in JSON.
+#[command]
+pub(crate) async fn keystore_inspect(keystore: String) -> Result<String> {
+    Ok(self::keystore::keystore_inspect(&from_hex(
+        &keystore,
+        "the keystore",
+    )?)?)
+}
+
+/// The keystore encrypted again under a new password. `max_memory_kib` lowers the memory the old
+/// keystore and the new parameters may ask for, as for `keystore_decrypt`.
+#[command]
+pub(crate) async fn keystore_change_password(
+    keystore: String,
+    old_password: Secret,
+    new_password: Secret,
+    params: String,
+    max_memory_kib: Option<u32>,
+) -> Result<String> {
+    let stored = from_hex(&keystore, "the keystore")?;
+    blocking(move || {
+        let (mut old, mut new) = (old_password, new_password);
+        let changed = self::keystore::keystore_change_password_with_bounds(
+            &stored,
+            old.bytes_mut(),
+            new.bytes_mut(),
+            &params,
+            max_memory_kib,
+        )?;
+        Ok(to_hex(&changed))
+    })
+    .await
+}
+
+/// The keystore encrypted again under the same password with new parameters. `max_memory_kib`
+/// as for `keystore_change_password`.
+#[command]
+pub(crate) async fn keystore_reencrypt(
+    keystore: String,
+    password: Secret,
+    params: String,
+    max_memory_kib: Option<u32>,
+) -> Result<String> {
+    let stored = from_hex(&keystore, "the keystore")?;
+    blocking(move || {
+        let mut password = password;
+        let changed = self::keystore::keystore_reencrypt_with_bounds(
+            &stored,
+            password.bytes_mut(),
+            &params,
+            max_memory_kib,
+        )?;
+        Ok(to_hex(&changed))
+    })
+    .await
+}
+
+/// The text form of a keystore.
+#[command]
+pub(crate) async fn keystore_armor(keystore: String) -> Result<String> {
+    Ok(self::keystore::keystore_armor(&from_hex(
+        &keystore,
+        "the keystore",
+    )?))
+}
+
+/// The bytes (hex) of a keystore's text form.
+#[command]
+pub(crate) async fn keystore_dearmor(text: String) -> Result<String> {
+    Ok(to_hex(&self::keystore::keystore_dearmor(&text)?))
+}
+
+/// Checks keystore parameters (JSON) against the format's bounds.
+#[command]
+pub(crate) async fn keystore_check_params(
+    params: String,
+    max_memory_kib: Option<u32>,
+) -> Result<()> {
+    Ok(self::keystore::keystore_check_params(
+        &params,
+        max_memory_kib,
+    )?)
+}
+
+/// Whether keystore parameters are weaker than others.
+#[command]
+pub(crate) async fn keystore_is_weaker(params: String, than: String) -> Result<bool> {
+    Ok(self::keystore::keystore_is_weaker(&params, &than)?)
+}
+
+// ---- the ID chain: keys that stay here -------------------------------------------------------
+
+/// The account at `account` and `index` of a recovery phrase, held by the plugin: the page gets a
+/// handle, the address and the public key. Creates an account from a phrase the holder wrote down
+/// and imports one the holder typed. The phrase is wiped when the command ends.
+#[command]
+pub(crate) async fn id_key_from_phrase<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    profile: String,
+    phrase: Secret,
+    account: u32,
+    index: u32,
+) -> Result<KeyInfo> {
+    let page = page_of(&state, &webview);
+    let profile = resolve(&state, &webview, &profile)?;
+    id::key_from_phrase(&state, &page, &profile, phrase, account, index)
+}
+
+/// The account at `account` and `index` of the phrase a keystore (hex, version 1) holds, held by
+/// the plugin. The phrase is made and wiped natively; the page never receives it. `max_memory_kib`
+/// lowers the memory the keystore may ask for.
+// Each argument is one named member of the page's call, so they cannot be grouped.
+#[allow(clippy::too_many_arguments)]
+#[command]
+pub(crate) async fn id_key_unlock<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    profile: String,
+    keystore: String,
+    password: Secret,
+    account: u32,
+    index: u32,
+    max_memory_kib: Option<u32>,
+) -> Result<KeyInfo> {
+    let page = page_of(&state, &webview);
+    let profile = resolve(&state, &webview, &profile)?;
+    let stored = from_hex(&keystore, "the keystore")?;
+    let for_key = profile.clone();
+    let key = blocking(move || {
+        id::derive_from_keystore(&for_key, &stored, password, account, index, max_memory_kib)
+    })
+    .await?;
+    id::hold_key(&state, &page, key, &profile)
+}
+
+/// The address with the prefix `hrp` and the public key (hex) of a held key.
+#[command]
+pub(crate) async fn id_key_info<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    key: u64,
+    hrp: String,
+) -> Result<IdKeyAddress> {
+    let (address, public_key) = id::key_info(&state, webview.label(), key, &hrp)?;
+    Ok(IdKeyAddress {
+        address,
+        public_key,
+    })
+}
+
+/// An address and a public key.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct IdKeyAddress {
+    address: String,
+    public_key: String,
+}
+
+/// Locks the wallets of this webview: every key, draft and signed transaction it holds is wiped
+/// before the answer, and nothing a command that was still working makes afterwards is kept. The
+/// answer is the new lock generation.
+#[command]
+pub(crate) async fn wallet_lock<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+) -> Result<u64> {
+    Ok(state.lock_wallets(webview.label()))
+}
+
+/// Wipes a held key, and the drafts made for it. Releasing a key that is gone is not an
+/// error.
+#[command]
+pub(crate) async fn id_key_release<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    key: u64,
+) -> Result<()> {
+    state.release_id_key(webview.label(), key);
+    Ok(())
+}
+
+// ---- the ID chain: the profile's relay ------------------------------------------------------
+
+/// Opens a link to the first relay of a profile (JSON) and holds it to the profile's chain.
+#[command]
+pub(crate) async fn id_link_open<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    profile: String,
+) -> Result<LinkInfo> {
+    let page = page_of(&state, &webview);
+    let profile = resolve(&state, &webview, &profile)?;
+    id::link_open(&state, &page, &profile).await
+}
+
+/// Closes a link, and drops the drafts and signed transactions made on it.
+#[command]
+pub(crate) async fn id_link_close<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+) -> Result<()> {
+    state.release_link(webview.label(), link);
+    Ok(())
+}
+
+/// The nonce of the next transaction of `address`, pending transactions counted (a decimal
+/// string).
+#[command]
+pub(crate) async fn id_pending_nonce<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    address: String,
+) -> Result<String> {
+    id::pending_nonce(&state, webview.label(), link, &address).await
+}
+
+// ---- the ID chain: transactions -----------------------------------------------------------------
+
+/// Builds a transfer from a held key's account and previews it from the unsigned bytes. `outputs`
+/// is JSON, `[{ address, amount }]`, amounts as decimal strings of base units.
+#[command]
+pub(crate) async fn id_draft_transfer<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    outputs: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_transfer(&state, &page, link, key, &outputs, memo.as_deref()).await
+}
+
+/// Builds a transfer of another asset than ROOT from a held key's account and previews it from
+/// the unsigned bytes, the asset named in the preview's operation. `asset` is the asset id (64
+/// lower-case hexadecimal digits), `outputs` as for `id_draft_transfer` in the asset's base units;
+/// the fee is in ROOT. Built only when the milestone the relay's configuration states has the
+/// asset release on.
+#[command]
+pub(crate) async fn id_draft_asset_transfer<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    asset: String,
+    outputs: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_asset_transfer(&state, &page, link, key, &asset, &outputs, memo.as_deref()).await
+}
+
+/// Builds a burn of ROOT from a held key's account and previews it from the unsigned bytes.
+/// `amount` is a decimal string of base units.
+#[command]
+pub(crate) async fn id_draft_burn<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    amount: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_burn(&state, &page, link, key, &amount, memo.as_deref()).await
+}
+
+/// Builds a held key's account's vote and previews it from the unsigned bytes. `entries` is
+/// JSON, `[{ validator, basisPoints }]`; `[]` withdraws the vote.
+#[command]
+pub(crate) async fn id_draft_vote<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    entries: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_vote(&state, &page, link, key, &entries, memo.as_deref()).await
+}
+
+/// Builds the registration of a name by a held key's account and previews it from the unsigned
+/// bytes.
+#[command]
+pub(crate) async fn id_draft_name_register<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    name: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_name_register(&state, &page, link, key, &name, memo.as_deref()).await
+}
+
+/// Builds the claim of a name a holder authorized (JSON, as `id_name_authorization_sign` answers
+/// it) by a held key's new account, and previews it from the unsigned bytes.
+#[command]
+pub(crate) async fn id_draft_name_claim<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    authorization: String,
+    memo: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_name_claim(&state, &page, link, key, &authorization, memo.as_deref()).await
+}
+
+/// Prepares a held key's account's permission for `claimant` to claim its name, void from the
+/// height `expiry`, and previews it. Nothing is signed yet.
+#[command]
+pub(crate) async fn id_draft_name_authorization<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    name: String,
+    claimant: String,
+    expiry: u32,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_name_authorization(&state, &page, link, key, &name, &claimant, expiry).await
+}
+
+/// Signs a name authorization after its preview was confirmed, for the claimant's wallet.
+#[command]
+pub(crate) async fn id_name_authorization_sign<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    draft: u64,
+) -> Result<AuthorizationInfo> {
+    let page = page_of(&state, &webview);
+    id::sign_name_authorization(&state, &page, draft)
+}
+
+/// Signs a draft after its preview was confirmed. The signature stays in the plugin.
+#[command]
+pub(crate) async fn id_draft_sign<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    draft: u64,
+) -> Result<SignedInfo> {
+    let page = page_of(&state, &webview);
+    id::sign(&state, &page, draft)
+}
+
+/// Drops a draft that was not confirmed.
+#[command]
+pub(crate) async fn id_draft_release<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    draft: u64,
+) -> Result<()> {
+    state.release_draft(webview.label(), draft);
+    Ok(())
+}
+
+/// Sends a signed transaction to its link's relay.
+#[command]
+pub(crate) async fn id_signed_submit<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    signed: u64,
+) -> Result<SubmitInfo> {
+    let page = page_of(&state, &webview);
+    id::submit(&state, &page, signed).await
+}
+
+/// Drops a signed transaction that is not to be sent.
+#[command]
+pub(crate) async fn id_signed_release<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    signed: u64,
+) -> Result<()> {
+    state.release_signed(webview.label(), signed);
+    Ok(())
+}
+
+// ---- the ID chain: amounts ---------------------------------------------------------------------
+
+/// The base units of the ROOT amount a person typed (`1.5`), by the SDK's own parser, and the
+/// amount written back in its canonical form. Nothing is guessed: a sign, an exponent, a group
+/// separator, a second point or more than 18 decimals is refused.
+#[command]
+pub(crate) async fn id_amount_parse(text: String) -> Result<id::AmountInfo> {
+    id::amount_parse(&text)
+}
+
+/// The ROOT text of an amount in base units (decimal digits), in the SDK's own writing.
+#[command]
+pub(crate) async fn id_amount_format(base_units: String) -> Result<String> {
+    id::amount_format(&base_units)
+}
+
+// ---- the wallet: phrases and keystores under the wallet's own rules ----------------------------
+
+/// A new recovery phrase, held here under the number in the answer: its words are asked for once,
+/// to be written down, and the phrase is sealed by its number.
+#[command]
+pub(crate) async fn wallet_phrase_new<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+) -> Result<u64> {
+    let page = page_of(&state, &webview);
+    wallet::phrase_new(&state, &page)
+}
+
+/// The words of a held phrase, once.
+#[command]
+pub(crate) async fn wallet_phrase_words<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    phrase: u64,
+) -> Result<SecretText> {
+    wallet::phrase_words(&state, webview.label(), phrase)
+}
+
+/// Drops a held phrase that will not be sealed.
+#[command]
+pub(crate) async fn wallet_phrase_discard<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    phrase: u64,
+) -> Result<()> {
+    state.drop_phrase(webview.label(), phrase);
+    Ok(())
+}
+
+/// Seals a held phrase under a password at the desktop preset, opens the keystore again to the
+/// phrase's own address, and spends the phrase.
+#[command]
+pub(crate) async fn wallet_seal_new<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    profile: String,
+    phrase: u64,
+    password: Secret,
+) -> Result<Sealed> {
+    let page = page_of(&state, &webview);
+    let profile = resolve(&state, &webview, &profile)?;
+    let mnemonic = state.copy_phrase(&page.label, phrase)?;
+    let sealed = blocking(move || wallet::seal(&profile, &mnemonic, &password)).await?;
+    state.drop_phrase(&page.label, phrase);
+    Ok(sealed)
+}
+
+/// Seals a phrase the holder typed, as [`wallet_seal_new`].
+#[command]
+pub(crate) async fn wallet_seal_typed<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    profile: String,
+    phrase: Secret,
+    password: Secret,
+) -> Result<Sealed> {
+    let profile = resolve(&state, &webview, &profile)?;
+    blocking(move || wallet::seal_typed(&profile, phrase, &password)).await
+}
+
+/// Opens the key at `index` of a keystore (text) for the session, only if it is the saved address.
+#[command]
+pub(crate) async fn wallet_unlock<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    profile: String,
+    keystore: String,
+    password: Secret,
+    index: u32,
+    address: String,
+) -> Result<KeyInfo> {
+    let page = page_of(&state, &webview);
+    let profile = resolve(&state, &webview, &profile)?;
+    let for_key = profile.clone();
+    let key =
+        blocking(move || wallet::derive(&for_key, &keystore, password, index, &address)).await?;
+    wallet::hold(&state, &page, key, &profile)
+}
+
+/// The words of a keystore's recovery phrase, behind its password and its saved address.
+#[command]
+pub(crate) async fn wallet_reveal<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    profile: String,
+    keystore: String,
+    password: Secret,
+    index: u32,
+    address: String,
+) -> Result<SecretText> {
+    let page = page_of(&state, &webview);
+    let profile = resolve(&state, &webview, &profile)?;
+    let words =
+        blocking(move || wallet::reveal(&profile, &keystore, password, index, &address)).await?;
+    // A lock that ran while the keystore was opening leaves no words to hand over: they are
+    // dropped (and wiped) here, as the last step before the answer is written.
+    state.deliver(&page, words)
+}
+
+/// The keystore (text) for another wallet to open, at the web preset.
+#[command]
+pub(crate) async fn wallet_export(keystore: String, password: Secret) -> Result<String> {
+    blocking(move || wallet::export(&keystore, password)).await
+}
+
+/// Restores a wallet from a keystore (text) and its password.
+#[command]
+pub(crate) async fn wallet_restore<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    profile: String,
+    keystore: String,
+    password: Secret,
+) -> Result<Restored> {
+    let profile = resolve(&state, &webview, &profile)?;
+    blocking(move || wallet::restore(&profile, &keystore, password)).await
+}

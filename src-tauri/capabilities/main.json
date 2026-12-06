@@ -1,14 +1,40 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Core window APIs for the locally bundled IceRoot wallet interface, and the SDK's node requests through the HTTP plugin, allowed only to the local devnet relay (DEVNET_RELAY in src/network.ts; src/config.test.ts checks that they agree). Desktop only: the browser wallet sends node requests from its page, with the devnet origin in its connect-src (browser-wallet.md, step 2), and the mobile wallet allows its hosted HTTPS devnet endpoint in its own capability file (mobile-wallet.md, step 1.3).",
-  "windows": ["main"],
+  "description": "Core window APIs and the native SDK commands for local keys, keystores, recovery phrases, transfers, burns, votes and names. The wallet signs reviewed transactions and name permissions through the SDK. The SDK resolves the saved profile and chain pin by profile id. Node reads use the app's node_request command.",
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:app:default",
     "core:window:default",
-    {
-      "identifier": "http:default",
-      "allow": [{ "url": "http://127.0.0.1:6003/api/*" }]
-    }
+    "iceroot:allow-phrase-check",
+    "iceroot:allow-wallet-phrase-new",
+    "iceroot:allow-wallet-phrase-words",
+    "iceroot:allow-wallet-phrase-discard",
+    "iceroot:allow-wallet-seal-new",
+    "iceroot:allow-wallet-seal-typed",
+    "iceroot:allow-wallet-unlock",
+    "iceroot:allow-wallet-reveal",
+    "iceroot:allow-wallet-export",
+    "iceroot:allow-wallet-restore",
+    "iceroot:allow-wallet-lock",
+    "iceroot:allow-id-key-release",
+    "iceroot:allow-id-link-open",
+    "iceroot:allow-id-link-close",
+    "iceroot:allow-id-amount-parse",
+    "iceroot:allow-id-amount-format",
+    "iceroot:allow-id-draft-transfer",
+    "iceroot:allow-id-draft-asset-transfer",
+    "iceroot:allow-id-draft-burn",
+    "iceroot:allow-id-draft-vote",
+    "iceroot:allow-id-draft-name-register",
+    "iceroot:allow-id-draft-name-claim",
+    "iceroot:allow-id-draft-name-authorization",
+    "iceroot:allow-id-name-authorization-sign",
+    "iceroot:allow-id-draft-sign",
+    "iceroot:allow-id-draft-release",
+    "iceroot:allow-id-signed-submit",
+    "iceroot:allow-id-signed-release"
   ]
 }

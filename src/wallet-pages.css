@@ -1,0 +1,60 @@
+/* The wallet pages: the wallet picker, the asset row, transaction details, the validator list and the Voting panels. */
+.wallet-select { width: max-content; max-width: 100%; display: flex; gap: 8px; align-items: center; color: var(--muted); }
+.wallet-select select { min-width: 135px; min-height: 36px; padding: 6px 26px 6px 10px; border-color: var(--border); border-radius: 9px; font-size: 12px; }
+.tx-detail { padding: 22px; border: 1px solid var(--accent-border); background: var(--surface-high); border-radius: 16px; min-width: 0; animation: page-in .2s ease-out both; }
+.tx-facts { margin: 0; }
+.tx-facts > div { display: flex; justify-content: space-between; gap: 22px; padding: 13px 0; border-top: 1px solid var(--line); font-size: 12px; }
+.tx-facts dt { color: var(--muted); }
+.tx-facts dt code { overflow-wrap: anywhere; }
+.tx-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; min-width: 0; line-height: 1.5; }
+.tx-facts code { font-size: 10px; }
+.validator-row { display: flex; align-items: center; gap: 15px; width: 100%; padding: 15px 10px; background: transparent; color: var(--text); border: 0; border-bottom: 1px solid var(--line); text-align: left; }
+.validator-row:hover { background: var(--surface-hover); border-radius: 10px; }
+@media (max-width: 680px) {
+  .tx-detail { padding: 19px; }
+  .tx-facts > div { gap: 15px; font-size: 11px; }
+  .validator-row { gap: 10px; padding: 14px 4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tx-detail { animation: none; }
+}
+
+.validator-row { flex-wrap: wrap; }
+.validator-row code { overflow-wrap: anywhere; }
+.asset-row { display: flex; justify-content: space-between; padding: 20px 26px; }
+/* The account facts of a card sit inside its padding, like the heading above them. */
+.panel > .tx-facts { margin: 0 26px; padding-bottom: 10px; }
+.panel-body { display: grid; gap: 12px; padding: 0 26px 24px; min-width: 0; }
+.panel-body p { margin: 0; }
+.vote-current { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.vote-current li { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.vote-check { font-size: 13px; }
+.vote-flagged { margin: 8px 0; padding-left: 18px; color: var(--ir-color-warning, var(--text)); }
+
+/* The current vote: each name and share on one line, the validator's full address on its own line below. */
+.vote-current li { flex-wrap: wrap; row-gap: 2px; }
+.vote-current li > code { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; font-size: 11px; color: var(--muted); }
+
+/* Receive: the wallet, its address in groups, and a QR code of the bare address. */
+.receive-card { display: grid; gap: 14px; padding: 24px 26px 26px; justify-items: start; }
+.receive-card > h2 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -.025em; }
+.receive-card > p { margin: 0; color: var(--muted); font-size: 12px; }
+.receive-body { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 24px 32px; width: 100%; min-width: 0; }
+.receive-details { display: grid; justify-items: start; gap: 6px; flex: 1 1 320px; min-width: 0; }
+.receive-label { margin-top: 8px; color: var(--muted); font-size: 11px; letter-spacing: .04em; text-transform: uppercase; }
+.receive-label:first-child { margin-top: 0; }
+.receive-name { font-size: 16px; font-weight: 600; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.receive-address { display: flex; flex-wrap: wrap; gap: 4px 10px; max-width: 100%; margin-bottom: 8px; font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
+.receive-address > span:first-child { color: var(--muted); }
+.qr-code { flex: none; width: 176px; height: 176px; border-radius: 12px; border: 1px solid var(--border); }
+
+/* A collapsed history row: kind, direction, the amount, the other party and where the transaction stands. */
+.tx-detail > summary { cursor: pointer; line-height: 1.6; overflow-wrap: anywhere; }
+.tx-detail .tx-amount { font-weight: 600; font-variant-numeric: tabular-nums; }
+.tx-detail .tx-party { color: var(--muted); font-family: var(--mono); font-size: .92em; }
+
+/* The zero-balance line's Open in browser: a link-looking button, as the consent line's. */
+.zero-balance-open { padding: 0; border: 0; border-radius: 3px; background: none; color: var(--ir-color-accent-text); font: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.zero-balance-open:hover { text-decoration-thickness: 2px; }
+.zero-balance-open:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+.zero-balance-open:active:not(:disabled) { transform: none; }

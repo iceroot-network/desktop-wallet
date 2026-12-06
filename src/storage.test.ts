@@ -1,9 +1,8 @@
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { Mnemonic, type Network } from "@iceroot-network/sdk";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { nextPhrase } from "./test/phrases";
 import { loadAppState, saveAppState, type AppState, type WalletReference } from "./storage";
 import { defaultNetwork } from "./network";
-import { lockAll, openNewWallet } from "./keys";
-import { recordedNetwork } from "./test/replay";
+import { lockAll } from "./keys";
 
 // Storage writes through Tauri's `invoke` in the native app and to localStorage in the browser
 // preview; both are replaced here so the test can read exactly what would be written.
@@ -11,8 +10,6 @@ const bridge = vi.hoisted(() => ({ native: false, invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => bridge.native, invoke: bridge.invoke }));
 
 let saved: string | null;
-let net: Network;
-beforeAll(async () => { ({ net } = await recordedNetwork()); });
 beforeEach(() => {
   saved = null; bridge.native = false; bridge.invoke.mockReset();
   vi.stubGlobal("window", { localStorage: { getItem: () => saved, setItem: (_key: string, value: string) => { saved = value; } } });
@@ -24,8 +21,8 @@ function profileWith(wallets: WalletReference[]): AppState {
 }
 
 test("writes addresses and indices while keys are open, never the phrase", async () => {
-  const phrase = Mnemonic.generate();
-  const account = openNewWallet(net, "wallet", phrase, { index: 3 });
+  const phrase = nextPhrase();
+  const account = { address: "tice1qwallet", publicKey: "ab".repeat(8) };
   const state = profileWith([{ id: "wallet", name: "Wallet", kind: "phrase", address: account.address, publicKey: account.publicKey, index: 3, createdAt: "2026-01-01" }]);
 
   await saveAppState(state);
@@ -41,7 +38,7 @@ test("writes addresses and indices while keys are open, never the phrase", async
 
 test("refuses a field it does not know, such as a phrase, before anything is written", async () => {
   const state = profileWith([{ id: "wallet", name: "Wallet", kind: "phrase", address: "dAddress", index: 0, createdAt: "2026-01-01" }]);
-  Object.assign(state.userProfiles[0].wallets[0], { phrase: Mnemonic.generate() });
+  Object.assign(state.userProfiles[0].wallets[0], { phrase: nextPhrase() });
   await expect(saveAppState(state)).rejects.toThrow("Invalid wallet reference");
   expect(saved).toBeNull();
   bridge.native = true;
@@ -55,7 +52,7 @@ test("keeps each wallet kind to its own fields", async () => {
     { id: "w", name: "Watch", kind: "watch", address: "dAddress", index: 0, createdAt: "2026-01-01" },
     { id: "w", name: "Watch", kind: "watch", address: "dAddress", publicKey: `02${"ab".repeat(32)}`, createdAt: "2026-01-01" },
     { id: "w", name: "Signing", kind: "phrase", address: "dAddress", publicKey: `02${"AB".repeat(32)}`, createdAt: "2026-01-01" },
-    { id: "w", name: "Preview", kind: "workspace", address: "dAddress", createdAt: "2026-01-01" },
+    Object.assign<WalletReference, { kind: string }>({ id: "w", name: "Preview", kind: "watch", address: "dAddress", createdAt: "2026-01-01" }, { kind: "workspace" }),
     { id: "w", name: "Signing", kind: "phrase", address: "dAddress", index: 2 ** 31, createdAt: "2026-01-01" },
     { id: "w", name: "Signing", kind: "phrase", address: "dAddress", selection: "x".repeat(20_000), createdAt: "2026-01-01" },
   ];
@@ -78,7 +75,7 @@ test("keeps a first address only on a phrase wallet above index 0, never its own
     { ...next, firstAddress: "" },
     Object.assign({ ...next }, { firstAddress: 5 }),
     { id: "w", name: "Tracked", kind: "watch", address: "dAddress", firstAddress: "dFirst", createdAt: "2026-01-01" },
-    { id: "w", name: "Preview", kind: "workspace", address: "", firstAddress: "dFirst", createdAt: "2026-01-01" },
+    Object.assign<WalletReference, { kind: string }>({ id: "w", name: "Preview", kind: "watch", address: "", firstAddress: "dFirst", createdAt: "2026-01-01" }, { kind: "workspace" }),
   ];
   for (const wallet of cases) await expect(saveAppState(profileWith([wallet]))).rejects.toThrow("Invalid wallet reference");
   expect(saved).toBeNull();
@@ -89,23 +86,112 @@ test("keeps a first address only on a phrase wallet above index 0, never its own
   expect(saved).toBe(original);
 });
 
-test("loads the preview's network preference and entries without changing the stored file", async () => {
-  const old = profileWith([{ id: "entry", name: "Preview entry", kind: "workspace", address: "", createdAt: "2026-01-01" }]);
-  Object.assign(old.userProfiles[0], { network: "testnet", avatarId: "avatar-02", contacts: [{ id: "contact", name: "Contact", address: "reference", note: "Keep" }] });
-  saved = JSON.stringify(old);
+test("refuses a wallet of a kind it does not know as it reads and as it saves, and leaves the file as it is", async () => {
+  const watch: WalletReference = { id: "entry", name: "Entry", kind: "watch", address: "dAddress", createdAt: "2026-01-01" };
+  // The control: the same wallet as a tracked address loads.
+  saved = JSON.stringify(profileWith([watch]));
+  expect((await loadAppState()).userProfiles[0].wallets[0]).toEqual(watch);
+  // Only the kind differs; then a keyless entry with no address.
+  const changes: { kind: string; address?: string }[] = [{ kind: "workspace" }, { kind: "workspace", address: "" }];
+  for (const change of changes) {
+    const entry = Object.assign<WalletReference, { kind: string; address?: string }>({ ...watch }, change);
+    saved = JSON.stringify(profileWith([entry]));
+    const original = saved;
+    await expect(loadAppState()).rejects.toThrow("Invalid wallet reference");
+    expect(saved).toBe(original);
+    saved = null;
+    await expect(saveAppState(profileWith([entry]))).rejects.toThrow("Invalid wallet reference");
+    expect(saved).toBeNull();
+    bridge.native = true;
+    await expect(saveAppState(profileWith([entry]))).rejects.toThrow("Invalid wallet reference");
+    expect(bridge.invoke).not.toHaveBeenCalled();
+    bridge.native = false;
+  }
+});
+
+test("refuses a file of the first metadata version as it reads it, and leaves it as it is", async () => {
+  saved = JSON.stringify(profileWith([]));
+  await expect(loadAppState()).resolves.toMatchObject({ version: 2 });
+  saved = JSON.stringify({ version: 1, currency: "EUR", hideBalances: true, selectedWalletId: null, profiles: [], contacts: [] });
   const original = saved;
-  const loaded = await loadAppState();
-  expect(loaded.userProfiles[0].network).toEqual(defaultNetwork);
-  expect(loaded.userProfiles[0].wallets[0]).toMatchObject({ kind: "workspace", address: "" });
-  expect(loaded.userProfiles[0].contacts[0].note).toBe("Keep");
+  await expect(loadAppState()).rejects.toThrow("Unsupported or invalid wallet metadata");
   expect(saved).toBe(original);
 });
 
-test("accepts only the relay the native HTTP permission allows", async () => {
+test("refuses a network stored as a word as it reads and as it saves, and leaves the file as it is", async () => {
+  const old = profileWith([]);
+  Object.assign(old.userProfiles[0], { avatarId: "avatar-02", contacts: [{ id: "contact", name: "Contact", address: "reference", note: "Keep" }] });
+  saved = JSON.stringify(old);
+  // The same file with the devnet setting loads, with its avatar and contact note.
+  const loaded = await loadAppState();
+  expect(loaded.userProfiles[0].network).toEqual(old.userProfiles[0].network);
+  expect(loaded.userProfiles[0].avatarId).toBe("avatar-02");
+  expect(loaded.userProfiles[0].contacts[0].note).toBe("Keep");
+  for (const word of ["mainnet", "testnet", { mainnet: null }]) {
+    const stored = profileWith([]);
+    Object.assign(stored.userProfiles[0], { network: word });
+    saved = JSON.stringify(stored);
+    const original = saved;
+    await expect(loadAppState()).rejects.toThrow("Invalid user profile");
+    expect(saved).toBe(original);
+    saved = null;
+    await expect(saveAppState(stored)).rejects.toThrow("Invalid user profile");
+    expect(saved).toBeNull();
+    bridge.native = true;
+    await expect(saveAppState(stored)).rejects.toThrow("Invalid user profile");
+    expect(bridge.invoke).not.toHaveBeenCalled();
+    bridge.native = false;
+  }
+});
+
+test("accepts only a network the picker writes, and no record of the removed legacy devnet", async () => {
   const state = profileWith([]);
-  state.userProfiles[0].network = { kind: "devnet", relay: "http://203.0.113.1:6003/api" };
+  state.userProfiles[0].network = { kind: "devnet", relay: "http://127.0.0.1:6003/api" } as never;
   await expect(saveAppState(state)).rejects.toThrow("Invalid user profile");
   state.userProfiles[0].network = { ...defaultNetwork, nethash: "AB".repeat(32) };
   await expect(saveAppState(state)).rejects.toThrow("Invalid user profile");
+  expect(saved).toBeNull();
+});
+
+test("saves and reads a network of the picker: relay, optional indexer, and the pinned genesis hash and chain id", async () => {
+  const state = profileWith([]);
+  const pinned = { kind: "custom", relay: "http://127.0.0.1:27669/api", indexer: "http://127.0.0.1:28670/api", nethash: "6c".repeat(32), chainId: "27668" } as const;
+  state.userProfiles[0].network = pinned;
+  await saveAppState(state);
+  expect((await loadAppState()).userProfiles[0].network).toEqual(pinned);
+  for (const network of [
+    { kind: "testnet", relay: "https://node.example.org:17669/api" },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api" },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api", chainId: "18446744073709551615" },
+  ] as const) {
+    state.userProfiles[0].network = network;
+    await saveAppState(state);
+    expect((await loadAppState()).userProfiles[0].network).toEqual(network);
+  }
+});
+
+test("refuses a network of the picker that is not exactly in the form the picker writes", async () => {
+  const state = profileWith([]);
+  const bad: Record<string, unknown>[] = [
+    { kind: "custom", relay: "127.0.0.1:27669" },
+    { kind: "custom", relay: "http://127.0.0.1:27669" },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api/" },
+    { kind: "custom", relay: "http://user@127.0.0.1:27669/api" },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api", indexer: "28670" },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api", nethash: "AB".repeat(32) },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api", chainId: "0" },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api", chainId: "18446744073709551616" },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api", chainId: 27668 },
+    { kind: "custom", relay: "http://127.0.0.1:27669/api", proxy: "http://127.0.0.1:9" },
+    { kind: "mainnet", relay: "http://127.0.0.1:27669/api" },
+    // The legacy devnet kind is gone, whatever it names.
+    { kind: "devnet", relay: "http://127.0.0.1:6003/api" },
+    { kind: "devnet", relay: "http://127.0.0.1:6003/api", indexer: "http://127.0.0.1:6004/api" },
+    { kind: "devnet", relay: "http://127.0.0.1:6003/api", chainId: "27668" },
+  ];
+  for (const network of bad) {
+    state.userProfiles[0].network = network as never;
+    await expect(saveAppState(state), JSON.stringify(network)).rejects.toThrow("Invalid user profile");
+  }
   expect(saved).toBeNull();
 });

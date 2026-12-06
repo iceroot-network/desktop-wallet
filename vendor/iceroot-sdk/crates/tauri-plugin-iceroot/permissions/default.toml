@@ -1,0 +1,44 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = """
+Every command of the SDK but one: recovery phrases, the vote library, the keystore and the ID chain's keys, links, transactions and
+name authorizations. Reading the recovery phrase out of a keystore, which only a backup screen
+needs, is `allow-keystore-decrypt`.
+"""
+permissions = [
+    "allow-version",
+    "allow-profile-capabilities",
+    "allow-phrase-generate",
+    "allow-phrase-check",
+    "allow-vote-call",
+    "allow-keystore-encrypt",
+    "allow-keystore-inspect",
+    "allow-keystore-change-password",
+    "allow-keystore-reencrypt",
+    "allow-keystore-armor",
+    "allow-keystore-dearmor",
+    "allow-keystore-check-params",
+    "allow-keystore-is-weaker",
+    "allow-id-key-from-phrase",
+    "allow-id-key-unlock",
+    "allow-id-key-info",
+    "allow-id-key-release",
+    "allow-id-link-open",
+    "allow-id-link-close",
+    "allow-id-pending-nonce",
+    "allow-id-draft-transfer",
+    "allow-id-draft-asset-transfer",
+    "allow-id-draft-burn",
+    "allow-id-draft-vote",
+    "allow-id-draft-name-register",
+    "allow-id-draft-name-claim",
+    "allow-id-draft-name-authorization",
+    "allow-id-name-authorization-sign",
+    "allow-id-draft-sign",
+    "allow-id-draft-release",
+    "allow-id-signed-submit",
+    "allow-id-signed-release",
+    "allow-id-amount-parse",
+    "allow-id-amount-format",
+]

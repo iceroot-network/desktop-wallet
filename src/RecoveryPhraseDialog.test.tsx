@@ -24,10 +24,21 @@ const SESSION = [
   "Anyone who has these words has full control of your wallet, on any device. For example, they can:",
 ];
 
+/** The link's accessible name: the words it shows, then the hint only screen readers get. */
+const LINK_NAME = "recovery phrase, what is a recovery phrase?";
+const HINT = ", what is a recovery phrase?";
+
 /** The link in an intro paragraph of a themed page, with another control beside it. */
 function renderLink(theme: "light" | "dark" = "dark", variant: RecoveryPhraseVariant = "keystore") {
   const view = render(<div data-theme={theme}><p>This is your wallet's <RecoveryPhraseLink variant={variant} />.</p><button type="button">Continue</button></div>);
-  return { ...view, link: screen.getByRole("button", { name: "recovery phrase" }), other: screen.getByRole("button", { name: "Continue" }) };
+  return { ...view, link: screen.getByRole("button", { name: LINK_NAME }), other: screen.getByRole("button", { name: "Continue" }) };
+}
+
+/** The text an element shows, without the hints only screen readers get. */
+function visibleText(element: Element): string {
+  const shown = element.cloneNode(true) as Element;
+  shown.querySelectorAll(".recovery-phrase-link-hint").forEach(hint => hint.remove());
+  return shown.textContent ?? "";
 }
 
 /**
@@ -49,6 +60,21 @@ function declared(element: Element, property: string, state = ""): string[] {
   for (const sheet of Array.from(document.styleSheets)) visit(sheet.cssRules);
   return values.filter(Boolean);
 }
+
+test("the link shows the words 'recovery phrase', and screen readers also hear what it opens", () => {
+  const { link } = renderLink();
+  const hint = link.querySelector(".recovery-phrase-link-hint")!;
+  expect(hint.textContent).toBe(HINT);
+  expect(link.lastChild).toBe(hint);
+  expect(visibleText(link)).toBe("recovery phrase");
+  expect(visibleText(link.closest("p")!)).toBe("This is your wallet's recovery phrase.");
+  expect(link.getAttribute("aria-haspopup")).toBe("dialog");
+  // Out of sight, but still read: not hidden from the accessibility tree.
+  expect(hint.closest("[aria-hidden]")).toBeNull();
+  expect(declared(hint, "position")).toContain("absolute");
+  expect(declared(hint, "clip-path")).toContain("inset(50%)");
+  expect(declared(hint, "display")).toEqual([]);
+});
 
 test("the keystore variant says what the phrase is, what the password does and what anyone who has it can do", () => {
   const { link } = renderLink();

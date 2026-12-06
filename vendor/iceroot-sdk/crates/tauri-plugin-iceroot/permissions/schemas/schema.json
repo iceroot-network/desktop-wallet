@@ -1,0 +1,846 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "PermissionFile",
+  "description": "Permission file that can define a default permission, a set of permissions or a list of inlined permissions.",
+  "type": "object",
+  "properties": {
+    "default": {
+      "description": "The default permission set for the plugin",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/DefaultPermission"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "set": {
+      "description": "A list of permissions sets defined",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/PermissionSet"
+      }
+    },
+    "permission": {
+      "description": "A list of inlined permissions",
+      "default": [],
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Permission"
+      }
+    }
+  },
+  "definitions": {
+    "DefaultPermission": {
+      "description": "The default permission set of the plugin.\n\nWorks similarly to a permission with the \"default\" identifier.",
+      "type": "object",
+      "required": [
+        "permissions"
+      ],
+      "properties": {
+        "version": {
+          "description": "The version of the permission.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 1.0
+        },
+        "description": {
+          "description": "Human-readable description of what the permission does. Tauri convention is to use `<h4>` headings in markdown content for Tauri documentation generation purposes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissions": {
+          "description": "All permissions this set contains.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "PermissionSet": {
+      "description": "A set of direct permissions grouped together under a new name.",
+      "type": "object",
+      "required": [
+        "description",
+        "identifier",
+        "permissions"
+      ],
+      "properties": {
+        "identifier": {
+          "description": "A unique identifier for the permission.",
+          "type": "string"
+        },
+        "description": {
+          "description": "Human-readable description of what the permission does.",
+          "type": "string"
+        },
+        "permissions": {
+          "description": "All permissions this set contains.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PermissionKind"
+          }
+        }
+      }
+    },
+    "Permission": {
+      "description": "Descriptions of explicit privileges of commands.\n\nIt can enable commands to be accessible in the frontend of the application.\n\nIf the scope is defined it can be used to fine grain control the access of individual or multiple commands.",
+      "type": "object",
+      "required": [
+        "identifier"
+      ],
+      "properties": {
+        "version": {
+          "description": "The version of the permission.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 1.0
+        },
+        "identifier": {
+          "description": "A unique identifier for the permission.",
+          "type": "string"
+        },
+        "description": {
+          "description": "Human-readable description of what the permission does. Tauri internal convention is to use `<h4>` headings in markdown content for Tauri documentation generation purposes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "commands": {
+          "description": "Allowed or denied commands when using this permission.",
+          "default": {
+            "allow": [],
+            "deny": []
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/Commands"
+            }
+          ]
+        },
+        "scope": {
+          "description": "Allowed or denied scoped when using this permission.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Scopes"
+            }
+          ]
+        },
+        "platforms": {
+          "description": "Target platforms this permission applies. By default all platforms are affected by this permission.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/Target"
+          }
+        }
+      }
+    },
+    "Commands": {
+      "description": "Allowed and denied commands inside a permission.\n\nIf two commands clash inside of `allow` and `deny`, it should be denied by default.",
+      "type": "object",
+      "properties": {
+        "allow": {
+          "description": "Allowed command.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "deny": {
+          "description": "Denied command, which takes priority.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "Scopes": {
+      "description": "An argument for fine grained behavior control of Tauri commands.\n\nIt can be of any serde serializable type and is used to allow or prevent certain actions inside a Tauri command. The configured scope is passed to the command and will be enforced by the command implementation.\n\n## Example\n\n```json { \"allow\": [{ \"path\": \"$HOME/**\" }], \"deny\": [{ \"path\": \"$HOME/secret.txt\" }] } ```",
+      "type": "object",
+      "properties": {
+        "allow": {
+          "description": "Data that defines what is allowed by the scope.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/Value"
+          }
+        },
+        "deny": {
+          "description": "Data that defines what is denied by the scope. This should be prioritized by validation logic.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/Value"
+          }
+        }
+      }
+    },
+    "Value": {
+      "description": "All supported ACL values.",
+      "anyOf": [
+        {
+          "description": "Represents a null JSON value.",
+          "type": "null"
+        },
+        {
+          "description": "Represents a [`bool`].",
+          "type": "boolean"
+        },
+        {
+          "description": "Represents a valid ACL [`Number`].",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Number"
+            }
+          ]
+        },
+        {
+          "description": "Represents a [`String`].",
+          "type": "string"
+        },
+        {
+          "description": "Represents a list of other [`Value`]s.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Value"
+          }
+        },
+        {
+          "description": "Represents a map of [`String`] keys to [`Value`]s.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/Value"
+          }
+        }
+      ]
+    },
+    "Number": {
+      "description": "A valid ACL number.",
+      "anyOf": [
+        {
+          "description": "Represents an [`i64`].",
+          "type": "integer",
+          "format": "int64"
+        },
+        {
+          "description": "Represents a [`f64`].",
+          "type": "number",
+          "format": "double"
+        }
+      ]
+    },
+    "Target": {
+      "description": "Platform target.",
+      "oneOf": [
+        {
+          "description": "MacOS.",
+          "type": "string",
+          "enum": [
+            "macOS"
+          ]
+        },
+        {
+          "description": "Windows.",
+          "type": "string",
+          "enum": [
+            "windows"
+          ]
+        },
+        {
+          "description": "Linux.",
+          "type": "string",
+          "enum": [
+            "linux"
+          ]
+        },
+        {
+          "description": "Android.",
+          "type": "string",
+          "enum": [
+            "android"
+          ]
+        },
+        {
+          "description": "iOS.",
+          "type": "string",
+          "enum": [
+            "iOS"
+          ]
+        }
+      ]
+    },
+    "PermissionKind": {
+      "type": "string",
+      "oneOf": [
+        {
+          "description": "Enables the id_amount_format command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-amount-format",
+          "markdownDescription": "Enables the id_amount_format command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_amount_format command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-amount-format",
+          "markdownDescription": "Denies the id_amount_format command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_amount_parse command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-amount-parse",
+          "markdownDescription": "Enables the id_amount_parse command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_amount_parse command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-amount-parse",
+          "markdownDescription": "Denies the id_amount_parse command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_asset_transfer command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-asset-transfer",
+          "markdownDescription": "Enables the id_draft_asset_transfer command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_asset_transfer command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-asset-transfer",
+          "markdownDescription": "Denies the id_draft_asset_transfer command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_burn command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-burn",
+          "markdownDescription": "Enables the id_draft_burn command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_burn command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-burn",
+          "markdownDescription": "Denies the id_draft_burn command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_name_authorization command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-name-authorization",
+          "markdownDescription": "Enables the id_draft_name_authorization command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_name_authorization command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-name-authorization",
+          "markdownDescription": "Denies the id_draft_name_authorization command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_name_claim command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-name-claim",
+          "markdownDescription": "Enables the id_draft_name_claim command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_name_claim command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-name-claim",
+          "markdownDescription": "Denies the id_draft_name_claim command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_name_register command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-name-register",
+          "markdownDescription": "Enables the id_draft_name_register command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_name_register command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-name-register",
+          "markdownDescription": "Denies the id_draft_name_register command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_release command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-release",
+          "markdownDescription": "Enables the id_draft_release command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_release command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-release",
+          "markdownDescription": "Denies the id_draft_release command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_sign command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-sign",
+          "markdownDescription": "Enables the id_draft_sign command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_sign command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-sign",
+          "markdownDescription": "Denies the id_draft_sign command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_transfer command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-transfer",
+          "markdownDescription": "Enables the id_draft_transfer command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_transfer command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-transfer",
+          "markdownDescription": "Denies the id_draft_transfer command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_draft_vote command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-draft-vote",
+          "markdownDescription": "Enables the id_draft_vote command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_draft_vote command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-draft-vote",
+          "markdownDescription": "Denies the id_draft_vote command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_key_from_phrase command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-key-from-phrase",
+          "markdownDescription": "Enables the id_key_from_phrase command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_key_from_phrase command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-key-from-phrase",
+          "markdownDescription": "Denies the id_key_from_phrase command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_key_info command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-key-info",
+          "markdownDescription": "Enables the id_key_info command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_key_info command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-key-info",
+          "markdownDescription": "Denies the id_key_info command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_key_release command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-key-release",
+          "markdownDescription": "Enables the id_key_release command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_key_release command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-key-release",
+          "markdownDescription": "Denies the id_key_release command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_key_unlock command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-key-unlock",
+          "markdownDescription": "Enables the id_key_unlock command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_key_unlock command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-key-unlock",
+          "markdownDescription": "Denies the id_key_unlock command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_link_close command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-link-close",
+          "markdownDescription": "Enables the id_link_close command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_link_close command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-link-close",
+          "markdownDescription": "Denies the id_link_close command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_link_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-link-open",
+          "markdownDescription": "Enables the id_link_open command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_link_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-link-open",
+          "markdownDescription": "Denies the id_link_open command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_name_authorization_sign command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-name-authorization-sign",
+          "markdownDescription": "Enables the id_name_authorization_sign command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_name_authorization_sign command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-name-authorization-sign",
+          "markdownDescription": "Denies the id_name_authorization_sign command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_pending_nonce command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-pending-nonce",
+          "markdownDescription": "Enables the id_pending_nonce command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_pending_nonce command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-pending-nonce",
+          "markdownDescription": "Denies the id_pending_nonce command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_signed_release command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-signed-release",
+          "markdownDescription": "Enables the id_signed_release command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_signed_release command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-signed-release",
+          "markdownDescription": "Denies the id_signed_release command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the id_signed_submit command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-id-signed-submit",
+          "markdownDescription": "Enables the id_signed_submit command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the id_signed_submit command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-id-signed-submit",
+          "markdownDescription": "Denies the id_signed_submit command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the keystore_armor command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-keystore-armor",
+          "markdownDescription": "Enables the keystore_armor command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the keystore_armor command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-keystore-armor",
+          "markdownDescription": "Denies the keystore_armor command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the keystore_change_password command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-keystore-change-password",
+          "markdownDescription": "Enables the keystore_change_password command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the keystore_change_password command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-keystore-change-password",
+          "markdownDescription": "Denies the keystore_change_password command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the keystore_check_params command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-keystore-check-params",
+          "markdownDescription": "Enables the keystore_check_params command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the keystore_check_params command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-keystore-check-params",
+          "markdownDescription": "Denies the keystore_check_params command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the keystore_dearmor command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-keystore-dearmor",
+          "markdownDescription": "Enables the keystore_dearmor command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the keystore_dearmor command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-keystore-dearmor",
+          "markdownDescription": "Denies the keystore_dearmor command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the keystore_decrypt command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-keystore-decrypt",
+          "markdownDescription": "Enables the keystore_decrypt command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the keystore_decrypt command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-keystore-decrypt",
+          "markdownDescription": "Denies the keystore_decrypt command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the keystore_encrypt command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-keystore-encrypt",
+          "markdownDescription": "Enables the keystore_encrypt command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the keystore_encrypt command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-keystore-encrypt",
+          "markdownDescription": "Denies the keystore_encrypt command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the keystore_inspect command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-keystore-inspect",
+          "markdownDescription": "Enables the keystore_inspect command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the keystore_inspect command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-keystore-inspect",
+          "markdownDescription": "Denies the keystore_inspect command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the keystore_is_weaker command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-keystore-is-weaker",
+          "markdownDescription": "Enables the keystore_is_weaker command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the keystore_is_weaker command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-keystore-is-weaker",
+          "markdownDescription": "Denies the keystore_is_weaker command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the keystore_reencrypt command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-keystore-reencrypt",
+          "markdownDescription": "Enables the keystore_reencrypt command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the keystore_reencrypt command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-keystore-reencrypt",
+          "markdownDescription": "Denies the keystore_reencrypt command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the phrase_check command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-phrase-check",
+          "markdownDescription": "Enables the phrase_check command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the phrase_check command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-phrase-check",
+          "markdownDescription": "Denies the phrase_check command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the phrase_generate command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-phrase-generate",
+          "markdownDescription": "Enables the phrase_generate command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the phrase_generate command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-phrase-generate",
+          "markdownDescription": "Denies the phrase_generate command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the profile_capabilities command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-profile-capabilities",
+          "markdownDescription": "Enables the profile_capabilities command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the profile_capabilities command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-profile-capabilities",
+          "markdownDescription": "Denies the profile_capabilities command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the version command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-version",
+          "markdownDescription": "Enables the version command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the version command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-version",
+          "markdownDescription": "Denies the version command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the vote_call command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-vote-call",
+          "markdownDescription": "Enables the vote_call command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the vote_call command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-vote-call",
+          "markdownDescription": "Denies the vote_call command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the wallet_export command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-wallet-export",
+          "markdownDescription": "Enables the wallet_export command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the wallet_export command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-wallet-export",
+          "markdownDescription": "Denies the wallet_export command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the wallet_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-wallet-lock",
+          "markdownDescription": "Enables the wallet_lock command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the wallet_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-wallet-lock",
+          "markdownDescription": "Denies the wallet_lock command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the wallet_phrase_discard command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-wallet-phrase-discard",
+          "markdownDescription": "Enables the wallet_phrase_discard command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the wallet_phrase_discard command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-wallet-phrase-discard",
+          "markdownDescription": "Denies the wallet_phrase_discard command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the wallet_phrase_new command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-wallet-phrase-new",
+          "markdownDescription": "Enables the wallet_phrase_new command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the wallet_phrase_new command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-wallet-phrase-new",
+          "markdownDescription": "Denies the wallet_phrase_new command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the wallet_phrase_words command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-wallet-phrase-words",
+          "markdownDescription": "Enables the wallet_phrase_words command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the wallet_phrase_words command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-wallet-phrase-words",
+          "markdownDescription": "Denies the wallet_phrase_words command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the wallet_restore command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-wallet-restore",
+          "markdownDescription": "Enables the wallet_restore command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the wallet_restore command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-wallet-restore",
+          "markdownDescription": "Denies the wallet_restore command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the wallet_reveal command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-wallet-reveal",
+          "markdownDescription": "Enables the wallet_reveal command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the wallet_reveal command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-wallet-reveal",
+          "markdownDescription": "Denies the wallet_reveal command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the wallet_seal_new command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-wallet-seal-new",
+          "markdownDescription": "Enables the wallet_seal_new command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the wallet_seal_new command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-wallet-seal-new",
+          "markdownDescription": "Denies the wallet_seal_new command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the wallet_seal_typed command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-wallet-seal-typed",
+          "markdownDescription": "Enables the wallet_seal_typed command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the wallet_seal_typed command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-wallet-seal-typed",
+          "markdownDescription": "Denies the wallet_seal_typed command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the wallet_unlock command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-wallet-unlock",
+          "markdownDescription": "Enables the wallet_unlock command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the wallet_unlock command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-wallet-unlock",
+          "markdownDescription": "Denies the wallet_unlock command without any pre-configured scope."
+        },
+        {
+          "description": "Every command of the SDK but one: recovery phrases, the vote library, the keystore and the ID chain's keys, links, transactions and\nname authorizations. Reading the recovery phrase out of a keystore, which only a backup screen\nneeds, is `allow-keystore-decrypt`.\n\n#### This default permission set includes:\n\n- `allow-version`\n- `allow-profile-capabilities`\n- `allow-phrase-generate`\n- `allow-phrase-check`\n- `allow-vote-call`\n- `allow-keystore-encrypt`\n- `allow-keystore-inspect`\n- `allow-keystore-change-password`\n- `allow-keystore-reencrypt`\n- `allow-keystore-armor`\n- `allow-keystore-dearmor`\n- `allow-keystore-check-params`\n- `allow-keystore-is-weaker`\n- `allow-id-key-from-phrase`\n- `allow-id-key-unlock`\n- `allow-id-key-info`\n- `allow-id-key-release`\n- `allow-id-link-open`\n- `allow-id-link-close`\n- `allow-id-pending-nonce`\n- `allow-id-draft-transfer`\n- `allow-id-draft-asset-transfer`\n- `allow-id-draft-burn`\n- `allow-id-draft-vote`\n- `allow-id-draft-name-register`\n- `allow-id-draft-name-claim`\n- `allow-id-draft-name-authorization`\n- `allow-id-name-authorization-sign`\n- `allow-id-draft-sign`\n- `allow-id-draft-release`\n- `allow-id-signed-submit`\n- `allow-id-signed-release`\n- `allow-id-amount-parse`\n- `allow-id-amount-format`",
+          "type": "string",
+          "const": "default",
+          "markdownDescription": "Every command of the SDK but one: recovery phrases, the vote library, the keystore and the ID chain's keys, links, transactions and\nname authorizations. Reading the recovery phrase out of a keystore, which only a backup screen\nneeds, is `allow-keystore-decrypt`.\n\n#### This default permission set includes:\n\n- `allow-version`\n- `allow-profile-capabilities`\n- `allow-phrase-generate`\n- `allow-phrase-check`\n- `allow-vote-call`\n- `allow-keystore-encrypt`\n- `allow-keystore-inspect`\n- `allow-keystore-change-password`\n- `allow-keystore-reencrypt`\n- `allow-keystore-armor`\n- `allow-keystore-dearmor`\n- `allow-keystore-check-params`\n- `allow-keystore-is-weaker`\n- `allow-id-key-from-phrase`\n- `allow-id-key-unlock`\n- `allow-id-key-info`\n- `allow-id-key-release`\n- `allow-id-link-open`\n- `allow-id-link-close`\n- `allow-id-pending-nonce`\n- `allow-id-draft-transfer`\n- `allow-id-draft-asset-transfer`\n- `allow-id-draft-burn`\n- `allow-id-draft-vote`\n- `allow-id-draft-name-register`\n- `allow-id-draft-name-claim`\n- `allow-id-draft-name-authorization`\n- `allow-id-name-authorization-sign`\n- `allow-id-draft-sign`\n- `allow-id-draft-release`\n- `allow-id-signed-submit`\n- `allow-id-signed-release`\n- `allow-id-amount-parse`\n- `allow-id-amount-format`"
+        }
+      ]
+    }
+  }
+}

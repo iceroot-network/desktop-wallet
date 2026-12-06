@@ -1,0 +1,142 @@
+// @vitest-environment jsdom
+import { createElement } from "react";
+import { afterEach, beforeAll, expect, test } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import type { Network, ValidatorInfo, ValidatorStatus } from "./chainTypes";
+import { ValidatorProfile } from "./ValidatorProfile";
+import { formatAmount, loadWalletData, uptime, type WalletData, type WalletView } from "./walletData";
+import type { WalletReference } from "./storage";
+import { recordedAddresses, recordedNetwork } from "./test/replay";
+import { loadSheet, reachable } from "./test/stylesheets";
+
+/** The part of Node's `fs` module used here (the project has no Node types). */
+interface NodeFs {
+  readdirSync(path: URL, options: { recursive: true }): string[];
+}
+// Imported by a name held in a variable, which the type checker accepts without type declarations.
+const fsModule: string = "node:fs";
+const fs: NodeFs = await import(/* @vite-ignore */ fsModule);
+/** The src directory, which holds this file. Built from a variable: Vite rewrites a literal one. */
+const here: string = "./";
+const src = new URL(here, import.meta.url);
+/** Every stylesheet under src/, since the build puts them all into the one sheet every page loads. */
+const sheets = fs.readdirSync(src, { recursive: true }).map(path => path.split("\\").join("/")).filter(path => path.endsWith(".css")).sort().map(file => loadSheet(file));
+
+let net: Network;
+// A wallet from a recovery phrase on a recorded account that is no validator, its read data, and
+// the first validator of the recorded list and the address of another one.
+let ref: WalletReference;
+let data: WalletData;
+let recorded: ValidatorInfo;
+let otherAddress: string;
+beforeAll(async () => {
+  ({ net } = await recordedNetwork());
+  const [, address] = recordedAddresses();
+  ref = { id: "wallet", name: "Main", kind: "phrase", address, index: 0, createdAt: "2026-01-01" };
+  data = await loadWalletData(net, [ref]);
+  [recorded] = data.validators;
+  otherAddress = data.validators[1].address;
+});
+afterEach(cleanup);
+
+/** `data` with its wallet's account read with `info` spread in. */
+const withInfo = (info: Partial<WalletView["info"]>): WalletData =>
+  ({ ...data, wallets: data.wallets.map(view => ({ ...view, info: { ...view.info, ...info } })) });
+/** The account as the recorded validator, its list entry under `address` (the account's own unless given), changed by `entry`. */
+function asValidator(entry: Partial<ValidatorInfo> = {}, address = data.wallets[0].info.address): WalletData {
+  const named = withInfo({ validatorName: recorded.name });
+  return { ...named, validators: data.validators.map(each => each.name === recorded.name ? { ...each, address, ...entry } : each) };
+}
+function show(given: WalletData, selected: WalletReference | null = ref, hideBalances = false) {
+  return render(createElement(ValidatorProfile, { net, data: given, selectedWalletId: selected?.id ?? "", onSelectWallet: () => {}, hideBalances, selected }));
+}
+/** The facts shown, as [label, value] pairs in order. */
+const facts = () => [...document.querySelectorAll("dl.flow-facts > div")].map(row => [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent]);
+
+test("the account's own validator, as the network lists it under the account's address", () => {
+  const address = data.wallets[0].info.address;
+  const status: ValidatorStatus = "active";
+  show(asValidator({ status }));
+  expect(screen.getByRole("heading", { name: "This wallet's validator", level: 2 })).toBeTruthy();
+  const production = uptime(recorded);
+  expect(facts()).toEqual([
+    ["Name", recorded.name],
+    ["Address", address],
+    ["Status", "active"],
+    ["Rank", recorded.rank === undefined ? "No rank" : String(recorded.rank)],
+    ["Vote weight", formatAmount(net, recorded.voteWeight)],
+    ["Lifetime block production", `${production === null ? "No slots yet" : `${production}% of slots produced`} · ${recorded.production.produced} blocks`],
+  ]);
+  // The whole address, in a code element.
+  expect(document.querySelector("dl.flow-facts code")?.textContent).toBe(address);
+});
+
+test("each status in words, the rank or its absence, and both production forms", () => {
+  const words: [ValidatorStatus, string][] = [["active", "active"], ["standby", "on standby"], ["resigned-temporary", "resigned for now"], ["resigned-permanent", "resigned for good"]];
+  for (const [status, word] of words) {
+    show(asValidator({ status }));
+    expect([status, facts()[2]]).toEqual([status, ["Status", word]]);
+    cleanup();
+  }
+  show(asValidator({ rank: 7 }));
+  expect(facts()[3]).toEqual(["Rank", "7"]);
+  cleanup();
+  show(asValidator({ rank: undefined }));
+  expect(facts()[3]).toEqual(["Rank", "No rank"]);
+  cleanup();
+  show(asValidator({ production: { ...recorded.production, produced: 98n, missed: 2n } }));
+  expect(facts()[5]).toEqual(["Lifetime block production", "98% of slots produced · 98 blocks"]);
+  cleanup();
+  show(asValidator({ production: { ...recorded.production, produced: 0n, missed: 0n } }));
+  expect(facts()[5]).toEqual(["Lifetime block production", "No slots yet · 0 blocks"]);
+});
+
+test("privacy mode hides the address and the vote weight", () => {
+  show(asValidator(), ref, true);
+  expect(facts()[1]).toEqual(["Address", "••••••••••••"]);
+  expect(facts()[4]).toEqual(["Vote weight", "••••"]);
+  expect(facts()[0]).toEqual(["Name", recorded.name]);
+  expect(screen.queryByText(data.wallets[0].info.address)).toBeNull();
+});
+
+test("a tracked wallet shows its validator too", () => {
+  show(asValidator(), { ...ref, kind: "watch" });
+  expect(facts()[0]).toEqual(["Name", recorded.name]);
+});
+
+test("each state without a validator to show says why, and shows no facts", () => {
+  const states: [string, WalletData, WalletReference | null, string][] = [
+    ["no wallet", { ...data, wallets: [] }, null, "No wallet yet, so there is no validator to show. Create, import or track a wallet first."],
+    ["unread", { ...data, wallets: [] }, ref, "Select a wallet that can be read on this network."],
+    ["no validator", data, ref, "This wallet's account is not a validator."],
+    ["name under another address", asValidator({}, otherAddress), ref, `This account has the validator name ${recorded.name}, but the network's validator list does not show it under this account's address.`],
+  ];
+  for (const [name, given, selected, sentence] of states) {
+    show(given, selected);
+    expect([name, screen.getByText(sentence).textContent]).toEqual([name, sentence]);
+    expect([name, document.querySelector("dl.flow-facts")]).toEqual([name, null]);
+    cleanup();
+  }
+});
+
+/** `element` and every element around it up to, not including, `container`. */
+function around(element: Element, container: Element): Element[] {
+  const elements: Element[] = [];
+  for (let node: Element | null = element; node && node !== container; node = node.parentElement) elements.push(node);
+  return elements;
+}
+
+test("the address shows whole and wraps on any screen", () => {
+  const { container } = show(asValidator());
+  const address = container.querySelector("dl.flow-facts code");
+  expect(address?.textContent).toBe(data.wallets[0].info.address);
+  if (!address) return;
+  const elements = around(address, container);
+  const declared = (...properties: string[]) => elements.flatMap(element => properties.flatMap(property => reachable(sheets, element, property, "screen")));
+  expect(reachable(sheets, address, "overflow-wrap", "screen")).toContain("anywhere");
+  expect(declared("overflow-wrap", "word-wrap").filter(value => value !== "anywhere")).toEqual([]);
+  expect(declared("white-space").filter(value => !["normal", "pre-wrap", "pre-line", "break-spaces"].includes(value))).toEqual([]);
+  expect(declared("text-wrap", "text-wrap-mode").filter(value => !["wrap", "balance", "pretty", "stable"].includes(value))).toEqual([]);
+  expect(declared("text-overflow").filter(value => value !== "clip")).toEqual([]);
+  expect(declared("line-clamp", "-webkit-line-clamp").filter(value => value !== "none")).toEqual([]);
+}, 30_000);

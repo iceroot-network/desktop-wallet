@@ -1,0 +1,210 @@
+import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { Copy } from "lucide-react";
+import { afterPaint } from "./afterPaint";
+import { Flow } from "./Flow";
+import { subscribeLocks } from "./keys";
+import { useOnLock } from "./onLock";
+import { pqErrorText } from "./pqKeys";
+import { walletCopy as copy } from "./shared/wallet-ops/copy";
+import { permissionRows, type OperationForm } from "./shared/wallet-ops/pqOperations";
+import { stateText } from "./shared/wallet-ops/pqSend";
+import { memoTooLong, type Review, type TransferSession } from "./shared/wallet-ops/transferSession";
+import { safeText } from "./walletData";
+import type { WalletOperations } from "./walletOperations";
+import "./wallet-flows.css";
+
+/** Shown on the details after a lock released the key while the form was open. */
+const LOCKED_NOTICE = "The wallet is locked. Your details are kept: enter its password to continue.";
+
+const steps = [
+  { id: "details", title: "Details" },
+  { id: "review", title: "Review" },
+  { id: "sent", title: "Result" },
+];
+
+export type OperationScreenProps = {
+  operations: WalletOperations;
+  walletName: string;
+  onExit: () => void;
+  onActivity: () => void;
+  onChanged: () => void;
+};
+
+type FlowProps = OperationScreenProps & { title: string; form: OperationForm; ready: boolean; children: ReactNode };
+
+export function WalletOperationFlow(props: FlowProps) {
+  const { operations, onChanged } = props;
+  const changed = useRef(onChanged);
+  changed.current = onChanged;
+  const [active, setActive] = useState<{ session: TransferSession; signal: AbortSignal } | null>(null);
+  // Set when a lock released the key while the form was open: the form stays and asks for the password.
+  const [locked, setLocked] = useState(false);
+  useOnLock("stay");
+  useLayoutEffect(() => {
+    const open = () => {
+      const session = operations.session(() => changed.current());
+      const controller = new AbortController();
+      setActive({ session, signal: controller.signal });
+      return { session, controller };
+    };
+    let current = open();
+    // A lock drops the session (its review and signed transaction are wiped with the key) and starts a new
+    // one on the details, so the page's form keeps what was typed. A sent transaction's outcome stays.
+    const lock = () => {
+      if (current.controller.signal.aborted || current.session.view.stage === "sent") return;
+      current.controller.abort();
+      void current.session.close();
+      current = open();
+      setLocked(true);
+    };
+    const unsubscribe = subscribeLocks(lock);
+    return () => {
+      unsubscribe();
+      current.controller.abort();
+      void current.session.close();
+      setActive(null);
+    };
+  }, [operations]);
+  return active && <OperationPane {...props} {...active} locked={locked} />;
+}
+
+function OperationPane({ operations, walletName, title, form, ready, children, onExit, onActivity, session, signal, locked }: FlowProps & {
+  session: TransferSession; signal: AbortSignal; locked: boolean;
+}) {
+  const view = useSyncExternalStore(session.subscribe, () => session.view);
+  const [opening, setOpening] = useState(false);
+  const [message, setMessage] = useState("");
+  const [copied, setCopied] = useState("");
+  const password = useRef<HTMLInputElement>(null);
+  const starting = useRef(false);
+  const busy = view.busy || opening;
+  const stage = steps.findIndex(step => step.id === view.stage);
+  const permission = form.kind === "name-authorization";
+  const { sent, permission: signedPermission } = view;
+  const returnToDetails = () => { setMessage(""); void session.editDetails(); };
+
+  async function prepare(event: FormEvent) {
+    event.preventDefault();
+    if (starting.current || busy || !ready) return;
+    starting.current = true;
+    setMessage("");
+    try {
+      operations.requireIdentity();
+      if (!operations.isUnlocked()) {
+        const entered = password.current?.value ?? "";
+        if (password.current) password.current.value = "";
+        setOpening(true);
+        await afterPaint();
+        if (signal.aborted) return;
+        await operations.unlock(entered, () => !signal.aborted);
+      }
+      if (!signal.aborted) await session.prepareOperation(form);
+    } catch (error) {
+      if (!signal.aborted) setMessage(pqErrorText(error, "The wallet could not prepare this operation."));
+    } finally {
+      starting.current = false;
+      if (!signal.aborted) setOpening(false);
+    }
+  }
+
+  function confirm() {
+    setMessage("");
+    try {
+      operations.requireIdentity();
+      if (view.kept) void session.resend();
+      else void session.confirmOperation(form);
+    } catch (error) {
+      setMessage(pqErrorText(error, "The network could not be confirmed."));
+    }
+  }
+
+  async function copyValue(value: string, message: string) {
+    try { await navigator.clipboard.writeText(value); setCopied(message); }
+    catch { setCopied(copy.copyUnavailable); }
+  }
+
+  return <Flow title={title} steps={steps} current={stage} outcome={stage === 2 ? "success" : undefined}
+    onExit={busy ? undefined : onExit} exitLabel={stage === 2 ? copy.close : copy.cancel}
+    onStep={stage === 1 && !busy && !view.kept ? returnToDetails : undefined}>
+    {stage === 0 && <form onSubmit={prepare}>
+      <fieldset className="flow-form transaction-fields" disabled={busy}>
+        <p className="flow-intro">From {walletName}</p>
+        {children}
+        {locked && !operations.isUnlocked() && <p className="flow-note" role="status">{LOCKED_NOTICE}</p>}
+        {!operations.isUnlocked() && <label className="field"><span>Password of {walletName}</span><input ref={password} type="password" autoComplete="current-password" required /></label>}
+        <button className="button button-primary" type="submit" disabled={!ready}>{permission ? copy.reviewPermission : copy.reviewTransaction}</button>
+      </fieldset>
+    </form>}
+    {view.review && <fieldset className="flow-form transaction-fields" disabled={busy}>
+      <OperationReview review={view.review} />
+      {view.kept
+        ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>{copy.doNotSend}</button><button className="button button-primary" onClick={confirm}>{copy.sendAgain}</button></div>
+        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
+    </fieldset>}
+    {sent && <div className="flow-result">
+      <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code><p>{copy.totalPaid(sent.total)}</p></div>
+      <div className="flow-actions">
+        <button className="button button-secondary" onClick={() => void copyValue(sent.id, copy.copiedId)}><Copy size={16} /> {copy.copyId}</button>
+        <button className="button button-secondary" onClick={onActivity}>{copy.viewActivity}</button>
+        <button className="button button-primary" onClick={onExit}>{copy.done}</button>
+      </div>
+    </div>}
+    {signedPermission && <div className="flow-result">
+      <h3>{copy.permissionSigned}</h3>
+      <p>{copy.sharePermission}</p>
+      <label className="field"><span>{copy.signedPermission}</span><textarea readOnly rows={5} value={signedPermission} /></label>
+      <div className="flow-actions">
+        <button className="button button-secondary" onClick={() => void copyValue(signedPermission, copy.copiedPermission)}><Copy size={16} /> {copy.copyPermission}</button>
+        <button className="button button-primary" onClick={onExit}>{copy.done}</button>
+      </div>
+    </div>}
+    {copied && <p role="status">{copied}</p>}
+    {busy && <p role="status">{view.status || "Opening the wallet…"}</p>}
+    {(message || view.error) && <p className="flow-error" role="alert">{message || view.error}</p>}
+  </Flow>;
+}
+
+/**
+ * A review row as the page shows it: an amount of base units is written in ROOT when the review states the amount
+ * (a burn), and a single unit is not pluralised ("1 base unit").
+ */
+export function shownRow<Row extends { readonly label: string; readonly value: string }>(row: Row, amount?: { readonly value: string; readonly symbol: string }): Row {
+  const units = /^(\d+) base units?$/.exec(row.value);
+  if (!units) return row;
+  if (amount && row.label === "Burned") return { ...row, value: `${amount.value} ${amount.symbol}` };
+  return { ...row, value: `${units[1]} base ${units[1] === "1" ? "unit" : "units"}` };
+}
+
+function OperationReview({ review }: { review: Review }) {
+  const transaction = review.kind === "transaction" ? review : null;
+  const amount = transaction?.details.amount;
+  const rows = (review.kind === "permission" ? permissionRows(review.preview) : review.details.rows).map(row => shownRow(row, amount));
+  return <div className="transfer-review">
+    {amount && <div className="transfer-total"><span className="eyebrow">{amount.label}</span><strong>{amount.value} {safeText(amount.symbol)}</strong></div>}
+    <p className="flow-intro">{copy.reviewIntro}</p>
+    <dl className="flow-facts" aria-label={copy.reviewLabel}>
+      <div><dt>Operation</dt><dd>{transaction?.details.title ?? copy.authorize}</dd></div>
+      {transaction && <>
+        <div><dt>Transaction id</dt><dd><code>{transaction.preview.id}</code></dd></div>
+        <div><dt>From</dt><dd><code>{safeText(transaction.preview.sender)}</code></dd></div>
+      </>}
+      {rows.map(row => <div key={row.label}><dt>{safeText(row.label)}</dt><dd>{row.mono ? <code>{safeText(row.value)}</code> : safeText(row.value)}{row.note && <small>{safeText(row.note)}</small>}</dd></div>)}
+      {transaction && <>
+        <div><dt>Memo</dt><dd>{safeText(transaction.preview.memo) || "No memo"}</dd></div>
+        <div><dt>Fee</dt><dd>{transaction.shown.fee} ROOT</dd></div>
+        <div><dt>Nonce</dt><dd>{transaction.preview.nonce}</dd></div>
+        <div><dt>Total leaving the account</dt><dd>{transaction.shown.total} ROOT</dd></div>
+      </>}
+      <div><dt>Network</dt><dd>{safeText(review.preview.network)} · chain {review.preview.chainId}</dd></div>
+    </dl>
+  </div>;
+}
+
+export function OperationMemo({ memo, onChange }: { memo: string; onChange: (value: string) => void }) {
+  const id = useId();
+  return <div className="field">
+    <label htmlFor={id}>{copy.memo}</label>
+    <textarea id={id} aria-describedby={`${id}-help`} aria-invalid={memoTooLong(memo) || undefined} value={memo} onChange={event => onChange(event.target.value)} rows={2} />
+    <small id={`${id}-help`}>{copy.memoHelp(memo)}</small>
+  </div>;
+}

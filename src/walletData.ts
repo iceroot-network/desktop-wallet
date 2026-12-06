@@ -1,16 +1,20 @@
 // What the pages show, read from the network: the profile's wallets with their balances and
-// votes, the validator directory, and a wallet's history. Replaces the sample data of the preview.
+// votes, the validator directory, and a wallet's history.
 //
 // A node failure throws: the pages show an error, never sample or cached data as if it were
 // current. Amounts stay `bigint` base units until `formatAmount` turns them into text.
 //
-// Porting: the same calls serve the browser wallet's page (`wallet.js`, browser-wallet.md, step 6)
-// and the mobile wallet's domain layer (mobile-wallet.md, step 2). Only where the list of wallets
-// comes from differs. Take `safeText` as it is here: it escapes what the SDK now escapes in the
-// lines of what is signed (invisible format characters, spaces other than the ASCII space, runs of
-// spaces), which is more than the older copy in the SDK's browser wallet guide.
+// Porting: the same calls serve the browser wallet's page (`wallet.js`)
+// and the mobile wallet's domain layer. Only where the list of wallets comes from differs. Take
+// `safeText` as it is here: it escapes what the SDK now escapes in the lines of what is signed
+// (invisible format characters, spaces other than the ASCII space, runs of spaces), which is more
+// than the older copy in the SDK's browser wallet guide.
 
-import { Address, Amount, balanceOf, type AccountInfo, type Network, type TxRecord, type ValidatorInfo } from "@iceroot-network/sdk";
+import { heartwoodOf } from "./heartwoodNetwork";
+import { addressProblemFor } from "./heartwood";
+import { Amount } from "./amount";
+import type { AccountInfo, Network, TxRecord, ValidatorInfo, ValidatorStatus } from "./chainTypes";
+import { BadResponse } from "./iceRootErrors";
 
 /** A wallet of the profile to read, as storage.ts keeps it. */
 export type WalletRef = { readonly id: string; readonly name: string; readonly address: string };
@@ -37,15 +41,14 @@ export type WalletData = {
 
 /**
  * Reads every wallet and the validator directory. A wallet whose address belongs to another
- * network (a devnet that was reset with another address format, or a reference saved by the
- * preview without checks) is listed in `unreadable` instead of failing the whole read.
+ * network (a devnet that was reset with another address format) is listed in `unreadable`
+ * instead of failing the whole read.
  */
-export async function loadWalletData(net: Network, refs: readonly WalletRef[]): Promise<WalletData> {
+export async function loadWalletData(net: Network, refs: readonly WalletRef[], options: { readonly afterWatch?: boolean } = {}): Promise<WalletData> {
   // Reads the node's status: the height the pages show ("Read at block N"), which `net.rules` and
-  // the fees of the next draft follow. The SDK caches no reads, so nothing else needs refreshing.
-  // One request per call: on a `net.watch` block event the watch has just read the status, so a
-  // wallet on a slow link may skip it there and use `net.height`.
-  const status = await net.refresh();
+  // the fees of the next draft follow. After a `net.watch` block event the watch's poll has just
+  // refreshed the network, so its height stands; every other read asks the node.
+  const height = options.afterWatch ? net.height : (await net.refresh()).height;
   const readable: WalletRef[] = [];
   const unreadable: { ref: WalletRef; problem: string }[] = [];
   for (const ref of refs) {
@@ -57,16 +60,36 @@ export async function loadWalletData(net: Network, refs: readonly WalletRef[]): 
     readable.map(async (ref) => {
       // An address the chain has never seen reads as an empty account, not as an error.
       const info = await net.accounts.get(ref.address);
-      return { ref, info, balance: balanceOf(info) };
+      return { ref, info, balance: info.balances.find(balance => balance.asset === net.token.assetId)?.amount ?? 0n };
     }),
   );
-  const validators: ValidatorInfo[] = [];
+  const validators = await readDirectory(net);
+  return { wallets, unreadable, validators, height };
+}
+
+/** The page size of the directory read: the node API's largest, as the SDK's own reader asks. */
+const DIRECTORY_PAGE = 100;
+/** The most validators the directory read takes: as many as the SDK's vote snapshot reads. */
+const MAX_DIRECTORY = 2_000;
+
+/**
+ * Every registered validator in the order the node lists them, with each guard of the SDK's own
+ * every-page reader (`allPages`): a page with more items than asked for is refused
+ * (`page-too-long`), the first entry of each name is kept, the read ends at the last page or at a
+ * page that adds no new name, and more than `MAX_DIRECTORY` validators are refused (`too-many`).
+ * Both refusals are `BadResponse`, so a relay cannot keep the read going: every page adds a name,
+ * so at most 2,001 pages are asked for.
+ */
+async function readDirectory(net: Network): Promise<ValidatorInfo[]> {
+  const byName = new Map<string, ValidatorInfo>();
   for (let page = 1; ; page += 1) {
-    const listing = await net.validators.list({ page, limit: 100 });
-    validators.push(...listing.items);
-    if (!listing.hasNext) break;
+    const listing = await net.validators.list({ page, limit: DIRECTORY_PAGE });
+    if (listing.items.length > DIRECTORY_PAGE) throw new BadResponse(`a page of validators has more than ${DIRECTORY_PAGE} items`, { reason: "page-too-long", page });
+    const before = byName.size;
+    for (const item of listing.items) if (!byName.has(item.name)) byName.set(item.name, item);
+    if (byName.size > MAX_DIRECTORY) throw new BadResponse(`the node lists more than ${MAX_DIRECTORY} validators`, { reason: "too-many", limit: MAX_DIRECTORY });
+    if (!listing.hasNext || byName.size === before) return [...byName.values()];
   }
-  return { wallets, unreadable, validators, height: status.height };
 }
 
 /** One page of a wallet's history, newest first. One transfer is one record, however many recipients it pays. */
@@ -96,11 +119,34 @@ export function safeText(text: string): string {
     match === "\\" ? "\\\\" : match.startsWith(" ") ? escape(" ").repeat(match.length) : escape(match));
 }
 
+/** Reads an address of a network that is not a Heartwood connection: the reason it is none, or null. For the unit tests' recorded network. */
+type ForeignAddressReader = (net: object, text: string) => string | null;
+let foreignAddressReader: ForeignAddressReader | null = null;
+
+/** Registers the reader of addresses of a network that is not a Heartwood connection (null removes it). Only the unit tests' recorded network has one. */
+export function registerForeignAddressReader(reader: ForeignAddressReader | null): void {
+  foreignAddressReader = reader;
+}
+
 /** Why `text` is not an address of the connected network, or null when it is one. */
 export function addressProblem(net: Network, text: string): string | null {
-  const check = Address.check(text.trim(), net);
-  return check.ok ? null : `This is not an address of the connected network (${check.reason}).`;
+  const chain = heartwoodOf(net);
+  if (chain) {
+    const reason = addressProblemFor(text, chain.config.hrp);
+    return reason === null ? null : `This is not an address of the connected network (${reason}).`;
+  }
+  // A connection that is not Heartwood's reads addresses only through a reader a test registers for its recorded network.
+  const reason = foreignAddressReader?.(net, text.trim());
+  return reason === undefined ? "This is not an address of the connected network (no connection)." : reason === null ? null : `This is not an address of the connected network (${reason}).`;
 }
+
+/** A validator's status as the pages word it. */
+export const STATUS_WORDS: Readonly<Record<ValidatorStatus, string>> = {
+  active: "active",
+  standby: "on standby",
+  "resigned-temporary": "resigned for now",
+  "resigned-permanent": "resigned for good",
+};
 
 /**
  * A validator's produced blocks against its assigned slots, in percent with two decimals, or null
@@ -109,4 +155,10 @@ export function addressProblem(net: Network, text: string): string | null {
 export function uptime(validator: ValidatorInfo): number | null {
   const assigned = validator.production.produced + validator.production.missed;
   return assigned === 0n ? null : Number((validator.production.produced * 10_000n) / assigned) / 100;
+}
+
+/** A validator's lifetime production as the pages word it: its share of assigned slots (`uptime`) and its produced blocks. */
+export function productionText(validator: ValidatorInfo): string {
+  const production = uptime(validator);
+  return `${production === null ? "No slots yet" : `${production}% of slots produced`} · ${String(validator.production.produced)} blocks`;
 }

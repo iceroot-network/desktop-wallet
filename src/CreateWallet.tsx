@@ -1,24 +1,26 @@
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Check, KeyRound, WalletMinimal } from "lucide-react";
-import type { ProfileSource } from "@iceroot-network/sdk";
 import { Flow } from "./Flow";
 import { OnboardingFrame, ProfileFlowScreen } from "./ProfileScreens";
-import { lockCount, MIN_PASSWORD_CHARS, newPhrase, passwordProblem, sealNewWallet } from "./keys";
+import { lockCount, MIN_PASSWORD_CHARS } from "./keys";
 import { keystoresPersist } from "./keystores";
 import { afterPaint } from "./afterPaint";
-import { errorText, offlineProfile, type NetworkSetting } from "./network";
+import { errorText } from "./network";
+import { discardPhrase, newPhrase, passwordProblem, phraseProblem, pqErrorText, sealNew, sealTyped } from "./pqKeys";
 import { placementsComplete, placementsCorrect, verifyChallenge } from "./phraseCheck";
 import type { Placements, VerifyChallenge } from "./phraseCheck";
 import { RecoveryPhraseLink } from "./RecoveryPhraseDialog";
+import { PhraseCard } from "./PhraseCard";
+import { PhraseGuard } from "./phraseGuard";
 import type { WalletReference } from "./storage";
 import "./create-wallet.css";
 
 /** After a new profile is created: create its first wallet, import one, or skip. */
-export function WalletWelcome({ theme, name, notice, onCreate, onImport, onSkip }: { theme: "light" | "dark"; name: string; notice?: string; onCreate: () => void; onImport: () => void; onSkip: () => void }) {
+export function WalletWelcome({ theme, banner, name, notice, onCreate, onImport, onSkip }: { theme: "light" | "dark"; banner?: ReactNode; name: string; notice?: string; onCreate: () => void; onImport: () => void; onSkip: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
-  return <OnboardingFrame theme={theme}><section className="onboarding-card wallet-welcome">
+  return <OnboardingFrame theme={theme} banner={banner}><section className="onboarding-card wallet-welcome">
     <h1 ref={heading} tabIndex={-1}>Welcome to IceRoot, <span className="wallet-welcome-name">{name}</span></h1>
     <p className="onboarding-lead">Add a wallet to this profile.</p>
     {notice && <p className="onboarding-note" role="status">{notice}</p>}
@@ -31,19 +33,28 @@ export function WalletWelcome({ theme, name, notice, onCreate, onImport, onSkip 
 }
 
 /**
- * The first wallet of a new profile: a new phrase from the SDK, written down (Backup), checked
- * (Verify), then sealed under a password (Password) as an SDK keystore (keys.ts, `sealNewWallet`),
- * which is opened once more to the phrase's own address before anything is written. The key is
- * derived from the profile alone, since the profile has not connected yet (network.ts,
- * `offlineProfile`). The phrase lives only in this component's state, from mount until it is
- * sealed; the password only in its two inputs, read once at submit. `onFinish` gets the public
- * fields and the keystore text.
+ * A wallet of a profile, create or import. Create: a new phrase made and held by the plugin, whose words
+ * are shown to be written down (Backup), checked (Verify), then sealed by its number under a password
+ * (Password): the plugin writes the keystore under its own rules and opens it once more to the phrase's own
+ * address before it hands it over (pqKeys.ts, `sealNew`). Import: the phrase the holder types (Recovery
+ * phrase), checked natively, then sealed the same way (`sealTyped`). The profile is named by id: the
+ * plugin takes the network's address prefix and chain from what the app saved. Backup puts the words on
+ * the page only once the card's button is used (PhraseCard.tsx). The password lives only in its two
+ * inputs, read once at submit.
+ * `onFinish` gets the public fields and the keystore text.
  */
-export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, network, onFinish, onExit }: { theme: "light" | "dark"; backgroundId?: string | null; backgroundMotion?: boolean; network: NetworkSetting; onFinish: (wallet: WalletReference, keystore: string) => Promise<void>; onExit: () => void }) {
+export function CreateWalletFlow({ theme, banner, backgroundId, backgroundMotion, profileId, mode = "create", onFinish, onExit }: { theme: "light" | "dark"; banner?: ReactNode; backgroundId?: string | null; backgroundMotion?: boolean; profileId: string; mode?: "create" | "import"; onFinish: (wallet: WalletReference, keystore: string) => Promise<void>; onExit: () => void }) {
   const [step, setStep] = useState(0);
   const [name, setName] = useState("Main wallet");
-  const [source, setSource] = useState<ProfileSource | null>(null);
+  // A new phrase is made and held by the plugin (`handle`); this page holds its words only to show them.
+  const [handle, setHandle] = useState<number | null>(null);
+  const handleRef = useRef<number | null>(null);
   const [phrase, setPhrase] = useState("");
+  // The phrase an import is typed as, checked natively; it goes to the plugin once, with the password.
+  const [typed, setTyped] = useState("");
+  const [typedProblem, setTypedProblem] = useState<string | null>(null);
+  // Whether Backup's card has shown its words since the step opened; "I’ve written it down" waits for it.
+  const [phraseShown, setPhraseShown] = useState(false);
   const [challenge, setChallenge] = useState<VerifyChallenge | null>(null);
   const [placements, setPlacements] = useState<Placements>({});
   const [announcement, setAnnouncement] = useState("");
@@ -62,22 +73,27 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
   const passwordField = useRef<HTMLInputElement>(null);
   const confirmField = useRef<HTMLInputElement>(null);
 
-  // A new phrase from the SDK, once its WebAssembly module is loaded. The decoys of the verify
-  // step are words of another new phrase.
+  // A new phrase, made natively, and the decoy words of the Verify step (another new phrase, dropped at once).
+  // A phrase that is not sealed when this flow closes is dropped natively too.
   useEffect(() => {
+    if (mode === "import") return;
     let cancelled = false;
-    offlineProfile(network).then(profile => {
-      if (cancelled) return;
-      const fresh = newPhrase();
-      setSource(profile); setPhrase(fresh); setChallenge(verifyChallenge(fresh.split(" "), newPhrase().split(" ")));
-    }, reason => { if (!cancelled) setError(errorText(reason, "Could not prepare a recovery phrase")); });
-    return () => { cancelled = true; };
-  }, []);
+    Promise.all([newPhrase(), newPhrase()]).then(([fresh, decoy]) => {
+      void discardPhrase(decoy.phrase);
+      if (cancelled) { void discardPhrase(fresh.phrase); return; }
+      handleRef.current = fresh.phrase;
+      setHandle(fresh.phrase); setPhrase(fresh.words); setChallenge(verifyChallenge(fresh.words.split(" "), decoy.words.split(" ")));
+    }, reason => { if (!cancelled) setError(pqErrorText(reason, "Could not prepare a recovery phrase")); });
+    return () => {
+      cancelled = true;
+      if (handleRef.current !== null) { void discardPhrase(handleRef.current); handleRef.current = null; }
+    };
+  }, [mode]);
 
   const words = phrase ? phrase.split(" ") : [];
   const slots = challenge?.slots ?? [];
   const bank = challenge?.bank ?? [];
-  const phraseReady = words.length > 0;
+  const phraseReady = mode === "import" ? typed.trim() !== "" && typedProblem === null : words.length > 0;
   const nameReady = name.trim().length > 0;
   const passwordReady = passwordCheck.problem === null && passwordCheck.matches && passwordAck;
   const complete = challenge !== null && placementsComplete(slots, placements);
@@ -95,6 +111,8 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
     if (busy) return;
     // Leaving the password step unmounts its inputs, so what was checked of them goes with them.
     if (step === 2 && next !== 2) setPasswordCheck({ problem: null, matches: false, mismatch: false });
+    // Leaving Backup unmounts its card, which comes back covered, so its words count as unseen again.
+    if (step === 0 && next !== 0) setPhraseShown(false);
     setError(""); setStep(next);
   }
   function placeWord(word: string) {
@@ -111,6 +129,16 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
     delete next[slot];
     focusAfterPlacement.current = word;
     setError(""); setAnnouncement(`${word} returned to the bank.`); setPlacements(next);
+  }
+  /** Checks a typed phrase natively as it is typed; only whether it passes is kept besides the text. */
+  const typedCheck = useRef(0);
+  async function checkTyped(value: string) {
+    const ticket = typedCheck.current += 1;
+    if (value.trim() === "") { setTypedProblem(null); return; }
+    try {
+      const problem = await phraseProblem(value.trim());
+      if (typedCheck.current === ticket) setTypedProblem(problem);
+    } catch (reason) { if (typedCheck.current === ticket) setTypedProblem(pqErrorText(reason, "The phrase could not be checked")); }
   }
   /** Checks the placed words. Nothing is derived or written here: that waits for the password. */
   function verify() {
@@ -130,7 +158,7 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
   }
   async function protect(event: FormEvent) {
     event.preventDefault();
-    if (busy || !source || !checked || !nameReady || (!sealed && !passwordReady)) return;
+    if (busy || (!sealed && ((mode === "create" && (handle === null || !checked)) || (mode === "import" && !phraseReady))) || !nameReady || (!sealed && !passwordReady)) return;
     setBusy(true); setError("");
     let result = sealed;
     if (!result) {
@@ -141,38 +169,46 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
       try {
         // A hidden window can hold the paint past the inactivity lock, which ends wallet creation.
         if (lockCount() !== locksBefore) throw new Error("The wallets locked before this wallet was protected. Nothing was saved.");
-        result = { id: crypto.randomUUID(), ...sealNewWallet(source, phrase, password) };
+        result = { id: crypto.randomUUID(), ...(mode === "import" ? await sealTyped(profileId, typed, password) : await sealNew(profileId, handle!, password)) };
+        // The plugin spent the new phrase when it sealed it.
+        if (mode === "create") handleRef.current = null;
       }
-      catch (reason) { setError(errorText(reason, "Could not protect the wallet")); setBusy(false); return; }
+      catch (reason) { setError(pqErrorText(reason, "Could not protect the wallet")); setBusy(false); return; }
       finally { clearPasswordFields(); }
       // Sealed and opened again: the phrase, its check and the placed words are no longer needed.
-      setSealed(result); setPhrase(""); setChallenge(null); setPlacements({}); setAnnouncement("");
+      setSealed(result); setPhrase(""); setTyped(""); setHandle(null); setChallenge(null); setPlacements({}); setAnnouncement("");
     }
     try {
       await onFinish({ id: result.id, name: name.trim(), kind: "phrase", address: result.address, publicKey: result.publicKey, index: 0, createdAt: new Date().toISOString() }, result.keystore);
     } catch (reason) { setError(errorText(reason, "Could not save the wallet")); setBusy(false); }
   }
 
-  return <ProfileFlowScreen theme={theme} backgroundId={backgroundId} backgroundMotion={backgroundMotion}>
-    <Flow title="Create a new wallet" steps={[
+  return <ProfileFlowScreen theme={theme} backgroundId={backgroundId} backgroundMotion={backgroundMotion} banner={banner}>
+    <Flow title={mode === "import" ? "Import a wallet" : "Create a new wallet"} steps={mode === "import" ? [
+      { id: "phrase", title: "Recovery phrase" },
+      { id: "password", title: "Password" }
+    ] : [
       { id: "phrase", title: "Backup", summary: `${words.length || 24} words` },
       { id: "verify", title: "Verify", summary: checked ? "Checked" : undefined },
       { id: "password", title: "Password" }
-    ]} current={step} onStep={busy || sealed ? undefined : changeStep} onExit={busy ? undefined : onExit}>
-      <div className="profile-flow-content" aria-busy={busy || (!phrase && !sealed)}>
-        {step === 0 && <>
+    ]} current={mode === "import" ? (step === 2 ? 1 : 0) : step} onStep={busy || sealed ? undefined : mode === "import" ? (at => changeStep(at === 1 ? 2 : 0)) : changeStep} onExit={busy ? undefined : onExit}>
+      <div className="profile-flow-content" aria-busy={busy || (mode === "create" && !phrase && !sealed)}>
+        {step === 0 && mode === "import" && <>
+          <h2>Enter your recovery phrase</h2>
+          <p className="profile-flow-lead">The 18, 21 or 24 words of the wallet you want to add. They go to the wallet's secure side once, with your password, and are never saved.</p>
+          <label className="field"><span>Recovery phrase</span><textarea autoComplete="off" autoCapitalize="off" spellCheck={false} value={typed} disabled={busy} onChange={event => { setTyped(event.target.value); void checkTyped(event.target.value); }} /><small>{typedProblem ?? "18, 21 or 24 words."}</small></label>
+          {error && <p className="onboarding-error create-wallet-error" role="alert">{error}</p>}
+          <div className="profile-flow-actions"><button className="button button-ghost" onClick={onExit}><ArrowLeft size={16} /> Back</button><button className="button button-primary" disabled={!phraseReady || busy} onClick={() => changeStep(2)}>Continue <ArrowRight size={16} /></button></div>
+        </>}
+        {step === 0 && mode === "create" && <>
           <h2>Save your recovery phrase</h2>
           <p className="profile-flow-lead">This is your wallet's <RecoveryPhraseLink variant="keystore" />. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it.</p>
-          <div className="phrase-card">
-            <div className="phrase-card-head"><span className="eyebrow">{words.length || 24} WORDS</span></div>
-            {phraseReady
-              ? <div className="phrase-grid-frame"><ol className="phrase-grid" aria-label="Recovery phrase">{words.map((word, index) => <li key={index}><span className="phrase-index">{index + 1}</span><span className="phrase-word">{word}</span></li>)}</ol></div>
-              : !error && <p className="profile-flow-note" role="status">Preparing a new recovery phrase…</p>}
-          </div>
+          <PhraseCard words={words} size={words.length || 24} pending={!error && <p className="profile-flow-note" role="status">Preparing a new recovery phrase…</p>} onReveal={() => setPhraseShown(true)} />
           {error && <p className="onboarding-error create-wallet-error" role="alert">{error}</p>}
-          <div className="profile-flow-actions"><button className="button button-ghost" onClick={onExit}><ArrowLeft size={16} /> Back</button><button className="button button-primary" disabled={!phraseReady} onClick={() => changeStep(1)}>I’ve written it down <ArrowRight size={16} /></button></div>
+          <div className="profile-flow-actions"><button className="button button-ghost" onClick={onExit}><ArrowLeft size={16} /> Back</button><button className="button button-primary" disabled={!phraseReady || !phraseShown} onClick={() => changeStep(1)}>I’ve written it down <ArrowRight size={16} /></button></div>
         </>}
-        {step === 1 && <>
+        {step === 1 && mode === "create" && <>
+          <PhraseGuard />
           <h2>Verify recovery phrase</h2>
           <p className="profile-flow-lead">Select the missing words in the correct order. Blurred slots are already filled; tap a placed word to return it to the bank.</p>
           <div className="phrase-grid-frame"><ol className="phrase-grid">{words.map((word, index) => {
@@ -203,7 +239,7 @@ export function CreateWalletFlow({ theme, backgroundId, backgroundMotion, networ
             : "Kept on this device: the wallet’s name, address and public key, and its recovery phrase encrypted under this password. The password is not kept."}</p>
           {!keystoresPersist() && <p className="profile-flow-note">[preview] The browser preview keeps this keystore only until the page reloads.</p>}
           {error && <p className="onboarding-error create-wallet-error" role="alert">{error}</p>}
-          <div className="profile-flow-actions"><button className="button button-ghost" type="button" disabled={busy || sealed !== null} onClick={() => changeStep(1)}><ArrowLeft size={16} /> Back</button><button className="button button-primary" type="submit" disabled={busy || !nameReady || (!sealed && !passwordReady)}>{busy ? (sealed ? "Saving…" : "Securing…") : sealed ? "Save wallet" : "Create wallet"} {!busy && <Check size={16} />}</button></div>
+          <div className="profile-flow-actions"><button className="button button-ghost" type="button" disabled={busy || sealed !== null} onClick={() => changeStep(mode === "import" ? 0 : 1)}><ArrowLeft size={16} /> Back</button><button className="button button-primary" type="submit" disabled={busy || !nameReady || (!sealed && !passwordReady)}>{busy ? (sealed ? "Saving…" : "Securing…") : sealed ? "Save wallet" : "Create wallet"} {!busy && <Check size={16} />}</button></div>
         </form>}
       </div>
     </Flow>

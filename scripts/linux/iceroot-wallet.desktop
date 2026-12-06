@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name={{name}}
+{{#if comment}}
+Comment={{comment}}
+{{/if}}
+Exec=env WEBKIT_DISABLE_DMABUF_RENDERER=1 {{exec}}
+Icon={{icon}}
+Terminal=false
+Categories={{categories}}

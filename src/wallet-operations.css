@@ -1,0 +1,27 @@
+.operation-panel { display: grid; justify-items: start; gap: 16px; }
+.operation-panel > p { margin: 0; }
+.operation-panel > .vote-current { width: 100%; }
+.operation-choices { min-width: 0; margin: 0; padding: 0; border: 0; }
+.operation-choices legend { margin-bottom: 8px; font-weight: 600; }
+.operation-choices-list { display: grid; align-content: start; min-height: 240px; max-height: clamp(320px, 56vh, 600px); overflow: auto; border: 1px solid var(--line); border-radius: 12px; }
+.operation-choices-tools { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 12px; }
+.operation-choices-search { flex: 1 1 240px; margin: 0; }
+.operation-choices-empty { margin: 0; padding: 18px 14px; color: var(--muted); }
+.operation-choices-guidance { color: var(--text); }
+.operation-choice { display: flex; align-items: start; gap: 12px; padding: 10px 12px; cursor: pointer; }
+.operation-choice + .operation-choice { border-top: 1px solid var(--line); }
+.operation-choice span { min-width: 0; display: grid; gap: 3px; }
+.operation-choice code { overflow-wrap: anywhere; color: var(--muted); }
+.operation-choice input[type="checkbox"] { width: 16px; height: 16px; flex: 0 0 16px; margin: 2px 0 0; }
+.operation-panel > .flow-actions { margin-top: 0; justify-content: flex-start; }
+.operation-assets { width: 100%; list-style: none; margin: 0; padding: 0; }
+.operation-assets li { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; padding: 14px 0; }
+.operation-assets li + li { border-top: 1px solid var(--line); }
+.operation-assets li > div { flex: 1 1 240px; display: grid; gap: 4px; min-width: 0; }
+.operation-assets code { color: var(--muted); overflow-wrap: anywhere; }
+.operation-assets span { font-variant-numeric: tabular-nums; }
+.operation-recipient { display: grid; gap: 14px; min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+.operation-recipient legend { padding: 0 5px; font-weight: 600; }
+.operation-recipient > button { justify-self: start; }
+.operation-withdraw-votes { max-height: 240px; overflow: auto; }
+.operation-asset-panels { display: grid; gap: 16px; }

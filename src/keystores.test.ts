@@ -2,13 +2,13 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { MAX_KEYSTORE_CHARS, keystoresPersist, loadKeystore, removeAllKeystores, removeKeystore, removeProfileKeystores, saveKeystore } from "./keystores";
 // The Rust side, as text through Vite's `?raw` import, to check both ceilings agree.
 import rustText from "../src-tauri/src/lib.rs?raw";
+import { KEYSTORE as keystore } from "./test/keystore";
 
 // Keystores go through Tauri's `invoke` in the native app and stay in memory in the browser
 // preview; `invoke` is replaced here, and localStorage is stubbed to catch any write.
 const bridge = vi.hoisted(() => ({ native: false, invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => bridge.native, invoke: bridge.invoke }));
 
-const keystore = `irks:${"Ab-_09".repeat(20)}`;
 const setItem = vi.fn();
 
 beforeEach(() => {
@@ -82,4 +82,15 @@ test("the browser preview keeps keystores in memory only, never in localStorage"
 test("the TypeScript and Rust ceilings agree", () => {
   expect(MAX_KEYSTORE_CHARS).toBe(1024);
   expect(rustText).toContain("const MAX_KEYSTORE_CHARS: usize = 1_024;");
+});
+
+/** The readable start of a keystore's text form: magic, format version, KDF and Argon2id cost parameters (big-endian). Read-only; the rest is the salt, the nonce and the sealed payload. */
+function header(text: string) {
+  const bytes = Uint8Array.from(atob(text.slice("irks:".length).replaceAll("-", "+").replaceAll("_", "/")), char => char.charCodeAt(0));
+  const view = new DataView(bytes.buffer);
+  return { magic: new TextDecoder().decode(bytes.slice(0, 4)), version: bytes[4], kdf: bytes[5], memoryKib: view.getUint32(6), iterations: view.getUint32(10), parallelism: view.getUint32(14), bytes: bytes.length };
+}
+
+test("the keystore these tests save is in the frozen format: version 1, Argon2id with the web preset's cost", () => {
+  expect(header(keystore)).toEqual({ magic: "IRKS", version: 1, kdf: 1, memoryKib: 65536, iterations: 4, parallelism: 4, bytes: 108 });
 });

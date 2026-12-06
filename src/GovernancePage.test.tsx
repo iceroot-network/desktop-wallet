@@ -1,12 +1,26 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { Network } from "@iceroot-network/sdk";
+import { afterEach, beforeAll, expect, test } from "vitest";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import type { Network, ValidatorStatus } from "./chainTypes";
 import { WalletGovernance } from "./GovernancePage";
-import { formatShare } from "./vote";
-import { loadWalletData, safeText, type WalletData } from "./walletData";
+import { formatShare } from "./WalletPages";
+import { formatAmount, loadWalletData, safeText, uptime, type WalletData } from "./walletData";
 import type { WalletReference } from "./storage";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
+import { loadSheet, reachable } from "./test/stylesheets";
+
+/** The part of Node's `fs` module used here (the project has no Node types). */
+interface NodeFs {
+  readdirSync(path: URL, options: { recursive: true }): string[];
+}
+// Imported by a name held in a variable, which the type checker accepts without type declarations.
+const fsModule: string = "node:fs";
+const fs: NodeFs = await import(/* @vite-ignore */ fsModule);
+/** The src directory, which holds this file. Built from a variable: Vite rewrites a literal one. */
+const here: string = "./";
+const src = new URL(here, import.meta.url);
+/** Every stylesheet under src/, since the build puts them all into the one sheet every page loads. */
+const sheets = fs.readdirSync(src, { recursive: true }).map(path => path.split("\\").join("/")).filter(path => path.endsWith(".css")).sort().map(file => loadSheet(file));
 
 let net: Network;
 beforeAll(async () => {
@@ -14,15 +28,22 @@ beforeAll(async () => {
 });
 afterEach(() => { cleanup(); });
 
-/** A tracked wallet on the first recorded address, which votes in the recording, and its data. */
+/**
+ * A tracked wallet on the first recorded address and its data, as read from the recorded node. The current API
+ * reports no vote, so the wallet's account is given a vote naming the first two validators of the directory, as
+ * a node that reports votes would.
+ */
 async function trackedWallet(): Promise<{ wallet: WalletReference; data: WalletData }> {
   const [address] = recordedAddresses();
   const wallet: WalletReference = { id: "tracked", name: "Tracked", kind: "watch", address, createdAt: "2026-01-01" };
-  return { wallet, data: await loadWalletData(net, [wallet]) };
+  const read = await loadWalletData(net, [wallet]);
+  const [first, second] = read.validators;
+  const vote = [{ validator: first.name, basisPoints: 6_000 }, { validator: second.name, basisPoints: 4_000 }];
+  return { wallet, data: { ...read, wallets: read.wallets.map(view => ({ ...view, info: { ...view.info, vote } })) } };
 }
 
-/** The "Your vote" panel. */
-const yourVote = () => within(screen.getByRole("heading", { name: "Your vote" }).closest("section")!);
+/** The "This wallet's vote" panel. */
+const yourVote = () => within(screen.getByRole("heading", { name: "This wallet's vote" }).closest("section")!);
 
 test("a tracked wallet's vote shows as the node reports it, read-only, with no way to Voting when the profile cannot sign", async () => {
   const { wallet, data } = await trackedWallet();
@@ -30,18 +51,49 @@ test("a tracked wallet's vote shows as the node reports it, read-only, with no w
   expect(vote.length).toBeGreaterThan(0);
   render(<WalletGovernance net={net} data={data} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
 
-  expect(yourVote().getAllByRole("listitem").map(item => item.textContent)).toEqual(vote.map(entry => `${safeText(entry.validator)}${formatShare(entry.basisPoints)}`));
+  // Each voted validator by name with its share, and below them the full address the list holds for that name.
+  const listed = new Map(data.validators.map(validator => [validator.name, validator.address]));
+  expect(vote.every(entry => listed.has(entry.validator))).toBe(true);
+  expect(yourVote().getAllByRole("listitem").map(item => [item.querySelector("strong")?.textContent, item.querySelector("span")?.textContent, item.querySelector("code")?.textContent]))
+    .toEqual(vote.map(entry => [safeText(entry.validator), formatShare(entry.basisPoints), listed.get(entry.validator)]));
   for (const name of [/^Choose a vote$/, /^Register as a validator$/, /^Open Voting$/]) expect(screen.queryByRole("button", { name })).toBeNull();
   expect(screen.getByRole("heading", { name: "Validator directory" })).toBeTruthy();
 });
 
-test("a profile that can sign is offered Voting from the panel", async () => {
+test("a voted name the validator list no longer holds shows no address, and privacy mode still shows the others", async () => {
   const { wallet, data } = await trackedWallet();
-  const onVoting = vi.fn();
-  render(<WalletGovernance net={net} data={data} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} onVoting={onVoting} />);
-  fireEvent.click(yourVote().getByRole("button", { name: "Open Voting" }));
-  expect(onVoting).toHaveBeenCalledTimes(1);
+  const [gone, ...others] = data.wallets[0].info.vote;
+  expect(others.length).toBeGreaterThan(0);
+  const listed = new Map(data.validators.map(validator => [validator.name, validator.address]));
+  const without = { ...data, validators: data.validators.filter(validator => validator.name !== gone.validator) };
+  render(<WalletGovernance net={net} data={without} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} hideBalances />);
+  expect(yourVote().getAllByRole("listitem").map(item => [item.querySelector("strong")?.textContent, item.querySelector("code")?.textContent ?? null]))
+    .toEqual([[safeText(gone.validator), null], ...others.map(entry => [safeText(entry.validator), listed.get(entry.validator)])]);
 });
+
+test("each voted validator's address shows whole and wraps on any screen", async () => {
+  const { wallet, data } = await trackedWallet();
+  const { container } = render(<WalletGovernance net={net} data={data} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
+  const addresses = [...container.querySelectorAll(".vote-current code")];
+  expect(addresses.map(address => address.textContent)).toEqual(data.wallets[0].info.vote.map(entry => data.validators.find(validator => validator.name === entry.validator)?.address));
+  for (const address of addresses) {
+    const elements: Element[] = [];
+    for (let node: Element | null = address; node && node !== container; node = node.parentElement) elements.push(node);
+    const declared = (...properties: string[]) => elements.flatMap(element => properties.flatMap(property => reachable(sheets, element, property, "screen")));
+    expect(reachable(sheets, address, "overflow-wrap", "screen")).toContain("anywhere");
+    // On a line of its own: the whole width of its item's flex row, which wraps.
+    const item = address.parentElement!;
+    expect(item.tagName).toBe("LI");
+    expect(reachable(sheets, item, "display", "screen")).toContain("flex");
+    expect(reachable(sheets, item, "flex-wrap", "screen")).toContain("wrap");
+    expect(reachable(sheets, address, "flex-basis", "screen")).toContain("100%");
+    expect(declared("overflow-wrap", "word-wrap").filter(value => value !== "anywhere")).toEqual([]);
+    expect(declared("white-space").filter(value => !["normal", "pre-wrap", "pre-line", "break-spaces"].includes(value))).toEqual([]);
+    expect(declared("text-wrap", "text-wrap-mode").filter(value => !["wrap", "balance", "pretty", "stable"].includes(value))).toEqual([]);
+    expect(declared("text-overflow").filter(value => value !== "clip")).toEqual([]);
+    expect(declared("line-clamp", "-webkit-line-clamp").filter(value => value !== "none")).toEqual([]);
+  }
+}, 30_000);
 
 test("a profile without a wallet is told there is no vote to show", async () => {
   const data = await loadWalletData(net, []);
@@ -49,4 +101,32 @@ test("a profile without a wallet is told there is no vote to show", async () => 
   expect(yourVote().getByText("No wallet yet, so there is no vote to show. Create or import a wallet to vote.")).toBeTruthy();
   expect(yourVote().queryByRole("listitem")).toBeNull();
   expect(screen.getByRole("heading", { name: "Validator directory" })).toBeTruthy();
+});
+
+test("the directory words each validator's status", async () => {
+  const { wallet, data } = await trackedWallet();
+  const words: [ValidatorStatus, string][] = [["active", "active"], ["standby", "on standby"], ["resigned-temporary", "resigned for now"], ["resigned-permanent", "resigned for good"]];
+  // The recording lists two validators; the four statuses are spread over copies of them.
+  const spread = { ...data, validators: words.map(([status], index) => ({ ...data.validators[index % data.validators.length], name: `validator-${index}`, status })) };
+  const { container } = render(<WalletGovernance net={net} data={spread} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
+  const rows = [...container.querySelectorAll(".validator-row")];
+  expect(rows.map(row => row.querySelector("span")?.textContent)).toEqual(words.map(([, word]) => word));
+  expect(rows.map(row => row.textContent).join(" ")).not.toMatch(/resigned-|(?<!on )standby/);
+});
+
+test("the directory labels each validator's vote weight and lifetime block production, in both forms and in privacy mode", async () => {
+  const { wallet, data } = await trackedWallet();
+  const [first, second] = data.validators;
+  // The first has never had a slot; the second has produced and missed some.
+  const spread = { ...data, validators: [{ ...first, production: { produced: 0n, missed: 0n } }, { ...second, production: { produced: 98n, missed: 2n } }] };
+  expect(uptime(spread.validators[1])).toBe(98);
+  const figures = () => [...document.querySelectorAll(".validator-row")].map(row => [...row.querySelectorAll("span")].slice(1).map(span => span.textContent));
+  render(<WalletGovernance net={net} data={spread} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
+  expect(figures()).toEqual([
+    [`Vote weight ${formatAmount(net, first.voteWeight)}`, "Lifetime block production No slots yet · 0 blocks"],
+    [`Vote weight ${formatAmount(net, second.voteWeight)}`, "Lifetime block production 98% of slots produced · 98 blocks"],
+  ]);
+  cleanup();
+  render(<WalletGovernance net={net} data={spread} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} hideBalances />);
+  expect(figures().map(([weight]) => weight)).toEqual(["Vote weight ••••", "Vote weight ••••"]);
 });

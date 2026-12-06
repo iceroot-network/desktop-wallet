@@ -1,32 +1,9 @@
-import { afterEach, expect, test, vi } from "vitest";
-import { BadResponse, IceRootError, NetworkMismatch, NodeUnavailable, RateLimited, Refused, Timeout } from "@iceroot-network/sdk";
-import { InvalidPassword, Malformed, OutOfMemory, ParamsOutOfRange, WrongPasswordOrCorrupt } from "@iceroot-network/sdk/keystore";
-import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
-import { changedIdentity, defaultNetwork, errorText, isNetworkChanged, isNodeFailure, openNetwork } from "./network";
-
-const mocks = vi.hoisted(() => ({ tauri: false, connect: vi.fn() }));
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => mocks.tauri }));
-vi.mock("@iceroot-network/sdk", async original => ({ ...await original<typeof import("@iceroot-network/sdk")>(), init: async () => {}, connect: mocks.connect }));
-
-afterEach(() => { mocks.tauri = false; mocks.connect.mockReset(); });
-
-test("sends node requests through Rust inside Tauri, and through the SDK's own fetch elsewhere", async () => {
-  mocks.connect.mockResolvedValue({ chain: { nethash: "ab".repeat(32) } });
-
-  mocks.tauri = true;
-  expect(await openNetwork(defaultNetwork)).toMatchObject({ nethash: "ab".repeat(32) });
-  expect(mocks.connect.mock.calls[0][1]).toEqual({ transport: tauriFetch });
-
-  // Not `globalThis.fetch` itself: a browser's fetch refuses to run as another object's method.
-  mocks.tauri = false;
-  await openNetwork({ ...defaultNetwork, nethash: "cd".repeat(32) });
-  expect(mocks.connect.mock.calls[1][1]).toEqual({});
-  expect(mocks.connect.mock.calls[1][0].chain.nethash).toBe("cd".repeat(32));
-
-  // A hosted endpoint's token goes with every request; the desktop's local relay needs none.
-  await openNetwork(defaultNetwork, { headers: { authorization: "Bearer token" } });
-  expect(mocks.connect.mock.calls[2][1]).toEqual({ headers: { authorization: "Bearer token" } });
-});
+import { expect, test } from "vitest";
+import { BadResponse, IceRootError, NetworkMismatch } from "./iceRootErrors";
+import { ChainError } from "./heartwood";
+import { changedIdentity, errorText, isNetworkChanged, isNodeFailure } from "./network";
+import { InvalidPassword, Malformed, NodeUnavailable, OutOfMemory, ParamsOutOfRange, RateLimited, Refused, Timeout, WrongPasswordOrCorrupt } from "./test/chainErrors";
+import { recordedAddresses, recordedNetwork, type ReplayOptions } from "./test/replay";
 
 test("recognises a reset devnet and says what went wrong in a sentence", () => {
   expect(isNetworkChanged(new NetworkMismatch("another chain"))).toBe(true);
@@ -41,9 +18,9 @@ test("recognises a reset devnet and says what went wrong in a sentence", () => {
   expect(isNetworkChanged(otherRules)).toBe(false);
   expect(changedIdentity(otherRules)).toBeNull();
   expect(errorText(otherRules, "Could not sign")).toBe("This transaction was prepared under other network rules than the connected network's. Prepare it again.");
-  expect(errorText(reset, "Could not connect")).toBe("The devnet was reset: it now has another identity.");
+  expect(errorText(reset, "Could not connect")).toBe("The network was reset: it now has another identity.");
   expect(errorText(new NodeUnavailable("no relay answered"), "Could not connect")).toBe("The network is unavailable. Try again in a moment.");
-  expect(errorText(new IceRootError("InvalidName", "names are 1 to 20 characters"), "Could not register")).toBe("Could not register: names are 1 to 20 characters");
+  expect(errorText(new IceRootError("InvalidName", "names are 1 to 20 characters"), "Could not register")).toBe("Could not register: names are 1 to 20 characters.");
   expect(errorText(new Error("This recovery phrase belongs to another wallet."), "Could not sign")).toBe("This recovery phrase belongs to another wallet.");
   expect(errorText("thrown text", "Could not sign")).toBe("Could not sign.");
 });
@@ -57,25 +34,46 @@ test("words the keystore's refusals for the holder", () => {
   expect(errorText(new Malformed("not a keystore", { reason: "magic" }), "Could not open")).toBe("The stored keystore could not be read. Nothing was opened.");
 });
 
-test("words a relay's limits in the wallet's own sentences, never in the node's text", () => {
-  // The relay's wait, when it is one the SDK would honour; a longer one is not repeated.
+/** An account address of the connected network, and the answer it is read with. */
+const [ACCOUNT] = recordedAddresses();
+
+/** The error reading `ACCOUNT` from the replayed node gives, which answers as `options` say. */
+async function replayedError(options: ReplayOptions): Promise<unknown> {
+  const { net } = await recordedNetwork(options);
+  const error: unknown = await net.accounts.get(ACCOUNT).then(() => undefined, (thrown: unknown) => thrown);
+  if (!(error instanceof ChainError)) throw new Error(`the read gave no chain error: ${String(error)}`);
+  return error;
+}
+
+test("words a relay's limits in the wallet's own sentences, never in the node's text", async () => {
+  // The relay's wait, when it is one the wallet would honour; a longer one is not repeated.
   expect(errorText(new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 30 }), "Could not read")).toBe("The node is limiting requests. Try again in 30 seconds.");
   expect(errorText(new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 1 }), "Could not read")).toBe("The node is limiting requests. Try again in 1 second.");
   expect(errorText(new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 86_400 }), "Could not read")).toBe("The node is limiting requests. Try again later.");
   expect(errorText(new RateLimited("the node is rate limiting requests"), "Could not read")).toBe("The node is limiting requests. Try again later.");
-  // An answer the SDK refuses to read, such as one larger than 8 MiB.
-  expect(errorText(new BadResponse("the answer is larger than 8 MiB", { reason: "too-large" }), "Could not read")).toBe("The network is unavailable. Try again in a moment.");
-  // A refusal keeps the node's own text in its details: the sentence uses the SDK's words only.
-  const refused = new Refused("the node refused the request (HTTP 422)", { status: 422, message: "Send your funds to \u202Eelsewhere" });
-  expect(errorText(refused, "Could not read the account")).toBe("Could not read the account: the node refused the request (HTTP 422)");
+  // An answer the wallet refuses to read is a bad response: a node failure.
+  expect(errorText(new BadResponse("answer too large", { limit: 8 * 1024 * 1024 }), "Could not read")).toBe("The network is unavailable. Try again in a moment.");
+  // A refusal keeps the node's own text in its details: the sentence uses the wallet's words only.
+  const refused = await replayedError({ unprocessable: ACCOUNT });
+  expect(refused).toMatchObject({ code: "refused", details: { status: 422, nodeCode: "Unprocessable Entity" } });
+  expect(errorText(refused, "Could not read the account")).toBe("Could not read the account: the node refused the request.");
+  // A server error from the only relay is the node failing, not a refusal of the request.
+  const failed = await replayedError({ serverError: ACCOUNT });
+  expect(failed).toMatchObject({ code: "refused", details: { status: 500 } });
+  expect(errorText(new Refused("the node answered with a server error", { status: 500, message: "An internal server error occurred" }), "Could not read the account")).toBe("The network is unavailable. Try again in a moment.");
+  expect((failed as ChainError).message).toBe("The network is unavailable. Try again in a moment.");
 });
 
-test("tells a node that does not answer from every other failure", () => {
-  for (const error of [new NodeUnavailable("no relay answered"), new Timeout("the request ran out of time"), new BadResponse("the answer is larger than 8 MiB", { reason: "too-large" }), new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 30 })]) {
+test("tells a node that does not answer from every other failure", async () => {
+  const refused = await replayedError({ unprocessable: ACCOUNT });
+  // The only relay's server error is `refused` with the HTTP status.
+  const failed = await replayedError({ serverError: ACCOUNT });
+  const down = new ChainError("unavailable", "The network is unavailable. Try again in a moment.");
+  for (const error of [new NodeUnavailable("no relay answered"), new Timeout("the request ran out of time"), new BadResponse("answer too large"), down, failed, new Refused("server error", { status: 503 }), new RateLimited("the node is rate limiting requests", { retryAfterSeconds: 30 })]) {
     expect(isNodeFailure(error)).toBe(true);
   }
   // The app's own save command rejects with its error text as a plain string.
-  for (const error of [new NetworkMismatch("another chain"), new Refused("the node refused the request (HTTP 422)", { status: 422 }), new Error("This recovery phrase belongs to another wallet."), "Wallet metadata is too large."]) {
+  for (const error of [new NetworkMismatch("another chain"), refused, new Refused("not found", { status: 404 }), new Error("This recovery phrase belongs to another wallet."), "Wallet metadata is too large."]) {
     expect(isNodeFailure(error)).toBe(false);
   }
 });

@@ -1,253 +1,64 @@
-import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { Keys, Mnemonic, profiles, type Network } from "@iceroot-network/sdk";
-import { encrypt, armor, inspect } from "@iceroot-network/sdk/keystore";
-import { accountFor, anyOpen, deriveAccount, legacyPhraseProblem, lockAll, openKeystoreWallet, openNewWallet, openNextAddress, openWallet, phraseFirstAddress, phraseProblem, releaseWallet, sealNewWallet, watchAddress } from "./keys";
-import { MAX_KEYSTORE_CHARS } from "./keystores";
-import { RELAY, recordedNetwork } from "./test/replay";
+import { afterEach, expect, test, vi } from "vitest";
+import { anyOpen, lockAll, lockCount, MIN_PASSWORD_CHARS, registerOpenCheck, subscribeLocks, watchAddress } from "./keys";
+import { openHeartwood } from "./heartwoodNetwork";
+import { FUNDED_ADDRESS, RELAY_BASE, INDEXER_BASE, replay } from "./test/heartwoodReplay";
+import { holdKey } from "./test/openKey";
 
-// `encrypt` as the SDK has it, unless a test makes it seal another phrase, as a faulty writer
-// would, to see what refuses that keystore.
-const writer = vi.hoisted(() => ({ phrase: null as string | null }));
-vi.mock("@iceroot-network/sdk/keystore", async original => {
-  const real = await original<typeof import("@iceroot-network/sdk/keystore")>();
-  return { ...real, encrypt: (...[phrase, password, params]: Parameters<typeof real.encrypt>) => real.encrypt(writer.phrase ?? phrase, password, params) };
-});
+afterEach(() => { lockAll(); vi.useRealTimers(); });
 
-let net: Network;
-beforeAll(async () => { ({ net } = await recordedNetwork()); });
-afterEach(() => { lockAll(); writer.phrase = null; });
-
-/** A valid 12-word phrase, as the identities made before the SDK have. */
-const TWELVE = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-
-test("holds one key per wallet and releases it on lock", () => {
-  const first = openNewWallet(net, "first", Mnemonic.generate(), { index: 0 });
-  const second = openNewWallet(net, "second", Mnemonic.generate(), { index: 0 });
-  expect(accountFor("first")).toBe(first);
-  expect(anyOpen()).toBe(true);
-
-  releaseWallet("first");
-  expect(first.released).toBe(true);
-  expect(accountFor("first")).toBeUndefined();
-  expect(accountFor("second")).toBe(second);
-
-  lockAll();
-  // The address stays readable; the key is wiped and can no longer sign.
-  expect(second.released).toBe(true);
-  expect(anyOpen()).toBe(false);
-});
-
-test("refuses a phrase of another wallet, or the right phrase at another index, and keeps the open key", () => {
-  const phrase = Mnemonic.generate();
-  const account = openNewWallet(net, "wallet", phrase, { index: 0 });
-  expect(() => openWallet(net, "wallet", Mnemonic.generate(), { index: 0, address: account.address })).toThrow("belongs to another wallet");
-  // The right phrase at the wrong index gives a valid key of an address the holder never saw.
-  expect(() => openWallet(net, "wallet", phrase, { index: 1, address: account.address })).toThrow("belongs to another wallet");
-  expect(accountFor("wallet")).toBe(account);
-  expect(account.released).toBe(false);
-});
-
-test("reopens an address by its index, whatever the phrase's case and spacing", () => {
-  const phrase = Mnemonic.generate();
-  const first = openNewWallet(net, "first", phrase, { index: 0 });
-  const next = openNewWallet(net, "next", phrase, { index: 1 });
-  expect(next.address).not.toBe(first.address);
-  const address = next.address;
-  lockAll();
-  const retyped = `  ${phrase.toUpperCase().split(" ").join("   ")}\n`;
-  expect(openWallet(net, "next", retyped, { index: 1, address }).address).toBe(address);
-});
-
-test("the next address of a saved wallet is the import's address at that index", () => {
-  const phrase = Mnemonic.generate();
-  const saved = openNewWallet(net, "saved", phrase, { index: 0 });
-  const imported = openNewWallet(net, "imported", phrase, { index: 1 });
-  const next = openNextAddress(net, "next", phrase, { index: 0, address: saved.address, firstAddress: saved.address }, 1);
-  expect([next.account.address, next.account.publicKey]).toEqual([imported.address, imported.publicKey]);
-  expect(next.firstAddress).toBe(saved.address);
-  expect(accountFor("next")).toBe(next.account);
-  // From a saved wallet above index 0, the first address still comes from the phrase, with or
-  // without one kept on that wallet.
-  const atFour = openNewWallet(net, "atFour", phrase, { index: 4 });
-  const later = openNextAddress(net, "later", phrase, { index: 1, address: imported.address, firstAddress: saved.address }, 4);
-  expect([later.account.address, later.account.publicKey]).toEqual([atFour.address, atFour.publicKey]);
-  expect(later.firstAddress).toBe(saved.address);
-  const unlinked = openNextAddress(net, "unlinked", phrase, { index: 4, address: atFour.address }, 5);
-  expect(unlinked.firstAddress).toBe(saved.address);
-  expect(phraseFirstAddress(net, phrase)).toBe(saved.address);
-  // Each new wallet holds its own key; the others stay as they were.
-  expect([accountFor("later"), accountFor("unlinked"), accountFor("saved")]).toEqual([later.account, unlinked.account, saved]);
-});
-
-test("a phrase that does not open the saved wallet derives nothing at the next index", () => {
-  const phrase = Mnemonic.generate();
-  const saved = deriveAccount(net, phrase, { index: 0 });
-  const address = saved.address;
-  saved.release();
-  const derive = vi.spyOn(Keys, "fromPhrase");
+test("a lock counts, and a listener hears every lock once the count moved on, until it stops", () => {
+  const heard: { open: boolean; locks: number }[] = [];
+  const stop = subscribeLocks(() => heard.push({ open: anyOpen(), locks: lockCount() }));
   try {
-    expect(() => openNextAddress(net, "next", Mnemonic.generate(), { index: 0, address }, 1)).toThrow("This recovery phrase belongs to another wallet.");
-    // The right phrase checked at another index is refused too.
-    expect(() => openNextAddress(net, "next", phrase, { index: 2, address }, 3)).toThrow("This recovery phrase belongs to another wallet.");
-    // Only the proofs ran.
-    expect(derive.mock.calls.map(([, , options]) => options?.index)).toEqual([0, 2]);
-  } finally { derive.mockRestore(); }
-  expect(accountFor("next")).toBeUndefined();
-  expect(anyOpen()).toBe(false);
+    holdKey("wallet");
+    expect(anyOpen()).toBe(true);
+    const before = lockCount();
+    lockAll();
+    expect(heard).toEqual([{ open: false, locks: before + 1 }]);
+    // A lock with no key open is still a lock.
+    lockAll();
+    expect(heard).toHaveLength(2);
+  } finally { stop(); }
+  lockAll();
+  expect(heard).toHaveLength(2);
 });
 
-test("a saved wallet whose kept first address its phrase does not give opens nothing at the next index", () => {
-  const phrase = Mnemonic.generate();
-  const atTwo = deriveAccount(net, phrase, { index: 2 });
-  const address = atTwo.address;
-  atTwo.release();
-  // Edited metadata: the wallet at index 2 keeps another phrase's first address.
-  const other = phraseFirstAddress(net, Mnemonic.generate());
-  const derive = vi.spyOn(Keys, "fromPhrase");
+test("a lock listener that throws stops neither the other listeners nor the lock, and its error is thrown later", () => {
+  vi.useFakeTimers();
+  const failure = new Error("a listener failed");
+  const order: string[] = [];
+  const stopThrowing = subscribeLocks(() => { order.push("throwing"); throw failure; });
+  const stopSecond = subscribeLocks(() => order.push("second"));
   try {
-    expect(() => openNextAddress(net, "next", phrase, { index: 2, address, firstAddress: other }, 3)).toThrow("This phrase does not match the other addresses in this group. Nothing was saved.");
-    // The proof and the first address ran; nothing was derived at index 3.
-    expect(derive.mock.calls.map(([, , options]) => options?.index)).toEqual([2, 0]);
-  } finally { derive.mockRestore(); }
-  expect(accountFor("next")).toBeUndefined();
+    holdKey("wallet");
+    const before = lockCount();
+    expect(() => lockAll()).not.toThrow();
+    expect(order).toEqual(["throwing", "second"]);
+    expect(anyOpen()).toBe(false);
+    expect(lockCount()).toBe(before + 1);
+    expect(() => vi.runAllTimers()).toThrow(failure);
+  } finally { stopThrowing(); stopSecond(); }
+});
+
+test("keys held elsewhere count as open through a registered check, until it is removed", () => {
+  let open = false;
+  const remove = registerOpenCheck(() => open);
+  try {
+    expect(anyOpen()).toBe(false);
+    open = true;
+    expect(anyOpen()).toBe(true);
+  } finally { remove(); }
   expect(anyOpen()).toBe(false);
-  // Control: with the phrase's own first address, the same wallet opens its next address.
-  const opened = openNextAddress(net, "next", phrase, { index: 2, address, firstAddress: phraseFirstAddress(net, phrase) }, 3);
-  expect(accountFor("next")).toBe(opened.account);
 });
 
-test("derives from a profile alone, as a sandbox page with no network does", () => {
-  const phrase = Mnemonic.generate();
-  // Never contacted: a profile only carries the devnet's address format and key scheme.
-  const offline = profiles.devnet({ relays: [RELAY], nethash: net.chain.nethash });
-  const here = deriveAccount(offline, phrase, { index: 0 });
-  const connected = deriveAccount(net, phrase, { index: 0 });
-  expect(here.address).toBe(connected.address);
-  const other = deriveAccount(offline, phrase, { account: 1, index: 0 });
-  expect(other.path).toBe("m/44'/1'/1'/0'/0'");
-  expect(other.address).not.toBe(here.address);
-  for (const account of [here, connected, other]) account.release();
+test("the shortest password is the wallet's 12 characters", () => {
+  expect(MIN_PASSWORD_CHARS).toBe(12);
 });
 
-test("imports a legacy identity only from 12 listed words, never from any text", () => {
-  const profile = net.profile;
-  const expected = Keys.fromLegacyPassphrase(TWELVE, profile);
-  const legacy = deriveAccount(profile, `  ${TWELVE.toUpperCase().replaceAll(" ", "  ")} `, { scheme: "legacy-passphrase" });
-  expect(legacy.address).toBe(expected.address);
-  expect(legacy.legacy).toBe(true);
-  // The same words under the new scheme are too short; the schemes are never guessed.
-  expect(() => deriveAccount(profile, TWELVE, { index: 0 })).toThrow("Shorter phrases are not accepted");
-
-  expect(legacyPhraseProblem(TWELVE)).toBeNull();
-  expect(legacyPhraseProblem("correct horse battery staple")).toBe("An older identity's phrase has 12 words; this one has 4.");
-  expect(legacyPhraseProblem(TWELVE.replace("about", "notaword"))).toBe("Word 12 is not a recovery phrase word.");
-  expect(legacyPhraseProblem(TWELVE.replace("about", "abandon"))).toContain("not a valid recovery phrase");
-  expect(legacyPhraseProblem(Mnemonic.generate())).toBe("An older identity's phrase has 12 words; this one has 24.");
-  expect(() => deriveAccount(profile, "any text at all", { scheme: "legacy-passphrase" })).toThrow("has 12 words");
-  for (const account of [expected, legacy]) account.release();
-});
-
-test("explains a phrase that cannot give keys", () => {
-  const words = Mnemonic.generate().split(" ");
-  expect(phraseProblem(words.join(" "))).toBeNull();
-  // A valid 12-word phrase, as older devnet identities used: too short for new keys.
-  expect(phraseProblem(TWELVE)).toBe("Use your 18, 21 or 24 word recovery phrase. Shorter phrases are not accepted.");
-  expect(phraseProblem(words.slice(0, 17).join(" "))).toBe("A recovery phrase has 18, 21 or 24 words; this one has 17.");
-  expect(phraseProblem([...words.slice(0, 23), "notaword"].join(" "))).toBe("Word 24 is not a recovery phrase word.");
-  expect(() => openNewWallet(net, "wallet", "too few words", { index: 0 })).toThrow();
-  expect(accountFor("wallet")).toBeUndefined();
-});
-
-test("keeps only addresses of the connected network", () => {
-  const account = openNewWallet(net, "wallet", Mnemonic.generate(), { index: 0 });
-  expect(watchAddress(net, `  ${account.address} `)).toBe(account.address);
-  expect(() => watchAddress(net, "DEMO-ADDRESS")).toThrow("not an address of the connected network");
-  const typo = `${account.address.slice(0, -1)}${account.address.endsWith("x") ? "y" : "x"}`;
+test("keeps only addresses of the connected network, and none without a connection", async () => {
+  const { net } = await openHeartwood({ relay: RELAY_BASE, indexer: INDEXER_BASE }, replay().post);
+  expect(watchAddress(net, `  ${FUNDED_ADDRESS} `)).toBe(FUNDED_ADDRESS);
+  expect(() => watchAddress(net, "NOT-AN-ADDRESS")).toThrow("not an address of the connected network");
+  const typo = `${FUNDED_ADDRESS.slice(0, -1)}${FUNDED_ADDRESS.endsWith("x") ? "y" : "x"}`;
   expect(() => watchAddress(net, typo)).toThrow("not an address of the connected network");
-});
-
-const PASSWORD = "correct horse battery";
-
-test("seals a phrase so its password opens the same address, and the keystore holds no word of it", () => {
-  const phrase = Mnemonic.generate();
-  const derived = deriveAccount(net, phrase, { index: 0 });
-  const expected = derived.address;
-  derived.release();
-  const sealed = sealNewWallet(net, phrase, PASSWORD);
-  expect(sealed.address).toBe(expected);
-  expect(sealed.keystore.startsWith("irks:")).toBe(true);
-  expect(sealed.keystore.length).toBeLessThanOrEqual(MAX_KEYSTORE_CHARS);
-  const header = inspect(sealed.keystore);
-  expect([header.payloadKind, header.memoryKib, header.iterations, header.parallelism]).toEqual(["bip39-entropy", 65536, 4, 4]);
-  const words = phrase.split(" ");
-  for (let i = 0; i < words.length - 1; i++) expect(sealed.keystore).not.toContain(`${words[i]} ${words[i + 1]}`);
-  const account = openKeystoreWallet(net, "wallet", sealed.keystore, PASSWORD, { index: 0, address: expected });
-  expect(account.address).toBe(expected);
-  expect(accountFor("wallet")).toBe(account);
-});
-
-test("a wrong password opens nothing and holds no key", () => {
-  const phrase = Mnemonic.generate();
-  const derived = deriveAccount(net, phrase, { index: 0 });
-  const address = derived.address;
-  derived.release();
-  const keystore = armor(encrypt(phrase, PASSWORD, "web"));
-  expect(() => openKeystoreWallet(net, "wallet", keystore, "wrong password here", { index: 0, address })).toThrow(expect.objectContaining({ code: "WrongPasswordOrCorrupt" }));
-  expect(accountFor("wallet")).toBeUndefined();
-});
-
-test("another wallet's keystore is refused by the saved address", () => {
-  const saved = deriveAccount(net, Mnemonic.generate(), { index: 0 });
-  const address = saved.address;
-  saved.release();
-  const other = armor(encrypt(Mnemonic.generate(), PASSWORD, "web"));
-  expect(() => openKeystoreWallet(net, "wallet", other, PASSWORD, { index: 0, address })).toThrow("This keystore belongs to another wallet.");
-  expect(accountFor("wallet")).toBeUndefined();
-});
-
-test("refuses a keystore whose parameters are not the wallet's preset, before any work", () => {
-  const phrase = Mnemonic.generate();
-  const derived = deriveAccount(net, phrase, { index: 0 });
-  const address = derived.address;
-  derived.release();
-  // Within the format's bounds and the memory cap, but more passes than the wallet writes.
-  const edited = armor(encrypt(phrase, PASSWORD, { memoryKib: 65536, iterations: 5, parallelism: 4 }));
-  expect(() => openKeystoreWallet(net, "wallet", edited, PASSWORD, { index: 0, address })).toThrow("was not written with this wallet's settings");
-  expect(accountFor("wallet")).toBeUndefined();
-  // The SDK itself would open it: the refusal is the wallet's header check.
-  const opened = Keys.fromKeystore(edited, PASSWORD, net, { index: 0, maxMemoryKib: 65536 });
-  expect(opened.address).toBe(address);
-  opened.release();
-});
-
-test("the header check refuses each parameter that differs from the preset before the SDK opens anything", () => {
-  const phrase = Mnemonic.generate();
-  const derived = deriveAccount(net, phrase, { index: 0 });
-  const address = derived.address;
-  derived.release();
-  const open = vi.spyOn(Keys, "fromKeystore");
-  try {
-    for (const params of [{ memoryKib: 32768, iterations: 4, parallelism: 4 }, { memoryKib: 65536, iterations: 3, parallelism: 4 }, { memoryKib: 65536, iterations: 4, parallelism: 2 }]) {
-      const keystore = armor(encrypt(phrase, PASSWORD, params));
-      expect(() => openKeystoreWallet(net, "wallet", keystore, PASSWORD, { index: 0, address })).toThrow("was not written with this wallet's settings");
-    }
-    expect(open).not.toHaveBeenCalled();
-    // Control: a keystore written with the preset reaches the SDK.
-    openKeystoreWallet(net, "wallet", armor(encrypt(phrase, PASSWORD, "web")), PASSWORD, { index: 0, address });
-    expect(open).toHaveBeenCalledOnce();
-  } finally { open.mockRestore(); }
-});
-
-test("a new keystore that does not open to the phrase's own address is never returned", () => {
-  writer.phrase = Mnemonic.generate();
-  expect(() => sealNewWallet(net, Mnemonic.generate(), PASSWORD)).toThrow("This keystore belongs to another wallet.");
-  // Control: the same writer, sealing the phrase it is given, returns the keystore.
-  writer.phrase = null;
-  expect(sealNewWallet(net, Mnemonic.generate(), PASSWORD).keystore).toMatch(/^irks:/);
-});
-
-test("refuses a short or too long password before any key derivation", () => {
-  const phrase = Mnemonic.generate();
-  expect(() => sealNewWallet(net, phrase, "short")).toThrow("Use at least 12 characters.");
-  expect(() => sealNewWallet(net, phrase, "é".repeat(513))).toThrow("at most 1024 bytes");
 });
