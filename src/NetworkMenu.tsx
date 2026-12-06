@@ -1,16 +1,18 @@
 import { useCallback, useRef, useState } from "react";
 import { Check, ChevronDown, Globe2 } from "lucide-react";
 import type { NetworkSetting } from "./network";
-import { PRESET_ENDPOINTS, networkChoices } from "./networks";
+import { PRESET_ENDPOINTS, isDevnetSetting, networkChoices } from "./networks";
 import { useDismiss } from "./useDismiss";
 
 /**
  * The name shown for a network: the one its configuration gave once connected ("Devnet"), else the
- * kind of the profile's setting.
+ * kind of the profile's setting. The Devnet preset is stored as a custom network (the saved state
+ * knows testnet and custom only), so it is told apart by its addresses and labelled Devnet.
  */
-export function networkLabel(setting: Pick<NetworkSetting, "kind"> | null, chainName?: string | null): string {
+export function networkLabel(setting: Pick<NetworkSetting, "kind" | "relay" | "indexer"> | null, chainName?: string | null): string {
   if (chainName) return chainName.charAt(0).toUpperCase() + chainName.slice(1);
   if (!setting) return "Devnet";
+  if (setting.kind === "custom" && isDevnetSetting(setting)) return "Devnet";
   return setting.kind === "testnet" ? "Testnet" : "Custom network";
 }
 

@@ -2,6 +2,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { HeadingNetworkButton, networkLabel } from "./NetworkMenu";
+import { devnetNetwork } from "./networks";
 
 afterEach(cleanup);
 
@@ -10,8 +11,17 @@ const custom = { kind: "custom", relay: "http://127.0.0.1:27669/api" } as const;
 test("the network is labelled by its configured name once connected, else by the kind of the setting", () => {
   expect(networkLabel(custom, "devnet")).toBe("Devnet");
   expect(networkLabel(custom)).toBe("Custom network");
-  expect(networkLabel({ kind: "testnet" })).toBe("Testnet");
+  expect(networkLabel({ kind: "testnet", relay: "https://api-testnet.iceroot.com/api" })).toBe("Testnet");
   expect(networkLabel(null)).toBe("Devnet");
+});
+
+test("the Devnet preset is stored as a custom network and still reads Devnet before the node answers", () => {
+  const preset = devnetNetwork();
+  expect(preset).not.toBeNull();
+  expect(preset!.kind).toBe("custom");
+  expect(networkLabel(preset)).toBe("Devnet");
+  // A hand-typed node of another address stays a custom network.
+  expect(networkLabel({ kind: "custom", relay: "https://node.example.org:7669/api" })).toBe("Custom network");
 });
 
 test("the heading's network menu marks the connected network, shows mainnet and testnet as unavailable and offers Custom", () => {
