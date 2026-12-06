@@ -1,6 +1,26 @@
 {
   "format": 1,
   "text": {
+    ".gitattributes": [
+      "# Line endings. Text files keep LF in every checkout, so a Windows checkout with core.autocrlf",
+      "# does not rewrite the recovery-phrase wordlist or the pinned files. Only the line-ending",
+      "# attributes are used here; the binary kinds below are listed one by one with -text.",
+      "* text eol=lf",
+      "*.png -text",
+      "*.jpg -text",
+      "*.jpeg -text",
+      "*.gif -text",
+      "*.webp -text",
+      "*.ico -text",
+      "*.icns -text",
+      "*.wasm -text",
+      "*.ttf -text",
+      "*.otf -text",
+      "*.woff -text",
+      "*.woff2 -text",
+      "*.bin -text",
+      ""
+    ],
     "src-tauri/Cargo.toml": [
       "[package]",
       "name = \"iceroot-wallet\"",
@@ -932,7 +952,9 @@
     "tsConfigs": [
       "tsconfig.json"
     ],
-    "checkoutConfigs": [],
+    "checkoutConfigs": [
+      ".gitattributes"
+    ],
     "postcssConfigs": [],
     "srcTauriListing": [
       "Cargo.lock",
