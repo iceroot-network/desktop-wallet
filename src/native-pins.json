@@ -393,7 +393,7 @@
     ".github/scripts/README.md": "203b3de5bb0564c123aa9cd4b6fba367e3c9a15d59e8297762b17ae0b87e32a5",
     ".github/scripts/release-manifest.mjs": "e5deeae9117ec24a23b23474b0b56c6626ab6713957d525c2f981059837560bd",
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
-    ".github/workflows/production.yml": "9004cf1c6d0a797094a371e4c903d2045ec6c2e4c72d0afcd84c78985239e3de",
+    ".github/workflows/production.yml": "7b40ae6e0fceab7559481165583f0aca0f5747ca9aa7c8853c474999f97ecf50",
     "package-lock.json": "a9b11450a5aea9757e3d8ab3e334f3e765097ba50717d601bb8193759a4ab5b4",
     "src-tauri/Cargo.lock": "08407a666137c6be4ce2820788306b883e28350a75425e7b515f81a4c3d40c19",
     "src-tauri/tests/native_flow.rs": "75a557fa1b15ab66f90c46f1ac29d9a92587ec740ff37cfc141ea868479c4bee"
@@ -911,7 +911,7 @@
       "- run: npm run tauri -- build --ci --bundles deb,rpm,appimage"
     ],
     "signingLines": [
-      "$command = @{cmd = 'artifact-signing-cli'; args = @('-e', $env:AZURE_SIGNING_ENDPOINT, '-a', $env:AZURE_SIGNING_ACCOUNT, '-c', $env:AZURE_SIGNING_PROFILE, '-d', 'IceRoot Wallet', '%1')}",
+      "$command = @{cmd = $signtool; args = @('sign', '/v', '/fd', 'SHA256', '/tr', 'http://timestamp.acs.microsoft.com', '/td', 'SHA256', '/dlib', $dlib, '/dmdf', $meta, '/d', 'IceRoot Wallet', '%1')}",
       "@{bundle = @{windows = @{signCommand = $command}}} | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 .github/scripts/windows-signing.json",
       "run: npm run tauri -- bundle --ci --bundles nsis,msi --config .github/scripts/windows-signing.json"
     ],
