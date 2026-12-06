@@ -1487,6 +1487,19 @@ function permissionsPolicyProblems(headers: unknown): string[] {
 
 const CONF_KEYS = ["$schema", "productName", "version", "identifier", "build", "app", "bundle"];
 const CONF_BUILD = { beforeDevCommand: "npm run dev", devUrl: "http://127.0.0.1:5173", beforeBuildCommand: "npm run build", frontendDist: "../dist" };
+/**
+ * The bundle metadata a release carries, as text: the publisher, the category, the two descriptions and the
+ * licence name. `licenseFile` is the repository's LICENSE. A value that runs or fetches something is not
+ * metadata, so no `resources`, `externalBin`, `beforeBundleCommand`, `createUpdaterArtifacts` (no updater in
+ * this release), signing command, entitlements or installer script is allowed here, and a `windows` or `linux`
+ * section is exactly the one below.
+ */
+const BUNDLE_TEXT_KEYS = ["publisher", "category", "shortDescription", "longDescription", "license", "licenseFile"];
+const BUNDLE_LICENSE_FILE = "../LICENSE";
+/** The one desktop-entry template the deb and rpm packages take, which sets the Linux renderer variable (README, Linux bundles). */
+const BUNDLE_LINUX = { deb: { desktopTemplate: "../scripts/linux/iceroot-wallet.desktop" }, rpm: { desktopTemplate: "../scripts/linux/iceroot-wallet.desktop" } };
+/** The Windows installer's per-user install, the default made explicit. Signing is set by the release workflow's own file, never here. */
+const BUNDLE_WINDOWS = { nsis: { installMode: "currentUser" } };
 const WINDOW_KEYS = ["label", "title", "width", "height", "minWidth", "minHeight", "backgroundColor"];
 
 /**
@@ -1520,8 +1533,17 @@ function tauriConfProblems(conf: unknown): string[] {
   found.push(...cspProblems(isRecord(security) ? security.devCsp : undefined, DEV_CSP, "devCsp"));
   found.push(...permissionsPolicyProblems(isRecord(security) ? security.headers : undefined));
   if (conf.bundle !== undefined) {
-    found.push(...keysWithin(conf.bundle, ["active", "targets", "icon", "macOS"], "bundle"));
-    if (isRecord(conf.bundle) && conf.bundle.macOS !== undefined) found.push(...keysWithin(conf.bundle.macOS, ["minimumSystemVersion"], "bundle.macOS"));
+    found.push(...keysWithin(conf.bundle, ["active", "targets", "icon", "macOS", ...BUNDLE_TEXT_KEYS, "linux", "windows"], "bundle"));
+    if (isRecord(conf.bundle)) {
+      for (const key of BUNDLE_TEXT_KEYS) if (conf.bundle[key] !== undefined && (typeof conf.bundle[key] !== "string" || conf.bundle[key] === "")) found.push(`bundle.${key}: not text`);
+      if (conf.bundle.licenseFile !== undefined && conf.bundle.licenseFile !== BUNDLE_LICENSE_FILE) found.push("bundle.licenseFile");
+      if (conf.bundle.linux !== undefined && !sameValue(conf.bundle.linux, BUNDLE_LINUX)) found.push("bundle.linux");
+      if (conf.bundle.windows !== undefined && !sameValue(conf.bundle.windows, BUNDLE_WINDOWS)) found.push("bundle.windows");
+      if (conf.bundle.macOS !== undefined) {
+        found.push(...keysWithin(conf.bundle.macOS, ["minimumSystemVersion", "hardenedRuntime"], "bundle.macOS"));
+        if (isRecord(conf.bundle.macOS) && conf.bundle.macOS.hardenedRuntime !== undefined && conf.bundle.macOS.hardenedRuntime !== true) found.push("bundle.macOS.hardenedRuntime");
+      }
+    }
   }
   return found;
 }
@@ -2857,7 +2879,11 @@ const CONF_FIXTURE = {
       headers: { "Permissions-Policy": PERMISSIONS_POLICY_DENIALS.map(name => `${name}=()`) }
     }
   },
-  bundle: { active: true, targets: ["app", "dmg"], icon: ["icons/32x32.png", "icons/icon.ico"], macOS: { minimumSystemVersion: "11.0" } }
+  bundle: {
+    active: true, targets: ["app", "dmg"], icon: ["icons/32x32.png", "icons/icon.ico"],
+    publisher: "Publisher", category: "Finance", shortDescription: "Short.", longDescription: "Long.", license: "Apache-2.0", licenseFile: BUNDLE_LICENSE_FILE,
+    linux: BUNDLE_LINUX, macOS: { minimumSystemVersion: "11.0", hardenedRuntime: true }, windows: BUNDLE_WINDOWS
+  }
 };
 interface ConfFixture {
   [key: string]: unknown;
@@ -3349,6 +3375,20 @@ describe("the tree, and the structural rules", () => {
       ["a directive twice", conf(c => { c.app.security.csp = `${String(c.app.security.csp)}; script-src https://cdn.example`; })],
       ["a plugins key", conf(c => { c.plugins = {}; })],
       ["bundle resources", conf(c => { c.bundle.resources = ["x"]; })],
+      ["bundle externalBin", conf(c => { c.bundle.externalBin = ["x"]; })],
+      ["bundle beforeBundleCommand", conf(c => { c.bundle.beforeBundleCommand = "node x.mjs"; })],
+      ["bundle createUpdaterArtifacts", conf(c => { c.bundle.createUpdaterArtifacts = true; })],
+      ["bundle publisher empty", conf(c => { c.bundle.publisher = ""; })],
+      ["bundle publisher not text", conf(c => { c.bundle.publisher = { name: "x" }; })],
+      ["bundle licenseFile elsewhere", conf(c => { c.bundle.licenseFile = "../x.txt"; })],
+      ["bundle linux deb files", conf(c => { c.bundle.linux = { ...BUNDLE_LINUX, deb: { ...BUNDLE_LINUX.deb, files: { "/usr/x": "x" } } }; })],
+      ["bundle linux another template", conf(c => { c.bundle.linux = { ...BUNDLE_LINUX, rpm: { desktopTemplate: "../x.desktop" } }; })],
+      ["bundle linux appimage", conf(c => { c.bundle.linux = { ...BUNDLE_LINUX, appimage: { files: { "usr/x": "x" } } }; })],
+      ["bundle windows signCommand", conf(c => { c.bundle.windows = { signCommand: "x %1" }; })],
+      ["bundle windows nsis installerHooks", conf(c => { c.bundle.windows = { nsis: { ...BUNDLE_WINDOWS.nsis, installerHooks: "x.nsh" } }; })],
+      ["bundle windows wix template", conf(c => { c.bundle.windows = { ...BUNDLE_WINDOWS, wix: { template: "x.wxs" } }; })],
+      ["bundle macOS entitlements", conf(c => { c.bundle.macOS = { minimumSystemVersion: "11.0", entitlements: "x.plist" }; })],
+      ["bundle macOS hardened runtime off", conf(c => { c.bundle.macOS = { minimumSystemVersion: "11.0", hardenedRuntime: false }; })],
       // package.json.
       ["scripts.build", pkg(m => { m.scripts.build = "tsc -b && vite build && node x.mjs"; })],
       ["scripts.tauri", pkg(m => { m.scripts.tauri = "node x.mjs && tauri"; })],
@@ -3514,7 +3554,7 @@ describe("the tree, and the structural rules", () => {
       ["an emoji with U+FE0F", digest("# \u26A0\uFE0F\n")]
     ];
     expect(forbidden.filter(([, problems]) => problems.length === 0).map(([name]) => name)).toEqual([]);
-    expect(forbidden.length).toBe(213);
+    expect(forbidden.length).toBe(227);
     expect(new Set(forbidden.map(([name]) => name)).size).toBe(forbidden.length);
 
     // Forms the rules leave to the pins and their review give no finding.
