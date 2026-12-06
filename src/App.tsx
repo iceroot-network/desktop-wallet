@@ -333,12 +333,25 @@ export default function App() {
   const connection = useSyncExternalStore(connectionStore.subscribe, connectionStore.getSnapshot);
   const chainName = net ? heartwoodOf(net)?.config.name ?? null : null;
   const networkLabel = labelFor(activeProfile?.network ?? null, chainName);
-  /** The network picker's choice replaces the profile's network; the pin is dropped unless the node is the same one. */
-  function switchNetwork(picked: PickedNetwork) {
+  /**
+   * The network picker's choice, once the holder agreed to the switch, replaces the profile's network. It is saved first and
+   * shown after, as one step: the saved identity of the old network (chain id and genesis hash) goes with it, and the wallet
+   * pins the new network's on first contact. The app asks the person in a dialog of its own before it replaces a saved
+   * pin (the pin check in src-tauri/src/lib.rs); if the old one is kept there, nothing was saved, the wallet stays on the
+   * network it had, and the question says so.
+   */
+  async function switchNetwork(picked: PickedNetwork) {
     const current = state.network;
-    const currentIndexer = current.indexer;
-    const same = (current.kind as string) === picked.kind && current.relay === picked.relay && currentIndexer === picked.indexer;
-    if (!same) updateState(item => ({ ...item, network: { ...picked } }));
+    const same = (current.kind as string) === picked.kind && current.relay === picked.relay && current.indexer === picked.indexer;
+    if (!same) {
+      const profileId = activeProfileId;
+      if (!profileId || persisting || deletingNow.current || !loadSucceeded.current || loadFailed) throw new Error("The network was not switched. Try again in a moment.");
+      try {
+        await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === profileId ? { ...profile, network: { ...picked } } : profile) }));
+      } catch (error) {
+        throw new Error(isPinDeclined(error) ? `The network was not switched. This profile stays on ${networkLabel}.` : `The network was not switched: could not save local wallet data: ${String(error)}`);
+      }
+    }
     setAction(null);
     setNetworkMenu(false);
   }
@@ -897,7 +910,7 @@ export default function App() {
         {networkError && <IdentityBanner error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => { setPinNote(""); setConfirmingIdentity(true); }} onKeep={() => setConfirmingIdentity(false)}
           note={pinNote} busy={pinning} onPin={pinNewIdentity} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
-        {action?.kind === "network" ? <NetworkFlow current={activeProfile.network} onSwitch={switchNetwork} onExit={() => setAction(null)} /> : action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} /> : action?.kind === "showPhrase" ? <ShowPhraseFlow key={`showPhrase-${action.wallet.id}`} profileId={activeProfile.id} wallet={action.wallet} onExit={() => setAction(null)} /> : action?.kind === "track" ? <TrackWalletFlow net={net} wallets={state.profiles} onSave={async wallet => {
+        {action?.kind === "network" ? <NetworkFlow current={activeProfile.network} currentName={chainName} pinned={activeProfile.network.nethash !== undefined || activeProfile.network.chainId !== undefined} onSwitch={switchNetwork} onExit={() => setAction(null)} /> : action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={state.backgroundId} backgroundMotion={state.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} /> : action?.kind === "showPhrase" ? <ShowPhraseFlow key={`showPhrase-${action.wallet.id}`} profileId={activeProfile.id} wallet={action.wallet} onExit={() => setAction(null)} /> : action?.kind === "track" ? <TrackWalletFlow net={net} wallets={state.profiles} onSave={async wallet => {
             await applyWalletChange({ kind: "addWallet", wallet, keepSelection: true });
             setAction(null);
             setToast(`Tracking ${wallet.name}. Alerts are on.`);
