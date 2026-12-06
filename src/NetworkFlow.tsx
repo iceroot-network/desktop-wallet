@@ -46,7 +46,7 @@ export function NetworkFlow({ current, currentName, pinned = false, onSwitch, on
         <div><dt>Now</dt><dd>{networkLabel(current, currentName)}, {shortAddress(current.relay)}</dd></div>
         <div><dt>Switch to</dt><dd>{asking.label}, {shortAddress(asking.picked.relay)}</dd></div>
       </dl>
-      {pinned && <p className="profile-flow-note">This profile saved the identity of its current network (its chain id and genesis hash). Switching replaces it, and the wallet pins the new network's identity when it first connects. The app asks you to confirm that in a window of its own: choose Pin the new identity there to switch, or Keep the old one to stay.</p>}
+      {pinned && <p className="profile-flow-note">This profile saved the identity of its current network (its chain id and genesis hash). Switching replaces it, and the wallet pins the new network's identity when it first connects. The app asks you to confirm the switch in a window of its own: choose Switch network there to switch, or Keep the current network to stay.</p>}
       {error && <p className="onboarding-error" role="alert">{error}</p>}
       <div className="profile-flow-actions">
         <button className="button button-ghost" type="button" disabled={busy} onClick={back}><ArrowLeft size={16} /> Back</button>
