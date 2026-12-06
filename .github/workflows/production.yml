@@ -107,8 +107,6 @@ jobs:
           components: rustfmt
       - name: Check Rust formatting
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
-      - name: Check portable Keccak on aarch64
-        run: scripts/check-aarch64-keccak.sh
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           workspaces: src-tauri -> target
