@@ -258,7 +258,7 @@ jobs:
           AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
         shell: pwsh
         run: |
-          $command = 'artifact-signing-cli -e "{0}" -a "{1}" -c "{2}" -d "IceRoot Wallet" %1' -f $env:AZURE_SIGNING_ENDPOINT, $env:AZURE_SIGNING_ACCOUNT, $env:AZURE_SIGNING_PROFILE
+          $command = @{cmd = 'artifact-signing-cli'; args = @('-e', $env:AZURE_SIGNING_ENDPOINT, '-a', $env:AZURE_SIGNING_ACCOUNT, '-c', $env:AZURE_SIGNING_PROFILE, '-d', 'IceRoot Wallet', '%1')}
           @{bundle = @{windows = @{signCommand = $command}}} | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 .github/scripts/windows-signing.json
       - name: Bundle signed Windows installers
         env:

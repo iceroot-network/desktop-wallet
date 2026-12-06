@@ -1878,7 +1878,8 @@ function packageJsonProblems(manifest: unknown, fileSources: Record<string, stri
 /** A Tauri CLI line of the release workflow: build or bundle with `--ci`, an optional target, and `--no-bundle` or the bundles. */
 const TAURI_LINE =
   /^(- )?run: npm run tauri -- (build|bundle) --ci( --target [a-z0-9_]+(-[a-z0-9_]+){2,3})?( --no-bundle| --bundles [a-z]+(,[a-z]+)*)( --config \.github\/scripts\/windows-signing\.json)?$/;
-const SIGNING_COMMAND_LINE = /^\$command = '[^']*' -f \$env:AZURE_SIGNING_ENDPOINT, \$env:AZURE_SIGNING_ACCOUNT, \$env:AZURE_SIGNING_PROFILE$/;
+const SIGNING_COMMAND_LINE =
+  /^\$command = @\{cmd = 'artifact-signing-cli'; args = @\('-e', \$env:AZURE_SIGNING_ENDPOINT, '-a', \$env:AZURE_SIGNING_ACCOUNT, '-c', \$env:AZURE_SIGNING_PROFILE, '-d', '[^']+', '%1'\)\}$/;
 const SIGNING_WRITER_LINE =
   "@{bundle = @{windows = @{signCommand = $command}}} | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 .github/scripts/windows-signing.json";
 /** A third-party action by its 40-hex commit: no tag, no local path, no `docker://`. */
@@ -3060,7 +3061,7 @@ const WORKFLOW_FIXTURE = [
   "      - name: Configure Windows signing",
   "        shell: pwsh",
   "        run: |",
-  "          $command = 'artifact-signing-cli -e \"{0}\" -a \"{1}\" -c \"{2}\" -d \"IceRoot Wallet\" %1' -f $env:AZURE_SIGNING_ENDPOINT, $env:AZURE_SIGNING_ACCOUNT, $env:AZURE_SIGNING_PROFILE",
+  "          $command = @{cmd = 'artifact-signing-cli'; args = @('-e', $env:AZURE_SIGNING_ENDPOINT, '-a', $env:AZURE_SIGNING_ACCOUNT, '-c', $env:AZURE_SIGNING_PROFILE, '-d', 'IceRoot Wallet', '%1')}",
   `          ${SIGNING_WRITER_LINE}`,
   "      - name: Bundle signed Windows installers",
   "        run: npm run tauri -- bundle --ci --bundles nsis,msi --config .github/scripts/windows-signing.json",
@@ -3347,7 +3348,7 @@ describe("the tree, and the structural rules", () => {
       ["the signing bundle line without --bundles", wf("run: npm run tauri -- bundle --ci --bundles nsis,msi --config", "run: npm run tauri -- bundle --ci --config")],
       ["a platform file written in a run value", wf('        run: rm -f "$RUNNER_TEMP/AuthKey.p8"', "        run: echo '{}' > src-tauri/tauri.macos.conf.json")],
       ["the writer adds an app key", wf("@{bundle = @{windows = @{signCommand = $command}}}", "@{app = @{withGlobalTauri = $true}; bundle = @{windows = @{signCommand = $command}}}")],
-      ["code after the $command string", wf("$env:AZURE_SIGNING_PROFILE\n", "$env:AZURE_SIGNING_PROFILE; Remove-Item src-tauri/capabilities/website.json\n")],
+      ["code after the $command object", wf("'%1')}\n", "'%1')}; Remove-Item src-tauri/capabilities/website.json\n")],
       [
         "checkout by tag",
         wf(
@@ -3597,7 +3598,7 @@ describe("the tree, and the structural rules", () => {
       ["a second exact address", website((_, opener) => { opener.allow.push({ url: "https://iceroot.com/docs/" }); })],
       ["a new core permission", website(capability => { capability.permissions.push("core:event:default"); })],
       ["tsconfig target ES2023", ts('"target": "ES2022"', '"target": "ES2023"')],
-      ["the description in $command", wf('-d "IceRoot Wallet" %1', '-d "IceRoot Wallet installer" %1')],
+      ["the description in $command", wf("'-d', 'IceRoot Wallet', '%1'", "'-d', 'IceRoot Wallet installer', '%1'")],
       [
         "--target on the Windows lines",
         workflowProblems(
