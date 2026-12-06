@@ -1,7 +1,8 @@
 import { expect, test } from "vitest";
 import {
-  INVALID_NODE_BASES, VALID_NODE_BASES, checkEndpoint, connectionNotes, customNetwork, indexerFor, indexerOf, isLoopback, networkChoices, testnetNetwork, validNodeBase,
+  INVALID_NODE_BASES, PRESET_ENDPOINTS, VALID_NODE_BASES, checkEndpoint, connectionNotes, customNetwork, devnetNetwork, indexerFor, indexerOf, isDevnetSetting, isLoopback, networkChoices, testnetNetwork, validNodeBase,
 } from "./networks";
+import { PRESETS, hostPort, presetAddress, presetEntry } from "./shared/wallet-ops/networks";
 
 test("reads host:port as the node's API address, with plain http by default", () => {
   expect(checkEndpoint("127.0.0.1:27669")).toEqual({ ok: true, base: "http://127.0.0.1:27669/api", host: "127.0.0.1", port: 27669, secure: false });
@@ -81,4 +82,44 @@ test("a connection earns a banner for a development network, a test network and 
   expect(connectionNotes({ kind: "custom", relay: "https://node.example.org:7669/api", indexer: "http://node.example.org:7670/api" }).map(note => note.text)).toEqual(["This connection is not encrypted."]);
   expect(connectionNotes({ kind: "custom", relay: "https://node.example.org:7669/api" })).toEqual([]);
   expect(connectionNotes({ kind: "testnet", relay: "https://node.example.org:17669/api" }).map(note => note.text)).toEqual(["Test network. Its tokens have no value."]);
+});
+
+test("an https address without a port is on 443, and its indexer is under /indexer on the same host", () => {
+  expect(checkEndpoint("https://api-devnet.iceroot.com/api")).toEqual({ ok: true, base: "https://api-devnet.iceroot.com/api", host: "api-devnet.iceroot.com", port: 443, secure: true });
+  expect(checkEndpoint("https://api-devnet.iceroot.com")).toMatchObject({ ok: true, base: "https://api-devnet.iceroot.com/api" });
+  expect(checkEndpoint("https://api-devnet.iceroot.com:443/api")).toMatchObject({ ok: true, base: "https://api-devnet.iceroot.com/api", port: 443 });
+  expect(checkEndpoint("https://Api-Devnet.iceroot.com/indexer/api")).toMatchObject({ ok: true, base: "https://api-devnet.iceroot.com/indexer/api" });
+  expect(checkEndpoint("http://api-devnet.iceroot.com")).toMatchObject({ ok: false });
+  expect(checkEndpoint("https://api-devnet.iceroot.com/indexer")).toMatchObject({ ok: false, reason: expect.stringMatching(/no path/) });
+  expect(indexerFor("https://api-devnet.iceroot.com/api")).toBe("https://api-devnet.iceroot.com/indexer/api");
+  expect(indexerFor("https://api-devnet.iceroot.com/indexer/api")).toBeNull();
+  expect(indexerFor("https://node.example.org:7669/api")).toBe("https://node.example.org:7670/api");
+  expect(customNetwork("https://node.example.org")).toEqual({ kind: "custom", relay: "https://node.example.org/api" });
+  expect(customNetwork("https://node.example.org", "https://node.example.org/indexer/api")).toEqual({ kind: "custom", relay: "https://node.example.org/api", indexer: "https://node.example.org/indexer/api" });
+  expect(hostPort("https://node.example.org/api")).toBe("https://node.example.org");
+  expect(hostPort("https://node.example.org/indexer/api")).toBe("https://node.example.org/indexer/api");
+  expect(hostPort("http://127.0.0.1:27669/api")).toBe("127.0.0.1:27669");
+  expect(hostPort("https://node.example.org:7669/api")).toBe("https://node.example.org:7669");
+});
+
+test("the devnet preset is the HTTPS front door and carries no unencrypted warning", () => {
+  expect(PRESETS.devnet.base).toBe("https://api-devnet.iceroot.com");
+  expect(PRESET_ENDPOINTS.devnet).toEqual({ relay: "https://api-devnet.iceroot.com/api", indexer: "https://api-devnet.iceroot.com/indexer/api", pin: { chainId: "27668", hrp: "tice" } });
+  const devnet = devnetNetwork();
+  expect(devnet).toEqual({ kind: "custom", relay: "https://api-devnet.iceroot.com/api", indexer: "https://api-devnet.iceroot.com/indexer/api" });
+  expect(isDevnetSetting(devnet!)).toBe(true);
+  // The old plain-http ports are another address: a profile saved with them is a custom network, not the preset.
+  expect(isDevnetSetting({ relay: "http://api-devnet.iceroot.com:27669/api", indexer: "http://api-devnet.iceroot.com:27670/api" })).toBe(false);
+  expect(connectionNotes(devnet!, "devnet").map(note => note.text)).toEqual(["Development network. Its tokens have no value."]);
+});
+
+test("testnet and mainnet use the same layout under their own hosts and wait until they are live", () => {
+  expect(presetAddress(PRESETS.testnet.base, PRESETS.testnet.relay)).toBe("https://api-testnet.iceroot.com/api");
+  expect(presetAddress(PRESETS.testnet.base, PRESETS.testnet.indexer)).toBe("https://api-testnet.iceroot.com/indexer/api");
+  expect(presetAddress(PRESETS.mainnet.base, PRESETS.mainnet.relay)).toBe("https://api-mainnet.iceroot.com/api");
+  expect(presetAddress(PRESETS.mainnet.base, PRESETS.mainnet.indexer)).toBe("https://api-mainnet.iceroot.com/indexer/api");
+  expect(presetEntry(PRESETS.testnet)).toBeNull();
+  expect(presetEntry(PRESETS.mainnet)).toBeNull();
+  expect(PRESET_ENDPOINTS.testnet).toBeNull();
+  expect(PRESET_ENDPOINTS.mainnet).toBeNull();
 });

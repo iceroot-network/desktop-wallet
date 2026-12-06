@@ -11,8 +11,6 @@
 //! - `live_a_valid_transfer_is_accepted_by_the_first_devnet`: sends ONE valid transfer from a public funded
 //!   fixture wallet and waits for its block; runs only with `--ignored` and the environment named at the test.
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -282,25 +280,28 @@ fn a_phrase_wallet_is_sealed_exported_wiped_and_restored_to_the_same_address() {
     }
 }
 
-/// A plain HTTP POST to a loopback node (no TLS, no proxy), the JSON answer.
+/// A POST of a JSON body to a node's API address (`base` ends in `/api`, as the picker stores it, for
+/// example a loopback node or the https front door of a hosted devnet), no proxy and no redirect, the
+/// JSON answer. The same client the app's node requests use, so https is checked against the platform's roots.
 fn post(base: &str, route: &str, body: &Value) -> Value {
-    let host = base
-        .trim_start_matches("http://")
-        .trim_end_matches('/')
-        .trim_end_matches("/api");
-    let payload = body.to_string();
-    let mut stream = TcpStream::connect(host).expect("the node answers");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(15)))
-        .expect("timeout");
-    write!(stream, "POST /api{route} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len()).expect("send");
-    let mut raw = String::new();
-    stream.read_to_string(&mut raw).expect("read");
-    let (_, body) = raw.split_once("\r\n\r\n").expect("an HTTP answer");
-    // A chunked answer has size lines between the parts: take the JSON between the first brace and the last.
-    let start = body.find('{').expect("json");
-    let end = body.rfind('}').expect("json");
-    serde_json::from_str(&body[start..=end]).expect("json")
+    let url = format!("{base}{route}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .expect("a client");
+    let answer = tauri::async_runtime::block_on(async {
+        let response = client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("{url}: {error}"));
+        response.bytes().await.expect("the answer")
+    });
+    serde_json::from_slice(&answer).unwrap_or_else(|error| panic!("{url}: {error}"))
 }
 
 /// Sends one transfer to two recipients on devnet from a public funded fixture wallet, through the plugin's
@@ -309,7 +310,9 @@ fn post(base: &str, route: &str, body: &Value) -> Value {
 /// holds the same id, the height is after the chain's tip when the transaction was sent, and the
 /// operations are both recipients' credits of the typed amounts and the sender's fee as previewed.
 ///
-/// Environment: `ICEROOT_RELAY` (the relay's API URL), `ICEROOT_INDEXER` (the indexer's API URL),
+/// Environment: `ICEROOT_RELAY` (the relay's API URL), `ICEROOT_INDEXER` (the indexer's API URL), each plain
+/// http or https and ending in `/api` (the public devnet: `https://api-devnet.iceroot.com/api` and
+/// `https://api-devnet.iceroot.com/indexer/api`),
 /// `ICEROOT_FUNDED_PHRASE_FILE` (the public fixture phrase), `ICEROOT_FUNDED_INDEX` (its funded address
 /// index) and `ICEROOT_FUNDED_ADDRESS` (the address that index must give). The wallet is sealed and
 /// opened from its keystore first, as the screens do.

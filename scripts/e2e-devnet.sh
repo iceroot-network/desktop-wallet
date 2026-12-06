@@ -14,7 +14,9 @@
 #
 #   scripts/e2e-devnet.sh RELAY [INDEXER]
 #
-#   RELAY     the devnet node's relay API as host:port (or http://host:port), for example 127.0.0.1:27669
+#   RELAY     the devnet node's relay API as host:port (or http://host:port), for example 127.0.0.1:27669.
+#             Plain http only: for the public devnet's HTTPS front door run scripts/heartwood-live.mjs and the
+#             ignored native tests with https addresses (see README.md).
 #   INDEXER   the indexer as host:port; default: the relay's port plus one
 #
 # The funded account is public: set E2E_ADDRESS to its address, or E2E_WALLETS to the devnet's
