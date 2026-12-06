@@ -102,7 +102,8 @@ test("Devnet checks the preset DNS endpoints and reopens on the saved preset", a
   expect(screen.queryByLabelText(/^Node address/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
   await screen.findByRole("status", { name: "The node" });
-  const preset = { kind: "custom", relay: "http://api-devnet.iceroot.com:27669/api", indexer: "http://api-devnet.iceroot.com:27670/api" };
+  expect(screen.queryByText("This connection is not encrypted.")).toBeNull();
+  const preset = { kind: "custom", relay: "https://api-devnet.iceroot.com/api", indexer: "https://api-devnet.iceroot.com/indexer/api" };
   expect(calls.find(call => call.route === "/network/configuration")?.base).toBe(preset.relay);
   expect(calls.find(call => call.route === "/indexer/status")?.base).toBe(preset.indexer);
   fireEvent.click(screen.getByRole("button", { name: "Use" }));

@@ -4,8 +4,10 @@
 //   node scripts/heartwood-live.mjs
 //
 // The network comes from the environment:
-//   ICEROOT_HEARTWOOD_RELAY      the node's relay API as host:port, for example 127.0.0.11:27669
-//   ICEROOT_HEARTWOOD_INDEXER    the indexer as host:port (default: the relay's port plus one)
+//   ICEROOT_HEARTWOOD_RELAY      the node's relay API as host:port, for example 127.0.0.11:27669, or an https
+//                                address, for example https://api-devnet.iceroot.com
+//   ICEROOT_HEARTWOOD_INDEXER    the indexer, the same way (default: the relay's port plus one, or, for an https
+//                                address without a port, https://HOST/indexer/api)
 //   ICEROOT_HEARTWOOD_ADDRESS    a funded address to read (public; no key or seed is read or needed)
 // ICEROOT_HEARTWOOD_WALLETS may name a devnet's genesis wallets file instead of the address: only the
 // `address` of its first account is read from it.

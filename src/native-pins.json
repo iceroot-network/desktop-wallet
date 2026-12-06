@@ -21,9 +21,10 @@
       "tauri-build = { version = \"=2.7.3\", features = [] }",
       "",
       "[dependencies]",
-      "# The node requests' client (`node_request` in src/lib.rs): plain HTTP to the local relay, with",
-      "# no proxy and no redirect. Its default features (TLS, HTTP/2, system proxies) stay off.",
-      "reqwest = { version = \"=0.12.28\", default-features = false }",
+      "# The node requests' client (`node_request` in src/lib.rs): HTTP to a local relay and HTTPS to a hosted",
+      "# one, with no proxy and no redirect. Its default features (HTTP/2, system proxies) stay off; the one",
+      "# feature is TLS (rustls, checking the certificate against the platform's root store).",
+      "reqwest = { version = \"=0.12.28\", default-features = false, features = [\"rustls-tls-native-roots\"] }",
       "serde = { version = \"1\", features = [\"derive\"] }",
       "serde_json = \"1\"",
       "tauri = { version = \"=2.12.4\", features = [] }",
@@ -316,8 +317,8 @@
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
     ".github/workflows/production.yml": "7c548bd96a3a9b15614a74791b6ca3cbfa2a3c91a68ab8817020f7f32970f3fe",
     "package-lock.json": "e32bc7c3ea6c8077f0bf70324ce789d773d61748ea9d9fdfb616347296d8dc3a",
-    "src-tauri/Cargo.lock": "898b5b79391a9156ca7e2cbeb45ad8ce62f4f6306ee7cb5b81a9f7793d46dcec",
-    "src-tauri/tests/native_flow.rs": "f5e35c7aed4d6cfb47a7ca433fd99a20f64b524cf0893ea4bb5e776b081c7f52"
+    "src-tauri/Cargo.lock": "901ae94b65a6d59a0d0168607630a51e6eb75afd0dbea0a0de773bb8cd1c311e",
+    "src-tauri/tests/native_flow.rs": "72efec281f2ce1a6e772ae08e7f119318ec07eea2b471af78e91921c5812dee3"
   },
   "rust": {
     "appSources": [

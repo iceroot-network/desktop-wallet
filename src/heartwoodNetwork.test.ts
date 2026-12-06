@@ -26,7 +26,7 @@ test.each([
   { configuration: { chain_id: 27668, hrp: "ice" }, reason: "preset" },
 ])("refuses the Devnet DNS endpoint when its $reason pin differs", async ({ configuration, reason }) => {
   const { post, calls } = replay({ "/network/configuration": { ...RECORDED.configuration, ...configuration } });
-  const relay = "http://api-devnet.iceroot.com:27669/api";
+  const relay = "https://api-devnet.iceroot.com/api";
   await expect(lookAtNode({ relay }, post)).rejects.toMatchObject({
     code: "NetworkMismatch",
     details: { reason },

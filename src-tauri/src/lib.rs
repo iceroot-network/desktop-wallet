@@ -300,31 +300,58 @@ fn validate_alert_rule(rule: &AlertRule) -> bool {
     }
 }
 
+/// The path of an indexer behind an HTTPS front door, which strips `/indexer` and passes `/api/...` on.
+const INDEXER_PATH: &str = "/indexer/api";
+
+/// An address's authority split into its host and its port text, when it has a port: after the last
+/// `:`, unless that colon is inside a bracketed IPv6 address.
+fn split_authority(authority: &str) -> (&str, Option<&str>) {
+    if authority.starts_with('[') {
+        return match authority.rfind("]:") {
+            Some(split) => (&authority[..=split], Some(&authority[split + 2..])),
+            None => (authority, None),
+        };
+    }
+    match authority.rfind(':') {
+        Some(split) => (&authority[..split], Some(&authority[split + 1..])),
+        None => (authority, None),
+    }
+}
+
 /// Whether `base` is a node API address as the picker writes it: `http://` or `https://`, a host
-/// (a name, an IPv4 address or a bracketed IPv6 address), a port from 1 to 65535 and the path `/api`,
-/// in lower case, with no credentials, query or fragment. `src/networks.ts` (`checkEndpoint`) makes
-/// the same address from what the holder types.
+/// (a name, an IPv4 address or a bracketed IPv6 address), a port from 1 to 65535 and the path `/api`
+/// or `/indexer/api`, in lower case, with no credentials, query or fragment. An https address on
+/// the default port 443 has no port (`https://node.example.org/api`); every other address needs
+/// its port, and `:443` after https is not the stored form. `src/networks.ts` (`checkEndpoint`)
+/// makes the same address from what the holder types.
 fn validate_node_base(base: &str) -> bool {
-    let Some(rest) = base
-        .strip_prefix("http://")
-        .or_else(|| base.strip_prefix("https://"))
+    let (secure, rest) = if let Some(rest) = base.strip_prefix("https://") {
+        (true, rest)
+    } else if let Some(rest) = base.strip_prefix("http://") {
+        (false, rest)
+    } else {
+        return false;
+    };
+    let Some(authority) = rest
+        .strip_suffix(INDEXER_PATH)
+        .or_else(|| rest.strip_suffix("/api"))
     else {
         return false;
     };
-    let Some(authority) = rest.strip_suffix("/api") else {
-        return false;
+    let (host, port) = split_authority(authority);
+    let port_ok = match port {
+        None => secure,
+        Some(port) => {
+            !port.is_empty()
+                && port.len() <= 5
+                && port.bytes().all(|byte| byte.is_ascii_digit())
+                && !port.starts_with('0')
+                && !(secure && port == "443")
+                && port
+                    .parse::<u32>()
+                    .is_ok_and(|number| (1..=65_535).contains(&number))
+        }
     };
-    let Some(split) = authority.rfind(':') else {
-        return false;
-    };
-    let (host, port) = (&authority[..split], &authority[split + 1..]);
-    let port_ok = !port.is_empty()
-        && port.len() <= 5
-        && port.bytes().all(|byte| byte.is_ascii_digit())
-        && !port.starts_with('0')
-        && port
-            .parse::<u32>()
-            .is_ok_and(|number| (1..=65_535).contains(&number));
     let host_ok = if let Some(inner) = host
         .strip_prefix('[')
         .and_then(|text| text.strip_suffix(']'))
@@ -1431,12 +1458,19 @@ fn saved_node_bases(state: &AppState) -> HashSet<String> {
         .collect()
 }
 
-/// The indexer address of a relay: the same host and the next port (`indexerFor` in
+/// The indexer address of a relay: the same host and the next port, or, behind an HTTPS front door
+/// (an https address without a port), `/indexer/api` on the same host (`indexerFor` in
 /// `src/networks.ts`).
 fn derived_indexer(relay: &str) -> Option<String> {
     let (scheme, rest) = relay.split_once("://")?;
     let authority = rest.strip_suffix("/api")?;
-    let (host, port) = authority.rsplit_once(':')?;
+    if authority.contains('/') {
+        return None;
+    }
+    let (host, port) = split_authority(authority);
+    let Some(port) = port else {
+        return (scheme == "https").then(|| format!("https://{host}{INDEXER_PATH}"));
+    };
     let next = port
         .parse::<u32>()
         .ok()?
@@ -2838,6 +2872,10 @@ mod tests {
             "https://node.example.org:7669/api",
             "http://localhost:6003/api",
             "http://[::1]:7669/api",
+            "https://api-devnet.iceroot.com/api",
+            "https://api-devnet.iceroot.com/indexer/api",
+            "https://node.example.org:7669/indexer/api",
+            "https://[::1]/api",
         ] {
             assert!(validate_node_base(base), "{base}");
         }
@@ -2859,6 +2897,14 @@ mod tests {
             "http://999:27669/api",
             "http://-a.example:27669/api",
             "http://a b:27669/api",
+            "http://api-devnet.iceroot.com/api",
+            "http://api-devnet.iceroot.com/indexer/api",
+            "https://api-devnet.iceroot.com:443/api",
+            "https://api-devnet.iceroot.com:/api",
+            "https://api-devnet.iceroot.com/indexer",
+            "https://api-devnet.iceroot.com/indexer/api/",
+            "https://api-devnet.iceroot.com/other/api",
+            "https://api-devnet.iceroot.com/api/indexer/api",
         ] {
             assert!(!validate_node_base(base), "{base}");
         }
@@ -2916,6 +2962,40 @@ mod tests {
     }
 
     #[test]
+    fn the_https_front_door_is_addressed_below_its_base_path() {
+        assert_eq!(
+            node_address("https://api-devnet.iceroot.com/api", "/network/status")
+                .expect("the relay's address")
+                .as_str(),
+            "https://api-devnet.iceroot.com/api/network/status"
+        );
+        assert_eq!(
+            node_address(
+                "https://api-devnet.iceroot.com/indexer/api",
+                "/indexer/status"
+            )
+            .expect("the indexer's address")
+            .as_str(),
+            "https://api-devnet.iceroot.com/indexer/api/indexer/status"
+        );
+        let saved: HashSet<String> = [
+            "https://api-devnet.iceroot.com/api".to_string(),
+            "https://api-devnet.iceroot.com/indexer/api".to_string(),
+        ]
+        .into();
+        for base in [
+            "https://api-devnet.iceroot.com/api",
+            "https://api-devnet.iceroot.com/indexer/api",
+        ] {
+            let request = NodeRequest {
+                base: base.into(),
+                ..node_request_to("POST", "/account/balance", None)
+            };
+            assert!(node_request_allowed(&request, &saved).is_ok(), "{base}");
+        }
+    }
+
+    #[test]
     fn saved_profiles_name_a_relay_and_its_indexer() {
         let mut state = AppState::default();
         let mut profile = user_profile("p1");
@@ -2934,17 +3014,33 @@ mod tests {
             nethash: None,
             chain_id: None,
         };
-        state.user_profiles = vec![profile, second];
+        let mut third = user_profile("p3");
+        third.network = NetworkSetting {
+            kind: "custom".into(),
+            relay: "https://api-devnet.iceroot.com/api".into(),
+            indexer: None,
+            nethash: None,
+            chain_id: None,
+        };
+        state.user_profiles = vec![profile, second, third];
         let bases = saved_node_bases(&state);
         for base in [
             "http://127.0.0.1:27669/api",
             "http://127.0.0.1:28670/api",
             "https://node.example.org:7669/api",
             "https://node.example.org:7670/api",
+            "https://api-devnet.iceroot.com/api",
+            "https://api-devnet.iceroot.com/indexer/api",
         ] {
             assert!(bases.contains(base), "{base}");
         }
-        assert_eq!(bases.len(), 4);
+        assert_eq!(bases.len(), 6);
+        // An indexer address is not a relay: nothing follows from it.
+        assert_eq!(
+            derived_indexer("https://api-devnet.iceroot.com/indexer/api"),
+            None
+        );
+        assert_eq!(derived_indexer("http://api-devnet.iceroot.com/api"), None);
     }
 
     #[test]

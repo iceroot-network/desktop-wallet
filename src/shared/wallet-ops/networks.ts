@@ -35,31 +35,32 @@ export type NetworkPreset = {
 
 /**
  * The preset networks, reached by DNS name and never by IP address.
- * - devnet runs on its own HTTP ports.
- * - testnet has a pinned chain and prefix. Its HTTPS paths await launch.
- * - mainnet: a placeholder, disabled.
+ * - devnet is reached through its HTTPS front door: the relay at `/api` and the indexer at `/indexer/api`
+ *   on one host (the front door strips `/indexer`).
+ * - testnet has a pinned chain and prefix and the same layout; it is not live yet.
+ * - mainnet has the same layout and is not live.
  */
 export const PRESETS: Readonly<Record<'devnet' | 'testnet' | 'mainnet', NetworkPreset>> = {
   devnet: {
-    base: 'http://api-devnet.iceroot.com',
-    relay: { port: 27669 },
-    indexer: { port: 27670 },
+    base: 'https://api-devnet.iceroot.com',
+    relay: { path: '/api' },
+    indexer: { path: '/indexer/api' },
     chainId: '27668',
     hrp: 'tice',
     live: true,
   },
   testnet: {
     base: 'https://api-testnet.iceroot.com',
-    relay: { placeholder: 'PLACEHOLDER: the relay API path on the HTTPS edge is not defined yet' },
-    indexer: { placeholder: 'PLACEHOLDER: the indexer API path on the HTTPS edge is not defined yet' },
+    relay: { path: '/api' },
+    indexer: { path: '/indexer/api' },
     chainId: '17668',
     hrp: 'tice',
     live: false,
   },
   mainnet: {
     base: 'https://api-mainnet.iceroot.com',
-    relay: { placeholder: 'PLACEHOLDER: mainnet is not live' },
-    indexer: { placeholder: 'PLACEHOLDER: mainnet is not live' },
+    relay: { path: '/api' },
+    indexer: { path: '/indexer/api' },
     chainId: null,
     live: false,
   },
@@ -112,13 +113,17 @@ export type EndpointCheck =
 const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const IPV4 = /^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$/;
 const IPV6 = /^\[[0-9a-f:]{2,45}\]$/;
+const DEFAULT_HTTPS_PORT = 443;
+/** The path of an indexer behind an HTTPS front door, which strips `/indexer` and passes `/api/...` on. */
+const INDEXER_PATH = '/indexer/api';
 const EXAMPLE = "Enter the node's address as host:port, for example node.example.org:27669.";
 
 /**
  * Reads what the holder typed for a node: `host:port`, optionally with `http://` or `https://` in
- * front (plain http is the default). The host is a name, an IPv4 address or a bracketed IPv6
- * address; the port is required. Anything else, a path, a query, credentials or a space included,
- * is refused with a sentence.
+ * front (plain http is the default), and optionally ending in `/api` or `/indexer/api`. The host is
+ * a name, an IPv4 address or a bracketed IPv6 address; the port is required, except in an https
+ * address, where leaving it out means 443 (the address is then stored without it). Anything else, a
+ * path, a query, credentials or a space included, is refused with a sentence.
  */
 export function checkEndpoint(text: string): EndpointCheck {
   const typed = text.trim().toLowerCase();
@@ -132,16 +137,23 @@ export function checkEndpoint(text: string): EndpointCheck {
     rest = typed.slice(scheme[0].length);
   }
   if (/[\s\\@?#]/.test(rest)) return { ok: false, reason: 'The address is host:port only, with no spaces, credentials or query.' };
-  if (rest.endsWith('/api')) rest = rest.slice(0, -4);
+  let path = '/api';
+  if (rest.endsWith(INDEXER_PATH)) {
+    path = INDEXER_PATH;
+    rest = rest.slice(0, -INDEXER_PATH.length);
+  } else if (rest.endsWith('/api')) rest = rest.slice(0, -4);
   if (rest.endsWith('/')) rest = rest.slice(0, -1);
-  if (rest.includes('/')) return { ok: false, reason: 'The address is host:port only, with no path.' };
-  const split = rest.startsWith('[') ? /^(\[[^\]]*\]):(\d+)$/.exec(rest) : /^([^:]*):(\d+)$/.exec(rest);
+  if (rest.includes('/')) return { ok: false, reason: 'The address is host:port only, with no path other than /api or /indexer/api.' };
+  const split = rest.startsWith('[') ? /^(\[[^\]]*\])(?::(\d+))?$/.exec(rest) : /^([^:]*)(?::(\d+))?$/.exec(rest);
   if (!split) return { ok: false, reason: EXAMPLE };
   const host = split[1]!;
-  const port = Number(split[2]);
+  // The port may be left out of an https address only, where it is 443.
+  if (split[2] === undefined && !secure) return { ok: false, reason: EXAMPLE };
+  const port = split[2] === undefined ? DEFAULT_HTTPS_PORT : Number(split[2]);
   if (!(IPV4.test(host) || IPV6.test(host) || (HOSTNAME.test(host) && !/^[0-9.]+$/.test(host)))) return { ok: false, reason: 'The host is not a valid name or IP address.' };
   if (!Number.isInteger(port) || port < 1 || port > 65_535) return { ok: false, reason: 'The port must be from 1 to 65535.' };
-  return { ok: true, base: `${secure ? 'https' : 'http'}://${host}:${port}/api`, host, port, secure };
+  const authority = secure && port === DEFAULT_HTTPS_PORT ? host : `${host}:${port}`;
+  return { ok: true, base: `${secure ? 'https' : 'http'}://${authority}${path}`, host, port, secure };
 }
 
 /** Whether `base` has the exact shape `checkEndpoint` produces. Used on stored and received values. */
@@ -151,10 +163,13 @@ export function validNodeBase(base: unknown): base is NodeBase {
   return check.ok && check.base === base;
 }
 
-/** The indexer's address for a relay's: the same host, the next port. */
+/** The indexer's address for a relay's: the same host, the next port; behind an HTTPS front door, `/indexer/api` on the same host. */
 export function indexerFor(relay: NodeBase): NodeBase | null {
   const check = checkEndpoint(relay);
-  if (!check.ok || check.port >= 65_535) return null;
+  if (!check.ok || check.base.endsWith(INDEXER_PATH)) return null;
+  // Behind an HTTPS front door (the default port) the indexer is the same host under `/indexer`.
+  if (check.secure && check.port === DEFAULT_HTTPS_PORT) return `https://${check.host}${INDEXER_PATH}`;
+  if (check.port >= 65_535) return null;
   return `${check.secure ? 'https' : 'http'}://${check.host}:${check.port + 1}/api`;
 }
 
@@ -253,10 +268,12 @@ export function connectionNotes(setting: { readonly kind: string; readonly relay
   return notes;
 }
 
-/** `host:port` of a stored node address, for the form. */
+/** `host:port` of a stored node address, for the form: an https address on the default port is `https://host`, and an indexer path is kept. */
 export function hostPort(base: NodeBase): string {
   const check = checkEndpoint(base);
-  return check.ok ? `${check.secure ? 'https://' : ''}${check.host}:${check.port}` : base;
+  if (!check.ok) return base;
+  const authority = check.secure && check.port === DEFAULT_HTTPS_PORT ? check.host : `${check.host}:${check.port}`;
+  return `${check.secure ? 'https://' : ''}${authority}${check.base.endsWith(INDEXER_PATH) ? INDEXER_PATH : ''}`;
 }
 
 // Computed last: it reads the address rules above, whose constants exist only once this module has run to here.
