@@ -6,7 +6,7 @@ This page is for the people who cut a release. It says what the pipeline builds,
 
 | Output | Built by | Signed with | Checked in CI |
 | --- | --- | --- | --- |
-| Universal macOS disk image (`.dmg`) | `macos-release` on `macos-14` | Developer ID Application certificate, notarized and stapled | signature, hardened runtime, stapled ticket, Gatekeeper assessment |
+| Universal macOS disk image (`.dmg`) | `macos-release` on `macos-15` | Developer ID Application certificate, notarized and stapled | signature, hardened runtime, stapled ticket, Gatekeeper assessment |
 | Windows installers (NSIS `.exe`, `.msi`) | `windows-release` on `windows-2022` | Azure Artifact Signing, through the pinned `artifact-signing-cli` | Authenticode status `Valid` and a timestamp on the application and both installers |
 | Linux `.deb`, `.rpm`, `.AppImage` | `linux-release` on `ubuntu-24.04` | detached GPG signature over `SHA256SUMS` | the signature verifies, `sha256sum --check` passes |
 
@@ -28,7 +28,7 @@ Names only; values are set in the repository's or organization's secrets and nev
 | Windows | `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID`, `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` | the Azure Artifact Signing account has passed identity validation and the principal may sign |
 | Linux | `LINUX_SIGNING_KEY` (armored private key), `LINUX_SIGNING_PASSPHRASE`, `LINUX_SIGNING_FINGERPRINT` (40 hex digits) | a release GPG key exists and its fingerprint is published through a trusted channel |
 
-The publisher name in `tauri.conf.json` is `IceRoot`, as in `Cargo.toml`. The legal name of the publisher, the copyright line and the licence text shown by the installers are held: set them in `src-tauri/tauri.conf.json` (`bundle.publisher`, `bundle.copyright`) once they are decided, and make the Windows publisher match the subject of the signing certificate. The native guard (`src/nativeGuard.v4.test.ts`) accepts only the bundle keys it lists, so `copyright` is a reviewed change of the guard and of `src/native-pins.json` together with the configuration.
+The publisher name in `src-tauri/tauri.conf.json` (`bundle.publisher`) is `Mono Labs R&D LLC`, matching the download verification page and the subject of the Windows signing certificate. The copyright line (`bundle.copyright`) is still held: set it in `src-tauri/tauri.conf.json` once decided. The native guard (`src/nativeGuard.v4.test.ts`) accepts only the bundle keys it lists, so adding `copyright` is a reviewed change of the guard and of `src/native-pins.json` together with the configuration.
 
 ## What a release holds
 
@@ -134,7 +134,7 @@ There is no updater, so a withdrawn release stays on every machine that installe
 
 ## Held until decided
 
-- The legal publisher name, the copyright line and the licence text of the installers (`bundle.publisher` is `IceRoot` for now, `bundle.copyright` is unset).
+- The copyright line and any custom licence text of the installers (`bundle.publisher` is `Mono Labs R&D LLC`, `bundle.copyright` is unset).
 - The signing accounts and keys above, and the channel that publishes the Linux key fingerprint.
 - Where the three platforms' files are published, and the signing of the combined `SHA256SUMS`.
 - Any longer artifact retention than 90 days.
