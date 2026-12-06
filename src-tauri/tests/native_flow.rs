@@ -23,6 +23,14 @@ use tauri::{
     App, WebviewWindow,
 };
 
+/// The origin the page is served from. A plugin command is granted only to the app's own pages: that is
+/// `tauri://localhost` everywhere but on Windows, where the webview treats a custom scheme as a remote
+/// site and serves the pages from `http://tauri.localhost` (the navigation rule in `src/lib.rs`).
+#[cfg(unix)]
+const PAGE_ORIGIN: &str = "tauri://localhost";
+#[cfg(not(unix))]
+const PAGE_ORIGIN: &str = "http://tauri.localhost";
+
 const PASSWORD: &str = "a long test password 2026";
 
 /// The id the profile is saved under in the app's state.
@@ -96,7 +104,7 @@ impl Wallet {
             cmd: format!("plugin:iceroot|{command}"),
             callback: CallbackFn(0),
             error: CallbackFn(1),
-            url: "tauri://localhost".parse().expect("url"),
+            url: PAGE_ORIGIN.parse().expect("url"),
             body: InvokeBody::Json(args),
             headers: Default::default(),
             invoke_key: INVOKE_KEY.to_string(),
