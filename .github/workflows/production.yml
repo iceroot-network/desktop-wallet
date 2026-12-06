@@ -291,12 +291,20 @@ jobs:
         run: |
           $files = @(Get-ChildItem src-tauri/target/release/bundle -Recurse -File | Where-Object { $_.Extension -in '.exe', '.msi' })
           if ($files.Count -lt 2) { throw 'Expected NSIS and MSI installers.' }
-          $app = Get-Item src-tauri/target/release/iceroot-wallet.exe
+          $msi = $files | Where-Object { $_.Extension -eq '.msi' } | Select-Object -First 1
+          $extractDir = Join-Path $env:RUNNER_TEMP 'msi-verify'
+          Remove-Item $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+          $proc = Start-Process msiexec.exe -ArgumentList ('/a "{0}" /qn TARGETDIR="{1}"' -f $msi.FullName, $extractDir) -Wait -PassThru -NoNewWindow
+          if ($proc.ExitCode -ne 0) { throw "msiexec extract failed with exit code $($proc.ExitCode)" }
+          $app = Get-ChildItem $extractDir -Recurse -Filter 'iceroot-wallet.exe' | Select-Object -First 1
+          if (-not $app) { throw 'Could not extract iceroot-wallet.exe from MSI installer.' }
           foreach ($file in @($app) + $files) {
             $signature = Get-AuthenticodeSignature $file.FullName
-            if ($signature.Status -ne 'Valid') { throw "Invalid Authenticode signature: $($file.Name)" }
+            Write-Host "$($file.Name): Status=$($signature.Status) Signer=$($signature.SignerCertificate.Subject)"
+            if ($signature.Status -ne 'Valid') { throw "Invalid Authenticode signature: $($file.Name) ($($signature.Status): $($signature.StatusMessage))" }
             if ($null -eq $signature.TimeStamperCertificate) { throw "No timestamp in the signature: $($file.Name)" }
           }
+          Remove-Item $extractDir -Recurse -Force -ErrorAction SilentlyContinue
       - name: Collect the installers with their checksums
         shell: pwsh
         run: |
