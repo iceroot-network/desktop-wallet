@@ -493,3 +493,335 @@ fn live_a_valid_transfer_is_accepted_by_the_first_devnet() {
     println!("LIVE tx {id} block {height} sender {expected} recipients {recipient_address} {second_address}");
     w.ok("id_link_close", json!({ "link": link["link"] }));
 }
+
+/// Exercises the operation commands through the desktop capability. The public fixture funds two
+/// new accounts so the test can verify isolated debits, vote changes, and a first-transaction claim.
+#[test]
+#[ignore = "needs a funded devnet fixture with a released asset"]
+fn live_wallet_operations_are_confirmed_by_devnet() {
+    let env = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+    let (relay, indexer) = (env("ICEROOT_RELAY"), env("ICEROOT_INDEXER"));
+    let fixture_address = env("ICEROOT_FUNDED_ADDRESS");
+    let phrase =
+        std::fs::read_to_string(env("ICEROOT_FUNDED_PHRASE_FILE")).expect("fixture phrase");
+    let fixture_index: u32 = env("ICEROOT_FUNDED_INDEX").parse().expect("fixture index");
+    let network = json!({ "network_identifier": { "blockchain": "iceroot", "network": "devnet" } });
+    let config = post(&relay, "/network/configuration", &network);
+    let chain_id = config["chain_id"].to_string();
+    let genesis = config["genesis_hash"].as_str().expect("genesis");
+    assert_eq!(
+        post(&indexer, "/indexer/status", &network)["genesis_hash"],
+        json!(genesis)
+    );
+
+    let dir = tempfile::tempdir().expect("a data directory");
+    let w = wallet(
+        dir.path(),
+        &relay,
+        Some(&indexer),
+        Some(&chain_id),
+        Some(genesis),
+    );
+    let unlock = |keystore: &Value, address: &Value, index| {
+        let opened = w.ok(
+            "wallet_unlock",
+            json!({
+                "profile": PROFILE_ID, "keystore": keystore, "password": bytes(PASSWORD),
+                "index": index, "address": address,
+            }),
+        );
+        assert_eq!(&opened["address"], address);
+        opened["key"].clone()
+    };
+    let sealed = w.ok(
+        "wallet_seal_typed",
+        json!({
+            "profile": PROFILE_ID, "phrase": bytes(phrase.trim()), "password": bytes(PASSWORD),
+        }),
+    );
+    let fixture_key = unlock(&sealed["keystore"], &json!(fixture_address), fixture_index);
+    let new_account = || {
+        let phrase = w.ok("wallet_phrase_new", json!({}));
+        let sealed = w.ok(
+            "wallet_seal_new",
+            json!({
+                "profile": PROFILE_ID, "phrase": phrase, "password": bytes(PASSWORD),
+            }),
+        );
+        let address = sealed["address"].clone();
+        let key = unlock(&sealed["keystore"], &address, 0);
+        (key, address)
+    };
+    let (holder_key, holder) = new_account();
+    let (claimant_key, claimant) = new_account();
+    let link = w.ok("id_link_open", json!({ "profile": PROFILE_ID }));
+    assert_eq!(link["pinned"], true);
+
+    let query = |route: &str, address: &Value| {
+        post(
+            &relay,
+            route,
+            &json!({
+                "network_identifier": network["network_identifier"],
+                "account_identifier": { "address": address },
+            }),
+        )
+    };
+    let balances = |address: &Value| query("/account/balance", address);
+    let details = |address: &Value| query("/account/details", address);
+    let units = |answer: &Value, asset: &str| -> u128 {
+        answer["balances"]
+            .as_array()
+            .expect("balances")
+            .iter()
+            .find(|balance| balance["currency"]["metadata"]["asset_id"] == asset)
+            .map(|balance| {
+                balance["value"]
+                    .as_str()
+                    .expect("asset units")
+                    .parse()
+                    .expect("decimal units")
+            })
+            .unwrap_or(0)
+    };
+    let root = "0".repeat(64);
+    let fixture_balances = balances(&json!(fixture_address));
+    let asset = fixture_balances["balances"]
+        .as_array()
+        .expect("fixture balances")
+        .iter()
+        .find_map(|balance| {
+            let id = balance["currency"]["metadata"]["asset_id"].as_str()?;
+            let amount = balance["value"].as_str()?.parse::<u128>().ok()?;
+            (id != root && amount > 0).then_some(id)
+        })
+        .expect("the fixture has a transferable asset");
+    assert_eq!(config["milestone"]["seedbed.assets"], true);
+    let preview_of = |draft: &Value| -> Value {
+        let preview: Value = serde_json::from_str(draft["preview"].as_str().expect("preview"))
+            .expect("preview JSON");
+        assert_eq!(preview["chainId"], chain_id);
+        assert_eq!(preview["genesisHash"], genesis);
+        assert_eq!(preview["network"], "devnet");
+        preview
+    };
+    let tip = || {
+        post(&relay, "/network/status", &network)["current_block_identifier"]["index"]
+            .as_u64()
+            .expect("the tip")
+    };
+    let send = |label: &str, draft: &Value, preview: &Value| -> Value {
+        assert_eq!(preview["fee"], preview["feeFloor"]);
+        let signed = w.ok("id_draft_sign", json!({ "draft": draft["draft"] }));
+        assert_eq!(signed["id"], preview["id"]);
+        let before = tip();
+        let sent = w.ok("id_signed_submit", json!({ "signed": signed["signed"] }));
+        assert_eq!(sent["id"], preview["id"]);
+        assert_eq!(sent["broadcast"], true);
+        let id = sent["id"].as_str().expect("transaction id");
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let found = post(
+                &indexer,
+                "/search/transactions",
+                &json!({
+                    "network_identifier": network["network_identifier"], "transaction_identifier": { "hash": id },
+                }),
+            );
+            let rows = found["transactions"].as_array().expect("transactions");
+            if let [row] = rows.as_slice() {
+                assert_eq!(row["transaction"]["transaction_identifier"]["hash"], id);
+                let height = row["block_identifier"]["index"]
+                    .as_u64()
+                    .expect("block height");
+                assert!(height > before);
+                let block = post(
+                    &relay,
+                    "/block",
+                    &json!({
+                        "network_identifier": network["network_identifier"], "block_identifier": { "index": height },
+                    }),
+                );
+                assert!(block["block"]["transactions"]
+                    .as_array()
+                    .expect("block transactions")
+                    .iter()
+                    .any(|transaction| transaction["transaction_identifier"]["hash"] == id));
+                println!("LIVE {label} {id} block {height}");
+                return row["transaction"].clone();
+            }
+            assert!(
+                rows.is_empty(),
+                "the indexer returned duplicate transactions"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "{label} {id} was not indexed within 120 seconds"
+            );
+            std::thread::sleep(Duration::from_secs(4));
+        }
+    };
+
+    let funding = "200000000000000000000";
+    let outputs = json!([
+        { "address": holder, "amount": funding },
+        { "address": claimant, "amount": funding },
+    ]);
+    let draft = w.ok(
+        "id_draft_transfer",
+        json!({
+            "link": link["link"], "key": fixture_key, "outputs": outputs.to_string(), "memo": null,
+        }),
+    );
+    send("funding", &draft, &preview_of(&draft));
+    assert_eq!(units(&balances(&holder), &root).to_string(), funding);
+    assert_eq!(units(&balances(&claimant), &root).to_string(), funding);
+
+    let amount = config["milestone"]["burn.minimumAmount"]
+        .as_str()
+        .expect("minimum burn");
+    let draft = w.ok(
+        "id_draft_burn",
+        json!({
+            "link": link["link"], "key": holder_key, "amount": amount, "memo": null,
+        }),
+    );
+    let preview = preview_of(&draft);
+    assert_eq!(preview["kind"], "burn");
+    assert_eq!(preview["sender"], holder);
+    assert_eq!(preview["operation"]["amount"], amount);
+    assert_eq!(preview["fee"], "0");
+    let burned = send("burn", &draft, &preview);
+    assert!(burned["operations"]
+        .as_array()
+        .expect("operations")
+        .iter()
+        .any(|op| op["type"] == "BURN"
+            && op["account"]["address"] == holder
+            && op["amount"]["value"] == format!("-{amount}")));
+    assert_eq!(
+        units(&balances(&holder), &root),
+        funding.parse::<u128>().unwrap() - amount.parse::<u128>().unwrap()
+    );
+
+    let rules = &config["milestone"]["vote"];
+    let minimum = rules["minEntries"].as_u64().expect("minimum vote entries");
+    let maximum_share = rules["maxBasisPointsPerValidator"]
+        .as_u64()
+        .expect("maximum share");
+    let count = minimum.max(10_000u64.div_ceil(maximum_share));
+    let validators = post(
+        &relay,
+        "/validator/list",
+        &json!({
+            "network_identifier": network["network_identifier"], "status": ["active"], "offset": 0, "limit": 100,
+        }),
+    );
+    let mut names: Vec<&str> = validators["validators"]
+        .as_array()
+        .expect("validators")
+        .iter()
+        .take(count as usize)
+        .map(|validator| validator["name"].as_str().expect("validator name"))
+        .collect();
+    assert_eq!(names.len(), count as usize);
+    names.sort_unstable();
+    let entries: Vec<Value> = names.iter().enumerate().map(|(i, name)| json!({
+        "validator": name, "basisPoints": 10_000 / count + u64::from((i as u64) < 10_000 % count),
+    })).collect();
+    for (label, entries) in [("vote", entries.as_slice()), ("withdrawal", &[][..])] {
+        let draft = w.ok("id_draft_vote", json!({
+            "link": link["link"], "key": holder_key, "entries": json!(entries).to_string(), "memo": null,
+        }));
+        let preview = preview_of(&draft);
+        assert_eq!(preview["kind"], "vote");
+        assert_eq!(preview["sender"], holder);
+        assert_eq!(preview["operation"]["entries"], json!(entries));
+        send(label, &draft, &preview);
+        let expected: Vec<Value> = entries
+            .iter()
+            .map(|entry| {
+                json!({
+                    "validator": entry["validator"], "basis_points": entry["basisPoints"],
+                })
+            })
+            .collect();
+        let current = details(&holder);
+        assert_eq!(
+            current["vote"].as_array().map(Vec::as_slice).unwrap_or(&[]),
+            expected
+        );
+    }
+
+    let name: String = "desk"
+        .chars()
+        .chain(
+            holder
+                .as_str()
+                .expect("address")
+                .split_once('1')
+                .expect("address prefix")
+                .1
+                .chars()
+                .filter(char::is_ascii_lowercase)
+                .take(16),
+        )
+        .collect();
+    let draft = w.ok(
+        "id_draft_name_register",
+        json!({
+            "link": link["link"], "key": holder_key, "name": name, "memo": null,
+        }),
+    );
+    let preview = preview_of(&draft);
+    assert_eq!(preview["kind"], "name-register");
+    assert_eq!(preview["operation"]["name"], name);
+    send("name-register", &draft, &preview);
+    assert_eq!(details(&holder)["name"], name);
+
+    let outputs = json!([{ "address": holder, "amount": "1" }]);
+    let draft = w.ok("id_draft_asset_transfer", json!({
+        "link": link["link"], "key": fixture_key, "asset": asset, "outputs": outputs.to_string(), "memo": null,
+    }));
+    let preview = preview_of(&draft);
+    assert_eq!(preview["kind"], "transfer");
+    assert_eq!(preview["operation"]["asset"], asset);
+    assert_eq!(preview["operation"]["outputs"], outputs);
+    let transferred = send("asset-transfer", &draft, &preview);
+    assert!(transferred["operations"]
+        .as_array()
+        .expect("operations")
+        .iter()
+        .any(|op| op["type"] == "TRANSFER"
+            && op["account"]["address"] == holder
+            && op["amount"]["value"] == "1"
+            && op["amount"]["currency"]["metadata"]["asset_id"] == asset));
+    assert_eq!(units(&balances(&holder), asset), 1);
+
+    let expiry = tip() + 100;
+    let permission = w.ok("id_draft_name_authorization", json!({
+        "link": link["link"], "key": holder_key, "name": name, "claimant": claimant, "expiry": expiry,
+    }));
+    let preview = preview_of(&permission);
+    assert_eq!(preview["kind"], "name-authorization");
+    assert_eq!(preview["holder"], holder);
+    assert_eq!(preview["claimant"], claimant);
+    assert_eq!(preview["expiry"], expiry);
+    let authorization = w.ok(
+        "id_name_authorization_sign",
+        json!({ "draft": permission["draft"] }),
+    );
+    let draft = w.ok("id_draft_name_claim", json!({
+        "link": link["link"], "key": claimant_key, "authorization": authorization["authorization"], "memo": null,
+    }));
+    let preview = preview_of(&draft);
+    assert_eq!(preview["kind"], "name-claim");
+    assert_eq!(preview["sender"], claimant);
+    assert_eq!(preview["operation"]["name"], name);
+    assert_eq!(preview["operation"]["holder"], holder);
+    send("name-claim", &draft, &preview);
+    assert_eq!(details(&claimant)["name"], name);
+    assert!(details(&holder)["name"].is_null());
+    w.ok("id_link_close", json!({ "link": link["link"] }));
+    w.ok("wallet_lock", json!({}));
+}
