@@ -22,6 +22,11 @@
 .recovery-phrase-link-hint { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .modal.recovery-phrase-dialog { max-width: 520px; }
 .modal.consent-document-dialog { max-width: 520px; }
+.consent-document-body ul, .consent-document-body p { margin: 0 0 14px; color: var(--muted); font-size: 13px; line-height: 1.65; }
+.consent-document-body ul { padding-left: 20px; }
+.consent-document-body code { overflow-wrap: anywhere; color: var(--text); }
+.consent-document-copy { display: flex; align-items: center; gap: 14px; }
+.consent-document-copy [role="status"] { color: var(--muted); font-size: 12px; }
 .recovery-phrase-dialog p, .recovery-phrase-dialog ul { margin: 0 0 14px; color: var(--muted); font-size: 13px; line-height: 1.65; }
 .recovery-phrase-dialog ul { padding-left: 20px; }
 .profile-flow-review { margin: 28px 0 0; padding: 0; }
