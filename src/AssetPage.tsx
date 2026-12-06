@@ -22,7 +22,7 @@ export function AssetPage(props: AssetPageProps) {
   if (asset) return <AssetTransfer {...props} asset={asset} balance={value?.find(item => item.id === asset.id)?.balance ?? 0n}
     onExit={() => { setAsset(null); retry(); }} />;
 
-  return <>
+  return <div className="operation-asset-panels">
     {props.children}
     <section className="panel">
       <div className="panel-head"><h2>Asset balances</h2><span>{props.walletName}</span></div>
@@ -39,7 +39,7 @@ export function AssetPage(props: AssetPageProps) {
           )}</ul>}
       </div>
     </section>
-  </>;
+  </div>;
 }
 
 function AssetTransfer(props: OperationScreenProps & { asset: AssetBalance; balance: bigint; privateMode: boolean }) {

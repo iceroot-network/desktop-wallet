@@ -16,7 +16,7 @@ export function VotePage(props: VotePageProps) {
   if (value && action === "vote") return <VoteFlow {...props} rules={value.rules} validators={value.validators} onExit={close} />;
   if (value && action === "withdraw") return <WalletOperationFlow {...props} title={copy.withdraw} form={withdrawVote} ready onExit={close}>
     <p className="flow-note">{copy.withdrawHelp}</p>
-    <VoteEntries entries={value.identity.vote} />
+    <div className="operation-withdraw-votes" role="region" aria-label="Vote to withdraw" tabIndex={0}><VoteEntries entries={value.identity.vote} /></div>
   </WalletOperationFlow>;
 
   return <section className="panel">
