@@ -723,3 +723,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent-border); 
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; } }
 .settings-version { color: var(--muted); font-size: 13px; font-family: var(--ir-font-mono, monospace); }
+.portfolio-copy .eyebrow + .connection-note { display: flex; margin: 16px 0 7px; }
+/* The light theme's success text, darkened from the design system's #257550 (4.46:1 on the canvas, below 4.5:1) to
+   about #1f6a47, 5.2:1 on the canvas and 5.0:1 on a hovered surface. A token of the shared design system, set here
+   until the canonical system carries it (designContrast.test.ts keeps every pair above 4.5:1). */
+[data-theme="light"] { --ir-color-success: #1f6a47; }
