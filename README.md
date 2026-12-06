@@ -23,6 +23,16 @@ Public deployments of the explorer leave a custom address off; this wallet alway
 
 For a browser preview, run `npm run dev` and open <http://127.0.0.1:5173>. It uses the browser's `fetch`, so the devnet must answer CORS requests, which a local one does. `npm run build` checks and builds the frontend. `npm run tauri build` builds the native app; its default bundle targets are the macOS app and disk image, and the release workflow selects the Windows and Linux bundles explicitly.
 
+### Linux bundles
+
+Build the Debian package and AppImage with Tauri:
+
+```sh
+npm run tauri -- build --ci --bundles deb,appimage --config '{"bundle":{"linux":{"deb":{"desktopTemplate":"../scripts/linux/iceroot-wallet.desktop"}}}}' -- --locked
+```
+
+Open the installed Debian package from its desktop menu entry or run the executable AppImage. The bundled desktop entry sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` for the wallet process. On a system where the AppImage cannot mount with FUSE, run it with `APPIMAGE_EXTRACT_AND_RUN=1`.
+
 ## Current capabilities
 
 - Profiles, contacts, appearance, hidden balances and the auto-lock period stay on this device.
