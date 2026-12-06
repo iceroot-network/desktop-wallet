@@ -15,6 +15,11 @@
 //! read-only probes the network picker uses before a profile exists. The client takes no proxy and
 //! follows no redirect.
 //!
+//! `open_public_page` opens one of three fixed public pages in the system browser. The page names
+//! which one (`terms`, `privacy` or `test-root`), never an address: the https addresses are held
+//! here, the opener crate is called with nothing else, and no opener plugin is registered or
+//! granted to the page.
+//!
 //! Elsewhere: the browser wallet keeps the same kind of metadata in its extension storage and its
 //! identity metadata next to the encrypted vault; the mobile wallet in its preferences, with the
 //! hosted endpoint's token. Neither needs this file or these commands.
@@ -603,14 +608,41 @@ fn load_app_state(
 // (the first and last 8 digits of the hash) and the new ones, then "Only continue if you reset
 // this network yourself. If you did not, choose Keep." The first, default button keeps the old
 // pin; closing the dialog or pressing Escape keeps it too. Only the second button pins.
+//
+// A deliberate switch to another network. The page asks "Switch to <network>?" first and then saves
+// the profile with the new relay (and indexer) and without the old chain's identity. This crate
+// cannot tell that question from a page that was made to say it, so the save still waits for the
+// person, but the dialog no longer speaks of a reset: when every changed profile also names another
+// relay or indexer, the dialog is "Switch to another network?", it shows the node now and the node
+// the profile would use, and its buttons are "Keep the current network" and "Switch network". The
+// same refusal rules apply: the first button, a closed window and Escape keep the old network, and
+// nothing is saved. A profile whose relay and indexer stay the same keeps the reset wording, also
+// when it is listed with a switch.
 
-/// The first button, the default: leave the saved pin as it is.
-const KEEP_BUTTON: &str = "Keep the old one";
-/// The second button: save the new identity.
-const PIN_BUTTON: &str = "Pin the new identity";
-const TITLE: &str = "Change the pinned network?";
-const WARNING: &str =
-    "Only continue if you reset this network yourself. If you did not, choose Keep.";
+/// What the dialog says: its title, its closing warning and its two buttons.
+struct Words {
+    title: &'static str,
+    warning: &'static str,
+    /// The first button, the default: leave the saved pin as it is.
+    keep: &'static str,
+    /// The second button: save the new identity.
+    accept: &'static str,
+}
+
+/// The same relay and indexer, another identity: the network was reset or replaced under the profile.
+const RESET_WORDS: Words = Words {
+    title: "Change the pinned network?",
+    warning: "Only continue if you reset this network yourself. If you did not, choose Keep.",
+    keep: "Keep the old one",
+    accept: "Pin the new identity",
+};
+/// Another relay or indexer: the profile is moved to another network on purpose.
+const SWITCH_WORDS: Words = Words {
+    title: "Switch to another network?",
+    warning: "Only continue if you chose to switch this profile to another network yourself. If you did not, choose Keep the current network.",
+    keep: "Keep the current network",
+    accept: "Switch network",
+};
 
 /// A network identity as saved: either part may be absent before the first contact.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -619,14 +651,37 @@ struct Pin {
     nethash: Option<String>,
 }
 
+/// The node a profile connects to: its relay and its indexer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Node {
+    relay: String,
+    indexer: Option<String>,
+}
+
+fn node_of(profile: &UserProfile) -> Node {
+    Node {
+        relay: profile.network.relay.clone(),
+        indexer: profile.network.indexer.clone(),
+    }
+}
+
 /// One profile whose saved pin the incoming state would replace or clear.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PinChange {
     profile_id: String,
     profile_name: String,
-    relay: String,
+    old_node: Node,
+    new_node: Node,
     old: Pin,
     new: Pin,
+}
+
+impl PinChange {
+    /// The profile would also connect to another relay or indexer: a switch to another network, not
+    /// the same node answering with another identity.
+    fn is_switch(&self) -> bool {
+        self.old_node != self.new_node
+    }
 }
 
 /// Asks the person whether to pin the new identities. `true` only for an explicit yes.
@@ -665,7 +720,8 @@ fn pin_changes(stored: &AppState, incoming: &AppState) -> Vec<PinChange> {
             changes.push(PinChange {
                 profile_id: profile.id.clone(),
                 profile_name: profile.name.clone(),
-                relay: profile.network.relay.clone(),
+                old_node: node_of(before),
+                new_node: node_of(profile),
                 old,
                 new,
             });
@@ -704,19 +760,41 @@ fn describe(pin: &Pin) -> String {
     format!("chain id {chain}, genesis hash {hash}")
 }
 
+/// The words of the dialog for these changes: the switch wording only when there is a change and
+/// every change of it moves its profile to another relay or indexer.
+fn words_for(changes: &[PinChange]) -> &'static Words {
+    if !changes.is_empty() && changes.iter().all(PinChange::is_switch) {
+        &SWITCH_WORDS
+    } else {
+        &RESET_WORDS
+    }
+}
+
 /// The dialog's body. The same changes give the same text.
 fn dialog_text(changes: &[PinChange]) -> String {
     let mut text = String::new();
     for change in changes {
+        if change.is_switch() {
+            text.push_str(&format!(
+                "{}\nNow: {}\nSwitch to: {}\n",
+                change.profile_name,
+                relay_host(&change.old_node.relay),
+                relay_host(&change.new_node.relay),
+            ));
+        } else {
+            text.push_str(&format!(
+                "{} ({})\n",
+                change.profile_name,
+                relay_host(&change.new_node.relay),
+            ));
+        }
         text.push_str(&format!(
-            "{} ({})\nPinned now: {}\nNew: {}\n\n",
-            change.profile_name,
-            relay_host(&change.relay),
+            "Pinned now: {}\nNew: {}\n\n",
             describe(&change.old),
             describe(&change.new),
         ));
     }
-    text.push_str(WARNING);
+    text.push_str(words_for(changes).warning);
     text
 }
 
@@ -728,19 +806,20 @@ struct DialogConfirm {
 
 impl PinConfirm for DialogConfirm {
     fn confirm(&self, changes: &[PinChange]) -> bool {
+        let words = words_for(changes);
         let answer = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Warning)
-            .set_title(TITLE)
+            .set_title(words.title)
             .set_description(dialog_text(changes))
             .set_buttons(rfd::MessageButtons::OkCancelCustom(
-                KEEP_BUTTON.to_string(),
-                PIN_BUTTON.to_string(),
+                words.keep.to_string(),
+                words.accept.to_string(),
             ))
             .set_parent(&self.window)
             .show();
         // Anything but the second button's own label keeps the old pin: the first button, a
         // closed window, Escape, and a platform that cannot show the custom labels.
-        matches!(answer, rfd::MessageDialogResult::Custom(label) if label == PIN_BUTTON)
+        matches!(answer, rfd::MessageDialogResult::Custom(label) if label == words.accept)
     }
 }
 
@@ -1415,6 +1494,52 @@ async fn send_node_request(relay: &str, request: NodeRequest) -> Result<NodeAnsw
     })
 }
 
+/// The public pages the wallet may open in the system browser, by name. The page sends the name
+/// and nothing else; an unknown name does not deserialize.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum PublicPage {
+    Terms,
+    Privacy,
+    TestRoot,
+}
+
+/// Where a holder reads how to get test ROOT. Held: the way to obtain it is not decided, so the
+/// page has no address yet. Set it here and in `TEST_ROOT_URL` (`src/testRoot.ts`) in one change;
+/// a test keeps the two equal.
+const TEST_ROOT_ADDRESS: Option<&str> = None;
+
+impl PublicPage {
+    /// The exact https address of the page, or none while it is held.
+    fn address(self) -> Option<&'static str> {
+        match self {
+            PublicPage::Terms => Some("https://iceroot.com/terms"),
+            PublicPage::Privacy => Some("https://iceroot.com/privacy"),
+            PublicPage::TestRoot => TEST_ROOT_ADDRESS,
+        }
+    }
+}
+
+/// Opens `page` with `open`, which gets the page's fixed address and nothing else. A held page is
+/// refused without calling `open`.
+fn open_page_with(
+    page: PublicPage,
+    open: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let address = page
+        .address()
+        .ok_or_else(|| "This page is not available yet.".to_string())?;
+    open(address)
+}
+
+#[tauri::command]
+fn open_public_page(page: PublicPage) -> Result<(), String> {
+    open_page_with(page, |address| {
+        opener::open_browser(address)
+            .map_err(|_| "The page could not be opened in your browser.".to_string())
+    })
+}
+
 /// The routes the picker may read from an address that is not saved yet, to show the holder the
 /// chain before they confirm it. All are read-only POSTs of the node API.
 const PROBE_TARGETS: [&str; 5] = [
@@ -1609,7 +1734,8 @@ pub fn run() {
             remove_all_keystores,
             start_over,
             list_orphan_keystores,
-            node_request
+            node_request,
+            open_public_page
         ])
         .run(tauri::generate_context!())
         .expect("error while running IceRoot Wallet");
@@ -3442,7 +3568,9 @@ mod tests {
         other.network.relay = "http://127.0.0.9:27669/api".into();
         let changes = pin_changes(&stored, &pin_state_with(vec![other]));
         assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].relay, "http://127.0.0.9:27669/api");
+        assert_eq!(changes[0].old_node.relay, RELAY);
+        assert_eq!(changes[0].new_node.relay, "http://127.0.0.9:27669/api");
+        assert!(changes[0].is_switch());
     }
 
     #[test]
@@ -3466,8 +3594,257 @@ mod tests {
         assert!(text.starts_with("Alpha (127.0.0.1:27669)\n"));
         assert!(text.contains("Pinned now: chain id 27668, genesis hash 01234567...dcba9876\n"));
         assert!(text.contains("New: chain id 27669, genesis hash none"));
-        assert!(text.ends_with(WARNING));
+        assert!(text.ends_with(RESET_WORDS.warning));
+        assert!(words_for(&changes).title == RESET_WORDS.title);
         assert!(!text.contains("http://"));
+    }
+
+    /// A profile as a deliberate switch to another network leaves it: another relay, and no pin.
+    fn switched_profile(id: &str, name: &str, relay: &str, indexer: Option<&str>) -> UserProfile {
+        let mut profile = pin_profile(id, name, pin_parts(None, None));
+        profile.network.relay = relay.into();
+        profile.network.indexer = indexer.map(str::to_string);
+        profile
+    }
+
+    const OTHER_RELAY: &str = "http://127.0.0.1:27680/api";
+
+    #[test]
+    fn a_switch_to_another_relay_is_a_switch_and_speaks_of_one() {
+        let stored = pin_state_with(vec![pin_profile(
+            "a",
+            "Alpha",
+            pin_parts(Some("27668"), Some(&"ab".repeat(32))),
+        )]);
+        let incoming = pin_state_with(vec![switched_profile("a", "Alpha", OTHER_RELAY, None)]);
+        let changes = pin_changes(&stored, &incoming);
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].is_switch());
+        assert_eq!(changes[0].old_node.relay, RELAY);
+        assert_eq!(changes[0].new_node.relay, OTHER_RELAY);
+        let words = words_for(&changes);
+        assert!(words.title == SWITCH_WORDS.title);
+        let text = dialog_text(&changes);
+        assert!(text.starts_with("Alpha\nNow: 127.0.0.1:27669\nSwitch to: 127.0.0.1:27680\n"));
+        assert!(text.contains("Pinned now: chain id 27668, genesis hash abababab...abababab\n"));
+        assert!(text.contains("New: chain id none, genesis hash none"));
+        assert!(text.ends_with(SWITCH_WORDS.warning));
+        // A switch is not a reset, in the title, the text and the buttons.
+        for word in [words.title, words.warning, words.keep, words.accept] {
+            assert!(!word.to_lowercase().contains("reset"), "{word}");
+        }
+        assert!(!text.to_lowercase().contains("reset"));
+        assert!(!text.contains("http://"));
+        // The two buttons differ, and neither is a button of the reset dialog.
+        assert_ne!(words.keep, words.accept);
+        for button in [words.keep, words.accept] {
+            assert_ne!(button, RESET_WORDS.keep);
+            assert_ne!(button, RESET_WORDS.accept);
+        }
+    }
+
+    #[test]
+    fn another_indexer_alone_is_a_switch_too() {
+        let stored = pin_state_with(vec![pin_profile(
+            "a",
+            "Alpha",
+            pin_parts(Some("27668"), Some(&"ab".repeat(32))),
+        )]);
+        let incoming = pin_state_with(vec![switched_profile(
+            "a",
+            "Alpha",
+            RELAY,
+            Some("http://127.0.0.1:27670/indexer/api"),
+        )]);
+        let changes = pin_changes(&stored, &incoming);
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].is_switch());
+        assert!(words_for(&changes).title == SWITCH_WORDS.title);
+    }
+
+    #[test]
+    fn the_same_node_with_another_identity_keeps_the_reset_words() {
+        let stored = pin_state_with(vec![pin_profile(
+            "a",
+            "Alpha",
+            pin_parts(Some("27668"), Some(&"ab".repeat(32))),
+        )]);
+        let reset = pin_state_with(vec![pin_profile(
+            "a",
+            "Alpha",
+            pin_parts(Some("27668"), Some(&"cd".repeat(32))),
+        )]);
+        let cleared = pin_state_with(vec![pin_profile("a", "Alpha", pin_parts(None, None))]);
+        for incoming in [reset, cleared] {
+            let changes = pin_changes(&stored, &incoming);
+            assert_eq!(changes.len(), 1);
+            assert!(!changes[0].is_switch());
+            assert!(words_for(&changes).title == RESET_WORDS.title);
+        }
+        // No change at all has no question and no switch wording.
+        assert!(words_for(&[]).title == RESET_WORDS.title);
+    }
+
+    #[test]
+    fn a_reset_listed_with_a_switch_gets_the_reset_words_and_both_texts() {
+        let stored = pin_state_with(vec![
+            pin_profile("a", "Alpha", pin_parts(Some("1"), Some(&"ab".repeat(32)))),
+            pin_profile("b", "Beta", pin_parts(Some("2"), Some(&"cd".repeat(32)))),
+        ]);
+        let incoming = pin_state_with(vec![
+            switched_profile("a", "Alpha", OTHER_RELAY, None),
+            pin_profile("b", "Beta", pin_parts(Some("2"), Some(&"ef".repeat(32)))),
+        ]);
+        let changes = pin_changes(&stored, &incoming);
+        assert_eq!(changes.len(), 2);
+        assert!(words_for(&changes).title == RESET_WORDS.title);
+        let text = dialog_text(&changes);
+        assert!(text.contains("Alpha\nNow: 127.0.0.1:27669\nSwitch to: 127.0.0.1:27680\n"));
+        assert!(text.contains("Beta (127.0.0.1:27669)\n"));
+        assert!(text.ends_with(RESET_WORDS.warning));
+    }
+
+    #[test]
+    fn a_switch_without_a_saved_pin_needs_no_question() {
+        // The profile had not pinned its network yet: nothing is replaced, so nothing is asked.
+        let stored = pin_state_with(vec![pin_profile("a", "Alpha", pin_parts(None, None))]);
+        let incoming = pin_state_with(vec![switched_profile("a", "Alpha", OTHER_RELAY, None)]);
+        assert!(pin_changes(&stored, &incoming).is_empty());
+    }
+
+    #[test]
+    fn a_declined_switch_saves_nothing_and_an_accepted_one_replaces_the_node_and_the_pin() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let path = root.path().join(STATE_FILE_NAME);
+        let free = FakeConfirm::answering(false);
+        save_with(
+            &path,
+            state_of(vec![pinned_profile(
+                "a",
+                Some(&"ab".repeat(32)),
+                Some("27668"),
+            )]),
+            &free,
+        )
+        .expect("saved");
+        let before = fs::read(&path).expect("file");
+        let switched = || {
+            let mut profile = pinned_profile("a", None, None);
+            profile.network.relay = OTHER_RELAY.into();
+            state_of(vec![profile])
+        };
+
+        let decline = FakeConfirm::answering(false);
+        assert_eq!(
+            save_with(&path, switched(), &decline).expect_err("refused"),
+            PIN_NOT_CHANGED
+        );
+        assert_eq!(decline.asked.get(), 1);
+        assert!(decline.shown.borrow().iter().all(PinChange::is_switch));
+        assert_eq!(fs::read(&path).expect("file"), before);
+
+        let accept = FakeConfirm::answering(true);
+        save_with(&path, switched(), &accept).expect("switched");
+        assert_eq!(accept.asked.get(), 1);
+        let saved = read_state(&path).expect("state");
+        assert_eq!(saved.user_profiles[0].network.relay, OTHER_RELAY);
+        assert_eq!(saved.user_profiles[0].network.nethash, None);
+        assert_eq!(saved.user_profiles[0].network.chain_id, None);
+
+        // Once saved without a pin, the first pin of the new network needs no question.
+        let again = FakeConfirm::answering(false);
+        let mut pinned = pinned_profile("a", Some(&"cd".repeat(32)), Some("27669"));
+        pinned.network.relay = OTHER_RELAY.into();
+        save_with(&path, state_of(vec![pinned]), &again).expect("first pin");
+        assert_eq!(again.asked.get(), 0);
+    }
+
+    #[test]
+    fn a_public_page_opens_its_fixed_address_and_nothing_else() {
+        let mut opened = Vec::new();
+        for (page, address) in [
+            (PublicPage::Terms, "https://iceroot.com/terms"),
+            (PublicPage::Privacy, "https://iceroot.com/privacy"),
+        ] {
+            open_page_with(page, |got| {
+                opened.push(got.to_string());
+                Ok(())
+            })
+            .expect("opened");
+            assert_eq!(opened.last().map(String::as_str), Some(address));
+        }
+        assert_eq!(opened.len(), 2);
+    }
+
+    #[test]
+    fn a_held_public_page_is_refused_and_opens_nothing() {
+        // Only meaningful while the test ROOT page is held; once it has an address this is the
+        // exact-address check below.
+        if TEST_ROOT_ADDRESS.is_none() {
+            let mut called = false;
+            let refused = open_page_with(PublicPage::TestRoot, |_| {
+                called = true;
+                Ok(())
+            })
+            .expect_err("held");
+            assert_eq!(refused, "This page is not available yet.");
+            assert!(!called);
+        }
+    }
+
+    #[test]
+    fn an_opener_that_fails_gives_its_error_back_and_calls_it_once() {
+        let mut calls = 0;
+        let error = open_page_with(PublicPage::Terms, |_| {
+            calls += 1;
+            Err("no browser".into())
+        })
+        .expect_err("failed");
+        assert_eq!(error, "no browser");
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn every_public_address_is_one_exact_https_page_of_iceroot_com() {
+        for page in [PublicPage::Terms, PublicPage::Privacy, PublicPage::TestRoot] {
+            let Some(address) = page.address() else {
+                continue;
+            };
+            let path = address
+                .strip_prefix("https://iceroot.com/")
+                .expect("an https page of iceroot.com");
+            assert!(!path.is_empty());
+            assert!(path
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'-' || byte == b'/'));
+            assert!(!path.contains("//") && !path.contains(".."));
+        }
+    }
+
+    #[test]
+    fn the_page_can_name_a_page_but_never_an_address() {
+        for name in ["terms", "privacy", "test-root"] {
+            assert!(serde_json::from_value::<PublicPage>(serde_json::json!(name)).is_ok());
+        }
+        for other in [
+            "https://iceroot.com/terms",
+            "https://example.com/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "Terms",
+            "test_root",
+            "",
+        ] {
+            assert!(
+                serde_json::from_value::<PublicPage>(serde_json::json!(other)).is_err(),
+                "{other}"
+            );
+        }
+        assert!(serde_json::from_value::<PublicPage>(
+            serde_json::json!({ "url": "https://example.com/" })
+        )
+        .is_err());
+        assert!(serde_json::from_value::<PublicPage>(serde_json::json!(null)).is_err());
     }
 
     #[test]

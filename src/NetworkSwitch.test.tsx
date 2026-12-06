@@ -7,12 +7,15 @@ import { markReminded } from "./NoWallet";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
 import { PIN_NOT_CHANGED } from "./storage";
 import type { AppState } from "./storage";
+// The native side's own words, through Vite's `?raw` import, so the note on the question names the dialog's buttons.
+import rustText from "../src-tauri/src/lib.rs?raw";
 
 // The app opens its network with openNetwork and keeps its state with storage.ts; both are replaced
 // here, the state file by a stub that answers a save as the desktop app's pin check does
 // (src-tauri/src/lib.rs, `pin_changes`): a pinned chain id or genesis hash that is replaced or
-// cleared is put to the person in a dialog of its own, and the save is refused unless they choose to
-// pin the new identity.
+// cleared is put to the person in a dialog of its own, and the save is refused unless they accept.
+// A save that also moves the profile to another relay or indexer, as a switch does, is worded as a
+// switch there ("Switch to another network?", with Switch network and Keep the current network).
 const mocks = vi.hoisted(() => ({ open: vi.fn(), load: vi.fn(), save: vi.fn() }));
 vi.mock("./network", async original => ({ ...await original<typeof import("./network")>(), openNetwork: mocks.open }));
 vi.mock("./storage", async original => ({ ...await original<typeof import("./storage")>(), loadAppState: mocks.load, saveAppState: mocks.save }));
@@ -108,4 +111,17 @@ test("Back from the question returns to the picker without saving", async () => 
   fireEvent.click(await screen.findByRole("button", { name: "Back" }));
   expect(await screen.findByRole("button", { name: "Use this network" })).toBeTruthy();
   expect(mocks.save).not.toHaveBeenCalled();
+});
+
+test("the note on the question of a pinned profile names the two buttons of the app's own switch dialog", async () => {
+  const words = /const SWITCH_WORDS: Words = Words \{[^}]*keep: "([^"]+)",\s*accept: "([^"]+)",\s*\};/.exec(rustText);
+  expect(words).not.toBeNull();
+  const [, keep, accept] = words!;
+  await openSettingsNetwork();
+  fireEvent.click(await screen.findByRole("button", { name: "Use this network" }));
+  await screen.findByRole("heading", { name: "Switch to Custom network?" });
+  const note = document.querySelector(".profile-flow-note")!.textContent!;
+  expect(note).toContain(`choose ${accept} there to switch, or ${keep} to stay`);
+  // The switch is not a reset, and the note no longer names the reset dialog's buttons.
+  expect(note).not.toMatch(/reset|Pin the new identity|Keep the old one/i);
 });

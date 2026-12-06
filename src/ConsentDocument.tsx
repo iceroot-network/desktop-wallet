@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { InfoDialog } from "./InfoDialog";
 import { PUBLIC_PAGES } from "./publicPages";
+import { canOpenPages, openPublicPage, type PublicPageName } from "./openPage";
 import "./profile-flows.css";
 
 /**
@@ -12,6 +13,7 @@ import "./profile-flows.css";
 export const CONSENT_DOCUMENTS = {
   "Terms of Use": {
     page: PUBLIC_PAGES.terms,
+    open: "terms" as PublicPageName,
     summary: [
       "IceRoot is experimental research and development software. It may have faults, produce incorrect results, change or stop operating.",
       "IceRoot wallets are non-custodial. You control your own keys. We never hold your keys or funds. We cannot recover a lost recovery phrase or password. We cannot reverse, cancel or refund a transaction.",
@@ -21,6 +23,7 @@ export const CONSENT_DOCUMENTS = {
   },
   "Privacy Notice": {
     page: PUBLIC_PAGES.privacy,
+    open: "privacy" as PublicPageName,
     summary: [
       "The wallet software has no telemetry, analytics or crash reporting.",
       "The wallet software never sends your private keys, recovery phrase or password off the device. Settings and wallet records are stored locally.",
@@ -55,14 +58,21 @@ export function ConsentDocumentButton({ name }: { name: ConsentDocumentName }) {
 }
 
 function ConsentSummary({ name }: { name: ConsentDocumentName }) {
-  const { page, summary } = CONSENT_DOCUMENTS[name];
-  const [copied, setCopied] = useState("");
+  const { page, open, summary } = CONSENT_DOCUMENTS[name];
+  const [status, setStatus] = useState("");
+  const inApp = canOpenPages();
+  async function openInBrowser() {
+    setStatus("Opening in your browser");
+    const result = await openPublicPage(open);
+    setStatus(result.opened ? "Opened in your browser" : "Your browser could not be opened. Copy the address instead.");
+  }
   return <div className="consent-document-body">
     <ul>{summary.map(sentence => <li key={sentence}>{sentence}</li>)}</ul>
-    <p className="consent-document-full">The full text is published at <code>{page}</code>. This wallet opens no web page: copy the address into your browser to read it.</p>
+    <p className="consent-document-full">The full text is published at <code>{page}</code>. {inApp ? "Open it in your browser, or copy the address." : "This wallet opens no web page: copy the address into your browser to read it."}</p>
     <div className="consent-document-copy">
-      <button type="button" className="button button-secondary" onClick={() => { void navigator.clipboard.writeText(page).then(() => setCopied("Address copied"), () => setCopied("Clipboard unavailable")); }}>Copy address</button>
-      <span role="status">{copied}</span>
+      {inApp && <button type="button" className="button button-secondary" onClick={() => { void openInBrowser(); }}>Open in browser</button>}
+      <button type="button" className="button button-secondary" onClick={() => { void navigator.clipboard.writeText(page).then(() => setStatus("Address copied"), () => setStatus("Clipboard unavailable")); }}>Copy address</button>
+      <span role="status">{status}</span>
     </div>
   </div>;
 }

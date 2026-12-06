@@ -1,7 +1,8 @@
 /**
- * The public pages the wallet names but never opens: the wallet has no way to open a page in the
- * system browser (the opener plugin was removed on purpose, and the page may not leave the app), so
- * the dialogs show an address to copy. One place for the two addresses.
+ * The public pages the wallet names. The desktop app opens them in the system browser by name through
+ * `openPublicPage` (openPage.ts); the native side holds the same addresses and a test keeps the two equal.
+ * The dialogs also show the address, with a Copy address button, for when the browser cannot be opened and
+ * outside the app. One place for the addresses.
  */
 export const PUBLIC_PAGES = {
   terms: "https://iceroot.com/terms",

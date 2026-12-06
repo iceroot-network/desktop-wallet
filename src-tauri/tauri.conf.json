@@ -110,8 +110,28 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "publisher": "IceRoot",
+    "category": "Finance",
+    "shortDescription": "Desktop wallet for IceRoot.",
+    "longDescription": "A desktop wallet for IceRoot. Recovery phrases and keys stay on this device. The wallet has no telemetry and no automatic updates.",
+    "license": "Apache-2.0",
+    "licenseFile": "../LICENSE",
+    "linux": {
+      "deb": {
+        "desktopTemplate": "../scripts/linux/iceroot-wallet.desktop"
+      },
+      "rpm": {
+        "desktopTemplate": "../scripts/linux/iceroot-wallet.desktop"
+      }
+    },
     "macOS": {
-      "minimumSystemVersion": "11.0"
+      "minimumSystemVersion": "11.0",
+      "hardenedRuntime": true
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
     }
   }
 }
