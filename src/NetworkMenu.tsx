@@ -11,7 +11,7 @@ import { useDismiss } from "./useDismiss";
  */
 export function networkLabel(setting: Pick<NetworkSetting, "kind" | "relay" | "indexer"> | null, chainName?: string | null): string {
   if (chainName) return chainName.charAt(0).toUpperCase() + chainName.slice(1);
-  if (!setting) return "Devnet";
+  if (!setting) return "Network";
   if (setting.kind === "custom" && isDevnetSetting(setting)) return "Devnet";
   return setting.kind === "testnet" ? "Testnet" : "Custom network";
 }

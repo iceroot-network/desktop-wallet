@@ -250,7 +250,7 @@ test("a node that comes back serving another chain asks the holder, and the wall
     fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
     await screen.findByText(NOT_CONNECTED);
     await vi.advanceTimersByTimeAsync(2_500);
-    const banner = (await screen.findByText("The devnet identity changed: the node now serves another chain.")).closest<HTMLElement>("[role=alert]")!;
+    const banner = (await screen.findByText("The network identity changed: the node now serves another chain.")).closest<HTMLElement>("[role=alert]")!;
     expect(within(banner).getByRole("button", { name: "Review the new identity" })).toBeTruthy();
     expect(screen.queryByText(NOT_CONNECTED)).toBeNull();
     expect(screen.getByRole("button", { name: /^Connection status: ?Untrusted RPC$/ })).toBeTruthy();
@@ -378,7 +378,7 @@ test("a live connection whose node comes back serving another chain is dropped, 
 
   node.state = "reset";
   act(() => report!(blockEvent()));
-  const banner = (await screen.findByText("The devnet identity changed: the node now serves another chain.")).closest<HTMLElement>("[role=alert]")!;
+  const banner = (await screen.findByText("The network identity changed: the node now serves another chain.")).closest<HTMLElement>("[role=alert]")!;
   expect(screen.getByRole("button", { name: /^Connection status: ?Untrusted RPC$/ })).toBeTruthy();
   expect(anyOpen()).toBe(false);
   // The connection is dropped: its watch ends.
@@ -2204,7 +2204,7 @@ test("a read that finds another chain, and the banner's Retry, hide the words an
     expect(phraseWords()).toHaveLength(24);
     node.state = "reset";
     act(() => report!(blockEvent()));
-    const banner = (await screen.findByText("The devnet identity changed: the node now serves another chain.")).closest<HTMLElement>("[role=alert]")!;
+    const banner = (await screen.findByText("The network identity changed: the node now serves another chain.")).closest<HTMLElement>("[role=alert]")!;
     // The lock that dropped the connection took the words off the page before it returned.
     expect(seen).toEqual([0]);
     expect(screen.getByText(HIDDEN)).toBeTruthy();
