@@ -110,7 +110,7 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "publisher": "Mono Labs R&D LLC",
+    "publisher": "Mono Labs",
     "category": "Finance",
     "shortDescription": "Desktop wallet for IceRoot.",
     "longDescription": "A desktop wallet for IceRoot. Recovery phrases and keys stay on this device. The wallet has no telemetry and no automatic updates.",
