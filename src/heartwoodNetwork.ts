@@ -119,7 +119,8 @@ function accountInfo(state: AccountState): AccountInfo {
     address: state.address,
     nonce: state.nonce,
     balances: [{ asset: ROOT_ASSET, amount: state.balance }],
-    vote: [],
+    vote: state.vote ?? [],
+    ...(state.validatorName ? { validatorName: state.validatorName } : {}),
     heartwood: state,
   };
   return info as unknown as AccountInfo;
@@ -149,8 +150,15 @@ function txRecord(entry: HistoryEntry): TxRecord {
       : { kind: "other", typeGroup: 0, typeId: 0, typeName: entry.type },
     typeName: entry.type,
     finalized: entry.finalized,
+    ...(entry.asset ? { asset: entry.asset } : {}),
   };
   return record as unknown as TxRecord;
+}
+
+/** The custom native asset carried by a non-ROOT transfer record, or null for ROOT. */
+export function recordAsset(record: TxRecord): { readonly id: string; readonly symbol: string; readonly decimals: number } | null {
+  const value = (record as unknown as { asset?: { readonly id: string; readonly symbol: string; readonly decimals: number } }).asset;
+  return value ?? null;
 }
 
 /** The finality of a history record: true, false, or null on a network without finality. */
@@ -187,7 +195,8 @@ function buildNetwork(state: HeartwoodState, setting: HeartwoodSetting): Network
   const finality = () => state.status.finalizedHeight !== null;
   const read = async () => {
     const status = await reader.status();
-    if (status.chainId !== config.chainId || status.genesisHash !== config.genesisHash) throw mismatch(status.chainId !== config.chainId ? "chain-id" : "nethash", String(config.chainId), String(status.chainId));
+    if (status.chainId !== config.chainId) throw mismatch("chain-id", String(config.chainId), String(status.chainId));
+    if (status.genesisHash !== config.genesisHash) throw mismatch("nethash", config.genesisHash, status.genesisHash);
     state.status = status;
     return nodeStatus(status);
   };

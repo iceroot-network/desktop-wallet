@@ -1,10 +1,11 @@
-import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { Copy } from "lucide-react";
 import { afterPaint } from "./afterPaint";
 import { Flow } from "./Flow";
 import { subscribeLocks } from "./keys";
 import { useOnLock } from "./onLock";
 import { pqErrorText } from "./pqKeys";
+import { MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
 import { walletCopy as copy } from "./shared/wallet-ops/copy";
 import { permissionRows, type OperationForm } from "./shared/wallet-ops/pqOperations";
 import { stateText } from "./shared/wallet-ops/pqSend";
@@ -36,26 +37,33 @@ export function WalletOperationFlow(props: FlowProps) {
   const { operations, onChanged } = props;
   const changed = useRef(onChanged);
   changed.current = onChanged;
-  const [active, setActive] = useState<{ session: TransferSession; signal: AbortSignal } | null>(null);
+  const nextId = useRef(0);
+  const [active, setActive] = useState<{ id: number; session: TransferSession; signal: AbortSignal } | null>(null);
   // Set when a lock released the key while the form was open: the form stays and asks for the password.
   const [locked, setLocked] = useState(false);
-  useOnLock("stay");
+  const [lockedWarning, setLockedWarning] = useState("");
   useLayoutEffect(() => {
     const open = () => {
+      const id = ++nextId.current;
       const session = operations.session(() => changed.current());
       const controller = new AbortController();
-      setActive({ session, signal: controller.signal });
-      return { session, controller };
+      setActive({ id, session, signal: controller.signal });
+      return { id, session, controller };
     };
     let current = open();
     // A lock drops the session (its review and signed transaction are wiped with the key) and starts a new
-    // one on the details, so the page's form keeps what was typed. A sent transaction's outcome stays.
+    // one on the details, so the page's form keeps what was typed. A sent transaction's outcome or an
+    // active submit in flight stays so uncertainty is never erased.
     const lock = () => {
-      if (current.controller.signal.aborted || current.session.view.stage === "sent") return;
+      const currentView = current.session.view;
+      if (current.controller.signal.aborted || currentView.stage === "sent") return;
+      if (currentView.stage === "review" && currentView.busy) return;
+      const carryWarning = currentView.kept && currentView.unknown ? MAY_HAVE_BEEN_RECEIVED : "";
       current.controller.abort();
       void current.session.close();
       current = open();
       setLocked(true);
+      setLockedWarning(carryWarning);
     };
     const unsubscribe = subscribeLocks(lock);
     return () => {
@@ -65,21 +73,24 @@ export function WalletOperationFlow(props: FlowProps) {
       setActive(null);
     };
   }, [operations]);
-  return active && <OperationPane {...props} {...active} locked={locked} />;
+  return active && <OperationPane key={active.id} {...props} {...active} locked={locked} lockedWarning={lockedWarning} />;
 }
 
-function OperationPane({ operations, walletName, title, form, ready, children, onExit, onActivity, session, signal, locked }: FlowProps & {
-  session: TransferSession; signal: AbortSignal; locked: boolean;
+function OperationPane({ operations, walletName, title, form, ready, children, onExit, onActivity, session, signal, locked, lockedWarning }: FlowProps & {
+  session: TransferSession; signal: AbortSignal; locked: boolean; lockedWarning: string;
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
   const [opening, setOpening] = useState(false);
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(lockedWarning);
   const [copied, setCopied] = useState("");
   const password = useRef<HTMLInputElement>(null);
   const starting = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const sentAmount = useRef<{ readonly value: string; readonly symbol: string } | undefined>(undefined);
   const busy = view.busy || opening;
   const stage = steps.findIndex(step => step.id === view.stage);
+  const askNow = useOnLock(stage === 2 || view.kept || (stage === 1 && view.busy) ? "keep" : "stay");
   const permission = form.kind === "name-authorization";
   const { sent, permission: signedPermission } = view;
   if (view.review?.kind === "transaction") {
@@ -107,10 +118,10 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
       }
       if (!signal.aborted) await session.prepareOperation(form);
     } catch (error) {
-      if (!signal.aborted) setMessage(pqErrorText(error, "The wallet could not prepare this operation."));
+      if (!signal.aborted && mounted.current) setMessage(pqErrorText(error, "The wallet could not prepare this operation."));
     } finally {
       starting.current = false;
-      if (!signal.aborted) setOpening(false);
+      if (mounted.current) setOpening(false);
     }
   }
 
@@ -118,9 +129,11 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
     setMessage("");
     try {
       operations.requireIdentity();
+      askNow("keep");
       if (view.kept) void session.resend();
       else void session.confirmOperation(form);
     } catch (error) {
+      askNow("stay");
       setMessage(pqErrorText(error, "The network could not be confirmed."));
     }
   }

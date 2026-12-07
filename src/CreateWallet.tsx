@@ -7,7 +7,7 @@ import { lockCount, MIN_PASSWORD_CHARS } from "./keys";
 import { keystoresPersist } from "./keystores";
 import { afterPaint } from "./afterPaint";
 import { errorText } from "./network";
-import { discardPhrase, newPhrase, passwordProblem, phraseProblem, pqErrorText, sealNew, sealTyped } from "./pqKeys";
+import { PqError, discardPhrase, newPhrase, passwordProblem, phraseProblem, pqErrorText, sealNew, sealTyped } from "./pqKeys";
 import { placementsComplete, placementsCorrect, verifyChallenge } from "./phraseCheck";
 import type { Placements, VerifyChallenge } from "./phraseCheck";
 import { RecoveryPhraseLink } from "./RecoveryPhraseDialog";
@@ -67,28 +67,47 @@ export function CreateWalletFlow({ theme, banner, backgroundId, backgroundMotion
   const [sealed, setSealed] = useState<{ id: string; address: string; publicKey: string; keystore: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [phraseAttempt, setPhraseAttempt] = useState(0);
   const bankButtons = useRef(new Map<string, HTMLButtonElement>());
   const verifyButton = useRef<HTMLButtonElement>(null);
   const focusAfterPlacement = useRef<string | null>(null);
   const passwordField = useRef<HTMLInputElement>(null);
   const confirmField = useRef<HTMLInputElement>(null);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   // A new phrase, made natively, and the decoy words of the Verify step (another new phrase, dropped at once).
   // A phrase that is not sealed when this flow closes is dropped natively too.
   useEffect(() => {
     if (mode === "import") return;
     let cancelled = false;
-    Promise.all([newPhrase(), newPhrase()]).then(([fresh, decoy]) => {
+    setError("");
+    setHandle(null);
+    setPhrase("");
+    setChallenge(null);
+    Promise.allSettled([newPhrase(), newPhrase()]).then(([first, second]) => {
+      if (first.status !== "fulfilled" || second.status !== "fulfilled") {
+        if (first.status === "fulfilled") void discardPhrase(first.value.phrase);
+        if (second.status === "fulfilled") void discardPhrase(second.value.phrase);
+        if (cancelled) return;
+        const reason = first.status === "rejected" ? first.reason : (second as PromiseRejectedResult).reason;
+        setError(reason instanceof PqError && reason.code === "KeyReleased"
+          ? "Could not prepare a new recovery phrase. Try again."
+          : pqErrorText(reason, "Could not prepare a recovery phrase"));
+        return;
+      }
+      const fresh = first.value;
+      const decoy = second.value;
       void discardPhrase(decoy.phrase);
       if (cancelled) { void discardPhrase(fresh.phrase); return; }
       handleRef.current = fresh.phrase;
       setHandle(fresh.phrase); setPhrase(fresh.words); setChallenge(verifyChallenge(fresh.words.split(" "), decoy.words.split(" ")));
-    }, reason => { if (!cancelled) setError(pqErrorText(reason, "Could not prepare a recovery phrase")); });
+    });
     return () => {
       cancelled = true;
       if (handleRef.current !== null) { void discardPhrase(handleRef.current); handleRef.current = null; }
     };
-  }, [mode]);
+  }, [mode, phraseAttempt]);
 
   const words = phrase ? phrase.split(" ") : [];
   const slots = challenge?.slots ?? [];
@@ -172,15 +191,20 @@ export function CreateWalletFlow({ theme, banner, backgroundId, backgroundMotion
         result = { id: crypto.randomUUID(), ...(mode === "import" ? await sealTyped(profileId, typed, password) : await sealNew(profileId, handle!, password)) };
         // The plugin spent the new phrase when it sealed it.
         if (mode === "create") handleRef.current = null;
+        if (!mounted.current || lockCount() !== locksBefore) return;
       }
-      catch (reason) { setError(pqErrorText(reason, "Could not protect the wallet")); setBusy(false); return; }
+      catch (reason) { if (mounted.current) { setError(pqErrorText(reason, "Could not protect the wallet")); setBusy(false); } return; }
       finally { clearPasswordFields(); }
       // Sealed and opened again: the phrase, its check and the placed words are no longer needed.
       setSealed(result); setPhrase(""); setTyped(""); setHandle(null); setChallenge(null); setPlacements({}); setAnnouncement("");
     }
     try {
       await onFinish({ id: result.id, name: name.trim(), kind: "phrase", address: result.address, publicKey: result.publicKey, index: 0, createdAt: new Date().toISOString() }, result.keystore);
-    } catch (reason) { setError(errorText(reason, "Could not save the wallet")); setBusy(false); }
+    } catch (reason) {
+      if (!mounted.current) return;
+      if (reason instanceof Error && /already/i.test(reason.message)) setSealed(null);
+      setError(errorText(reason, "Could not save the wallet")); setBusy(false);
+    }
   }
 
   return <ProfileFlowScreen theme={theme} backgroundId={backgroundId} backgroundMotion={backgroundMotion} banner={banner}>
@@ -205,7 +229,7 @@ export function CreateWalletFlow({ theme, banner, backgroundId, backgroundMotion
           <p className="profile-flow-lead">This is your wallet's <RecoveryPhraseLink variant="keystore" />. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it.</p>
           <PhraseCard words={words} size={words.length || 24} pending={!error && <p className="profile-flow-note" role="status">Preparing a new recovery phrase…</p>} onReveal={() => setPhraseShown(true)} />
           {error && <p className="onboarding-error create-wallet-error" role="alert">{error}</p>}
-          <div className="profile-flow-actions"><button className="button button-ghost" onClick={onExit}><ArrowLeft size={16} /> Back</button><button className="button button-primary" disabled={!phraseReady || !phraseShown} onClick={() => changeStep(1)}>I’ve written it down <ArrowRight size={16} /></button></div>
+          <div className="profile-flow-actions"><button className="button button-ghost" onClick={onExit}><ArrowLeft size={16} /> Back</button>{error && !phraseReady && <button type="button" className="button button-secondary" onClick={() => setPhraseAttempt(count => count + 1)}>Try again</button>}<button className="button button-primary" disabled={!phraseReady || !phraseShown} onClick={() => changeStep(1)}>I’ve written it down <ArrowRight size={16} /></button></div>
         </>}
         {step === 1 && mode === "create" && <>
           <PhraseGuard />

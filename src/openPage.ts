@@ -6,7 +6,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
 /** The pages the native command knows, by the names it takes (the kebab-case of `PublicPage`'s variants in lib.rs). */
-export const PUBLIC_PAGE_NAMES = ["terms", "privacy", "test-root"] as const;
+export const PUBLIC_PAGE_NAMES = ["terms", "privacy", "test-root", "downloads"] as const;
 export type PublicPageName = typeof PUBLIC_PAGE_NAMES[number];
 
 /** Whether a page can be opened from here: only inside the desktop app. */
