@@ -10,7 +10,7 @@ afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); });
 
 test("every device preference has a key of its own under the wallet's prefix, and none is the profiles' key", () => {
   const keys = Object.values(DEVICE_SETTINGS);
-  expect(SETTINGS).toEqual(["sidebarLabels", "devMode", "lockMinutes", "walletReminder"]);
+  expect(SETTINGS).toEqual(["sidebarLabels", "devMode", "lockMinutes", "walletReminder", "calendar"]);
   expect(new Set(keys).size).toBe(keys.length);
   for (const key of keys) {
     expect(key.startsWith("iceroot.wallet.preview.")).toBe(true);
