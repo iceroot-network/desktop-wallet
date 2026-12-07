@@ -76,7 +76,7 @@ test("each line's kind tells its address index, the wallet itself at index 0", (
 test("the section lists every line as rendered: top lines as level-3 headings, nested ones as level 4 in lists of their own", () => {
   const { section } = renderList();
   expect(within(section).getByRole("heading", { level: 2, name: "Wallets" })).toBeTruthy();
-  expect(within(section).getByText("Send, Receive, Voting, Registration, Resignation and Account link start from the wallet in use when it comes from a recovery phrase. A tracked address is read only.")).toBeTruthy();
+  expect(within(section).getByText("Send, Receive, Burn, Names, Assets and Voting start from the wallet in use when it comes from a recovery phrase. A tracked address is read only.")).toBeTruthy();
   const top = within(section).getAllByRole("heading", { level: 3 }).map(heading => heading.firstChild?.textContent);
   expect(top).toEqual(["G5", "B0", "A0", "I3", "O3", "T", "T2"]);
   expect(within(section).getAllByRole("heading", { level: 4 }).map(heading => heading.firstChild?.textContent)).toEqual(["G7", "A1", "A2"]);
@@ -174,9 +174,10 @@ const PHRASE_LINES = ["G5", "G7", "B0", "A0", "A1", "A2", "I3", "O3"];
 /** The visible labels of a line's buttons and status, in order. */
 const labels = (name: string) => [...lineOf(name).querySelectorAll(".settings-wallets-actions > li")].map(item => item.querySelector("button")?.textContent ?? item.textContent);
 
-test("every recovery-phrase line offers Receive and Send after Use, and tracked lines offer neither", () => {
-  renderList(FIXTURE, "B0");
-  for (const name of PHRASE_LINES) expect(labels(name).slice(0, 3), name).toEqual([name === "B0" ? "In use" : "Use", "Receive", "Send"]);
+test("every recovery-phrase line offers Send and Receive after Use, and tracked lines offer neither", () => {
+  const active = FIXTURE[3].id;
+  renderList(FIXTURE, active);
+  for (const name of PHRASE_LINES) expect(labels(name).slice(0, 3), name).toEqual([name === active ? "In use" : "Use", "Send", "Receive"]);
   for (const name of ["T", "T2"]) {
     expect(within(lineOf(name)).queryByRole("button", { name: /^(Receive|Send)/ }), name).toBeNull();
   }
@@ -276,10 +277,11 @@ const DELETE = {
 };
 
 test("Rename and Delete wallet close every line, Delete wallet last and in the danger style", () => {
-  renderList(FIXTURE, "B0");
-  expect(labels("A0")).toEqual(["Use", "Receive", "Send", "Rename", "Delete wallet"]);
-  expect(labels("A1")).toEqual(["Use", "Receive", "Send", "Rename", "Delete wallet"]);
-  expect(labels("B0")).toEqual(["In use", "Receive", "Send", "Rename", "Delete wallet"]);
+  const active = FIXTURE[3].id;
+  renderList(FIXTURE, active);
+  expect(labels("A0")).toEqual(["Use", "Send", "Receive", "Rename", "Delete wallet"]);
+  expect(labels("A1")).toEqual(["Use", "Send", "Receive", "Rename", "Delete wallet"]);
+  expect(labels(active)).toEqual(["In use", "Send", "Receive", "Rename", "Delete wallet"]);
   expect(labels("T")).toEqual(["Track", "Rename", "Delete wallet"]);
   const rename = screen.getByRole("button", { name: "Rename, A0" });
   const deletion = screen.getByRole("button", { name: "Delete wallet, A0" });
@@ -321,10 +323,12 @@ test("Rename and Delete wallet act on their own line's wallet, nested ones inclu
 const REVEAL_DESCRIPTION = "Asks for this wallet's password, then shows its words on this screen only. If this device cannot read its stored copy, it says so instead.";
 
 test("Recovery phrase shows only on the lines whose own wallet is offered, between Send and Rename, never inherited by nested lines", () => {
-  renderList(FIXTURE, "B0", { offered: new Set(["A0", "G7", "B0"]) });
-  expect(labels("A0")).toEqual(["Use", "Receive", "Send", "Recovery phrase", "Rename", "Delete wallet"]);
-  expect(labels("B0")).toEqual(["In use", "Receive", "Send", "Recovery phrase", "Rename", "Delete wallet"]);
-  expect(labels("G7")).toEqual(["Use", "Receive", "Send", "Recovery phrase", "Rename", "Delete wallet"]);
+  const active = FIXTURE[3].id;
+  const nestedGroup = FIXTURE[7].id;
+  renderList(FIXTURE, active, { offered: new Set(["A0", nestedGroup, active]) });
+  expect(labels("A0")).toEqual(["Use", "Send", "Receive", "Recovery phrase", "Rename", "Delete wallet"]);
+  expect(labels(active)).toEqual(["In use", "Send", "Receive", "Recovery phrase", "Rename", "Delete wallet"]);
+  expect(labels(nestedGroup)).toEqual(["Use", "Send", "Receive", "Recovery phrase", "Rename", "Delete wallet"]);
   for (const name of ["A1", "A2", "G5", "I3", "O3"]) expect(within(lineOf(name)).queryByRole("button", { name: /^Recovery phrase/ }), name).toBeNull();
   const button = screen.getByRole("button", { name: "Recovery phrase, A0", description: REVEAL_DESCRIPTION });
   expect(button.querySelector("svg")?.classList.contains("lucide-file-key")).toBe(true);

@@ -25,7 +25,7 @@ export function AssetPage(props: AssetPageProps) {
   return <div className="operation-asset-panels">
     {props.children}
     <section className="panel">
-      <div className="panel-head"><h2>Asset balances</h2><span>{props.walletName}</span></div>
+      <div className="panel-head"><h2>Native assets</h2><span>{props.walletName}</span></div>
       <div className="panel-body operation-panel">
         {error ? <><p role="alert">{error}</p><button className="button button-secondary" onClick={retry}>Try again</button></>
           : !value ? <p role="status">{copy.reading}</p>
@@ -47,6 +47,7 @@ function AssetTransfer(props: OperationScreenProps & { asset: AssetBalance; bala
   const { recipients, form } = useAssetTransferForm(asset);
   return <WalletOperationFlow {...props} title={copy.sendAsset(asset.symbol)} form={form} ready={recipients.ready && !memoTooLong(form.memo)}>
     {!privateMode && <p className="flow-note">{copy.assetBalance(exactAmount(balance, asset.decimals), asset.symbol)}</p>}
+    <p className="flow-note">Fee is paid in ROOT.</p>
     <dl className="flow-facts"><div><dt>Asset id</dt><dd><code>{asset.id}</code></dd></div></dl>
     {recipients.rows.map((row, index) => {
       const suffix = recipients.rows.length > 1 ? ` ${index + 1}` : "";

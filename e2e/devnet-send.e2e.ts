@@ -85,7 +85,7 @@ test("receive: the wallet's address is shown for the network, with the funded ad
   await createWallet(page);
   await openPage(page, "Receive");
   await expect(page.getByText(net.address)).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Receive ROOT" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Receive", exact: true })).toBeVisible();
   await openPage(page, "Activity");
   await expect(page.getByText(/ · (Sent|Received|To self) · confirmed in block \d+/).first()).toBeVisible({ timeout: 30_000 });
 });
