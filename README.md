@@ -71,7 +71,7 @@ sha256sum --check --ignore-missing SHA256SUMS
   - No Tauri HTTP or opener plugins; node API calls leave strictly through the Rust `node_request` command (no proxy, no redirects, bounded 8 MiB responses, restricted to saved profile endpoints or read-only network probes).
   - Security-critical build inputs, capabilities, manifests, lockfiles, and CI workflows are pinned and verified in `src/nativeGuard.v4.test.ts` against `src/native-pins.json`.
 
-See [docs/preview.md](docs/preview.md) for capabilities planned for upcoming releases and [docs/protocol.md](docs/protocol.md) for the IceRoot protocol reference.
+See [docs/protocol.md](docs/protocol.md) for the IceRoot protocol reference and [iceroot.com/roadmap](https://iceroot.com/roadmap) for upcoming milestones.
 
 ---
 
@@ -140,7 +140,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 | `src/` | React + TypeScript wallet UI, Heartwood API client, storage validation, and Vitest test/guard suites |
 | `src-tauri/` | Rust Tauri 2 shell, encrypted keystore/state persistence, `node_request` transport, and native pin dialog |
 | `vendor/iceroot-sdk/` | Vendored IceRoot Rust SDK and `tauri-plugin-iceroot` (ML-DSA-65 signing, Argon2id/XChaCha20-Poly1305 keystore) |
-| `docs/` | Release verification guide (`RELEASE.md`), protocol reference (`protocol.md`), roadmap notes (`preview.md`), and screenshots |
+| `docs/` | Release verification guide (`RELEASE.md`), protocol reference (`protocol.md`), and screenshots |
 | `e2e/` | Playwright end-to-end flows |
 | `public/licenses/` | Bundled font licenses |
 
