@@ -54,6 +54,18 @@ test("with no connection the overview shows no dash and no currency in place of 
   expect(document.querySelector(".portfolio-copy")!.textContent).not.toMatch(/USD|EUR/);
 });
 
+test("with no connection, opening Send shows a clear offline state instead of a blank screen", async () => {
+  const [address] = recordedAddresses();
+  const saved = await mocks.load();
+  mocks.load.mockResolvedValue({ ...saved, userProfiles: [{ ...saved.userProfiles[0], wallets: [{ id: "wallet", name: "Main", kind: "phrase", address, index: 0, createdAt: "2026-01-01" }] }] });
+  mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
+  await openProfile();
+  await screen.findByText("Network connection unavailable");
+  fireEvent.click(screen.getAllByRole("button", { name: /^Send$/ })[0]);
+  expect(await screen.findByRole("heading", { name: "Send unavailable" })).toBeTruthy();
+  expect(screen.getByText("Connect to the confirmed network to send a transfer.")).toBeTruthy();
+});
+
 test("the assets page says that creating assets is not in this version", async () => {
   await openProfile();
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });

@@ -19,6 +19,7 @@ import {
 import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
 import { clearSendForm, saveSendForm, savedSendForm } from "./sendForm";
 import type { Contact, WalletReference } from "./storage";
+import type { WalletOperations } from "./walletOperations";
 import { addressProblem, formatAmount, safeText } from "./walletData";
 import "./wallet-flows.css";
 
@@ -61,9 +62,9 @@ type Sent = { readonly id: string; readonly address: string; readonly total: str
  *   differently from the preview.
  * - Result: the transaction id and where it stands: waiting, in a block, final.
  */
-export function PqSendFlow({ profileId, selected, contacts, privateMode, net, setting, balance, height, onChanged, onActivity, onExit }: {
+export function PqSendFlow({ profileId, selected, contacts, privateMode, net, setting, balance, height, operations, onAssets, onChanged, onActivity, onExit }: {
   profileId: string; selected: WalletReference | null; contacts: Contact[]; privateMode: boolean; net: Network; setting: NetworkSetting;
-  balance?: bigint; height?: bigint; onChanged: () => Promise<void>; onActivity?: () => void; onExit: () => void;
+  balance?: bigint; height?: bigint; operations?: Pick<WalletOperations, "assetBalances">; onAssets?: () => void; onChanged: () => Promise<void>; onActivity?: () => void; onExit: () => void;
 }) {
   // What was typed before the page went away and came back (sendForm.ts); never a password or a preview.
   const [restored] = useState(() => savedSendForm(profileId, selected?.id ?? ""));
@@ -87,6 +88,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
   const [copied, setCopied] = useState("");
   const [keystore, setKeystore] = useState<string | null | undefined>(undefined);
   const [keystoreError, setKeystoreError] = useState("");
+  const [hasCustomAssets, setHasCustomAssets] = useState(false);
   const passwordField = useRef<HTMLInputElement>(null);
   const working = useRef(false);
   const mounted = useRef(false);
@@ -150,6 +152,16 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       () => { if (!cancelled) { setKeystore(null); setKeystoreError("The wallet's keystore could not be read."); } });
     return () => { cancelled = true; };
   }, [locked, keystore, profileId, selected]);
+
+  useEffect(() => {
+    if (!operations || !onAssets) { setHasCustomAssets(false); return; }
+    let cancelled = false;
+    operations.assetBalances().then(
+      list => { if (!cancelled) setHasCustomAssets(list.some(item => item.balance > 0n)); },
+      () => { if (!cancelled) setHasCustomAssets(false); }
+    );
+    return () => { cancelled = true; };
+  }, [operations, onAssets, height]);
 
   // Where the sent transaction stands, read from the indexer until it is final (or the network has no finality).
   useEffect(() => {
@@ -322,6 +334,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         <p className="flow-intro">Who would you like to send to?</p>
         <div className="segmented" role="group" aria-label="Transfer type"><button type="button" aria-pressed={mode === "single"} className={mode === "single" ? "selected" : ""} onClick={() => setMode("single")}>One recipient</button><button type="button" aria-pressed={mode === "multiple"} className={mode === "multiple" ? "selected" : ""} onClick={() => setMode("multiple")}>Multiple recipients</button></div>
         <div className="field"><span>From</span><div className="display-field"><span className="mini-avatar"><Wallet2 size={16} /></span><strong>{selected.name}</strong><small>{privateMode ? "••••" : balance === undefined ? "Balance unavailable" : `${formatAmount(net, balance)} available`}</small></div>{!privateMode && balance !== undefined && <small>{height === undefined ? "Read from the network." : `Read at block ${height.toLocaleString("en")}.`} The network fee is paid on top of what you send, and a transfer sent since is not in this figure.</small>}</div>
+        {hasCustomAssets && onAssets && <p className="flow-note">This wallet also holds IceRoot native assets. <button type="button" className="text-link" onClick={onAssets}>Send from Assets <ArrowRight size={14} /></button></p>}
         {mode === "single" ? <>
           <div className="field"><label htmlFor="send-recipient">Recipient address</label><div className="input-with-action"><input id="send-recipient" className="mono-input" value={single.recipient} maxLength={200} onChange={event => setSingle(current => ({ ...current, recipient: event.target.value }))} placeholder="Enter an address or choose a contact" autoComplete="off" spellCheck={false} /><button type="button" onClick={() => setShowContacts(!showContacts)} aria-label="Choose from contacts" aria-expanded={showContacts}><BookOpen size={18} /></button></div>
             {showContacts && <div className="contact-picker">{contacts.length ? contacts.map(contact => <button type="button" key={contact.id} onClick={() => { setSingle(current => ({ ...current, recipient: contact.address })); setShowContacts(false); }}><span className="mini-avatar">{contact.name.slice(0, 2).toUpperCase()}</span><span>{contact.name}<small>{privateMode ? "••••••••" : contact.address}</small></span></button>) : <p>No contacts saved yet.</p>}</div>}

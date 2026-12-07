@@ -77,10 +77,17 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
   const [copied, setCopied] = useState("");
   const password = useRef<HTMLInputElement>(null);
   const starting = useRef(false);
+  const sentAmount = useRef<{ readonly value: string; readonly symbol: string } | undefined>(undefined);
   const busy = view.busy || opening;
   const stage = steps.findIndex(step => step.id === view.stage);
   const permission = form.kind === "name-authorization";
   const { sent, permission: signedPermission } = view;
+  if (view.review?.kind === "transaction") {
+    const amount = view.review.details.amount;
+    sentAmount.current = amount && amount.symbol !== "ROOT" ? { value: amount.value, symbol: amount.symbol } : undefined;
+  } else if (view.stage === "details") {
+    sentAmount.current = undefined;
+  }
   const returnToDetails = () => { setMessage(""); void session.editDetails(); };
 
   async function prepare(event: FormEvent) {
@@ -142,7 +149,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
         : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
     </fieldset>}
     {sent && <div className="flow-result">
-      <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code><p>{copy.totalPaid(sent.total)}</p></div>
+      <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code><p>{sentAmount.current ? `${sentAmount.current.value} ${safeText(sentAmount.current.symbol)} sent. Network fee: ${sent.total} ROOT.` : copy.totalPaid(sent.total)}</p></div>
       <div className="flow-actions">
         <button className="button button-secondary" onClick={() => void copyValue(sent.id, copy.copiedId)}><Copy size={16} /> {copy.copyId}</button>
         <button className="button button-secondary" onClick={onActivity}>{copy.viewActivity}</button>
@@ -179,6 +186,7 @@ function OperationReview({ review }: { review: Review }) {
   const transaction = review.kind === "transaction" ? review : null;
   const amount = transaction?.details.amount;
   const rows = (review.kind === "permission" ? permissionRows(review.preview) : review.details.rows).map(row => shownRow(row, amount));
+  const isNonRootAsset = Boolean(amount && amount.symbol !== "ROOT");
   return <div className="transfer-review">
     {amount && <div className="transfer-total"><span className="eyebrow">{amount.label}</span><strong>{amount.value} {safeText(amount.symbol)}</strong></div>}
     <p className="flow-intro">{copy.reviewIntro}</p>
@@ -193,7 +201,7 @@ function OperationReview({ review }: { review: Review }) {
         <div><dt>Memo</dt><dd>{safeText(transaction.preview.memo) || "No memo"}</dd></div>
         <div><dt>Fee</dt><dd>{transaction.shown.fee} ROOT</dd></div>
         <div><dt>Nonce</dt><dd>{transaction.preview.nonce}</dd></div>
-        <div><dt>Total leaving the account</dt><dd>{transaction.shown.total} ROOT</dd></div>
+        <div><dt>{isNonRootAsset ? "Total ROOT leaving the account" : "Total leaving the account"}</dt><dd>{transaction.shown.total} ROOT</dd></div>
       </>}
       <div><dt>Network</dt><dd>{safeText(review.preview.network)} · chain {review.preview.chainId}</dd></div>
     </dl>
