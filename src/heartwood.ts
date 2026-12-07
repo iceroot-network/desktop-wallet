@@ -227,6 +227,10 @@ export type AccountState = {
   /** How the account is authenticated (`key`, or another state), and the id of its key. */
   readonly authentication: { readonly state: string; readonly keyId: string | null } | null;
   readonly everValidator: boolean | null;
+  /** The validator vote entries reported by `/account/details`, when present. */
+  readonly vote?: readonly { readonly validator: string; readonly basisPoints: number }[];
+  /** The validator name when this account is a validator, or null. */
+  readonly validatorName?: string | null;
   /** The height the answer was read at. */
   readonly height: number;
 };
@@ -249,6 +253,8 @@ export type HistoryEntry = {
   readonly direction: "sent" | "received" | "to-self" | "other";
   /** The recipients of a transfer, with their amounts. */
   readonly payments: readonly { readonly address: string; readonly amount: bigint }[];
+  /** Non-ROOT native asset metadata when this transfer moved a custom asset. */
+  readonly asset?: { readonly id: string; readonly symbol: string; readonly decimals: number };
 };
 
 export type HistoryPage = { readonly entries: readonly HistoryEntry[]; readonly total: number; readonly nextOffset: number | null };
@@ -383,6 +389,22 @@ export class HeartwoodReader {
     const metadata = isRecord(balance["metadata"]) ? balance["metadata"] : {};
     const details = await this.#ask(this.target.relay, "/account/details", identifier);
     const authentication = isRecord(details["authentication"]) ? details["authentication"] : null;
+    const rawVote = Array.isArray(details["vote"]) ? details["vote"] : [];
+    const vote: { validator: string; basisPoints: number }[] = [];
+    for (const item of rawVote) {
+      if (!isRecord(item)) continue;
+      const validator = typeof item["validator"] === "string" ? item["validator"] : typeof item["name"] === "string" ? item["name"] : null;
+      const bp = typeof item["basis_points"] === "number" ? item["basis_points"] : typeof item["basisPoints"] === "number" ? item["basisPoints"] : null;
+      if (validator !== null && bp !== null && Number.isSafeInteger(bp) && bp >= 0) vote.push({ validator, basisPoints: bp });
+    }
+    const validatorObj = isRecord(details["validator"]) ? details["validator"] : null;
+    const validatorName = typeof validatorObj?.["name"] === "string"
+      ? validatorObj["name"]
+      : typeof details["validator_name"] === "string"
+        ? details["validator_name"]
+        : typeof details["name"] === "string" && details["ever_validator"] === true
+          ? details["name"]
+          : null;
     return {
       address,
       balance: total,
@@ -391,6 +413,8 @@ export class HeartwoodReader {
       exists: details["exists"] === true || metadata["exists"] === true,
       authentication: authentication ? { state: text(authentication["state"], "authentication.state"), keyId: typeof authentication["key_id"] === "string" ? authentication["key_id"] : null } : null,
       everValidator: optionalBool(details["ever_validator"], "ever_validator"),
+      vote,
+      validatorName,
       height: stamp.height,
     };
   }
@@ -408,18 +432,35 @@ export class HeartwoodReader {
       const operations = list(transaction["operations"], "operations").map(operation => rec(operation, "operations[]"));
       const body = isRecord(meta["body"]) ? meta["body"] : {};
       const outputs = Array.isArray(body["outputs"]) ? body["outputs"] : [];
-      const payments = text(meta["type_name"], "type_name") === "TRANSFER"
+      const typeName = text(meta["type_name"], "type_name");
+      const payments = typeName === "TRANSFER"
         ? outputs.map(output => ({ address: text(rec(output, "outputs[]")["recipient"], "recipient"), amount: units(rec(output, "outputs[]")["amount"], "amount") }))
         : [];
+      let asset: HistoryEntry["asset"] | undefined;
+      if (typeName === "TRANSFER") {
+        const assetOp = operations.find(operation => operation["type"] !== "FEE" && isRecord(operation["amount"]) && isRecord(operation["amount"]["currency"]) && !isRoot(operation["amount"]["currency"]));
+        const currency = assetOp && isRecord(assetOp["amount"]) && isRecord(assetOp["amount"]["currency"]) ? assetOp["amount"]["currency"] : null;
+        const bodyAssetId = typeof body["asset_id"] === "string" ? body["asset_id"] : typeof body["asset"] === "string" ? body["asset"] : null;
+        if (currency) {
+          const curMeta = isRecord(currency["metadata"]) ? currency["metadata"] : null;
+          const id = (typeof curMeta?.["asset_id"] === "string" ? curMeta["asset_id"] : bodyAssetId) ?? "";
+          const symbol = typeof currency["symbol"] === "string" && currency["symbol"] !== "" ? currency["symbol"] : "ASSET";
+          const decimals = typeof currency["decimals"] === "number" && Number.isSafeInteger(currency["decimals"]) && currency["decimals"] >= 0 ? currency["decimals"] : 0;
+          if (id || symbol !== ROOT_TOKEN.symbol) asset = { id, symbol, decimals };
+        } else if (bodyAssetId && !/^0+$/.test(bodyAssetId)) {
+          asset = { id: bodyAssetId, symbol: "ASSET", decimals: 0 };
+        }
+      }
       const received = operations.some(operation => isRecord(operation["account"]) && operation["account"]["address"] === address && operation["type"] !== "FEE" && isRecord(operation["amount"]) && typeof operation["amount"]["value"] === "string" && !operation["amount"]["value"].startsWith("-") && operation["amount"]["value"] !== "0");
       const direction: HistoryEntry["direction"] = sender === address
         ? (payments.length > 0 && payments.every(payment => payment.address === address) ? "to-self" : "sent")
         : received ? "received" : "other";
       return {
-        id, height: block.height, blockId: block.hash, type: text(meta["type_name"], "type_name"), sender,
+        id, height: block.height, blockId: block.hash, type: typeName, sender,
         nonce: units(meta["nonce"], "nonce"), fee: units(meta["fee"], "fee"), memo: typeof meta["memo"] === "string" ? meta["memo"] : "",
         confirmations: typeof meta["confirmations"] === "number" ? count(meta["confirmations"], "confirmations") : null,
         finalized: optionalBool(meta["finalized"] ?? found["finalized"], "finalized"), direction, payments,
+        ...(asset ? { asset } : {}),
       };
     });
     return { entries, total: count(answer["total_count"], "total_count"), nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null };

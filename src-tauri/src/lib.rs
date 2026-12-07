@@ -29,7 +29,7 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use serde::{Deserialize, Serialize};
@@ -51,7 +51,12 @@ const KEYSTORE_PREFIX: &str = "irks:";
 /// wallet writes only its own keystores, and `src/keys.test.ts` checks that a 24-word one fits.
 const MAX_KEYSTORE_CHARS: usize = 1_024;
 
-struct PersistenceLock(Mutex<()>);
+struct PersistenceLock(Arc<Mutex<()>>);
+
+fn shared_persistence_lock() -> Arc<Mutex<()>> {
+    static LOCK: OnceLock<Arc<Mutex<()>>> = OnceLock::new();
+    Arc::clone(LOCK.get_or_init(|| Arc::new(Mutex::new(()))))
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 enum Currency {
@@ -804,13 +809,23 @@ struct DialogConfirm {
     window: tauri::Window,
 }
 
+fn escape_gtk_description(text: String) -> String {
+    text.replace('%', "%%")
+}
+
 impl PinConfirm for DialogConfirm {
     fn confirm(&self, changes: &[PinChange]) -> bool {
         let words = words_for(changes);
+        let raw_description = dialog_text(changes);
+        let description = if std::env::consts::OS == "linux" {
+            escape_gtk_description(raw_description)
+        } else {
+            raw_description
+        };
         let answer = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Warning)
             .set_title(words.title)
-            .set_description(dialog_text(changes))
+            .set_description(description)
             .set_buttons(rfd::MessageButtons::OkCancelCustom(
                 words.keep.to_string(),
                 words.accept.to_string(),
@@ -1397,10 +1412,29 @@ fn node_address(relay: &str, target: &str) -> Result<reqwest::Url, String> {
     {
         return Err(refused());
     }
+    let base = reqwest::Url::parse(relay).map_err(|_| refused())?;
     let text = format!("{relay}{target}");
-    match reqwest::Url::parse(&text) {
-        Ok(address) if address.as_str() == text => Ok(address),
-        _ => Err(refused()),
+    let address = reqwest::Url::parse(&text).map_err(|_| refused())?;
+    if address.scheme() != base.scheme()
+        || address.host() != base.host()
+        || address.port_or_known_default() != base.port_or_known_default()
+        || !address.username().is_empty()
+        || address.password().is_some()
+        || address.fragment().is_some()
+    {
+        return Err(refused());
+    }
+    let Some(relative_path) = address.path().strip_prefix(base.path()) else {
+        return Err(refused());
+    };
+    let canonical = match address.query() {
+        Some(query) => format!("{relative_path}?{query}"),
+        None => relative_path.to_string(),
+    };
+    if canonical == target {
+        Ok(address)
+    } else {
+        Err(refused())
     }
 }
 
@@ -1502,6 +1536,7 @@ enum PublicPage {
     Terms,
     Privacy,
     TestRoot,
+    Downloads,
 }
 
 /// Where a holder reads how to get test ROOT. Held: the way to obtain it is not decided, so the
@@ -1516,6 +1551,7 @@ impl PublicPage {
             PublicPage::Terms => Some("https://iceroot.com/terms"),
             PublicPage::Privacy => Some("https://iceroot.com/privacy"),
             PublicPage::TestRoot => TEST_ROOT_ADDRESS,
+            PublicPage::Downloads => Some("https://iceroot.com/downloads"),
         }
     }
 }
@@ -1538,6 +1574,80 @@ fn open_public_page(page: PublicPage) -> Result<(), String> {
         opener::open_browser(address)
             .map_err(|_| "The page could not be opened in your browser.".to_string())
     })
+}
+
+const LATEST_RELEASE_URL: &str =
+    "https://api.github.com/repos/iceroot-network/desktop-wallet/releases/latest";
+const LATEST_RELEASE_USER_AGENT: &str = "iceroot-desktop-wallet/0.1.1";
+const LATEST_RELEASE_TIMEOUT_SECONDS: u64 = 5;
+const MAX_RELEASE_BODY_BYTES: usize = 32_768;
+
+#[derive(Deserialize)]
+struct LatestRelease {
+    tag_name: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+}
+
+fn is_valid_release_tag(tag: &str) -> bool {
+    let core = tag.strip_prefix('v').unwrap_or(tag);
+    let mut parts = core.split('.');
+    let valid_part = |part: Option<&str>| {
+        part.is_some_and(|segment| {
+            !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    };
+    valid_part(parts.next())
+        && valid_part(parts.next())
+        && valid_part(parts.next())
+        && parts.next().is_none()
+}
+
+fn parse_latest_release_tag(body: &[u8]) -> Option<String> {
+    let release: LatestRelease = serde_json::from_slice(body).ok()?;
+    if release.draft || release.prerelease {
+        return None;
+    }
+    let tag = release.tag_name?;
+    is_valid_release_tag(&tag).then_some(tag)
+}
+
+/// Read-only check for the latest published desktop wallet release tag on GitHub.
+/// Uses a fixed HTTPS URL, no proxy, no redirects, a 5-second timeout, and a 32 KiB body cap.
+#[tauri::command]
+async fn check_latest_release() -> Result<Option<String>, String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(
+            LATEST_RELEASE_TIMEOUT_SECONDS,
+        ))
+        .build()
+        .map_err(|error| format!("Could not set up the release check: {error}"))?;
+    let mut response = client
+        .get(LATEST_RELEASE_URL)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", LATEST_RELEASE_USER_AGENT)
+        .send()
+        .await
+        .map_err(|error| format!("Could not check for updates: {error}"))?;
+    if response.status().as_u16() != 200 {
+        return Ok(None);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("Could not read the release answer: {error}"))?
+    {
+        if body.len() + chunk.len() > MAX_RELEASE_BODY_BYTES {
+            return Ok(None);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(parse_latest_release_tag(&body))
 }
 
 /// The routes the picker may read from an address that is not saved yet, to show the holder the
@@ -1659,17 +1769,24 @@ fn pq_profile_json(network: &NetworkSetting) -> Option<String> {
 /// its id, and the relay, the indexer and the chain pin are what `app-state.json` holds for it.
 pub struct SavedProfiles {
     dir: Option<std::path::PathBuf>,
+    lock: Arc<Mutex<()>>,
 }
 
 impl SavedProfiles {
-    /// The profiles in the app's own data directory.
+    /// The profiles in the app's own data directory, sharing the state persistence lock.
     pub fn new() -> SavedProfiles {
-        SavedProfiles { dir: None }
+        SavedProfiles {
+            dir: None,
+            lock: shared_persistence_lock(),
+        }
     }
 
     /// The profiles in `dir`, for a test that has no app data directory.
     pub fn in_dir(dir: std::path::PathBuf) -> SavedProfiles {
-        SavedProfiles { dir: Some(dir) }
+        SavedProfiles {
+            dir: Some(dir),
+            lock: Arc::new(Mutex::new(())),
+        }
     }
 }
 
@@ -1681,6 +1798,7 @@ impl Default for SavedProfiles {
 
 impl tauri_plugin_iceroot::ProfileSource for SavedProfiles {
     fn profile(&self, data_dir: Option<&Path>, id: &str) -> Option<String> {
+        let _guard = self.lock.lock().ok()?;
         let dir = self.dir.as_deref().or(data_dir)?;
         let state = read_state(&dir.join(STATE_FILE_NAME)).ok()?;
         let profile = state
@@ -1723,7 +1841,7 @@ pub fn run() {
         // handler; which kinds reach it depends on the platform backend. A choice the
         // webview already stored applies without a request reaching this handler.
         .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
-        .manage(PersistenceLock(Mutex::new(())))
+        .manage(PersistenceLock(shared_persistence_lock()))
         .invoke_handler(tauri::generate_handler![
             load_app_state,
             save_app_state,
@@ -1735,7 +1853,8 @@ pub fn run() {
             start_over,
             list_orphan_keystores,
             node_request,
-            open_public_page
+            open_public_page,
+            check_latest_release
         ])
         .run(tauri::generate_context!())
         .expect("error while running IceRoot Wallet");
@@ -3242,7 +3361,12 @@ mod tests {
     }
 
     fn save_with(path: &Path, state: AppState, confirm: &FakeConfirm) -> Result<AppState, String> {
-        save_state_at(path, &PersistenceLock(Mutex::new(())), state, confirm)
+        save_state_at(
+            path,
+            &PersistenceLock(Arc::new(Mutex::new(()))),
+            state,
+            confirm,
+        )
     }
 
     #[test]
@@ -3823,9 +3947,13 @@ mod tests {
 
     #[test]
     fn the_page_can_name_a_page_but_never_an_address() {
-        for name in ["terms", "privacy", "test-root"] {
+        for name in ["terms", "privacy", "test-root", "downloads"] {
             assert!(serde_json::from_value::<PublicPage>(serde_json::json!(name)).is_ok());
         }
+        assert_eq!(
+            PublicPage::Downloads.address(),
+            Some("https://iceroot.com/downloads")
+        );
         for other in [
             "https://iceroot.com/terms",
             "https://example.com/",
@@ -3861,5 +3989,47 @@ mod tests {
             "relay.example.org:8443"
         );
         assert_eq!(relay_host("relay.example.org"), "relay.example.org");
+    }
+
+    #[test]
+    fn latest_release_tag_parsing_accepts_stable_semver_and_ignores_drafts_or_malformed() {
+        assert_eq!(
+            parse_latest_release_tag(br#"{"tag_name":"v0.1.2","draft":false,"prerelease":false}"#),
+            Some("v0.1.2".to_string())
+        );
+        assert_eq!(
+            parse_latest_release_tag(br#"{"tag_name":"0.2.0"}"#),
+            Some("0.2.0".to_string())
+        );
+        assert_eq!(
+            parse_latest_release_tag(br#"{"tag_name":"v0.2.0","draft":true,"prerelease":false}"#),
+            None
+        );
+        assert_eq!(
+            parse_latest_release_tag(br#"{"tag_name":"v0.2.0","draft":false,"prerelease":true}"#),
+            None
+        );
+        assert_eq!(
+            parse_latest_release_tag(br#"{"tag_name":"v0.2.0-rc.1"}"#),
+            None
+        );
+        assert_eq!(parse_latest_release_tag(br#"{"tag_name":"latest"}"#), None);
+        assert_eq!(parse_latest_release_tag(b"not json"), None);
+    }
+
+    #[test]
+    fn gtk_description_escapes_percent_format_specifiers() {
+        assert_eq!(
+            escape_gtk_description("100% safe %s %n".to_string()),
+            "100%% safe %%s %%n"
+        );
+    }
+
+    #[test]
+    fn node_address_accepts_port_80_http_and_still_rejects_traversal() {
+        let ok = node_address("http://node.example.org:80/api", "/network/status").unwrap();
+        assert_eq!(ok.as_str(), "http://node.example.org/api/network/status");
+        assert!(node_address("http://node.example.org:80/api", "/../secret").is_err());
+        assert!(node_address("http://node.example.org:80/api", "/%2e%2e/secret").is_err());
     }
 }

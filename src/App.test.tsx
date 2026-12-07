@@ -2813,3 +2813,17 @@ test("the inactivity lock leaves a page whose form asks to stay where it is, say
     expect(screen.queryByRole("heading", { name: "Overview", level: 1 })).toBeNull();
   } finally { lockAll(); vi.useRealTimers(); }
 });
+
+test("skipping wallet setup during onboarding and clicking Create a wallet from Overview loads Backup with no lock error", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [] });
+  render(<App />);
+  await createProfile("Skipper");
+  fireEvent.click(await screen.findByRole("button", { name: /Skip for now/i }));
+  const offer = within(await screen.findByRole("region", { name: "You haven't added a wallet yet" }));
+  fireEvent.click(offer.getByRole("button", { name: "Create a wallet" }));
+  fireEvent.click(await screen.findByRole("button", { name: COVER }));
+  const list = await screen.findByRole("list", { name: "Recovery phrase" });
+  expect(list.querySelectorAll(".phrase-word")).toHaveLength(24);
+  expect(screen.queryByRole("alert")).toBeNull();
+});

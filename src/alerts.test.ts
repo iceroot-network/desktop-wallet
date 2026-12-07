@@ -390,3 +390,8 @@ test("a failed read waits for the identity check as an answer does, and is dropp
   expect(refused.history.count(MAIN)).toBe(2);
   expect(refused.errors).toEqual([]);
 });
+
+test("transferAlert ignores custom native asset transfers for ROOT-denominated alert rules", () => {
+  const customRecord = { ...arrived(), asset: { id: "a".repeat(64), symbol: "GOLD", decimals: 2 } };
+  expect(transferAlert(customRecord, MAIN_TARGET())).toBeNull();
+});

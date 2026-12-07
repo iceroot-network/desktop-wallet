@@ -123,9 +123,9 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       void releaseSigned(handle).catch(() => undefined);
       // After an answer that never came the node may hold the transaction: nothing is promised.
       setError(unknownNow.current ? MAY_HAVE_BEEN_RECEIVED : "Nothing was sent.");
-      setUnknown(false);
     }
-  }), []);
+    askNow("stay");
+  }), [askNow]);
 
   // The details are kept in memory while this page is open, so that a gate that closes and reopens the page
   // does not empty them (sendForm.ts). A sent transfer ends them.

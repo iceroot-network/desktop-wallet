@@ -40,6 +40,8 @@ import { HeadingNetworkButton, NetworkOptions, networkLabel as labelFor } from "
 import { NetworkFlow } from "./NetworkFlow";
 import { networkNoun, notLiveNote } from "./networkText";
 import { APP_VERSION } from "./appVersion";
+import { canOpenPages } from "./openPage";
+import { checkForUpdate, openDownloadsPage, type UpdateStatus } from "./updateCheck";
 import { ConnectionNotes } from "./NetworkPicker";
 import { heartwoodOf } from "./heartwoodNetwork";
 import type { PickedNetwork } from "./networks";
@@ -53,6 +55,7 @@ import { VotePage } from "./VotePage";
 import { NamesPage } from "./NamesPage";
 import { AssetPage } from "./AssetPage";
 import { walletOperations } from "./walletOperations";
+import { forgetUnresolved } from "./shared/wallet-ops/transferSession";
 import { WalletActionFlow } from "./WalletFlows";
 import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
 import { ShowPhraseFlow } from "./ShowPhraseFlow";
@@ -243,10 +246,14 @@ export default function App() {
   const [reminding, setReminding] = useState(false);
   // Why the last creation opened from a profile's pages stopped, shown on the page's offer.
   const [creationNotice, setCreationNotice] = useState("");
+  const [updateAvailable, setUpdateAvailable] = useState<string | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
   const navHintTarget = useRef<HTMLElement | null>(null);
   const latestState = useRef(appState);
   latestState.current = appState;
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
+  const lastPersisted = useRef<AppState | null>(null);
+  const persistingCount = useRef(0);
   const loadSucceeded = useRef(false);
   const skipInitialSave = useRef(true);
   // From the moment a deletion starts until its outcome shows, updateState, navigate, openSetup and
@@ -280,6 +287,14 @@ export default function App() {
     return () => { cancelled = true; };
   }, [ready, loadFailed, activeProfileId, showOrphans]);
   useEffect(() => {
+    if (!canOpenPages()) return;
+    let cancelled = false;
+    void checkForUpdate().then(result => {
+      if (!cancelled && result.state === "available") setUpdateAvailable(result.version);
+    });
+    return () => { cancelled = true; };
+  }, []);
+  useEffect(() => {
     loadAppState().then(saved => { loadSucceeded.current = true; setAppState(saved); }).catch(error => {
       setStorageError(`Could not load local wallet data: ${String(error)}`);
       setLoadFailed(true);
@@ -288,6 +303,7 @@ export default function App() {
   useEffect(() => {
     if (!ready || !loadSucceeded.current || loadFailed) return;
     if (skipInitialSave.current) { skipInitialSave.current = false; return; }
+    if (appState === lastPersisted.current) return;
     // Saves the newest state when its turn in the queue comes, not the state this render saw: a save
     // queued behind a newer one (persistState) would otherwise write the older state over it.
     saveQueue.current = saveQueue.current.catch(() => {}).then(() => saveAppState(latestState.current)).catch(error => {
@@ -325,7 +341,15 @@ export default function App() {
   }, [activeProfileId, walletCount, action, reminding]);
   // A signing page is left when the profile no longer holds a wallet that can sign.
   useEffect(() => { if (!canSign && (page === "send" || page === "receive" || page === "burn" || page === "vote")) setPage("overview"); }, [canSign, page]);
-  const operationNet = identityPending ? null : net;
+  const checkedNet = identityPending ? null : net;
+  const pinned = activeProfile?.network.nethash;
+  if (checkedNet) lastCheckedNet.current = { net: checkedNet, pinned };
+  const checkPassed = identityPending && net !== null && identityChecked(net);
+  const keep = flowKept || (keptBefore.current && checkPassed);
+  keptBefore.current = keep;
+  const keptNet = keep && lastCheckedNet.current && lastCheckedNet.current.pinned === pinned ? lastCheckedNet.current.net : null;
+  const flowNet = checkedNet ?? keptNet;
+  const operationNet = flowNet;
   const operationSetting = activeProfile?.network;
   const operationProfile = activeProfile?.id;
   const operations = useMemo(() => operationNet && operationSetting && operationProfile && selected
@@ -347,7 +371,8 @@ export default function App() {
   async function switchNetwork(picked: PickedNetwork) {
     const current = state.network;
     const same = (current.kind as string) === picked.kind && current.relay === picked.relay && current.indexer === picked.indexer;
-    if (!same) {
+    const stalePin = identityChange !== null || (networkError !== "" && (current.nethash !== undefined || current.chainId !== undefined));
+    if (!same || stalePin) {
       const profileId = activeProfileId;
       if (!profileId || persisting || deletingNow.current || !loadSucceeded.current || loadFailed) throw new Error("The network was not switched. Try again in a moment.");
       try {
@@ -355,6 +380,7 @@ export default function App() {
       } catch (error) {
         throw new Error(isPinDeclined(error) ? `The network was not switched. This profile stays on ${networkLabel}.` : `The network was not switched: could not save local wallet data: ${String(error)}`);
       }
+      if (same) setRetry(value => value + 1);
     }
     setAction(null);
     setNetworkMenu(false);
@@ -388,13 +414,22 @@ export default function App() {
   useEffect(() => {
     let stop = () => {};
     setNet(null); setData(null); setNetworkError(""); setIdentityChange(null); setConfirmingIdentity(false); setPinNote(""); setRecovery(null); setIdentityPending(false);
-    lockAll();
+    if (activeProfile) lockAll();
     if (activeProfile) {
       connectionStore.connecting(activeProfile.network.relay, activeProfile.network.nethash ?? null);
       // Once `stop` is called, nothing more is pinned or reported, and no connect follows.
       stop = keepConnecting(activeProfile.network, async (nethash, chainId) => {
         // Built from the newest state once earlier saves are done, so a change saved meanwhile stays.
-        await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === activeProfile.id ? { ...profile, network: { ...profile.network, nethash, ...(chainId !== undefined ? { chainId } : {}) } } : profile) }));
+        const targetRelay = activeProfile.network.relay;
+        const targetIndexer = activeProfile.network.indexer;
+        await persistState(latest => ({
+          ...latest,
+          userProfiles: latest.userProfiles.map(profile =>
+            profile.id === activeProfile.id && profile.network.relay === targetRelay && profile.network.indexer === targetIndexer && profile.network.nethash === undefined
+              ? { ...profile, network: { ...profile.network, nethash, ...(chainId !== undefined ? { chainId } : {}) } }
+              : profile
+          ),
+        }));
       }, {
         onConnected: connected => {
           setNet(connected); setNetworkError(""); setRecovery(null); setIdentityPending(!identityChecked(connected));
@@ -630,6 +665,7 @@ export default function App() {
    * pins on first contact.
    */
   async function persistState(next: AppState | ((latest: AppState) => AppState)) {
+    persistingCount.current += 1;
     setPersisting(true);
     try {
       const saving = saveQueue.current.catch(() => {}).then(async () => {
@@ -637,11 +673,15 @@ export default function App() {
         await saveAppState(state);
         // The newest state at once, before the next render, for a save queued behind this one.
         latestState.current = state;
+        lastPersisted.current = state;
         setAppState(state); setStorageError(null);
       });
       saveQueue.current = saving;
       await saving;
-    } finally { setPersisting(false); }
+    } finally {
+      persistingCount.current -= 1;
+      if (persistingCount.current === 0) setPersisting(false);
+    }
   }
   /**
    * The holder approved the new identity: it is saved before the wallet connects to it. The app
@@ -667,6 +707,7 @@ export default function App() {
     if (!activeProfile) return;
     if (change.kind === "reset") {
       lockAll();
+      forgetUnresolved();
       // Keystores go first: if they cannot be removed nothing else is, and if the metadata save
       // then fails, the wallets ask for their recovery phrase.
       await removeAllKeystores();
@@ -728,7 +769,10 @@ export default function App() {
         } : undefined,
       });
       const gone = new Set(outcome.deleted);
-      if (gone.size) setData(current => current && { ...current, wallets: current.wallets.filter(wallet => !gone.has(wallet.ref.id)), unreadable: current.unreadable.filter(item => !gone.has(item.ref.id)) });
+      if (gone.size) {
+        forgetUnresolved();
+        setData(current => current && { ...current, wallets: current.wallets.filter(wallet => !gone.has(wallet.ref.id)), unreadable: current.unreadable.filter(item => !gone.has(item.ref.id)) });
+      }
       return outcome;
     } finally { deletingNow.current = false; setDeleting(false); }
   }
@@ -771,9 +815,19 @@ export default function App() {
    * accepts, so the file ends up named by the wallet.
    */
   async function finishWalletSetup(profileId: string, wallet: WalletReference, keystore: string) {
+    const existing = latestState.current.userProfiles.find(item => item.id === profileId);
+    if (existing?.wallets.some(item => item.address === wallet.address)) {
+      throw new Error("This address is already a wallet of this profile.");
+    }
     await saveKeystore(profileId, wallet.id, keystore);
     try {
-      await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(item => item.id === profileId ? { ...item, wallets: [...item.wallets, wallet], selectedWalletId: wallet.id } : item) }));
+      await persistState(latest => {
+        const target = latest.userProfiles.find(item => item.id === profileId);
+        if (target?.wallets.some(item => item.address === wallet.address)) {
+          throw new Error("This address is already a wallet of this profile.");
+        }
+        return { ...latest, userProfiles: latest.userProfiles.map(item => item.id === profileId ? { ...item, wallets: [...item.wallets, wallet], selectedWalletId: wallet.id } : item) };
+      });
     } catch (reason) {
       const removal = await removeKeystore(profileId, wallet.id).then(() => null, (error: unknown) => error);
       if (removal !== null) throw new Error(`${errorText(reason, "Could not save the wallet")} Its keystore could not be removed: the recovery phrase, encrypted under your password, stays on this device until you save the wallet or remove this profile.`);
@@ -810,35 +864,14 @@ export default function App() {
     ? <Onboarding theme={state.theme} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
     : <ProfileChooser theme={state.theme} profiles={appState.userProfiles} error={storageError} onSelect={profile => setActiveProfileId(profile.id)} onCreate={() => setCreatingProfile(true)} onOrphans={orphanCount > 0 ? () => setShowOrphans(true) : undefined}
         onRename={(id, name) => persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.map(profile => profile.id === id ? { ...profile, name } : profile) }))}
-        onRemove={async id => { await removeProfileKeystores(id); await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.filter(profile => profile.id !== id) })); }} />;
+        onRemove={async id => { forgetUnresolved(); await removeProfileKeystores(id); await persistState(latest => ({ ...latest, userProfiles: latest.userProfiles.filter(profile => profile.id !== id) })); }} />;
 
-  // The connection as the pages that read from it or sign through it get it: none while a failed
-  // read waits for its identity check, so they close and return once the check passes.
-  const checkedNet = identityPending ? null : net;
-  const pinned = activeProfile.network.nethash;
-  // Apart, since a new connection is checked before its first read answers.
-  if (checkedNet) lastCheckedNet.current = { net: checkedNet, pinned };
   const pageProps = (pageNet: Network, pageData: WalletData) => ({ net: pageNet, data: pageData, selectedWalletId: selected?.id ?? "", onSelectWallet: (id: string) => updateState(current => ({ ...current, selectedWalletId: id })), hideBalances: state.hideBalances, heldIds: new Set(state.profiles.filter(profile => profile.kind === "phrase").map(profile => profile.id)), calendar });
   const walletProps = checkedNet && data ? pageProps(checkedNet, data) : null;
   const operationProps = operations && selected ? {
     operations, walletName: selected.name, canSign: selected.kind === "phrase", height: data?.height,
     onChanged: refreshData, onActivity: () => navigate("activity"),
   } : null;
-  // Except a flow that submitted a transaction or signed a record: it keeps its screen, on the last
-  // checked connection and the last data read through a checked one, also once a check found
-  // another chain and the connection was dropped, and until a new connection's first read answers.
-  // Nothing is signed or built through an unchecked connection meanwhile, and an outcome read
-  // meanwhile shows only once a check passes (TransactionFlow.tsx). Leaving it closes it, unless
-  // the check passed already (`checkPassed`): a screen kept then stays until the read that follows
-  // answers and opens the gate, so a submission refused for its nonce shows its new draft.
-  const checkPassed = identityPending && net !== null && identityChecked(net);
-  const keep = flowKept || (keptBefore.current && checkPassed);
-  keptBefore.current = keep;
-  // A screen is kept only on the identity pinned when its connection was checked. The holder pins
-  // another only from the banner of a dropped connection, so such a screen closes before a
-  // connection to the new chain exists, and the page opens fresh once one is checked.
-  const keptNet = keep && lastCheckedNet.current && lastCheckedNet.current.pinned === pinned ? lastCheckedNet.current.net : null;
-  const flowNet = checkedNet ?? keptNet;
   const labelsShown = sidebarLabels && !compactWindow;
   // A profile without any wallet sees its pages behind a card that offers to add one.
   const withoutWallets = state.profiles.length === 0;
@@ -913,6 +946,7 @@ export default function App() {
       </header>
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
       <main className="content" data-page={page}><div key={page} className="page-frame">
+        {updateAvailable && !updateDismissed && <div className="update-banner" role="status"><span><strong>IceRoot Wallet v{updateAvailable} is available.</strong></span><div className="update-banner-actions"><button type="button" className="button button-primary" onClick={() => { void openDownloadsPage(); }}>Download update ↗</button><button type="button" className="button button-ghost" onClick={() => setUpdateDismissed(true)}>Dismiss</button></div></div>}
         {!action && ((page !== "send" || !flowNet) && (page !== "burn" || !operations || selected?.kind !== "phrase")) && <div className="page-heading"><div><h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile?.network ?? null} name={chainName} onChoose={() => setAction({ kind: "network" })} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}{page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}</div>}
         {activeProfile && <ConnectionNotes setting={activeProfile.network} name={chainName ?? undefined} />}
         <VoteWarningBanner warnings={shownWarnings} />
@@ -1207,6 +1241,7 @@ const DEVICE_RESETS: Readonly<Record<DeviceSetting, SettingReset>> = {
  */
 function Settings({ profileId, state, lockMinutes, onLockMinutes, calendar, onCalendar, onChange, onExport, onClearSettings, onDeleteAll, onReset, onSwitchProfile, onAppearance, onChangeNetwork, networkText, localDataFocus, onLocalDataFocused, wallets }: { onChangeNetwork: () => void; networkText: string; profileId: string; state: WalletView; lockMinutes: LockMinutes; onLockMinutes: (minutes: LockMinutes) => void; calendar: CalendarMode; onCalendar: (mode: CalendarMode) => void; onAppearance: () => void; onChange: (updater: (current: WalletView) => WalletView) => void; onExport: () => void; onClearSettings: () => void; onDeleteAll: () => void; onReset: () => void; onSwitchProfile: () => void; localDataFocus: boolean; onLocalDataFocused: () => void; wallets: Omit<SettingsWalletsProps, "wallets" | "offered"> }) {
   const [profileDraft, setProfileDraft] = useState(state.profileName ?? "");
+  const [updateCheck, setUpdateCheck] = useState<"idle" | "checking" | UpdateStatus>("idle");
   const offered = usePhraseOffer(profileId, state.profiles);
   const lockId = useId();
   const localDataHeading = useRef<HTMLHeadingElement>(null);
@@ -1216,6 +1251,10 @@ function Settings({ profileId, state, lockMinutes, onLockMinutes, calendar, onCa
     localDataHeading.current?.focus();
     onLocalDataFocused();
   }, [localDataFocus, onLocalDataFocused]);
+  async function runUpdateCheck() {
+    setUpdateCheck("checking");
+    setUpdateCheck(await checkForUpdate());
+  }
   function saveProfile(event: FormEvent) {
     event.preventDefault();
     const name = profileDraft.trim();
@@ -1234,7 +1273,7 @@ function Settings({ profileId, state, lockMinutes, onLockMinutes, calendar, onCa
         </select></div>
       <div className="settings-guide"><strong>Connection states</strong><p className="settings-copy">What each connection status in the top bar means.</p><ConnectionStatesGuide /></div></section>
     <section className="panel settings-panel"><div className="panel-head"><h2 ref={localDataHeading} tabIndex={-1}>Local data</h2></div><p className="settings-copy">Metadata is stored unencrypted on this device. Export includes all profiles, wallet references and notes, and no keystore. A wallet with a password keeps its recovery phrase in a separate file, encrypted under that password; no key or password is stored.</p><div className="data-actions"><button className="button button-secondary" onClick={onExport}><Download size={16} /> Export all metadata</button><button className="button button-secondary" onClick={onClearSettings}><RotateCcw size={16} /> Clear settings</button><button className="button button-ghost danger-text" disabled={!state.profiles.length} onClick={onDeleteAll}><Trash2 size={16} /> Delete all wallets</button><button className="button button-ghost danger-text" onClick={onReset}><Trash2 size={16} /> Clear all data</button></div></section>
-    <section className="panel settings-panel" aria-labelledby="settings-about"><div className="panel-head"><h2 id="settings-about">About</h2></div><div className="setting-row"><strong>IceRoot Wallet</strong><span className="settings-version">Version {APP_VERSION}</span></div></section>
+    <section className="panel settings-panel" aria-labelledby="settings-about"><div className="panel-head"><h2 id="settings-about">About</h2></div><div className="setting-row"><strong>IceRoot Wallet</strong><span className="settings-version">Version {APP_VERSION}</span></div><div className="data-actions"><button type="button" className="button button-secondary" disabled={updateCheck === "checking"} onClick={() => { void runUpdateCheck(); }}>{updateCheck === "checking" ? "Checking…" : "Check for updates"}</button>{canOpenPages() && <button type="button" className="button button-ghost" onClick={() => { void openDownloadsPage(); }}>Downloads ↗</button>}</div>{updateCheck !== "idle" && updateCheck !== "checking" && <p className="settings-copy" role="status">{updateCheck.state === "current" ? `You're up to date (v${APP_VERSION}).` : updateCheck.state === "available" ? <>Update available: v{updateCheck.version}. <button type="button" className="text-link" onClick={() => { void openDownloadsPage(); }}>Download update ↗</button></> : "Could not check for updates right now."}</p>}</section>
     <SettingsWallets {...wallets} wallets={state.profiles} offered={offered} />
   </div>;
 }

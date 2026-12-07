@@ -3,7 +3,8 @@ import { ArrowRight } from "lucide-react";
 import { errorText, isNodeFailure } from "./network";
 import { nodePost, type Post } from "./heartwood";
 import { lookAtNode, type NodeLook } from "./heartwoodNetwork";
-import { DEFAULT_DEVNET_RELAY_PORT, PRESET_ENDPOINTS, checkEndpoint, connectionNotes, customNetwork, devnetNetwork, indexerOf, isDevnetSetting, networkChoices, testnetNetwork, type PickedNetwork } from "./networks";
+import { DEFAULT_DEVNET_RELAY_PORT, PRESET_ENDPOINTS, connectionNotes, customNetwork, devnetNetwork, indexerOf, isDevnetSetting, networkChoices, testnetNetwork, type PickedNetwork } from "./networks";
+import { hostPort } from "./shared/wallet-ops/networks";
 import "./network-picker.css";
 
 /** The notes a connection earns, as lines. */
@@ -51,8 +52,9 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, onOffline, pos
     if (initial && isDevnetSetting(initial)) return "devnet";
     return "custom";
   });
-  const [relayText, setRelayText] = useState(initial?.kind === "custom" ? hostPort(initial.relay) : `127.0.0.1:${DEFAULT_DEVNET_RELAY_PORT}`);
-  const [indexerText, setIndexerText] = useState(initial?.kind === "custom" && initial.indexer ? hostPort(initial.indexer) : "");
+  const isCustomInitial = initial?.kind === "custom" && !isDevnetSetting(initial);
+  const [relayText, setRelayText] = useState(isCustomInitial ? hostPort(initial.relay) : `127.0.0.1:${DEFAULT_DEVNET_RELAY_PORT}`);
+  const [indexerText, setIndexerText] = useState(isCustomInitial && initial.indexer ? hostPort(initial.indexer) : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [seen, setSeen] = useState<{ picked: PickedNetwork; look: NodeLook } | null>(null);
@@ -96,7 +98,7 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, onOffline, pos
 
   return <div className="network-picker">
     <div className="network-picker-choices" role="radiogroup" aria-label="Select network">
-      {choices.map(option => <button key={option.id} type="button" role="radio" aria-checked={option.id === choice} disabled={busy || !option.available} onClick={() => { if (option.id !== "mainnet") { setChoice(option.id); setSeen(null); setUnread(null); setError(""); } }}>
+      {choices.map(option => <button key={option.id} type="button" role="radio" aria-checked={option.id === choice} disabled={busy || !option.available} onClick={() => { if (option.id !== "mainnet") { if (option.id === "custom" && choice !== "custom") setIndexerText(""); setChoice(option.id); setSeen(null); setUnread(null); setError(""); } }}>
         <strong>{option.name}</strong><small>{option.detail}</small>
       </button>)}
     </div>
@@ -122,10 +124,4 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, onOffline, pos
       </>}
     </div>
   </div>;
-}
-
-/** `host:port` of a stored node address, for the form. */
-function hostPort(base: string): string {
-  const check = checkEndpoint(base);
-  return check.ok ? `${check.secure ? "https://" : ""}${check.host}:${check.port}` : base;
 }

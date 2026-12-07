@@ -125,9 +125,17 @@ export type NewPhrase = { readonly phrase: number; readonly words: string };
  * the phrase is sealed by its number (`sealNew`), so it never goes back to native from this page.
  */
 export async function newPhrase(): Promise<NewPhrase> {
-  const phrase = await command<number>("wallet_phrase_new");
-  try { return { phrase, words: revealed(await command<number[]>("wallet_phrase_words", { phrase })) }; }
-  catch (reason) { await discardPhrase(phrase); throw reason; }
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await lockSettled();
+    const phrase = await command<number>("wallet_phrase_new");
+    try { return { phrase, words: revealed(await command<number[]>("wallet_phrase_words", { phrase })) }; }
+    catch (reason) {
+      await discardPhrase(phrase);
+      if (reason instanceof PqError && reason.code === "KeyReleased" && attempt === 0) continue;
+      throw reason;
+    }
+  }
+  throw new PqError("Unavailable", "Could not prepare a new recovery phrase.");
 }
 
 /** Drops a new phrase that will not be sealed. */
@@ -159,6 +167,7 @@ export type Sealed = { readonly address: string; readonly publicKey: string; rea
  * only to say so before the work.
  */
 export async function sealNew(profileId: string, phrase: number, password: string): Promise<Sealed> {
+  await lockSettled();
   const problem = passwordProblem(password);
   if (problem) throw new PqError("InvalidPassword", problem);
   return command<Sealed>("wallet_seal_new", { profile: profileId, phrase, password: secret(password) });
@@ -166,6 +175,7 @@ export async function sealNew(profileId: string, phrase: number, password: strin
 
 /** Seals a phrase the holder typed (import), as `sealNew`. The phrase is wiped natively when the call ends. */
 export async function sealTyped(profileId: string, phrase: string, password: string): Promise<Sealed> {
+  await lockSettled();
   const problem = passwordProblem(password);
   if (problem) throw new PqError("InvalidPassword", problem);
   const typed = phrase.trim();
@@ -178,6 +188,7 @@ export async function sealTyped(profileId: string, phrase: string, password: str
 
 const open = new Map<string, PqKey>();
 let locks = 0;
+let lockSeq = 0;
 /** The native lock of the last `lockAllPq`, and whether the plugin failed to confirm it. */
 let nativeLock: Promise<void> = Promise.resolve();
 let lockUnconfirmed = false;
@@ -199,7 +210,11 @@ registerOpenCheck(anyPqOpen);
  * signed transaction it still held would be usable. Everything that opens a key, signs or sends calls this.
  */
 export async function lockSettled(): Promise<void> {
-  await nativeLock;
+  while (true) {
+    const pending = nativeLock;
+    await pending;
+    if (pending === nativeLock) break;
+  }
   if (lockUnconfirmed) throw new PqError("LockFailed", SENTENCES["LockFailed"] ?? "The wallet could not confirm the lock.");
 }
 
@@ -243,12 +258,16 @@ export function lockAllPq(): void {
   open.clear();
   locks += 1;
   if (!isTauri()) return;
+  const seq = ++lockSeq;
   const run = async () => {
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      try { await invoke("plugin:iceroot|wallet_lock"); lockUnconfirmed = false; return; }
-      catch { /* the next try */ }
+      try {
+        await invoke("plugin:iceroot|wallet_lock");
+        if (seq === lockSeq) lockUnconfirmed = false;
+        return;
+      } catch { /* the next try */ }
     }
-    lockUnconfirmed = true;
+    if (seq === lockSeq) lockUnconfirmed = true;
   };
   // A new lock waits for the one before it, so the answer of the last one is the state.
   lockUnconfirmed = true;
@@ -266,6 +285,7 @@ subscribeLocks(lockAllPq);
  * them as soon as it hides them. No key stays open.
  */
 export async function showPhrase(profileId: string, keystore: string, password: string, place: PqPlace): Promise<readonly string[]> {
+  await lockSettled();
   const bytes = await command<number[]>("wallet_reveal", { profile: profileId, keystore, password: secret(password), index: place.index, address: place.address });
   return revealed(bytes).split(" ");
 }

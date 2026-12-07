@@ -179,3 +179,12 @@ test("a failed read has a sentence of the wallet's own, and a node failure is to
   expect(errorText(new ChainError("bad-answer", "x"), "Could not read")).toMatch(/not in the form this wallet reads/);
   expect(errorText(new ChainError("wrong-chain", "x"), "Could not read")).toMatch(/two different chains/);
 });
+
+test("a genesis hash change during status poll reports the pinned and served genesis hashes", async () => {
+  const newHash = "f".repeat(64);
+  let statusAnswer: unknown = RECORDED.status;
+  const { net, nethash } = await openHeartwood(setting, replay({ "/network/status": () => statusAnswer }).post);
+  statusAnswer = { ...RECORDED.status, genesis_block_identifier: { ...RECORDED.status.genesis_block_identifier, hash: newHash } };
+  const error = await net.node.status().catch(reason => reason);
+  expect(changedIdentity(error)).toEqual({ pinned: nethash, served: newHash });
+});
