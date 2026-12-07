@@ -12,6 +12,7 @@ export const DEVICE_SETTINGS = {
   devMode: "iceroot.wallet.preview.dev-mode",
   lockMinutes: "iceroot.wallet.preview.lock-minutes",
   walletReminder: "iceroot.wallet.preview.wallet-reminder",
+  calendar: "iceroot.wallet.preview.calendar",
 } as const;
 
 export type DeviceSetting = keyof typeof DEVICE_SETTINGS;

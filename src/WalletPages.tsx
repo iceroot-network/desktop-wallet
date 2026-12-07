@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import type { CalendarMode } from "./calendar";
 import type { Network, TxRecord, ValidatorInfo } from "./chainTypes";
 import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
@@ -13,7 +14,7 @@ import "./wallet-pages.css";
 
 /** What every page of a connected profile reads: the network, the wallet data and the selection. */
 /** `heldIds`: the wallets from a recovery phrase. The portfolio total counts only these and Receive offers only these; a tracked address is neither. */
-export type WalletPageProps = { net: Network; data: WalletData; selectedWalletId: string; onSelectWallet: (id: string) => void; hideBalances?: boolean; heldIds?: ReadonlySet<string> };
+export type WalletPageProps = { net: Network; data: WalletData; selectedWalletId: string; onSelectWallet: (id: string) => void; hideBalances?: boolean; heldIds?: ReadonlySet<string>; calendar?: CalendarMode };
 
 const walletFor = (props: WalletPageProps) => props.data.wallets.find(wallet => wallet.ref.id === props.selectedWalletId);
 const hidden = "••••";
@@ -88,7 +89,7 @@ export function WalletOverview(props: WalletPageProps & { onSend: () => void; on
     <section className="portfolio-hero"><div className="portfolio-copy">{wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={pick} />}<span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span><h2><PortfolioAmount amount={amount} symbol={props.net.token.symbol} /></h2><span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Tracked addresses are not counted." : ""}</span>{(!held || held.size > 0) && heartwoodOf(props.net) === null && <div className="portfolio-actions"><button className="button button-primary" onClick={props.onSend}>Send</button><button className="button button-secondary" onClick={props.onReceive}>Receive</button></div>}</div><IceLandscape /></section>
     <div className="overview-summary"><button onClick={props.onActivity}>View activity</button><button onClick={props.onGovernance}>Validators and your vote</button></div>
     <WalletAssets {...props} />
-    <NetworkStatusPanel net={props.net} height={props.data.height} />
+    <NetworkStatusPanel net={props.net} height={props.data.height} calendar={props.calendar} />
     <WalletActivity {...props} compact />
   </div>;
 }

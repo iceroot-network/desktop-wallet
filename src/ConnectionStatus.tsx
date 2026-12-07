@@ -1,5 +1,6 @@
 import { LoaderCircle, Pause, RefreshCw, ShieldAlert, Unlink } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { calendarTooltip, formatCalendarTime, type CalendarMode } from "./calendar";
 import { blockHeightText, connectionOrder, connectionStates } from "./connection";
 import type { ConnectionSnapshot, ConnectionState } from "./connection";
 import "./connection-status.css";
@@ -44,9 +45,10 @@ export function ConnectionRow({ snapshot, showBlock, onOpen }: { snapshot: Conne
  * lifecycle: the relay, the pinned chain identity, the height of the last block read and the last
  * error. The block height here is a fact of the link, so it shows in every mode.
  */
-export function ConnectionDetails({ snapshot, network }: { snapshot: ConnectionSnapshot; network: string }) {
+export function ConnectionDetails({ snapshot, network, calendar = "iso" }: { snapshot: ConnectionSnapshot; network: string; calendar?: CalendarMode }) {
   const copy = connectionStates[snapshot.state];
   const block = blockHeightText(snapshot);
+  const lastErrorIso = snapshot.lastError ? new Date(snapshot.lastError.at).toISOString() : undefined;
   return <div className="connection-page">
     <section className="panel connection-summary" data-tone={copy.tone}>
       <span className="connection-art"><ConnectionIcon state={snapshot.state} size={30} /></span>
@@ -58,7 +60,7 @@ export function ConnectionDetails({ snapshot, network }: { snapshot: ConnectionS
         <div><dt>Relay</dt><dd><code>{snapshot.relay ?? "None"}</code></dd></div>
         <div><dt>Chain identity</dt><dd>{snapshot.nethash ? <code>{snapshot.nethash}</code> : "Pinned on first connection"}</dd></div>
         <div><dt>Block height</dt><dd>{block ?? "Not read yet"}</dd></div>
-        <div><dt>Last error</dt><dd>{snapshot.lastError ? `${snapshot.lastError.text} (${new Date(snapshot.lastError.at).toLocaleTimeString()})` : "None"}</dd></div>
+        <div><dt>Last error</dt><dd>{snapshot.lastError ? <>{snapshot.lastError.text} (<time dateTime={lastErrorIso} title={calendarTooltip(snapshot.lastError.at, calendar, "time")}>{formatCalendarTime(snapshot.lastError.at, calendar)}</time>)</> : "None"}</dd></div>
       </dl>
     </section>
     <section className="panel connection-guide-panel" aria-labelledby="connection-guide">

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { calendarTooltip, formatCalendarTime, type CalendarMode } from "./calendar";
 import type { Network } from "./chainTypes";
 import { errorText } from "./network";
 import { heartwoodOf } from "./heartwoodNetwork";
@@ -20,7 +21,7 @@ export function finalityWord(finalized: boolean | null): string {
  * the finalized height where the network enforces finality, the indexer's state and the newest
  * blocks. Read again on every new block (`height`). Shows nothing for the legacy devnet.
  */
-export function NetworkStatusPanel({ net, height }: { net: Network; height: bigint }) {
+export function NetworkStatusPanel({ net, height, calendar = "iso" }: { net: Network; height: bigint; calendar?: CalendarMode }) {
   const state = heartwoodOf(net);
   const [status, setStatus] = useState<RelayStatus | null>(null);
   const [indexer, setIndexer] = useState<IndexerStatus | null>(null);
@@ -53,7 +54,7 @@ export function NetworkStatusPanel({ net, height }: { net: Network; height: bigi
       <ul className="block-list">
         {blocks.map(block => <li key={block.hash}>
           <strong>Block {block.height.toLocaleString("en")}</strong>
-          <span> · {block.transactions} {block.transactions === 1 ? "transaction" : "transactions"} · by <code>{safeText(shortAddress(block.producer))}</code> · {finalityWord(block.finalized)}</span>
+          <span> · {block.transactions} {block.transactions === 1 ? "transaction" : "transactions"} · by <code>{safeText(shortAddress(block.producer))}</code> · {finalityWord(block.finalized)}{Number.isFinite(block.timestampMs) && block.timestampMs > 0 ? <> · <time dateTime={new Date(block.timestampMs).toISOString()} title={calendarTooltip(block.timestampMs, calendar, "time")}>{formatCalendarTime(block.timestampMs, calendar)}</time></> : null}</span>
         </li>)}
       </ul>
     </>}
