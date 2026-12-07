@@ -21,12 +21,22 @@ export const signDraft = (draft: number) => shared.signDraft(walletPlatform, dra
 export const submitSigned = (signed: number) => shared.submitSigned(walletPlatform, signed);
 export const releaseSigned = (signed: number) => shared.releaseSigned(walletPlatform, signed);
 
-/** Reads once where transaction `id` of `address` stands: not found, in a block, or final. */
+const HISTORY_PAGE_SIZE = 25;
+const MAX_HISTORY_PAGES = 4;
+
+/** Reads where transaction `id` of `address` stands across up to 4 recent history pages (100 entries): not found, in a block, or final. */
 export async function transactionState(reader: Pick<HeartwoodReader, "history">, address: string, id: string): Promise<TxState> {
-  const page = await reader.history(address, 0, 25);
-  const found = page.entries.find(entry => entry.id === id);
-  if (!found) return { kind: "waiting" };
-  if (found.finalized === true) return { kind: "final", height: found.height };
-  if (found.finalized === false) return { kind: "included", height: found.height };
-  return { kind: "no-finality", height: found.height };
+  let offset: number | null = 0;
+  for (let pageIndex = 0; pageIndex < MAX_HISTORY_PAGES && offset !== null; pageIndex += 1) {
+    const page = await reader.history(address, offset, HISTORY_PAGE_SIZE);
+    const found = page.entries.find(entry => entry.id === id);
+    if (found) {
+      if (found.finalized === true) return { kind: "final", height: found.height };
+      if (found.finalized === false) return { kind: "included", height: found.height };
+      return { kind: "no-finality", height: found.height };
+    }
+    if (page.nextOffset === null || page.nextOffset <= offset || page.entries.length === 0) break;
+    offset = page.nextOffset;
+  }
+  return { kind: "waiting" };
 }

@@ -6,9 +6,9 @@ A non-custodial, post-quantum desktop wallet for the IceRoot network, built with
 
 All key generation, **ML-DSA-65** signing, and **XChaCha20-Poly1305 / Argon2id** keystore encryption run natively in Rust (`vendor/iceroot-sdk`). Recovery phrases and private keys never leave native memory unencrypted, and the app sends no telemetry and runs no automatic background updater.
 
-[Downloads](https://iceroot.com/downloads) · [Verify Download](https://iceroot.com/verify-download) · [Wallet Guide](https://docs.iceroot.com/wallets/desktop/) · [Compare Wallets](https://docs.iceroot.com/getting-started/choose-wallet/) · [Support](https://iceroot.com/support)
+[Downloads](https://iceroot.com/downloads) · [Verify Download](https://iceroot.com/verify-download) · [Wallet Guide](https://docs.iceroot.com/wallets/desktop/) · [Compare Wallets](https://docs.iceroot.com/getting-started/choose-wallet/) · [Support](https://iceroot.com/support) · [Telegram](https://t.me/monolabs_org)
 
-> **Network status:** Heartwood Core (the production Rust node) is in active development. The wallet connects to the public IceRoot Devnet (`https://api-devnet.iceroot.com`) or a custom node endpoint. Testnet and Mainnet presets activate as those networks launch. Devnet tokens have no value.
+> **Network status:** Heartwood Core runs the live public IceRoot Devnet (`https://api-devnet.iceroot.com`), and the GPG-signed [`v0.1.0-testnet.1`](https://github.com/iceroot-network/heartwood-core/releases/tag/v0.1.0-testnet.1) release and bootstrap nodes (`https://api-testnet.iceroot.com`) are live at height 1 ahead of Public Testnet block production on **Friday, 11 December 2026 at 18:00 UTC**. The wallet connects to Devnet or any custom node endpoint; Mainnet is not live yet. Test and devnet tokens have no value.
 
 ---
 
@@ -65,7 +65,7 @@ sha256sum --check --ignore-missing SHA256SUMS
 - **Native session key isolation & auto-lock:** Keys live in native memory only for the active session and are wiped on lock, profile switch, window close, wallet deletion, or inactivity timeout (configurable to 1, 5, 15, or 30 minutes; 5 minutes by default). Re-displaying a recovery phrase requires the wallet password every time, masks words until revealed, disables copy/drag/print/save shortcuts while visible, and clears immediately on blur or lock.
 - **Clear-signing transfer review:** Before any ROOT transfer is signed, the native plugin renders a human-readable review directly from the unsigned transaction bytes ("This is exactly what you sign") showing operation, transaction ID, sender, recipient(s), amounts, fee and network fee floor, nonce, memo, and network.
 - **Pinned network identity:** On first contact, each profile pins the connected chain's `chain_id` and `genesis_hash`. A node returning a different `chain_id` is refused, and a changed `genesis_hash` requires explicit confirmation in a native OS dialog (`rfd`) that the webview cannot spoof or dismiss silently.
-- **Multi-profile & wallet management:** Separate local profiles, phrase wallets (create 24-word phrase, import 18/21/24-word phrase, or restore keystore), watch-only tracked addresses, contacts, paged activity history, validator directory, configurable transfer alerts, dark/light themes, and privacy mode.
+- **Multi-profile & wallet management:** Separate local profiles, phrase wallets (create 24-word phrase, import 18/21/24-word phrase, or restore keystore), watch-only tracked addresses, contacts, paged activity history, validator directory, configurable transfer alerts, dark/light themes, classic Cotsworth `ISO | IFC` calendar toggle in Settings, and privacy mode.
 - **Hardened Tauri 2 boundary:**
   - Strict CSP (`script-src 'self'`, no `eval`, no WebAssembly compilation) and restrictive `Permissions-Policy` header denying unused browser/device capabilities.
   - No Tauri HTTP or opener plugins; node API calls leave strictly through the Rust `node_request` command (no proxy, no redirects, bounded 8 MiB responses, restricted to saved profile endpoints or read-only network probes).
@@ -149,7 +149,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 ## Documentation, Support & Community
 
 - **Desktop Wallet Guide:** [docs.iceroot.com/wallets/desktop](https://docs.iceroot.com/wallets/desktop/)
-- **Support:** [iceroot.com/support](https://iceroot.com/support)
+- **Community:** [Telegram](https://t.me/monolabs_org) · [Support](https://iceroot.com/support)
 - **Security Policy & Vulnerability Reporting:** [SECURITY.md](SECURITY.md) · [iceroot.com/security-policy](https://iceroot.com/security-policy) · `legal@mono-labs.org`
 - **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
 

@@ -135,3 +135,20 @@ test("a sent transaction's state comes from the sender's history: not found, in 
   expect(stateText({ kind: "no-finality", height: 12 })).toMatch(/no finality/);
   expect([{ kind: "waiting" }, { kind: "included", height: 1 }, { kind: "final", height: 1 }, { kind: "no-finality", height: 1 }].map(state => isSettled(state as never))).toEqual([false, false, true, true]);
 });
+
+test("transactionState pages up to 4 history pages (100 entries) when a transaction is past the first 25", async () => {
+  const id = "ab".repeat(32);
+  const filler = (prefix: string) => Array.from({ length: 25 }, (_, i) => ({ id: `${prefix}${String(i).padStart(2, "0")}`.padEnd(64, "0"), height: 100 - i, finalized: true }));
+  const history = vi.fn(async (_address: string, offset: number) => {
+    if (offset === 0) return { entries: filler("aa"), total: 120, nextOffset: 25 };
+    if (offset === 25) return { entries: filler("bb"), total: 120, nextOffset: 50 };
+    if (offset === 50) return { entries: [{ id, height: 42, finalized: true }], total: 120, nextOffset: 75 };
+    return { entries: [], total: 120, nextOffset: null };
+  });
+  expect(await transactionState({ history } as never, OWN, id)).toEqual({ kind: "final", height: 42 });
+  expect(history).toHaveBeenCalledTimes(3);
+
+  const bounded = vi.fn(async (_address: string, offset: number) => ({ entries: filler("cc"), total: 200, nextOffset: offset + 25 }));
+  expect(await transactionState({ history: bounded } as never, OWN, id)).toEqual({ kind: "waiting" });
+  expect(bounded).toHaveBeenCalledTimes(4);
+});
