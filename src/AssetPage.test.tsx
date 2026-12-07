@@ -17,6 +17,7 @@ test("the asset page displays the exact balance and reviews a multi-recipient tr
   expect(await screen.findByText("12.05")).toBeTruthy();
   expect(screen.getByText("ROOT balance panel")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Send GOLD" }));
+  expect(screen.getByText("Fee is paid in ROOT.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Add recipient" }));
   fireEvent.change(screen.getByLabelText("Recipient 1 address"), { target: { value: FUNDED_ADDRESS } });
   fireEvent.change(screen.getByLabelText("Amount in GOLD for recipient 1"), { target: { value: "0.05" } });
@@ -29,7 +30,10 @@ test("the asset page displays the exact balance and reviews a multi-recipient tr
   expect(review.getByText("0.05 GOLD · 5 base units")).toBeTruthy();
   expect(review.getByText("1.1 GOLD · 110 base units")).toBeTruthy();
   expect(review.getByText("Fee").nextElementSibling?.textContent).toBe("0.000000000000001 ROOT");
+  expect(review.getByText("Total ROOT leaving the account").nextElementSibling?.textContent).toBe("0.000000000000001 ROOT");
   expect(command).toHaveBeenCalledWith("id_draft_asset_transfer", { link: 3, key: 2, asset: asset.id, outputs: JSON.stringify(outputs), memo: null });
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  expect(await screen.findByText("1.15 GOLD sent. Network fee: 0.000000000000001 ROOT.")).toBeTruthy();
 });
 
 test("a tracked wallet can read concealed balances but cannot send", async () => {

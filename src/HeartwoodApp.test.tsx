@@ -79,8 +79,8 @@ test("a network that enforces finality shows its finalized height", async () => 
 test("a wallet with a phrase is offered Send and Receive on a network of the current API, and no page of the removed classical signing", async () => {
   const held = [{ id: "w1", name: "Funded", kind: "phrase", address: FUNDED_ADDRESS, createdAt: "2026-01-01", index: 0 }];
   await open({}, state(held as never));
-  expect(screen.getByRole("button", { name: /^Send/ })).toBeTruthy();
-  expect(screen.getByRole("button", { name: /^Receive/ })).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: /^Send/ }).length).toBeGreaterThanOrEqual(2);
+  expect(screen.getAllByRole("button", { name: /^Receive/ }).length).toBeGreaterThanOrEqual(2);
   for (const name of ["Voting", "Registration", "Resignation", "Accounts", "Account link"]) expect(screen.queryByRole("button", { name: new RegExp(`^${name}$`) }), name).toBeNull();
 });
 
