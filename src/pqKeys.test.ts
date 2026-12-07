@@ -374,3 +374,26 @@ test("the plugin's refusals are fixed sentences, and an error that is not the pl
   expect(pqErrorText(plain, "fallback")).toBe("The wallet could not do that.");
   expect(pqErrorText("not an error", "fallback")).toBe("fallback");
 });
+
+test("newPhrase waits for lockSettled and retries once on a concurrent KeyReleased", async () => {
+  const original = native.invoke.getMockImplementation()!;
+  let release = () => {};
+  const lockGate = new Promise<void>(resolve => { release = resolve; });
+  let wordsFailedOnce = false;
+  native.invoke.mockImplementation(async (name: string, args?: unknown) => {
+    if (name === "plugin:iceroot|wallet_lock") { await lockGate; return original(name, args); }
+    if (name === "plugin:iceroot|wallet_phrase_words" && !wordsFailedOnce) {
+      wordsFailedOnce = true;
+      throw { code: "KeyReleased", message: "wiped", details: {} };
+    }
+    return original(name, args);
+  });
+  lockAll();
+  const pending = newPhrase();
+  await Promise.resolve();
+  expect(named("wallet_phrase_new")).toHaveLength(0);
+  release();
+  const result = await pending;
+  expect(result.words.split(" ")).toHaveLength(24);
+  expect(named("wallet_phrase_new")).toHaveLength(2);
+});

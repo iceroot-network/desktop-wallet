@@ -3,7 +3,8 @@ import type { CalendarMode } from "./calendar";
 import type { Network, TxRecord, ValidatorInfo } from "./chainTypes";
 import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
-import { accountDetails, heartwoodOf, recordFinality } from "./heartwoodNetwork";
+import { accountDetails, heartwoodOf, recordAsset, recordFinality } from "./heartwoodNetwork";
+import { exactAmount } from "./shared/wallet-ops/pqOperations";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { QrCode } from "./QrCode";
 import { TEST_ROOT_URL, isTestNetwork } from "./testRoot";
@@ -192,7 +193,8 @@ export function shortAddress(address: string): string {
  */
 function summaryOf(record: TxRecord, own: string | undefined, net: Network, concealed: boolean): { key: string; element: ReactNode }[] {
   const parts: { key: string; element: ReactNode }[] = [];
-  const amount = (units: bigint) => <strong className="tx-amount">{concealed ? hidden : formatAmount(net, units)}</strong>;
+  const customAsset = recordAsset(record);
+  const amount = (units: bigint) => <strong className="tx-amount">{concealed ? hidden : customAsset ? `${exactAmount(units, customAsset.decimals)} ${safeText(customAsset.symbol)}` : formatAmount(net, units)}</strong>;
   const { details } = record;
   if (details.kind === "burn") parts.push({ key: "amount", element: amount(BigInt(details.amount)) });
   if (details.kind !== "transfer" || details.recipients.length === 0) return parts;

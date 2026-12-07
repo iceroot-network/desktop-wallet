@@ -651,3 +651,23 @@ test("says when the two passwords do not match", async () => {
   expect(screen.queryByText("The passwords do not match.")).toBeNull();
   expect(createButton().disabled).toBe(false);
 });
+
+test("if phrase preparation fails with KeyReleased, Backup shows a clear retry action instead of asking for a password", async () => {
+  const pq = await import("./pqKeys");
+  const spy = vi.spyOn(pq, "newPhrase")
+    .mockRejectedValueOnce(new pq.PqError("KeyReleased", "The wallet is locked. Enter its password again."))
+    .mockRejectedValueOnce(new pq.PqError("KeyReleased", "The wallet is locked. Enter its password again."));
+  try {
+    render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("Could not prepare a new recovery phrase. Try again.");
+    expect(alert.textContent).not.toContain("Enter its password again");
+    spy.mockRestore();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    const words = await backupWords();
+    expect(words).toHaveLength(24);
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    spy.mockRestore();
+  }
+});

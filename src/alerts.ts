@@ -26,6 +26,7 @@ import { InvalidAmount } from "./iceRootErrors";
 import { newestOnly } from "./lifecycle";
 import { errorText } from "./network";
 import type { AlertRule, Contact, WalletReference } from "./storage";
+import { recordAsset } from "./heartwoodNetwork";
 import { formatAmount, safeText, type WalletData } from "./walletData";
 
 export type Alert = {
@@ -73,6 +74,7 @@ export function alertTargets(wallets: readonly WalletReference[]): AlertTarget[]
  */
 export function transferAlert(record: TxRecord, target: AlertTarget): Alert | null {
   if (record.details.kind !== "transfer" || record.block === undefined) return null;
+  if (recordAsset(record) !== null) return null;
   const { recipients } = record.details;
   const outgoing = record.sender === target.address;
   const paid = recipients.filter(payment => payment.address === target.address);

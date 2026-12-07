@@ -728,3 +728,6 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent-border); 
    about #1f6a47, 5.2:1 on the canvas and 5.0:1 on a hovered surface. A token of the shared design system, set here
    until the canonical system carries it (designContrast.test.ts keeps every pair above 4.5:1). */
 [data-theme="light"] { --ir-color-success: #1f6a47; }
+
+.update-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; margin-bottom: 16px; border-radius: 12px; border: 1px solid var(--accent-border); background: var(--surface-high); font-size: 13px; }
+.update-banner-actions { display: flex; align-items: center; gap: 8px; }

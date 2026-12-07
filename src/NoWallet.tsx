@@ -111,5 +111,6 @@ export const activityCopy: NoWalletCopy = {
 
 export const overviewCopy: NoWalletCopy = {
   heading: "You haven't added a wallet yet",
-  body: "Create a new wallet or import one you already have with its recovery phrase. Your balance and recent activity will appear here.",
+  body: "Explore Validators, Network, and Settings from the sidebar anytime, or create, import, or track a wallet here when you're ready.",
+  track: { heading: "Track a wallet", body: "Follow any wallet on the IceRoot network without importing it. Enter its address on the next step to see its balance and activity.", note: trackingNote },
 };
