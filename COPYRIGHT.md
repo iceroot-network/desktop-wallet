@@ -14,7 +14,8 @@ legal@mono-labs.org
 texts are in [LICENSES/](LICENSES/). In short:
 
 - **Source code:** Apache-2.0, as stated in [README.md](README.md) and in
-  REUSE.toml.
+  REUSE.toml, except the five files in `src/` that draw the roots artwork and the
+  icy landscape in code. Those are all rights reserved, like the image files.
 - **Brand assets:** all rights reserved. This means the logos, wordmarks, app
   icons, banners, store art, avatars, roots artwork and the screenshots that
   show the logo. See `LICENSES/LicenseRef-MonoLabs-AllRightsReserved.txt` and
