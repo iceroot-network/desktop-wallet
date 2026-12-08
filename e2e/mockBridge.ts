@@ -33,9 +33,11 @@ export async function bridgeKeystores(page: Page): Promise<string[]> {
   return await page.evaluate(() => Object.entries(window.localStorage).filter(([name]) => name.startsWith("bridge-keystore/")).map(([, value]) => value));
 }
 
-/** Everything the page itself keeps in its browser storage (the mock's keystore entries left out), as one text. */
+/** Everything the page itself keeps in its browser storage (the mock's keystore and vault files left out), as one text. */
 export async function bridgePageStorage(page: Page): Promise<string> {
-  return await page.evaluate(() => JSON.stringify([window.localStorage, window.sessionStorage].map(area => Object.entries(area).filter(([name]) => !name.startsWith("bridge-keystore/")))));
+  return await page.evaluate(() => JSON.stringify([window.localStorage, window.sessionStorage].map(area =>
+    Object.entries(area).filter(([name]) => !name.startsWith("bridge-keystore/") && !name.startsWith("bridge-vault/"))
+  )));
 }
 
 /** The transactions the page asked the mock to send (none left the machine). */
@@ -86,14 +88,349 @@ function source(options: { address: string }) {
     return { key: handle, address: options.address, publicKey };
   };
   const stateKey = "bridge-app-state";
+  const indexKey = "bridge-profile-index";
+  type MockNetwork = { mode: string; label?: string; relay: string; indexer?: string; chainId?: string; nethash?: string; networkName?: string };
+  type MockWallet = { id: string; name: string; kind: string; address: string; index?: number };
+  type MockProfile = {
+    id: string;
+    name: string;
+    avatarId?: string | null;
+    backgroundId?: string | null;
+    backgroundMotion?: boolean;
+    createdAt: string;
+    network: MockNetwork;
+    wallets: MockWallet[];
+  };
+  type MockSummary = {
+    id: string;
+    name: string;
+    avatarId: string | null;
+    backgroundId: string;
+    backgroundMotion: boolean;
+    createdAt: string;
+    networkLabel: string;
+    requiresMigration: boolean;
+  };
+  type MockIndex = { version: 3; theme: "light" | "dark"; profiles: MockSummary[] };
+  type MockVaultRecord = { profile: MockProfile; password: string; legacyPasswordWalletIds: string[] };
+
+  let unlockedVault: { profileId: string; password: string; profile: MockProfile; legacyPasswordWalletIds: string[] } | null = null;
+
+  const networkLabelFor = (network: MockNetwork): string => {
+    if (network.mode === "mainnet") return "Mainnet";
+    if (network.mode === "testnet") return "Testnet";
+    if (network.mode === "devnet") return "Devnet";
+    return network.networkName?.trim() || network.label?.trim() || "Custom";
+  };
+  const summaryFor = (profile: MockProfile, requiresMigration: boolean): MockSummary => ({
+    id: profile.id,
+    name: profile.name,
+    avatarId: profile.avatarId ?? null,
+    backgroundId: profile.backgroundId ?? "roots",
+    backgroundMotion: profile.backgroundMotion === true,
+    createdAt: profile.createdAt,
+    networkLabel: networkLabelFor(profile.network),
+    requiresMigration,
+  });
+  const readIndex = (): MockIndex => {
+    const saved = store.getItem(indexKey);
+    if (saved) return JSON.parse(saved) as MockIndex;
+    const legacy = store.getItem(stateKey);
+    if (legacy) {
+      const parsed = JSON.parse(legacy) as { theme?: "light" | "dark"; userProfiles?: MockProfile[] };
+      return {
+        version: 3,
+        theme: parsed.theme === "light" ? "light" : "dark",
+        profiles: (parsed.userProfiles ?? []).map(profile => summaryFor(profile, true)),
+      };
+    }
+    return { version: 3, theme: "dark", profiles: [] };
+  };
+  const writeIndex = (index: MockIndex) => { store.setItem(indexKey, JSON.stringify(index)); };
+  const readVault = (profileId: string): MockVaultRecord | null => {
+    const raw = store.getItem(`bridge-vault/${profileId}`);
+    return raw ? JSON.parse(text(unb64(raw))) as MockVaultRecord : null;
+  };
+  const writeVault = (profileId: string, record: MockVaultRecord) => {
+    store.setItem(`bridge-vault/${profileId}`, b64(utf8(JSON.stringify(record))));
+  };
+  const removeProfileKeystores = (profileId: string) => {
+    const prefix = `bridge-keystore/${profileId}/`;
+    for (const key of Object.keys(store)) if (key.startsWith(prefix)) store.removeItem(key);
+  };
+  const readLegacyProfiles = (): MockProfile[] => {
+    const legacy = store.getItem(stateKey);
+    if (!legacy) return [];
+    return (JSON.parse(legacy) as { userProfiles?: MockProfile[] }).userProfiles ?? [];
+  };
+  const writeLegacyProfiles = (profiles: MockProfile[]) => {
+    const legacy = store.getItem(stateKey);
+    const parsed = legacy ? JSON.parse(legacy) as { version?: number; theme?: string } : { version: 2, theme: "dark" };
+    store.setItem(stateKey, JSON.stringify({ ...parsed, userProfiles: profiles }));
+  };
+
   const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     load_app_state: () => { const saved = store.getItem(stateKey); return saved ? JSON.parse(saved) : { version: 2, theme: "dark", userProfiles: [] }; },
     save_app_state: args => { store.setItem(stateKey, JSON.stringify(args.state)); return null; },
+    load_profile_index: () => readIndex(),
+    save_app_theme: args => {
+      const theme = args.theme === "light" ? "light" : "dark";
+      const index = readIndex();
+      index.theme = theme;
+      writeIndex(index);
+      return theme;
+    },
+    profile_create: args => {
+      const profile = args.profile as MockProfile;
+      const password = text(args.password as number[]);
+      if ([...password].length < 12) return fail("InvalidPassword");
+      const index = readIndex();
+      if (index.profiles.some(entry => entry.id === profile.id)) return fail("ProfileExists");
+      const record: MockVaultRecord = { profile, password, legacyPasswordWalletIds: [] };
+      writeVault(profile.id, record);
+      index.profiles.push(summaryFor(profile, false));
+      writeIndex(index);
+      unlockedVault = { profileId: profile.id, password, profile, legacyPasswordWalletIds: [] };
+      return { profile, legacyPasswordWalletIds: [] };
+    },
+    profile_unlock: args => {
+      const profileId = String(args.profileId);
+      const password = text(args.password as number[]);
+      const record = readVault(profileId);
+      if (!record) return readLegacyProfiles().some(p => p.id === profileId) ? fail("LegacyProfile") : fail("ProfileNotFound");
+      if (record.password !== password) return fail("WrongPassword");
+      unlockedVault = { profileId, password, profile: record.profile, legacyPasswordWalletIds: [...record.legacyPasswordWalletIds] };
+      return { profile: record.profile, legacyPasswordWalletIds: [...record.legacyPasswordWalletIds] };
+    },
+    profile_lock: () => {
+      unlockedVault = null;
+      keys.clear();
+      drafts.clear();
+      signed.clear();
+      pending.clear();
+      return null;
+    },
+    profile_save: args => {
+      const profile = args.profile as MockProfile;
+      if (!unlockedVault || unlockedVault.profileId !== profile.id) return fail("VaultLocked");
+      const validIds = new Set(profile.wallets.map(wallet => wallet.id));
+      const legacyIds = unlockedVault.legacyPasswordWalletIds.filter(id => validIds.has(id));
+      unlockedVault = { ...unlockedVault, profile, legacyPasswordWalletIds: legacyIds };
+      writeVault(profile.id, { profile, password: unlockedVault.password, legacyPasswordWalletIds: legacyIds });
+      const index = readIndex();
+      index.profiles = index.profiles.map(entry => entry.id === profile.id ? summaryFor(profile, false) : entry);
+      writeIndex(index);
+      return { profile, legacyPasswordWalletIds: legacyIds };
+    },
+    profile_verify_password: args => {
+      const profileId = String(args.profileId);
+      const password = text(args.password as number[]);
+      const record = readVault(profileId);
+      if (!record) return fail("ProfileNotFound");
+      if (record.password !== password) return fail("WrongPassword");
+      return null;
+    },
+    profile_change_password: args => {
+      const profileId = String(args.profileId);
+      const oldPassword = text(args.oldPassword as number[]);
+      const newPassword = text(args.newPassword as number[]);
+      if ([...newPassword].length < 12) return fail("InvalidPassword");
+      if (!unlockedVault || unlockedVault.profileId !== profileId) return fail("VaultLocked");
+      const record = readVault(profileId);
+      if (!record) return fail("ProfileNotFound");
+      if (record.password !== oldPassword) return fail("WrongPassword");
+      const prefix = `bridge-keystore/${profileId}/`;
+      for (const key of Object.keys(store)) {
+        if (!key.startsWith(prefix)) continue;
+        const parsed = readKeystore(store.getItem(key)!);
+        if (parsed.password === oldPassword) store.setItem(key, keystoreText(parsed.phrase, newPassword));
+      }
+      record.password = newPassword;
+      writeVault(profileId, record);
+      unlockedVault.password = newPassword;
+      return null;
+    },
+    profile_rename_locked: args => {
+      const profileId = String(args.profileId);
+      const newName = String(args.newName).trim();
+      const password = text(args.password as number[]);
+      const record = readVault(profileId);
+      if (!record) return fail("ProfileNotFound");
+      if (record.password !== password) return fail("WrongPassword");
+      record.profile.name = newName;
+      writeVault(profileId, record);
+      if (unlockedVault?.profileId === profileId) unlockedVault.profile.name = newName;
+      const index = readIndex();
+      index.profiles = index.profiles.map(entry => entry.id === profileId ? { ...entry, name: newName } : entry);
+      writeIndex(index);
+      return index;
+    },
+    profile_remove: args => {
+      const profileId = String(args.profileId);
+      const record = readVault(profileId);
+      if (record) {
+        const forced = typeof args.forceConfirmName === "string" && args.forceConfirmName === record.profile.name;
+        if (!forced) {
+          if (!Array.isArray(args.password)) return fail("InvalidArgument");
+          if (record.password !== text(args.password as number[])) return fail("WrongPassword");
+        }
+        store.removeItem(`bridge-vault/${profileId}`);
+        removeProfileKeystores(profileId);
+      } else {
+        const legacy = readLegacyProfiles();
+        const found = legacy.find(profile => profile.id === profileId);
+        if (!found) return fail("ProfileNotFound");
+        if (args.forceConfirmName !== found.name) return fail("InvalidArgument");
+        writeLegacyProfiles(legacy.filter(profile => profile.id !== profileId));
+        removeProfileKeystores(profileId);
+      }
+      if (unlockedVault?.profileId === profileId) unlockedVault = null;
+      const index = readIndex();
+      index.profiles = index.profiles.filter(entry => entry.id !== profileId);
+      writeIndex(index);
+      return index;
+    },
+    profile_reset_all: args => {
+      if (args.confirmReset !== true) return fail("InvalidArgument");
+      if (typeof args.profileId === "string") {
+        const record = readVault(args.profileId);
+        if (record && (!Array.isArray(args.password) || record.password !== text(args.password as number[]))) return fail("WrongPassword");
+      }
+      for (const key of Object.keys(store)) {
+        if (key.startsWith("bridge-vault/") || key.startsWith("bridge-keystore/") || key === stateKey || key === indexKey) store.removeItem(key);
+      }
+      unlockedVault = null;
+      keys.clear();
+      drafts.clear();
+      signed.clear();
+      pending.clear();
+      return { version: 3, theme: "dark", profiles: [] };
+    },
+    vault_seal_new_wallet: args => {
+      const profileId = String(args.profileId);
+      const walletId = String(args.walletId);
+      if (!unlockedVault || unlockedVault.profileId !== profileId) return fail("VaultLocked");
+      const held = pending.get(Number(args.phrase));
+      if (!held) return fail("KeyReleased");
+      pending.delete(Number(args.phrase));
+      store.setItem(`bridge-keystore/${profileId}/${walletId}`, keystoreText(held.words, unlockedVault.password));
+      return { address: options.address, publicKey };
+    },
+    vault_seal_typed_wallet: args => {
+      const profileId = String(args.profileId);
+      const walletId = String(args.walletId);
+      if (!unlockedVault || unlockedVault.profileId !== profileId) return fail("VaultLocked");
+      store.setItem(`bridge-keystore/${profileId}/${walletId}`, keystoreText(text(args.phrase as number[]), unlockedVault.password));
+      return { address: options.address, publicKey };
+    },
+    vault_unlock_wallet: args => {
+      const profileId = String(args.profileId);
+      const walletId = String(args.walletId);
+      if (!unlockedVault || unlockedVault.profileId !== profileId) return fail("VaultLocked");
+      const raw = store.getItem(`bridge-keystore/${profileId}/${walletId}`);
+      if (!raw) return fail("KeystoreMissing");
+      const parsed = readKeystore(raw);
+      if (parsed.password !== unlockedVault.password) {
+        return unlockedVault.legacyPasswordWalletIds.includes(walletId) ? fail("LegacyWalletPasswordRequired") : fail("WrongPasswordOrCorrupt");
+      }
+      if (args.address !== options.address) return fail("WrongWallet");
+      return info(Number(args.index));
+    },
+    vault_unlock_legacy_wallet: args => {
+      const profileId = String(args.profileId);
+      const walletId = String(args.walletId);
+      if (!unlockedVault || unlockedVault.profileId !== profileId) return fail("VaultLocked");
+      const raw = store.getItem(`bridge-keystore/${profileId}/${walletId}`);
+      if (!raw) return fail("KeystoreMissing");
+      const parsed = readKeystore(raw);
+      if (parsed.password !== text(args.oldPassword as number[])) return fail("WrongPasswordOrCorrupt");
+      if (args.address !== options.address) return fail("WrongWallet");
+      store.setItem(`bridge-keystore/${profileId}/${walletId}`, keystoreText(parsed.phrase, unlockedVault.password));
+      unlockedVault.legacyPasswordWalletIds = unlockedVault.legacyPasswordWalletIds.filter(id => id !== walletId);
+      writeVault(profileId, { profile: unlockedVault.profile, password: unlockedVault.password, legacyPasswordWalletIds: unlockedVault.legacyPasswordWalletIds });
+      return info(Number(args.index));
+    },
+    vault_reveal_phrase: args => {
+      const profileId = String(args.profileId);
+      const walletId = String(args.walletId);
+      if (!unlockedVault || unlockedVault.profileId !== profileId) return fail("VaultLocked");
+      if (text(args.password as number[]) !== unlockedVault.password) return fail("WrongPassword");
+      const raw = store.getItem(`bridge-keystore/${profileId}/${walletId}`);
+      if (!raw) return fail("KeystoreMissing");
+      const parsed = readKeystore(raw);
+      const checkPassword = Array.isArray(args.legacyWalletPassword) ? text(args.legacyWalletPassword as number[]) : unlockedVault.password;
+      if (parsed.password !== checkPassword) {
+        return unlockedVault.legacyPasswordWalletIds.includes(walletId) && !Array.isArray(args.legacyWalletPassword)
+          ? fail("LegacyWalletPasswordRequired")
+          : fail("WrongPasswordOrCorrupt");
+      }
+      return args.address === options.address ? Array.from(utf8(parsed.phrase)) : fail("WrongWallet");
+    },
+    profile_legacy_info: args => {
+      const profileId = String(args.profileId);
+      const found = readLegacyProfiles().find(profile => profile.id === profileId);
+      if (!found) return fail("ProfileNotFound");
+      return {
+        id: found.id,
+        name: found.name,
+        avatarId: found.avatarId ?? null,
+        backgroundId: found.backgroundId ?? "roots",
+        backgroundMotion: found.backgroundMotion === true,
+        networkLabel: networkLabelFor(found.network),
+        wallets: found.wallets.filter(w => w.kind === "phrase").map(w => ({
+          id: w.id,
+          name: w.name,
+          address: w.address,
+          index: w.index ?? 0,
+          hasKeystore: store.getItem(`bridge-keystore/${profileId}/${w.id}`) !== null,
+        })),
+      };
+    },
+    profile_migrate_begin: args => {
+      const profileId = String(args.profileId);
+      const newPassword = text(args.newPassword as number[]);
+      if ([...newPassword].length < 12) return fail("InvalidPassword");
+      const legacy = readLegacyProfiles();
+      const found = legacy.find(profile => profile.id === profileId);
+      if (!found) return fail("ProfileNotFound");
+      const autoMatchedWalletIds: string[] = [];
+      const remainingLegacyWalletIds: string[] = [];
+      for (const wallet of found.wallets.filter(w => w.kind === "phrase")) {
+        const raw = store.getItem(`bridge-keystore/${profileId}/${wallet.id}`);
+        if (!raw) continue;
+        if (readKeystore(raw).password === newPassword) autoMatchedWalletIds.push(wallet.id);
+        else remainingLegacyWalletIds.push(wallet.id);
+      }
+      writeVault(profileId, { profile: found, password: newPassword, legacyPasswordWalletIds: remainingLegacyWalletIds });
+      writeLegacyProfiles(legacy.filter(profile => profile.id !== profileId));
+      const index = readIndex();
+      index.profiles = index.profiles.map(entry => entry.id === profileId ? summaryFor(found, false) : entry);
+      if (!index.profiles.some(entry => entry.id === profileId)) index.profiles.push(summaryFor(found, false));
+      writeIndex(index);
+      unlockedVault = { profileId, password: newPassword, profile: found, legacyPasswordWalletIds: remainingLegacyWalletIds };
+      return { profile: found, autoMatchedWalletIds, remainingLegacyWalletIds };
+    },
+    profile_migrate_wallet: args => {
+      const profileId = String(args.profileId);
+      const walletId = String(args.walletId);
+      if (!unlockedVault || unlockedVault.profileId !== profileId) return fail("VaultLocked");
+      const raw = store.getItem(`bridge-keystore/${profileId}/${walletId}`);
+      if (!raw) return fail("KeystoreMissing");
+      const parsed = readKeystore(raw);
+      if (parsed.password !== text(args.oldPassword as number[])) return fail("WrongPasswordOrCorrupt");
+      store.setItem(`bridge-keystore/${profileId}/${walletId}`, keystoreText(parsed.phrase, unlockedVault.password));
+      unlockedVault.legacyPasswordWalletIds = unlockedVault.legacyPasswordWalletIds.filter(id => id !== walletId);
+      writeVault(profileId, { profile: unlockedVault.profile, password: unlockedVault.password, legacyPasswordWalletIds: unlockedVault.legacyPasswordWalletIds });
+      return { remainingLegacyWalletIds: [...unlockedVault.legacyPasswordWalletIds] };
+    },
     save_keystore: args => { store.setItem(`bridge-keystore/${args.profileId}/${args.walletId}`, String(args.keystore)); return null; },
     load_keystore: args => store.getItem(`bridge-keystore/${args.profileId}/${args.walletId}`),
     remove_keystore: args => { store.removeItem(`bridge-keystore/${args.profileId}/${args.walletId}`); return null; },
-    remove_profile_keystores: () => null,
-    remove_all_keystores: () => null,
+    remove_profile_keystores: args => { removeProfileKeystores(String(args.profileId)); return null; },
+    remove_all_keystores: () => {
+      for (const key of Object.keys(store)) if (key.startsWith("bridge-keystore/")) store.removeItem(key);
+      return null;
+    },
     list_orphan_keystores: () => [],
     node_request: async args => {
       const request = args.request as { base: string; method: string; target: string; headers: [string, string][]; body: string | null };
@@ -146,10 +483,11 @@ function source(options: { address: string }) {
     // The native lock: every key, draft and signed transaction is gone before it answers.
     "plugin:iceroot|wallet_lock": () => { keys.clear(); drafts.clear(); signed.clear(); pending.clear(); return 1; },
     "plugin:iceroot|id_key_release": args => { keys.delete(Number(args.key)); return null; },
-    // The link takes the relay and the pin from the profile the app saved, by its id, as the real plugin does.
+    // The link takes the relay and the pin from the active unlocked profile vault (or legacy saved state), as the real plugin does.
     "plugin:iceroot|id_link_open": async args => {
-      const saved = JSON.parse(store.getItem(stateKey) ?? "{}") as { userProfiles?: { id: string; network: { relay: string; chainId?: string; nethash?: string } }[] };
-      const profile = saved.userProfiles?.find(item => item.id === String(args.profile));
+      const targetId = String(args.profile);
+      const profile = (unlockedVault && unlockedVault.profileId === targetId ? unlockedVault.profile : undefined)
+        ?? readLegacyProfiles().find(item => item.id === targetId);
       if (!profile) return fail("InvalidProfile");
       const configuration = await (await fetch(`${profile.network.relay}/network/configuration`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ network_identifier: { blockchain: "iceroot", network: "devnet" } }) })).json();
       const pinned = profile.network.chainId !== undefined && profile.network.nethash !== undefined;

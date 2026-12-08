@@ -55,11 +55,216 @@ mod wallet;
 pub trait ProfileSource: Send + Sync + 'static {
     /// The profile (JSON, as `profile_capabilities` takes it) saved under `id`, or none.
     fn profile(&self, data_dir: Option<&std::path::Path>, id: &str) -> Option<String>;
+
+    /// Called when a webview session ends (page load, destroyed window, or native [`lock_all`]).
+    /// Not called on `wallet_lock` so wallet-key-only resets keep the profile vault unlocked.
+    fn on_session_end(&self) {}
 }
 
-pub use crate::codec::Secret;
+pub use crate::codec::{Secret, SecretText};
 pub use crate::error::{Error, Result};
+pub use crate::id::KeyInfo;
 pub use crate::state::Iceroot;
+pub use iceroot_sdk::keystore::Error as KeystoreError;
+pub use iceroot_sdk::keystore::vault::{self as vault_crypto, VaultKey};
+pub use iceroot_sdk_bindings::id::wallet::Sealed;
+pub use zeroize::Zeroizing;
+
+async fn run_blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|error| Error::argument(format!("the call did not complete: {error}")))?
+}
+
+fn resolve_for_webview<R: Runtime>(
+    state: &Iceroot,
+    webview: &tauri::Webview<R>,
+    profile_id: &str,
+) -> Result<iceroot_sdk::Profile> {
+    let dir = webview.path().app_data_dir().ok();
+    state.resolve(dir.as_deref(), profile_id)
+}
+
+/// Validates a new password against the wallet policy (at least 12 characters, valid UTF-8,
+/// within the keystore byte cap). Host-only helper, not exposed as a Tauri command.
+pub fn validate_new_password(password: &Secret) -> Result<()> {
+    wallet::validate_new_password(password)
+}
+
+/// Seals a held recovery phrase under a native host-provided `password` for `profile_id`,
+/// spending the held phrase on success. Host-only helper, not exposed as a Tauri command.
+pub async fn seal_held_phrase<R: Runtime>(
+    webview: &tauri::Webview<R>,
+    profile_id: &str,
+    phrase: u64,
+    password: Zeroizing<Vec<u8>>,
+) -> Result<Sealed> {
+    let state = webview.state::<Iceroot>();
+    let page = state.page(webview.label(), webview.window().label());
+    let profile = resolve_for_webview(&state, webview, profile_id)?;
+    let mnemonic = state.copy_phrase(&page.label, phrase)?;
+    let sealed =
+        run_blocking(move || wallet::seal(&profile, &mnemonic, &Secret::from_zeroizing(password)))
+            .await?;
+    let delivered = state.deliver(&page, sealed)?;
+    state.drop_phrase(&page.label, phrase);
+    Ok(delivered)
+}
+
+/// Seals a holder-typed recovery phrase under a native host-provided `password` for `profile_id`.
+/// Host-only helper, not exposed as a Tauri command.
+pub async fn seal_typed_phrase<R: Runtime>(
+    webview: &tauri::Webview<R>,
+    profile_id: &str,
+    phrase: Secret,
+    password: Zeroizing<Vec<u8>>,
+) -> Result<Sealed> {
+    let state = webview.state::<Iceroot>();
+    let page = state.page(webview.label(), webview.window().label());
+    let profile = resolve_for_webview(&state, webview, profile_id)?;
+    let sealed = run_blocking(move || {
+        wallet::seal_typed(&profile, phrase, &Secret::from_zeroizing(password))
+    })
+    .await?;
+    state.deliver(&page, sealed)
+}
+
+/// Unlocks the signing key at `index` from `keystore` under a host-provided `password`, verifies
+/// it matches `address`, and holds it for `webview`. Host-only helper, not exposed as a command.
+pub async fn unlock_keystore_key<R: Runtime>(
+    webview: &tauri::Webview<R>,
+    profile_id: &str,
+    keystore: String,
+    password: Zeroizing<Vec<u8>>,
+    index: u32,
+    address: String,
+) -> Result<KeyInfo> {
+    let state = webview.state::<Iceroot>();
+    let page = state.page(webview.label(), webview.window().label());
+    let profile = resolve_for_webview(&state, webview, profile_id)?;
+    let for_key = profile.clone();
+    let key = run_blocking(move || {
+        wallet::derive(
+            &for_key,
+            &keystore,
+            Secret::from_zeroizing(password),
+            index,
+            &address,
+        )
+    })
+    .await?;
+    wallet::hold(&state, &page, key, &profile)
+}
+
+/// Reveals the recovery phrase of `keystore` under a host-provided `password` after verifying
+/// `index` and `address`, subject to session lock delivery checks. Host-only helper.
+pub async fn reveal_keystore_phrase<R: Runtime>(
+    webview: &tauri::Webview<R>,
+    profile_id: &str,
+    keystore: String,
+    password: Zeroizing<Vec<u8>>,
+    index: u32,
+    address: String,
+) -> Result<SecretText> {
+    let state = webview.state::<Iceroot>();
+    let page = state.page(webview.label(), webview.window().label());
+    let profile = resolve_for_webview(&state, webview, profile_id)?;
+    let words = run_blocking(move || {
+        wallet::reveal(
+            &profile,
+            &keystore,
+            Secret::from_zeroizing(password),
+            index,
+            &address,
+        )
+    })
+    .await?;
+    state.deliver(&page, words)
+}
+
+/// Re-seals `keystore` from `old_password` to `new_password` under the desktop policy (never
+/// weaker) and verifies the reopened keystore yields the same address. Host-only helper.
+pub async fn change_keystore_password<R: Runtime>(
+    webview: &tauri::Webview<R>,
+    profile_id: &str,
+    keystore: String,
+    old_password: Zeroizing<Vec<u8>>,
+    new_password: Zeroizing<Vec<u8>>,
+) -> Result<Sealed> {
+    let state = webview.state::<Iceroot>();
+    let profile = resolve_for_webview(&state, webview, profile_id)?;
+    run_blocking(move || {
+        wallet::change_password(
+            &profile,
+            &keystore,
+            Secret::from_zeroizing(old_password),
+            Secret::from_zeroizing(new_password),
+        )
+    })
+    .await
+}
+
+/// Synchronous host helper for re-sealing a keystore given a resolved profile JSON.
+pub fn change_keystore_password_for_profile(
+    profile_json: &str,
+    keystore: &str,
+    old_password: Zeroizing<Vec<u8>>,
+    new_password: Zeroizing<Vec<u8>>,
+) -> Result<Sealed> {
+    let profile = iceroot_sdk_bindings::profile::from_json(profile_json)?;
+    wallet::change_password(
+        &profile,
+        keystore,
+        Secret::from_zeroizing(old_password),
+        Secret::from_zeroizing(new_password),
+    )
+}
+
+/// Synchronous host helper for checking whether `password` opens `keystore` to `address` at
+/// `index`, dropping any derived key immediately without holding it.
+pub fn check_keystore_password_for_profile(
+    profile_json: &str,
+    keystore: &str,
+    password: Zeroizing<Vec<u8>>,
+    index: u32,
+    address: &str,
+) -> Result<bool> {
+    let profile = iceroot_sdk_bindings::profile::from_json(profile_json)?;
+    match wallet::derive(
+        &profile,
+        keystore,
+        Secret::from_zeroizing(password),
+        index,
+        address,
+    ) {
+        Ok(key) => {
+            drop(key);
+            Ok(true)
+        }
+        Err(error) if error.code() == "WrongPasswordOrCorrupt" => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Synchronous host helper for sealing a typed recovery phrase given a resolved profile JSON.
+pub fn seal_typed_for_profile(
+    profile_json: &str,
+    phrase: Secret,
+    password: Zeroizing<Vec<u8>>,
+) -> Result<Sealed> {
+    let profile = iceroot_sdk_bindings::profile::from_json(profile_json)?;
+    wallet::seal_typed(&profile, phrase, &Secret::from_zeroizing(password))
+}
+
+/// Locks wallet keys, drafts, signed transactions, and held phrases for `webview` without ending
+/// the profile vault session. Returns the new lock generation.
+pub fn lock_webview<R: Runtime>(webview: &tauri::Webview<R>) -> u64 {
+    webview
+        .try_state::<Iceroot>()
+        .map_or(0, |state| state.lock_wallets(webview.label()))
+}
 
 /// Locks every wallet of the application from native code: each key, draft, signed transaction and
 /// held phrase of every webview is wiped before this returns, and the lock generation of each

@@ -91,11 +91,49 @@ export type AppState = {
   userProfiles: UserProfile[];
 };
 
+/** Non-sensitive profile entry displayed on the locked profile chooser. */
+export type ProfileSummary = {
+  id: string;
+  name: string;
+  avatarId?: string | null;
+  backgroundId?: string | null;
+  backgroundMotion?: boolean;
+  createdAt: string;
+  networkLabel: string;
+  requiresMigration: boolean;
+};
+
+/** Public profile index (v3) stored unencrypted in app-state.json. */
+export type ProfileIndex = {
+  version: 3;
+  theme: "light" | "dark";
+  profiles: ProfileSummary[];
+};
+
+/** Full profile payload returned after unlocking or creating a profile vault. */
+export type UnlockedProfileData = {
+  profile: UserProfile;
+  legacyPasswordWalletIds: string[];
+};
+
 export const emptyState: AppState = {
   version: 2,
   theme: "dark",
   userProfiles: []
 };
+
+export const emptyProfileIndex: ProfileIndex = {
+  version: 3,
+  theme: "dark",
+  profiles: []
+};
+
+/** Non-sensitive network label shown on locked profile tiles (never exposes private custom URLs). */
+export function networkDisplayLabel(network: NetworkSetting): string {
+  if (network.kind === "testnet") return "Testnet";
+  if (network.relay === "https://api-devnet.iceroot.com/api") return "Devnet";
+  return "Custom network";
+}
 
 const storageKey = "iceroot.wallet.preview.state.v1";
 
@@ -229,7 +267,7 @@ function validNetwork(value: unknown): boolean {
   return exactKeys(value, ["kind", "relay", ...indexer, ...pinned]) && validNodeBase(value.relay) && (value.indexer === undefined || validNodeBase(value.indexer)) && pinOk;
 }
 
-function parseUserProfile(raw: unknown): UserProfile {
+export function parseUserProfile(raw: unknown): UserProfile {
   const keys = ["id", "name", "createdAt", "network", "currency", "hideBalances", "selectedWalletId", "wallets", "contacts"];
   const optionalKeys = ["avatarId", "backgroundId", "backgroundMotion"];
   if (!isRecord(raw) || !exactKeys(raw, [...keys, ...optionalKeys.filter(key => Object.hasOwn(raw, key))]) || !validId(raw.id) || !validText(raw.name, 80) || !validText(raw.createdAt, 64) || !validNetwork(raw.network) || (raw.currency !== "USD" && raw.currency !== "EUR") || typeof raw.hideBalances !== "boolean" || (Object.hasOwn(raw, "avatarId") && raw.avatarId !== null && !validAvatarId(raw.avatarId)) || (Object.hasOwn(raw, "backgroundId") && raw.backgroundId !== null && !validBackgroundId(raw.backgroundId)) || (Object.hasOwn(raw, "backgroundMotion") && typeof raw.backgroundMotion !== "boolean")) {
@@ -251,6 +289,48 @@ function parseUserProfile(raw: unknown): UserProfile {
     selectedWalletId: raw.selectedWalletId,
     wallets,
     contacts
+  };
+}
+
+function parseProfileSummary(raw: unknown): ProfileSummary {
+  const keys = ["id", "name", "createdAt", "networkLabel", "requiresMigration"];
+  const optionalKeys = ["avatarId", "backgroundId", "backgroundMotion"];
+  if (!isRecord(raw) || !exactKeys(raw, [...keys, ...optionalKeys.filter(key => Object.hasOwn(raw, key))]) || !validId(raw.id) || !validText(raw.name, 80) || !validText(raw.createdAt, 64) || !validText(raw.networkLabel, 40) || typeof raw.requiresMigration !== "boolean" || (Object.hasOwn(raw, "avatarId") && raw.avatarId !== null && !validAvatarId(raw.avatarId)) || (Object.hasOwn(raw, "backgroundId") && raw.backgroundId !== null && !validBackgroundId(raw.backgroundId)) || (Object.hasOwn(raw, "backgroundMotion") && typeof raw.backgroundMotion !== "boolean")) {
+    invalid("Invalid profile summary. Existing data was not changed.");
+  }
+  return {
+    id: raw.id,
+    name: raw.name,
+    avatarId: typeof raw.avatarId === "string" ? raw.avatarId : null,
+    backgroundId: Object.hasOwn(raw, "backgroundId") ? (typeof raw.backgroundId === "string" ? raw.backgroundId : null) : "roots",
+    backgroundMotion: raw.backgroundMotion === true,
+    createdAt: raw.createdAt,
+    networkLabel: raw.networkLabel,
+    requiresMigration: raw.requiresMigration
+  };
+}
+
+export function parseProfileIndex(raw: unknown): ProfileIndex {
+  if (!isRecord(raw) || !exactKeys(raw, ["version", "theme", "profiles"]) || raw.version !== 3 || (raw.theme !== "light" && raw.theme !== "dark") || !Array.isArray(raw.profiles) || raw.profiles.length > 100) {
+    invalid();
+  }
+  const ids = new Set<string>();
+  const profiles = raw.profiles.map(value => {
+    const summary = parseProfileSummary(value);
+    if (ids.has(summary.id)) invalid("Duplicate user profile ID. Existing data was not changed.");
+    ids.add(summary.id);
+    return summary;
+  });
+  return { version: 3, theme: raw.theme, profiles };
+}
+
+export function parseUnlockedProfile(raw: unknown): UnlockedProfileData {
+  if (!isRecord(raw) || !exactKeys(raw, ["profile", "legacyPasswordWalletIds"]) || !Array.isArray(raw.legacyPasswordWalletIds) || !raw.legacyPasswordWalletIds.every(validId)) {
+    invalid("Invalid unlocked profile data.");
+  }
+  return {
+    profile: parseUserProfile(raw.profile),
+    legacyPasswordWalletIds: [...raw.legacyPasswordWalletIds]
   };
 }
 

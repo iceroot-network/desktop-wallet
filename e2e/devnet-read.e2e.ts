@@ -3,7 +3,8 @@
 // chain id is refused; the banners show. Needs E2E_RELAY and a funded address (see
 // scripts/e2e-devnet.sh). Sending is covered by devnet-send.e2e.ts (a mock native side) and src-tauri/tests/native_flow.rs.
 import { expect, test } from "@playwright/test";
-import { ALIAS_HOST, ask, checkNode, devnetFromEnv, expectsUnencryptedNote, finishProfileAndTrack, formatRoot, openPage, serveNode, skipWalletWelcome, startProfile } from "./devnet";
+import { ALIAS_HOST, ask, checkNode, completeProfilePassword, devnetFromEnv, expectsUnencryptedNote, finishProfileAndTrack, formatRoot, openPage, serveNode, startProfile, unlockProfile } from "./devnet";
+import { installBridge } from "./mockBridge";
 
 const net = devnetFromEnv();
 
@@ -98,21 +99,21 @@ test("a followed funded account shows balance, history, newest blocks and valida
 test("a node that now answers for another chain id is refused, with a plain sentence", async ({ page }) => {
   const config = await (await page.request.post(`http://${net.relay}/api/network/configuration`, { data: { network_identifier: { blockchain: "iceroot", network: "devnet" } } })).json();
   const chain = Number(config.chain_id);
-  // First connection: the chain id and genesis hash are pinned in the profile.
+  // First connection: the chain id and genesis hash are pinned in the encrypted profile vault.
+  await installBridge(page, { address: net.address });
   const first = await serveNode(page, net);
   await startProfile(page);
   await checkNode(page, net.relay, net.indexer);
-  await page.getByRole("button", { name: "Review" }).click();
-  await page.getByRole("button", { name: /^Create profile/ }).click();
-  await skipWalletWelcome(page);
+  await completeProfilePassword(page);
   await expect(page.getByText("Development network. Its tokens have no value.").first()).toBeVisible();
   expect(first.length).toBeGreaterThan(0);
 
-  // Later: the same address answers for another chain id. A fresh page, so the old routes are gone.
+  // Later: the same address answers for another chain id. A fresh page, so the old routes are gone and the profile is locked.
   const later = await page.context().newPage();
+  await installBridge(later, { address: net.address });
   await serveNode(later, net, { chainId: { from: chain, to: chain + 1 } });
   await later.goto("/");
-  await later.getByRole("button", { name: /Tester/ }).first().click();
+  await unlockProfile(later, "Tester");
   await expect(later.getByRole("alert").filter({ hasText: `This node serves chain ${chain + 1}, not the pinned chain ${chain}. It was not used.` })).toBeVisible({ timeout: 20_000 });
   await expect(later.getByRole("button", { name: /Connection status: Untrusted RPC/ })).toBeVisible();
   // Nothing of the other chain is read for this profile.
@@ -137,9 +138,7 @@ test("the banners show: development network, and an unencrypted remote address",
   await expect(page.getByText("Development network. Its tokens have no value.")).toBeVisible();
 
   // The banner stays on the pages once the profile is made.
-  await page.getByRole("button", { name: "Review" }).click();
-  await page.getByRole("button", { name: /^Create profile/ }).click();
-  await skipWalletWelcome(page);
+  await completeProfilePassword(page);
   await expect(page.getByText("Development network. Its tokens have no value.").first()).toBeVisible();
   await expect(page.getByText("This connection is not encrypted").first()).toBeVisible();
   await expect(page.getByRole("button", { name: /choose network/ }).first()).toBeVisible();

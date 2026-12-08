@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { walletCopy as copy } from "./shared/wallet-ops/copy";
 import { useVoteForm, withdrawVote } from "./shared/wallet-ops/forms";
 import type { VoteRules, VoteEntry } from "./shared/wallet-ops/pqOperations";
@@ -7,7 +7,7 @@ import { WalletOperationFlow, type OperationScreenProps } from "./WalletOperatio
 import { safeText } from "./walletData";
 import "./wallet-operations.css";
 
-type VotePageProps = Omit<OperationScreenProps, "onExit"> & { canSign: boolean; height?: bigint };
+type VotePageProps = Omit<OperationScreenProps, "onExit"> & { canSign: boolean; height?: bigint; signingPrompt?: ReactNode };
 
 export function VotePage(props: VotePageProps) {
   const [action, setAction] = useState<"vote" | "withdraw" | null>(null);
@@ -26,7 +26,7 @@ export function VotePage(props: VotePageProps) {
         : !value ? <p role="status">{copy.reading}</p>
         : <>
           {value.identity.validator ? <p>{copy.validatorCannotVote}</p>
-            : !props.canSign ? <p>Select a wallet that can sign to change its vote.</p>
+            : !props.canSign ? (props.signingPrompt ?? <p>Select a wallet that can sign to change its vote.</p>)
             : <div className="flow-actions">
               <button className="button button-primary" onClick={() => setAction("vote")}>{copy.voteTitle}</button>
               {value.identity.vote.length > 0 && <button className="button button-secondary" onClick={() => setAction("withdraw")}>{copy.withdraw}</button>}

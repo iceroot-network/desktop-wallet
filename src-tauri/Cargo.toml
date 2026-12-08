@@ -1,6 +1,6 @@
 [package]
 name = "iceroot-wallet"
-version = "0.1.1"
+version = "0.1.2"
 description = "IceRoot desktop wallet shell"
 authors = ["IceRoot"]
 edition = "2021"

@@ -9,13 +9,13 @@ import { lockAll } from "./keys";
 import { holdKey } from "./test/openKey";
 import { identityChecked, identitySettled } from "./lifecycle";
 import { defaultNetwork } from "./network";
-import { markReminded } from "./NoWallet";
-import type { AppState, WalletReference } from "./storage";
+import type { UserProfile, WalletReference } from "./storage";
 import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
 import { declared, loadSheet } from "./test/stylesheets";
+import { testVault, unlockFromChooser } from "./test/vaultHarness";
 
 // The app's wallet alerts, as App.test.tsx drives the app: the network is the recorded devnet, the
-// state file and the keystores are stubs. The alert reader is replaced, so each test delivers
+// vaults and the keystores are stubs. The alert reader is replaced, so each test delivers
 // alerts and failures itself, and the identity checks it is given are spied on.
 const readers = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock("./alerts", async original => ({ ...await original<typeof import("./alerts")>(), createAlertReader: readers.create }));
@@ -23,28 +23,30 @@ vi.mock("./lifecycle", async original => {
   const actual = await original<typeof import("./lifecycle")>();
   return { ...actual, identityChecked: vi.fn(actual.identityChecked), identitySettled: vi.fn(actual.identitySettled) };
 });
-const mocks = vi.hoisted(() => ({ open: vi.fn(), load: vi.fn(), save: vi.fn() }));
+const mocks = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("./network", async original => ({ ...await original<typeof import("./network")>(), openNetwork: mocks.open }));
-vi.mock("./storage", async original => ({ ...await original<typeof import("./storage")>(), loadAppState: mocks.load, saveAppState: mocks.save }));
+vi.mock("./profileVault", async original => {
+  const { testVault: harness } = await import("./test/vaultHarness");
+  return harness.asModule(await original<typeof import("./profileVault")>());
+});
 const stores = vi.hoisted(() => ({ save: vi.fn(), load: vi.fn(), remove: vi.fn(), removeProfile: vi.fn(), removeAll: vi.fn() }));
 vi.mock("./keystores", async original => ({ ...await original<typeof import("./keystores")>(), saveKeystore: stores.save, loadKeystore: stores.load, removeKeystore: stores.remove, removeProfileKeystores: stores.removeProfile, removeAllKeystores: stores.removeAll, keystoresPersist: () => false }));
 
 let net: Network;
 beforeEach(async () => {
-  markReminded();
+  testVault.reset();
   ({ net } = await recordedNetwork());
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
-  mocks.save.mockResolvedValue(undefined);
   for (const store of Object.values(stores)) store.mockResolvedValue(undefined);
   stores.load.mockResolvedValue(null);
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   readers.create.mockImplementation((): AlertReader => ({ update: vi.fn(), stop: vi.fn() }));
 });
-afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); window.localStorage.clear(); });
+afterEach(() => { cleanup(); testVault.reset(); vi.clearAllMocks(); vi.unstubAllGlobals(); window.localStorage.clear(); });
 
 /** Loads one profile with `wallets`, the first one in use. */
 function loadProfile(wallets: WalletReference[], hideBalances = false) {
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances, selectedWalletId: wallets[0]?.id ?? null, wallets, contacts: [] }] });
+  testVault.seed({ theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances, selectedWalletId: wallets[0]?.id ?? null, wallets, contacts: [] }] });
 }
 function tracked(): WalletReference {
   const [address] = recordedAddresses();
@@ -53,17 +55,17 @@ function tracked(): WalletReference {
 /** Opens the test profile, waits for its connection and opens the Notifications page. */
 async function openNotifications() {
   render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await unlockFromChooser("Test profile");
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
   await screen.findByRole("heading", { name: "Notifications", level: 1 });
 }
-const lastSaved = (): AppState => mocks.save.mock.calls.at(-1)![0];
+const lastSaved = (): UserProfile => testVault.lastSavedProfile()!;
 
 test("outside dev mode the sidebar opens Notifications, enabled", async () => {
   loadProfile([tracked()]);
   render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await unlockFromChooser("Test profile");
   const item = await screen.findByRole("button", { name: "Notifications" });
   expect(item.getAttribute("aria-disabled")).toBeNull();
   fireEvent.click(item);
@@ -85,9 +87,8 @@ test("a rule saved from a wallet's row is kept on that wallet alone, and Turn of
   fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
   await row.findByText("Both · at least 1 ROOT");
   const rule = { direction: "both", minUnits: "1000000000000000000" };
-  const profile = before.userProfiles[0];
-  expect(lastSaved()).toEqual({ ...before, userProfiles: [{ ...profile, wallets: [{ ...profile.wallets[0], alerts: rule }, profile.wallets[1]] }] });
-  expect(lastSaved().userProfiles[0].wallets[1]).toStrictEqual(other);
+  expect(lastSaved()).toEqual({ ...before, wallets: [{ ...before.wallets[0], alerts: rule }, before.wallets[1]] });
+  expect(lastSaved().wallets[1]).toStrictEqual(other);
   // The connection's reader is given each change with the next wallet read.
   await vi.waitFor(() => expect(newestReader().reader.update).toHaveBeenLastCalledWith(expect.anything(), [{ id: "wallet", address: tracked().address, rule }, { id: "other", address, rule: other.alerts }]));
 
@@ -95,8 +96,8 @@ test("a rule saved from a wallet's row is kept on that wallet alone, and Turn of
   fireEvent.click(screen.getByRole("button", { name: "Turn off alerts" }));
   await row.findByText("No alerts");
   expect(lastSaved()).toEqual(before);
-  expect(Object.hasOwn(lastSaved().userProfiles[0].wallets[0], "alerts")).toBe(false);
-  expect(lastSaved().userProfiles[0].wallets[1]).toStrictEqual(other);
+  expect(Object.hasOwn(lastSaved().wallets[0], "alerts")).toBe(false);
+  expect(lastSaved().wallets[1]).toStrictEqual(other);
   await vi.waitFor(() => expect(newestReader().reader.update).toHaveBeenLastCalledWith(expect.anything(), [{ id: "other", address, rule: other.alerts }]));
 });
 
@@ -115,7 +116,7 @@ test("the page heading offers to track a wallet once a rule exists and the profi
   cleanup();
   mocks.open.mockRejectedValue(new Error("no relay answered"));
   render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await unlockFromChooser("Test profile");
   fireEvent.click(await screen.findByRole("button", { name: "Notifications" }));
   await screen.findByRole("heading", { name: "Notifications", level: 1 });
   expect(heading().queryByRole("button", { name: "Track a wallet" })).toBeNull();
@@ -133,7 +134,7 @@ test("tracking from the page saves the wallet with its rule, keeps the wallet in
   fireEvent.change(screen.getByLabelText("Minimum"), { target: { value: "1" } });
   fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
   await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toBe("Tracking Savings. Alerts are on."));
-  const profile = lastSaved().userProfiles[0];
+  const profile = lastSaved();
   expect(profile.wallets).toEqual([tracked(), { id: expect.any(String), name: "Savings", kind: "watch", address, createdAt: expect.any(String), alerts: RULE }]);
   expect(profile.selectedWalletId).toBe("wallet");
   expect(screen.getByText("Both · at least 1 ROOT")).toBeTruthy();
@@ -145,7 +146,7 @@ test("a tracked address added from Wallets still becomes the wallet in use", asy
   const [, address] = recordedAddresses();
   loadProfile([tracked()]);
   render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await unlockFromChooser("Test profile");
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
   fireEvent.click(heading().getByRole("button", { name: "Add wallet" }));
@@ -154,7 +155,7 @@ test("a tracked address added from Wallets still becomes the wallet in use", asy
   fireEvent.change(screen.getByLabelText(/^Address/), { target: { value: address } });
   fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
   await screen.findByText("Address saved.");
-  const profile = lastSaved().userProfiles[0];
+  const profile = lastSaved();
   expect(profile.wallets[1]).toMatchObject({ name: "Savings", kind: "watch", address });
   expect(profile.selectedWalletId).toBe(profile.wallets[1].id);
 });
@@ -194,7 +195,7 @@ test("new alerts show in the list, newest first, and in the toast; the list keep
 
   fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
   fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await unlockFromChooser("Test profile");
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
   expect(await screen.findByText("New alerts appear here.")).toBeTruthy();
@@ -257,21 +258,22 @@ test("in privacy mode the list and the toast hold no amount and no address, also
   expect(entries()).toEqual(["ReceivedWatched. Open IceRoot for the details."]);
 });
 
-test("an alert's toast leaves the inactivity lock's notice showing, and the alert is listed", async () => {
+test("inactivity locks the profile vault, stops the alert reader, and reveals no alert details on the lock screen", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   window.localStorage.setItem("iceroot.wallet.preview.lock-minutes", "1");
   try {
     loadProfile([{ ...tracked(), alerts: RULE }]);
     await openNotifications();
+    const activeReader = newestReader();
     holdKey("wallet");
     window.dispatchEvent(new Event("pointerdown"));
     await act(() => vi.advanceTimersByTimeAsync(lockMs(1) + 1000));
-    expect(toast()).toBe("Wallet keys locked after inactivity");
-    act(() => newestReader().handlers.onAlerts([incoming(1)]));
-    expect(toast()).toBe("Wallet keys locked after inactivity");
-    fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
-    await screen.findByRole("heading", { name: "Notifications", level: 1 });
-    expect(entries()).toEqual([`Received${words(1)}`]);
+    expect(await screen.findByRole("button", { name: "Unlock profile" })).toBeTruthy();
+    expect(screen.getByText("Profile locked after inactivity.")).toBeTruthy();
+    expect(activeReader.reader.stop).toHaveBeenCalled();
+    // An alert arriving after the profile locked shows nothing on the unlock screen.
+    act(() => activeReader.handlers.onAlerts([incoming(1)]));
+    expect(document.body.textContent).not.toContain(SENDER);
   } finally { lockAll(); vi.useRealTimers(); }
 });
 
@@ -313,7 +315,7 @@ test("the reader reads history through the connection, is gated on its identity 
   fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
   await screen.findByText("Test profile");
   expect(first.reader.stop).toHaveBeenCalled();
-  fireEvent.click(screen.getByText("Test profile").closest("button")!);
+  await unlockFromChooser("Test profile");
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   expect(readers.create.mock.calls.length).toBeGreaterThan(1);
   expect(newestReader().reader).not.toBe(first.reader);

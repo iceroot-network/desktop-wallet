@@ -326,5 +326,5 @@ test("every stylesheet under src pairs each outline it removes with a visible fo
     removed.push(...read(parse(text)).removing.map(({ selector }) => `${file} ${selector}`));
   }
   // Calibration: the two removals with a ring at this point are both found.
-  expect(removed).toEqual(expect.arrayContaining(["flow.css .flow-panel-heading h2", "create-wallet.css .wallet-welcome h1"]));
+  expect(removed).toEqual(expect.arrayContaining(["flow.css .flow-panel-heading h2", "profile-flows.css .profile-unlock h1"]));
 });

@@ -36,7 +36,7 @@ test("the adapter blocks operations without a pin or with another chain", async 
 test("a tracked wallet cannot unlock or prepare a draft", async () => {
   const { net } = await openHeartwood(setting, replay().post);
   const operations = walletOperations(net, setting, "profile", wallet);
-  await expect(operations.unlock("test password", () => true)).rejects.toThrow(/tracked wallet cannot sign/);
+  await expect(operations.unlock(() => true)).rejects.toThrow(/tracked wallet cannot sign/);
   const session = operations.session(() => {});
   await session.prepareOperation({ kind: "burn", amount: "1", memo: "" });
   expect(session.view.error).toMatch(/wallet is locked/i);

@@ -353,6 +353,9 @@ impl Iceroot {
         let count = taken.len();
         // Dropped outside the map's lock; the keys are wiped as they drop.
         drop(taken);
+        if let Some(source) = &self.source {
+            source.on_session_end();
+        }
         count
     }
 
@@ -360,6 +363,9 @@ impl Iceroot {
     pub(crate) fn clear(&self, label: &str) {
         let removed = self.lock().remove(label);
         drop(removed);
+        if let Some(source) = &self.source {
+            source.on_session_end();
+        }
     }
 
     /// Drops everything the webviews of the destroyed window `window` hold: the webview with the
@@ -379,6 +385,9 @@ impl Iceroot {
             .collect();
         drop(webviews);
         drop(removed);
+        if let Some(source) = &self.source {
+            source.on_session_end();
+        }
     }
 
     /// Holds an ID chain key for `page` and returns its number; a page that has gone gets

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { walletCopy as copy } from "./shared/wallet-ops/copy";
 import { useNameForm, type NameAction } from "./shared/wallet-ops/forms";
 import { nameProblem } from "./shared/wallet-ops/pqOperations";
@@ -11,7 +11,7 @@ const actions = {
   "name-authorization": copy.authorize,
 } satisfies Record<NameAction, string>;
 
-type NamesPageProps = Omit<OperationScreenProps, "onExit"> & { canSign: boolean; height?: bigint };
+type NamesPageProps = Omit<OperationScreenProps, "onExit"> & { canSign: boolean; height?: bigint; signingPrompt?: ReactNode };
 
 export function NamesPage(props: NamesPageProps) {
   const { value, error, retry } = useOperationRead(props.operations.identity, copy.namesError, props.height);
@@ -26,6 +26,7 @@ export function NamesPage(props: NamesPageProps) {
         : !value ? <p role="status">{copy.reading}</p>
         : <>
           {value.name ? <p><strong>{value.name}</strong></p> : <p>{copy.noneHeld}</p>}
+          {!props.canSign && props.signingPrompt}
           {props.canSign && <>
             <div className="flow-actions">
               {!value.name && <button className="button button-primary" onClick={() => setAction("name-register")}>{copy.register}</button>}

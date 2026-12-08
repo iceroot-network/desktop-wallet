@@ -4,27 +4,42 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import axe from "axe-core";
 import type { Network } from "./chainTypes";
 import App from "./App";
-import { markReminded } from "./NoWallet";
 import { Onboarding } from "./ProfileScreens";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
+import { testVault, unlockFromChooser } from "./test/vaultHarness";
 
-// The app opens its network with openNetwork and keeps its state with storage.ts; both are replaced
-// here, the network by the recorded devnet and the state file by a stub.
-const mocks = vi.hoisted(() => ({ open: vi.fn(), load: vi.fn(), save: vi.fn() }));
+// The app opens its network with openNetwork and keeps its profiles in profileVault.ts; both are
+// replaced here, the network by the recorded devnet and the vaults by the in-memory harness.
+const mocks = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("./network", async original => ({ ...await original<typeof import("./network")>(), openNetwork: mocks.open }));
-vi.mock("./storage", async original => ({ ...await original<typeof import("./storage")>(), loadAppState: mocks.load, saveAppState: mocks.save }));
+vi.mock("./profileVault", async original => {
+  const { testVault: harness } = await import("./test/vaultHarness");
+  return harness.asModule(await original<typeof import("./profileVault")>());
+});
 
 let net: Network;
 beforeEach(async () => {
-  markReminded();
+  testVault.reset();
   ({ net } = await recordedNetwork());
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   const [address] = recordedAddresses();
-  mocks.load.mockResolvedValue({ version: 2, theme: "light", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: { kind: "custom", relay: "http://127.0.0.1:27669/api" }, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" }], contacts: [] }] });
-  mocks.save.mockResolvedValue(undefined);
+  testVault.seed({
+    theme: "light",
+    userProfiles: [{
+      id: "profile",
+      name: "Test profile",
+      createdAt: "2026-01-01",
+      network: { kind: "custom", relay: "http://127.0.0.1:27669/api" },
+      currency: "USD",
+      hideBalances: false,
+      selectedWalletId: "wallet",
+      wallets: [{ id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" }],
+      contacts: [],
+    }],
+  });
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
 });
-afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); testVault.reset(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 /**
  * The accessibility violations axe finds on what is on the page now, as readable lines. Colour contrast is not
@@ -36,9 +51,12 @@ async function violations(): Promise<string[]> {
   return result.violations.map(item => `${item.id} (${item.impact}): ${item.nodes.map(node => node.target.join(" ")).join("; ")}`);
 }
 
-test("the profile chooser has no accessibility violations", async () => {
+test("the profile chooser and unlock screen have no accessibility violations", async () => {
   render(<App />);
-  await screen.findByText("Test profile");
+  const tile = (await screen.findByText("Test profile")).closest("button")!;
+  expect(await violations()).toEqual([]);
+  fireEvent.click(tile);
+  await screen.findByRole("button", { name: "Unlock profile" });
   expect(await violations()).toEqual([]);
 });
 
@@ -56,7 +74,7 @@ test("the first steps of a new profile, and a consent dialog, have none", async 
 
 test("the connected overview, wallets, settings and network pages have none", async () => {
   render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await unlockFromChooser("Test profile");
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   expect(await violations()).toEqual([]);
   for (const name of ["Wallets", "Assets", "Settings"]) {

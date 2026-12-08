@@ -254,6 +254,433 @@ pub fn reencrypt_with_bounds(
     change_password_with_bounds(bytes, password, password, params, bounds)
 }
 
+/// Authenticated binary envelope for profile vaults, reusing the keystore's Argon2id +
+/// XChaCha20-Poly1305 primitives with a 77-byte header and caller-supplied context binding.
+pub mod vault {
+    use std::fmt;
+
+    use zeroize::Zeroizing;
+
+    use crate::crypto;
+    use crate::error::{Error, Malformed};
+    use crate::format::{NONCE_LEN, TAG_LEN};
+    use crate::params::{Bounds, Params, Preset};
+
+    /// Magic prefix and format version byte of a profile vault envelope (`IRVAULT\x01`).
+    pub const VAULT_MAGIC: [u8; 8] = *b"IRVAULT\x01";
+    /// KDF identifier for Argon2id v0x13.
+    pub const VAULT_KDF_ARGON2ID: u8 = 1;
+    /// Length of a profile vault salt, in bytes.
+    pub const VAULT_SALT_LEN: usize = 32;
+    /// Length of the authenticated profile vault header, in bytes.
+    pub const VAULT_HEADER_LEN: usize = 8 + 1 + 4 + 4 + 4 + VAULT_SALT_LEN + NONCE_LEN;
+    /// Highest Argon2id memory accepted when opening a profile vault envelope (256 MiB).
+    const VAULT_MAX_MEMORY_KIB: u32 = 262_144;
+
+    /// Derived encryption key and KDF metadata kept in memory for an unlocked profile vault.
+    ///
+    /// The derived key bytes are wiped on drop. `Debug` never prints key or salt material.
+    #[derive(Clone)]
+    pub struct VaultKey {
+        key: Zeroizing<[u8; 32]>,
+        salt: [u8; VAULT_SALT_LEN],
+        memory_kib: u32,
+        iterations: u32,
+        parallelism: u32,
+    }
+
+    impl VaultKey {
+        /// The Argon2id cost parameters associated with this vault key.
+        pub const fn params(&self) -> Params {
+            Params::new(self.memory_kib, self.iterations, self.parallelism)
+        }
+    }
+
+    impl fmt::Debug for VaultKey {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("VaultKey(..)")
+        }
+    }
+
+    struct ParsedHeader<'a> {
+        raw: &'a [u8],
+        params: Params,
+        salt: [u8; VAULT_SALT_LEN],
+        nonce: [u8; NONCE_LEN],
+        ciphertext: &'a [u8],
+        tag: &'a [u8],
+    }
+
+    fn vault_bounds() -> Bounds {
+        Bounds::STANDARD.with_memory_ceiling_kib(VAULT_MAX_MEMORY_KIB)
+    }
+
+    fn encode_header(
+        params: &Params,
+        salt: &[u8; VAULT_SALT_LEN],
+        nonce: &[u8; NONCE_LEN],
+    ) -> [u8; VAULT_HEADER_LEN] {
+        let mut header = [0u8; VAULT_HEADER_LEN];
+        let mut cursor = 0usize;
+        let write = |buf: &mut [u8; VAULT_HEADER_LEN], pos: &mut usize, src: &[u8]| {
+            if let Some(dst) = buf.get_mut(*pos..*pos + src.len()) {
+                dst.copy_from_slice(src);
+            }
+            *pos += src.len();
+        };
+        write(&mut header, &mut cursor, &VAULT_MAGIC);
+        write(&mut header, &mut cursor, &[VAULT_KDF_ARGON2ID]);
+        write(&mut header, &mut cursor, &params.memory_kib().to_le_bytes());
+        write(&mut header, &mut cursor, &params.iterations().to_le_bytes());
+        write(
+            &mut header,
+            &mut cursor,
+            &params.parallelism().to_le_bytes(),
+        );
+        write(&mut header, &mut cursor, salt);
+        write(&mut header, &mut cursor, nonce);
+        header
+    }
+
+    fn build_aad(header: &[u8], context: &[u8]) -> Vec<u8> {
+        let mut aad = Vec::with_capacity(header.len() + 1 + context.len());
+        aad.extend_from_slice(header);
+        aad.push(b'|');
+        aad.extend_from_slice(context);
+        aad
+    }
+
+    fn parse_envelope(envelope: &[u8]) -> Result<ParsedHeader<'_>, Error> {
+        if envelope.len() < VAULT_HEADER_LEN + TAG_LEN {
+            return Err(Error::Malformed {
+                problem: Malformed::Truncated,
+            });
+        }
+        let header = envelope.get(..VAULT_HEADER_LEN).ok_or(Error::Malformed {
+            problem: Malformed::Truncated,
+        })?;
+        let magic = header.get(..8).ok_or(Error::Malformed {
+            problem: Malformed::Truncated,
+        })?;
+        if magic != VAULT_MAGIC {
+            if magic.get(..7) == VAULT_MAGIC.get(..7)
+                && let Some(&version) = magic.get(7)
+            {
+                return Err(Error::UnsupportedVersion { version });
+            }
+            return Err(Error::Malformed {
+                problem: Malformed::Magic,
+            });
+        }
+        let &kdf = header.get(8).ok_or(Error::Malformed {
+            problem: Malformed::Truncated,
+        })?;
+        if kdf != VAULT_KDF_ARGON2ID {
+            return Err(Error::UnsupportedKdf { kdf });
+        }
+        let read_u32 = |range: std::ops::Range<usize>| -> Result<u32, Error> {
+            let slice = header.get(range).ok_or(Error::Malformed {
+                problem: Malformed::Truncated,
+            })?;
+            let bytes: [u8; 4] = slice.try_into().map_err(|_| Error::Malformed {
+                problem: Malformed::Truncated,
+            })?;
+            Ok(u32::from_le_bytes(bytes))
+        };
+        let memory_kib = read_u32(9..13)?;
+        let iterations = read_u32(13..17)?;
+        let parallelism = read_u32(17..21)?;
+        let params = Params::new(memory_kib, iterations, parallelism);
+        vault_bounds().check(&params)?;
+
+        let salt: [u8; VAULT_SALT_LEN] = header
+            .get(21..53)
+            .ok_or(Error::Malformed {
+                problem: Malformed::Truncated,
+            })?
+            .try_into()
+            .map_err(|_| Error::Malformed {
+                problem: Malformed::Truncated,
+            })?;
+        let nonce: [u8; NONCE_LEN] = header
+            .get(53..77)
+            .ok_or(Error::Malformed {
+                problem: Malformed::Truncated,
+            })?
+            .try_into()
+            .map_err(|_| Error::Malformed {
+                problem: Malformed::Truncated,
+            })?;
+        let tag_start = envelope.len() - TAG_LEN;
+        let ciphertext = envelope
+            .get(VAULT_HEADER_LEN..tag_start)
+            .ok_or(Error::Malformed {
+                problem: Malformed::Truncated,
+            })?;
+        let tag = envelope.get(tag_start..).ok_or(Error::Malformed {
+            problem: Malformed::Truncated,
+        })?;
+        Ok(ParsedHeader {
+            raw: header,
+            params,
+            salt,
+            nonce,
+            ciphertext,
+            tag,
+        })
+    }
+
+    /// Seal `plaintext` under `password` with [`Preset::Desktop`] Argon2id parameters, a fresh
+    /// 32-byte OS random salt, a fresh 24-byte OS random nonce, and `context` bound into the AAD.
+    pub fn seal_vault(
+        password: &str,
+        context: &[u8],
+        plaintext: &[u8],
+    ) -> Result<(Vec<u8>, VaultKey), Error> {
+        let params = Preset::Desktop.params();
+        vault_bounds().check(&params)?;
+        let password_bytes = crypto::password_bytes(password)?;
+        let mut salt = [0u8; VAULT_SALT_LEN];
+        getrandom::fill(&mut salt).map_err(|_| Error::RandomnessUnavailable)?;
+        let key = crypto::derive_key(&password_bytes, &salt, &params)?;
+        drop(password_bytes);
+        let vault_key = VaultKey {
+            key,
+            salt,
+            memory_kib: params.memory_kib(),
+            iterations: params.iterations(),
+            parallelism: params.parallelism(),
+        };
+        let envelope = reseal_vault(&vault_key, context, plaintext)?;
+        Ok((envelope, vault_key))
+    }
+
+    /// Open `envelope` with `password` and `context`, checking the header and KDF bounds before
+    /// running Argon2id. Returns the zeroized plaintext and the cached [`VaultKey`].
+    pub fn open_vault(
+        password: &str,
+        context: &[u8],
+        envelope: &[u8],
+    ) -> Result<(Zeroizing<Vec<u8>>, VaultKey), Error> {
+        let parsed = parse_envelope(envelope)?;
+        let password_bytes = crypto::password_bytes(password)?;
+        let key = crypto::derive_key(&password_bytes, &parsed.salt, &parsed.params)?;
+        drop(password_bytes);
+        let aad = build_aad(parsed.raw, context);
+        let mut plaintext = Zeroizing::new(parsed.ciphertext.to_vec());
+        crypto::open(&key, &parsed.nonce, &aad, &mut plaintext, parsed.tag)?;
+        let vault_key = VaultKey {
+            key,
+            salt: parsed.salt,
+            memory_kib: parsed.params.memory_kib(),
+            iterations: parsed.params.iterations(),
+            parallelism: parsed.params.parallelism(),
+        };
+        Ok((plaintext, vault_key))
+    }
+
+    /// Seal `plaintext` using a cached [`VaultKey`] and a fresh 24-byte OS random nonce.
+    pub fn reseal_vault(
+        vault_key: &VaultKey,
+        context: &[u8],
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        let params = vault_key.params();
+        vault_bounds().check(&params)?;
+        let mut nonce = [0u8; NONCE_LEN];
+        getrandom::fill(&mut nonce).map_err(|_| Error::RandomnessUnavailable)?;
+        let header = encode_header(&params, &vault_key.salt, &nonce);
+        let aad = build_aad(&header, context);
+
+        let mut out = Zeroizing::new(Vec::with_capacity(
+            VAULT_HEADER_LEN + plaintext.len() + TAG_LEN,
+        ));
+        out.extend_from_slice(&header);
+        out.extend_from_slice(plaintext);
+        let body = out.get_mut(VAULT_HEADER_LEN..).ok_or(Error::Malformed {
+            problem: Malformed::Truncated,
+        })?;
+        let tag = crypto::seal(&vault_key.key, &nonce, &aad, body)?;
+        out.extend_from_slice(&tag);
+        Ok(std::mem::take(&mut *out))
+    }
+
+    /// Open `envelope` using a cached [`VaultKey`] without running Argon2id again.
+    pub fn open_vault_with_key(
+        vault_key: &VaultKey,
+        context: &[u8],
+        envelope: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let parsed = parse_envelope(envelope)?;
+        if parsed.salt != vault_key.salt || parsed.params != vault_key.params() {
+            return Err(Error::WrongPasswordOrCorrupt);
+        }
+        let aad = build_aad(parsed.raw, context);
+        let mut plaintext = Zeroizing::new(parsed.ciphertext.to_vec());
+        crypto::open(
+            &vault_key.key,
+            &parsed.nonce,
+            &aad,
+            &mut plaintext,
+            parsed.tag,
+        )?;
+        Ok(plaintext)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::error::Param;
+
+        #[test]
+        fn vault_round_trip_and_fresh_nonce_on_reseal() {
+            let context = b"profile-1";
+            let plaintext = br#"{"hello":"vault"}"#;
+            let (first, key) = seal_vault("correct horse battery", context, plaintext).unwrap();
+            assert_eq!(format!("{key:?}"), "VaultKey(..)");
+            assert_eq!(first.len(), VAULT_HEADER_LEN + plaintext.len() + TAG_LEN);
+            assert_eq!(&first[..8], &VAULT_MAGIC);
+            assert_eq!(first[8], VAULT_KDF_ARGON2ID);
+            assert_eq!(key.params(), Preset::Desktop.params());
+
+            let (opened, opened_key) =
+                open_vault("correct horse battery", context, &first).unwrap();
+            assert_eq!(opened.as_slice(), plaintext);
+            assert_eq!(opened_key.params(), Preset::Desktop.params());
+
+            let updated = br#"{"hello":"updated-vault"}"#;
+            let second = reseal_vault(&opened_key, context, updated).unwrap();
+            // Same salt and params, strictly fresh nonce.
+            assert_eq!(&first[21..53], &second[21..53]);
+            assert_ne!(&first[53..77], &second[53..77]);
+
+            let (reopened, _) = open_vault("correct horse battery", context, &second).unwrap();
+            assert_eq!(reopened.as_slice(), updated);
+            let reopened_fast = open_vault_with_key(&opened_key, context, &second).unwrap();
+            assert_eq!(reopened_fast.as_slice(), updated);
+        }
+
+        #[test]
+        fn vault_rejects_wrong_password_and_tampered_context_or_header() {
+            let context = b"profile-a";
+            let (envelope, key) = seal_vault("a strong password 2026", context, b"secret").unwrap();
+
+            assert_eq!(
+                open_vault("wrong password 2026!", context, &envelope).unwrap_err(),
+                Error::WrongPasswordOrCorrupt
+            );
+            assert_eq!(
+                open_vault("a strong password 2026", b"profile-b", &envelope).unwrap_err(),
+                Error::WrongPasswordOrCorrupt
+            );
+            assert_eq!(
+                open_vault_with_key(&key, b"profile-b", &envelope).unwrap_err(),
+                Error::WrongPasswordOrCorrupt
+            );
+
+            // Tamper nonce byte (within header, authenticated via AAD and nonce).
+            let mut tampered_nonce = envelope.clone();
+            tampered_nonce[60] ^= 0x01;
+            assert_eq!(
+                open_vault_with_key(&key, context, &tampered_nonce).unwrap_err(),
+                Error::WrongPasswordOrCorrupt
+            );
+
+            // Tamper ciphertext byte.
+            let mut tampered_body = envelope.clone();
+            tampered_body[VAULT_HEADER_LEN] ^= 0x80;
+            assert_eq!(
+                open_vault_with_key(&key, context, &tampered_body).unwrap_err(),
+                Error::WrongPasswordOrCorrupt
+            );
+
+            // Tamper tag byte.
+            let mut tampered_tag = envelope.clone();
+            let last = tampered_tag.len() - 1;
+            tampered_tag[last] ^= 0x01;
+            assert_eq!(
+                open_vault_with_key(&key, context, &tampered_tag).unwrap_err(),
+                Error::WrongPasswordOrCorrupt
+            );
+        }
+
+        #[test]
+        fn vault_rejects_bad_headers_and_oversized_params_before_kdf() {
+            // Too short.
+            assert_eq!(
+                open_vault("pw", b"p", &[0u8; VAULT_HEADER_LEN + TAG_LEN - 1]).unwrap_err(),
+                Error::Malformed {
+                    problem: Malformed::Truncated
+                }
+            );
+
+            // Bad magic.
+            let mut bad_magic = vec![0u8; VAULT_HEADER_LEN + TAG_LEN];
+            bad_magic[..8].copy_from_slice(b"NOPE0001");
+            assert_eq!(
+                open_vault("pw", b"p", &bad_magic).unwrap_err(),
+                Error::Malformed {
+                    problem: Malformed::Magic
+                }
+            );
+
+            // Unsupported future version.
+            let mut future = vec![0u8; VAULT_HEADER_LEN + TAG_LEN];
+            future[..8].copy_from_slice(b"IRVAULT\x02");
+            assert_eq!(
+                open_vault("pw", b"p", &future).unwrap_err(),
+                Error::UnsupportedVersion { version: 2 }
+            );
+
+            // Unsupported KDF id.
+            let mut bad_kdf = vec![0u8; VAULT_HEADER_LEN + TAG_LEN];
+            bad_kdf[..8].copy_from_slice(&VAULT_MAGIC);
+            bad_kdf[8] = 9;
+            assert_eq!(
+                open_vault("pw", b"p", &bad_kdf).unwrap_err(),
+                Error::UnsupportedKdf { kdf: 9 }
+            );
+
+            // Oversized memory (> 256 MiB ceiling) rejected immediately before Argon2id,
+            // even with an empty password (proving header check runs before password/KDF).
+            let mut huge_mem = vec![0u8; VAULT_HEADER_LEN + TAG_LEN];
+            let header = encode_header(&Params::new(512 * 1024, 3, 4), &[1; 32], &[2; 24]);
+            huge_mem[..VAULT_HEADER_LEN].copy_from_slice(&header);
+            assert!(matches!(
+                open_vault("", b"p", &huge_mem).unwrap_err(),
+                Error::ParamsOutOfRange {
+                    param: Param::Memory,
+                    ..
+                }
+            ));
+
+            // Below-floor weak memory rejected before KDF.
+            let mut weak_mem = vec![0u8; VAULT_HEADER_LEN + TAG_LEN];
+            let header = encode_header(&Params::new(1024, 3, 4), &[1; 32], &[2; 24]);
+            weak_mem[..VAULT_HEADER_LEN].copy_from_slice(&header);
+            assert!(matches!(
+                open_vault("", b"p", &weak_mem).unwrap_err(),
+                Error::ParamsOutOfRange {
+                    param: Param::Memory,
+                    ..
+                }
+            ));
+
+            // Oversized iterations rejected before KDF.
+            let mut huge_iter = vec![0u8; VAULT_HEADER_LEN + TAG_LEN];
+            let header = encode_header(&Params::new(64 * 1024, 99, 4), &[1; 32], &[2; 24]);
+            huge_iter[..VAULT_HEADER_LEN].copy_from_slice(&header);
+            assert!(matches!(
+                open_vault("", b"p", &huge_iter).unwrap_err(),
+                Error::ParamsOutOfRange {
+                    param: Param::Iterations,
+                    ..
+                }
+            ));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

@@ -33,10 +33,13 @@ use crate::state::{HeldDraft, HeldSigned, Iceroot, Page, Pending};
 /// A key the plugin holds, as the page sees it.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct KeyInfo {
-    pub(crate) key: u64,
-    pub(crate) address: String,
-    pub(crate) public_key: String,
+pub struct KeyInfo {
+    /// Opaque handle referencing the held signing key in plugin memory.
+    pub key: u64,
+    /// The account's Bech32m address.
+    pub address: String,
+    /// The account's public key in lowercase hexadecimal.
+    pub public_key: String,
 }
 
 /// A draft the plugin holds and what the holder is to be shown before confirming it.

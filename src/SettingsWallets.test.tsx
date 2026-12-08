@@ -76,7 +76,7 @@ test("each line's kind tells its address index, the wallet itself at index 0", (
 test("the section lists every line as rendered: top lines as level-3 headings, nested ones as level 4 in lists of their own", () => {
   const { section } = renderList();
   expect(within(section).getByRole("heading", { level: 2, name: "Wallets" })).toBeTruthy();
-  expect(within(section).getByText("Send, Receive, Burn, Names, Assets and Voting start from the wallet in use when it comes from a recovery phrase. A tracked address is read only.")).toBeTruthy();
+  expect(within(section).getByText("Send, Burn, Names and Voting sign from the wallet in use when it comes from a recovery phrase. A tracked address is view-only and can still show Receive, balances, activity and read-only network data.")).toBeTruthy();
   const top = within(section).getAllByRole("heading", { level: 3 }).map(heading => heading.firstChild?.textContent);
   expect(top).toEqual(["G5", "B0", "A0", "I3", "O3", "T", "T2"]);
   expect(within(section).getAllByRole("heading", { level: 4 }).map(heading => heading.firstChild?.textContent)).toEqual(["G7", "A1", "A2"]);
@@ -174,12 +174,13 @@ const PHRASE_LINES = ["G5", "G7", "B0", "A0", "A1", "A2", "I3", "O3"];
 /** The visible labels of a line's buttons and status, in order. */
 const labels = (name: string) => [...lineOf(name).querySelectorAll(".settings-wallets-actions > li")].map(item => item.querySelector("button")?.textContent ?? item.textContent);
 
-test("every recovery-phrase line offers Send and Receive after Use, and tracked lines offer neither", () => {
+test("every recovery-phrase line offers Send and Receive after Use, and tracked lines offer Receive but never Send", () => {
   const active = FIXTURE[3].id;
   renderList(FIXTURE, active);
   for (const name of PHRASE_LINES) expect(labels(name).slice(0, 3), name).toEqual([name === active ? "In use" : "Use", "Send", "Receive"]);
   for (const name of ["T", "T2"]) {
-    expect(within(lineOf(name)).queryByRole("button", { name: /^(Receive|Send)/ }), name).toBeNull();
+    expect(within(lineOf(name)).queryByRole("button", { name: /^Send/ }), name).toBeNull();
+    expect(within(lineOf(name)).getByRole("button", { name: `Receive, ${name}` }), name).toBeTruthy();
   }
   const receive = screen.getByRole("button", { name: "Receive, A0" });
   const send = screen.getByRole("button", { name: "Send, A0" });
@@ -208,20 +209,21 @@ test("the descriptions of Receive and Send say whether the line becomes the one 
 test("once read from the network, Receive shows only on the lines the last read returned", () => {
   renderList(FIXTURE, "B0", { readIds: new Set(["A0", "A1", "T"]) });
   expect(PHRASE_LINES.filter(name => within(lineOf(name)).queryByRole("button", { name: `Receive, ${name}` }))).toEqual(["A0", "A1"]);
-  expect(within(lineOf("T")).queryByRole("button", { name: /^Receive/ })).toBeNull();
+  expect(within(lineOf("T")).getByRole("button", { name: "Receive, T" })).toBeTruthy();
+  expect(within(lineOf("T2")).queryByRole("button", { name: /^Receive/ })).toBeNull();
   cleanup();
   renderList(FIXTURE, "B0", { readIds: new Set() });
   expect(screen.queryAllByRole("button", { name: /^Receive,/ })).toEqual([]);
-  // Control: before any read, every recovery-phrase line offers it.
+  // Control: before any read, every line offers Receive.
   cleanup();
   renderList(FIXTURE, "B0", { readIds: null });
-  expect(screen.getAllByRole("button", { name: /^Receive,/ })).toHaveLength(PHRASE_LINES.length);
+  expect(screen.getAllByRole("button", { name: /^Receive,/ })).toHaveLength(FIXTURE.length);
 });
 
 test("Send shows only while a transfer can be prepared", () => {
   renderList(FIXTURE, "B0", { sendable: false });
   expect(screen.queryAllByRole("button", { name: /^Send,/ })).toEqual([]);
-  expect(screen.getAllByRole("button", { name: /^Receive,/ })).toHaveLength(PHRASE_LINES.length);
+  expect(screen.getAllByRole("button", { name: /^Receive,/ })).toHaveLength(FIXTURE.length);
 });
 
 /** Renders the section again with `props` changed, keeping every line mounted. */
@@ -282,7 +284,7 @@ test("Rename and Delete wallet close every line, Delete wallet last and in the d
   expect(labels("A0")).toEqual(["Use", "Send", "Receive", "Rename", "Delete wallet"]);
   expect(labels("A1")).toEqual(["Use", "Send", "Receive", "Rename", "Delete wallet"]);
   expect(labels(active)).toEqual(["In use", "Send", "Receive", "Rename", "Delete wallet"]);
-  expect(labels("T")).toEqual(["Track", "Rename", "Delete wallet"]);
+  expect(labels("T")).toEqual(["Track", "Receive", "Rename", "Delete wallet"]);
   const rename = screen.getByRole("button", { name: "Rename, A0" });
   const deletion = screen.getByRole("button", { name: "Delete wallet, A0" });
   expect(rename.querySelector("svg")?.classList.contains("lucide-tag")).toBe(true);
@@ -320,7 +322,7 @@ test("Rename and Delete wallet act on their own line's wallet, nested ones inclu
   expect(onRemove.mock.calls.map(([wallet]) => wallet)).toEqual([FIXTURE.find(wallet => wallet.id === "G7"), FIXTURE.find(wallet => wallet.id === "T")]);
 });
 
-const REVEAL_DESCRIPTION = "Asks for this wallet's password, then shows its words on this screen only. If this device cannot read its stored copy, it says so instead.";
+const REVEAL_DESCRIPTION = "Asks for your profile password, then shows its words on this screen only. If this device cannot read its stored copy, it says so instead.";
 
 test("Recovery phrase shows only on the lines whose own wallet is offered, between Send and Rename, never inherited by nested lines", () => {
   const active = FIXTURE[3].id;
