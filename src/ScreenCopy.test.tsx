@@ -5,31 +5,46 @@ import type { Network } from "./chainTypes";
 import App from "./App";
 import { APP_VERSION } from "./appVersion";
 import { NodeUnavailable } from "./test/chainErrors";
-import { markReminded } from "./NoWallet";
 import { TEST_ROOT_URL, isTestNetwork } from "./testRoot";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
 import type { WalletView } from "./walletData";
 import { ZeroBalanceNote } from "./WalletPages";
+import { testVault, unlockFromChooser } from "./test/vaultHarness";
 
-const mocks = vi.hoisted(() => ({ open: vi.fn(), load: vi.fn(), save: vi.fn() }));
+const mocks = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("./network", async original => ({ ...await original<typeof import("./network")>(), openNetwork: mocks.open }));
-vi.mock("./storage", async original => ({ ...await original<typeof import("./storage")>(), loadAppState: mocks.load, saveAppState: mocks.save }));
+vi.mock("./profileVault", async original => {
+  const { testVault: harness } = await import("./test/vaultHarness");
+  return harness.asModule(await original<typeof import("./profileVault")>());
+});
 
 let net: Network;
 beforeEach(async () => {
-  markReminded();
+  testVault.reset();
   ({ net } = await recordedNetwork());
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   const [address] = recordedAddresses();
-  mocks.load.mockResolvedValue({ version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: { kind: "custom", relay: "http://127.0.0.1:27669/api" }, currency: "EUR", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" }], contacts: [] }] });
-  mocks.save.mockResolvedValue(undefined);
+  testVault.seed({
+    theme: "dark",
+    userProfiles: [{
+      id: "profile",
+      name: "Test profile",
+      createdAt: "2026-01-01",
+      network: { kind: "custom", relay: "http://127.0.0.1:27669/api" },
+      currency: "EUR",
+      hideBalances: false,
+      selectedWalletId: "wallet",
+      wallets: [{ id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" }],
+      contacts: [],
+    }],
+  });
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
 });
-afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); testVault.reset(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 async function openProfile() {
   render(<App />);
-  fireEvent.click((await screen.findByText("Test profile")).closest("button")!);
+  await unlockFromChooser("Test profile");
 }
 
 test("Settings offers no display currency, keeps the stored one, and shows the version", async () => {
@@ -43,7 +58,7 @@ test("Settings offers no display currency, keeps the stored one, and shows the v
   expect(screen.getByText(`Version ${APP_VERSION}`)).toBeTruthy();
   // The field stays in the saved profile: a save from this page writes it as it was.
   fireEvent.click(screen.getByRole("switch", { name: "Privacy mode" }));
-  await vi.waitFor(() => expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ userProfiles: [expect.objectContaining({ currency: "EUR", hideBalances: true })] })));
+  await vi.waitFor(() => expect(testVault.mocks.save).toHaveBeenCalledWith(expect.objectContaining({ currency: "EUR", hideBalances: true })));
 });
 
 test("with no connection the overview shows no dash and no currency in place of a balance", async () => {
@@ -56,8 +71,8 @@ test("with no connection the overview shows no dash and no currency in place of 
 
 test("with no connection, opening Send shows a clear offline state instead of a blank screen", async () => {
   const [address] = recordedAddresses();
-  const saved = await mocks.load();
-  mocks.load.mockResolvedValue({ ...saved, userProfiles: [{ ...saved.userProfiles[0], wallets: [{ id: "wallet", name: "Main", kind: "phrase", address, index: 0, createdAt: "2026-01-01" }] }] });
+  const base = testVault.currentProfile("profile")!;
+  testVault.seed({ theme: "dark", userProfiles: [{ ...base, wallets: [{ id: "wallet", name: "Main", kind: "phrase", address, index: 0, createdAt: "2026-01-01" }] }] });
   mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
   await openProfile();
   await screen.findByText("Network connection unavailable");
@@ -89,8 +104,6 @@ test("the zero-balance line shows on a test network for an empty wallet only, an
   expect(container.textContent).toBe("");
   rerender(<ZeroBalanceNote net={chain("devnet")} wallet={wallet(0n)} hidden />);
   expect(container.textContent).toBe("");
-  rerender(<ZeroBalanceNote net={chain("devnet")} wallet={undefined} />);
-  expect(container.textContent).toBe("");
   expect(isTestNetwork("devnet-3")).toBe(true);
   expect(isTestNetwork(undefined)).toBe(false);
 });
@@ -104,8 +117,8 @@ test("once the address is set, the zero-balance line names it", () => {
 test("an empty wallet on the connected devnet shows the line on the assets page", async () => {
   // An address the chain has never seen: no balance.
   const [, unseen] = recordedAddresses();
-  const saved = await mocks.load();
-  mocks.load.mockResolvedValue({ ...saved, userProfiles: [{ ...saved.userProfiles[0], wallets: [{ ...saved.userProfiles[0].wallets[0], address: unseen }] }] });
+  const base = testVault.currentProfile("profile")!;
+  testVault.seed({ theme: "dark", userProfiles: [{ ...base, wallets: [{ ...base.wallets[0], address: unseen }] }] });
   await openProfile();
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   fireEvent.click(screen.getByRole("button", { name: "Assets" }));

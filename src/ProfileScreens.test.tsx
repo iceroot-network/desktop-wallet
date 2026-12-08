@@ -2,49 +2,72 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ProfileChooser } from "./ProfileScreens";
-import { defaultNetwork } from "./network";
-import type { UserProfile, WalletReference } from "./storage";
+import type { ProfileSummary } from "./storage";
 
 beforeEach(() => { vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-function profileWith(wallets: WalletReference[]): UserProfile {
-  return { id: "profile", name: "Savings", createdAt: "2026-01-01", network: defaultNetwork, currency: "USD", hideBalances: false, selectedWalletId: wallets[0]?.id ?? null, wallets, contacts: [] };
+function summary(overrides: Partial<ProfileSummary> = {}): ProfileSummary {
+  return {
+    id: "profile",
+    name: "Savings",
+    avatarId: "avatar-01",
+    backgroundId: "roots",
+    backgroundMotion: false,
+    createdAt: "2026-01-01",
+    networkLabel: "Devnet",
+    requiresMigration: false,
+    ...overrides,
+  };
 }
-const phraseWallet: WalletReference = { id: "wallet", name: "Main wallet", kind: "phrase", address: "address", publicKey: "key", index: 0, createdAt: "2026-01-01" };
-const watchWallet: WalletReference = { id: "watched", name: "Watched", kind: "watch", address: "address", createdAt: "2026-01-01" };
 
-function openRemoval(profile: UserProfile) {
-  render(<ProfileChooser theme="dark" profiles={[profile]} error={null} onSelect={() => {}} onCreate={() => {}} onRename={() => {}} onRemove={() => {}} />);
+test("locked profile tiles show only non-sensitive metadata and require password or exact name fallback to remove", async () => {
+  const onRemove = vi.fn(async () => {});
+  render(<ProfileChooser theme="dark" profiles={[summary()]} error={null} onSelect={() => {}} onCreate={() => {}} onRename={async () => {}} onRemove={onRemove} />);
+  expect(screen.getByText("Savings")).toBeTruthy();
+  expect(screen.getByText("Devnet")).toBeTruthy();
+  expect(screen.queryByText(/wallet/)).toBeNull();
+
   fireEvent.click(screen.getByRole("button", { name: "Remove Savings" }));
-}
-
-test("removing a profile with phrase wallets says their keystores go and only their recovery phrases open them", () => {
-  openRemoval(profileWith([phraseWallet, watchWallet]));
-  const warning = screen.getByText(/stored keystores/);
-  // A phrase wallet imported in the profile (WalletFlows.tsx) has no keystore and no password, and
-  // its reference does not say so: the note claims a password only of a wallet protected with one.
-  expect(warning.textContent).toMatch(/A wallet protected with a password then opens only with its recovery phrase/);
-  expect(warning.textContent).not.toMatch(/their passwords/);
-});
-
-test("a profile with no phrase wallet is removed without the keystore warning", () => {
-  openRemoval(profileWith([watchWallet]));
   expect(screen.getByRole("heading", { name: "Remove Savings?" })).toBeTruthy();
-  expect(screen.queryByText(/stored keystores/)).toBeNull();
+  expect(screen.getByText(/encrypted profile vault, its saved data, and any stored wallet keystores/)).toBeTruthy();
+  expect(screen.getByText(/only be recoverable using their written recovery phrases/)).toBeTruthy();
+
+  // Password removal path
+  fireEvent.change(screen.getByLabelText("Profile password"), { target: { value: "profile-pass-123" } });
+  fireEvent.click(screen.getByRole("button", { name: "Remove profile" }));
+  await vi.waitFor(() => expect(onRemove).toHaveBeenCalledWith("profile", { password: "profile-pass-123" }));
 });
 
-test("the first-run fine print says a password wallet's phrase is kept encrypted on this device", () => {
-  render(<ProfileChooser theme="dark" profiles={[]} error={null} onSelect={() => {}} onCreate={() => {}} onRename={() => {}} onRemove={() => {}} />);
-  // Since onboarding seals the phrase in a keystore file, keys do not stay in memory only.
+test("removing a locked profile supports Forgot password exact-name confirmation fallback", async () => {
+  const onRemove = vi.fn(async () => {});
+  render(<ProfileChooser theme="dark" profiles={[summary()]} error={null} onSelect={() => {}} onCreate={() => {}} onRename={async () => {}} onRemove={onRemove} />);
+  fireEvent.click(screen.getByRole("button", { name: "Remove Savings" }));
+  fireEvent.click(screen.getByRole("button", { name: "Forgot password? Remove from device" }));
+  const confirm = screen.getByLabelText("Type Savings to confirm removal");
+  const submit = screen.getByRole<HTMLButtonElement>("button", { name: "Remove profile" });
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(confirm, { target: { value: "Savings" } });
+  expect(submit.disabled).toBe(false);
+  fireEvent.click(submit);
+  await vi.waitFor(() => expect(onRemove).toHaveBeenCalledWith("profile", { forceConfirmName: "Savings" }));
+});
+
+test("a legacy profile shows an Upgrade needed badge and removes via exact profile name", async () => {
+  const onRemove = vi.fn(async () => {});
+  render(<ProfileChooser theme="dark" profiles={[summary({ requiresMigration: true })]} error={null} onSelect={() => {}} onCreate={() => {}} onRename={async () => {}} onRemove={onRemove} />);
+  expect(screen.getByText("Upgrade needed")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Rename Savings" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Remove Savings" }));
+  expect(screen.queryByLabelText("Profile password")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Type Savings to confirm removal"), { target: { value: "Savings" } });
+  fireEvent.click(screen.getByRole("button", { name: "Remove profile" }));
+  await vi.waitFor(() => expect(onRemove).toHaveBeenCalledWith("profile", { forceConfirmName: "Savings" }));
+});
+
+test("the first-run fine print describes profile vault encryption and key lifecycle", () => {
+  render(<ProfileChooser theme="dark" profiles={[]} error={null} onSelect={() => {}} onCreate={() => {}} onRename={async () => {}} onRemove={async () => {}} />);
   expect(screen.queryByText(/in memory for this session only/)).toBeNull();
-  expect(screen.getByText(/recovery phrase on this device, encrypted under that password/)).toBeTruthy();
-});
-
-test("the first-run fine print says when keys are opened, true for every kind of wallet", () => {
-  render(<ProfileChooser theme="dark" profiles={[]} error={null} onSelect={() => {}} onCreate={() => {}} onRename={() => {}} onRemove={() => {}} />);
-  // A wallet added from the wallet page keeps its key open until the wallets lock; signing opens a
-  // key; a watched address has none. "Only to sign" was false for added and imported wallets.
-  expect(screen.getByText(/^Keys are opened in memory to add a wallet or to sign, and released when the wallets lock\./)).toBeTruthy();
-  expect(screen.queryByText(/opened only to sign/)).toBeNull();
+  expect(screen.getByText(/Your profile metadata and wallet recovery phrases stay on this device, encrypted under your profile password\./)).toBeTruthy();
+  expect(screen.getByText(/Keys open in memory when needed and are released when the profile locks\./)).toBeTruthy();
 });

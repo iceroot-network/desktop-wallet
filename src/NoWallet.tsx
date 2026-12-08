@@ -1,116 +1,131 @@
-import { Fragment, useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
-import { ArrowRight } from "lucide-react";
-import { readSetting, writeSetting } from "./deviceSettings";
+import { KeyRound, ScanEye, Wallet2, WalletMinimal } from "lucide-react";
+import type { WalletReference } from "./storage";
 import "./no-wallet.css";
 
-/** The copy of one page's card, and, where the page offers it, of tracking a wallet instead. */
+/** The copy of one empty-state card. */
 export type NoWalletCopy = {
   readonly heading: string;
   readonly body: string;
-  readonly track?: { readonly heading: string; readonly body: string; readonly note: string };
 };
 
 /**
- * A page of a profile without any wallet: the page's own empty state, blurred and inert, behind a
- * card that offers to create or import a wallet and, on pages that read one, to track a wallet
- * instead. What sits behind the blur is the real page, never sample data.
+ * Clean, non-blocking inline empty-state card for profiles with zero wallets.
+ * Always offers Create wallet, Import wallet, and Track wallet without blurring or blocking the page.
  */
-export function NoWalletOverlay({ name, copy, notice, onCreate, onImport, onTrack, children }: { name: string; copy: NoWalletCopy; notice?: string; onCreate: () => void; onImport: () => void; onTrack?: () => void; children: ReactNode }) {
-  const [tracking, setTracking] = useState(false);
-  const track = onTrack && copy.track;
-  // A step change moves the focus with it: to the tracking step's heading, and back to the button
-  // that opened it. The first render leaves the focus where it is.
-  const heading = useRef<HTMLHeadingElement>(null);
-  const trackButton = useRef<HTMLButtonElement>(null);
-  const changed = useRef(false);
-  useEffect(() => {
-    if (!changed.current) { changed.current = true; return; }
-    (tracking ? heading.current : trackButton.current)?.focus();
-  }, [tracking]);
-  return <div className="no-wallet">
-    <div className="no-wallet-behind" inert aria-hidden="true">{children}</div>
-    <section className="no-wallet-card" aria-labelledby="no-wallet-heading">
-      {tracking && track ? <Fragment key="track">
-        <h2 id="no-wallet-heading" ref={heading} tabIndex={-1}>{track.heading}</h2>
-        <p>{track.body}</p>
-        <p className="no-wallet-note">{track.note}</p>
-        <div className="no-wallet-actions"><button type="button" className="button button-ghost" onClick={() => setTracking(false)}>Back</button><button type="button" className="button button-primary" onClick={onTrack}>Continue <ArrowRight size={16} /></button></div>
-      </Fragment> : <Fragment key="offer">
-        <p className="no-wallet-greeting">Hello, {name}.</p>
-        <h2 id="no-wallet-heading" tabIndex={-1}>{copy.heading}</h2>
-        <p>{copy.body}</p>
-        {notice && <p className="no-wallet-note" role="status">{notice}</p>}
-        <div className="no-wallet-actions"><button type="button" className="button button-primary" onClick={onCreate}>Create a wallet</button><button type="button" className="button button-secondary" onClick={onImport}>Import your wallet</button></div>
-        {track && <button ref={trackButton} type="button" className="text-link no-wallet-track" onClick={() => setTracking(true)}>Track a wallet instead <ArrowRight size={14} /></button>}
-      </Fragment>}
+export function EmptyWalletCard({
+  name,
+  copy,
+  notice,
+  onCreate,
+  onImport,
+  onTrack,
+}: {
+  name: string;
+  copy: NoWalletCopy;
+  notice?: string;
+  onCreate: () => void;
+  onImport: () => void;
+  onTrack: () => void;
+}) {
+  return (
+    <section className="panel empty-wallet-card" aria-labelledby="empty-wallet-heading">
+      <p className="no-wallet-greeting">Hello, {name}.</p>
+      <h2 id="empty-wallet-heading">{copy.heading}</h2>
+      <p>{copy.body}</p>
+      {notice && <p className="no-wallet-note" role="status">{notice}</p>}
+      <div className="no-wallet-actions">
+        <button type="button" className="button button-primary" onClick={onCreate}>
+          <WalletMinimal size={16} /> Create wallet
+        </button>
+        <button type="button" className="button button-secondary" onClick={onImport}>
+          <KeyRound size={16} /> Import wallet
+        </button>
+        <button type="button" className="button button-ghost" onClick={onTrack}>
+          <ScanEye size={16} /> Track wallet
+        </button>
+      </div>
     </section>
-  </div>;
-}
-
-/** Today on this device, as YYYY-MM-DD in local time. */
-function today(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-}
-
-/** Whether the reminder to add a wallet has not been shown on this device today. */
-export function reminderDue(): boolean {
-  try { return readSetting("walletReminder") !== today(); } catch { return false; }
-}
-
-/** Counts the reminder as shown today, as skipping the welcome step does. */
-export function markReminded() {
-  try { writeSetting("walletReminder", today()); } catch { return; }
+  );
 }
 
 /**
- * Asks a profile without a wallet whether to add one. Escape, like "Not now", closes it wherever
- * focus is, since the app behind it is inert. Focus starts on Create and, when the dialog closes,
- * returns to where it was, or to the page's offer when that place is gone.
+ * Clean inline prompt for signing operations (Send, Burn, Vote, Names) when a profile has zero
+ * wallets or currently has a Track-only wallet selected. When the profile also holds signing
+ * wallets, offers a one-click wallet switcher right in place.
  */
-export function WalletReminder({ onCreate, onImport, onDismiss }: { onCreate: () => void; onImport: () => void; onDismiss: () => void }) {
-  const create = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const previous = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
-    create.current?.focus();
-    return () => {
-      const back = previous?.isConnected && !previous.closest("[inert]") ? previous : document.getElementById("no-wallet-heading");
-      back?.focus();
-    };
-  }, []);
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") onDismiss(); };
-    document.addEventListener("keydown", escape);
-    return () => document.removeEventListener("keydown", escape);
-  }, [onDismiss]);
-  return <div className="modal-backdrop">
-    <section className="modal wallet-reminder" role="dialog" aria-modal="true" aria-labelledby="wallet-reminder-heading">
-      <div className="modal-body">
-        <h2 id="wallet-reminder-heading">Ready to add your first wallet?</h2>
-        <p className="modal-intro">Your profile is set up. Add a wallet when you're ready to send, receive and vote on the IceRoot network.</p>
-        <div className="no-wallet-actions"><button ref={create} type="button" className="button button-primary" onClick={onCreate}>Create a wallet</button><button type="button" className="button button-secondary" onClick={onImport}>Import your wallet</button><button type="button" className="button button-ghost" onClick={onDismiss}>Not now</button></div>
+export function SigningWalletPrompt({
+  actionLabel,
+  trackedWalletName,
+  signingWallets,
+  onSelectWallet,
+  onCreate,
+  onImport,
+}: {
+  actionLabel: string;
+  trackedWalletName?: string;
+  signingWallets: readonly WalletReference[];
+  onSelectWallet: (id: string) => void;
+  onCreate: () => void;
+  onImport: () => void;
+}) {
+  return (
+    <section className="panel signing-wallet-prompt" aria-label={`Signing wallet required to ${actionLabel}`}>
+      <div className="signing-wallet-head">
+        <span className="signing-wallet-icon" aria-hidden="true"><Wallet2 size={22} /></span>
+        <div>
+          <h2>{trackedWalletName ? `${trackedWalletName} is view-only` : "No signing wallet yet"}</h2>
+          <p>
+            {trackedWalletName
+              ? `Tracked wallets follow public on-chain data and cannot sign transactions. Switch to a signing wallet, or create or import one to ${actionLabel}.`
+              : `Create a new wallet or import an existing recovery phrase to ${actionLabel}.`}
+          </p>
+        </div>
+      </div>
+      {signingWallets.length > 0 && (
+        <div className="signing-wallet-switcher">
+          <span className="signing-wallet-label">Switch to a signing wallet</span>
+          <div className="signing-wallet-list">
+            {signingWallets.map(wallet => (
+              <button
+                key={wallet.id}
+                type="button"
+                className="button button-secondary"
+                onClick={() => onSelectWallet(wallet.id)}
+              >
+                Use {wallet.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="no-wallet-actions">
+        <button type="button" className="button button-primary" onClick={onCreate}>
+          <WalletMinimal size={16} /> Create wallet
+        </button>
+        <button type="button" className="button button-secondary" onClick={onImport}>
+          <KeyRound size={16} /> Import wallet
+        </button>
       </div>
     </section>
-  </div>;
+  );
 }
-
-const trackingNote = "Tracking is view-only and shows public data read from the IceRoot network. You can't send, sign or vote from a tracked wallet. Only its recovery phrase can authorize its transactions.";
 
 export const assetsCopy: NoWalletCopy = {
   heading: "Your assets will appear here",
-  body: "Create a new wallet or import one you already have to see its assets. You can also track any wallet without importing it.",
-  track: { heading: "Track a wallet's assets", body: "Follow any wallet on the IceRoot network without importing it. Enter its address on the next step to see its balance.", note: trackingNote },
+  body: "Create a new wallet, import an existing recovery phrase, or track any public address to view balances and native assets.",
 };
 
 export const activityCopy: NoWalletCopy = {
   heading: "Your activity will appear here",
-  body: "Create a new wallet or import one you already have to see its transactions. You can also track any wallet without importing it.",
-  track: { heading: "Track a wallet's activity", body: "Follow any wallet on the IceRoot network without importing it. Enter its address on the next step to see its transactions, updated with each new block while IceRoot is connected.", note: trackingNote },
+  body: "Create a new wallet, import an existing recovery phrase, or track any public address to follow its transaction history.",
+};
+
+export const receiveCopy: NoWalletCopy = {
+  heading: "Add a wallet to receive",
+  body: "Create a new wallet, import one you already have, or track an address to view its receive details and QR code.",
 };
 
 export const overviewCopy: NoWalletCopy = {
   heading: "You haven't added a wallet yet",
-  body: "Explore Validators, Network, and Settings from the sidebar anytime, or create, import, or track a wallet here when you're ready.",
-  track: { heading: "Track a wallet", body: "Follow any wallet on the IceRoot network without importing it. Enter its address on the next step to see its balance and activity.", note: trackingNote },
+  body: "Explore Validators, Network, and Settings anytime, or create, import, or track a wallet here when you're ready.",
 };

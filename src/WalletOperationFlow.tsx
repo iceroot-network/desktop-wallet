@@ -4,7 +4,7 @@ import { afterPaint } from "./afterPaint";
 import { Flow } from "./Flow";
 import { subscribeLocks } from "./keys";
 import { useOnLock } from "./onLock";
-import { pqErrorText } from "./pqKeys";
+import { PqError, pqErrorText } from "./pqKeys";
 import { MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
 import { walletCopy as copy } from "./shared/wallet-ops/copy";
 import { permissionRows, type OperationForm } from "./shared/wallet-ops/pqOperations";
@@ -15,7 +15,7 @@ import type { WalletOperations } from "./walletOperations";
 import "./wallet-flows.css";
 
 /** Shown on the details after a lock released the key while the form was open. */
-const LOCKED_NOTICE = "The wallet is locked. Your details are kept: enter its password to continue.";
+const LOCKED_NOTICE = "The wallet is locked. Your details are kept. Review again to continue.";
 
 const steps = [
   { id: "details", title: "Details" },
@@ -81,6 +81,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
   const [opening, setOpening] = useState(false);
+  const [legacyPasswordNeeded, setLegacyPasswordNeeded] = useState(false);
   const [message, setMessage] = useState(lockedWarning);
   const [copied, setCopied] = useState("");
   const password = useRef<HTMLInputElement>(null);
@@ -109,12 +110,23 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
     try {
       operations.requireIdentity();
       if (!operations.isUnlocked()) {
-        const entered = password.current?.value ?? "";
+        const entered = legacyPasswordNeeded ? (password.current?.value ?? "") : undefined;
         if (password.current) password.current.value = "";
+        if (legacyPasswordNeeded && !entered) {
+          throw new Error(`Enter the previous password of ${walletName} to update it to your profile password.`);
+        }
         setOpening(true);
         await afterPaint();
         if (signal.aborted) return;
-        await operations.unlock(entered, () => !signal.aborted);
+        try {
+          await operations.unlock(() => !signal.aborted, entered);
+        } catch (unlockError) {
+          if (unlockError instanceof PqError && unlockError.code === "LegacyWalletPasswordRequired") {
+            setLegacyPasswordNeeded(true);
+          }
+          throw unlockError;
+        }
+        setLegacyPasswordNeeded(false);
       }
       if (!signal.aborted) await session.prepareOperation(form);
     } catch (error) {
@@ -151,7 +163,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
         <p className="flow-intro">From {walletName}</p>
         {children}
         {locked && !operations.isUnlocked() && <p className="flow-note" role="status">{LOCKED_NOTICE}</p>}
-        {!operations.isUnlocked() && <label className="field"><span>Password of {walletName}</span><input ref={password} type="password" autoComplete="current-password" required /></label>}
+        {legacyPasswordNeeded && !operations.isUnlocked() && <label className="field"><span>Previous password of {walletName}</span><input ref={password} type="password" autoComplete="off" required /><small>Enter this wallet’s previous password once to update it to your profile password.</small></label>}
         <button className="button button-primary" type="submit" disabled={!ready}>{permission ? copy.reviewPermission : copy.reviewTransaction}</button>
       </fieldset>
     </form>}

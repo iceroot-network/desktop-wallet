@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
-// The create and show-phrase screens: the phrase
-// is made, held and sealed by the native plugin (pqKeys.ts), which is replaced here by a recording fake, and
-// the page never calls the older WebAssembly sealing or opening.
+// The create and show-phrase screens: the phrase is made, held and sealed natively under the
+// unlocked profile vault (`profileVault.ts` + `pqKeys.ts`), replaced here by recording fakes.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { CreateWalletFlow } from "./CreateWallet";
@@ -28,15 +27,17 @@ const fake = vi.hoisted(() => ({
 }));
 vi.mock("./pqKeys", async original => {
   const real = await original<typeof import("./pqKeys")>();
-  return { ...real, newPhrase: async () => ({ phrase: fake.counter++, words: fake.phrases.shift() ?? "" }), discardPhrase: fake.discard, sealNew: fake.seal, sealTyped: fake.typed, phraseProblem: fake.problem, showPhrase: fake.show };
+  return { ...real, newPhrase: async () => ({ phrase: fake.counter++, words: fake.phrases.shift() ?? "" }), discardPhrase: fake.discard, phraseProblem: fake.problem };
+});
+vi.mock("./profileVault", async original => {
+  const real = await original<typeof import("./profileVault")>();
+  return { ...real, sealNewWithVault: fake.seal, sealTypedWithVault: fake.typed, revealPhraseWithVault: fake.show };
 });
 vi.mock("./keys", async original => {
   const real = await original<typeof import("./keys")>();
   return { ...real, newPhrase: () => { throw new Error("the older phrase maker was used"); }, sealNewWallet: fake.legacySeal, keystorePhrase: fake.legacyOpen };
 });
 vi.mock("./afterPaint", () => ({ afterPaint: () => Promise.resolve() }));
-const stores = vi.hoisted(() => ({ load: vi.fn(async (_profile: string, _wallet: string): Promise<string | null> => "irks:abcd") }));
-vi.mock("./keystores", async original => ({ ...await original<typeof import("./keystores")>(), loadKeystore: stores.load }));
 
 beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
@@ -46,9 +47,9 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); lockAll(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-test("creating a wallet seals the native phrase by its number, with the profile's id, and never the older way", async () => {
-  fake.seal.mockResolvedValue({ address: "tice1qexample", publicKey: "ab".repeat(8), keystore: "irks:abcd" });
-  const onFinish = vi.fn(async (_wallet: WalletReference, _keystore: string) => {});
+test("creating a wallet seals the native phrase by its number under the unlocked profile vault with no extra password step", async () => {
+  fake.seal.mockResolvedValue({ address: "tice1qexample", publicKey: "ab".repeat(8) });
+  const onFinish = vi.fn(async (_wallet: WalletReference) => {});
   render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={() => {}} />);
   const cover = await screen.findByRole("button", { name: "Reveal recovery phrase" });
   fireEvent.click(cover);
@@ -59,30 +60,26 @@ test("creating a wallet seals the native phrase by its number, with the profile'
   const bank = screen.getByRole("group", { name: "Word bank" });
   for (const slot of [...document.querySelectorAll(".verify-open .phrase-index")].map(item => Number(item.textContent))) fireEvent.click(within(bank).getByRole("button", { name: words[slot - 1] }));
   fireEvent.click(screen.getByRole("button", { name: /Verify phrase/ }));
-  await screen.findByRole("heading", { name: "Set a password" });
-  fireEvent.click(screen.getByLabelText(/If I forget this password/));
-  fireEvent.change(screen.getByLabelText(/^Password/, { selector: "input" }), { target: { value: PASSWORD } });
-  fireEvent.change(screen.getByLabelText(/^Confirm password/), { target: { value: PASSWORD } });
+  await screen.findByRole("heading", { name: "Name and save" });
+  expect(document.querySelector("input[type='password']")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /^Create wallet/ }));
   await waitFor(() => expect(onFinish).toHaveBeenCalledOnce());
 
   expect(fake.seal).toHaveBeenCalledOnce();
-  const [profile, phrase, password] = fake.seal.mock.calls[0];
-  // The profile is named by its id: no relay, no pin, and the phrase is named by its number, never its words.
+  const [profile, walletId, phrase] = fake.seal.mock.calls[0];
   expect(profile).toBe("profile-1");
+  expect(typeof walletId).toBe("string");
   expect(phrase).toBe(1);
-  expect(password).toBe(PASSWORD);
   // The decoy phrase of the Verify step is dropped natively at once.
   expect(fake.discard).toHaveBeenCalledWith(2);
   expect(fake.legacySeal).not.toHaveBeenCalled();
-  const [wallet, keystore] = onFinish.mock.calls[0];
-  expect(wallet).toMatchObject({ kind: "phrase", index: 0, address: "tice1qexample", publicKey: "ab".repeat(8) });
-  expect(keystore).toBe("irks:abcd");
+  const [wallet] = onFinish.mock.calls[0];
+  expect(wallet).toMatchObject({ id: walletId, kind: "phrase", index: 0, address: "tice1qexample", publicKey: "ab".repeat(8) });
   expect(JSON.stringify(wallet)).not.toContain("abandon");
 });
 
-test("a sealing that the plugin refuses shows its sentence and saves nothing", async () => {
-  fake.seal.mockRejectedValue(new PqError("InvalidPassword", "This password cannot be used."));
+test("a sealing that the native vault refuses shows its sentence and saves nothing", async () => {
+  fake.seal.mockRejectedValue(new PqError("VaultLocked", "This profile is locked. Unlock it to continue."));
   const onFinish = vi.fn(async () => {});
   render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={() => {}} />);
   fireEvent.click(await screen.findByRole("button", { name: "Reveal recovery phrase" }));
@@ -91,12 +88,9 @@ test("a sealing that the plugin refuses shows its sentence and saves nothing", a
   const bank = screen.getByRole("group", { name: "Word bank" });
   for (const slot of [...document.querySelectorAll(".verify-open .phrase-index")].map(item => Number(item.textContent))) fireEvent.click(within(bank).getByRole("button", { name: words[slot - 1] }));
   fireEvent.click(screen.getByRole("button", { name: /Verify phrase/ }));
-  await screen.findByRole("heading", { name: "Set a password" });
-  fireEvent.click(screen.getByLabelText(/If I forget this password/));
-  fireEvent.change(screen.getByLabelText(/^Password/, { selector: "input" }), { target: { value: PASSWORD } });
-  fireEvent.change(screen.getByLabelText(/^Confirm password/), { target: { value: PASSWORD } });
+  await screen.findByRole("heading", { name: "Name and save" });
   fireEvent.click(screen.getByRole("button", { name: /^Create wallet/ }));
-  expect((await screen.findByRole("alert")).textContent).toBe("This password cannot be used.");
+  expect((await screen.findByRole("alert")).textContent).toBe("This profile is locked. Unlock it to continue.");
   expect(onFinish).not.toHaveBeenCalled();
 });
 
@@ -104,36 +98,36 @@ const wallet: Pick<WalletReference, "id" | "name" | "index" | "address"> = { id:
 const view = () => <ShowPhraseFlow profileId="profile" wallet={wallet} onExit={() => {}} />;
 const shownWords = () => [...document.querySelectorAll(".phrase-word")].map(word => word.textContent ?? "");
 
-test("the backup shows the words the plugin gives back, behind the password, for the saved address", async () => {
+test("the backup shows the words the native vault gives back, behind the profile password, for the saved address", async () => {
   fake.show.mockResolvedValue(WORDS.split(" "));
   render(view());
-  fireEvent.change(await screen.findByLabelText<HTMLInputElement>(/^Password of Savings/), { target: { value: PASSWORD } });
+  fireEvent.change(await screen.findByLabelText<HTMLInputElement>(/^Profile password/), { target: { value: PASSWORD } });
   fireEvent.click(screen.getByRole("button", { name: "Show recovery phrase" }));
   fireEvent.click(await screen.findByRole("button", { name: "Reveal recovery phrase" }));
   await waitFor(() => expect(shownWords()).toHaveLength(24));
   expect(shownWords().join(" ")).toBe(WORDS);
-  const [profile, keystore, password, place] = fake.show.mock.calls[0];
+  const [profile, walletId, password, place] = fake.show.mock.calls[0];
   expect(profile).toBe("profile");
-  expect(keystore).toBe("irks:abcd");
+  expect(walletId).toBe("wallet");
   expect(password).toBe(PASSWORD);
   expect(place).toEqual({ index: 0, address: "tice1qexample" });
   expect(fake.legacyOpen).not.toHaveBeenCalled();
 });
 
-test("the backup shows the plugin's sentence for a wrong password and no word", async () => {
-  fake.show.mockRejectedValue(new PqError("WrongPasswordOrCorrupt", "The password is wrong, or this keystore is damaged."));
+test("the backup shows the vault's sentence for a wrong password and no word", async () => {
+  fake.show.mockRejectedValue(new PqError("WrongPassword", "That password did not unlock this profile."));
   render(view());
-  fireEvent.change(await screen.findByLabelText<HTMLInputElement>(/^Password of Savings/), { target: { value: "not the password!" } });
+  fireEvent.change(await screen.findByLabelText<HTMLInputElement>(/^Profile password/), { target: { value: "not the password!" } });
   fireEvent.click(screen.getByRole("button", { name: "Show recovery phrase" }));
-  expect((await screen.findByRole("alert")).textContent).toBe("The password is wrong, or this keystore is damaged.");
+  expect((await screen.findByRole("alert")).textContent).toBe("That password did not unlock this profile.");
   expect(shownWords()).toEqual([]);
 });
 
-test("a lock while the plugin answers shows no word", async () => {
+test("a lock while the vault answers shows no word", async () => {
   let answer!: (words: readonly string[]) => void;
   fake.show.mockImplementation(() => new Promise<readonly string[]>(resolve => { answer = resolve; }));
   render(view());
-  fireEvent.change(await screen.findByLabelText<HTMLInputElement>(/^Password of Savings/), { target: { value: PASSWORD } });
+  fireEvent.change(await screen.findByLabelText<HTMLInputElement>(/^Profile password/), { target: { value: PASSWORD } });
   fireEvent.click(screen.getByRole("button", { name: "Show recovery phrase" }));
   await waitFor(() => expect(fake.show).toHaveBeenCalledOnce());
   keys.lockAll();
@@ -142,10 +136,10 @@ test("a lock while the plugin answers shows no word", async () => {
   expect(shownWords()).toEqual([]);
 });
 
-test("importing a wallet takes the typed phrase once, checks it natively and seals it with the password, and no older screen opens", async () => {
+test("importing a wallet takes the typed phrase once, checks it natively and seals it under the profile vault", async () => {
   const typed = WORDS;
-  fake.typed.mockResolvedValue({ address: "tice1qexample", publicKey: "ab".repeat(8), keystore: "irks:abcd" });
-  const onFinish = vi.fn(async (_wallet: WalletReference, _keystore: string) => {});
+  fake.typed.mockResolvedValue({ address: "tice1qexample", publicKey: "ab".repeat(8) });
+  const onFinish = vi.fn(async (_wallet: WalletReference) => {});
   render(<CreateWalletFlow theme="dark" profileId="profile-1" mode="import" onFinish={onFinish} onExit={() => {}} />);
   // No phrase is made for an import.
   expect(fake.phrases).toHaveLength(2);
@@ -153,18 +147,19 @@ test("importing a wallet takes the typed phrase once, checks it natively and sea
   fireEvent.change(await screen.findByLabelText(/^Recovery phrase/, { selector: "textarea" }), { target: { value: typed } });
   await waitFor(() => expect((screen.getByRole("button", { name: /Continue/ }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
-  await screen.findByRole("heading", { name: "Set a password" });
-  fireEvent.click(screen.getByLabelText(/If I forget this password/));
-  fireEvent.change(screen.getByLabelText(/^Password/, { selector: "input" }), { target: { value: PASSWORD } });
-  fireEvent.change(screen.getByLabelText(/^Confirm password/), { target: { value: PASSWORD } });
-  fireEvent.click(screen.getByRole("button", { name: /^Create wallet/ }));
+  await screen.findByRole("heading", { name: "Name and save" });
+  expect(document.querySelector("input[type='password']")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /^Import wallet/ }));
   await waitFor(() => expect(onFinish).toHaveBeenCalledOnce());
-  expect(fake.typed).toHaveBeenCalledWith("profile-1", typed, PASSWORD);
+  expect(fake.typed).toHaveBeenCalledOnce();
+  const [profile, walletId, phraseArg] = fake.typed.mock.calls[0];
+  expect(profile).toBe("profile-1");
+  expect(typeof walletId).toBe("string");
+  expect(phraseArg).toBe(typed);
   expect(fake.seal).not.toHaveBeenCalled();
   expect(fake.legacySeal).not.toHaveBeenCalled();
-  const [wallet, keystore] = onFinish.mock.calls[0];
-  expect(wallet).toMatchObject({ kind: "phrase", index: 0, address: "tice1qexample", publicKey: "ab".repeat(8) });
-  expect(keystore).toBe("irks:abcd");
+  const [wallet] = onFinish.mock.calls[0];
+  expect(wallet).toMatchObject({ id: walletId, kind: "phrase", index: 0, address: "tice1qexample", publicKey: "ab".repeat(8) });
   expect(JSON.stringify(wallet)).not.toContain("abandon");
   // Once sealed, the typed words are gone from the page.
   await waitFor(() => expect(document.body.textContent).not.toContain("abandon ability"), { timeout: 2_000 });

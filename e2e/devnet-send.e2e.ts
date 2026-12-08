@@ -4,11 +4,11 @@
 // side is proven by src-tauri/tests/native_flow.rs.
 // (scripts/e2e-devnet.sh does that) and E2E_RELAY plus a funded address like the read run.
 import { expect, test, type Page } from "@playwright/test";
-import { ask, checkNode, devnetFromEnv, formatRoot, openPage, serveNode, startProfile } from "./devnet";
+import { ask, checkNode, completeProfilePassword, devnetFromEnv, formatRoot, openPage, serveNode, startProfile, TEST_PROFILE_PASSWORD } from "./devnet";
 import { bridgeCalls, bridgeKeystores, bridgePageStorage, bridgeSent, installBridge } from "./mockBridge";
 
 const net = devnetFromEnv();
-const PASSWORD = "a long test password 2026";
+const PASSWORD = TEST_PROFILE_PASSWORD;
 const WORDS = "abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual".split(" ");
 /** A valid address of this devnet's prefix that is not the wallet's (a throwaway of an earlier native test); nothing is sent to it here. */
 const RECIPIENT = "tice1x2jhlemk9nnu02md2ae3gleqvphaepncx3el9karzmtfr2mref6q8yg7ks";
@@ -18,13 +18,12 @@ async function open(page: Page) {
   await serveNode(page, net);
 }
 
-/** Profile on the devnet, then a new wallet: backup words, verify, password, saved. */
+/** Profile on the devnet (with its unified password), then a new wallet from Overview: backup words, verify, name & save. */
 async function createWallet(page: Page) {
   await startProfile(page);
   await checkNode(page, net.relay, net.indexer);
-  await page.getByRole("button", { name: "Review" }).click();
-  await page.getByRole("button", { name: /^Create profile/ }).click();
-  await page.getByRole("button", { name: /Create a new wallet/ }).click();
+  await completeProfilePassword(page, PASSWORD);
+  await page.getByRole("button", { name: /^Create wallet$/ }).click();
   await page.getByRole("button", { name: "Reveal recovery phrase" }).click();
   await page.getByRole("button", { name: /I.ve written it down/ }).click();
   // Place the missing words in the order of their empty slots.
@@ -33,10 +32,6 @@ async function createWallet(page: Page) {
     await page.getByRole("group", { name: "Word bank" }).getByRole("button", { name: WORDS[slot - 1]!, exact: true }).click();
   }
   await page.getByRole("button", { name: /Verify phrase/ }).click();
-  const fields = page.locator("input[type=password]");
-  await fields.nth(0).fill(PASSWORD);
-  await fields.nth(1).fill(PASSWORD);
-  await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: /Create wallet/ }).click();
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible({ timeout: 30_000 });
 }
@@ -49,7 +44,7 @@ async function fillSend(page: Page, recipient: string, amount: string, memo = ""
   if (memo) await page.getByLabel(/^Memo/).fill(memo);
 }
 
-test("create: a new wallet takes its address from the (mock) key, saves a keystore and passes no secret as plain text", async ({ page, request }) => {
+test("create: a new wallet takes its address from the (mock) key, seals under the profile vault and passes no secret as plain text", async ({ page, request }) => {
   await open(page);
   await createWallet(page);
   // The wallet is the funded address (the mock's one key), and its balance is the node's own.
@@ -57,16 +52,24 @@ test("create: a new wallet takes its address from the (mock) key, saves a keysto
   await expect(page.getByText(`${formatRoot(balance.balances[0].value)} ROOT`).first()).toBeVisible({ timeout: 30_000 });
   const calls = await bridgeCalls(page);
   const names = calls.map(call => call.command.replace("plugin:iceroot|", ""));
-  // The create order: the (mock) plugin makes and holds a phrase, shows its words once, seals it by number, then the keystore is saved.
+  // The create order: profile vault created with password, plugin holds a new phrase, shows words once, vault seals it by handle.
+  expect(names.indexOf("profile_create")).toBeGreaterThanOrEqual(0);
   expect(names.indexOf("wallet_phrase_new")).toBeGreaterThanOrEqual(0);
-  for (const [before, after] of [["wallet_phrase_new", "wallet_phrase_words"], ["wallet_phrase_words", "wallet_seal_new"], ["wallet_seal_new", "save_keystore"]] as const) {
+  for (const [before, after] of [
+    ["profile_create", "wallet_phrase_new"],
+    ["wallet_phrase_new", "wallet_phrase_words"],
+    ["wallet_phrase_words", "vault_seal_new_wallet"],
+    ["vault_seal_new_wallet", "profile_save"],
+  ] as const) {
     expect(names.indexOf(before), `${before} before ${after}`).toBeLessThan(names.indexOf(after));
   }
   // A password crosses only as bytes, a new phrase only as its number; the page never calls a raw phrase or keystore command, or anything that returns a key or a signature.
   for (const call of calls) {
     for (const [name, kind] of Object.entries(call.args)) {
-      if (/password|text/.test(name) && call.command.startsWith("plugin:")) expect(kind, `${call.command}.${name}`).toBe("bytes");
-      if (name === "phrase" && call.command.endsWith("wallet_seal_new")) expect(kind).toBe("number");
+      if (/password|text/i.test(name) && (call.command.startsWith("plugin:") || call.command.startsWith("profile_") || call.command.startsWith("vault_")) && kind !== "null") {
+        expect(kind, `${call.command}.${name}`).toBe("bytes");
+      }
+      if (name === "phrase" && call.command === "vault_seal_new_wallet") expect(kind).toBe("number");
     }
   }
   for (const raw of ["id_key_info", "phrase_generate", "keystore_encrypt", "keystore_decrypt", "keystore_inspect", "keystore_reencrypt", "keystore_armor", "keystore_dearmor", "id_key_from_phrase", "id_key_unlock"]) expect(names, raw).not.toContain(raw);
@@ -74,7 +77,7 @@ test("create: a new wallet takes its address from the (mock) key, saves a keysto
   const saved = await bridgeKeystores(page);
   expect(saved).toHaveLength(1);
   expect(saved[0]).toMatch(/^irks:[A-Za-z0-9_-]+$/);
-  // The words and the password are in no page storage.
+  // The words and the password are in no page storage or public profile index.
   const everything = await bridgePageStorage(page);
   expect(everything).not.toContain(WORDS[0]! + " " + WORDS[1]!);
   expect(everything).not.toContain(PASSWORD);
@@ -90,19 +93,14 @@ test("receive: the wallet's address is shown for the network, with the funded ad
   await expect(page.getByText(/ · (Sent|Received|To self) · confirmed in block \d+/).first()).toBeVisible({ timeout: 30_000 });
 });
 
-test("send: password, details, the preview, confirm, send; the mock records it and nothing leaves the machine", async ({ page, request }) => {
+test("send: while unlocked, details go straight to preview, confirm and send without another password prompt", async ({ page, request }) => {
   await open(page);
   await createWallet(page);
   await page.getByRole("button", { name: "Send", exact: true }).first().click();
   await fillSend(page, RECIPIENT, "1.5", "e2e memo");
 
-  // A wrong password opens nothing and says so in words.
-  await page.getByLabel(/^Password of/).fill("not the right password");
-  await page.getByRole("button", { name: "Review transaction" }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "The password is wrong, or this keystore is damaged." })).toBeVisible();
-
-  // The right one: the review shows what the (mock) draft says.
-  await page.getByLabel(/^Password of/).fill(PASSWORD);
+  // While the profile is unlocked, no wallet password field is needed to review and sign.
+  await expect(page.getByLabel(/^Password of/)).toHaveCount(0);
   await page.getByRole("button", { name: "Review transaction" }).click();
   await expect(page.getByText("This is exactly what you sign:")).toBeVisible({ timeout: 30_000 });
   await expect(row(page, "To")).toContainText(RECIPIENT);
@@ -120,9 +118,6 @@ test("send: password, details, the preview, confirm, send; the mock records it a
   expect(await bridgeSent(page)).toEqual([]);
   await page.getByRole("button", { name: "Review transaction" }).click();
   await expect(page.getByText("This is exactly what you sign:")).toBeVisible({ timeout: 30_000 });
-  // The review of the edited details replaces the first one: wait for the new id before reading it, so that a
-  // review still on its way is never read as an empty or the old id.
-  // An empty id (the review still being drawn) is neither the old id nor the new one.
   await expect.poll(async () => {
     const shown = (await row(page, "Transaction id").locator("code").innerText()).trim();
     return /^[0-9a-f]{64}$/.test(shown) && shown !== id;
@@ -137,6 +132,7 @@ test("send: password, details, the preview, confirm, send; the mock records it a
   expect(sent).toHaveLength(1);
   expect(sent[0]).toEqual({ id: second, outputs: [{ address: RECIPIENT, amount: "1500000000000000000" }], memo: "e2e memo" });
   const names = (await bridgeCalls(page)).map(call => call.command.replace("plugin:iceroot|", ""));
+  expect(names).toContain("vault_unlock_wallet");
   expect(names.filter(name => name === "id_draft_sign")).toHaveLength(1);
   expect(names.indexOf("id_draft_sign")).toBeLessThan(names.indexOf("id_signed_submit"));
   // The mock did not broadcast: the node's history of the sender does not list this id.
@@ -148,7 +144,6 @@ test("send: a bad address, a bad amount and zero are refused before anything is 
   await open(page);
   await createWallet(page);
   await page.getByRole("button", { name: "Send", exact: true }).first().click();
-  await page.getByLabel(/^Password of/).fill(PASSWORD);
   // The send form's own errors: scoped to its region, so the connection banner (also an alert) is never matched.
   const errors = page.getByRole("region", { name: "Send a transfer" }).getByRole("alert");
   await fillSend(page, "not-an-address", "1");
@@ -163,20 +158,24 @@ test("send: a bad address, a bad amount and zero are refused before anything is 
   expect((await bridgeCalls(page)).some(call => call.command.endsWith("id_draft_transfer"))).toBe(false);
 });
 
-test("restore: after a reload the wallet is back from its saved keystore, locked, and opens to the same address", async ({ page }) => {
+test("restore: after a reload the profile is locked, rejects wrong password, unlocks with profile password and opens the wallet seamlessly", async ({ page }) => {
   await open(page);
   await createWallet(page);
   await page.reload();
-  // The profile and its wallet come back from the saved state; the key does not (the page held it).
+  // The profile returns locked on the chooser; selecting it asks for the profile password.
   await page.getByRole("button", { name: /Tester/ }).first().click();
+  await expect(page.getByLabel(/^Profile password/)).toBeVisible();
+  await page.getByLabel(/^Profile password/).fill("wrong wrong wrong wrong");
+  await page.getByRole("button", { name: "Unlock profile" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "That password did not unlock this profile." })).toBeVisible();
+
+  await page.getByLabel(/^Profile password/).fill(PASSWORD);
+  await page.getByRole("button", { name: "Unlock profile" }).click();
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible({ timeout: 30_000 });
+
+  // Once the profile is unlocked, sending opens the wallet's keystore automatically with no second password prompt.
   await page.getByRole("button", { name: "Send", exact: true }).first().click();
   await fillSend(page, RECIPIENT, "1");
-  await expect(page.getByLabel(/^Password of/)).toBeVisible();
-  await page.getByLabel(/^Password of/).fill("wrong wrong wrong wrong");
-  await page.getByRole("button", { name: "Review transaction" }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "The password is wrong, or this keystore is damaged." })).toBeVisible();
-  await page.getByLabel(/^Password of/).fill(PASSWORD);
   await page.getByRole("button", { name: "Review transaction" }).click();
   await expect(page.getByText("This is exactly what you sign:")).toBeVisible({ timeout: 30_000 });
   await expect(row(page, "From")).toContainText(net.address);

@@ -101,19 +101,29 @@ export async function checkNode(page: Page, relay: string, indexer: string) {
   await page.getByRole("button", { name: "Check connection" }).click();
 }
 
-/**
- * A build with post-quantum signing on offers "Add a wallet" right after a profile is made; the read run adds
- * none (it follows an address), so it skips that page. A build without the flag shows no such page.
- */
-export async function skipWalletWelcome(page: Page) {
-  await page.getByRole("button", { name: /^Skip for now/ }).click({ timeout: 3_000 }).catch(() => undefined);
+/** Default profile password used by the automated devnet flows. */
+export const TEST_PROFILE_PASSWORD = "a long test password 2026";
+
+/** Confirm the network step, set the profile password, and create the encrypted profile vault. */
+export async function completeProfilePassword(page: Page, password = TEST_PROFILE_PASSWORD) {
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByLabel(/^Profile password/).fill(password);
+  await page.getByLabel(/^Confirm profile password/).fill(password);
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: /^Create profile/ }).click();
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible({ timeout: 30_000 });
 }
 
-/** Confirm the node, create the profile, and follow `address` through the Track a wallet flow. */
-export async function finishProfileAndTrack(page: Page, address: string) {
-  await page.getByRole("button", { name: "Review" }).click();
-  await page.getByRole("button", { name: /^Create profile/ }).click();
-  await skipWalletWelcome(page);
+/** Select a locked profile on the chooser and unlock it with its profile password. */
+export async function unlockProfile(page: Page, name: string, password = TEST_PROFILE_PASSWORD) {
+  await page.getByRole("button", { name: new RegExp(name) }).first().click();
+  await page.getByLabel(/^Profile password/).fill(password);
+  await page.getByRole("button", { name: "Unlock profile" }).click();
+}
+
+/** Confirm the node, create the profile with a password, and follow `address` through the Track a wallet flow. */
+export async function finishProfileAndTrack(page: Page, address: string, password = TEST_PROFILE_PASSWORD) {
+  await completeProfilePassword(page, password);
   await page.getByRole("button", { name: "Notifications", exact: true }).first().click();
   await page.getByRole("button", { name: /Track a wallet/ }).first().click();
   await page.getByRole("button", { name: /Continue/ }).click();
