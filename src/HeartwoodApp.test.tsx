@@ -4,21 +4,25 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import type { Network } from "./chainTypes";
 import App from "./App";
 import { openHeartwood } from "./heartwoodNetwork";
-import { markReminded } from "./NoWallet";
+import type { WalletReference } from "./storage";
 import { FUNDED_ADDRESS, INDEXER_BASE, RECORDED, RELAY_BASE, replay, withFinality } from "./test/heartwoodReplay";
+import { testVault, unlockFromChooser } from "./test/vaultHarness";
 
-// The app opens its network with openNetwork and keeps its state with storage.ts; both are replaced
+// The app opens its network with openNetwork and keeps its vaults in profileVault.ts; both are replaced
 // here: the network by a connection over the recorded answers of the current API.
-const mocks = vi.hoisted(() => ({ open: vi.fn(), load: vi.fn(), save: vi.fn() }));
+const mocks = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("./network", async original => ({ ...await original<typeof import("./network")>(), openNetwork: mocks.open }));
-vi.mock("./storage", async original => ({ ...await original<typeof import("./storage")>(), loadAppState: mocks.load, saveAppState: mocks.save }));
+vi.mock("./profileVault", async original => {
+  const { testVault: harness } = await import("./test/vaultHarness");
+  return harness.asModule(await original<typeof import("./profileVault")>());
+});
 const stores = vi.hoisted(() => ({ save: vi.fn(), load: vi.fn(), remove: vi.fn(), removeProfile: vi.fn(), removeAll: vi.fn() }));
 vi.mock("./keystores", async original => ({ ...await original<typeof import("./keystores")>(), saveKeystore: stores.save, loadKeystore: stores.load, removeKeystore: stores.remove, removeProfileKeystores: stores.removeProfile, removeAllKeystores: stores.removeAll, keystoresPersist: () => false }));
 
 const network = { kind: "custom", relay: RELAY_BASE, indexer: INDEXER_BASE } as const;
 
-function state(wallets = [{ id: "w1", name: "Funded", kind: "watch", address: FUNDED_ADDRESS, createdAt: "2026-01-01" }], pinned = {}) {
-  return { version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: { ...network, ...pinned }, currency: "USD", hideBalances: false, selectedWalletId: wallets[0]?.id ?? null, wallets, contacts: [] }] };
+function state(wallets: WalletReference[] = [{ id: "w1", name: "Funded", kind: "watch", address: FUNDED_ADDRESS, createdAt: "2026-01-01" }], pinned = {}) {
+  return { theme: "dark" as const, userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: { ...network, ...pinned }, currency: "USD" as const, hideBalances: false, selectedWalletId: wallets[0]?.id ?? null, wallets, contacts: [] }] };
 }
 
 async function connect(overrides: Parameters<typeof replay>[0] = {}): Promise<Network> {
@@ -26,25 +30,23 @@ async function connect(overrides: Parameters<typeof replay>[0] = {}): Promise<Ne
   return net;
 }
 
-/** Opens the test profile from the chooser. */
+/** Opens the test profile from the chooser and unlocks it. */
 async function openProfile() {
-  const choices = await screen.findAllByRole("button", { name: /Test profile/ });
-  fireEvent.click(choices.find(button => button.classList.contains("profile-choice-open"))!);
+  await unlockFromChooser(/Test profile/);
 }
 
 beforeEach(() => {
-  markReminded();
+  testVault.reset();
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
-  mocks.save.mockResolvedValue(undefined);
   for (const store of Object.values(stores)) store.mockResolvedValue(undefined);
   stores.load.mockResolvedValue(null);
 });
-afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); testVault.reset(); vi.unstubAllEnvs(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 async function open(overrides: Parameters<typeof replay>[0] = {}, loaded = state()) {
   const net = await connect(overrides);
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash, chainId: "27668" });
-  mocks.load.mockResolvedValue(loaded);
+  testVault.seed(loaded);
   render(<App />);
   await openProfile();
   await screen.findByRole("heading", { name: "Overview" });
@@ -77,24 +79,25 @@ test("a network that enforces finality shows its finalized height", async () => 
 });
 
 test("a wallet with a phrase is offered Send and Receive on a network of the current API, and no page of the removed classical signing", async () => {
-  const held = [{ id: "w1", name: "Funded", kind: "phrase", address: FUNDED_ADDRESS, createdAt: "2026-01-01", index: 0 }];
-  await open({}, state(held as never));
+  const held: WalletReference[] = [{ id: "w1", name: "Funded", kind: "phrase", address: FUNDED_ADDRESS, createdAt: "2026-01-01", index: 0 }];
+  await open({}, state(held));
   expect(screen.getAllByRole("button", { name: /^Send/ }).length).toBeGreaterThanOrEqual(2);
   expect(screen.getAllByRole("button", { name: /^Receive/ }).length).toBeGreaterThanOrEqual(2);
   for (const name of ["Voting", "Registration", "Resignation", "Accounts", "Account link"]) expect(screen.queryByRole("button", { name: new RegExp(`^${name}$`) }), name).toBeNull();
 });
 
-test("a profile without a wallet can create or import a wallet on this network", async () => {
+test("a profile without a wallet can create, import, or track a wallet cleanly on Overview", async () => {
   await open({}, state([]));
   expect(screen.queryByText(/post-quantum signing library/)).toBeNull();
-  expect((await screen.findByRole<HTMLButtonElement>("button", { name: "Create a wallet" })).disabled).toBe(false);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Import your wallet" }).disabled).toBe(false);
+  expect((await screen.findByRole<HTMLButtonElement>("button", { name: "Create wallet" })).disabled).toBe(false);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Import wallet" }).disabled).toBe(false);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Track wallet" }).disabled).toBe(false);
 });
 
 test("the first connection pins the genesis hash and the chain id in the profile", async () => {
   const net = await connect();
   mocks.open.mockImplementation(async () => ({ net, nethash: net.chain.nethash, chainId: "27668" }));
-  mocks.load.mockResolvedValue(state());
+  testVault.seed(state());
   render(<App />);
   await openProfile();
   await screen.findByRole("heading", { name: "Overview" });

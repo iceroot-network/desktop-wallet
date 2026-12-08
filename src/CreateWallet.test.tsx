@@ -1,32 +1,26 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { CreateWalletFlow, WalletWelcome } from "./CreateWallet";
+import { CreateWalletFlow } from "./CreateWallet";
 import { nextPhrase } from "./test/phrases";
 import { lockAll } from "./keys";
 import type { WalletReference } from "./storage";
 import { wordsOnPage } from "./test/phraseOnPage";
 
-// The plugin's side, as a recording fake: a new phrase is held under a number and its words are given once; sealing
-// takes the number (or the typed phrase) and a password and answers the public fields and a keystore text. The
-// real commands and their rules are tested natively; this file tests what the screen asks of them and shows. The
-// words are phrases of real BIP-39 words (test/phrases.ts).
+// The native side, as a recording fake: a new phrase is held under a number and its words are given once; sealing
+// takes the profile id, wallet id, and handle (or typed phrase) under the unlocked profile vault and returns the
+// public fields. The words are real BIP-39 phrases (test/phrases.ts).
 const made = vi.hoisted(() => ({
   phrases: [] as string[],
   held: new Map<number, string>(),
   next: 1,
-  sealed: [] as { profileId: string; words: string; password: string; how: "new" | "typed" }[],
+  sealed: [] as { profileId: string; walletId: string; words: string; how: "new" | "typed" }[],
   discarded: [] as number[],
   sealFailure: null as Error | null
 }));
 const addressOf = (words: string) => `tice1q${[...words].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) % 1_000_003, 7).toString(36)}`;
 vi.mock("./pqKeys", async original => {
   const real = await original<typeof import("./pqKeys")>();
-  const seal = async (profileId: string, words: string, password: string, how: "new" | "typed") => {
-    if (made.sealFailure) throw made.sealFailure;
-    made.sealed.push({ profileId, words, password, how });
-    return { address: addressOf(words), publicKey: "ab".repeat(8), keystore: `irks:${made.sealed.length}` };
-  };
   return {
     ...real,
     newPhrase: async () => {
@@ -38,15 +32,26 @@ vi.mock("./pqKeys", async original => {
       return { phrase, words };
     },
     discardPhrase: async (phrase: number) => { made.discarded.push(phrase); made.held.delete(phrase); },
-    sealNew: async (profileId: string, phrase: number, password: string) => {
+    phraseProblem: async (text: string) => (text.trim().split(/\s+/).length === 24 ? null : "Use your 18, 21 or 24 word recovery phrase. Shorter phrases are not accepted.")
+  };
+});
+vi.mock("./profileVault", async original => {
+  const real = await original<typeof import("./profileVault")>();
+  const seal = async (profileId: string, walletId: string, words: string, how: "new" | "typed") => {
+    if (made.sealFailure) throw made.sealFailure;
+    made.sealed.push({ profileId, walletId, words, how });
+    return { address: addressOf(words), publicKey: "ab".repeat(8) };
+  };
+  return {
+    ...real,
+    sealNewWithVault: async (profileId: string, walletId: string, phrase: number) => {
       const words = made.held.get(phrase);
       if (words === undefined) throw new Error("the plugin holds no such phrase");
-      const sealed = await seal(profileId, words, password, "new");
+      const sealed = await seal(profileId, walletId, words, "new");
       made.held.delete(phrase);
       return sealed;
     },
-    sealTyped: async (profileId: string, phrase: string, password: string) => seal(profileId, phrase.trim(), password, "typed"),
-    phraseProblem: async (text: string) => (text.trim().split(/\s+/).length === 24 ? null : "Use your 18, 21 or 24 word recovery phrase. Shorter phrases are not accepted.")
+    sealTypedWithVault: async (profileId: string, walletId: string, phrase: string) => seal(profileId, walletId, phrase.trim(), "typed"),
   };
 });
 /** The words of the phrase the last mount made (its first call; the second made the decoys). */
@@ -62,8 +67,7 @@ vi.mock("./afterPaint", () => ({ afterPaint: () => paint.hold ?? Promise.resolve
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); prepare.failure = null; paint.hold = null; made.phrases = []; made.held = new Map(); made.sealed = []; made.discarded = []; made.sealFailure = null; });
 
-const PASSWORD = "correct horse battery";
-type Finish = (wallet: WalletReference, keystore: string) => Promise<void>;
+type Finish = (wallet: WalletReference) => Promise<void>;
 const COVER = "Reveal recovery phrase";
 const REMINDER = "Make sure no one can see your screen.";
 
@@ -112,7 +116,7 @@ function cannotLeaveBackup() {
   fireEvent.click(button);
   expect(document.querySelector(".flow-panel.is-current form")).toBeNull();
   expect(screen.queryByRole("button", { name: /^Return to step [23]/ })).toBeNull();
-  for (const name of ["step 2: Verify", "step 3: Password"]) {
+  for (const name of ["step 2: Verify", "step 3: Name & save"]) {
     const ahead = screen.getByRole<HTMLButtonElement>("button", { name });
     expect(ahead.disabled).toBe(true);
     fireEvent.click(ahead);
@@ -134,11 +138,6 @@ function verifyWords(words: string[]) {
   fireEvent.click(screen.getByRole("button", { name: /Verify phrase/ }));
 }
 
-function typePasswords(password: string, confirmation: string) {
-  fireEvent.change(screen.getByLabelText(/^Password/, { selector: "input" }), { target: { value: password } });
-  fireEvent.change(screen.getByLabelText(/^Confirm password/), { target: { value: confirmation } });
-}
-
 const createButton = () => screen.getByRole<HTMLButtonElement>("button", { name: /^(Create wallet|Securing…|Save wallet|Saving…)/ });
 
 /** The recovery phrase link's accessible name: the words it shows, then the hint only screen readers get. */
@@ -151,19 +150,12 @@ function visibleText(element: Element): string {
   return shown.textContent ?? "";
 }
 
-test("the welcome step lets the holder add a wallet later", () => {
-  const onSkip = vi.fn();
-  render(<WalletWelcome theme="dark" name="Test" onCreate={() => {}} onImport={() => {}} onSkip={onSkip} />);
-  fireEvent.click(screen.getByRole("button", { name: "Skip for now, I'll add a wallet later" }));
-  expect(onSkip).toHaveBeenCalledOnce();
-});
-
-test("shows the phrase, checks it, then protects it with a password before anything is saved", async () => {
+test("shows the phrase, checks it, then seals it under the unlocked profile vault with no extra password step", async () => {
   const onFinish = vi.fn<Finish>(async () => {});
   render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={() => {}} />);
   const words = await backupWords();
   expect(words).toHaveLength(24);
-  // The words shown are the new phrase's, which Verify checks and the password seals below.
+  // The words shown are the new phrase's, which Verify checks and the profile vault seals below.
   expect(words).toEqual(madeWords());
   // Backup comes first: no name or password is asked before the words.
   expect(screen.queryByLabelText(/^Password/, { selector: "input" })).toBeNull();
@@ -175,35 +167,26 @@ test("shows the phrase, checks it, then protects it with a password before anyth
 
   expect(screen.queryByLabelText(/^Password/, { selector: "input" })).toBeNull();
   verifyWords(words);
-  await screen.findByRole("heading", { name: "Set a password" });
+  await screen.findByRole("heading", { name: "Name and save" });
+  expect(document.querySelector("input[type='password']")).toBeNull();
   expect(onFinish).not.toHaveBeenCalled();
 
+  fireEvent.change(screen.getByLabelText("Wallet name"), { target: { value: "" } });
+  expect(createButton().disabled).toBe(true);
   fireEvent.change(screen.getByLabelText("Wallet name"), { target: { value: "Savings" } });
-  fireEvent.click(screen.getByLabelText(/If I forget this password/));
-  typePasswords("a".repeat(11), "a".repeat(11));
-  expect(screen.getByText("Use at least 12 characters.")).toBeTruthy();
-  expect(createButton().disabled).toBe(true);
-  typePasswords(PASSWORD, `${PASSWORD}!`);
-  expect(createButton().disabled).toBe(true);
-  typePasswords(PASSWORD, PASSWORD);
   expect(createButton().disabled).toBe(false);
   fireEvent.click(createButton());
   await vi.waitFor(() => expect(onFinish).toHaveBeenCalledOnce(), { timeout: 10_000 });
 
-  const [wallet, keystore] = onFinish.mock.calls[0];
-  // The plugin sealed the phrase it holds for this profile, once, with the typed password; the page named no parameter.
-  expect(made.sealed).toEqual([{ profileId: "profile-1", words: words.join(" "), password: PASSWORD, how: "new" }]);
+  const [wallet] = onFinish.mock.calls[0];
+  expect(made.sealed).toEqual([{ profileId: "profile-1", walletId: wallet.id, words: words.join(" "), how: "new" }]);
   expect(wallet).toMatchObject({ kind: "phrase", name: "Savings", index: 0, address: addressOf(words.join(" ")), publicKey: "ab".repeat(8) });
   expect(Object.keys(wallet).sort()).toEqual(["address", "createdAt", "id", "index", "kind", "name", "publicKey"]);
-  // The text form only: no phrase word or password can be in it.
-  expect(keystore).toMatch(/^irks:[A-Za-z0-9_-]+$/);
   expect(JSON.stringify(wallet)).not.toContain(words.slice(0, 2).join(" "));
 
-  // Once sealed, the words are gone from the page and both password inputs are empty.
+  // Once sealed, the words are gone from the page.
   await vi.waitFor(() => expect(document.querySelector(".phrase-word")).toBeNull(), { timeout: 1_000 });
   expect(screen.queryByRole("group", { name: "Word bank" })).toBeNull();
-  expect(screen.getByLabelText<HTMLInputElement>(/^Password/, { selector: "input" }).value).toBe("");
-  expect(screen.getByLabelText<HTMLInputElement>(/^Confirm password/).value).toBe("");
 });
 
 test("the backup step starts covered: no word of the new phrase is on the page until its button is used", async () => {
@@ -252,9 +235,9 @@ test("I’ve written it down waits for the words to be shown, each time Backup o
   expect(written().disabled).toBe(false);
   confirmBackup();
   verifyWords(words);
-  await screen.findByRole("heading", { name: "Set a password" });
+  await screen.findByRole("heading", { name: "Name and save" });
 
-  // Back to Backup from the password step's steps: covered again, and the same wait.
+  // Back to Backup from the Name & save step's steps: covered again, and the same wait.
   fireEvent.click(screen.getAllByRole("button", { name: "Return to step 1: Backup" })[0]);
   await screen.findByRole("button", { name: COVER });
   cannotLeaveBackup();
@@ -373,42 +356,37 @@ test("Back from Verify shows the same words, and Back from Backup leaves without
   expect(onFinish).not.toHaveBeenCalled();
 });
 
-test("after a failed save the sealed wallet is kept, and saving again asks for no password", async () => {
+test("after a failed save the sealed wallet is kept, and saving again reuses the sealed wallet without re-sealing", async () => {
   const onFinish = vi.fn<Finish>().mockRejectedValueOnce(new Error("The disk is full.")).mockResolvedValue(undefined);
   render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={() => {}} />);
   const words = await backupWords();
   confirmBackup();
   verifyWords(words);
-  await screen.findByRole("heading", { name: "Set a password" });
-  fireEvent.click(screen.getByLabelText(/If I forget this password/));
-  typePasswords(PASSWORD, PASSWORD);
+  await screen.findByRole("heading", { name: "Name and save" });
   fireEvent.click(createButton());
 
   await screen.findByText("The disk is full.", {}, { timeout: 10_000 });
   expect(createButton().textContent).toMatch(/^Save wallet/);
   expect(createButton().disabled).toBe(false);
-  expect(screen.getByLabelText<HTMLInputElement>(/^Password/, { selector: "input" }).disabled).toBe(true);
   // The phrase is gone: the steps that showed it cannot be reopened.
   expect(screen.queryByRole("button", { name: /Return to step/ })).toBeNull();
   expect(screen.getAllByRole<HTMLButtonElement>("button", { name: /^Back$/ }).find(button => !button.closest("[inert]"))!.disabled).toBe(true);
 
   fireEvent.click(createButton());
   await vi.waitFor(() => expect(onFinish).toHaveBeenCalledTimes(2));
-  const [[first, firstKeystore], [second, secondKeystore]] = onFinish.mock.calls;
+  expect(made.sealed).toHaveLength(1);
+  const [[first], [second]] = onFinish.mock.calls;
   expect(second.address).toBe(first.address);
-  expect(secondKeystore).toBe(firstKeystore);
   expect(second.id).toBe(first.id);
 });
 
-test("a lock while the password waits for the paint seals nothing and saves nothing", async () => {
+test("a lock while sealing waits for the paint seals nothing and saves nothing", async () => {
   const onFinish = vi.fn<Finish>(async () => {});
   render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={() => {}} />);
   const words = await backupWords();
   confirmBackup();
   verifyWords(words);
-  await screen.findByRole("heading", { name: "Set a password" });
-  fireEvent.click(screen.getByLabelText(/If I forget this password/));
-  typePasswords(PASSWORD, PASSWORD);
+  await screen.findByRole("heading", { name: "Name and save" });
   let painted!: () => void;
   paint.hold = new Promise(resolve => { painted = resolve; });
   fireEvent.click(createButton());
@@ -416,9 +394,8 @@ test("a lock while the password waits for the paint seals nothing and saves noth
 
   lockAll();
   painted();
-  await screen.findByText("The wallets locked before this wallet was protected. Nothing was saved.");
+  await screen.findByText("The profile locked before this wallet was secured. Nothing was saved.");
   expect(onFinish).not.toHaveBeenCalled();
-  expect(screen.getByLabelText<HTMLInputElement>(/^Password/, { selector: "input" }).value).toBe("");
 });
 
 test("a phrase that cannot be prepared shows why, and the backup cannot be confirmed", async () => {
@@ -476,12 +453,12 @@ test("while the words show, copy, cut, the menu, a drag and the save and print k
   expect(carried(bank)).toEqual(CANCELLED);
   expect(carried(document.querySelector(".verify-blurred")!)).toEqual(CANCELLED);
 
-  // On the Password step, once the Verify pane is gone, nothing is cancelled any more.
+  // On the Name & save step, once the Verify pane is gone, nothing is cancelled any more.
   verifyWords(words);
-  await screen.findByRole("heading", { name: "Set a password" });
+  await screen.findByRole("heading", { name: "Name and save" });
   await vi.waitFor(() => expect(document.querySelector(".phrase-word")).toBeNull(), { timeout: 1_000 });
   expect(screen.queryByRole("group", { name: "Word bank" })).toBeNull();
-  expect(carried(screen.getByLabelText(/^Password/, { selector: "input" }))).toEqual(DONE);
+  expect(carried(screen.getByLabelText("Wallet name"))).toEqual(DONE);
 });
 
 /** The part of Node's `fs` module used here (the project has no Node types). */
@@ -611,45 +588,6 @@ test("the words of every step can be neither selected nor printed: each styleshe
       unprinted(chip, bank);
     }
   } finally { phraseSheet.ownerNode?.remove(); flowSheet.ownerNode?.remove(); }
-});
-
-test("after Back from the password step, returning finds empty fields and Create wallet disabled", async () => {
-  const onFinish = vi.fn<Finish>(async () => {});
-  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={() => {}} />);
-  const words = await backupWords();
-  confirmBackup();
-  verifyWords(words);
-  await screen.findByRole("heading", { name: "Set a password" });
-  fireEvent.click(screen.getByLabelText(/If I forget this password/));
-  typePasswords(PASSWORD, PASSWORD);
-  expect(createButton().disabled).toBe(false);
-
-  fireEvent.click(screen.getAllByRole("button", { name: /^Back$/ }).find(button => !button.closest("[inert]"))!);
-  fireEvent.click(await screen.findByRole("button", { name: /Verify phrase/ }));
-  await screen.findByRole("heading", { name: "Set a password" });
-  expect(screen.getByLabelText<HTMLInputElement>(/^Password/, { selector: "input" }).value).toBe("");
-  expect(createButton().disabled).toBe(true);
-  typePasswords(PASSWORD, PASSWORD);
-  expect(createButton().disabled).toBe(false);
-  expect(onFinish).not.toHaveBeenCalled();
-});
-
-test("says when the two passwords do not match", async () => {
-  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={vi.fn<Finish>()} onExit={() => {}} />);
-  const words = await backupWords();
-  confirmBackup();
-  verifyWords(words);
-  await screen.findByRole("heading", { name: "Set a password" });
-  fireEvent.click(screen.getByLabelText(/If I forget this password/));
-  // Nothing is said before the confirmation is typed.
-  fireEvent.change(screen.getByLabelText(/^Password/, { selector: "input" }), { target: { value: PASSWORD } });
-  expect(screen.queryByText("The passwords do not match.")).toBeNull();
-  typePasswords(PASSWORD, `${PASSWORD}!`);
-  expect(screen.getByText("The passwords do not match.")).toBeTruthy();
-  expect(createButton().disabled).toBe(true);
-  typePasswords(PASSWORD, PASSWORD);
-  expect(screen.queryByText("The passwords do not match.")).toBeNull();
-  expect(createButton().disabled).toBe(false);
 });
 
 test("if phrase preparation fails with KeyReleased, Backup shows a clear retry action instead of asking for a password", async () => {

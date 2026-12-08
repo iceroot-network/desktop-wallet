@@ -14,7 +14,7 @@ import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletSco
 import "./wallet-pages.css";
 
 /** What every page of a connected profile reads: the network, the wallet data and the selection. */
-/** `heldIds`: the wallets from a recovery phrase. The portfolio total counts only these and Receive offers only these; a tracked address is neither. */
+/** `heldIds`: the wallets from a recovery phrase. The portfolio total counts only these; Receive also shows tracked addresses with a view-only note. */
 export type WalletPageProps = { net: Network; data: WalletData; selectedWalletId: string; onSelectWallet: (id: string) => void; hideBalances?: boolean; heldIds?: ReadonlySet<string>; calendar?: CalendarMode };
 
 const walletFor = (props: WalletPageProps) => props.data.wallets.find(wallet => wallet.ref.id === props.selectedWalletId);
@@ -86,7 +86,7 @@ export function WalletOverview(props: WalletPageProps & { onSend: () => void; on
   const pick = (next: WalletScope) => { setScope(next); const id = scopedWalletId(next); if (id) props.onSelectWallet(id); };
   return <div className="dashboard-view">
     <Unreadable data={props.data} />
-    <section className="portfolio-hero"><div className="portfolio-copy">{wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={pick} />}<span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span><h2><PortfolioAmount amount={amount} symbol={props.net.token.symbol} /></h2><span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Tracked addresses are not counted." : ""}</span>{(!held || held.size > 0) && <div className="portfolio-actions"><button className="button button-primary" onClick={props.onSend}>Send</button><button className="button button-secondary" onClick={props.onReceive}>Receive</button></div>}</div><IceLandscape /></section>
+    <section className="portfolio-hero"><div className="portfolio-copy">{wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={pick} />}<span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span><h2><PortfolioAmount amount={amount} symbol={props.net.token.symbol} /></h2><span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Tracked addresses are not counted." : ""}</span>{props.data.wallets.length > 0 && <div className="portfolio-actions"><button className="button button-primary" onClick={props.onSend}>Send</button><button className="button button-secondary" onClick={props.onReceive}>Receive</button></div>}</div><IceLandscape /></section>
     <div className="overview-summary"><button onClick={props.onActivity}>View activity</button><button onClick={props.onGovernance}>Validators and your vote</button></div>
     <WalletAssets {...props} />
     <NetworkStatusPanel net={props.net} height={props.data.height} calendar={props.calendar} />
@@ -139,17 +139,12 @@ function AccountFacts({ wallet, hidden: concealed }: { wallet: WalletView | unde
 
 export function WalletReceive(props: WalletPageProps) {
   const [message, setMessage] = useState("");
-  // Only a wallet from a recovery phrase (`heldIds`) is the holder's to receive into. A tracked
-  // address belongs to someone else, so it is never offered here, even while it is the selected
-  // wallet; without `heldIds` nothing is offered.
-  const own = { ...props, data: { ...props.data, wallets: props.data.wallets.filter(item => props.heldIds?.has(item.ref.id) ?? false) } };
-  const wallet = walletFor(own) ?? own.data.wallets[0];
+  const wallet = walletFor(props) ?? props.data.wallets[0];
+  const isTracked = wallet !== undefined && props.heldIds !== undefined && !props.heldIds.has(wallet.ref.id);
   // A note about a copied address never outlives the address it was about.
   useEffect(() => setMessage(""), [wallet?.ref.id]);
   const networkName = safeText(heartwoodOf(props.net)?.config.name ?? props.net.chain.name ?? "this network");
-  // The address was checked against the connected network when the data was read. The wallet's
-  // name is always shown, so a fallback from a tracked selection never reads as that address.
-  return <section className="panel receive-card"><WalletSelect {...own} selectedWalletId={wallet?.ref.id ?? ""} /><h2>Receive</h2><p>Use this address on {networkName} to receive {props.net.token.symbol} and IceRoot native assets.</p>{wallet
+  return <section className="panel receive-card"><WalletSelect {...props} selectedWalletId={wallet?.ref.id ?? ""} /><h2>Receive</h2><p>Use this address on {networkName} to receive {props.net.token.symbol} and IceRoot native assets.</p>{isTracked && <p className="settings-copy" role="note">View-only tracked address. You do not hold the recovery phrase for this wallet on this device.</p>}{wallet
     ? <div className="receive-body">
       <div className="receive-details">
         <span className="receive-label">Network</span>

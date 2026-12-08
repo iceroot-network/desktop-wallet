@@ -35,6 +35,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { MIN_PASSWORD_CHARS, registerOpenCheck, subscribeLocks } from "./keys";
 import { PqError } from "./shared/wallet-ops/errors";
 import { sentenceFor, type Details, type Phase } from "./pqSentences";
+import { PIN_NOT_CHANGED } from "./storage";
 
 /** The keystore format's cap on a password, in bytes of UTF-8 (`MAX_PASSWORD_BYTES` of the keystore crate). */
 const MAX_PASSWORD_BYTES = 1024;
@@ -49,9 +50,19 @@ export { PqError };
 
 const SENTENCES: Readonly<Record<string, string>> = {
   WrongPasswordOrCorrupt: "The password is wrong, or this keystore is damaged.",
+  WrongPassword: "That password did not unlock this profile.",
+  VaultLocked: "This profile is locked. Unlock it to continue.",
+  ProfileNotFound: "That profile was not found.",
+  ProfileExists: "A profile with this ID already exists.",
+  LegacyProfile: "This profile needs a profile password before it can be unlocked.",
+  VaultCorrupt: "The encrypted profile vault could not be read.",
+  PinNotChanged: PIN_NOT_CHANGED,
+  PinChangedMeanwhile: "The saved network changed while the question was open. Nothing was saved; try again.",
+  KeystoreMissing: "The saved keystore file for this wallet could not be found.",
+  LegacyWalletPasswordRequired: "This wallet still uses its previous wallet password. Enter it once to update it to your profile password.",
   InvalidPassword: "This password cannot be used.",
   InvalidPhrase: "This is not a valid recovery phrase.",
-  KeyReleased: "The wallet is locked. Enter its password again.",
+  KeyReleased: "The wallet is locked. Unlock the profile or try again.",
   ParamsOutOfRange: "This keystore was not written with this wallet's settings, so it was not opened.",
   WrongWallet: "This keystore belongs to another wallet.",
   AlreadyShown: "The words of this phrase were shown once and are not shown again.",
@@ -62,15 +73,17 @@ const SENTENCES: Readonly<Record<string, string>> = {
 };
 
 /** Turns a rejection of the bridge into a `PqError`: the plugin's `{ code, message }` object, or text. */
-function refusal(reason: unknown, phase: Phase): PqError {
+export function toPqError(reason: unknown, phase: Phase = "read"): PqError {
   if (reason instanceof PqError) return reason;
   if (typeof reason === "object" && reason !== null && "code" in reason && typeof reason.code === "string") {
     const message = "message" in reason && typeof reason.message === "string" ? reason.message : "";
     const details = "details" in reason && typeof reason.details === "object" && reason.details !== null ? reason.details as Details : {};
-    return new PqError(reason.code, SENTENCES[reason.code] ?? sentenceFor(reason.code, details, phase) ?? (message || "The wallet could not do that."), details);
+    const sentence = reason.code === "TooManyAttempts" ? (message || "Too many wrong password attempts. Try again in a moment.") : (SENTENCES[reason.code] ?? sentenceFor(reason.code, details, phase) ?? (message || "The wallet could not do that."));
+    return new PqError(reason.code, sentence, details);
   }
-  return new PqError("Unavailable", "The wallet could not do that.");
+  return new PqError("Unavailable", reason instanceof Error && reason.message ? reason.message : "The wallet could not do that.");
 }
+const refusal = toPqError;
 
 /** The words for a `PqError` or any error, never a secret. */
 export function pqErrorText(error: unknown, fallback: string): string {
@@ -90,7 +103,7 @@ const command = pqCommand;
  * A secret as the plugin reads it: an array of UTF-8 bytes. The typed array is wiped here at once; the
  * plain array that carries it over the bridge cannot be, and is the webview's and Tauri's to drop.
  */
-function secret(text: string): number[] {
+export function secret(text: string): number[] {
   const bytes = new TextEncoder().encode(text);
   const copy = Array.from(bytes);
   bytes.fill(0);
@@ -98,7 +111,7 @@ function secret(text: string): number[] {
 }
 
 /** The text of a secret the plugin answered with; the array is overwritten at once. */
-function revealed(bytes: number[]): string {
+export function revealed(bytes: number[]): string {
   // The plugin answers recovery words as an array of bytes: anything else is not read as words.
   if (!Array.isArray(bytes)) throw new PqError("BadResponse", "The wallet's answer could not be read.");
   const view = Uint8Array.from(bytes);
@@ -249,20 +262,79 @@ export async function lockWallet(walletId: string): Promise<void> {
 }
 
 /**
- * The holder's lock, the inactivity lock, a switch or a deletion (`lockAll` of keys.ts calls this): the map
- * is cleared at once, so nothing can use a key while the plugin wipes it, and the plugin's lock wipes every
- * key, draft and signed transaction, even one this page lost track of. A failure is retried and, if it stays,
- * kept: `lockSettled` refuses until a lock is confirmed.
+ * Opens a wallet's signing key using the active unlocked profile vault password (no password prompt).
+ * Throws `PqError("LegacyWalletPasswordRequired")` if the wallet still uses an older per-wallet password.
  */
-export function lockAllPq(): void {
+export async function openVaultKey(walletId: string, profileId: string, place: PqPlace): Promise<PqKey> {
+  if (!isTauri()) throw new PqError("Unavailable", "Post-quantum keys need the desktop app.");
+  await lockSettled();
+  const before = locks;
+  let opened: { key: number; address: string; publicKey: string };
+  try {
+    opened = await invoke<{ key: number; address: string; publicKey: string }>("vault_unlock_wallet", {
+      profileId,
+      walletId,
+      index: place.index,
+      address: place.address,
+    });
+  } catch (reason) {
+    throw toPqError(reason, "read");
+  }
+  const key: PqKey = { handle: opened.key, address: opened.address, publicKey: opened.publicKey };
+  if (locks !== before) {
+    await releaseHandle(key.handle);
+    throw new PqError("KeyReleased", "The profile locked before the key opened. Nothing was signed.");
+  }
+  const previous = open.get(walletId);
+  open.set(walletId, key);
+  if (previous) await releaseHandle(previous.handle);
+  return key;
+}
+
+/**
+ * Unlocks a legacy wallet using its previous wallet password, re-sealing its keystore under the
+ * unlocked profile's password in native memory so future signing needs no prompt.
+ */
+export async function openLegacyVaultKey(walletId: string, profileId: string, oldPassword: string, place: PqPlace): Promise<PqKey> {
+  if (!isTauri()) throw new PqError("Unavailable", "Post-quantum keys need the desktop app.");
+  await lockSettled();
+  const before = locks;
+  let opened: { key: number; address: string; publicKey: string };
+  try {
+    opened = await invoke<{ key: number; address: string; publicKey: string }>("vault_unlock_legacy_wallet", {
+      profileId,
+      walletId,
+      oldPassword: secret(oldPassword),
+      index: place.index,
+      address: place.address,
+    });
+  } catch (reason) {
+    throw toPqError(reason, "read");
+  }
+  const key: PqKey = { handle: opened.key, address: opened.address, publicKey: opened.publicKey };
+  if (locks !== before) {
+    await releaseHandle(key.handle);
+    throw new PqError("KeyReleased", "The profile locked before the key opened. Nothing was signed.");
+  }
+  const previous = open.get(walletId);
+  open.set(walletId, key);
+  if (previous) await releaseHandle(previous.handle);
+  return key;
+}
+
+/**
+ * Serializes a native lock command (`wallet_lock` or `profile_lock`) onto the shared lock chain so
+ * `lockSettled()` always reflects the latest lock request without races.
+ */
+export function enqueueNativeLock(runNative: () => Promise<void>): Promise<void> {
   open.clear();
   locks += 1;
-  if (!isTauri()) return;
+  if (!isTauri()) return Promise.resolve();
   const seq = ++lockSeq;
   const run = async () => {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        await invoke("plugin:iceroot|wallet_lock");
+        await runNative();
         if (seq === lockSeq) lockUnconfirmed = false;
         return;
       } catch { /* the next try */ }
@@ -272,6 +344,17 @@ export function lockAllPq(): void {
   // A new lock waits for the one before it, so the answer of the last one is the state.
   lockUnconfirmed = true;
   nativeLock = nativeLock.then(run, run);
+  return nativeLock;
+}
+
+/**
+ * The holder's lock, the inactivity lock, a switch or a deletion (`lockAll` of keys.ts calls this): the map
+ * is cleared at once, so nothing can use a key while the plugin wipes it, and the plugin's lock wipes every
+ * key, draft and signed transaction, even one this page lost track of. A failure is retried and, if it stays,
+ * kept: `lockSettled` refuses until a lock is confirmed.
+ */
+export function lockAllPq(): void {
+  void enqueueNativeLock(async () => { await invoke("plugin:iceroot|wallet_lock"); });
 }
 
 subscribeLocks(lockAllPq);

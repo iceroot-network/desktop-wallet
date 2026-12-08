@@ -152,10 +152,10 @@ function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4
         </li>}
       {wallet.kind === "phrase" && actions.sendable && <DescribedButton label="Send" name={`Send, ${wallet.name}`} icon={ArrowUpRight} ref={keepsFocus}
         description={inUse ? "Prepares a transfer from this wallet. Nothing is sent before you confirm." : "Makes it the wallet in use, then prepares a transfer from it. Nothing is sent before you confirm."} onClick={() => actions.onSend(wallet.id)} />}
-      {wallet.kind === "phrase" && (actions.readIds === null || actions.readIds.has(wallet.id)) && <DescribedButton label="Receive" name={`Receive, ${wallet.name}`} icon={ArrowDownLeft} ref={keepsFocus}
+      {(actions.readIds === null || actions.readIds.has(wallet.id)) && <DescribedButton label="Receive" name={`Receive, ${wallet.name}`} icon={ArrowDownLeft} ref={keepsFocus}
         description={inUse ? "Opens Receive for this wallet." : "Makes it the wallet in use, then opens Receive for it."} onClick={() => actions.onReceive(wallet.id)} />}
       {wallet.kind === "phrase" && actions.offered.has(wallet.id) && <DescribedButton label="Recovery phrase" name={`Recovery phrase, ${wallet.name}`} icon={FileKey}
-        description="Asks for this wallet's password, then shows its words on this screen only. If this device cannot read its stored copy, it says so instead." onClick={() => actions.onShowPhrase(wallet)} />}
+        description="Asks for your profile password, then shows its words on this screen only. If this device cannot read its stored copy, it says so instead." onClick={() => actions.onShowPhrase(wallet)} />}
       <DescribedButton label="Rename" name={`Rename, ${wallet.name}`} icon={Tag}
         description="Gives it another name in this profile. Nothing else changes." onClick={() => actions.onRename(wallet)} />
       <DescribedButton label="Delete wallet" name={`Delete wallet, ${wallet.name}`} icon={Trash2} className="button button-ghost danger-text"
@@ -193,7 +193,7 @@ export function SettingsWallets({ wallets, ...props }: SettingsWalletsProps) {
   const actions: LineActions = { ...props, headings, onChoose: id => { chosen.current = id; onChoose(id); } };
   return <section className="panel settings-panel settings-wallets" aria-labelledby={headingId}>
     <div className="panel-head"><h2 id={headingId} ref={sectionHeading} tabIndex={-1}>Wallets</h2></div>
-    <p className="settings-copy">Send, Receive, Burn, Names, Assets and Voting start from the wallet in use when it comes from a recovery phrase. A tracked address is read only.</p>
+    <p className="settings-copy">Send, Burn, Names and Voting sign from the wallet in use when it comes from a recovery phrase. A tracked address is view-only and can still show Receive, balances, activity and read-only network data.</p>
     <ul role="list" className="settings-wallets-list">
       {settingsLines(wallets).map(line => <li key={line.wallet.id}>
         <WalletLine line={line} level={3} actions={actions} />

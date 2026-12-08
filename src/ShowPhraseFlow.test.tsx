@@ -16,37 +16,45 @@ vi.mock("./keystores", async original => ({ ...await original<typeof import("./k
 const paint = vi.hoisted(() => ({ hold: null as Promise<void> | null }));
 vi.mock("./afterPaint", () => ({ afterPaint: () => paint.hold ?? Promise.resolve() }));
 
-// The native `wallet_reveal` command as pqKeys.ts calls it, replaced by a fake that knows two wallets: it counts
-// every call (`started`), records each answer it gave (`calls`), and runs `during` first, as something that
-// happens while the key derivation runs. The password is the only secret it checks, and a keystore opens only
-// for the saved address it belongs to.
+// The native `vault_reveal_phrase` command as profileVault.ts calls it, replaced by a fake that knows two
+// wallets: it counts every call (`started`), records each answer it gave (`calls`), and runs `during` first.
 const fx = vi.hoisted(() => ({
   PASSWORD: "correct horse battery",
+  LEGACY_PASSWORD: "old wallet passphrase",
   PHRASE: "abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual",
   OTHER_PHRASE: "adapt add addict address adjust admit adult advance advice aerobic affair afford afraid again age agent agree ahead aim air airport aisle alarm album",
-  KEYSTORE: "irks:main",
-  OTHER_KEYSTORE: "irks:other",
   ADDRESS: "tice1qsavings",
   OTHER_ADDRESS: "tice1qother",
+  activeWallet: "main" as "main" | "other" | "missing" | "legacy",
   started: 0, calls: [] as string[], during: null as (() => void) | null
 }));
-const { PASSWORD, PHRASE, KEYSTORE, OTHER_KEYSTORE } = fx;
+const { PASSWORD, LEGACY_PASSWORD, PHRASE } = fx;
 const opened = fx;
-vi.mock("./pqKeys", async original => {
-  const real = await original<typeof import("./pqKeys")>();
-  const owners: Record<string, { address: string; phrase: string }> = {
-    [fx.KEYSTORE]: { address: fx.ADDRESS, phrase: fx.PHRASE },
-    [fx.OTHER_KEYSTORE]: { address: fx.OTHER_ADDRESS, phrase: fx.OTHER_PHRASE }
+vi.mock("./profileVault", async original => {
+  const real = await original<typeof import("./profileVault")>();
+  const { PqError } = await import("./pqKeys");
+  const owners: Record<string, { address: string; phrase: string; legacy?: boolean }> = {
+    main: { address: fx.ADDRESS, phrase: fx.PHRASE },
+    other: { address: fx.OTHER_ADDRESS, phrase: fx.OTHER_PHRASE },
+    legacy: { address: fx.ADDRESS, phrase: fx.PHRASE, legacy: true }
   };
-  return { ...real, showPhrase: async (_profile: string, keystore: string, password: string, place: { address: string }) => {
-    fx.started += 1;
-    fx.during?.();
-    if (password !== fx.PASSWORD) throw new real.PqError("WrongPasswordOrCorrupt", "Wrong password.");
-    const owner = owners[keystore];
-    if (!owner || owner.address !== place.address) throw new real.PqError("WrongWallet", "This keystore belongs to another wallet.");
-    fx.calls.push(owner.phrase);
-    return owner.phrase.split(" ");
-  } };
+  return {
+    ...real,
+    revealPhraseWithVault: async (_profile: string, _walletId: string, password: string, place: { address: string }, legacyPassword?: string) => {
+      fx.started += 1;
+      fx.during?.();
+      if (password !== fx.PASSWORD) throw new PqError("WrongPassword", "That password did not unlock this profile.");
+      if (fx.activeWallet === "missing") throw new PqError("KeystoreMissing", "The saved keystore file for this wallet could not be found.");
+      const owner = owners[fx.activeWallet];
+      if (owner.legacy) {
+        if (!legacyPassword) throw new PqError("LegacyWalletPasswordRequired", "This wallet still uses its previous wallet password. Enter it once to update it to your profile password.");
+        if (legacyPassword !== fx.LEGACY_PASSWORD) throw new PqError("WrongPasswordOrCorrupt", "The password is wrong, or this keystore is damaged.");
+      }
+      if (!owner || owner.address !== place.address) throw new PqError("WrongWallet", "This keystore belongs to another wallet.");
+      fx.calls.push(owner.phrase);
+      return owner.phrase.split(" ");
+    }
+  };
 });
 
 // The lock subscriptions the flow makes, and how many of them were stopped.
@@ -60,21 +68,17 @@ vi.mock("./keys", async original => {
   } };
 });
 
-const HIDDEN = "Hidden because this window lost focus or was hidden, printing started, or the wallets locked. Enter the password to show the words again.";
-const LOCKED_BEFORE = "The wallets locked before the password was checked. Enter it again to show the words.";
-const NO_KEYSTORE = "No encrypted copy of this wallet's recovery phrase is kept on this device. Use the words you wrote down.";
-const UNREADABLE = "Its recovery phrase cannot be shown here. Use the words you wrote down.";
+const HIDDEN = "Hidden because this window lost focus or was hidden, printing started, or the profile locked. Enter your profile password to show the words again.";
+const LOCKED_BEFORE = "The profile locked before the password was checked. Unlock it and try again.";
 const COVER = "Reveal recovery phrase";
 const REMINDER = "Make sure no one can see your screen.";
 
 const phrase = PHRASE;
-const keystore = KEYSTORE;
-const otherKeystore = OTHER_KEYSTORE;
 const wallet: WalletReference = { id: "wallet", name: "Savings", kind: "phrase", address: fx.ADDRESS, publicKey: "ab".repeat(8), index: 0, createdAt: "2026-01-01" };
-// The wallet `otherKeystore` belongs to: the same id and name as `wallet`, another phrase.
+// The wallet `other` belongs to: the same id and name as `wallet`, another phrase.
 const otherWallet: WalletReference = { ...wallet, address: fx.OTHER_ADDRESS };
 beforeEach(() => {
-  stores.load.mockResolvedValue(keystore);
+  fx.activeWallet = "main";
   // jsdom reports focus only once an element was focused; the app window has it.
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
 });
@@ -82,6 +86,7 @@ afterEach(() => {
   cleanup(); lockAll(); vi.restoreAllMocks();
   stores.load.mockReset(); stores.save.mockClear();
   paint.hold = null; opened.started = 0; opened.calls = []; opened.during = null;
+  fx.activeWallet = "main";
 });
 
 const view = (onExit: () => void = () => {}, shown: WalletReference = wallet) => <ShowPhraseFlow profileId="profile" wallet={shown} onExit={onExit} />;
@@ -89,7 +94,7 @@ const view = (onExit: () => void = () => {}, shown: WalletReference = wallet) =>
 const shownWords = () => [...document.querySelectorAll(".phrase-word")].map(word => word.textContent ?? "");
 /** The phrase card of the current step. */
 const card = () => document.querySelector(".flow-panel.is-current .phrase-card");
-const passwordField = () => screen.findByLabelText<HTMLInputElement>(/^Password of Savings/);
+const passwordField = () => screen.findByLabelText<HTMLInputElement>(/^Profile password/);
 /** A promise the paint waits on, and the function that ends the wait. */
 function holdPaint(): () => void {
   let painted!: () => void;
@@ -121,22 +126,20 @@ function visibleText(element: Element): string {
 }
 const currentStep = () => document.querySelector(".flow-panel.is-current h2")?.textContent;
 
-test("asks the password, then shows the words in order with their card and notes, in the approved words", async () => {
+test("asks the profile password, then shows the words in order with their card and notes, in the approved words", async () => {
   render(view());
   expect(screen.getByRole("heading", { level: 1, name: "Recovery phrase of Savings" })).toBeTruthy();
-  expect(screen.getByRole("status").textContent).toBe("Looking for the wallet’s keystore…");
   const field = await passwordField();
-  expect(stores.load).toHaveBeenCalledExactlyOnceWith("profile", "wallet");
   expect(currentStep()).toBe("Password");
-  expect(screen.getByText("Enter the password of Savings to show its recovery phrase. Check that no one can see your screen and that it is not shared or recorded.")).toBeTruthy();
+  expect(screen.getByText("Re-enter your profile password to show the recovery phrase of Savings. Check that no one can see your screen and that it is not shared or recorded.")).toBeTruthy();
   expect(field.type).toBe("password");
   expect(field.autocomplete).toBe("off");
-  expect(field.closest("label")?.querySelector("small")?.textContent).toBe("Shows the words on this screen only. The wallet's key is not opened. The field is emptied as soon as you submit, and the password is never stored.");
+  expect(field.closest("label")?.querySelector("small")?.textContent).toBe("Shows the words on this screen only. The field is emptied as soon as you submit, and the password is never stored.");
   expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(2);
 
   const painted = holdPaint();
   await submit();
-  await screen.findByText("Opening the keystore…");
+  await screen.findByText("Verifying password…");
   expect(field.value).toBe("");
   painted();
   // The card comes covered: no word of the phrase is on the page until its button is used.
@@ -157,7 +160,7 @@ test("asks the password, then shows the words in order with their card and notes
   expect(visibleText(intro)).toBe("This is your wallet's recovery phrase. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it.");
   expect(document.querySelector(".phrase-card .phrase-card-head")?.textContent).toBe("24 WORDS");
   expect(screen.getByRole("list", { name: "Recovery phrase" })).toBeTruthy();
-  expect(screen.getByText("The words hide when you go back, when the wallets lock, when you switch to another window or when printing starts. Showing them again asks for the password.")).toBeTruthy();
+  expect(screen.getByText("The words hide when you go back, when the profile locks, when you switch to another window or when printing starts. Showing them again asks for your profile password.")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
@@ -166,7 +169,7 @@ test("asks the password, then shows the words in order with their card and notes
 test("a wrong password shows no word, empties the field and stays on the password; the right one shows the words", async () => {
   render(view());
   await submit("not the password");
-  await screen.findByText("Wrong password.");
+  await screen.findByText("That password did not unlock this profile.");
   expect(shownWords()).toEqual([]);
   expect((await passwordField()).value).toBe("");
   expect(currentStep()).toBe("Password");
@@ -211,8 +214,8 @@ function markup(): string {
 
 test("covered, the page is the same whatever the phrase: nothing of the words is on it", async () => {
   const pages: { covered: string; shown: string }[] = [];
-  for (const [shown, text] of [[wallet, keystore], [otherWallet, otherKeystore]] as const) {
-    stores.load.mockResolvedValue(text);
+  for (const [shown, kind] of [[wallet, "main"], [otherWallet, "other"]] as const) {
+    fx.activeWallet = kind;
     render(view(undefined, shown));
     const cover = await covered();
     // The password step that folds away is gone, so both pages are taken at rest.
@@ -349,7 +352,7 @@ test("a blur while the paint waits shows the hidden state once the keystore open
   render(view());
   const painted = holdPaint();
   await submit();
-  await screen.findByText("Opening the keystore…");
+  await screen.findByText("Verifying password…");
   act(() => { window.dispatchEvent(new Event("blur")); });
   painted();
   await screen.findByText(HIDDEN, {}, { timeout: 10_000 });
@@ -402,7 +405,7 @@ test("a lock while the paint waits shows nothing and opens no keystore", async (
   render(view());
   const painted = holdPaint();
   await submit();
-  await screen.findByText("Opening the keystore…");
+  await screen.findByText("Verifying password…");
   act(() => lockAll());
   painted();
   await screen.findByText(LOCKED_BEFORE);
@@ -415,7 +418,7 @@ test("a flow closed while the paint waits opens no keystore", async () => {
   render(view());
   const painted = holdPaint();
   await submit();
-  await screen.findByText("Opening the keystore…");
+  await screen.findByText("Verifying password…");
   cleanup();
   painted();
   await settle();
@@ -426,7 +429,7 @@ test("a second submit while the first waits starts no second key derivation", as
   render(view());
   const painted = holdPaint();
   await submit();
-  await screen.findByText("Opening the keystore…");
+  await screen.findByText("Verifying password…");
   // The password again and a second submit, before the first one's paint.
   fireEvent.change(await passwordField(), { target: { value: PASSWORD } });
   fireEvent.submit(document.querySelector("form")!);
@@ -479,26 +482,34 @@ test("nothing is stored, logged or set as a cookie through a reveal", async () =
   expect(stores.save).not.toHaveBeenCalled();
 });
 
-test("without a keystore, or with one that cannot be read, it says why and asks for no password", async () => {
-  stores.load.mockResolvedValue(null);
+test("a missing keystore, wrong wallet, or legacy wallet password shows the right prompt and no word", async () => {
+  fx.activeWallet = "missing";
   render(view());
-  expect((await screen.findByRole("alert")).textContent).toBe(NO_KEYSTORE);
-  expect(screen.queryByLabelText(/^Password of/)).toBeNull();
-  expect(screen.queryByRole("button", { name: "Show recovery phrase" })).toBeNull();
-  cleanup();
-
-  stores.load.mockRejectedValue(new Error("The stored keystore could not be read."));
-  render(view());
-  expect((await screen.findByRole("alert")).textContent).toBe(`The stored keystore could not be read. ${UNREADABLE}`);
-  expect(screen.queryByLabelText(/^Password of/)).toBeNull();
+  await submit();
+  expect((await screen.findByRole("alert")).textContent).toBe("The saved keystore file for this wallet could not be found.");
+  expect(shownWords()).toEqual([]);
   cleanup();
 
   // Another wallet's keystore under the same password is refused by the saved address.
-  stores.load.mockResolvedValue(otherKeystore);
+  fx.activeWallet = "other";
   render(view());
   await submit();
   expect((await screen.findByRole("alert", {}, { timeout: 10_000 })).textContent).toBe("This keystore belongs to another wallet.");
   expect(shownWords()).toEqual([]);
+  cleanup();
+
+  // A pre-migration legacy wallet prompts for its previous wallet password alongside the profile password.
+  fx.activeWallet = "legacy";
+  render(view());
+  await submit();
+  expect((await screen.findByRole("alert")).textContent).toContain("previous wallet password");
+  const legacyField = await screen.findByLabelText<HTMLInputElement>(/^Previous password of Savings/);
+  fireEvent.change(await passwordField(), { target: { value: PASSWORD } });
+  fireEvent.change(legacyField, { target: { value: LEGACY_PASSWORD } });
+  fireEvent.click(screen.getByRole("button", { name: "Show recovery phrase" }));
+  fireEvent.click(await screen.findByRole("button", { name: COVER }));
+  await waitFor(() => expect(shownWords()).toHaveLength(24));
+  expect(shownWords().join(" ")).toBe(PHRASE);
 });
 
 test("shows the wallet's name and never its address", async () => {

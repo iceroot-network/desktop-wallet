@@ -5,12 +5,11 @@ import { Flow } from "./Flow";
 import { afterPaint } from "./afterPaint";
 import { lockCount, subscribeLocks } from "./keys";
 import { ROOT_TOKEN } from "./heartwood";
-import { loadKeystore } from "./keystores";
 import { heartwoodOf } from "./heartwoodNetwork";
 import { identityChecked } from "./lifecycle";
 import type { NetworkSetting } from "./network";
 import { useOnLock } from "./onLock";
-import { pqErrorText, pqKeyFor, unlockWallet } from "./pqKeys";
+import { PqError, openLegacyVaultKey, openVaultKey, pqErrorText, pqKeyFor } from "./pqKeys";
 import {
   closeLink, draftTransfer, formatBaseUnits, formKey, isSettled, openLink, previewProblem, releaseDraft, releaseSigned, sendNeedsNewDraft,
   sendOutcomeUnknown, sendWasAdmitted, signDraft, stateText, submitSigned, transactionState, transferOutputs, trustedChain, TRANSFER_LIMITS,
@@ -86,8 +85,8 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
   // Whether the failed send may nevertheless have reached the node (no answer): the screen then never says that nothing was sent.
   const [unknown, setUnknown] = useState(false);
   const [copied, setCopied] = useState("");
-  const [keystore, setKeystore] = useState<string | null | undefined>(undefined);
-  const [keystoreError, setKeystoreError] = useState("");
+  // Shown only if this wallet still uses a pre-migration per-wallet password.
+  const [legacyPasswordNeeded, setLegacyPasswordNeeded] = useState(false);
   const [hasCustomAssets, setHasCustomAssets] = useState(false);
   const passwordField = useRef<HTMLInputElement>(null);
   const working = useRef(false);
@@ -145,13 +144,8 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
   }, []);
 
   useEffect(() => {
-    if (!locked || keystore !== undefined || selected === null) return;
-    let cancelled = false;
-    loadKeystore(profileId, selected.id).then(
-      text => { if (!cancelled) setKeystore(text); },
-      () => { if (!cancelled) { setKeystore(null); setKeystoreError("The wallet's keystore could not be read."); } });
-    return () => { cancelled = true; };
-  }, [locked, keystore, profileId, selected]);
+    setLegacyPasswordNeeded(false);
+  }, [profileId, selected?.id]);
 
   useEffect(() => {
     if (!operations || !onAssets) { setHasCustomAssets(false); return; }
@@ -207,16 +201,28 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       if (pin === null) throw new Error("This network's chain is not confirmed yet. Confirm the network first.");
       let key = pqKeyFor(walletId);
       if (!key) {
-        if (typeof keystore !== "string") throw new Error("The wallet's keystore could not be read, so its key cannot be opened.");
-        const password = passwordField.current?.value ?? "";
+        const place = { index: selected.index ?? 0, address: selected.address };
+        const oldPassword = legacyPasswordNeeded ? (passwordField.current?.value ?? "") : undefined;
         if (passwordField.current) passwordField.current.value = "";
-        // The key derivation is natively off this thread; the status is painted first all the same.
+        if (legacyPasswordNeeded && !oldPassword) {
+          throw new Error(`Enter the previous password of ${selected.name} to update it to your profile password.`);
+        }
         setStatus("Opening the wallet…");
         const before = lockCount();
         await afterPaint();
-        if (lockCount() !== before) throw new Error("The wallets locked before the key opened. Nothing was signed.");
+        if (lockCount() !== before) throw new Error("The profile locked before the key opened. Nothing was signed.");
         if (!mounted.current) return;
-        key = await unlockWallet(walletId, profileId, keystore, password, { index: selected.index ?? 0, address: selected.address });
+        try {
+          key = legacyPasswordNeeded
+            ? await openLegacyVaultKey(walletId, profileId, oldPassword!, place)
+            : await openVaultKey(walletId, profileId, place);
+        } catch (unlockError) {
+          if (unlockError instanceof PqError && unlockError.code === "LegacyWalletPasswordRequired") {
+            setLegacyPasswordNeeded(true);
+          }
+          throw unlockError;
+        }
+        setLegacyPasswordNeeded(false);
         relock(count => count + 1);
         setLockedNotice(false);
         setStatus("Working with the network…");
@@ -326,7 +332,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
   const copy = (text: string, label: string) => { void navigator.clipboard.writeText(text).then(() => setCopied(label), () => setCopied("Clipboard unavailable")); };
 
   const stage = sent ? 2 : review ? 1 : 0;
-  const askPassword = locked && typeof keystore === "string";
+  const askLegacyPassword = locked && legacyPasswordNeeded;
 
   return <Flow title="Send a transfer" steps={[{ id: "details", title: "Details" }, { id: "review", title: "Review" }, { id: "result", title: "Result" }]} current={stage} onExit={busy ? undefined : exit} exitLabel={sent ? "Close" : "Cancel"}>
     <fieldset disabled={busy} className="flow-form transaction-fields">
@@ -343,12 +349,10 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         </> : <div className="flow-recipients">{rows.map((row, index) => <div className="flow-recipient" key={row.id}><div className="flow-recipient-heading"><span>Recipient {index + 1}</span><button type="button" className="icon-button" disabled={rows.length === 1} aria-label={`Remove recipient ${index + 1}`} onClick={() => setRows(current => current.filter(item => item.id !== row.id))}><X size={16} /></button></div><label className="field"><span>Address</span><input className="mono-input" aria-label={`Recipient ${index + 1}`} maxLength={200} value={row.recipient} onChange={event => updateRow(row.id, "recipient", event.target.value)} placeholder="Enter an address" autoComplete="off" spellCheck={false} /></label><label className="field"><span>Amount · {symbol}</span><input inputMode="decimal" aria-label={`Amount ${index + 1}`} maxLength={60} value={row.amount} onChange={event => updateRow(row.id, "amount", event.target.value)} placeholder="0.00" /></label></div>)}<button type="button" className="text-link" disabled={rows.length >= TRANSFER_LIMITS.maxRecipients} onClick={() => setRows(current => current.length < TRANSFER_LIMITS.maxRecipients ? [...current, entry()] : current)}><Plus size={15} /> Add recipient</button></div>}
         <label className="field"><span>Memo <em>optional</em></span><textarea rows={2} value={memo} onChange={event => setMemo(event.target.value)} placeholder="A note for this transfer" /><small>{bytes(memo.trim())} of {TRANSFER_LIMITS.maxMemoBytes} bytes</small></label>
         {memoTooLong && <p className="flow-error" role="alert">A memo holds at most {TRANSFER_LIMITS.maxMemoBytes} bytes. Some characters use more than one byte.</p>}
-        {locked && keystore === undefined && <p className="flow-note" role="status">Looking for the wallet’s keystore…</p>}
-        {keystoreError && <p className="flow-note" role="alert">{keystoreError}</p>}
-        {lockedNotice && askPassword && <p className="flow-note" role="status">The wallet is locked. Your details are kept: enter its password to continue.</p>}
-        {askPassword && <label className="field"><span>Password of {selected.name}</span><input ref={passwordField} type="password" autoComplete="off" /><small>Opens the wallet’s key from its keystore, and keeps it open for this session.</small></label>}
+        {lockedNotice && locked && <p className="flow-note" role="status">Your details are kept. Click Review transaction to continue.</p>}
+        {askLegacyPassword && <label className="field"><span>Previous password of {selected.name}</span><input ref={passwordField} type="password" autoComplete="off" /><small>Enter this wallet’s previous password once to update it to your profile password.</small></label>}
         <p className="flow-note">The review shows the network fee and exactly what you sign. Nothing is sent before you confirm.</p>
-        <button className="button button-primary" disabled={locked && keystore === undefined} onClick={() => void prepare()}>Review transaction</button>
+        <button className="button button-primary" onClick={() => void prepare()}>Review transaction</button>
       </>}
       {stage === 1 && review && <div className="transfer-review">
         <div className="transfer-total"><span className="flow-symbol"><ArrowUpRight size={24} /></span><span className="eyebrow">TRANSFER AMOUNT</span><strong>{review.shown.sum} {symbol}</strong><span>{review.preview.operation.outputs.length} {review.preview.operation.outputs.length === 1 ? "recipient" : "recipients"} · one transaction</span></div>

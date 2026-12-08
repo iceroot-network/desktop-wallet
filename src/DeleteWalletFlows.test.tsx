@@ -13,7 +13,7 @@ const WATCHED: WalletReference = { id: "watched", name: "Watched", kind: "watch"
 const REVIEW_PHRASE = "This deletes the wallet from this profile, and its keystore from this device if it has one. All open wallet keys are locked too. Your funds stay on the network, and only the recovery phrase can open this wallet again.";
 const REVIEW_TRACKED = "This tracked wallet is deleted from this profile. It holds no key, and nothing on the network changes. Every open wallet key is locked, so the next signing with any wallet asks for its password or recovery phrase.";
 const CONFIRM_NOTE = "Make sure you have its recovery phrase. Without it, this wallet cannot be opened again.";
-const OFFER_NOTE = "Not sure you wrote it down? Cancel, then show its words with its password from the wallet's page or its line in Settings.";
+const OFFER_NOTE = "Not sure you wrote it down? Cancel, then show its words with your profile password from the wallet's page or its line in Settings.";
 const ALERT_NOTE = "Its alerts stop, and its notification settings are deleted with it.";
 
 type Props = Parameters<typeof DeleteWalletFlow>[0];

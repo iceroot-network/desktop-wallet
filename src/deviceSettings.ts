@@ -11,7 +11,6 @@ export const DEVICE_SETTINGS = {
   sidebarLabels: "iceroot.wallet.preview.sidebar-labels",
   devMode: "iceroot.wallet.preview.dev-mode",
   lockMinutes: "iceroot.wallet.preview.lock-minutes",
-  walletReminder: "iceroot.wallet.preview.wallet-reminder",
   calendar: "iceroot.wallet.preview.calendar",
 } as const;
 

@@ -62,6 +62,18 @@
 .profile-review-identity strong, .profile-review-identity div > span { display: block; }
 .profile-review-identity strong { color: var(--text); font-size: 19px; font-weight: 500; letter-spacing: -.025em; }
 .profile-review-identity div > span { margin-top: 5px; color: var(--muted); font-size: 12px; }
+.profile-unlock h1 { overflow-wrap: anywhere; outline: none; margin: 0 0 4px; }
+.profile-unlock h1:focus-visible { border-radius: 3px; outline: 2px solid var(--accent-border); outline-offset: 5px; }
+.profile-unlock-identity { display: flex; align-items: center; gap: 16px; margin-bottom: 18px; }
+.profile-unlock-network { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: var(--muted); font-size: 12.5px; }
+.profile-unlock-form { display: grid; gap: 16px; margin-top: 18px; }
+.profile-choice-meta { display: inline-flex; align-items: center; gap: 5px; }
+.profile-upgrade-badge { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); font-weight: 600; }
+.profile-remove-fallback { margin-top: 12px; }
+.migrate-wallet-list { display: grid; gap: 16px; margin-top: 18px; }
+.migrate-wallet-item { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface-high); }
+.migrate-wallet-head { display: grid; gap: 4px; }
+.migrate-wallet-head code { overflow-wrap: anywhere; color: var(--muted); font-size: 12px; }
 @media (max-width: 700px) {
   .profile-flow-screen { padding: 22px 16px 30px; }
   .profile-flow-top { margin-bottom: 30px; padding: 0 6px; }

@@ -18,7 +18,7 @@ const _: () = {
 use cipher::zeroize as _;
 
 use crate::error::{Error, PasswordProblem};
-use crate::format::{NONCE_LEN, SALT_LEN, TAG_LEN};
+use crate::format::{NONCE_LEN, TAG_LEN};
 use crate::params::Params;
 
 /// Length of the derived key, in bytes.
@@ -148,7 +148,7 @@ fn canonical_order(
 /// abort, and wiped before it is freed.
 pub(crate) fn derive_key(
     password: &[u8],
-    salt: &[u8; SALT_LEN],
+    salt: &[u8],
     params: &Params,
 ) -> Result<Zeroizing<[u8; KEY_LEN]>, Error> {
     let out_of_memory = Error::OutOfMemory {
@@ -219,6 +219,7 @@ mod tests {
     use wasm_bindgen_test::wasm_bindgen_test as test;
 
     use super::*;
+    use crate::format::SALT_LEN;
 
     #[test]
     fn passwords_are_normalized() {

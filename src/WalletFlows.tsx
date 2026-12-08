@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { ArrowRight, Check, KeyRound, ScanEye, Trash2, WalletMinimal, WifiOff } from "lucide-react";
 import type { Network } from "./chainTypes";
 import { Flow } from "./Flow";
+import { afterPaint } from "./afterPaint";
 import { errorText } from "./network";
+import { pqErrorText } from "./pqKeys";
 import { watchAddress } from "./keys";
 import type { AlertRule, Contact, WalletReference } from "./storage";
 import "./wallet-flows.css";
@@ -28,7 +30,7 @@ export type WalletChange =
   /** A wallet's alert rule, or none with null (alerts.ts). */
   | { kind: "setAlerts"; id: string; alerts: AlertRule | null }
   | { kind: "removeContact"; id: string }
-  | { kind: "reset" };
+  | { kind: "reset"; password?: string };
 
 /** A wallet action that no case of `save` handles; the type check proves there is none. */
 function unhandledAction(_action: never): Error { return new Error("Your changes could not be saved."); }
@@ -41,7 +43,7 @@ function unhandledAction(_action: never): Error { return new Error("Your changes
  * chooser hands those two to `onWallet`, which opens the password-protected flow of
  * CreateWallet.tsx. Every address typed here is checked against the connected network.
  */
-export function WalletActionFlow({ action, onSave, onExit, onWallet, net }: { net: Network | null; action: WalletAction; onSave: (change: WalletChange) => Promise<void>; onExit: () => void; onWallet: (mode: "create" | "import") => void }) {
+export function WalletActionFlow({ action, onSave, onExit, onWallet, net, requireResetPassword = false }: { net: Network | null; action: WalletAction; onSave: (change: WalletChange) => Promise<void>; onExit: () => void; onWallet: (mode: "create" | "import") => void; requireResetPassword?: boolean }) {
   const [step, setStep] = useState(action.kind === "setup" && action.initial !== "choose" ? 1 : 0);
   const [mode, setMode] = useState<SetupStep>(action.kind === "setup" ? action.initial : "choose");
   const [name, setName] = useState(action.kind === "contact" ? action.contact?.name ?? "" : action.kind === "renameWallet" ? action.wallet.name : "");
@@ -49,6 +51,7 @@ export function WalletActionFlow({ action, onSave, onExit, onWallet, net }: { ne
   const [note, setNote] = useState(action.kind === "contact" ? action.contact?.note ?? "" : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const passwordField = useRef<HTMLInputElement>(null);
   const isSetup = action.kind === "setup";
   const isContact = action.kind === "contact";
   const isRename = action.kind === "renameWallet";
@@ -94,15 +97,24 @@ export function WalletActionFlow({ action, onSave, onExit, onWallet, net }: { ne
           change = { kind: "renameWallet", id: action.wallet.id, name: name.trim() };
           break;
         case "removeContact": change = { kind: "removeContact", id: action.contact.id }; break;
-        case "reset": change = { kind: "reset" }; break;
+        case "reset": {
+          const password = passwordField.current?.value ?? "";
+          if (requireResetPassword && !password) throw new Error("Enter your profile password to clear all data.");
+          change = { kind: "reset", ...(requireResetPassword ? { password } : {}) };
+          break;
+        }
         default: throw unhandledAction(action);
       }
       setBusy(true);
+      if (action.kind === "reset" && requireResetPassword) await afterPaint();
       await onSave(change);
       setStep(finalStep);
     } catch (reason) {
-      setError(errorText(reason, "Your changes could not be saved"));
-    } finally { setBusy(false); }
+      setError(pqErrorText(reason, errorText(reason, "Your changes could not be saved")));
+    } finally {
+      if (passwordField.current) passwordField.current.value = "";
+      setBusy(false);
+    }
   }
 
   const removalNote = "This contact and its address note will be removed from this profile.";
@@ -112,7 +124,7 @@ export function WalletActionFlow({ action, onSave, onExit, onWallet, net }: { ne
       <button onClick={() => begin("create")}><span className="option-icon"><WalletMinimal size={21} /></span><strong>Create a wallet</strong><small>Write down a new recovery phrase</small><ArrowRight size={17} /></button>
       <button disabled={!net} onClick={() => begin("watch")}><span className="option-icon"><ScanEye size={21} /></span><strong>Track an address</strong><small>Read an address without its key</small><ArrowRight size={17} /></button>
       <button onClick={() => begin("import")}><span className="option-icon"><KeyRound size={21} /></span><strong>Import a wallet</strong><small>Use your recovery phrase</small><ArrowRight size={17} /></button>
-    </div> : destructive ? <div className="flow-form"><span className="flow-symbol danger-text"><Trash2 size={24} /></span><h3 className="flow-question">{action.kind === "reset" ? "Clear every profile on this device?" : `Remove ${selectedName}?`}</h3><p className="flow-intro">{action.kind === "reset" ? "This removes all profiles, wallet references, contacts, preferences and stored keystores, and releases every open key. Only their recovery phrases open those wallets again. Export a copy in Settings first if you need one." : removalNote}</p>{error && <p className="flow-error" role="alert">{error}</p>}<div className="flow-actions"><button className="button button-ghost" disabled={busy} onClick={onExit}>Cancel</button><button className="button button-danger" disabled={busy} onClick={() => save()}>{busy ? "Removing…" : title}</button></div></div> : <form className="flow-form" onSubmit={save}>
+    </div> : destructive ? <form className="flow-form" onSubmit={save}><span className="flow-symbol danger-text"><Trash2 size={24} /></span><h3 className="flow-question">{action.kind === "reset" ? "Clear every profile on this device?" : `Remove ${selectedName}?`}</h3><p className="flow-intro">{action.kind === "reset" ? "This removes all profiles, encrypted vaults, wallet references, contacts, preferences and stored keystores, and locks every open key. Only their recovery phrases open those wallets again. Export a copy in Settings first if you need one." : removalNote}</p>{action.kind === "reset" && requireResetPassword && <label className="field"><span>Profile password</span><input ref={passwordField} type="password" autoComplete="current-password" disabled={busy} /></label>}{error && <p className="flow-error" role="alert">{error}</p>}<div className="flow-actions"><button type="button" className="button button-ghost" disabled={busy} onClick={onExit}>Cancel</button><button type="submit" className="button button-danger" disabled={busy}>{busy ? "Removing…" : title}</button></div></form> : <form className="flow-form" onSubmit={save}>
       <p className="flow-intro">{isSetup ? "Keep an address in your profile to follow its balance and history." : isContact ? "Keep a name and address close." : "Choose a name you’ll recognize."}</p>
       <label className="field"><span>{isContact ? "Name" : "Wallet name"}</span><input required maxLength={80} value={name} disabled={busy} onChange={event => setName(event.target.value)} placeholder={isContact ? "Contact name" : "e.g. Northern account"} /></label>
       {(isContact || (isSetup && mode === "watch")) && <label className="field"><span>Address</span><input className="mono-input" required maxLength={200} value={address} disabled={busy} onChange={event => setAddress(event.target.value)} placeholder="Paste an address" autoComplete="off" spellCheck={false} /><small>Checked against the connected network before it is saved.</small></label>}

@@ -1,10 +1,9 @@
 import type { Network } from "./chainTypes";
 import { heartwoodOf } from "./heartwoodNetwork";
-import { loadKeystore } from "./keystores";
 import { lockCount } from "./keys";
 import { identityChecked } from "./lifecycle";
 import type { NetworkSetting } from "./network";
-import { pqKeyFor, unlockWallet } from "./pqKeys";
+import { openLegacyVaultKey, openVaultKey, pqKeyFor } from "./pqKeys";
 import { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import { trustedChain } from "./shared/wallet-ops/pqSend";
 import { TransferSession } from "./shared/wallet-ops/transferSession";
@@ -41,16 +40,19 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
   }
 
   const isUnlocked = () => wallet.kind === "phrase" && pqKeyFor(wallet.id) !== undefined;
-  async function unlock(password: string, stillOpen: () => boolean) {
+  async function unlock(stillOpen: () => boolean, legacyPassword?: string) {
     requireIdentity();
     if (wallet.kind !== "phrase") throw new Error("A tracked wallet cannot sign.");
     if (isUnlocked()) return;
     const before = lockCount();
-    const keystore = await loadKeystore(profileId, wallet.id);
+    const place = { index: wallet.index ?? 0, address: wallet.address };
+    if (legacyPassword !== undefined) {
+      await openLegacyVaultKey(wallet.id, profileId, legacyPassword, place);
+    } else {
+      await openVaultKey(wallet.id, profileId, place);
+    }
     if (!stillOpen() || lockCount() !== before) throw new Error("The wallet closed before the key opened.");
     requireIdentity();
-    if (keystore === null) throw new Error("The wallet's keystore could not be read.");
-    await unlockWallet(wallet.id, profileId, keystore, password, { index: wallet.index ?? 0, address: wallet.address });
   }
 
   return {
