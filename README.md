@@ -155,4 +155,12 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE). Copyright 2026 Mono Labs R&D LLC — see [NOTICE](NOTICE).
+The code is licensed under the [Apache License, Version 2.0](LICENSE)
+(Apache-2.0). [REUSE.toml](REUSE.toml) lists every path.
+
+Third-party code and fonts keep their own licences. See [NOTICE](NOTICE).
+
+The IceRoot name, the logos, the app icons, the avatars and the roots artwork are
+all rights reserved. They are not covered by the Apache licence. See
+[TRADEMARK.md](TRADEMARK.md). If you fork this code, pick a new name and remove
+these assets. Copyright notices are in [COPYRIGHT.md](COPYRIGHT.md).

@@ -1,0 +1,49 @@
+version = 1
+SPDX-PackageName = "IceRoot Desktop Wallet"
+SPDX-PackageSupplier = "Mono Labs R&D LLC <legal@mono-labs.org>"
+SPDX-PackageDownloadLocation = "https://github.com/iceroot-network/desktop-wallet"
+
+# Default: the application code and its tooling.
+[[annotations]]
+path = ["**", "*"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Mono Labs R&D LLC"
+SPDX-License-Identifier = "Apache-2.0"
+
+# Vendored SDK and Heartwood standalone crates: they keep their own licence
+# (Apache-2.0 today) and their own NOTICE files. Do not edit these files.
+[[annotations]]
+path = [
+  "vendor/**",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Mono Labs R&D LLC and the authors named in the vendored NOTICE files"
+SPDX-License-Identifier = "Apache-2.0"
+
+# Fonts: SIL Open Font License, with the copyright of their authors.
+[[annotations]]
+path = [
+  "src/design-system/fonts/**",
+  "src/design-system/licenses/**",
+  "public/licenses/**",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "The Geist Project Authors; The Hanken Grotesk Project Authors"
+SPDX-License-Identifier = "OFL-1.1"
+
+# Brand assets: all rights reserved. The code around them keeps its licence.
+[[annotations]]
+path = [
+  "banner.png",
+  "public/brand/**",
+  "public/avatars/**",
+  "src-tauri/icons/**",
+  "docs/images/**",
+  "src/Background.tsx",
+  "src/ExtraBackgrounds.tsx",
+  "src/background.css",
+  "src/extra-backgrounds.css",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Mono Labs R&D LLC"
+SPDX-License-Identifier = "LicenseRef-MonoLabs-AllRightsReserved"
