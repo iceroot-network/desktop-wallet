@@ -10,15 +10,48 @@ precedence = "closest"
 SPDX-FileCopyrightText = "2026 Mono Labs R&D LLC"
 SPDX-License-Identifier = "Apache-2.0"
 
-# Vendored SDK and Heartwood standalone crates: they keep their own licence
-# (Apache-2.0 today) and their own NOTICE files. Do not edit these files.
+# Vendored IceRoot SDK and Heartwood Core crates (Mono Labs code, Apache-2.0).
+# Their own LICENSE and NOTICE files are kept as they are. Do not edit these files.
 [[annotations]]
 path = [
-  "vendor/**",
+  "vendor/iceroot-sdk/crates/**",
+  "vendor/iceroot-sdk/vendor/heartwood/**",
+  "vendor/iceroot-sdk/vendor/CRATES.txt",
+  "vendor/iceroot-sdk/vendor/LOCKED.txt",
+  "vendor/iceroot-sdk/Cargo.toml",
+  "vendor/iceroot-sdk/LICENSE",
+  "vendor/iceroot-sdk/NOTICE",
+  "vendor/iceroot-sdk/SOURCE",
 ]
-precedence = "closest"
-SPDX-FileCopyrightText = "2026 Mono Labs R&D LLC and the authors named in the vendored NOTICE files"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Mono Labs R&D LLC"
 SPDX-License-Identifier = "Apache-2.0"
+
+# Third-party RustCrypto crates vendored under vendor/iceroot-sdk/vendor/. They are
+# not Mono Labs code. Each one is dual licensed (Apache-2.0 OR MIT) by its authors
+# and ships its own LICENSE-APACHE and LICENSE-MIT. Do not edit these files.
+[[annotations]]
+path = [
+  "vendor/iceroot-sdk/vendor/cmov-*/**",
+  "vendor/iceroot-sdk/vendor/cpufeatures-*/**",
+  "vendor/iceroot-sdk/vendor/crypto-common-*/**",
+  "vendor/iceroot-sdk/vendor/ctutils-*/**",
+  "vendor/iceroot-sdk/vendor/digest-*/**",
+  "vendor/iceroot-sdk/vendor/hybrid-array-*/**",
+  "vendor/iceroot-sdk/vendor/keccak-*/**",
+  "vendor/iceroot-sdk/vendor/ml-dsa-*/**",
+  "vendor/iceroot-sdk/vendor/module-lattice-*/**",
+  "vendor/iceroot-sdk/vendor/shake-*/**",
+  "vendor/iceroot-sdk/vendor/signature-*/**",
+  "vendor/iceroot-sdk/vendor/sponge-cursor-*/**",
+]
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "The RustCrypto Project Developers",
+  "RustCrypto Developers",
+  "Artyom Pavlov (digest)",
+]
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
 # Fonts: SIL Open Font License, with the copyright of their authors.
 [[annotations]]

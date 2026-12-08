@@ -20,7 +20,9 @@ texts are in [LICENSES/](LICENSES/). In short:
   show the logo. See `LICENSES/LicenseRef-MonoLabs-AllRightsReserved.txt` and
   [TRADEMARK.md](TRADEMARK.md). The code around these files keeps its own
   licence.
-- **Third-party material:** it keeps its own licence and copyright notice. See
+- **Third-party material:** it keeps its own licence and copyright notice. This
+  includes the RustCrypto crates under `vendor/iceroot-sdk/vendor/`
+  (Apache-2.0 OR MIT, copyright of their authors). See
   [NOTICE](NOTICE) and the files themselves.
 
 The names IceRoot, Heartwood, Heartwood Core, ROOT and Seedbed are trademarks of

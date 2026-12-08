@@ -14,3 +14,7 @@ The names and logos of IceRoot are not licensed. See TRADEMARK.md.
 This repository vendors the IceRoot Rust SDK and Heartwood Core cryptography
 crates under vendor/iceroot-sdk/. See vendor/iceroot-sdk/NOTICE for third-party
 Rust dependency attributions and public/licenses/ for bundled font licenses.
+
+The RustCrypto crates under vendor/iceroot-sdk/vendor/ are not Mono Labs code.
+Their authors license them as Apache-2.0 OR MIT. Each crate keeps its own
+LICENSE-APACHE and LICENSE-MIT files.
