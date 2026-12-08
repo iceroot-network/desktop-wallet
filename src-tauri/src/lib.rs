@@ -1081,8 +1081,12 @@ fn write_keystore_replace(
     let dir = path
         .parent()
         .ok_or("Could not find the keystore directory.")?;
-    create_private_dir(dir)
-        .map_err(|error| format!("Could not create the keystore directory: {}", io_reason(&error)))?;
+    create_private_dir(dir).map_err(|error| {
+        format!(
+            "Could not create the keystore directory: {}",
+            io_reason(&error)
+        )
+    })?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)
         .map_err(|error| format!("Could not stage the keystore: {}", io_reason(&error)))?;
     temp.write_all(text.as_bytes())
@@ -1970,11 +1974,17 @@ impl VaultError {
     }
 
     fn vault_locked() -> Self {
-        Self::new("VaultLocked", "This profile is locked. Unlock it to continue.")
+        Self::new(
+            "VaultLocked",
+            "This profile is locked. Unlock it to continue.",
+        )
     }
 
     fn wrong_password() -> Self {
-        Self::new("WrongPassword", "That password did not unlock this profile.")
+        Self::new(
+            "WrongPassword",
+            "That password did not unlock this profile.",
+        )
     }
 
     fn too_many_attempts(wait_secs: u64) -> Self {
@@ -2036,10 +2046,9 @@ impl VaultError {
 
     fn from_plugin(error: tauri_plugin_iceroot::Error) -> Self {
         match error.code() {
-            "WrongPasswordOrCorrupt" => Self::new(
-                "WrongPassword",
-                "That password did not open this wallet.",
-            ),
+            "WrongPasswordOrCorrupt" => {
+                Self::new("WrongPassword", "That password did not open this wallet.")
+            }
             "InvalidPassword" => Self::new("InvalidPassword", error.message()),
             "WrongWallet" => Self::new("WrongWallet", error.message()),
             "KeyReleased" => Self::new("KeyReleased", error.message()),
@@ -2265,7 +2274,11 @@ fn is_v3_index_file(path: &Path) -> bool {
         return false;
     };
     let mut data = Vec::new();
-    if file.take(MAX_STATE_BYTES + 1).read_to_end(&mut data).is_err() {
+    if file
+        .take(MAX_STATE_BYTES + 1)
+        .read_to_end(&mut data)
+        .is_err()
+    {
         return false;
     }
     serde_json::from_slice::<VersionMarker>(&data).is_ok_and(|marker| marker.version == 3)
@@ -2304,7 +2317,9 @@ fn write_index_file(path: &Path, index: &AppIndexV3) -> Result<(), VaultError> {
             .map_err(|_| VaultError::io_error("Could not encode wallet metadata."))?
     };
     if serialized.len() as u64 > MAX_STATE_BYTES {
-        return Err(VaultError::invalid_argument("Wallet metadata is too large."));
+        return Err(VaultError::invalid_argument(
+            "Wallet metadata is too large.",
+        ));
     }
     write_state_file(path, &serialized)
         .map_err(|_| VaultError::io_error("Could not save wallet metadata."))
@@ -2372,7 +2387,10 @@ fn write_vault_file(data_dir: &Path, profile_id: &str, envelope: &[u8]) -> Resul
         ))
     })?;
     let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|error| {
-        VaultError::io_error(format!("Could not stage the profile vault: {}", io_reason(&error)))
+        VaultError::io_error(format!(
+            "Could not stage the profile vault: {}",
+            io_reason(&error)
+        ))
     })?;
     temp.write_all(envelope)
         .and_then(|_| temp.as_file().sync_all())
@@ -2489,12 +2507,18 @@ fn write_named_text_atomic(path: &Path, text: &str) -> Result<(), VaultError> {
         ))
     })?;
     let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|error| {
-        VaultError::io_error(format!("Could not stage the keystore: {}", io_reason(&error)))
+        VaultError::io_error(format!(
+            "Could not stage the keystore: {}",
+            io_reason(&error)
+        ))
     })?;
     temp.write_all(text.as_bytes())
         .and_then(|_| temp.as_file().sync_all())
         .map_err(|error| {
-            VaultError::io_error(format!("Could not write the keystore: {}", io_reason(&error)))
+            VaultError::io_error(format!(
+                "Could not write the keystore: {}",
+                io_reason(&error)
+            ))
         })?;
     temp.persist(path).map_err(|error| {
         VaultError::io_error(format!(
@@ -2623,9 +2647,7 @@ fn app_keystore_root_of(app: &tauri::AppHandle) -> Result<PathBuf, VaultError> {
         .map_err(|_| VaultError::io_error("Could not find local app data directory."))
 }
 
-fn persistence_guard(
-    lock: &PersistenceLock,
-) -> Result<std::sync::MutexGuard<'_, ()>, VaultError> {
+fn persistence_guard(lock: &PersistenceLock) -> Result<std::sync::MutexGuard<'_, ()>, VaultError> {
     lock.0
         .lock()
         .map_err(|_| VaultError::new("Internal", "Wallet metadata is busy."))
@@ -2767,10 +2789,7 @@ fn profile_unlock_in(
     ) {
         Ok(opened) => opened,
         Err(error) => {
-            if matches!(
-                error.code(),
-                "WrongPasswordOrCorrupt" | "InvalidPassword"
-            ) {
+            if matches!(error.code(), "WrongPasswordOrCorrupt" | "InvalidPassword") {
                 let mut session = lock_vault_session(vault);
                 session.record_failure(profile_id, now);
                 return Err(VaultError::wrong_password());
@@ -3096,8 +3115,8 @@ fn profile_change_password_in(
             {
                 continue;
             }
-            if let Some(irks) = read_keystore(ks_root, profile_id, &wallet.id)
-                .map_err(VaultError::io_error)?
+            if let Some(irks) =
+                read_keystore(ks_root, profile_id, &wallet.id).map_err(VaultError::io_error)?
             {
                 wallet_keystores.push((wallet.id.clone(), irks));
             }
@@ -3149,8 +3168,8 @@ fn profile_change_password_in(
 
     let mut staged_paths: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::with_capacity(rotated.len());
     for (wallet_id, old_irks, new_irks) in &rotated {
-        let live = keystore_path(ks_root, profile_id, wallet_id)
-            .map_err(VaultError::invalid_argument)?;
+        let live =
+            keystore_path(ks_root, profile_id, wallet_id).map_err(VaultError::invalid_argument)?;
         let bak = keystore_backup_path(ks_root, profile_id, wallet_id, old_epoch)?;
         let staged = keystore_staged_path(ks_root, profile_id, wallet_id, new_epoch)?;
         if let Err(error) = write_named_text_atomic(&bak, old_irks)
@@ -3403,7 +3422,10 @@ fn profile_remove_in(
     let _guard = persistence_guard(lock)?;
     let mut index = read_index(&state_file).map_err(VaultError::io_error)?;
     let removed_v3 = index.profiles.iter().position(|e| e.id == profile_id);
-    let removed_legacy = index.legacy_profiles.iter().position(|p| p.id == profile_id);
+    let removed_legacy = index
+        .legacy_profiles
+        .iter()
+        .position(|p| p.id == profile_id);
     if let Some(pos) = removed_v3 {
         index.profiles.remove(pos);
     } else if let Some(pos) = removed_legacy {
@@ -3554,8 +3576,8 @@ fn profile_migrate_begin_in(
             if !matches!(wallet.kind, WalletKind::Phrase) {
                 continue;
             }
-            if let Some(irks) = read_keystore(ks_root, profile_id, &wallet.id)
-                .map_err(VaultError::io_error)?
+            if let Some(irks) =
+                read_keystore(ks_root, profile_id, &wallet.id).map_err(VaultError::io_error)?
             {
                 candidates.push((
                     wallet.id.clone(),
@@ -3568,8 +3590,9 @@ fn profile_migrate_begin_in(
         (legacy, candidates)
     };
 
-    let profile_json = pq_profile_json(&legacy.network)
-        .ok_or_else(|| VaultError::vault_corrupt("The legacy profile has invalid network settings."))?;
+    let profile_json = pq_profile_json(&legacy.network).ok_or_else(|| {
+        VaultError::vault_corrupt("The legacy profile has invalid network settings.")
+    })?;
     let new_pw_bytes = new_password.copy_bytes();
     let mut auto_matched_wallet_ids = Vec::new();
     let mut remaining_legacy_wallet_ids = Vec::new();
@@ -3603,7 +3626,11 @@ fn profile_migrate_begin_in(
 
     let _guard = persistence_guard(lock)?;
     let mut index = read_index(&state_file).map_err(VaultError::io_error)?;
-    let Some(pos) = index.legacy_profiles.iter().position(|p| p.id == profile_id) else {
+    let Some(pos) = index
+        .legacy_profiles
+        .iter()
+        .position(|p| p.id == profile_id)
+    else {
         return Err(VaultError::profile_not_found());
     };
     write_vault_file(data_dir, profile_id, &envelope)?;
@@ -3664,7 +3691,9 @@ fn clear_legacy_wallet_flag_in(
     let mut payload = decode_vault_payload(&plaintext, profile_id)?;
     drop(plaintext);
     let before = payload.legacy_password_wallet_ids.len();
-    payload.legacy_password_wallet_ids.retain(|id| id != wallet_id);
+    payload
+        .legacy_password_wallet_ids
+        .retain(|id| id != wallet_id);
     let remaining = payload.legacy_password_wallet_ids.clone();
     if remaining.len() != before {
         let updated_plaintext = encode_vault_payload(&payload)?;
@@ -4171,7 +4200,8 @@ async fn vault_unlock_wallet(
         return Err(VaultError::vault_locked());
     }
     if is_legacy {
-        let _ = clear_legacy_wallet_flag_in(&data_dir, &vault.0, &profile_id, &wallet_id, gen_before);
+        let _ =
+            clear_legacy_wallet_flag_in(&data_dir, &vault.0, &profile_id, &wallet_id, gen_before);
     }
     Ok(info)
 }
@@ -4373,7 +4403,14 @@ async fn profile_migrate_begin(
     let migrated = tauri::async_runtime::spawn_blocking(move || {
         let lock = app.state::<PersistenceLock>();
         let vault = app.state::<ProfileVault>();
-        profile_migrate_begin_in(&data_dir, &ks_root, &lock, &vault.0, &profile_id, new_password)
+        profile_migrate_begin_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault.0,
+            &profile_id,
+            new_password,
+        )
     })
     .await
     .map_err(|_| VaultError::new("Internal", "Migrating the profile was interrupted."))??;
@@ -6781,7 +6818,10 @@ mod tests {
             &first[..8],
             &tauri_plugin_iceroot::vault_crypto::VAULT_MAGIC
         );
-        assert_eq!(first[8], tauri_plugin_iceroot::vault_crypto::VAULT_KDF_ARGON2ID);
+        assert_eq!(
+            first[8],
+            tauri_plugin_iceroot::vault_crypto::VAULT_KDF_ARGON2ID
+        );
 
         let (opened, opened_key) = tauri_plugin_iceroot::vault_crypto::open_vault(
             "a strong passphrase 2026",
@@ -6799,19 +6839,20 @@ mod tests {
         .unwrap();
         assert_eq!(&first[21..53], &second[21..53]);
         assert_ne!(&first[53..77], &second[53..77]);
-        let fast = tauri_plugin_iceroot::vault_crypto::open_vault_with_key(
-            &opened_key,
-            context,
-            &second,
-        )
-        .unwrap();
+        let fast =
+            tauri_plugin_iceroot::vault_crypto::open_vault_with_key(&opened_key, context, &second)
+                .unwrap();
         assert_eq!(fast.as_slice(), br#"{"vaultVersion":1,"secret":"updated"}"#);
 
         // Wrong password and wrong context fail authentication.
         assert_eq!(
-            tauri_plugin_iceroot::vault_crypto::open_vault("wrong passphrase 2026", context, &first)
-                .unwrap_err()
-                .code(),
+            tauri_plugin_iceroot::vault_crypto::open_vault(
+                "wrong passphrase 2026",
+                context,
+                &first
+            )
+            .unwrap_err()
+            .code(),
             "WrongPasswordOrCorrupt"
         );
         assert_eq!(
@@ -6954,7 +6995,12 @@ mod tests {
         assert_eq!(unlocked.profile.contacts[0].name, "Private Contact");
 
         // Valid v3 index refuses start_over_in and refuses legacy v2 downgrade via save_state_at.
-        assert!(start_over_in(&data_dir, &data_dir.join(STATE_FILE_NAME), "20261208T000000Z").is_err());
+        assert!(start_over_in(
+            &data_dir,
+            &data_dir.join(STATE_FILE_NAME),
+            "20261208T000000Z"
+        )
+        .is_err());
         assert!(save_state_at(
             &data_dir.join(STATE_FILE_NAME),
             &lock,
@@ -6976,7 +7022,9 @@ mod tests {
             assert_eq!(session.record_failure("p1", t0), None, "attempt {i}");
         }
         assert_eq!(session.record_failure("p1", t0), Some(2));
-        let err = session.check_backoff("p1", t0 + Duration::from_secs(1)).unwrap_err();
+        let err = session
+            .check_backoff("p1", t0 + Duration::from_secs(1))
+            .unwrap_err();
         assert_eq!(err.code, "TooManyAttempts");
 
         let t1 = t0 + Duration::from_secs(3);
@@ -7078,7 +7126,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(saved.profile.network.nethash.as_deref(), Some("bb".repeat(32).as_str()));
+        assert_eq!(
+            saved.profile.network.nethash.as_deref(),
+            Some("bb".repeat(32).as_str())
+        );
         let after_bytes = read_vault_file(&data_dir, "pin-1").unwrap();
         assert_ne!(&before_bytes[53..77], &after_bytes[53..77]);
     }
@@ -7204,7 +7255,8 @@ mod tests {
     }
 
     #[test]
-    fn legacy_v2_migration_auto_matches_and_upgrades_remaining_wallets_and_orphan_scan_skips_locked_v3() {
+    fn legacy_v2_migration_auto_matches_and_upgrades_remaining_wallets_and_orphan_scan_skips_locked_v3(
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("data");
         let ks_root = dir.path().join("local");
@@ -7291,7 +7343,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(began.auto_matched_wallet_ids, vec!["w-match".to_string()]);
-        assert_eq!(began.remaining_legacy_wallet_ids, vec!["w-diff".to_string()]);
+        assert_eq!(
+            began.remaining_legacy_wallet_ids,
+            vec!["w-diff".to_string()]
+        );
 
         // Migrate remaining wallet w-diff using its old password.
         let migrated = profile_migrate_wallet_in(
