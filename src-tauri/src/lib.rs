@@ -25,18 +25,25 @@
 //! hosted endpoint's token. Neither needs this file or these commands.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
 const STATE_FILE_NAME: &str = "app-state.json";
+const VAULT_DIR_NAME: &str = "vaults";
 const MAX_STATE_BYTES: u64 = 1_048_576;
+const MAX_VAULT_BYTES: u64 = 2 * 1024 * 1024;
+const VAULT_PAYLOAD_VERSION: u8 = 1;
+const BACKOFF_THRESHOLD: u32 = 5;
+const BACKOFF_CAP_SECS: u64 = 15;
+const PRESET_DEVNET_ENDPOINT: &str = "https://api-devnet.iceroot.com/api";
 /// The largest address index of a derivation path: 2^31 - 1.
 const MAX_ADDRESS_INDEX: u32 = 2_147_483_647;
 /// A kept vote selection is about 3 KB for 53 picks (`src/voteModes.ts`).
@@ -509,6 +516,33 @@ fn validate_references(
     Ok(())
 }
 
+fn validate_user_profile(profile: &UserProfile) -> Result<(), String> {
+    if !validate_network(&profile.network) {
+        return Err("A user profile has invalid network settings.".into());
+    }
+    if !validate_id(&profile.id) {
+        return Err("A user profile has an invalid or duplicate ID.".into());
+    }
+    if !validate_text(&profile.name, 80, false, false)
+        || !validate_text(&profile.created_at, 64, false, false)
+        || profile
+            .avatar_id
+            .as_deref()
+            .is_some_and(|id| !validate_avatar_id(id))
+        || profile
+            .background_id
+            .as_deref()
+            .is_some_and(|id| !validate_background_id(id))
+    {
+        return Err("A user profile has invalid metadata.".into());
+    }
+    validate_references(
+        &profile.wallets,
+        &profile.contacts,
+        profile.selected_wallet_id.as_deref(),
+    )
+}
+
 fn validate_state(state: &AppState) -> Result<(), String> {
     if state.version != 2 {
         return Err("Unsupported wallet metadata version.".into());
@@ -518,30 +552,10 @@ fn validate_state(state: &AppState) -> Result<(), String> {
     }
     let mut profile_ids = HashSet::new();
     for profile in &state.user_profiles {
-        if !validate_network(&profile.network) {
-            return Err("A user profile has invalid network settings.".into());
-        }
-        if !validate_id(&profile.id) || !profile_ids.insert(profile.id.as_str()) {
+        validate_user_profile(profile)?;
+        if !profile_ids.insert(profile.id.as_str()) {
             return Err("A user profile has an invalid or duplicate ID.".into());
         }
-        if !validate_text(&profile.name, 80, false, false)
-            || !validate_text(&profile.created_at, 64, false, false)
-            || profile
-                .avatar_id
-                .as_deref()
-                .is_some_and(|id| !validate_avatar_id(id))
-            || profile
-                .background_id
-                .as_deref()
-                .is_some_and(|id| !validate_background_id(id))
-        {
-            return Err("A user profile has invalid metadata.".into());
-        }
-        validate_references(
-            &profile.wallets,
-            &profile.contacts,
-            profile.selected_wallet_id.as_deref(),
-        )?;
     }
     Ok(())
 }
@@ -914,6 +928,9 @@ fn save_state_at(
     let busy = || "Wallet metadata is busy.".to_string();
     let shown = {
         let guard = lock.0.lock().map_err(|_| busy())?;
+        if is_v3_index_file(path) {
+            return Err("Wallet metadata uses encrypted profile vaults.".into());
+        }
         let changes = pending_pin_changes(path, &state)?;
         if changes.is_empty() {
             write_state_file(path, &serialized)?;
@@ -928,6 +945,9 @@ fn save_state_at(
     }
 
     let _guard = lock.0.lock().map_err(|_| busy())?;
+    if is_v3_index_file(path) {
+        return Err("Wallet metadata uses encrypted profile vaults.".into());
+    }
     if pending_pin_changes(path, &state)? != shown {
         return Err(PIN_CHANGED_MEANWHILE.into());
     }
@@ -1045,6 +1065,31 @@ fn write_keystore(
             ));
         }
     }
+    Ok(())
+}
+
+fn write_keystore_replace(
+    root: &Path,
+    profile_id: &str,
+    wallet_id: &str,
+    text: &str,
+) -> Result<(), String> {
+    if !validate_keystore_text(text) {
+        return Err("This is not a wallet keystore.".into());
+    }
+    let path = keystore_path(root, profile_id, wallet_id)?;
+    let dir = path
+        .parent()
+        .ok_or("Could not find the keystore directory.")?;
+    create_private_dir(dir)
+        .map_err(|error| format!("Could not create the keystore directory: {}", io_reason(&error)))?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)
+        .map_err(|error| format!("Could not stage the keystore: {}", io_reason(&error)))?;
+    temp.write_all(text.as_bytes())
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|error| format!("Could not write the keystore: {}", io_reason(&error)))?;
+    temp.persist(&path)
+        .map_err(|error| format!("Could not save the keystore: {}", io_reason(&error.error)))?;
     Ok(())
 }
 
@@ -1249,10 +1294,12 @@ fn id_from_hex(text: &str) -> Option<String> {
 }
 
 /// The keystores under `root/keystores/` that `referenced` (profile id, wallet id) does not name,
-/// sorted. Symlinks, and names that are not the app's own, are skipped. A missing directory is none.
-fn find_orphan_keystores(
+/// excluding any profile directory listed in `skip_profiles`, sorted. Symlinks, and names that are
+/// not the app's own, are skipped. A missing directory is none.
+fn find_orphan_keystores_excluding(
     root: &Path,
     referenced: &HashSet<(String, String)>,
+    skip_profiles: &HashSet<String>,
 ) -> Result<Vec<OrphanKeystore>, String> {
     let base = root.join(KEYSTORE_DIR_NAME);
     let mut found = Vec::new();
@@ -1265,6 +1312,9 @@ fn find_orphan_keystores(
         else {
             continue;
         };
+        if skip_profiles.contains(&profile_id) {
+            continue;
+        }
         if !fs::symlink_metadata(&profile_dir).is_ok_and(|meta| meta.is_dir()) {
             continue;
         }
@@ -1291,6 +1341,14 @@ fn find_orphan_keystores(
     }
     found.sort();
     Ok(found)
+}
+
+#[cfg(test)]
+fn find_orphan_keystores(
+    root: &Path,
+    referenced: &HashSet<(String, String)>,
+) -> Result<Vec<OrphanKeystore>, String> {
+    find_orphan_keystores_excluding(root, referenced, &HashSet::new())
 }
 
 fn entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -1325,7 +1383,7 @@ fn start_over(
 
 /// The body of `start_over`: wallet data that opens is never set aside.
 fn start_over_in(dir: &Path, state_file: &Path, stamp: &str) -> Result<String, String> {
-    if read_state(state_file).is_ok() {
+    if read_index(state_file).is_ok() {
         return Err("The wallet data opens, so nothing was set aside.".to_string());
     }
     let moved = set_state_file_aside(dir, stamp)?;
@@ -1335,18 +1393,20 @@ fn start_over_in(dir: &Path, state_file: &Path, stamp: &str) -> Result<String, S
         .unwrap_or_default())
 }
 
-/// The keystores no account of the current `app-state.json` points to. A file that is refused
-/// names none, so then every keystore is listed.
+/// The keystores no account of the current `app-state.json` points to. Locked v3 profiles keep
+/// their wallet lists encrypted, so their keystore folders are skipped while they remain in the
+/// index. A file that is refused names none, so then every keystore is listed.
 #[tauri::command]
 fn list_orphan_keystores(
     app: tauri::AppHandle,
     lock: tauri::State<'_, PersistenceLock>,
+    vault: tauri::State<'_, ProfileVault>,
 ) -> Result<Vec<OrphanKeystore>, String> {
     let _guard = keystore_guard(&lock)?;
-    let referenced: HashSet<(String, String)> = read_state(&state_path(&app)?)
-        .map(|state| {
-            state
-                .user_profiles
+    let (referenced, skip_profiles) = match read_index(&state_path(&app)?) {
+        Ok(index) => {
+            let mut referenced: HashSet<(String, String)> = index
+                .legacy_profiles
                 .iter()
                 .flat_map(|profile| {
                     profile
@@ -1354,10 +1414,22 @@ fn list_orphan_keystores(
                         .iter()
                         .map(|wallet| (profile.id.clone(), wallet.id.clone()))
                 })
-                .collect()
-        })
-        .unwrap_or_default();
-    find_orphan_keystores(&keystore_root(&app)?, &referenced)
+                .collect();
+            let mut skip: HashSet<String> = index.profiles.iter().map(|p| p.id.clone()).collect();
+            let session = lock_vault_session(&vault.0);
+            if let Some(unlocked) = &session.unlocked {
+                if skip.remove(&unlocked.profile_id) {
+                    for wallet_id in &unlocked.wallet_ids {
+                        referenced.insert((unlocked.profile_id.clone(), wallet_id.clone()));
+                    }
+                }
+            }
+            drop(session);
+            (referenced, skip)
+        }
+        Err(_) => (HashSet::new(), HashSet::new()),
+    };
+    find_orphan_keystores_excluding(&keystore_root(&app)?, &referenced, &skip_profiles)
 }
 
 /// The request headers a node request may carry, in lower case: the ones the SDK sends to a relay.
@@ -1675,22 +1747,46 @@ fn node_request_allowed(request: &NodeRequest, saved: &HashSet<String>) -> Resul
     }
 }
 
+/// The node addresses of one network setting.
+fn network_node_bases(network: &NetworkSetting) -> Vec<String> {
+    let mut bases = vec![network.relay.clone()];
+    if let Some(indexer) = &network.indexer {
+        bases.push(indexer.clone());
+    } else if let Some(derived) = derived_indexer(&network.relay) {
+        bases.push(derived);
+    }
+    bases
+}
+
 /// The node addresses the saved profiles name.
+#[cfg(test)]
 fn saved_node_bases(state: &AppState) -> HashSet<String> {
     state
         .user_profiles
         .iter()
-        .flat_map(|profile| {
-            let network = &profile.network;
-            let mut bases = vec![network.relay.clone()];
-            if let Some(indexer) = &network.indexer {
-                bases.push(indexer.clone());
-            } else if let Some(derived) = derived_indexer(&network.relay) {
-                bases.push(derived);
-            }
-            bases
-        })
+        .flat_map(|profile| network_node_bases(&profile.network))
         .collect()
+}
+
+/// The node addresses currently permitted for `node_request`: the active unlocked profile's saved
+/// network plus any unmigrated legacy v2 profiles. Locked v3 profiles contribute none.
+fn active_node_bases(state_file: &Path, vault: &Arc<Mutex<VaultSession>>) -> HashSet<String> {
+    let mut bases = HashSet::new();
+    let session = lock_vault_session(vault);
+    if let Some(unlocked) = &session.unlocked {
+        for base in network_node_bases(&unlocked.saved_network) {
+            bases.insert(base);
+        }
+    }
+    drop(session);
+    if let Ok(index) = read_index(state_file) {
+        for profile in &index.legacy_profiles {
+            for base in network_node_bases(&profile.network) {
+                bases.insert(base);
+            }
+        }
+    }
+    bases
 }
 
 /// The indexer address of a relay: the same host and the next port, or, behind an HTTPS front door
@@ -1721,18 +1817,2595 @@ fn derived_indexer(relay: &str) -> Option<String> {
 async fn node_request(
     app: tauri::AppHandle,
     lock: tauri::State<'_, PersistenceLock>,
+    vault: tauri::State<'_, ProfileVault>,
     request: NodeRequest,
 ) -> Result<NodeAnswer, String> {
     let saved = {
         let _guard = keystore_guard(&lock)?;
-        // A state file that does not open names no address: only probes work.
-        read_state(&state_path(&app)?)
-            .map(|state| saved_node_bases(&state))
-            .unwrap_or_default()
+        active_node_bases(&state_path(&app)?, &vault.0)
     };
     node_request_allowed(&request, &saved)?;
     let base = request.base.clone();
     send_node_request(&base, request).await
+}
+
+// ---- Unified profile index v3 and encrypted profile vaults ----
+
+/// Non-sensitive chooser entry stored in v3 `app-state.json`. Never holds wallets, addresses,
+/// contacts, or private custom node URLs.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProfileIndexEntry {
+    id: String,
+    name: String,
+    #[serde(default)]
+    avatar_id: Option<String>,
+    #[serde(default = "default_background")]
+    background_id: Option<String>,
+    #[serde(default)]
+    background_motion: bool,
+    created_at: String,
+    network_label: String,
+    vault_version: u8,
+}
+
+/// On-disk index format (version 3). Legacy v2 profiles stay readable until migrated.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AppIndexV3 {
+    version: u8,
+    theme: Theme,
+    profiles: Vec<ProfileIndexEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    legacy_profiles: Vec<UserProfile>,
+}
+
+impl Default for AppIndexV3 {
+    fn default() -> Self {
+        Self {
+            version: 3,
+            theme: Theme::Dark,
+            profiles: Vec::new(),
+            legacy_profiles: Vec::new(),
+        }
+    }
+}
+
+/// Public profile summary returned to the profile chooser.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileSummary {
+    id: String,
+    name: String,
+    avatar_id: Option<String>,
+    background_id: Option<String>,
+    background_motion: bool,
+    created_at: String,
+    network_label: String,
+    requires_migration: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileIndexResponse {
+    version: u8,
+    theme: Theme,
+    profiles: Vec<ProfileSummary>,
+}
+
+/// Plaintext payload stored inside `vaults/p-<hex(profile_id)>.irvault`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProfileVaultPayload {
+    vault_version: u8,
+    password_epoch: u64,
+    profile: UserProfile,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    legacy_password_wallet_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UnlockedProfileResponse {
+    profile: UserProfile,
+    legacy_password_wallet_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultSealedWallet {
+    address: String,
+    public_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyWalletInfo {
+    id: String,
+    name: String,
+    address: String,
+    index: u32,
+    has_keystore: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyProfileInfo {
+    id: String,
+    name: String,
+    avatar_id: Option<String>,
+    background_id: Option<String>,
+    background_motion: bool,
+    network_label: String,
+    wallets: Vec<LegacyWalletInfo>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MigrateBeginResult {
+    profile: UserProfile,
+    auto_matched_wallet_ids: Vec<String>,
+    remaining_legacy_wallet_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MigrateWalletResult {
+    remaining_legacy_wallet_ids: Vec<String>,
+}
+
+/// Structured command error returned by vault commands. Never contains secrets or OS paths.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct VaultError {
+    code: &'static str,
+    message: String,
+}
+
+impl VaultError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn vault_locked() -> Self {
+        Self::new("VaultLocked", "This profile is locked. Unlock it to continue.")
+    }
+
+    fn wrong_password() -> Self {
+        Self::new("WrongPassword", "That password did not unlock this profile.")
+    }
+
+    fn too_many_attempts(wait_secs: u64) -> Self {
+        let unit = if wait_secs == 1 { "second" } else { "seconds" };
+        Self::new(
+            "TooManyAttempts",
+            format!("Too many wrong password attempts. Try again in {wait_secs} {unit}."),
+        )
+    }
+
+    fn profile_not_found() -> Self {
+        Self::new("ProfileNotFound", "That profile was not found.")
+    }
+
+    fn profile_exists() -> Self {
+        Self::new("ProfileExists", "A profile with this ID already exists.")
+    }
+
+    fn legacy_profile() -> Self {
+        Self::new(
+            "LegacyProfile",
+            "This profile needs a profile password before it can be unlocked.",
+        )
+    }
+
+    fn vault_corrupt(message: impl Into<String>) -> Self {
+        Self::new("VaultCorrupt", message)
+    }
+
+    fn pin_not_changed() -> Self {
+        Self::new("PinNotChanged", PIN_NOT_CHANGED)
+    }
+
+    fn pin_changed_meanwhile() -> Self {
+        Self::new("PinChangedMeanwhile", PIN_CHANGED_MEANWHILE)
+    }
+
+    fn keystore_missing() -> Self {
+        Self::new(
+            "KeystoreMissing",
+            "The saved keystore file for this wallet could not be found.",
+        )
+    }
+
+    fn legacy_wallet_password_required() -> Self {
+        Self::new(
+            "LegacyWalletPasswordRequired",
+            "This wallet still uses its previous wallet password. Enter it once to update it to your profile password.",
+        )
+    }
+
+    fn invalid_argument(message: impl Into<String>) -> Self {
+        Self::new("InvalidArgument", message)
+    }
+
+    fn io_error(message: impl Into<String>) -> Self {
+        Self::new("IoError", message)
+    }
+
+    fn from_plugin(error: tauri_plugin_iceroot::Error) -> Self {
+        match error.code() {
+            "WrongPasswordOrCorrupt" => Self::new(
+                "WrongPassword",
+                "That password did not open this wallet.",
+            ),
+            "InvalidPassword" => Self::new("InvalidPassword", error.message()),
+            "WrongWallet" => Self::new("WrongWallet", error.message()),
+            "KeyReleased" => Self::new("KeyReleased", error.message()),
+            "OutOfMemory" => Self::new("OutOfMemory", error.message()),
+            "ParamsOutOfRange" | "Malformed" | "UnsupportedVersion" | "UnsupportedKdf"
+            | "UnsupportedPayload" => Self::vault_corrupt(error.message()),
+            code => Self::new(code, error.message()),
+        }
+    }
+
+    fn from_keystore_error(error: impl std::fmt::Display + VaultErrorCode) -> Self {
+        match error.vault_code() {
+            "WrongPasswordOrCorrupt" => Self::wrong_password(),
+            "InvalidPassword" => Self::wrong_password(),
+            "OutOfMemory" => Self::new("OutOfMemory", error.to_string()),
+            _ => Self::vault_corrupt("The encrypted profile vault could not be read."),
+        }
+    }
+}
+
+trait VaultErrorCode {
+    fn vault_code(&self) -> &'static str;
+}
+
+impl VaultErrorCode for tauri_plugin_iceroot::KeystoreError {
+    fn vault_code(&self) -> &'static str {
+        self.code()
+    }
+}
+
+/// Active unlocked profile session kept in native memory only.
+struct UnlockedVault {
+    profile_id: String,
+    password: tauri_plugin_iceroot::Zeroizing<Vec<u8>>,
+    vault_key: tauri_plugin_iceroot::VaultKey,
+    password_epoch: u64,
+    saved_network: NetworkSetting,
+    wallet_ids: HashSet<String>,
+    legacy_password_wallet_ids: Vec<String>,
+}
+
+impl std::fmt::Debug for UnlockedVault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnlockedVault")
+            .field("profile_id", &self.profile_id)
+            .field("password_epoch", &self.password_epoch)
+            .field("wallet_count", &self.wallet_ids.len())
+            .field(
+                "legacy_wallet_count",
+                &self.legacy_password_wallet_ids.len(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct FailedAttempt {
+    consecutive_failures: u32,
+    locked_until: Option<Instant>,
+}
+
+#[derive(Default)]
+struct VaultSession {
+    unlocked: Option<UnlockedVault>,
+    generation: u64,
+    attempts: HashMap<String, FailedAttempt>,
+}
+
+impl Drop for VaultSession {
+    fn drop(&mut self) {
+        self.unlocked = None;
+    }
+}
+
+impl VaultSession {
+    fn lock_now(&mut self) -> u64 {
+        self.unlocked = None;
+        self.generation = self.generation.saturating_add(1);
+        self.generation
+    }
+
+    fn check_backoff(&self, profile_id: &str, now: Instant) -> Result<(), VaultError> {
+        if let Some(attempt) = self.attempts.get(profile_id) {
+            if let Some(until) = attempt.locked_until {
+                if now < until {
+                    let remaining = until.saturating_duration_since(now);
+                    let secs = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+                    return Err(VaultError::too_many_attempts(secs.max(1)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn record_failure(&mut self, profile_id: &str, now: Instant) -> Option<u64> {
+        let entry = self.attempts.entry(profile_id.to_owned()).or_default();
+        entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+        if entry.consecutive_failures >= BACKOFF_THRESHOLD {
+            let shift = (entry.consecutive_failures - BACKOFF_THRESHOLD).min(3);
+            let secs = (2u64 << shift).min(BACKOFF_CAP_SECS);
+            entry.locked_until = Some(now + Duration::from_secs(secs));
+            Some(secs)
+        } else {
+            None
+        }
+    }
+
+    fn clear_failures(&mut self, profile_id: &str) {
+        self.attempts.remove(profile_id);
+    }
+}
+
+struct ProfileVault(Arc<Mutex<VaultSession>>);
+
+fn shared_vault_session() -> Arc<Mutex<VaultSession>> {
+    static SESSION: OnceLock<Arc<Mutex<VaultSession>>> = OnceLock::new();
+    Arc::clone(SESSION.get_or_init(|| Arc::new(Mutex::new(VaultSession::default()))))
+}
+
+fn lock_vault_session(vault: &Arc<Mutex<VaultSession>>) -> std::sync::MutexGuard<'_, VaultSession> {
+    vault
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn derive_network_label(network: &NetworkSetting) -> String {
+    if network.kind == "testnet" {
+        "Testnet".to_string()
+    } else if network.relay == PRESET_DEVNET_ENDPOINT {
+        "Devnet".to_string()
+    } else {
+        "Custom network".to_string()
+    }
+}
+
+fn index_entry_from_profile(profile: &UserProfile) -> ProfileIndexEntry {
+    ProfileIndexEntry {
+        id: profile.id.clone(),
+        name: profile.name.clone(),
+        avatar_id: profile.avatar_id.clone(),
+        background_id: profile.background_id.clone(),
+        background_motion: profile.background_motion,
+        created_at: profile.created_at.clone(),
+        network_label: derive_network_label(&profile.network),
+        vault_version: VAULT_PAYLOAD_VERSION,
+    }
+}
+
+fn validate_index_entry(entry: &ProfileIndexEntry) -> Result<(), String> {
+    if !validate_id(&entry.id) {
+        return Err("A profile entry has an invalid ID.".into());
+    }
+    if entry.vault_version != VAULT_PAYLOAD_VERSION {
+        return Err("Unsupported profile vault version.".into());
+    }
+    if !validate_text(&entry.name, 80, false, false)
+        || !validate_text(&entry.created_at, 64, false, false)
+        || !validate_text(&entry.network_label, 40, false, false)
+        || entry
+            .avatar_id
+            .as_deref()
+            .is_some_and(|id| !validate_avatar_id(id))
+        || entry
+            .background_id
+            .as_deref()
+            .is_some_and(|id| !validate_background_id(id))
+    {
+        return Err("A profile entry has invalid metadata.".into());
+    }
+    Ok(())
+}
+
+fn validate_index(index: &AppIndexV3) -> Result<(), String> {
+    if index.version != 3 {
+        return Err("Unsupported wallet metadata version.".into());
+    }
+    if index.profiles.len() + index.legacy_profiles.len() > 100 {
+        return Err("Too many user profiles.".into());
+    }
+    let mut ids = HashSet::new();
+    for entry in &index.profiles {
+        validate_index_entry(entry)?;
+        if !ids.insert(entry.id.as_str()) {
+            return Err("A user profile has an invalid or duplicate ID.".into());
+        }
+    }
+    for legacy in &index.legacy_profiles {
+        validate_user_profile(legacy)?;
+        if !ids.insert(legacy.id.as_str()) {
+            return Err("A user profile has an invalid or duplicate ID.".into());
+        }
+    }
+    Ok(())
+}
+
+fn decode_index(data: &[u8]) -> Result<AppIndexV3, String> {
+    let marker: VersionMarker = serde_json::from_slice(data)
+        .map_err(|error| format!("Wallet metadata is invalid: {error}"))?;
+    match marker.version {
+        3 => {
+            let index: AppIndexV3 = serde_json::from_slice(data)
+                .map_err(|error| format!("Wallet metadata is invalid: {error}"))?;
+            validate_index(&index)?;
+            Ok(index)
+        }
+        2 => {
+            let legacy: AppState = serde_json::from_slice(data)
+                .map_err(|error| format!("Wallet metadata is invalid: {error}"))?;
+            validate_state(&legacy)?;
+            Ok(AppIndexV3 {
+                version: 3,
+                theme: legacy.theme,
+                profiles: Vec::new(),
+                legacy_profiles: legacy.user_profiles,
+            })
+        }
+        _ => Err("Unsupported wallet metadata version.".into()),
+    }
+}
+
+fn is_v3_index_file(path: &Path) -> bool {
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    let mut data = Vec::new();
+    if file.take(MAX_STATE_BYTES + 1).read_to_end(&mut data).is_err() {
+        return false;
+    }
+    serde_json::from_slice::<VersionMarker>(&data).is_ok_and(|marker| marker.version == 3)
+}
+
+fn read_index(path: &Path) -> Result<AppIndexV3, String> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(AppIndexV3::default())
+        }
+        Err(error) => return Err(format!("Could not open wallet metadata: {error}")),
+    };
+    let mut data = Vec::new();
+    file.take(MAX_STATE_BYTES + 1)
+        .read_to_end(&mut data)
+        .map_err(|error| format!("Could not read wallet metadata: {error}"))?;
+    if data.len() as u64 > MAX_STATE_BYTES {
+        return Err("Wallet metadata is too large.".into());
+    }
+    decode_index(&data)
+}
+
+fn write_index_file(path: &Path, index: &AppIndexV3) -> Result<(), VaultError> {
+    validate_index(index).map_err(VaultError::invalid_argument)?;
+    let serialized = if index.profiles.is_empty() && !index.legacy_profiles.is_empty() {
+        let legacy_state = AppState {
+            version: 2,
+            theme: index.theme,
+            user_profiles: index.legacy_profiles.clone(),
+        };
+        serde_json::to_vec_pretty(&legacy_state)
+            .map_err(|_| VaultError::io_error("Could not encode wallet metadata."))?
+    } else {
+        serde_json::to_vec_pretty(index)
+            .map_err(|_| VaultError::io_error("Could not encode wallet metadata."))?
+    };
+    if serialized.len() as u64 > MAX_STATE_BYTES {
+        return Err(VaultError::invalid_argument("Wallet metadata is too large."));
+    }
+    write_state_file(path, &serialized)
+        .map_err(|_| VaultError::io_error("Could not save wallet metadata."))
+}
+
+fn index_response(index: &AppIndexV3) -> ProfileIndexResponse {
+    let mut profiles: Vec<ProfileSummary> = index
+        .profiles
+        .iter()
+        .map(|entry| ProfileSummary {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            avatar_id: entry.avatar_id.clone(),
+            background_id: entry.background_id.clone(),
+            background_motion: entry.background_motion,
+            created_at: entry.created_at.clone(),
+            network_label: entry.network_label.clone(),
+            requires_migration: false,
+        })
+        .collect();
+    for legacy in &index.legacy_profiles {
+        profiles.push(ProfileSummary {
+            id: legacy.id.clone(),
+            name: legacy.name.clone(),
+            avatar_id: legacy.avatar_id.clone(),
+            background_id: legacy.background_id.clone(),
+            background_motion: legacy.background_motion,
+            created_at: legacy.created_at.clone(),
+            network_label: derive_network_label(&legacy.network),
+            requires_migration: true,
+        });
+    }
+    ProfileIndexResponse {
+        version: 3,
+        theme: index.theme,
+        profiles,
+    }
+}
+
+fn vault_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(VAULT_DIR_NAME)
+}
+
+fn vault_file_path(data_dir: &Path, profile_id: &str) -> Result<PathBuf, VaultError> {
+    if !validate_id(profile_id) {
+        return Err(VaultError::invalid_argument(
+            "A profile reference has an invalid ID.",
+        ));
+    }
+    Ok(vault_dir(data_dir).join(format!("p-{}.irvault", hex_name(profile_id))))
+}
+
+fn write_vault_file(data_dir: &Path, profile_id: &str, envelope: &[u8]) -> Result<(), VaultError> {
+    if envelope.len() as u64 > MAX_VAULT_BYTES {
+        return Err(VaultError::invalid_argument("Profile vault is too large."));
+    }
+    let path = vault_file_path(data_dir, profile_id)?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| VaultError::io_error("Could not find the vault directory."))?;
+    create_private_dir(dir).map_err(|error| {
+        VaultError::io_error(format!(
+            "Could not create the vault directory: {}",
+            io_reason(&error)
+        ))
+    })?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|error| {
+        VaultError::io_error(format!("Could not stage the profile vault: {}", io_reason(&error)))
+    })?;
+    temp.write_all(envelope)
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|error| {
+            VaultError::io_error(format!(
+                "Could not write the profile vault: {}",
+                io_reason(&error)
+            ))
+        })?;
+    temp.persist(&path).map_err(|error| {
+        VaultError::io_error(format!(
+            "Could not save the profile vault: {}",
+            io_reason(&error.error)
+        ))
+    })?;
+    Ok(())
+}
+
+fn read_vault_file(data_dir: &Path, profile_id: &str) -> Result<Vec<u8>, VaultError> {
+    let path = vault_file_path(data_dir, profile_id)?;
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(VaultError::vault_corrupt(
+                "The encrypted profile vault file is missing.",
+            ));
+        }
+        Err(error) => {
+            return Err(VaultError::io_error(format!(
+                "Could not open the profile vault: {}",
+                io_reason(&error)
+            )));
+        }
+    };
+    let mut data = Vec::new();
+    file.take(MAX_VAULT_BYTES + 1)
+        .read_to_end(&mut data)
+        .map_err(|error| {
+            VaultError::io_error(format!(
+                "Could not read the profile vault: {}",
+                io_reason(&error)
+            ))
+        })?;
+    if data.len() as u64 > MAX_VAULT_BYTES {
+        return Err(VaultError::vault_corrupt("The profile vault is too large."));
+    }
+    Ok(data)
+}
+
+fn delete_vault_file(data_dir: &Path, profile_id: &str) -> Result<(), VaultError> {
+    let path = vault_file_path(data_dir, profile_id)?;
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(VaultError::io_error(format!(
+            "Could not remove the profile vault: {}",
+            io_reason(&error)
+        ))),
+    }
+}
+
+fn encode_vault_payload(
+    payload: &ProfileVaultPayload,
+) -> Result<tauri_plugin_iceroot::Zeroizing<Vec<u8>>, VaultError> {
+    validate_vault_payload(payload, &payload.profile.id)?;
+    let bytes = serde_json::to_vec(payload)
+        .map_err(|_| VaultError::io_error("Could not encode the profile vault."))?;
+    Ok(tauri_plugin_iceroot::Zeroizing::new(bytes))
+}
+
+fn decode_vault_payload(
+    plaintext: &[u8],
+    expected_profile_id: &str,
+) -> Result<ProfileVaultPayload, VaultError> {
+    let payload: ProfileVaultPayload = serde_json::from_slice(plaintext)
+        .map_err(|_| VaultError::vault_corrupt("The decrypted profile vault could not be read."))?;
+    validate_vault_payload(&payload, expected_profile_id)?;
+    Ok(payload)
+}
+
+fn validate_vault_payload(
+    payload: &ProfileVaultPayload,
+    expected_profile_id: &str,
+) -> Result<(), VaultError> {
+    if payload.vault_version != VAULT_PAYLOAD_VERSION || payload.password_epoch == 0 {
+        return Err(VaultError::vault_corrupt(
+            "Unsupported profile vault payload version.",
+        ));
+    }
+    if payload.profile.id != expected_profile_id {
+        return Err(VaultError::vault_corrupt(
+            "The profile vault does not match this profile.",
+        ));
+    }
+    validate_user_profile(&payload.profile).map_err(VaultError::vault_corrupt)?;
+    for id in &payload.legacy_password_wallet_ids {
+        if !validate_id(id) {
+            return Err(VaultError::vault_corrupt(
+                "The profile vault contains an invalid wallet reference.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn write_named_text_atomic(path: &Path, text: &str) -> Result<(), VaultError> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| VaultError::io_error("Could not find the keystore directory."))?;
+    create_private_dir(dir).map_err(|error| {
+        VaultError::io_error(format!(
+            "Could not create the keystore directory: {}",
+            io_reason(&error)
+        ))
+    })?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|error| {
+        VaultError::io_error(format!("Could not stage the keystore: {}", io_reason(&error)))
+    })?;
+    temp.write_all(text.as_bytes())
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|error| {
+            VaultError::io_error(format!("Could not write the keystore: {}", io_reason(&error)))
+        })?;
+    temp.persist(path).map_err(|error| {
+        VaultError::io_error(format!(
+            "Could not save the keystore: {}",
+            io_reason(&error.error)
+        ))
+    })?;
+    Ok(())
+}
+
+fn keystore_backup_path(
+    ks_root: &Path,
+    profile_id: &str,
+    wallet_id: &str,
+    epoch: u64,
+) -> Result<PathBuf, VaultError> {
+    if !validate_id(profile_id) || !validate_id(wallet_id) {
+        return Err(VaultError::invalid_argument(
+            "A keystore reference has an invalid ID.",
+        ));
+    }
+    let dir = profile_keystore_dir(ks_root, profile_id).map_err(VaultError::invalid_argument)?;
+    Ok(dir.join(format!("w-{}.irks.bak-{epoch}", hex_name(wallet_id))))
+}
+
+fn keystore_staged_path(
+    ks_root: &Path,
+    profile_id: &str,
+    wallet_id: &str,
+    epoch: u64,
+) -> Result<PathBuf, VaultError> {
+    if !validate_id(profile_id) || !validate_id(wallet_id) {
+        return Err(VaultError::invalid_argument(
+            "A keystore reference has an invalid ID.",
+        ));
+    }
+    let dir = profile_keystore_dir(ks_root, profile_id).map_err(VaultError::invalid_argument)?;
+    Ok(dir.join(format!("w-{}.irks.new-{epoch}", hex_name(wallet_id))))
+}
+
+/// Restores or cleans up any backup/staged keystore files left behind by an interrupted password
+/// change. If a `.irks.bak-<E>` matches `vault_epoch`, the crash occurred before the new `.irvault`
+/// committed, so the backup is atomically restored onto `.irks`. If `E < vault_epoch`, the new
+/// `.irvault` committed after all `.irks` files were swapped, so the stale backup is removed.
+fn recover_profile_keystores(
+    ks_root: &Path,
+    profile_id: &str,
+    vault_epoch: u64,
+) -> Result<(), VaultError> {
+    let dir = profile_keystore_dir(ks_root, profile_id).map_err(VaultError::invalid_argument)?;
+    let files = match fs::read_dir(&dir) {
+        Ok(read) => read
+            .map(|entry| entry.map(|e| e.path()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| {
+                VaultError::io_error(format!(
+                    "Could not inspect profile keystores: {}",
+                    io_reason(&error)
+                ))
+            })?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(VaultError::io_error(format!(
+                "Could not inspect profile keystores: {}",
+                io_reason(&error)
+            )));
+        }
+    };
+
+    for path in &files {
+        if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if let Some(rest) = name.strip_prefix("w-") {
+            if let Some((wid_hex, epoch_str)) = rest.split_once(".irks.bak-") {
+                let (Some(wallet_id), Ok(bak_epoch)) =
+                    (id_from_hex(wid_hex), epoch_str.parse::<u64>())
+                else {
+                    continue;
+                };
+                if bak_epoch == vault_epoch {
+                    let target = keystore_path(ks_root, profile_id, &wallet_id)
+                        .map_err(VaultError::invalid_argument)?;
+                    let raw = fs::read_to_string(path).map_err(|error| {
+                        VaultError::io_error(format!(
+                            "Could not read keystore backup: {}",
+                            io_reason(&error)
+                        ))
+                    })?;
+                    if !validate_keystore_text(&raw) {
+                        return Err(VaultError::vault_corrupt(
+                            "A keystore backup from an interrupted password change is damaged.",
+                        ));
+                    }
+                    fs::rename(path, &target).map_err(|error| {
+                        VaultError::io_error(format!(
+                            "Could not restore keystore backup: {}",
+                            io_reason(&error)
+                        ))
+                    })?;
+                } else if bak_epoch < vault_epoch {
+                    let _ = fs::remove_file(path);
+                }
+            } else if let Some((wid_hex, epoch_str)) = rest.split_once(".irks.new-") {
+                if id_from_hex(wid_hex).is_some() && epoch_str.parse::<u64>().is_ok() {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn app_data_dir_of(app: &tauri::AppHandle) -> Result<PathBuf, VaultError> {
+    app.path()
+        .app_data_dir()
+        .map_err(|_| VaultError::io_error("Could not find local app data directory."))
+}
+
+fn app_keystore_root_of(app: &tauri::AppHandle) -> Result<PathBuf, VaultError> {
+    app.path()
+        .app_local_data_dir()
+        .map_err(|_| VaultError::io_error("Could not find local app data directory."))
+}
+
+fn persistence_guard(
+    lock: &PersistenceLock,
+) -> Result<std::sync::MutexGuard<'_, ()>, VaultError> {
+    lock.0
+        .lock()
+        .map_err(|_| VaultError::new("Internal", "Wallet metadata is busy."))
+}
+
+fn password_str(bytes: &[u8]) -> Result<&str, VaultError> {
+    std::str::from_utf8(bytes)
+        .map_err(|_| VaultError::invalid_argument("The password is not valid UTF-8 text."))
+}
+
+fn wallet_id_set(profile: &UserProfile) -> HashSet<String> {
+    profile.wallets.iter().map(|w| w.id.clone()).collect()
+}
+
+/// Core of `profile_create`, testable without a Tauri window.
+fn profile_create_in(
+    data_dir: &Path,
+    lock: &PersistenceLock,
+    vault: &Arc<Mutex<VaultSession>>,
+    profile: UserProfile,
+    password: tauri_plugin_iceroot::Secret,
+) -> Result<UnlockedProfileResponse, VaultError> {
+    validate_user_profile(&profile).map_err(VaultError::invalid_argument)?;
+    tauri_plugin_iceroot::validate_new_password(&password).map_err(VaultError::from_plugin)?;
+
+    let state_file = data_dir.join(STATE_FILE_NAME);
+    {
+        let _guard = persistence_guard(lock)?;
+        let index = read_index(&state_file).map_err(VaultError::io_error)?;
+        if index.profiles.len() + index.legacy_profiles.len() >= 100 {
+            return Err(VaultError::invalid_argument("Too many user profiles."));
+        }
+        if index.profiles.iter().any(|p| p.id == profile.id)
+            || index.legacy_profiles.iter().any(|p| p.id == profile.id)
+        {
+            return Err(VaultError::profile_exists());
+        }
+    }
+
+    let payload = ProfileVaultPayload {
+        vault_version: VAULT_PAYLOAD_VERSION,
+        password_epoch: 1,
+        profile: profile.clone(),
+        legacy_password_wallet_ids: Vec::new(),
+    };
+    let plaintext = encode_vault_payload(&payload)?;
+    let pw_bytes = password.copy_bytes();
+    let pw_text = password_str(&pw_bytes)?;
+    let (envelope, vault_key) =
+        tauri_plugin_iceroot::vault_crypto::seal_vault(pw_text, profile.id.as_bytes(), &plaintext)
+            .map_err(VaultError::from_keystore_error)?;
+    drop(plaintext);
+
+    let _guard = persistence_guard(lock)?;
+    let mut index = read_index(&state_file).map_err(VaultError::io_error)?;
+    if index.profiles.len() + index.legacy_profiles.len() >= 100 {
+        return Err(VaultError::invalid_argument("Too many user profiles."));
+    }
+    if index.profiles.iter().any(|p| p.id == profile.id)
+        || index.legacy_profiles.iter().any(|p| p.id == profile.id)
+    {
+        return Err(VaultError::profile_exists());
+    }
+
+    write_vault_file(data_dir, &profile.id, &envelope)?;
+    index.profiles.push(index_entry_from_profile(&profile));
+    if let Err(error) = write_index_file(&state_file, &index) {
+        let _ = delete_vault_file(data_dir, &profile.id);
+        return Err(error);
+    }
+
+    let mut session = lock_vault_session(vault);
+    session.generation = session.generation.saturating_add(1);
+    session.clear_failures(&profile.id);
+    session.unlocked = Some(UnlockedVault {
+        profile_id: profile.id.clone(),
+        password: pw_bytes,
+        vault_key,
+        password_epoch: 1,
+        saved_network: profile.network.clone(),
+        wallet_ids: wallet_id_set(&profile),
+        legacy_password_wallet_ids: Vec::new(),
+    });
+    drop(session);
+
+    Ok(UnlockedProfileResponse {
+        profile,
+        legacy_password_wallet_ids: Vec::new(),
+    })
+}
+
+/// Core of `profile_unlock`, testable without a Tauri window.
+fn profile_unlock_in(
+    data_dir: &Path,
+    ks_root: &Path,
+    lock: &PersistenceLock,
+    vault: &Arc<Mutex<VaultSession>>,
+    profile_id: &str,
+    password: tauri_plugin_iceroot::Secret,
+    now: Instant,
+) -> Result<UnlockedProfileResponse, VaultError> {
+    if !validate_id(profile_id) {
+        return Err(VaultError::invalid_argument(
+            "A profile reference has an invalid ID.",
+        ));
+    }
+    {
+        let session = lock_vault_session(vault);
+        session.check_backoff(profile_id, now)?;
+    }
+
+    let state_file = data_dir.join(STATE_FILE_NAME);
+    let envelope = {
+        let _guard = persistence_guard(lock)?;
+        let index = read_index(&state_file).map_err(VaultError::io_error)?;
+        if index.legacy_profiles.iter().any(|p| p.id == profile_id) {
+            return Err(VaultError::legacy_profile());
+        }
+        if !index.profiles.iter().any(|p| p.id == profile_id) {
+            return Err(VaultError::profile_not_found());
+        }
+        read_vault_file(data_dir, profile_id)?
+    };
+
+    let pw_bytes = password.copy_bytes();
+    let pw_text = match password_str(&pw_bytes) {
+        Ok(text) => text,
+        Err(_) => {
+            let mut session = lock_vault_session(vault);
+            session.record_failure(profile_id, now);
+            return Err(VaultError::wrong_password());
+        }
+    };
+
+    let (plaintext, vault_key) = match tauri_plugin_iceroot::vault_crypto::open_vault(
+        pw_text,
+        profile_id.as_bytes(),
+        &envelope,
+    ) {
+        Ok(opened) => opened,
+        Err(error) => {
+            if matches!(
+                error.code(),
+                "WrongPasswordOrCorrupt" | "InvalidPassword"
+            ) {
+                let mut session = lock_vault_session(vault);
+                session.record_failure(profile_id, now);
+                return Err(VaultError::wrong_password());
+            }
+            return Err(VaultError::from_keystore_error(error));
+        }
+    };
+
+    let payload = decode_vault_payload(&plaintext, profile_id)?;
+    drop(plaintext);
+
+    let _guard = persistence_guard(lock)?;
+    let index = read_index(&state_file).map_err(VaultError::io_error)?;
+    if !index.profiles.iter().any(|p| p.id == profile_id) {
+        return Err(VaultError::profile_not_found());
+    }
+    recover_profile_keystores(ks_root, profile_id, payload.password_epoch)?;
+
+    let mut session = lock_vault_session(vault);
+    session.clear_failures(profile_id);
+    session.generation = session.generation.saturating_add(1);
+    session.unlocked = Some(UnlockedVault {
+        profile_id: payload.profile.id.clone(),
+        password: pw_bytes,
+        vault_key,
+        password_epoch: payload.password_epoch,
+        saved_network: payload.profile.network.clone(),
+        wallet_ids: wallet_id_set(&payload.profile),
+        legacy_password_wallet_ids: payload.legacy_password_wallet_ids.clone(),
+    });
+    drop(session);
+
+    Ok(UnlockedProfileResponse {
+        profile: payload.profile,
+        legacy_password_wallet_ids: payload.legacy_password_wallet_ids,
+    })
+}
+
+/// Core of `profile_save` with injectable `PinConfirm` for unit tests and TOCTOU verification.
+fn profile_save_in(
+    data_dir: &Path,
+    lock: &PersistenceLock,
+    vault: &Arc<Mutex<VaultSession>>,
+    profile: UserProfile,
+    confirm: &dyn PinConfirm,
+) -> Result<UnlockedProfileResponse, VaultError> {
+    validate_user_profile(&profile).map_err(VaultError::invalid_argument)?;
+    let state_file = data_dir.join(STATE_FILE_NAME);
+
+    let (gen_before, old_network, shown) = {
+        let _guard = persistence_guard(lock)?;
+        let session = lock_vault_session(vault);
+        let Some(unlocked) = &session.unlocked else {
+            return Err(VaultError::vault_locked());
+        };
+        if unlocked.profile_id != profile.id {
+            return Err(VaultError::vault_locked());
+        }
+        let old = Pin {
+            chain_id: unlocked.saved_network.chain_id.clone(),
+            nethash: unlocked.saved_network.nethash.clone(),
+        };
+        let new = Pin {
+            chain_id: profile.network.chain_id.clone(),
+            nethash: profile.network.nethash.clone(),
+        };
+        let mut changes = Vec::new();
+        if part_changed(&old.chain_id, &new.chain_id) || part_changed(&old.nethash, &new.nethash) {
+            changes.push(PinChange {
+                profile_id: profile.id.clone(),
+                profile_name: profile.name.clone(),
+                old_node: Node {
+                    relay: unlocked.saved_network.relay.clone(),
+                    indexer: unlocked.saved_network.indexer.clone(),
+                },
+                new_node: Node {
+                    relay: profile.network.relay.clone(),
+                    indexer: profile.network.indexer.clone(),
+                },
+                old,
+                new,
+            });
+        }
+        (session.generation, unlocked.saved_network.clone(), changes)
+    };
+
+    if !shown.is_empty() && !confirm.confirm(&shown) {
+        return Err(VaultError::pin_not_changed());
+    }
+
+    let _guard = persistence_guard(lock)?;
+    let mut index = read_index(&state_file).map_err(VaultError::io_error)?;
+    let Some(entry_pos) = index.profiles.iter().position(|e| e.id == profile.id) else {
+        return Err(VaultError::profile_not_found());
+    };
+
+    let (vault_key, password_epoch, pruned_legacy) = {
+        let session = lock_vault_session(vault);
+        let Some(unlocked) = &session.unlocked else {
+            return Err(VaultError::vault_locked());
+        };
+        if unlocked.profile_id != profile.id || session.generation != gen_before {
+            return Err(if shown.is_empty() {
+                VaultError::vault_locked()
+            } else {
+                VaultError::pin_changed_meanwhile()
+            });
+        }
+        if !shown.is_empty() && unlocked.saved_network != old_network {
+            return Err(VaultError::pin_changed_meanwhile());
+        }
+        let ids = wallet_id_set(&profile);
+        let pruned: Vec<String> = unlocked
+            .legacy_password_wallet_ids
+            .iter()
+            .filter(|id| ids.contains(*id))
+            .cloned()
+            .collect();
+        (unlocked.vault_key.clone(), unlocked.password_epoch, pruned)
+    };
+
+    let payload = ProfileVaultPayload {
+        vault_version: VAULT_PAYLOAD_VERSION,
+        password_epoch,
+        profile: profile.clone(),
+        legacy_password_wallet_ids: pruned_legacy.clone(),
+    };
+    let plaintext = encode_vault_payload(&payload)?;
+    let envelope = tauri_plugin_iceroot::vault_crypto::reseal_vault(
+        &vault_key,
+        profile.id.as_bytes(),
+        &plaintext,
+    )
+    .map_err(VaultError::from_keystore_error)?;
+    drop(plaintext);
+
+    write_vault_file(data_dir, &profile.id, &envelope)?;
+
+    let updated_entry = index_entry_from_profile(&profile);
+    if index.profiles[entry_pos] != updated_entry {
+        index.profiles[entry_pos] = updated_entry;
+        write_index_file(&state_file, &index)?;
+    }
+
+    let mut session = lock_vault_session(vault);
+    if session.generation == gen_before {
+        if let Some(unlocked) = &mut session.unlocked {
+            if unlocked.profile_id == profile.id {
+                unlocked.saved_network = profile.network.clone();
+                unlocked.wallet_ids = wallet_id_set(&profile);
+                unlocked.legacy_password_wallet_ids = pruned_legacy.clone();
+            }
+        }
+    }
+    drop(session);
+
+    Ok(UnlockedProfileResponse {
+        profile,
+        legacy_password_wallet_ids: pruned_legacy,
+    })
+}
+
+/// Core of `profile_verify_password`, testable without a Tauri window.
+fn profile_verify_password_in(
+    data_dir: &Path,
+    lock: &PersistenceLock,
+    vault: &Arc<Mutex<VaultSession>>,
+    profile_id: &str,
+    password: tauri_plugin_iceroot::Secret,
+    now: Instant,
+) -> Result<(), VaultError> {
+    if !validate_id(profile_id) {
+        return Err(VaultError::invalid_argument(
+            "A profile reference has an invalid ID.",
+        ));
+    }
+    {
+        let session = lock_vault_session(vault);
+        session.check_backoff(profile_id, now)?;
+    }
+    let state_file = data_dir.join(STATE_FILE_NAME);
+    let envelope = {
+        let _guard = persistence_guard(lock)?;
+        let index = read_index(&state_file).map_err(VaultError::io_error)?;
+        if index.legacy_profiles.iter().any(|p| p.id == profile_id) {
+            return Err(VaultError::legacy_profile());
+        }
+        if !index.profiles.iter().any(|p| p.id == profile_id) {
+            return Err(VaultError::profile_not_found());
+        }
+        read_vault_file(data_dir, profile_id)?
+    };
+    let pw_bytes = password.copy_bytes();
+    let pw_text = match password_str(&pw_bytes) {
+        Ok(text) => text,
+        Err(_) => {
+            let mut session = lock_vault_session(vault);
+            session.record_failure(profile_id, now);
+            return Err(VaultError::wrong_password());
+        }
+    };
+    match tauri_plugin_iceroot::vault_crypto::open_vault(pw_text, profile_id.as_bytes(), &envelope)
+    {
+        Ok((plaintext, _)) => {
+            drop(plaintext);
+            let mut session = lock_vault_session(vault);
+            session.clear_failures(profile_id);
+            Ok(())
+        }
+        Err(error) => {
+            if matches!(error.code(), "WrongPasswordOrCorrupt" | "InvalidPassword") {
+                let mut session = lock_vault_session(vault);
+                session.record_failure(profile_id, now);
+                return Err(VaultError::wrong_password());
+            }
+            Err(VaultError::from_keystore_error(error))
+        }
+    }
+}
+
+/// Core of `profile_change_password`: ACID multi-file rotation with `.irks.bak-<old_epoch>` undo
+/// logs and crash recovery on next unlock. `fail_before_vault_commit` is a test-only seam (always
+/// false in production) so unit tests can simulate a crash right after swapping `.irks` files.
+#[allow(clippy::too_many_arguments)]
+fn profile_change_password_in(
+    data_dir: &Path,
+    ks_root: &Path,
+    lock: &PersistenceLock,
+    vault: &Arc<Mutex<VaultSession>>,
+    profile_id: &str,
+    old_password: tauri_plugin_iceroot::Secret,
+    new_password: tauri_plugin_iceroot::Secret,
+    now: Instant,
+    simulate_crash_before_vault_commit: bool,
+) -> Result<(), VaultError> {
+    if !validate_id(profile_id) {
+        return Err(VaultError::invalid_argument(
+            "A profile reference has an invalid ID.",
+        ));
+    }
+    tauri_plugin_iceroot::validate_new_password(&new_password).map_err(VaultError::from_plugin)?;
+
+    let gen_before = {
+        let session = lock_vault_session(vault);
+        session.check_backoff(profile_id, now)?;
+        let Some(unlocked) = &session.unlocked else {
+            return Err(VaultError::vault_locked());
+        };
+        if unlocked.profile_id != profile_id {
+            return Err(VaultError::vault_locked());
+        }
+        session.generation
+    };
+
+    let state_file = data_dir.join(STATE_FILE_NAME);
+    let envelope = {
+        let _guard = persistence_guard(lock)?;
+        let index = read_index(&state_file).map_err(VaultError::io_error)?;
+        if !index.profiles.iter().any(|p| p.id == profile_id) {
+            return Err(VaultError::profile_not_found());
+        }
+        read_vault_file(data_dir, profile_id)?
+    };
+
+    let old_pw_bytes = old_password.copy_bytes();
+    let old_pw_text = match password_str(&old_pw_bytes) {
+        Ok(text) => text,
+        Err(_) => {
+            let mut session = lock_vault_session(vault);
+            session.record_failure(profile_id, now);
+            return Err(VaultError::wrong_password());
+        }
+    };
+    let (plaintext, _) = match tauri_plugin_iceroot::vault_crypto::open_vault(
+        old_pw_text,
+        profile_id.as_bytes(),
+        &envelope,
+    ) {
+        Ok(opened) => opened,
+        Err(error) => {
+            if matches!(error.code(), "WrongPasswordOrCorrupt" | "InvalidPassword") {
+                let mut session = lock_vault_session(vault);
+                session.record_failure(profile_id, now);
+                return Err(VaultError::wrong_password());
+            }
+            return Err(VaultError::from_keystore_error(error));
+        }
+    };
+    {
+        let mut session = lock_vault_session(vault);
+        session.clear_failures(profile_id);
+    }
+
+    let payload = decode_vault_payload(&plaintext, profile_id)?;
+    drop(plaintext);
+    let old_epoch = payload.password_epoch;
+    let new_epoch = old_epoch
+        .checked_add(1)
+        .ok_or_else(|| VaultError::vault_corrupt("Vault password epoch overflow."))?;
+    let profile_json = pq_profile_json(&payload.profile.network)
+        .ok_or_else(|| VaultError::vault_corrupt("The profile has invalid network settings."))?;
+
+    let legacy_set: HashSet<&str> = payload
+        .legacy_password_wallet_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut wallet_keystores: Vec<(String, String)> = Vec::new();
+    {
+        let _guard = persistence_guard(lock)?;
+        let session = lock_vault_session(vault);
+        if session
+            .unlocked
+            .as_ref()
+            .is_none_or(|u| u.profile_id != profile_id)
+            || session.generation != gen_before
+        {
+            return Err(VaultError::vault_locked());
+        }
+        drop(session);
+        for wallet in &payload.profile.wallets {
+            if !matches!(wallet.kind, WalletKind::Phrase) || legacy_set.contains(wallet.id.as_str())
+            {
+                continue;
+            }
+            if let Some(irks) = read_keystore(ks_root, profile_id, &wallet.id)
+                .map_err(VaultError::io_error)?
+            {
+                wallet_keystores.push((wallet.id.clone(), irks));
+            }
+        }
+    }
+
+    let new_pw_bytes = new_password.copy_bytes();
+    let mut rotated: Vec<(String, String, String)> = Vec::with_capacity(wallet_keystores.len());
+    for (wallet_id, old_irks) in wallet_keystores {
+        let sealed = tauri_plugin_iceroot::change_keystore_password_for_profile(
+            &profile_json,
+            &old_irks,
+            old_pw_bytes.clone(),
+            new_pw_bytes.clone(),
+        )
+        .map_err(VaultError::from_plugin)?;
+        rotated.push((wallet_id, old_irks, sealed.keystore));
+    }
+
+    let new_payload = ProfileVaultPayload {
+        vault_version: VAULT_PAYLOAD_VERSION,
+        password_epoch: new_epoch,
+        profile: payload.profile,
+        legacy_password_wallet_ids: payload.legacy_password_wallet_ids,
+    };
+    let new_plaintext = encode_vault_payload(&new_payload)?;
+    let new_pw_text = password_str(&new_pw_bytes)?;
+    let (new_vault_envelope, new_vault_key) = tauri_plugin_iceroot::vault_crypto::seal_vault(
+        new_pw_text,
+        profile_id.as_bytes(),
+        &new_plaintext,
+    )
+    .map_err(VaultError::from_keystore_error)?;
+    drop(new_plaintext);
+
+    // Commit phase under PersistenceLock.
+    let _guard = persistence_guard(lock)?;
+    {
+        let session = lock_vault_session(vault);
+        if session
+            .unlocked
+            .as_ref()
+            .is_none_or(|u| u.profile_id != profile_id)
+            || session.generation != gen_before
+        {
+            return Err(VaultError::vault_locked());
+        }
+    }
+
+    let mut staged_paths: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::with_capacity(rotated.len());
+    for (wallet_id, old_irks, new_irks) in &rotated {
+        let live = keystore_path(ks_root, profile_id, wallet_id)
+            .map_err(VaultError::invalid_argument)?;
+        let bak = keystore_backup_path(ks_root, profile_id, wallet_id, old_epoch)?;
+        let staged = keystore_staged_path(ks_root, profile_id, wallet_id, new_epoch)?;
+        if let Err(error) = write_named_text_atomic(&bak, old_irks)
+            .and_then(|()| write_named_text_atomic(&staged, new_irks))
+        {
+            let _ = fs::remove_file(&bak);
+            let _ = fs::remove_file(&staged);
+            for (_, prev_bak, prev_staged) in &staged_paths {
+                let _ = fs::remove_file(prev_bak);
+                let _ = fs::remove_file(prev_staged);
+            }
+            return Err(error);
+        }
+        staged_paths.push((live, bak, staged));
+    }
+
+    let rollback = |swapped: &[(PathBuf, PathBuf, PathBuf)]| {
+        for (live, bak, staged) in swapped {
+            let _ = fs::remove_file(staged);
+            if bak.is_file() {
+                let _ = fs::rename(bak, live);
+            }
+        }
+    };
+
+    for (index, (live, _, staged)) in staged_paths.iter().enumerate() {
+        if let Err(error) = fs::rename(staged, live) {
+            rollback(&staged_paths);
+            let _ = index;
+            return Err(VaultError::io_error(format!(
+                "Could not update wallet keystore: {}",
+                io_reason(&error)
+            )));
+        }
+    }
+
+    if simulate_crash_before_vault_commit {
+        return Err(VaultError::io_error(
+            "Simulated interruption before vault commit.",
+        ));
+    }
+
+    if let Err(error) = write_vault_file(data_dir, profile_id, &new_vault_envelope) {
+        rollback(&staged_paths);
+        return Err(error);
+    }
+
+    for (_, bak, _) in &staged_paths {
+        let _ = fs::remove_file(bak);
+    }
+
+    let mut session = lock_vault_session(vault);
+    if session.generation == gen_before {
+        if let Some(unlocked) = &mut session.unlocked {
+            if unlocked.profile_id == profile_id {
+                unlocked.password = new_pw_bytes;
+                unlocked.vault_key = new_vault_key;
+                unlocked.password_epoch = new_epoch;
+            }
+        }
+    }
+    drop(session);
+
+    Ok(())
+}
+
+/// Core of `profile_rename_locked`, testable without a Tauri window.
+fn profile_rename_locked_in(
+    data_dir: &Path,
+    lock: &PersistenceLock,
+    vault: &Arc<Mutex<VaultSession>>,
+    profile_id: &str,
+    new_name: &str,
+    password: tauri_plugin_iceroot::Secret,
+    now: Instant,
+) -> Result<ProfileIndexResponse, VaultError> {
+    if !validate_id(profile_id) {
+        return Err(VaultError::invalid_argument(
+            "A profile reference has an invalid ID.",
+        ));
+    }
+    let trimmed = new_name.trim();
+    if !validate_text(trimmed, 80, false, false) {
+        return Err(VaultError::invalid_argument(
+            "Enter a valid profile name (1 to 80 characters).",
+        ));
+    }
+    {
+        let session = lock_vault_session(vault);
+        session.check_backoff(profile_id, now)?;
+    }
+
+    let state_file = data_dir.join(STATE_FILE_NAME);
+    let envelope = {
+        let _guard = persistence_guard(lock)?;
+        let index = read_index(&state_file).map_err(VaultError::io_error)?;
+        if index.legacy_profiles.iter().any(|p| p.id == profile_id) {
+            return Err(VaultError::legacy_profile());
+        }
+        if !index.profiles.iter().any(|p| p.id == profile_id) {
+            return Err(VaultError::profile_not_found());
+        }
+        read_vault_file(data_dir, profile_id)?
+    };
+
+    let pw_bytes = password.copy_bytes();
+    let pw_text = match password_str(&pw_bytes) {
+        Ok(text) => text,
+        Err(_) => {
+            let mut session = lock_vault_session(vault);
+            session.record_failure(profile_id, now);
+            return Err(VaultError::wrong_password());
+        }
+    };
+    let (plaintext, vault_key) = match tauri_plugin_iceroot::vault_crypto::open_vault(
+        pw_text,
+        profile_id.as_bytes(),
+        &envelope,
+    ) {
+        Ok(opened) => opened,
+        Err(error) => {
+            if matches!(error.code(), "WrongPasswordOrCorrupt" | "InvalidPassword") {
+                let mut session = lock_vault_session(vault);
+                session.record_failure(profile_id, now);
+                return Err(VaultError::wrong_password());
+            }
+            return Err(VaultError::from_keystore_error(error));
+        }
+    };
+    {
+        let mut session = lock_vault_session(vault);
+        session.clear_failures(profile_id);
+    }
+
+    let mut payload = decode_vault_payload(&plaintext, profile_id)?;
+    drop(plaintext);
+    payload.profile.name = trimmed.to_string();
+    let updated_plaintext = encode_vault_payload(&payload)?;
+    let updated_envelope = tauri_plugin_iceroot::vault_crypto::reseal_vault(
+        &vault_key,
+        profile_id.as_bytes(),
+        &updated_plaintext,
+    )
+    .map_err(VaultError::from_keystore_error)?;
+    drop(updated_plaintext);
+
+    let _guard = persistence_guard(lock)?;
+    let mut index = read_index(&state_file).map_err(VaultError::io_error)?;
+    let Some(entry) = index.profiles.iter_mut().find(|e| e.id == profile_id) else {
+        return Err(VaultError::profile_not_found());
+    };
+    write_vault_file(data_dir, profile_id, &updated_envelope)?;
+    entry.name = trimmed.to_string();
+    write_index_file(&state_file, &index)?;
+    Ok(index_response(&index))
+}
+
+/// Core of `profile_remove`, testable without a Tauri window.
+#[allow(clippy::too_many_arguments)]
+fn profile_remove_in(
+    data_dir: &Path,
+    ks_root: &Path,
+    lock: &PersistenceLock,
+    vault: &Arc<Mutex<VaultSession>>,
+    profile_id: &str,
+    password: Option<tauri_plugin_iceroot::Secret>,
+    force_confirm_name: Option<&str>,
+    now: Instant,
+) -> Result<(ProfileIndexResponse, bool), VaultError> {
+    if !validate_id(profile_id) {
+        return Err(VaultError::invalid_argument(
+            "A profile reference has an invalid ID.",
+        ));
+    }
+    let state_file = data_dir.join(STATE_FILE_NAME);
+    enum RemoveTarget {
+        V3 { name: String, envelope: Vec<u8> },
+        Legacy { name: String },
+    }
+    let target = {
+        let _guard = persistence_guard(lock)?;
+        let index = read_index(&state_file).map_err(VaultError::io_error)?;
+        if let Some(entry) = index.profiles.iter().find(|e| e.id == profile_id) {
+            let envelope = read_vault_file(data_dir, profile_id).unwrap_or_default();
+            RemoveTarget::V3 {
+                name: entry.name.clone(),
+                envelope,
+            }
+        } else if let Some(legacy) = index.legacy_profiles.iter().find(|p| p.id == profile_id) {
+            RemoveTarget::Legacy {
+                name: legacy.name.clone(),
+            }
+        } else {
+            return Err(VaultError::profile_not_found());
+        }
+    };
+
+    match target {
+        RemoveTarget::V3 { name, envelope } => {
+            let forced = force_confirm_name.is_some_and(|typed| typed == name);
+            if !forced {
+                let Some(pw) = password else {
+                    return Err(VaultError::invalid_argument(
+                        "Enter the profile password or confirm the exact profile name to remove it.",
+                    ));
+                };
+                {
+                    let session = lock_vault_session(vault);
+                    session.check_backoff(profile_id, now)?;
+                }
+                let pw_bytes = pw.copy_bytes();
+                let pw_text = match password_str(&pw_bytes) {
+                    Ok(text) => text,
+                    Err(_) => {
+                        let mut session = lock_vault_session(vault);
+                        session.record_failure(profile_id, now);
+                        return Err(VaultError::wrong_password());
+                    }
+                };
+                match tauri_plugin_iceroot::vault_crypto::open_vault(
+                    pw_text,
+                    profile_id.as_bytes(),
+                    &envelope,
+                ) {
+                    Ok((plaintext, _)) => {
+                        drop(plaintext);
+                        let mut session = lock_vault_session(vault);
+                        session.clear_failures(profile_id);
+                    }
+                    Err(error) => {
+                        if matches!(error.code(), "WrongPasswordOrCorrupt" | "InvalidPassword") {
+                            let mut session = lock_vault_session(vault);
+                            session.record_failure(profile_id, now);
+                            return Err(VaultError::wrong_password());
+                        }
+                        return Err(VaultError::from_keystore_error(error));
+                    }
+                }
+            }
+        }
+        RemoveTarget::Legacy { name } => {
+            if force_confirm_name != Some(name.as_str()) {
+                return Err(VaultError::invalid_argument(
+                    "Type the exact profile name to remove this profile.",
+                ));
+            }
+        }
+    }
+
+    let _guard = persistence_guard(lock)?;
+    let mut index = read_index(&state_file).map_err(VaultError::io_error)?;
+    let removed_v3 = index.profiles.iter().position(|e| e.id == profile_id);
+    let removed_legacy = index.legacy_profiles.iter().position(|p| p.id == profile_id);
+    if let Some(pos) = removed_v3 {
+        index.profiles.remove(pos);
+    } else if let Some(pos) = removed_legacy {
+        index.legacy_profiles.remove(pos);
+    } else {
+        return Err(VaultError::profile_not_found());
+    }
+    write_index_file(&state_file, &index)?;
+    let _ = delete_vault_file(data_dir, profile_id);
+    let _ = delete_profile_keystores(ks_root, profile_id);
+
+    let mut session = lock_vault_session(vault);
+    session.clear_failures(profile_id);
+    let was_active = session
+        .unlocked
+        .as_ref()
+        .is_some_and(|u| u.profile_id == profile_id);
+    if was_active {
+        session.lock_now();
+    }
+    drop(session);
+
+    Ok((index_response(&index), was_active))
+}
+
+/// Core of `profile_reset_all`, testable without a Tauri window.
+#[allow(clippy::too_many_arguments)]
+fn profile_reset_all_in(
+    data_dir: &Path,
+    ks_root: &Path,
+    lock: &PersistenceLock,
+    vault: &Arc<Mutex<VaultSession>>,
+    profile_id: Option<&str>,
+    password: Option<tauri_plugin_iceroot::Secret>,
+    confirm_reset: bool,
+    now: Instant,
+) -> Result<ProfileIndexResponse, VaultError> {
+    if !confirm_reset {
+        return Err(VaultError::invalid_argument(
+            "Reset confirmation is required.",
+        ));
+    }
+    if let Some(pid) = profile_id {
+        let state_file = data_dir.join(STATE_FILE_NAME);
+        let is_v3 = {
+            let _guard = persistence_guard(lock)?;
+            read_index(&state_file)
+                .map(|index| index.profiles.iter().any(|e| e.id == pid))
+                .unwrap_or(false)
+        };
+        if is_v3 {
+            let Some(pw) = password else {
+                return Err(VaultError::invalid_argument(
+                    "Enter the profile password to clear all wallet data.",
+                ));
+            };
+            profile_verify_password_in(data_dir, lock, vault, pid, pw, now)?;
+        }
+    }
+
+    let _guard = persistence_guard(lock)?;
+    {
+        let mut session = lock_vault_session(vault);
+        session.lock_now();
+        session.attempts.clear();
+    }
+    let _ = delete_all_keystores(ks_root);
+    let _ = removed(fs::remove_dir_all(vault_dir(data_dir)));
+    let empty = AppIndexV3::default();
+    write_index_file(&data_dir.join(STATE_FILE_NAME), &empty)?;
+    Ok(index_response(&empty))
+}
+
+/// Core of `profile_legacy_info`, testable without a Tauri window.
+fn profile_legacy_info_in(
+    data_dir: &Path,
+    ks_root: &Path,
+    lock: &PersistenceLock,
+    profile_id: &str,
+) -> Result<LegacyProfileInfo, VaultError> {
+    if !validate_id(profile_id) {
+        return Err(VaultError::invalid_argument(
+            "A profile reference has an invalid ID.",
+        ));
+    }
+    let _guard = persistence_guard(lock)?;
+    let index = read_index(&data_dir.join(STATE_FILE_NAME)).map_err(VaultError::io_error)?;
+    let Some(legacy) = index.legacy_profiles.iter().find(|p| p.id == profile_id) else {
+        return Err(VaultError::profile_not_found());
+    };
+    let wallets = legacy
+        .wallets
+        .iter()
+        .filter(|w| matches!(w.kind, WalletKind::Phrase))
+        .map(|w| {
+            let has_keystore = keystore_path(ks_root, profile_id, &w.id)
+                .is_ok_and(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()));
+            LegacyWalletInfo {
+                id: w.id.clone(),
+                name: w.name.clone(),
+                address: w.address.clone(),
+                index: w.index.unwrap_or(0),
+                has_keystore,
+            }
+        })
+        .collect();
+    Ok(LegacyProfileInfo {
+        id: legacy.id.clone(),
+        name: legacy.name.clone(),
+        avatar_id: legacy.avatar_id.clone(),
+        background_id: legacy.background_id.clone(),
+        background_motion: legacy.background_motion,
+        network_label: derive_network_label(&legacy.network),
+        wallets,
+    })
+}
+
+/// Core of `profile_migrate_begin` with smart auto-match optimization.
+fn profile_migrate_begin_in(
+    data_dir: &Path,
+    ks_root: &Path,
+    lock: &PersistenceLock,
+    vault: &Arc<Mutex<VaultSession>>,
+    profile_id: &str,
+    new_password: tauri_plugin_iceroot::Secret,
+) -> Result<MigrateBeginResult, VaultError> {
+    if !validate_id(profile_id) {
+        return Err(VaultError::invalid_argument(
+            "A profile reference has an invalid ID.",
+        ));
+    }
+    tauri_plugin_iceroot::validate_new_password(&new_password).map_err(VaultError::from_plugin)?;
+
+    let state_file = data_dir.join(STATE_FILE_NAME);
+    let (legacy, keystore_candidates) = {
+        let _guard = persistence_guard(lock)?;
+        let index = read_index(&state_file).map_err(VaultError::io_error)?;
+        let Some(legacy) = index
+            .legacy_profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .cloned()
+        else {
+            return Err(VaultError::profile_not_found());
+        };
+        let mut candidates = Vec::new();
+        for wallet in &legacy.wallets {
+            if !matches!(wallet.kind, WalletKind::Phrase) {
+                continue;
+            }
+            if let Some(irks) = read_keystore(ks_root, profile_id, &wallet.id)
+                .map_err(VaultError::io_error)?
+            {
+                candidates.push((
+                    wallet.id.clone(),
+                    wallet.index.unwrap_or(0),
+                    wallet.address.clone(),
+                    irks,
+                ));
+            }
+        }
+        (legacy, candidates)
+    };
+
+    let profile_json = pq_profile_json(&legacy.network)
+        .ok_or_else(|| VaultError::vault_corrupt("The legacy profile has invalid network settings."))?;
+    let new_pw_bytes = new_password.copy_bytes();
+    let mut auto_matched_wallet_ids = Vec::new();
+    let mut remaining_legacy_wallet_ids = Vec::new();
+
+    for (wallet_id, index, address, irks) in keystore_candidates {
+        match tauri_plugin_iceroot::check_keystore_password_for_profile(
+            &profile_json,
+            &irks,
+            new_pw_bytes.clone(),
+            index,
+            &address,
+        ) {
+            Ok(true) => auto_matched_wallet_ids.push(wallet_id),
+            Ok(false) => remaining_legacy_wallet_ids.push(wallet_id),
+            Err(_) => remaining_legacy_wallet_ids.push(wallet_id),
+        }
+    }
+
+    let payload = ProfileVaultPayload {
+        vault_version: VAULT_PAYLOAD_VERSION,
+        password_epoch: 1,
+        profile: legacy.clone(),
+        legacy_password_wallet_ids: remaining_legacy_wallet_ids.clone(),
+    };
+    let plaintext = encode_vault_payload(&payload)?;
+    let pw_text = password_str(&new_pw_bytes)?;
+    let (envelope, vault_key) =
+        tauri_plugin_iceroot::vault_crypto::seal_vault(pw_text, profile_id.as_bytes(), &plaintext)
+            .map_err(VaultError::from_keystore_error)?;
+    drop(plaintext);
+
+    let _guard = persistence_guard(lock)?;
+    let mut index = read_index(&state_file).map_err(VaultError::io_error)?;
+    let Some(pos) = index.legacy_profiles.iter().position(|p| p.id == profile_id) else {
+        return Err(VaultError::profile_not_found());
+    };
+    write_vault_file(data_dir, profile_id, &envelope)?;
+    index.legacy_profiles.remove(pos);
+    index.profiles.push(index_entry_from_profile(&legacy));
+    if let Err(error) = write_index_file(&state_file, &index) {
+        let _ = delete_vault_file(data_dir, profile_id);
+        return Err(error);
+    }
+
+    let mut session = lock_vault_session(vault);
+    session.clear_failures(profile_id);
+    session.generation = session.generation.saturating_add(1);
+    session.unlocked = Some(UnlockedVault {
+        profile_id: legacy.id.clone(),
+        password: new_pw_bytes,
+        vault_key,
+        password_epoch: 1,
+        saved_network: legacy.network.clone(),
+        wallet_ids: wallet_id_set(&legacy),
+        legacy_password_wallet_ids: remaining_legacy_wallet_ids.clone(),
+    });
+    drop(session);
+
+    Ok(MigrateBeginResult {
+        profile: legacy,
+        auto_matched_wallet_ids,
+        remaining_legacy_wallet_ids,
+    })
+}
+
+/// Removes `wallet_id` from `legacy_password_wallet_ids` inside the active unlocked vault and
+/// persists the re-sealed `.irvault` with a fresh nonce.
+fn clear_legacy_wallet_flag_in(
+    data_dir: &Path,
+    vault: &Arc<Mutex<VaultSession>>,
+    profile_id: &str,
+    wallet_id: &str,
+    expected_gen: u64,
+) -> Result<Vec<String>, VaultError> {
+    let vault_key = {
+        let session = lock_vault_session(vault);
+        let Some(unlocked) = &session.unlocked else {
+            return Err(VaultError::vault_locked());
+        };
+        if unlocked.profile_id != profile_id || session.generation != expected_gen {
+            return Err(VaultError::vault_locked());
+        }
+        unlocked.vault_key.clone()
+    };
+    let envelope = read_vault_file(data_dir, profile_id)?;
+    let plaintext = tauri_plugin_iceroot::vault_crypto::open_vault_with_key(
+        &vault_key,
+        profile_id.as_bytes(),
+        &envelope,
+    )
+    .map_err(VaultError::from_keystore_error)?;
+    let mut payload = decode_vault_payload(&plaintext, profile_id)?;
+    drop(plaintext);
+    let before = payload.legacy_password_wallet_ids.len();
+    payload.legacy_password_wallet_ids.retain(|id| id != wallet_id);
+    let remaining = payload.legacy_password_wallet_ids.clone();
+    if remaining.len() != before {
+        let updated_plaintext = encode_vault_payload(&payload)?;
+        let updated_envelope = tauri_plugin_iceroot::vault_crypto::reseal_vault(
+            &vault_key,
+            profile_id.as_bytes(),
+            &updated_plaintext,
+        )
+        .map_err(VaultError::from_keystore_error)?;
+        drop(updated_plaintext);
+        write_vault_file(data_dir, profile_id, &updated_envelope)?;
+    }
+    let mut session = lock_vault_session(vault);
+    if session.generation == expected_gen {
+        if let Some(unlocked) = &mut session.unlocked {
+            if unlocked.profile_id == profile_id {
+                unlocked.legacy_password_wallet_ids = remaining.clone();
+            }
+        }
+    }
+    Ok(remaining)
+}
+
+/// Core of `profile_migrate_wallet`: re-seals one legacy wallet keystore from `old_password` to
+/// the unlocked profile's password and removes it from `legacy_password_wallet_ids`.
+fn profile_migrate_wallet_in(
+    data_dir: &Path,
+    ks_root: &Path,
+    lock: &PersistenceLock,
+    vault: &Arc<Mutex<VaultSession>>,
+    profile_id: &str,
+    wallet_id: &str,
+    old_password: tauri_plugin_iceroot::Secret,
+) -> Result<MigrateWalletResult, VaultError> {
+    if !validate_id(profile_id) || !validate_id(wallet_id) {
+        return Err(VaultError::invalid_argument(
+            "A wallet reference has an invalid ID.",
+        ));
+    }
+    let (gen_before, profile_password, profile_json, keystore) = {
+        let _guard = persistence_guard(lock)?;
+        let session = lock_vault_session(vault);
+        let Some(unlocked) = &session.unlocked else {
+            return Err(VaultError::vault_locked());
+        };
+        if unlocked.profile_id != profile_id {
+            return Err(VaultError::vault_locked());
+        }
+        let profile_json = pq_profile_json(&unlocked.saved_network).ok_or_else(|| {
+            VaultError::vault_corrupt("The profile has invalid network settings.")
+        })?;
+        let gen_before = session.generation;
+        let profile_password = unlocked.password.clone();
+        drop(session);
+        let keystore = read_keystore(ks_root, profile_id, wallet_id)
+            .map_err(VaultError::io_error)?
+            .ok_or_else(VaultError::keystore_missing)?;
+        (gen_before, profile_password, profile_json, keystore)
+    };
+
+    let sealed = tauri_plugin_iceroot::change_keystore_password_for_profile(
+        &profile_json,
+        &keystore,
+        old_password.copy_bytes(),
+        profile_password,
+    )
+    .map_err(VaultError::from_plugin)?;
+
+    let _guard = persistence_guard(lock)?;
+    {
+        let session = lock_vault_session(vault);
+        if session
+            .unlocked
+            .as_ref()
+            .is_none_or(|u| u.profile_id != profile_id)
+            || session.generation != gen_before
+        {
+            return Err(VaultError::vault_locked());
+        }
+    }
+    write_keystore_replace(ks_root, profile_id, wallet_id, &sealed.keystore)
+        .map_err(VaultError::io_error)?;
+    let remaining_legacy_wallet_ids =
+        clear_legacy_wallet_flag_in(data_dir, vault, profile_id, wallet_id, gen_before)?;
+    Ok(MigrateWalletResult {
+        remaining_legacy_wallet_ids,
+    })
+}
+
+#[tauri::command]
+fn load_profile_index(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+) -> Result<ProfileIndexResponse, VaultError> {
+    let _guard = persistence_guard(&lock)?;
+    let path = state_path(&app).map_err(VaultError::io_error)?;
+    let index = read_index(&path).map_err(VaultError::io_error)?;
+    Ok(index_response(&index))
+}
+
+#[tauri::command]
+fn save_app_theme(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+    theme: Theme,
+) -> Result<Theme, VaultError> {
+    let _guard = persistence_guard(&lock)?;
+    let path = state_path(&app).map_err(VaultError::io_error)?;
+    let mut index = read_index(&path).map_err(VaultError::io_error)?;
+    index.theme = theme;
+    write_index_file(&path, &index)?;
+    Ok(theme)
+}
+
+#[tauri::command]
+async fn profile_create(
+    webview: tauri::Webview,
+    profile: UserProfile,
+    password: tauri_plugin_iceroot::Secret,
+) -> Result<UnlockedProfileResponse, VaultError> {
+    let app = webview.app_handle().clone();
+    let data_dir = app_data_dir_of(&app)?;
+    let created = tauri::async_runtime::spawn_blocking(move || {
+        let lock = app.state::<PersistenceLock>();
+        let vault = app.state::<ProfileVault>();
+        profile_create_in(&data_dir, &lock, &vault.0, profile, password)
+    })
+    .await
+    .map_err(|_| VaultError::new("Internal", "Creating the profile was interrupted."))??;
+    tauri_plugin_iceroot::lock_webview(&webview);
+    Ok(created)
+}
+
+#[tauri::command]
+async fn profile_unlock(
+    webview: tauri::Webview,
+    profile_id: String,
+    password: tauri_plugin_iceroot::Secret,
+) -> Result<UnlockedProfileResponse, VaultError> {
+    let app = webview.app_handle().clone();
+    let data_dir = app_data_dir_of(&app)?;
+    let ks_root = app_keystore_root_of(&app)?;
+    let unlocked = tauri::async_runtime::spawn_blocking(move || {
+        let lock = app.state::<PersistenceLock>();
+        let vault = app.state::<ProfileVault>();
+        profile_unlock_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault.0,
+            &profile_id,
+            password,
+            Instant::now(),
+        )
+    })
+    .await
+    .map_err(|_| VaultError::new("Internal", "Unlocking the profile was interrupted."))??;
+    tauri_plugin_iceroot::lock_webview(&webview);
+    Ok(unlocked)
+}
+
+#[tauri::command]
+fn profile_lock(
+    webview: tauri::Webview,
+    vault: tauri::State<'_, ProfileVault>,
+) -> Result<u64, VaultError> {
+    tauri_plugin_iceroot::lock_webview(&webview);
+    let mut session = lock_vault_session(&vault.0);
+    Ok(session.lock_now())
+}
+
+#[tauri::command]
+async fn profile_save(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    profile: UserProfile,
+) -> Result<UnlockedProfileResponse, VaultError> {
+    let data_dir = app_data_dir_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let lock = app.state::<PersistenceLock>();
+        let vault = app.state::<ProfileVault>();
+        profile_save_in(
+            &data_dir,
+            &lock,
+            &vault.0,
+            profile,
+            &DialogConfirm { window },
+        )
+    })
+    .await
+    .map_err(|_| VaultError::new("Internal", "Saving the profile was interrupted."))?
+}
+
+#[tauri::command]
+async fn profile_verify_password(
+    app: tauri::AppHandle,
+    profile_id: String,
+    password: tauri_plugin_iceroot::Secret,
+) -> Result<(), VaultError> {
+    let data_dir = app_data_dir_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let lock = app.state::<PersistenceLock>();
+        let vault = app.state::<ProfileVault>();
+        profile_verify_password_in(
+            &data_dir,
+            &lock,
+            &vault.0,
+            &profile_id,
+            password,
+            Instant::now(),
+        )
+    })
+    .await
+    .map_err(|_| VaultError::new("Internal", "Password verification was interrupted."))?
+}
+
+#[tauri::command]
+async fn profile_change_password(
+    webview: tauri::Webview,
+    profile_id: String,
+    old_password: tauri_plugin_iceroot::Secret,
+    new_password: tauri_plugin_iceroot::Secret,
+) -> Result<(), VaultError> {
+    let app = webview.app_handle().clone();
+    let data_dir = app_data_dir_of(&app)?;
+    let ks_root = app_keystore_root_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let lock = app.state::<PersistenceLock>();
+        let vault = app.state::<ProfileVault>();
+        profile_change_password_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault.0,
+            &profile_id,
+            old_password,
+            new_password,
+            Instant::now(),
+            false,
+        )
+    })
+    .await
+    .map_err(|_| VaultError::new("Internal", "Changing the password was interrupted."))??;
+    tauri_plugin_iceroot::lock_webview(&webview);
+    Ok(())
+}
+
+#[tauri::command]
+async fn profile_rename_locked(
+    app: tauri::AppHandle,
+    profile_id: String,
+    new_name: String,
+    password: tauri_plugin_iceroot::Secret,
+) -> Result<ProfileIndexResponse, VaultError> {
+    let data_dir = app_data_dir_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let lock = app.state::<PersistenceLock>();
+        let vault = app.state::<ProfileVault>();
+        profile_rename_locked_in(
+            &data_dir,
+            &lock,
+            &vault.0,
+            &profile_id,
+            &new_name,
+            password,
+            Instant::now(),
+        )
+    })
+    .await
+    .map_err(|_| VaultError::new("Internal", "Renaming the profile was interrupted."))?
+}
+
+#[tauri::command]
+async fn profile_remove(
+    webview: tauri::Webview,
+    profile_id: String,
+    password: Option<tauri_plugin_iceroot::Secret>,
+    force_confirm_name: Option<String>,
+) -> Result<ProfileIndexResponse, VaultError> {
+    let app = webview.app_handle().clone();
+    let data_dir = app_data_dir_of(&app)?;
+    let ks_root = app_keystore_root_of(&app)?;
+    let (index, was_active) = tauri::async_runtime::spawn_blocking(move || {
+        let lock = app.state::<PersistenceLock>();
+        let vault = app.state::<ProfileVault>();
+        profile_remove_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault.0,
+            &profile_id,
+            password,
+            force_confirm_name.as_deref(),
+            Instant::now(),
+        )
+    })
+    .await
+    .map_err(|_| VaultError::new("Internal", "Removing the profile was interrupted."))??;
+    if was_active {
+        tauri_plugin_iceroot::lock_webview(&webview);
+    }
+    Ok(index)
+}
+
+#[tauri::command]
+async fn profile_reset_all(
+    webview: tauri::Webview,
+    profile_id: Option<String>,
+    password: Option<tauri_plugin_iceroot::Secret>,
+    confirm_reset: bool,
+) -> Result<ProfileIndexResponse, VaultError> {
+    let app = webview.app_handle().clone();
+    let data_dir = app_data_dir_of(&app)?;
+    let ks_root = app_keystore_root_of(&app)?;
+    let index = tauri::async_runtime::spawn_blocking(move || {
+        let lock = app.state::<PersistenceLock>();
+        let vault = app.state::<ProfileVault>();
+        profile_reset_all_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault.0,
+            profile_id.as_deref(),
+            password,
+            confirm_reset,
+            Instant::now(),
+        )
+    })
+    .await
+    .map_err(|_| VaultError::new("Internal", "Clearing wallet data was interrupted."))??;
+    tauri_plugin_iceroot::lock_webview(&webview);
+    Ok(index)
+}
+
+#[tauri::command]
+async fn vault_seal_new_wallet(
+    webview: tauri::Webview,
+    profile_id: String,
+    wallet_id: String,
+    phrase: u64,
+) -> Result<VaultSealedWallet, VaultError> {
+    if !validate_id(&profile_id) || !validate_id(&wallet_id) {
+        return Err(VaultError::invalid_argument(
+            "A wallet reference has an invalid ID.",
+        ));
+    }
+    let app = webview.app_handle().clone();
+    let ks_root = app_keystore_root_of(&app)?;
+    let (gen_before, password) = {
+        let vault = app.state::<ProfileVault>();
+        let session = lock_vault_session(&vault.0);
+        let Some(unlocked) = &session.unlocked else {
+            return Err(VaultError::vault_locked());
+        };
+        if unlocked.profile_id != profile_id {
+            return Err(VaultError::vault_locked());
+        }
+        (session.generation, unlocked.password.clone())
+    };
+    let sealed = tauri_plugin_iceroot::seal_held_phrase(&webview, &profile_id, phrase, password)
+        .await
+        .map_err(VaultError::from_plugin)?;
+    let lock = app.state::<PersistenceLock>();
+    let vault = app.state::<ProfileVault>();
+    let _guard = persistence_guard(&lock)?;
+    let mut session = lock_vault_session(&vault.0);
+    if session.generation != gen_before {
+        return Err(VaultError::vault_locked());
+    }
+    let Some(unlocked) = &mut session.unlocked else {
+        return Err(VaultError::vault_locked());
+    };
+    if unlocked.profile_id != profile_id {
+        return Err(VaultError::vault_locked());
+    }
+    write_keystore(&ks_root, &profile_id, &wallet_id, &sealed.keystore)
+        .map_err(VaultError::io_error)?;
+    unlocked.wallet_ids.insert(wallet_id);
+    drop(session);
+    Ok(VaultSealedWallet {
+        address: sealed.address,
+        public_key: sealed.public_key,
+    })
+}
+
+#[tauri::command]
+async fn vault_seal_typed_wallet(
+    webview: tauri::Webview,
+    profile_id: String,
+    wallet_id: String,
+    phrase: tauri_plugin_iceroot::Secret,
+) -> Result<VaultSealedWallet, VaultError> {
+    if !validate_id(&profile_id) || !validate_id(&wallet_id) {
+        return Err(VaultError::invalid_argument(
+            "A wallet reference has an invalid ID.",
+        ));
+    }
+    let app = webview.app_handle().clone();
+    let ks_root = app_keystore_root_of(&app)?;
+    let (gen_before, password) = {
+        let vault = app.state::<ProfileVault>();
+        let session = lock_vault_session(&vault.0);
+        let Some(unlocked) = &session.unlocked else {
+            return Err(VaultError::vault_locked());
+        };
+        if unlocked.profile_id != profile_id {
+            return Err(VaultError::vault_locked());
+        }
+        (session.generation, unlocked.password.clone())
+    };
+    let sealed = tauri_plugin_iceroot::seal_typed_phrase(&webview, &profile_id, phrase, password)
+        .await
+        .map_err(VaultError::from_plugin)?;
+    let lock = app.state::<PersistenceLock>();
+    let vault = app.state::<ProfileVault>();
+    let _guard = persistence_guard(&lock)?;
+    let mut session = lock_vault_session(&vault.0);
+    if session.generation != gen_before {
+        return Err(VaultError::vault_locked());
+    }
+    let Some(unlocked) = &mut session.unlocked else {
+        return Err(VaultError::vault_locked());
+    };
+    if unlocked.profile_id != profile_id {
+        return Err(VaultError::vault_locked());
+    }
+    write_keystore(&ks_root, &profile_id, &wallet_id, &sealed.keystore)
+        .map_err(VaultError::io_error)?;
+    unlocked.wallet_ids.insert(wallet_id);
+    drop(session);
+    Ok(VaultSealedWallet {
+        address: sealed.address,
+        public_key: sealed.public_key,
+    })
+}
+
+#[tauri::command]
+async fn vault_unlock_wallet(
+    webview: tauri::Webview,
+    profile_id: String,
+    wallet_id: String,
+    index: u32,
+    address: String,
+) -> Result<tauri_plugin_iceroot::KeyInfo, VaultError> {
+    if !validate_id(&profile_id) || !validate_id(&wallet_id) || !validate_address(&address) {
+        return Err(VaultError::invalid_argument(
+            "A wallet reference has an invalid ID or address.",
+        ));
+    }
+    let app = webview.app_handle().clone();
+    let data_dir = app_data_dir_of(&app)?;
+    let ks_root = app_keystore_root_of(&app)?;
+    let (gen_before, password, is_legacy, keystore) = {
+        let lock = app.state::<PersistenceLock>();
+        let vault = app.state::<ProfileVault>();
+        let _guard = persistence_guard(&lock)?;
+        let session = lock_vault_session(&vault.0);
+        let Some(unlocked) = &session.unlocked else {
+            return Err(VaultError::vault_locked());
+        };
+        if unlocked.profile_id != profile_id {
+            return Err(VaultError::vault_locked());
+        }
+        let gen_before = session.generation;
+        let password = unlocked.password.clone();
+        let is_legacy = unlocked.legacy_password_wallet_ids.contains(&wallet_id);
+        drop(session);
+        let keystore = read_keystore(&ks_root, &profile_id, &wallet_id)
+            .map_err(VaultError::io_error)?
+            .ok_or_else(VaultError::keystore_missing)?;
+        (gen_before, password, is_legacy, keystore)
+    };
+
+    let info = match tauri_plugin_iceroot::unlock_keystore_key(
+        &webview,
+        &profile_id,
+        keystore,
+        password,
+        index,
+        address,
+    )
+    .await
+    {
+        Ok(info) => info,
+        Err(error) if error.code() == "WrongPasswordOrCorrupt" && is_legacy => {
+            return Err(VaultError::legacy_wallet_password_required());
+        }
+        Err(error) => return Err(VaultError::from_plugin(error)),
+    };
+
+    let lock = app.state::<PersistenceLock>();
+    let vault = app.state::<ProfileVault>();
+    let _guard = persistence_guard(&lock)?;
+    let current = {
+        let session = lock_vault_session(&vault.0);
+        session
+            .unlocked
+            .as_ref()
+            .is_some_and(|u| u.profile_id == profile_id)
+            && session.generation == gen_before
+    };
+    if !current {
+        tauri_plugin_iceroot::lock_webview(&webview);
+        return Err(VaultError::vault_locked());
+    }
+    if is_legacy {
+        let _ = clear_legacy_wallet_flag_in(&data_dir, &vault.0, &profile_id, &wallet_id, gen_before);
+    }
+    Ok(info)
+}
+
+#[tauri::command]
+async fn vault_unlock_legacy_wallet(
+    webview: tauri::Webview,
+    profile_id: String,
+    wallet_id: String,
+    old_password: tauri_plugin_iceroot::Secret,
+    index: u32,
+    address: String,
+) -> Result<tauri_plugin_iceroot::KeyInfo, VaultError> {
+    if !validate_id(&profile_id) || !validate_id(&wallet_id) || !validate_address(&address) {
+        return Err(VaultError::invalid_argument(
+            "A wallet reference has an invalid ID or address.",
+        ));
+    }
+    let app = webview.app_handle().clone();
+    let data_dir = app_data_dir_of(&app)?;
+    let ks_root = app_keystore_root_of(&app)?;
+    let (gen_before, profile_password, keystore) = {
+        let lock = app.state::<PersistenceLock>();
+        let vault = app.state::<ProfileVault>();
+        let _guard = persistence_guard(&lock)?;
+        let session = lock_vault_session(&vault.0);
+        let Some(unlocked) = &session.unlocked else {
+            return Err(VaultError::vault_locked());
+        };
+        if unlocked.profile_id != profile_id {
+            return Err(VaultError::vault_locked());
+        }
+        let gen_before = session.generation;
+        let profile_password = unlocked.password.clone();
+        drop(session);
+        let keystore = read_keystore(&ks_root, &profile_id, &wallet_id)
+            .map_err(VaultError::io_error)?
+            .ok_or_else(VaultError::keystore_missing)?;
+        (gen_before, profile_password, keystore)
+    };
+
+    let sealed = tauri_plugin_iceroot::change_keystore_password(
+        &webview,
+        &profile_id,
+        keystore,
+        old_password.copy_bytes(),
+        profile_password.clone(),
+    )
+    .await
+    .map_err(VaultError::from_plugin)?;
+
+    let info = tauri_plugin_iceroot::unlock_keystore_key(
+        &webview,
+        &profile_id,
+        sealed.keystore.clone(),
+        profile_password,
+        index,
+        address,
+    )
+    .await
+    .map_err(VaultError::from_plugin)?;
+
+    let lock = app.state::<PersistenceLock>();
+    let vault = app.state::<ProfileVault>();
+    let _guard = persistence_guard(&lock)?;
+    let current = {
+        let session = lock_vault_session(&vault.0);
+        session
+            .unlocked
+            .as_ref()
+            .is_some_and(|u| u.profile_id == profile_id)
+            && session.generation == gen_before
+    };
+    if !current {
+        tauri_plugin_iceroot::lock_webview(&webview);
+        return Err(VaultError::vault_locked());
+    }
+    write_keystore_replace(&ks_root, &profile_id, &wallet_id, &sealed.keystore)
+        .map_err(VaultError::io_error)?;
+    let _ = clear_legacy_wallet_flag_in(&data_dir, &vault.0, &profile_id, &wallet_id, gen_before);
+    Ok(info)
+}
+
+#[tauri::command]
+async fn vault_reveal_phrase(
+    webview: tauri::Webview,
+    profile_id: String,
+    wallet_id: String,
+    password: tauri_plugin_iceroot::Secret,
+    legacy_wallet_password: Option<tauri_plugin_iceroot::Secret>,
+    index: u32,
+    address: String,
+) -> Result<tauri_plugin_iceroot::SecretText, VaultError> {
+    if !validate_id(&profile_id) || !validate_id(&wallet_id) || !validate_address(&address) {
+        return Err(VaultError::invalid_argument(
+            "A wallet reference has an invalid ID or address.",
+        ));
+    }
+    let app = webview.app_handle().clone();
+    let data_dir = app_data_dir_of(&app)?;
+    let ks_root = app_keystore_root_of(&app)?;
+    let (gen_before, is_legacy, keystore) = {
+        let lock = app.state::<PersistenceLock>();
+        let vault = app.state::<ProfileVault>();
+        let _guard = persistence_guard(&lock)?;
+        let session = lock_vault_session(&vault.0);
+        let Some(unlocked) = &session.unlocked else {
+            return Err(VaultError::vault_locked());
+        };
+        if unlocked.profile_id != profile_id {
+            return Err(VaultError::vault_locked());
+        }
+        let gen_before = session.generation;
+        let is_legacy = unlocked.legacy_password_wallet_ids.contains(&wallet_id);
+        drop(session);
+        let keystore = read_keystore(&ks_root, &profile_id, &wallet_id)
+            .map_err(VaultError::io_error)?
+            .ok_or_else(VaultError::keystore_missing)?;
+        (gen_before, is_legacy, keystore)
+    };
+
+    let verify_app = app.clone();
+    let verify_data_dir = data_dir.clone();
+    let verify_profile_id = profile_id.clone();
+    let verify_password = tauri_plugin_iceroot::Secret::from_zeroizing(password.copy_bytes());
+    tauri::async_runtime::spawn_blocking(move || {
+        let lock = verify_app.state::<PersistenceLock>();
+        let vault = verify_app.state::<ProfileVault>();
+        profile_verify_password_in(
+            &verify_data_dir,
+            &lock,
+            &vault.0,
+            &verify_profile_id,
+            verify_password,
+            Instant::now(),
+        )
+    })
+    .await
+    .map_err(|_| VaultError::new("Internal", "Password verification was interrupted."))??;
+
+    let had_legacy_override = legacy_wallet_password.is_some();
+    let keystore_password = match legacy_wallet_password {
+        Some(legacy_pw) => legacy_pw.copy_bytes(),
+        None => password.copy_bytes(),
+    };
+    let words = match tauri_plugin_iceroot::reveal_keystore_phrase(
+        &webview,
+        &profile_id,
+        keystore,
+        keystore_password,
+        index,
+        address,
+    )
+    .await
+    {
+        Ok(words) => words,
+        Err(error)
+            if error.code() == "WrongPasswordOrCorrupt" && is_legacy && !had_legacy_override =>
+        {
+            return Err(VaultError::legacy_wallet_password_required());
+        }
+        Err(error) => return Err(VaultError::from_plugin(error)),
+    };
+
+    let vault = app.state::<ProfileVault>();
+    let session = lock_vault_session(&vault.0);
+    if session
+        .unlocked
+        .as_ref()
+        .is_none_or(|u| u.profile_id != profile_id)
+        || session.generation != gen_before
+    {
+        drop(words);
+        return Err(VaultError::vault_locked());
+    }
+    Ok(words)
+}
+
+#[tauri::command]
+fn profile_legacy_info(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+    profile_id: String,
+) -> Result<LegacyProfileInfo, VaultError> {
+    let data_dir = app_data_dir_of(&app)?;
+    let ks_root = app_keystore_root_of(&app)?;
+    profile_legacy_info_in(&data_dir, &ks_root, &lock, &profile_id)
+}
+
+#[tauri::command]
+async fn profile_migrate_begin(
+    webview: tauri::Webview,
+    profile_id: String,
+    new_password: tauri_plugin_iceroot::Secret,
+) -> Result<MigrateBeginResult, VaultError> {
+    let app = webview.app_handle().clone();
+    let data_dir = app_data_dir_of(&app)?;
+    let ks_root = app_keystore_root_of(&app)?;
+    let migrated = tauri::async_runtime::spawn_blocking(move || {
+        let lock = app.state::<PersistenceLock>();
+        let vault = app.state::<ProfileVault>();
+        profile_migrate_begin_in(&data_dir, &ks_root, &lock, &vault.0, &profile_id, new_password)
+    })
+    .await
+    .map_err(|_| VaultError::new("Internal", "Migrating the profile was interrupted."))??;
+    tauri_plugin_iceroot::lock_webview(&webview);
+    Ok(migrated)
+}
+
+#[tauri::command]
+async fn profile_migrate_wallet(
+    webview: tauri::Webview,
+    profile_id: String,
+    wallet_id: String,
+    old_password: tauri_plugin_iceroot::Secret,
+) -> Result<MigrateWalletResult, VaultError> {
+    let app = webview.app_handle().clone();
+    let data_dir = app_data_dir_of(&app)?;
+    let ks_root = app_keystore_root_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let lock = app.state::<PersistenceLock>();
+        let vault = app.state::<ProfileVault>();
+        profile_migrate_wallet_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault.0,
+            &profile_id,
+            &wallet_id,
+            old_password,
+        )
+    })
+    .await
+    .map_err(|_| VaultError::new("Internal", "Updating the wallet was interrupted."))?
 }
 
 /// The profile (JSON) the SDK plugin builds keys and relay links under, from a saved network
@@ -1766,18 +4439,21 @@ fn pq_profile_json(network: &NetworkSetting) -> Option<String> {
 }
 
 /// The saved profiles of the wallet, as the SDK plugin resolves them: the page names a profile by
-/// its id, and the relay, the indexer and the chain pin are what `app-state.json` holds for it.
+/// its id, and the relay, the indexer and the chain pin come from the unlocked profile vault (or
+/// an unmigrated legacy v2 profile). Locked v3 profiles never resolve.
 pub struct SavedProfiles {
     dir: Option<std::path::PathBuf>,
     lock: Arc<Mutex<()>>,
+    vault: Arc<Mutex<VaultSession>>,
 }
 
 impl SavedProfiles {
-    /// The profiles in the app's own data directory, sharing the state persistence lock.
+    /// The profiles in the app's own data directory, sharing the persistence lock and vault state.
     pub fn new() -> SavedProfiles {
         SavedProfiles {
             dir: None,
             lock: shared_persistence_lock(),
+            vault: shared_vault_session(),
         }
     }
 
@@ -1786,6 +4462,7 @@ impl SavedProfiles {
         SavedProfiles {
             dir: Some(dir),
             lock: Arc::new(Mutex::new(())),
+            vault: Arc::new(Mutex::new(VaultSession::default())),
         }
     }
 }
@@ -1798,14 +4475,27 @@ impl Default for SavedProfiles {
 
 impl tauri_plugin_iceroot::ProfileSource for SavedProfiles {
     fn profile(&self, data_dir: Option<&Path>, id: &str) -> Option<String> {
+        {
+            let session = lock_vault_session(&self.vault);
+            if let Some(unlocked) = &session.unlocked {
+                if unlocked.profile_id == id {
+                    return pq_profile_json(&unlocked.saved_network);
+                }
+            }
+        }
         let _guard = self.lock.lock().ok()?;
         let dir = self.dir.as_deref().or(data_dir)?;
-        let state = read_state(&dir.join(STATE_FILE_NAME)).ok()?;
-        let profile = state
-            .user_profiles
+        let index = read_index(&dir.join(STATE_FILE_NAME)).ok()?;
+        let profile = index
+            .legacy_profiles
             .iter()
             .find(|profile| profile.id == id)?;
         pq_profile_json(&profile.network)
+    }
+
+    fn on_session_end(&self) {
+        let mut session = lock_vault_session(&self.vault);
+        session.lock_now();
     }
 }
 
@@ -1842,6 +4532,7 @@ pub fn run() {
         // webview already stored applies without a request reaching this handler.
         .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
         .manage(PersistenceLock(shared_persistence_lock()))
+        .manage(ProfileVault(shared_vault_session()))
         .invoke_handler(tauri::generate_handler![
             load_app_state,
             save_app_state,
@@ -1854,7 +4545,26 @@ pub fn run() {
             list_orphan_keystores,
             node_request,
             open_public_page,
-            check_latest_release
+            check_latest_release,
+            load_profile_index,
+            save_app_theme,
+            profile_create,
+            profile_unlock,
+            profile_lock,
+            profile_save,
+            profile_verify_password,
+            profile_change_password,
+            profile_rename_locked,
+            profile_remove,
+            profile_reset_all,
+            vault_seal_new_wallet,
+            vault_seal_typed_wallet,
+            vault_unlock_wallet,
+            vault_unlock_legacy_wallet,
+            vault_reveal_phrase,
+            profile_legacy_info,
+            profile_migrate_begin,
+            profile_migrate_wallet
         ])
         .run(tauri::generate_context!())
         .expect("error while running IceRoot Wallet");
@@ -4031,5 +6741,692 @@ mod tests {
         assert_eq!(ok.as_str(), "http://node.example.org/api/network/status");
         assert!(node_address("http://node.example.org:80/api", "/../secret").is_err());
         assert!(node_address("http://node.example.org:80/api", "/%2e%2e/secret").is_err());
+    }
+
+    fn secret_of(text: &str) -> tauri_plugin_iceroot::Secret {
+        tauri_plugin_iceroot::Secret::from_zeroizing(tauri_plugin_iceroot::Zeroizing::new(
+            text.as_bytes().to_vec(),
+        ))
+    }
+
+    struct FixedConfirm {
+        allow: bool,
+        on_prompt: Option<Box<dyn Fn() + Send + Sync>>,
+    }
+
+    impl PinConfirm for FixedConfirm {
+        fn confirm(&self, _changes: &[PinChange]) -> bool {
+            if let Some(cb) = &self.on_prompt {
+                cb();
+            }
+            self.allow
+        }
+    }
+
+    const TEST_PHRASE_A: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+    const TEST_PHRASE_B: &str = "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title";
+
+    #[test]
+    fn vault_envelope_round_trips_reseals_with_fresh_nonce_and_rejects_tampering_pre_kdf() {
+        let context = b"profile-crypto-test";
+        let plaintext = br#"{"vaultVersion":1,"secret":"metadata"}"#;
+        let (first, key) = tauri_plugin_iceroot::vault_crypto::seal_vault(
+            "a strong passphrase 2026",
+            context,
+            plaintext,
+        )
+        .unwrap();
+        assert_eq!(format!("{key:?}"), "VaultKey(..)");
+        assert_eq!(
+            &first[..8],
+            &tauri_plugin_iceroot::vault_crypto::VAULT_MAGIC
+        );
+        assert_eq!(first[8], tauri_plugin_iceroot::vault_crypto::VAULT_KDF_ARGON2ID);
+
+        let (opened, opened_key) = tauri_plugin_iceroot::vault_crypto::open_vault(
+            "a strong passphrase 2026",
+            context,
+            &first,
+        )
+        .unwrap();
+        assert_eq!(opened.as_slice(), plaintext);
+
+        let second = tauri_plugin_iceroot::vault_crypto::reseal_vault(
+            &opened_key,
+            context,
+            br#"{"vaultVersion":1,"secret":"updated"}"#,
+        )
+        .unwrap();
+        assert_eq!(&first[21..53], &second[21..53]);
+        assert_ne!(&first[53..77], &second[53..77]);
+        let fast = tauri_plugin_iceroot::vault_crypto::open_vault_with_key(
+            &opened_key,
+            context,
+            &second,
+        )
+        .unwrap();
+        assert_eq!(fast.as_slice(), br#"{"vaultVersion":1,"secret":"updated"}"#);
+
+        // Wrong password and wrong context fail authentication.
+        assert_eq!(
+            tauri_plugin_iceroot::vault_crypto::open_vault("wrong passphrase 2026", context, &first)
+                .unwrap_err()
+                .code(),
+            "WrongPasswordOrCorrupt"
+        );
+        assert_eq!(
+            tauri_plugin_iceroot::vault_crypto::open_vault(
+                "a strong passphrase 2026",
+                b"other-profile",
+                &first
+            )
+            .unwrap_err()
+            .code(),
+            "WrongPasswordOrCorrupt"
+        );
+
+        // Pre-KDF rejections (even with empty password, so KDF never runs).
+        assert_eq!(
+            tauri_plugin_iceroot::vault_crypto::open_vault("", context, &[0u8; 40])
+                .unwrap_err()
+                .code(),
+            "Malformed"
+        );
+        let mut oversized = first.clone();
+        oversized[9..13].copy_from_slice(&(512 * 1024u32).to_le_bytes());
+        assert_eq!(
+            tauri_plugin_iceroot::vault_crypto::open_vault("", context, &oversized)
+                .unwrap_err()
+                .code(),
+            "ParamsOutOfRange"
+        );
+    }
+
+    #[test]
+    fn profile_vault_lifecycle_index_privacy_and_session_isolation() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let ks_root = dir.path().join("local");
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+
+        let mut profile = user_profile("prof-1");
+        profile.name = "Alice".into();
+        profile.network = NetworkSetting {
+            kind: "custom".into(),
+            relay: "http://192.168.10.42:27669/api".into(),
+            indexer: None,
+            nethash: Some("ab".repeat(32)),
+            chain_id: Some("27668".into()),
+        };
+        profile.contacts.push(Contact {
+            id: "c1".into(),
+            name: "Private Contact".into(),
+            address: "tice1privatecontactaddress".into(),
+            note: "secret note".into(),
+        });
+
+        let created = profile_create_in(
+            &data_dir,
+            &lock,
+            &vault,
+            profile.clone(),
+            secret_of("correct horse battery"),
+        )
+        .unwrap();
+        assert_eq!(created.profile.id, "prof-1");
+        assert!(created.legacy_password_wallet_ids.is_empty());
+
+        // Verify app-state.json contains ONLY non-sensitive chooser fields.
+        let index_text = fs::read_to_string(data_dir.join(STATE_FILE_NAME)).unwrap();
+        assert!(index_text.contains("\"Alice\""));
+        assert!(index_text.contains("\"Custom network\""));
+        assert!(!index_text.contains("192.168.10.42"));
+        assert!(!index_text.contains("Private Contact"));
+        assert!(!index_text.contains("tice1privatecontactaddress"));
+        assert!(!index_text.contains("correct horse battery"));
+
+        // Vault file exists and on Unix is owner-only.
+        let vpath = vault_file_path(&data_dir, "prof-1").unwrap();
+        assert!(vpath.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let vmode = fs::metadata(&vpath).unwrap().permissions().mode() & 0o777;
+            assert_eq!(vmode, 0o600);
+            let dmode = fs::metadata(vault_dir(&data_dir))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dmode, 0o700);
+        }
+
+        // Debug of UnlockedVault never leaks password.
+        {
+            let session = lock_vault_session(&vault);
+            let dbg = format!("{:?}", session.unlocked);
+            assert!(!dbg.contains("correct horse battery"));
+        }
+
+        // SavedProfiles and active_node_bases resolve while unlocked, and stop on session end.
+        let source = SavedProfiles {
+            dir: Some(data_dir.clone()),
+            lock: Arc::clone(&lock.0),
+            vault: Arc::clone(&vault),
+        };
+        assert!(tauri_plugin_iceroot::ProfileSource::profile(&source, None, "prof-1").is_some());
+        let bases_open = active_node_bases(&data_dir.join(STATE_FILE_NAME), &vault);
+        assert!(bases_open.contains("http://192.168.10.42:27669/api"));
+
+        // Lock via on_session_end: profile no longer resolves and node bases drop it.
+        tauri_plugin_iceroot::ProfileSource::on_session_end(&source);
+        assert!(tauri_plugin_iceroot::ProfileSource::profile(&source, None, "prof-1").is_none());
+        let bases_locked = active_node_bases(&data_dir.join(STATE_FILE_NAME), &vault);
+        assert!(!bases_locked.contains("http://192.168.10.42:27669/api"));
+
+        // Locked profile refuses profile_save.
+        let locked_err = profile_save_in(
+            &data_dir,
+            &lock,
+            &vault,
+            profile.clone(),
+            &FixedConfirm {
+                allow: true,
+                on_prompt: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(locked_err.code, "VaultLocked");
+
+        // Unlock again and verify full profile restored.
+        let unlocked = profile_unlock_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault,
+            "prof-1",
+            secret_of("correct horse battery"),
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(unlocked.profile.contacts.len(), 1);
+        assert_eq!(unlocked.profile.contacts[0].name, "Private Contact");
+
+        // Valid v3 index refuses start_over_in and refuses legacy v2 downgrade via save_state_at.
+        assert!(start_over_in(&data_dir, &data_dir.join(STATE_FILE_NAME), "20261208T000000Z").is_err());
+        assert!(save_state_at(
+            &data_dir.join(STATE_FILE_NAME),
+            &lock,
+            AppState::default(),
+            &FixedConfirm {
+                allow: true,
+                on_prompt: None,
+            }
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn progressive_backoff_escalates_2_4_8_15_after_five_failures_and_resets_on_success() {
+        let mut session = VaultSession::default();
+        let t0 = Instant::now();
+        for i in 1..=4 {
+            assert!(session.check_backoff("p1", t0).is_ok());
+            assert_eq!(session.record_failure("p1", t0), None, "attempt {i}");
+        }
+        assert_eq!(session.record_failure("p1", t0), Some(2));
+        let err = session.check_backoff("p1", t0 + Duration::from_secs(1)).unwrap_err();
+        assert_eq!(err.code, "TooManyAttempts");
+
+        let t1 = t0 + Duration::from_secs(3);
+        assert!(session.check_backoff("p1", t1).is_ok());
+        assert_eq!(session.record_failure("p1", t1), Some(4));
+
+        let t2 = t1 + Duration::from_secs(5);
+        assert_eq!(session.record_failure("p1", t2), Some(8));
+
+        let t3 = t2 + Duration::from_secs(9);
+        assert_eq!(session.record_failure("p1", t3), Some(15));
+
+        let t4 = t3 + Duration::from_secs(16);
+        assert_eq!(session.record_failure("p1", t4), Some(15));
+
+        // Other profiles are unaffected by p1's backoff.
+        assert!(session.check_backoff("p2", t4).is_ok());
+
+        // Reset on success clears failure count completely.
+        session.clear_failures("p1");
+        assert!(session.check_backoff("p1", t4).is_ok());
+        assert_eq!(session.record_failure("p1", t4), None);
+    }
+
+    #[test]
+    fn profile_save_enforces_pin_confirmation_and_post_dialog_toctou() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+
+        let mut profile = user_profile("pin-1");
+        profile.network.nethash = Some("aa".repeat(32));
+        profile.network.chain_id = Some("100".into());
+        profile_create_in(
+            &data_dir,
+            &lock,
+            &vault,
+            profile.clone(),
+            secret_of("correct horse battery"),
+        )
+        .unwrap();
+
+        let mut changed = profile.clone();
+        changed.network.nethash = Some("bb".repeat(32));
+
+        // Refusing dialog returns PinNotChanged with exact PIN_NOT_CHANGED message.
+        let refused = profile_save_in(
+            &data_dir,
+            &lock,
+            &vault,
+            changed.clone(),
+            &FixedConfirm {
+                allow: false,
+                on_prompt: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, "PinNotChanged");
+        assert_eq!(refused.message, PIN_NOT_CHANGED);
+
+        // TOCTOU: vault locks while dialog is open -> save rejected even if user clicked accept.
+        let vault_clone = Arc::clone(&vault);
+        let toctou = profile_save_in(
+            &data_dir,
+            &lock,
+            &vault,
+            changed.clone(),
+            &FixedConfirm {
+                allow: true,
+                on_prompt: Some(Box::new(move || {
+                    lock_vault_session(&vault_clone).lock_now();
+                })),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(toctou.code, "VaultLocked");
+
+        // Re-unlock, then confirm cleanly -> pin updates and persists with a fresh nonce.
+        profile_unlock_in(
+            &data_dir,
+            &dir.path().join("local"),
+            &lock,
+            &vault,
+            "pin-1",
+            secret_of("correct horse battery"),
+            Instant::now(),
+        )
+        .unwrap();
+        let before_bytes = read_vault_file(&data_dir, "pin-1").unwrap();
+        let saved = profile_save_in(
+            &data_dir,
+            &lock,
+            &vault,
+            changed,
+            &FixedConfirm {
+                allow: true,
+                on_prompt: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.profile.network.nethash.as_deref(), Some("bb".repeat(32).as_str()));
+        let after_bytes = read_vault_file(&data_dir, "pin-1").unwrap();
+        assert_ne!(&before_bytes[53..77], &after_bytes[53..77]);
+    }
+
+    #[test]
+    fn password_change_rotates_keystores_and_recovers_from_both_crash_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let ks_root = dir.path().join("local");
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+
+        let mut profile = user_profile("rot-1");
+        let profile_json = pq_profile_json(&profile.network).unwrap();
+        let old_pw = "old strong password 2026";
+        let new_pw = "new strong password 2026";
+        let sealed = tauri_plugin_iceroot::seal_typed_for_profile(
+            &profile_json,
+            secret_of(TEST_PHRASE_A),
+            tauri_plugin_iceroot::Zeroizing::new(old_pw.as_bytes().to_vec()),
+        )
+        .unwrap();
+        write_keystore(&ks_root, "rot-1", "w-1", &sealed.keystore).unwrap();
+        profile.wallets.push(WalletReference {
+            id: "w-1".into(),
+            name: "Main".into(),
+            kind: WalletKind::Phrase,
+            address: sealed.address.clone(),
+            created_at: "2026-12-08T00:00:00.000Z".into(),
+            index: Some(0),
+            public_key: Some(sealed.public_key.clone()),
+            first_address: None,
+            selection: None,
+            alerts: None,
+        });
+
+        profile_create_in(&data_dir, &lock, &vault, profile, secret_of(old_pw)).unwrap();
+
+        // Crash window 1: interrupted AFTER swapping .irks, BEFORE committing new .irvault.
+        let crash_err = profile_change_password_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault,
+            "rot-1",
+            secret_of(old_pw),
+            secret_of(new_pw),
+            Instant::now(),
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(crash_err.code, "IoError");
+        assert!(keystore_backup_path(&ks_root, "rot-1", "w-1", 1)
+            .unwrap()
+            .is_file());
+
+        // Next unlock with OLD password restores w-1.irks from .bak-1 so old_pw still opens it!
+        lock_vault_session(&vault).lock_now();
+        profile_unlock_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault,
+            "rot-1",
+            secret_of(old_pw),
+            Instant::now(),
+        )
+        .unwrap();
+        assert!(!keystore_backup_path(&ks_root, "rot-1", "w-1", 1)
+            .unwrap()
+            .exists());
+        let restored_irks = read_keystore(&ks_root, "rot-1", "w-1").unwrap().unwrap();
+        assert!(tauri_plugin_iceroot::check_keystore_password_for_profile(
+            &profile_json,
+            &restored_irks,
+            tauri_plugin_iceroot::Zeroizing::new(old_pw.as_bytes().to_vec()),
+            0,
+            &sealed.address,
+        )
+        .unwrap());
+
+        // Normal rotation succeeds: vault and keystore now open with new_pw, and backups are gone.
+        profile_change_password_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault,
+            "rot-1",
+            secret_of(old_pw),
+            secret_of(new_pw),
+            Instant::now(),
+            false,
+        )
+        .unwrap();
+        let rotated_irks = read_keystore(&ks_root, "rot-1", "w-1").unwrap().unwrap();
+        assert!(tauri_plugin_iceroot::check_keystore_password_for_profile(
+            &profile_json,
+            &rotated_irks,
+            tauri_plugin_iceroot::Zeroizing::new(new_pw.as_bytes().to_vec()),
+            0,
+            &sealed.address,
+        )
+        .unwrap());
+
+        // Crash window 2: stale .bak-1 left on disk when vault is already at epoch 2 -> cleaned up!
+        let stale_bak = keystore_backup_path(&ks_root, "rot-1", "w-1", 1).unwrap();
+        write_named_text_atomic(&stale_bak, &sealed.keystore).unwrap();
+        assert!(stale_bak.is_file());
+        lock_vault_session(&vault).lock_now();
+        profile_unlock_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault,
+            "rot-1",
+            secret_of(new_pw),
+            Instant::now(),
+        )
+        .unwrap();
+        assert!(!stale_bak.exists());
+        let still_new_irks = read_keystore(&ks_root, "rot-1", "w-1").unwrap().unwrap();
+        assert_eq!(still_new_irks, rotated_irks);
+    }
+
+    #[test]
+    fn legacy_v2_migration_auto_matches_and_upgrades_remaining_wallets_and_orphan_scan_skips_locked_v3() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let ks_root = dir.path().join("local");
+        fs::create_dir_all(&data_dir).unwrap();
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+
+        let mut legacy = user_profile("leg-1");
+        legacy.name = "Legacy User".into();
+        let profile_json = pq_profile_json(&legacy.network).unwrap();
+        let chosen_pw = "unified profile pass 2026";
+        let other_pw = "separate legacy pass 2026";
+
+        let sealed_a = tauri_plugin_iceroot::seal_typed_for_profile(
+            &profile_json,
+            secret_of(TEST_PHRASE_A),
+            tauri_plugin_iceroot::Zeroizing::new(chosen_pw.as_bytes().to_vec()),
+        )
+        .unwrap();
+        let sealed_b = tauri_plugin_iceroot::seal_typed_for_profile(
+            &profile_json,
+            secret_of(TEST_PHRASE_B),
+            tauri_plugin_iceroot::Zeroizing::new(other_pw.as_bytes().to_vec()),
+        )
+        .unwrap();
+        write_keystore(&ks_root, "leg-1", "w-match", &sealed_a.keystore).unwrap();
+        write_keystore(&ks_root, "leg-1", "w-diff", &sealed_b.keystore).unwrap();
+        legacy.wallets.push(WalletReference {
+            id: "w-match".into(),
+            name: "Matched".into(),
+            kind: WalletKind::Phrase,
+            address: sealed_a.address.clone(),
+            created_at: "2026-12-08T00:00:00.000Z".into(),
+            index: Some(0),
+            public_key: Some(sealed_a.public_key),
+            first_address: None,
+            selection: None,
+            alerts: None,
+        });
+        legacy.wallets.push(WalletReference {
+            id: "w-diff".into(),
+            name: "Different".into(),
+            kind: WalletKind::Phrase,
+            address: sealed_b.address.clone(),
+            created_at: "2026-12-08T00:00:00.000Z".into(),
+            index: Some(0),
+            public_key: Some(sealed_b.public_key),
+            first_address: None,
+            selection: None,
+            alerts: None,
+        });
+
+        let v2_state = AppState {
+            version: 2,
+            theme: Theme::Dark,
+            user_profiles: vec![legacy],
+        };
+        let state_file = data_dir.join(STATE_FILE_NAME);
+        let v2_bytes = serde_json::to_vec_pretty(&v2_state).unwrap();
+        fs::write(&state_file, &v2_bytes).unwrap();
+
+        // Reading index lifts v2 read-only without rewriting disk.
+        let lifted = read_index(&state_file).unwrap();
+        assert!(lifted.profiles.is_empty());
+        assert_eq!(lifted.legacy_profiles.len(), 1);
+        assert_eq!(fs::read(&state_file).unwrap(), v2_bytes);
+        let summary = index_response(&lifted);
+        assert_eq!(summary.profiles.len(), 1);
+        assert!(summary.profiles[0].requires_migration);
+
+        // Legacy info reports both phrase wallets with keystores.
+        let info = profile_legacy_info_in(&data_dir, &ks_root, &lock, "leg-1").unwrap();
+        assert_eq!(info.wallets.len(), 2);
+        assert!(info.wallets.iter().all(|w| w.has_keystore));
+
+        // Begin migration: w-match auto-matches chosen_pw; w-diff stays in remaining_legacy_wallet_ids!
+        let began = profile_migrate_begin_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault,
+            "leg-1",
+            secret_of(chosen_pw),
+        )
+        .unwrap();
+        assert_eq!(began.auto_matched_wallet_ids, vec!["w-match".to_string()]);
+        assert_eq!(began.remaining_legacy_wallet_ids, vec!["w-diff".to_string()]);
+
+        // Migrate remaining wallet w-diff using its old password.
+        let migrated = profile_migrate_wallet_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault,
+            "leg-1",
+            "w-diff",
+            secret_of(other_pw),
+        )
+        .unwrap();
+        assert!(migrated.remaining_legacy_wallet_ids.is_empty());
+        let upgraded_b = read_keystore(&ks_root, "leg-1", "w-diff").unwrap().unwrap();
+        assert!(tauri_plugin_iceroot::check_keystore_password_for_profile(
+            &profile_json,
+            &upgraded_b,
+            tauri_plugin_iceroot::Zeroizing::new(chosen_pw.as_bytes().to_vec()),
+            0,
+            &sealed_b.address,
+        )
+        .unwrap());
+
+        // Rename locked profile, remove with force_confirm_name, and verify orphan exclusion.
+        lock_vault_session(&vault).lock_now();
+        // Add an orphan in another profile dir and verify locked v3 profile dir is skipped.
+        write_keystore(&ks_root, "stray-prof", "w-orphan", &sealed_a.keystore).unwrap();
+        let mut skip = HashSet::new();
+        skip.insert("leg-1".to_string());
+        let orphans = find_orphan_keystores_excluding(&ks_root, &HashSet::new(), &skip).unwrap();
+        assert_eq!(
+            orphans,
+            vec![OrphanKeystore {
+                profile_id: "stray-prof".into(),
+                wallet_id: "w-orphan".into(),
+            }]
+        );
+
+        let renamed = profile_rename_locked_in(
+            &data_dir,
+            &lock,
+            &vault,
+            "leg-1",
+            "Upgraded Alice",
+            secret_of(chosen_pw),
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(renamed.profiles[0].name, "Upgraded Alice");
+
+        // Remove with wrong confirm name fails; exact confirm name succeeds and deletes vault+keystores.
+        assert!(profile_remove_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault,
+            "leg-1",
+            None,
+            Some("Wrong Name"),
+            Instant::now(),
+        )
+        .is_err());
+        let (after_remove, _) = profile_remove_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault,
+            "leg-1",
+            None,
+            Some("Upgraded Alice"),
+            Instant::now(),
+        )
+        .unwrap();
+        assert!(after_remove.profiles.is_empty());
+        assert!(!vault_file_path(&data_dir, "leg-1").unwrap().exists());
+        assert!(!profile_keystore_dir(&ks_root, "leg-1").unwrap().exists());
+    }
+
+    #[test]
+    fn v1_metadata_is_still_refused_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STATE_FILE_NAME);
+        let raw = br#"{"version":1,"theme":"dark","userProfiles":[]}"#;
+        fs::write(&path, raw).unwrap();
+        assert!(read_index(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), raw);
+    }
+
+    #[test]
+    fn profile_reset_all_requires_password_for_v3_profile_and_wipes_all_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let ks_root = dir.path().join("local");
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+
+        let profile = user_profile("rst-1");
+        profile_create_in(
+            &data_dir,
+            &lock,
+            &vault,
+            profile,
+            secret_of("reset password 2026"),
+        )
+        .unwrap();
+
+        // Wrong password refused.
+        let wrong = profile_reset_all_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault,
+            Some("rst-1"),
+            Some(secret_of("wrong password 2026")),
+            true,
+            Instant::now(),
+        )
+        .unwrap_err();
+        assert_eq!(wrong.code, "WrongPassword");
+        assert!(vault_file_path(&data_dir, "rst-1").unwrap().exists());
+
+        // Correct password clears vaults, keystores, session, and resets index.
+        let cleared = profile_reset_all_in(
+            &data_dir,
+            &ks_root,
+            &lock,
+            &vault,
+            Some("rst-1"),
+            Some(secret_of("reset password 2026")),
+            true,
+            Instant::now(),
+        )
+        .unwrap();
+        assert!(cleared.profiles.is_empty());
+        assert!(!vault_dir(&data_dir).exists());
+        assert!(lock_vault_session(&vault).unlocked.is_none());
     }
 }

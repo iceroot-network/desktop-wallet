@@ -43,6 +43,21 @@ pub(crate) fn from_hex(text: &str, what: &str) -> Result<Vec<u8>> {
 pub struct Secret(Zeroizing<Vec<u8>>);
 
 impl Secret {
+    /// Builds a secret from zeroizing UTF-8 bytes owned by native host code.
+    pub fn from_zeroizing(bytes: Zeroizing<Vec<u8>>) -> Self {
+        Secret(bytes)
+    }
+
+    /// A copy of the secret's bytes, wiped when dropped.
+    pub fn copy_bytes(&self) -> Zeroizing<Vec<u8>> {
+        self.copy()
+    }
+
+    /// The secret as UTF-8 text.
+    pub fn as_utf8(&self, what: &str) -> Result<&str> {
+        self.text(what)
+    }
+
     /// The bytes, for a function that overwrites them with zeros.
     pub(crate) fn bytes_mut(&mut self) -> &mut [u8] {
         self.0.as_mut_slice()
@@ -236,7 +251,7 @@ impl std::fmt::Debug for SecretBytes {
 /// the same shape every secret has in the other direction, so the guest code can overwrite what it
 /// received once it has decoded it. The plugin's copy is overwritten with zeros once it is written into the answer; the
 /// answer itself, like every IPC message, is the webview's and Tauri's.
-pub(crate) struct SecretText(pub(crate) Zeroizing<String>);
+pub struct SecretText(pub(crate) Zeroizing<String>);
 
 impl Serialize for SecretText {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {

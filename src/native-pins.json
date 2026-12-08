@@ -440,6 +440,7 @@
       "        // webview already stored applies without a request reaching this handler.",
       "        .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)",
       "        .manage(PersistenceLock(shared_persistence_lock()))",
+      "        .manage(ProfileVault(shared_vault_session()))",
       "        .invoke_handler(tauri::generate_handler![",
       "            load_app_state,",
       "            save_app_state,",
@@ -452,7 +453,26 @@
       "            list_orphan_keystores,",
       "            node_request,",
       "            open_public_page,",
-      "            check_latest_release",
+      "            check_latest_release,",
+      "            load_profile_index,",
+      "            save_app_theme,",
+      "            profile_create,",
+      "            profile_unlock,",
+      "            profile_lock,",
+      "            profile_save,",
+      "            profile_verify_password,",
+      "            profile_change_password,",
+      "            profile_rename_locked,",
+      "            profile_remove,",
+      "            profile_reset_all,",
+      "            vault_seal_new_wallet,",
+      "            vault_seal_typed_wallet,",
+      "            vault_unlock_wallet,",
+      "            vault_unlock_legacy_wallet,",
+      "            vault_reveal_phrase,",
+      "            profile_legacy_info,",
+      "            profile_migrate_begin,",
+      "            profile_migrate_wallet",
       "        ])",
       "        .run(tauri::generate_context!())",
       "        .expect(\"error while running IceRoot Wallet\");",
@@ -1016,6 +1036,6 @@
   "vendored": {
     "root": "vendor/iceroot-sdk",
     "files": 456,
-    "digest": "e76719444ad571e1898a893d79649bc635549d65d167f1080e410f68fde1ed26"
+    "digest": "dd353f4285bb1768f460c4ff02815232f8c174370f7dde1f38d9e5fba3ad9bfe"
   }
 }

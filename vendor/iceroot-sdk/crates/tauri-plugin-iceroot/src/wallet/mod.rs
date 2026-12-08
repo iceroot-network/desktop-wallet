@@ -158,5 +158,32 @@ pub(crate) fn restore(profile: &Profile, text: &str, password: Secret) -> Result
     )?)
 }
 
+/// Checks whether `password` satisfies the wallet's password policy (at least 12 characters,
+/// valid UTF-8, within the keystore byte cap).
+pub(crate) fn validate_new_password(password: &Secret) -> Result<()> {
+    let bytes = password.copy();
+    wallet::new_password(&bytes)?;
+    Ok(())
+}
+
+/// Re-encrypts `text` from `old` to `new` under this build's policy (never weaker than the
+/// existing preset) and re-opens it to verify the identical first address.
+pub(crate) fn change_password(
+    profile: &Profile,
+    text: &str,
+    old: Secret,
+    new: Secret,
+) -> Result<Sealed> {
+    let mut old = old;
+    let mut new = new;
+    Ok(wallet::change_password(
+        profile,
+        text,
+        old.bytes_mut(),
+        new.bytes_mut(),
+        POLICY,
+    )?)
+}
+
 #[cfg(test)]
 mod tests;
