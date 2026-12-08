@@ -1,0 +1,85 @@
+version = 1
+SPDX-PackageName = "IceRoot Desktop Wallet"
+SPDX-PackageSupplier = "Mono Labs R&D LLC <legal@mono-labs.org>"
+SPDX-PackageDownloadLocation = "https://github.com/iceroot-network/desktop-wallet"
+
+# Default: the application code and its tooling.
+[[annotations]]
+path = ["**", "*"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Mono Labs R&D LLC"
+SPDX-License-Identifier = "Apache-2.0"
+
+# Vendored IceRoot SDK and Heartwood Core crates (Mono Labs code, Apache-2.0).
+# Their own LICENSE and NOTICE files are kept as they are. Do not edit these files.
+[[annotations]]
+path = [
+  "vendor/iceroot-sdk/crates/**",
+  "vendor/iceroot-sdk/vendor/heartwood/**",
+  "vendor/iceroot-sdk/vendor/CRATES.txt",
+  "vendor/iceroot-sdk/vendor/LOCKED.txt",
+  "vendor/iceroot-sdk/Cargo.toml",
+  "vendor/iceroot-sdk/LICENSE",
+  "vendor/iceroot-sdk/NOTICE",
+  "vendor/iceroot-sdk/SOURCE",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Mono Labs R&D LLC"
+SPDX-License-Identifier = "Apache-2.0"
+
+# Third-party RustCrypto crates vendored under vendor/iceroot-sdk/vendor/. They are
+# not Mono Labs code. Each one is dual licensed (Apache-2.0 OR MIT) by its authors
+# and ships its own LICENSE-APACHE and LICENSE-MIT. Do not edit these files.
+[[annotations]]
+path = [
+  "vendor/iceroot-sdk/vendor/cmov-*/**",
+  "vendor/iceroot-sdk/vendor/cpufeatures-*/**",
+  "vendor/iceroot-sdk/vendor/crypto-common-*/**",
+  "vendor/iceroot-sdk/vendor/ctutils-*/**",
+  "vendor/iceroot-sdk/vendor/digest-*/**",
+  "vendor/iceroot-sdk/vendor/hybrid-array-*/**",
+  "vendor/iceroot-sdk/vendor/keccak-*/**",
+  "vendor/iceroot-sdk/vendor/ml-dsa-*/**",
+  "vendor/iceroot-sdk/vendor/module-lattice-*/**",
+  "vendor/iceroot-sdk/vendor/shake-*/**",
+  "vendor/iceroot-sdk/vendor/signature-*/**",
+  "vendor/iceroot-sdk/vendor/sponge-cursor-*/**",
+]
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "The RustCrypto Project Developers",
+  "RustCrypto Developers",
+  "Artyom Pavlov (digest)",
+]
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# Fonts: SIL Open Font License, with the copyright of their authors.
+[[annotations]]
+path = [
+  "src/design-system/fonts/**",
+  "src/design-system/licenses/**",
+  "public/licenses/**",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "The Geist Project Authors; The Hanken Grotesk Project Authors"
+SPDX-License-Identifier = "OFL-1.1"
+
+# Brand assets: all rights reserved. The code around them keeps its licence.
+# The five files under src/ draw the roots artwork and the icy landscape in code.
+# They are artwork, so they are all rights reserved like the image files.
+[[annotations]]
+path = [
+  "banner.png",
+  "public/brand/**",
+  "public/avatars/**",
+  "src-tauri/icons/**",
+  "docs/images/**",
+  "src/Background.tsx",
+  "src/ExtraBackgrounds.tsx",
+  "src/background.css",
+  "src/extra-backgrounds.css",
+  "src/Illustrations.tsx",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Mono Labs R&D LLC"
+SPDX-License-Identifier = "LicenseRef-MonoLabs-AllRightsReserved"

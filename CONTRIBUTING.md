@@ -2,7 +2,20 @@
 
 Thank you for your interest in contributing to the IceRoot Desktop Wallet.
 
-Please read the [Code of Conduct](CODE_OF_CONDUCT.md) and the organization-wide [contributing guidelines](https://github.com/iceroot-network/.github/blob/prod/CONTRIBUTING.md) before opening a pull request.
+Please read the [Code of Conduct](CODE_OF_CONDUCT.md) and the organization-wide [contributing guidelines](https://github.com/iceroot-network/.github/blob/prod/CONTRIBUTING.md) before you work in this repository.
+
+## Licence of contributions
+
+Outside pull requests are not merged yet. We need a contributor licence
+agreement first, and it is not live. When it is live, you will sign it once
+before your first pull request can be merged. Until then, please do not open
+pull requests with code, text or other files.
+
+Issues are welcome. Please open one for a bug, a question or an idea. Private
+security reports are welcome too. Send them as [SECURITY.md](SECURITY.md)
+describes. Do not put exploit details in a public issue.
+
+Everything in this repository is licensed as the [README](README.md) says.
 
 ## Reporting Security Issues
 
@@ -62,7 +75,3 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 3. Add or update unit/UI tests for behavioral changes.
 4. Keep commit messages clear, factual, and descriptive.
 5. Ensure every check listed above passes cleanly.
-
-## License
-
-By contributing to this repository, you agree that your contributions will be licensed under the [Apache License, Version 2.0](LICENSE).
