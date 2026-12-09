@@ -15,8 +15,9 @@ import {
   sendOutcomeUnknown, sendWasAdmitted, signDraft, stateText, submitSigned, transactionState, transferOutputs, trustedChain, TRANSFER_LIMITS,
   type Output, type PqLink, type TransferEntry, type TransferPreview, type TxState
 } from "./pqSend";
-import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
+import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED, sentenceFor } from "./pqSentences";
 import { clearSendForm, saveSendForm, savedSendForm } from "./sendForm";
+import { holdUnresolved, settleUnresolved, unresolvedSend } from "./shared/wallet-ops/transferSession";
 import type { Contact, WalletReference } from "./storage";
 import type { WalletOperations } from "./walletOperations";
 import { addressProblem, formatAmount, safeText } from "./walletData";
@@ -79,11 +80,13 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
   const [txState, setTxState] = useState<TxState>({ kind: "waiting" });
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
-  const [error, setError] = useState("");
+  // A send of this address that may have reached the node and is not settled (transferSession.ts) is said at once.
+  const [error, setError] = useState(() => selected && unresolvedSend(selected.address) !== undefined ? MAY_HAVE_BEEN_RECEIVED : "");
   // A send that failed with its signed transaction kept: it may be sent again, or dropped.
   const [kept, setKept] = useState(false);
   // Whether the failed send may nevertheless have reached the node (no answer): the screen then never says that nothing was sent.
-  const [unknown, setUnknown] = useState(false);
+  // It outlives this page: an earlier try of this address that got no answer is unsettled in a new session too.
+  const [unknown, setUnknown] = useState(() => selected ? unresolvedSend(selected.address) !== undefined : false);
   const [copied, setCopied] = useState("");
   // Shown only if this wallet still uses a pre-migration per-wallet password.
   const [legacyPasswordNeeded, setLegacyPasswordNeeded] = useState(false);
@@ -182,7 +185,8 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
   const memoTooLong = bytes(memo.trim()) > TRANSFER_LIMITS.maxMemoBytes;
   const updateRow = (id: string, field: "recipient" | "amount", value: string) => setRows(current => current.map(row => row.id === id ? { ...row, [field]: value } : row));
   // A change of a field after a review needs a new one: the screen is the details again, with no draft.
-  const dropReview = async (current: Review | null) => { setReview(null); setKept(false); setUnknown(false); if (current) await releaseDraft(current.draft); };
+  // `unknown` stays: dropping a review settles nothing about a try that got no answer.
+  const dropReview = async (current: Review | null) => { setReview(null); setKept(false); if (current) await releaseDraft(current.draft); };
 
   async function step(run: () => Promise<void>) {
     if (working.current) return;
@@ -194,6 +198,21 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
   const prepare = () => step(async () => {
     // Nothing is built through a connection whose chain identity a failed read left unchecked.
     if (!identityChecked(net)) return;
+    // An earlier try of this address that got no answer is looked up first: nothing new is drafted before the chain is asked.
+    const earlier = unresolvedSend(selected.address);
+    const reader = heartwoodOf(net)?.reader;
+    if (earlier !== undefined && reader) {
+      let state: TxState;
+      try { state = await transactionState(reader, selected.address, earlier); }
+      catch (reason) { if (mounted.current) setError(keepUncertainty(pqErrorText(reason, "The transfer could not be prepared."), true)); return; }
+      if (!mounted.current) return;
+      if (state.kind !== "waiting") {
+        // The chain answered for that transaction: it is settled, and this press drafts nothing.
+        settleUnresolved(selected.address, earlier); setUnknown(false);
+        setError(sentenceFor("NotSent", { refusal: "already_confirmed" }, "send")!);
+        return;
+      }
+    }
     try {
       const outputs = await transferOutputs(entries, text => addressProblem(net, text));
       if (memoTooLong) throw new Error(`A memo holds at most ${TRANSFER_LIMITS.maxMemoBytes} bytes. Some characters use more than one byte.`);
@@ -244,8 +263,9 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       ]);
       if (!mounted.current) return;
       setReview({ draft: made.draft, preview: made.preview, outputs, form, memo: memo.trim(), shown: { payments, sum: paid, fee, floor, total: leaving } });
+      if (unknownNow.current) setError(MAY_HAVE_BEEN_RECEIVED);
     } catch (reason) {
-      setError(pqErrorText(reason, "The transfer could not be prepared."));
+      setError(keepUncertainty(pqErrorText(reason, "The transfer could not be prepared."), unknownNow.current));
     }
   });
 
@@ -286,7 +306,8 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
     try {
       await submitSigned(handle);
       signed.current = null;
-      setReview(null); setKept(false);
+      settleUnresolved(selected!.address);
+      setReview(null); setKept(false); setUnknown(false);
       setSent({ id, address: selected!.address, total: from.shown.total });
       setTxState({ kind: "waiting" });
       void onChanged().catch(() => undefined);
@@ -294,6 +315,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       if (sendWasAdmitted(reason)) {
         // The node already holds this very transaction (in its waiting list or in a block): it was admitted.
         await releaseSigned(handle); signed.current = null;
+        settleUnresolved(selected!.address);
         setReview(null); setKept(false); setUnknown(false);
         setSent({ id, address: selected!.address, total: from.shown.total });
         setTxState({ kind: "waiting" });
@@ -304,6 +326,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         await dropReview(null);
         // A refusal of the nonce can be the answer to an earlier try that was admitted: the uncertainty stays.
         const maybeSent = unknown || sendOutcomeUnknown(reason);
+        if (maybeSent) holdUnresolved(selected!.address, id);
         setUnknown(maybeSent);
         setError(keepUncertainty(pqErrorText(reason, "The network did not take the transaction."), maybeSent));
       } else {
@@ -311,6 +334,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         // not come may follow an admission, so the screen then says to look at the activity.
         // A later failed try never erases that an earlier one got no answer: the uncertainty stays until it is settled.
         const stillUnknown = unknown || sendOutcomeUnknown(reason);
+        if (stillUnknown) holdUnresolved(selected!.address, id);
         setKept(true); setUnknown(stillUnknown);
         setError(keepUncertainty(pqErrorText(reason, "The transaction could not be sent."), unknown));
       }
@@ -325,7 +349,6 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
     await dropReview(review);
     // After an answer that never came the node may hold the transaction: nothing is promised.
     setError(unknown ? MAY_HAVE_BEEN_RECEIVED : "Nothing was sent.");
-    setUnknown(false);
   };
 
   const exit = () => { clearSendForm(); onExit(); };
