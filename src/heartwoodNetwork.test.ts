@@ -34,6 +34,25 @@ test.each([
   expect(calls.map(call => call.route)).toEqual(["/network/list", "/network/configuration"]);
 });
 
+test.each([
+  { configuration: { chain_id: 27668, hrp: "tice" }, reason: "chain-id" },
+  { configuration: { chain_id: 17668, hrp: "ice" }, reason: "preset" },
+])("refuses the Testnet DNS endpoint when its $reason pin differs", async ({ configuration, reason }) => {
+  const { post, calls } = replay({ "/network/configuration": { ...RECORDED.configuration, ...configuration } });
+  await expect(lookAtNode({ relay: "https://api-testnet.iceroot.com/api" }, post)).rejects.toMatchObject({
+    code: "NetworkMismatch",
+    details: { reason },
+  });
+  expect(calls.map(call => call.route)).toEqual(["/network/list", "/network/configuration"]);
+});
+
+test("accepts the Testnet DNS endpoint when the node answers for chain 17668 with the tice prefix", async () => {
+  const { post, calls } = replay({ "/network/configuration": { ...RECORDED.configuration, chain_id: 17668, hrp: "tice" }, "/network/status": { ...RECORDED.status, metadata: { ...RECORDED.status.metadata, chain_id: 17668 } }, "/indexer/status": { ...RECORDED.indexerStatus, chain_id: 17668 } });
+  const { look } = await lookAtNode({ relay: "https://api-testnet.iceroot.com/api" }, post);
+  expect(look.config).toMatchObject({ chainId: 17668, hrp: "tice" });
+  expect(calls.find(call => call.route === "/indexer/status")?.base).toBe("https://api-testnet.iceroot.com/indexer/api");
+});
+
 test("an indexer that cannot be read, or follows another chain, is reported, and connecting then fails", async () => {
   const down = await lookAtNode(setting, replay({ "/indexer/status": new ChainError("unavailable", "down") }).post);
   expect(down.look.indexer).toBeNull();
