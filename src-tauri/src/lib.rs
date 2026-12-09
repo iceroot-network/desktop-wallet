@@ -7134,6 +7134,176 @@ mod tests {
         assert_ne!(&before_bytes[53..77], &after_bytes[53..77]);
     }
 
+    /// The Devnet and Testnet presets as the wallet stores them (src/shared/wallet-ops/networks.ts).
+    const DEV_PRESET_RELAY: &str = "https://api-devnet.iceroot.com/api";
+    const DEV_PRESET_INDEXER: &str = "https://api-devnet.iceroot.com/indexer/api";
+    const TEST_PRESET_RELAY: &str = "https://api-testnet.iceroot.com/api";
+    const TEST_PRESET_INDEXER: &str = "https://api-testnet.iceroot.com/indexer/api";
+
+    fn preset_profile(
+        id: &str,
+        kind: &str,
+        relay: &str,
+        indexer: &str,
+        pin: Option<(&str, &str)>,
+    ) -> UserProfile {
+        let mut profile = user_profile(id);
+        profile.network = NetworkSetting {
+            kind: kind.into(),
+            relay: relay.into(),
+            indexer: Some(indexer.into()),
+            nethash: pin.map(|(_, hash)| hash.to_string()),
+            chain_id: pin.map(|(chain, _)| chain.to_string()),
+        };
+        profile
+    }
+
+    /// Remembers the changes it was shown and answers a fixed way.
+    struct RecordingConfirm {
+        allow: bool,
+        shown: std::sync::Mutex<Vec<Vec<PinChange>>>,
+    }
+
+    impl PinConfirm for RecordingConfirm {
+        fn confirm(&self, changes: &[PinChange]) -> bool {
+            self.shown.lock().unwrap().push(changes.to_vec());
+            self.allow
+        }
+    }
+
+    fn recording(allow: bool) -> RecordingConfirm {
+        RecordingConfirm {
+            allow,
+            shown: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    #[test]
+    fn switching_a_pinned_devnet_profile_to_testnet_asks_once_as_a_switch_and_a_refusal_changes_nothing(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let devnet_hash = "ab".repeat(32);
+        let devnet = preset_profile(
+            "sw-1",
+            "custom",
+            DEV_PRESET_RELAY,
+            DEV_PRESET_INDEXER,
+            Some(("27668", devnet_hash.as_str())),
+        );
+        profile_create_in(
+            &data_dir,
+            &lock,
+            &vault,
+            devnet,
+            secret_of("correct horse battery"),
+        )
+        .unwrap();
+        let before = read_vault_file(&data_dir, "sw-1").unwrap();
+
+        // What the page saves for the switch: the testnet node and no identity (PickedNetwork has none).
+        let testnet = preset_profile(
+            "sw-1",
+            "testnet",
+            TEST_PRESET_RELAY,
+            TEST_PRESET_INDEXER,
+            None,
+        );
+
+        // Refused: one question, worded as a switch (not a reset), naming both hosts; nothing is written.
+        let refuse = recording(false);
+        let refused =
+            profile_save_in(&data_dir, &lock, &vault, testnet.clone(), &refuse).unwrap_err();
+        assert_eq!(refused.code, "PinNotChanged");
+        {
+            let asked = refuse.shown.lock().unwrap();
+            assert_eq!(asked.len(), 1);
+            assert_eq!(asked[0].len(), 1);
+            assert!(asked[0][0].is_switch());
+            assert_eq!(words_for(&asked[0]).title, SWITCH_WORDS.title);
+            let text = dialog_text(&asked[0]);
+            assert!(
+                text.contains("Now: api-devnet.iceroot.com\nSwitch to: api-testnet.iceroot.com\n")
+            );
+            assert!(text.contains(&format!(
+                "Pinned now: chain id 27668, genesis hash {}",
+                short_hash(&devnet_hash)
+            )));
+            assert!(text.contains("New: chain id none, genesis hash none"));
+            assert!(!text.to_lowercase().contains("reset"));
+            assert!(!SWITCH_WORDS.title.to_lowercase().contains("pinned"));
+        }
+        assert_eq!(read_vault_file(&data_dir, "sw-1").unwrap(), before);
+
+        // Accepted: the switch is saved as one step, the old identity is gone.
+        let accept = recording(true);
+        let saved = profile_save_in(&data_dir, &lock, &vault, testnet, &accept).unwrap();
+        assert_eq!(accept.shown.lock().unwrap().len(), 1);
+        assert_eq!(saved.profile.network.relay, TEST_PRESET_RELAY);
+        assert_eq!(saved.profile.network.kind, "testnet");
+        assert_eq!(saved.profile.network.nethash, None);
+        assert_eq!(saved.profile.network.chain_id, None);
+
+        // The first contact then pins the testnet's identity without another question.
+        let first_pin = preset_profile(
+            "sw-1",
+            "testnet",
+            TEST_PRESET_RELAY,
+            TEST_PRESET_INDEXER,
+            Some(("17668", "cd".repeat(32).as_str())),
+        );
+        let silent = recording(false);
+        profile_save_in(&data_dir, &lock, &vault, first_pin, &silent).unwrap();
+        assert!(silent.shown.lock().unwrap().is_empty());
+
+        // A later change of that pinned identity on the same node is still a question, and a reset one.
+        let reset = preset_profile(
+            "sw-1",
+            "testnet",
+            TEST_PRESET_RELAY,
+            TEST_PRESET_INDEXER,
+            Some(("17668", "ef".repeat(32).as_str())),
+        );
+        let no = recording(false);
+        let refused = profile_save_in(&data_dir, &lock, &vault, reset, &no).unwrap_err();
+        assert_eq!(refused.code, "PinNotChanged");
+        let asked = no.shown.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert!(!asked[0][0].is_switch());
+        assert_eq!(words_for(&asked[0]).title, RESET_WORDS.title);
+    }
+
+    #[test]
+    fn switching_a_devnet_profile_that_never_pinned_to_testnet_asks_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let devnet = preset_profile("sw-2", "custom", DEV_PRESET_RELAY, DEV_PRESET_INDEXER, None);
+        profile_create_in(
+            &data_dir,
+            &lock,
+            &vault,
+            devnet,
+            secret_of("correct horse battery"),
+        )
+        .unwrap();
+
+        let testnet = preset_profile(
+            "sw-2",
+            "testnet",
+            TEST_PRESET_RELAY,
+            TEST_PRESET_INDEXER,
+            None,
+        );
+        let never = recording(false);
+        let saved = profile_save_in(&data_dir, &lock, &vault, testnet, &never).unwrap();
+        assert!(never.shown.lock().unwrap().is_empty());
+        assert_eq!(saved.profile.network.relay, TEST_PRESET_RELAY);
+    }
+
     #[test]
     fn password_change_rotates_keystores_and_recovers_from_both_crash_windows() {
         let dir = tempfile::tempdir().unwrap();
