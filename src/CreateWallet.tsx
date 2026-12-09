@@ -69,6 +69,9 @@ export function CreateWalletFlow({
   const verifyButton = useRef<HTMLButtonElement>(null);
   const focusAfterPlacement = useRef<string | null>(null);
   const mounted = useRef(true);
+  // Whether Verify has been opened with the challenge drawn with the phrase; each later move from Backup draws a new one.
+  const verifyOpened = useRef(false);
+  const drawing = useRef(false);
 
   useOnLock("close");
   useEffect(() => {
@@ -90,6 +93,7 @@ export function CreateWalletFlow({
     setHandle(null);
     setPhrase("");
     setChallenge(null);
+    verifyOpened.current = false;
     Promise.allSettled([newPhrase(), newPhrase()]).then(([first, second]) => {
       if (first.status !== "fulfilled" || second.status !== "fulfilled") {
         if (first.status === "fulfilled") void discardPhrase(first.value.phrase);
@@ -135,6 +139,31 @@ export function CreateWalletFlow({
     // Leaving Backup unmounts its card, which comes back covered, so its words count as unseen again.
     if (step === 0 && next !== 0) setPhraseShown(false);
     setError(""); setStep(next);
+  }
+  /**
+   * From Backup to Verify. The first time, Verify uses the challenge drawn with the phrase; each later time it
+   * draws a new one (new slots, and new decoys from another new phrase, dropped at once) with nothing placed
+   * and nothing checked, so a return to Backup never brings back the same three words or a wrong placement.
+   */
+  async function toVerify() {
+    if (!verifyOpened.current) { verifyOpened.current = true; changeStep(1); return; }
+    if (drawing.current) return;
+    drawing.current = true;
+    try {
+      const decoy = await newPhrase();
+      void discardPhrase(decoy.phrase);
+      if (!mounted.current) return;
+      setChallenge(verifyChallenge(words, decoy.words.split(" ")));
+      setPlacements({}); setChecked(false); setAnnouncement("");
+      changeStep(1);
+    } catch (reason) {
+      if (!mounted.current) return;
+      setError(reason instanceof PqError && reason.code === "KeyReleased"
+        ? "Could not prepare a new recovery phrase. Try again."
+        : pqErrorText(reason, "Could not prepare a recovery phrase"));
+    } finally {
+      drawing.current = false;
+    }
   }
   function placeWord(word: string) {
     const slot = slots.find(item => placements[item] === undefined);
@@ -231,7 +260,7 @@ export function CreateWalletFlow({
           <p className="profile-flow-lead">This is your wallet's <RecoveryPhraseLink variant="keystore" />. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it.</p>
           <PhraseCard words={words} size={words.length || 24} pending={!error && <p className="profile-flow-note" role="status">Preparing a new recovery phrase…</p>} onReveal={() => setPhraseShown(true)} />
           {error && <p className="onboarding-error create-wallet-error" role="alert">{error}</p>}
-          <div className="profile-flow-actions"><button className="button button-ghost" onClick={onExit}><ArrowLeft size={16} /> Back</button>{error && !phraseReady && <button type="button" className="button button-secondary" onClick={() => setPhraseAttempt(count => count + 1)}>Try again</button>}<button className="button button-primary" disabled={!phraseReady || !phraseShown} onClick={() => changeStep(1)}>I’ve written it down <ArrowRight size={16} /></button></div>
+          <div className="profile-flow-actions"><button className="button button-ghost" onClick={onExit}><ArrowLeft size={16} /> Back</button>{error && !phraseReady && <button type="button" className="button button-secondary" onClick={() => setPhraseAttempt(count => count + 1)}>Try again</button>}<button className="button button-primary" disabled={!phraseReady || !phraseShown} onClick={() => void toVerify()}>I’ve written it down <ArrowRight size={16} /></button></div>
         </>}
         {step === 1 && mode === "create" && <>
           <PhraseGuard />
