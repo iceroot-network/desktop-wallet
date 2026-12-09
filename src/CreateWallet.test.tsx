@@ -234,6 +234,8 @@ test("I’ve written it down waits for the words to be shown, each time Backup o
   expect(await backupWords()).toEqual(words);
   expect(written().disabled).toBe(false);
   confirmBackup();
+  // A move from Backup to Verify after the first draws a new challenge, natively: it shows once that is made.
+  await screen.findByRole("group", { name: "Word bank" });
   verifyWords(words);
   await screen.findByRole("heading", { name: "Name and save" });
 
@@ -300,7 +302,7 @@ test("the backup step asks to save the recovery phrase, and its first mention op
     fireEvent.click(within(dialog).getByRole("button", { name: "Got it" }));
     expect(document.activeElement).toBe(link);
 
-    // Opening it changes nothing in the flow: the same words, still shown, the same step, the placed words kept.
+    // Opening it changes nothing in the flow: the same words, still shown, the same step.
     expect(screen.queryByRole("button", { name: COVER })).toBeNull();
     expect(await backupWords()).toEqual(words);
     confirmBackup();
@@ -316,7 +318,8 @@ test("the backup step asks to save the recovery phrase, and its first mention op
     expect(await backupWords()).toEqual(words);
     fireEvent.click(screen.getByRole("button", { name: /written it down/ }));
     await screen.findByRole("group", { name: "Word bank" });
-    expect(screen.getByRole("button", { name: `Word ${slot}: ${words[slot - 1]}. Return it to the bank` })).toBeTruthy();
+    // Verify again after Backup: a new challenge, with nothing placed.
+    expect(screen.queryByRole("button", { name: /Return it to the bank$/ })).toBeNull();
     expect(writeText).not.toHaveBeenCalled();
   } finally { Reflect.deleteProperty(navigator, "clipboard"); }
 });
@@ -608,4 +611,94 @@ test("if phrase preparation fails with KeyReleased, Backup shows a clear retry a
   } finally {
     spy.mockRestore();
   }
+});
+
+// ---- each move from Backup to Verify draws a new challenge ------------------------------------------
+const activeBack = () => screen.getAllByRole("button", { name: /^Back$/ }).find(button => !button.closest("[inert]"))!;
+const bankWords = async () => [...(await screen.findByRole("group", { name: "Word bank" })).querySelectorAll(".word-chip")].map(chip => chip.textContent ?? "");
+const placedButtons = () => screen.queryAllByRole("button", { name: /Return it to the bank$/ });
+
+test("Back to Backup and forward again draws new slots and decoys, with nothing placed", async () => {
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+  const words = await backupWords();
+  confirmBackup();
+  const first = await bankWords();
+  // A wrong word placed.
+  const wrong = first.find(word => !words.includes(word))!;
+  fireEvent.click(within(screen.getByRole("group", { name: "Word bank" })).getByRole("button", { name: wrong }));
+  expect(placedButtons()).toHaveLength(1);
+  expect(made.phrases).toHaveLength(2);
+
+  fireEvent.click(activeBack());
+  expect(await backupWords()).toEqual(words);
+  confirmBackup();
+  await vi.waitFor(() => expect(made.phrases).toHaveLength(3));
+  const second = await bankWords();
+  // The same phrase to verify, a new bank from another new phrase (dropped at once), and nothing placed.
+  expect(second).not.toEqual(first);
+  expect(second.filter(word => !words.includes(word))).toHaveLength(3);
+  expect(placedButtons()).toHaveLength(0);
+  await vi.waitFor(() => expect(made.discarded).toContain(made.next - 1));
+  expect(openSlots()).toHaveLength(3);
+  for (const slot of openSlots()) expect(second).toContain(words[slot - 1]);
+  verifyWords(words);
+  await screen.findByRole("heading", { name: "Name and save" });
+});
+
+test("Return to Backup from Name & save and forward again draws a new challenge and clears Checked", async () => {
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+  const words = await backupWords();
+  confirmBackup();
+  const first = await bankWords();
+  verifyWords(words);
+  await screen.findByRole("heading", { name: "Name and save" });
+  expect(screen.getByText("Checked")).toBeTruthy();
+
+  fireEvent.click(screen.getAllByRole("button", { name: "Return to step 1: Backup" })[0]);
+  expect(await backupWords()).toEqual(words);
+  confirmBackup();
+  const second = await bankWords();
+  expect(second).not.toEqual(first);
+  expect(placedButtons()).toHaveLength(0);
+  expect(screen.queryByText("Checked")).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /Verify phrase/ }).disabled).toBe(true);
+});
+
+test("Back from Name & save to Verify keeps the slots, the placed words and the bank, and draws nothing", async () => {
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+  const words = await backupWords();
+  confirmBackup();
+  const bank = await bankWords();
+  const slots = openSlots();
+  verifyWords(words);
+  await screen.findByRole("heading", { name: "Name and save" });
+
+  fireEvent.click(activeBack());
+  await screen.findByRole("heading", { name: "Verify recovery phrase" });
+  expect(await bankWords()).toEqual(bank);
+  expect(placedButtons().map(button => button.getAttribute("aria-label"))).toEqual(slots.map(slot => `Word ${slot}: ${words[slot - 1]}. Return it to the bank`));
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /Verify phrase/ }).disabled).toBe(false);
+  expect(made.phrases).toHaveLength(2);
+});
+
+test("a new challenge that cannot be made keeps Backup with the reason, and the next press tries again", async () => {
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={vi.fn<Finish>()} onExit={() => {}} />);
+  const words = await backupWords();
+  confirmBackup();
+  const first = await bankWords();
+  fireEvent.click(activeBack());
+  expect(await backupWords()).toEqual(words);
+
+  prepare.failure = new Error("The SDK could not load.");
+  confirmBackup();
+  expect((await screen.findByRole("alert")).textContent).toBe("The SDK could not load.");
+  expect(screen.getByRole("heading", { level: 2, name: "Save your recovery phrase" })).toBeTruthy();
+  expect(screen.queryByRole("group", { name: "Word bank" })).toBeNull();
+
+  prepare.failure = null;
+  confirmBackup();
+  const second = await bankWords();
+  expect(second).not.toEqual(first);
+  expect(placedButtons()).toHaveLength(0);
+  expect(screen.queryByRole("alert")).toBeNull();
 });
