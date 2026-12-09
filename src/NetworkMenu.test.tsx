@@ -25,7 +25,7 @@ test("the Devnet preset is stored as a custom network and still reads Devnet bef
   expect(networkLabel({ kind: "custom", relay: "https://node.example.org:7669/api" })).toBe("Custom network");
 });
 
-test("the heading's network menu marks the connected network, shows mainnet and testnet as unavailable and offers Custom", () => {
+test("the heading's network menu marks the connected network, shows mainnet as unavailable, testnet as selectable and offers Custom", () => {
   const choose = vi.fn();
   render(<HeadingNetworkButton current={custom} name="devnet" onChoose={choose} />);
   const toggle = screen.getByRole("button", { name: "Devnet, choose network" });
@@ -35,7 +35,7 @@ test("the heading's network menu marks the connected network, shows mainnet and 
 
   expect(screen.getByRole("button", { name: /Devnet\s*Connected network/ }).getAttribute("aria-pressed")).toBe("true");
   expect(screen.getByRole<HTMLButtonElement>("button", { name: /Mainnet\s*Not live yet/ }).disabled).toBe(true);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: /Testnet\s*Not available yet/ }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /Testnet\s*Public test network/ }).disabled).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: /Custom/ }));
   expect(choose).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("group", { name: "Networks" })).toBeNull();

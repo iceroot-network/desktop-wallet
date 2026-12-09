@@ -9,11 +9,11 @@ afterEach(() => { cleanup(); vi.unstubAllEnvs(); });
 
 const field = (name: RegExp) => screen.getByLabelText<HTMLInputElement>(name);
 
-test("offers disabled Mainnet and Testnet, selectable Devnet and selected Custom", () => {
+test("offers disabled Mainnet, selectable Testnet and Devnet, and selected Custom", () => {
   render(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} post={replay().post} />);
   const choices = within(screen.getByRole("radiogroup", { name: "Select network" }));
   expect(choices.getByRole<HTMLButtonElement>("radio", { name: /Mainnet\s*Not live yet/ }).disabled).toBe(true);
-  expect(choices.getByRole<HTMLButtonElement>("radio", { name: /Testnet\s*Not available yet/ }).disabled).toBe(true);
+  expect(choices.getByRole<HTMLButtonElement>("radio", { name: /Testnet\s*Public test network/ }).disabled).toBe(false);
   expect(choices.getByRole<HTMLButtonElement>("radio", { name: /^Devnet/ }).disabled).toBe(false);
   expect(choices.getByRole("radio", { name: /Custom/ }).getAttribute("aria-checked")).toBe("true");
   expect(choices.queryByRole("radio", { name: /Legacy devnet/ })).toBeNull();
@@ -111,6 +111,22 @@ test("Devnet checks the preset DNS endpoints and reopens on the saved preset", a
   view.unmount();
   render(<NetworkPicker initial={preset} confirmLabel="Use" onConfirm={onConfirm} post={post} />);
   expect(screen.getByRole("radio", { name: /^Devnet/ }).getAttribute("aria-checked")).toBe("true");
+});
+
+test("Testnet is selectable and checks the preset DNS endpoints, which answer for chain 17668 only", async () => {
+  const wrong = replay();
+  const view = render(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} post={wrong.post} />);
+  fireEvent.click(screen.getByRole("radio", { name: /^Testnet/ }));
+  expect(screen.getByRole("radio", { name: /^Testnet/ }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.queryByLabelText(/^Node address/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
+  // The recorded node is the devnet (chain 27668): the pinned testnet preset refuses it.
+  expect((await screen.findByRole("alert")).textContent).toMatch(/chain 27668, not the pinned chain 17668|27668/);
+  expect(wrong.calls.find(call => call.route === "/network/configuration")?.base).toBe("https://api-testnet.iceroot.com/api");
+  view.unmount();
+  const preset = { kind: "testnet", relay: "https://api-testnet.iceroot.com/api", indexer: "https://api-testnet.iceroot.com/indexer/api" };
+  render(<NetworkPicker initial={preset} confirmLabel="Use" onConfirm={vi.fn()} post={wrong.post} />);
+  expect(screen.getByRole("radio", { name: /^Testnet/ }).getAttribute("aria-checked")).toBe("true");
 });
 
 test("a node that could not be read keeps the choice: Try again checks it again, and the two failures read differently", async () => {

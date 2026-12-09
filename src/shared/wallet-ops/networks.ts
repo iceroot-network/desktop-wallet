@@ -37,7 +37,7 @@ export type NetworkPreset = {
  * The preset networks, reached by DNS name and never by IP address.
  * - devnet is reached through its HTTPS front door: the relay at `/api` and the indexer at `/indexer/api`
  *   on one host (the front door strips `/indexer`).
- * - testnet has a pinned chain and prefix and the same layout; it is not live yet.
+ * - testnet has a pinned chain and prefix and the same layout; it is live (public testnet blocks start 11 Dec 2026).
  * - mainnet has the same layout and is not live.
  */
 export const PRESETS: Readonly<Record<'devnet' | 'testnet' | 'mainnet', NetworkPreset>> = {
@@ -55,7 +55,7 @@ export const PRESETS: Readonly<Record<'devnet' | 'testnet' | 'mainnet', NetworkP
     indexer: { path: '/indexer/api' },
     chainId: '17668',
     hrp: 'tice',
-    live: false,
+    live: true,
   },
   mainnet: {
     base: 'https://api-mainnet.iceroot.com',
