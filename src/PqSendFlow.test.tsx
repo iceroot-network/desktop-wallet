@@ -714,8 +714,11 @@ test("a send of another operation flow that got no answer shows on Send too", as
   expect(session.view.stage).toBe("review");
   await session.confirm([{ recipient: FIRST, amount: "1" }], "");
   expect(session.view.unknown).toBe(true);
+  const review = session.view.review;
+  const id = review?.kind === "transaction" ? review.preview.id : undefined;
+  expect(id).toMatch(/^[0-9a-f]{64}$/);
   await session.close();
-  expect(unresolvedSend(OWN)).toBe(session.view.review!.preview.id);
+  expect(unresolvedSend(OWN)).toBe(id);
   mount();
   expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
 });
