@@ -38,10 +38,40 @@ test("checkForUpdate returns available, current, or unavailable cleanly", async 
   expect(await checkForUpdate("0.1.1")).toEqual({ state: "current" });
 
   native.invoke.mockResolvedValueOnce(null);
-  expect(await checkForUpdate("0.1.1")).toEqual({ state: "current" });
+  expect(await checkForUpdate("0.1.1")).toEqual({ state: "unavailable" });
+
+  native.invoke.mockResolvedValueOnce("latest");
+  expect(await checkForUpdate("0.1.1")).toEqual({ state: "unavailable" });
 
   native.invoke.mockRejectedValueOnce(new Error("offline"));
   expect(await checkForUpdate("0.1.1")).toEqual({ state: "unavailable" });
+});
+
+test("isNewerVersion orders two-digit and three-digit patch numbers by number, not by text", () => {
+  expect(isNewerVersion("v0.1.10", "0.1.9")).toBe(true);
+  expect(isNewerVersion("v0.1.11", "0.1.10")).toBe(true);
+  expect(isNewerVersion("v0.2.0", "0.1.11")).toBe(true);
+  expect(isNewerVersion("v0.1.9", "0.1.10")).toBe(false);
+  expect(isNewerVersion("v0.1.10", "0.1.10")).toBe(false);
+  expect(isNewerVersion("v0.1.100", "0.1.99")).toBe(true);
+});
+
+test("checkForUpdate offers 0.1.10 and 0.1.11 after 0.1.9", async () => {
+  native.invoke.mockResolvedValueOnce("v0.1.10");
+  expect(await checkForUpdate("0.1.9")).toEqual({ state: "available", version: "0.1.10" });
+  native.invoke.mockResolvedValueOnce("v0.1.11");
+  expect(await checkForUpdate("0.1.10")).toEqual({ state: "available", version: "0.1.11" });
+  native.invoke.mockResolvedValueOnce("v0.1.11");
+  expect(await checkForUpdate("0.1.11")).toEqual({ state: "current" });
+});
+
+test("a rejected check (rate limit, missing release, server error, oversize answer) is never current", async () => {
+  for (const reason of ["Could not check for updates: status 403", "Could not check for updates: status 404", "Could not check for updates: status 503", "Could not read the release answer."]) {
+    native.invoke.mockRejectedValueOnce(reason);
+    const status = await checkForUpdate("0.1.9");
+    expect(status).toEqual({ state: "unavailable" });
+    expect(status.state).not.toBe("current");
+  }
 });
 
 test("openDownloadsPage delegates to open_public_page with downloads", async () => {

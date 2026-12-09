@@ -1656,7 +1656,7 @@ const LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/iceroot-network/desktop-wallet/releases/latest";
 const LATEST_RELEASE_USER_AGENT: &str = "iceroot-desktop-wallet/0.1.1";
 const LATEST_RELEASE_TIMEOUT_SECONDS: u64 = 5;
-const MAX_RELEASE_BODY_BYTES: usize = 32_768;
+const MAX_RELEASE_BODY_BYTES: usize = 262_144;
 
 #[derive(Deserialize)]
 struct LatestRelease {
@@ -1681,19 +1681,45 @@ fn is_valid_release_tag(tag: &str) -> bool {
         && parts.next().is_none()
 }
 
-fn parse_latest_release_tag(body: &[u8]) -> Option<String> {
-    let release: LatestRelease = serde_json::from_slice(body).ok()?;
+/// The stable release tag in a GitHub `releases/latest` answer. An answer that does not parse, a
+/// draft or prerelease, or a tag that is not major.minor.patch is an error, never "no update".
+fn parse_latest_release_tag(body: &[u8]) -> Result<String, String> {
+    let release: LatestRelease = serde_json::from_slice(body)
+        .map_err(|_| "Could not read the release answer.".to_string())?;
     if release.draft || release.prerelease {
-        return None;
+        return Err("Could not read the release answer.".to_string());
     }
-    let tag = release.tag_name?;
-    is_valid_release_tag(&tag).then_some(tag)
+    release
+        .tag_name
+        .filter(|tag| is_valid_release_tag(tag))
+        .ok_or_else(|| "Could not read the release answer.".to_string())
+}
+
+/// Adds `chunk` to `body`, keeping at most `MAX_RELEASE_BODY_BYTES + 1` bytes so an answer over the
+/// cap is seen as over it, never cut short and parsed. An answer over the cap is an error.
+fn push_release_chunk(body: &mut Vec<u8>, chunk: &[u8]) -> Result<(), String> {
+    let room = (MAX_RELEASE_BODY_BYTES + 1).saturating_sub(body.len());
+    body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    if body.len() > MAX_RELEASE_BODY_BYTES {
+        return Err("Could not read the release answer.".to_string());
+    }
+    Ok(())
+}
+
+/// The release tag of a whole `releases/latest` answer: any status other than 200 (a rate limit,
+/// a missing release, a server error) is an error, and so is a body the parse refuses.
+fn release_tag_from_answer(status: u16, body: &[u8]) -> Result<String, String> {
+    if status != 200 {
+        return Err(format!("Could not check for updates: status {status}"));
+    }
+    parse_latest_release_tag(body)
 }
 
 /// Read-only check for the latest published desktop wallet release tag on GitHub.
-/// Uses a fixed HTTPS URL, no proxy, no redirects, a 5-second timeout, and a 32 KiB body cap.
+/// Uses a fixed HTTPS URL, no proxy, no redirects, a 5-second timeout, and a 256 KiB body cap.
+/// Only a valid stable tag is returned; every other answer is an error, shown as "could not check".
 #[tauri::command]
-async fn check_latest_release() -> Result<Option<String>, String> {
+async fn check_latest_release() -> Result<String, String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -1709,8 +1735,9 @@ async fn check_latest_release() -> Result<Option<String>, String> {
         .send()
         .await
         .map_err(|error| format!("Could not check for updates: {error}"))?;
-    if response.status().as_u16() != 200 {
-        return Ok(None);
+    let status = response.status().as_u16();
+    if status != 200 {
+        return release_tag_from_answer(status, &[]);
     }
     let mut body = Vec::new();
     while let Some(chunk) = response
@@ -1718,12 +1745,9 @@ async fn check_latest_release() -> Result<Option<String>, String> {
         .await
         .map_err(|error| format!("Could not read the release answer: {error}"))?
     {
-        if body.len() + chunk.len() > MAX_RELEASE_BODY_BYTES {
-            return Ok(None);
-        }
-        body.extend_from_slice(&chunk);
+        push_release_chunk(&mut body, &chunk)?;
     }
-    Ok(parse_latest_release_tag(&body))
+    release_tag_from_answer(status, &body)
 }
 
 /// The routes the picker may read from an address that is not saved yet, to show the holder the
@@ -6739,29 +6763,91 @@ mod tests {
     }
 
     #[test]
-    fn latest_release_tag_parsing_accepts_stable_semver_and_ignores_drafts_or_malformed() {
+    fn latest_release_tag_parsing_accepts_stable_semver_and_refuses_drafts_or_malformed() {
         assert_eq!(
             parse_latest_release_tag(br#"{"tag_name":"v0.1.2","draft":false,"prerelease":false}"#),
-            Some("v0.1.2".to_string())
+            Ok("v0.1.2".to_string())
         );
         assert_eq!(
             parse_latest_release_tag(br#"{"tag_name":"0.2.0"}"#),
-            Some("0.2.0".to_string())
+            Ok("0.2.0".to_string())
+        );
+        for tag in ["v0.1.10", "v0.1.11", "v0.1.100"] {
+            let body = format!(r#"{{"tag_name":"{tag}","draft":false,"prerelease":false}}"#);
+            assert_eq!(
+                parse_latest_release_tag(body.as_bytes()),
+                Ok(tag.to_string())
+            );
+        }
+        for refused in [
+            &br#"{"tag_name":"v0.2.0","draft":true,"prerelease":false}"#[..],
+            br#"{"tag_name":"v0.2.0","draft":false,"prerelease":true}"#,
+            br#"{"tag_name":"v0.2.0-rc.1"}"#,
+            br#"{"tag_name":"latest"}"#,
+            br#"{"draft":false}"#,
+            b"not json",
+            b"",
+        ] {
+            assert!(parse_latest_release_tag(refused).is_err());
+        }
+    }
+
+    /// A release answer of `size` bytes: a valid `releases/latest` body padded with a long field.
+    fn padded_release_answer(tag: &str, size: usize) -> Vec<u8> {
+        let head = format!(r#"{{"tag_name":"{tag}","draft":false,"prerelease":false,"body":""#);
+        let tail = "\"}";
+        let mut answer = head.into_bytes();
+        answer.resize(size - tail.len(), b'x');
+        answer.extend_from_slice(tail.as_bytes());
+        assert_eq!(answer.len(), size);
+        answer
+    }
+
+    /// Reads `answer` through `push_release_chunk` in `chunk_size` pieces, as the check does.
+    fn read_release_answer(answer: &[u8], chunk_size: usize) -> Result<String, String> {
+        let mut body = Vec::new();
+        for chunk in answer.chunks(chunk_size) {
+            push_release_chunk(&mut body, chunk)?;
+        }
+        assert!(body.len() <= MAX_RELEASE_BODY_BYTES);
+        release_tag_from_answer(200, &body)
+    }
+
+    #[test]
+    fn a_release_answer_under_the_cap_is_read_and_one_over_it_is_an_error() {
+        assert_eq!(MAX_RELEASE_BODY_BYTES, 262_144);
+        let padded = padded_release_answer("v0.1.10", 40_000);
+        assert_eq!(
+            read_release_answer(&padded, 1_024),
+            Ok("v0.1.10".to_string())
         );
         assert_eq!(
-            parse_latest_release_tag(br#"{"tag_name":"v0.2.0","draft":true,"prerelease":false}"#),
-            None
+            read_release_answer(&padded, padded.len()),
+            Ok("v0.1.10".to_string())
         );
+        let at_cap = padded_release_answer("v0.1.11", MAX_RELEASE_BODY_BYTES);
         assert_eq!(
-            parse_latest_release_tag(br#"{"tag_name":"v0.2.0","draft":false,"prerelease":true}"#),
-            None
+            read_release_answer(&at_cap, 4_096),
+            Ok("v0.1.11".to_string())
         );
+        let over = padded_release_answer("v0.1.11", MAX_RELEASE_BODY_BYTES + 1);
+        assert!(read_release_answer(&over, 4_096).is_err());
+        assert!(read_release_answer(&over, over.len()).is_err());
+        let mut body = Vec::new();
+        assert!(push_release_chunk(&mut body, &vec![b'x'; MAX_RELEASE_BODY_BYTES * 2]).is_err());
+        assert_eq!(body.len(), MAX_RELEASE_BODY_BYTES + 1);
+    }
+
+    #[test]
+    fn a_release_answer_other_than_200_is_an_error() {
+        let valid = br#"{"tag_name":"v0.1.10","draft":false,"prerelease":false}"#;
         assert_eq!(
-            parse_latest_release_tag(br#"{"tag_name":"v0.2.0-rc.1"}"#),
-            None
+            release_tag_from_answer(200, valid),
+            Ok("v0.1.10".to_string())
         );
-        assert_eq!(parse_latest_release_tag(br#"{"tag_name":"latest"}"#), None);
-        assert_eq!(parse_latest_release_tag(b"not json"), None);
+        for status in [403, 404, 429, 500, 502, 503, 204, 301] {
+            assert!(release_tag_from_answer(status, valid).is_err());
+        }
     }
 
     #[test]
