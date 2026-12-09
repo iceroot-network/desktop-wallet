@@ -23,12 +23,13 @@ export function isNewerVersion(latest: string, current: string): boolean {
   return a[2] > b[2];
 }
 
-/** Read-only check for a newer stable desktop wallet release. No-op outside Tauri. */
+/** Read-only check for a newer stable desktop wallet release. No-op outside Tauri. Only a valid release tag that is
+ * not newer is "current"; a failed or unreadable check is "unavailable", never "current". */
 export async function checkForUpdate(current: string = APP_VERSION): Promise<UpdateStatus> {
   if (!isTauri()) return { state: "unavailable" };
   try {
-    const tag = await invoke<string | null>("check_latest_release");
-    if (typeof tag !== "string") return { state: "current" };
+    const tag = await invoke<unknown>("check_latest_release");
+    if (typeof tag !== "string" || !parseSemver(tag)) return { state: "unavailable" };
     if (isNewerVersion(tag, current)) return { state: "available", version: tag.trim().replace(/^v/, "") };
     return { state: "current" };
   } catch {

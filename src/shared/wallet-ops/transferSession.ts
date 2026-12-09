@@ -74,6 +74,10 @@ const UNRESOLVED = new Map<string, string>();
 export const unresolvedSend = (address: string): string | undefined => UNRESOLVED.get(address);
 /** Forgets the unsettled sends (the app's own reset: a wallet is removed or the app starts over). */
 export const forgetUnresolved = (): void => UNRESOLVED.clear();
+/** Keeps that a send of `address` may have reached the node (a host's own send screen). */
+export const holdUnresolved = (address: string, id: string): void => { UNRESOLVED.set(address, id); };
+/** Forgets it: a send of `address` was admitted, or the chain shows that transaction. With `id`, only if it is still the one kept. */
+export const settleUnresolved = (address: string, id?: string): void => { if (id === undefined || UNRESOLVED.get(address) === id) UNRESOLVED.delete(address); };
 
 export const memoTooLong = (memo: string) => bytes(memo.trim()) > TRANSFER_LIMITS.maxMemoBytes;
 
