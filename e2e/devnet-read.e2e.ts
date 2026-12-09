@@ -8,13 +8,13 @@ import { installBridge } from "./mockBridge";
 
 const net = devnetFromEnv();
 
-test("the picker offers Mainnet (not live), Testnet (not available) and Custom", async ({ page }) => {
+test("the picker offers Mainnet (not live), Testnet (public test network) and Custom", async ({ page }) => {
   await serveNode(page, net);
   await startProfile(page);
   const choices = page.getByRole("radiogroup", { name: "Select network" });
   await expect(choices.getByRole("radio", { name: /^Mainnet/ })).toBeDisabled();
   await expect(choices.getByRole("radio", { name: /^Mainnet/ })).toContainText("Not live yet");
-  await expect(choices.getByRole("radio", { name: /^Testnet/ })).toBeDisabled();
+  await expect(choices.getByRole("radio", { name: /^Testnet/ })).toBeEnabled();
   await expect(choices.getByRole("radio", { name: /^Custom/ })).toBeEnabled();
 });
 

@@ -113,13 +113,18 @@ test("the devnet preset is the HTTPS front door and carries no unencrypted warni
   expect(connectionNotes(devnet!, "devnet").map(note => note.text)).toEqual(["Development network. Its tokens have no value."]);
 });
 
-test("testnet and mainnet use the same layout under their own hosts and wait until they are live", () => {
+test("testnet and mainnet use the same layout under their own hosts; testnet is live and mainnet waits", () => {
   expect(presetAddress(PRESETS.testnet.base, PRESETS.testnet.relay)).toBe("https://api-testnet.iceroot.com/api");
   expect(presetAddress(PRESETS.testnet.base, PRESETS.testnet.indexer)).toBe("https://api-testnet.iceroot.com/indexer/api");
   expect(presetAddress(PRESETS.mainnet.base, PRESETS.mainnet.relay)).toBe("https://api-mainnet.iceroot.com/api");
   expect(presetAddress(PRESETS.mainnet.base, PRESETS.mainnet.indexer)).toBe("https://api-mainnet.iceroot.com/indexer/api");
-  expect(presetEntry(PRESETS.testnet)).toBeNull();
+  expect(PRESETS.testnet.live).toBe(true);
+  expect(presetEntry(PRESETS.testnet)).toEqual({
+    relay: "https://api-testnet.iceroot.com/api",
+    indexer: "https://api-testnet.iceroot.com/indexer/api",
+    pin: { chainId: "17668", hrp: "tice" },
+  });
   expect(presetEntry(PRESETS.mainnet)).toBeNull();
-  expect(PRESET_ENDPOINTS.testnet).toBeNull();
+  expect(PRESET_ENDPOINTS.testnet).toEqual(presetEntry(PRESETS.testnet));
   expect(PRESET_ENDPOINTS.mainnet).toBeNull();
 });
