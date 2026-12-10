@@ -198,6 +198,8 @@ mod files {
         folder: PathBuf,
         files: [PlannedFile; 2],
         passphrase: Passphrase,
+        /// The files were written by an earlier call: they are checked again, never rewritten.
+        already_saved: bool,
     }
 
     struct PlannedFile {
@@ -369,6 +371,7 @@ mod files {
                 folder: self.folder.clone(),
                 files: [planned(&self.consensus), planned(&self.node)],
                 passphrase: self.passphrase.clone(),
+                already_saved: self.saved,
             }
         }
     }
@@ -488,8 +491,15 @@ mod files {
         Ok(())
     }
 
-    /// Writes both files and checks both; on any failure removes the files this call wrote.
+    /// Writes both files and checks both; on any failure removes the files this call wrote. For a
+    /// pair whose files an earlier call wrote, the files are only read and checked again.
     pub(crate) fn save(plan: SavePlan) -> Result<SavedInfo> {
+        if plan.already_saved {
+            for file in &plan.files {
+                check_file(&file.path, file, &plan.passphrase)?;
+            }
+            return Ok(saved_info(&plan));
+        }
         ensure_folder(&plan.folder)?;
         // The first refusal: a file that is already there, before anything is written.
         for file in &plan.files {
@@ -520,13 +530,17 @@ mod files {
             }
             return Err(error);
         }
+        Ok(saved_info(&plan))
+    }
+
+    fn saved_info(plan: &SavePlan) -> SavedInfo {
         let [consensus, node] = &plan.files;
-        Ok(SavedInfo {
+        SavedInfo {
             folder: plan.folder.to_string_lossy().into_owned(),
             consensus_file: consensus.path.to_string_lossy().into_owned(),
             node_file: node.path.to_string_lossy().into_owned(),
             consensus_key_id: to_hex(&consensus.key_id),
             node_key_id: to_hex(&node.key_id),
-        })
+        }
     }
 }

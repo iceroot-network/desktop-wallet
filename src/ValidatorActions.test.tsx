@@ -1,0 +1,200 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import { ValidatorActions, type ValidatorActionsProps } from "./ValidatorActions";
+import { ValidatorSession } from "./validatorSession";
+import { CONSENSUS_ID, FILES, FUNDED_ADDRESS, NODE_ID, NODE_ID_KEY, ROOT, notSent, pin, validatorPlatform } from "./test/validatorPlatform";
+
+afterEach(cleanup);
+
+const none = { name: null, vote: [], validator: false, nonce: 0n };
+
+function screenFor(options: { identity?: object; platform?: Parameters<typeof validatorPlatform>[0]; props?: Partial<ValidatorActionsProps>; balance?: bigint } = {}) {
+  const made = validatorPlatform(options.platform);
+  const balance = options.balance ?? 1_000n * ROOT;
+  const operations = {
+    isUnlocked: () => true, unlock: vi.fn(), requireIdentity: vi.fn(), burnMinimum: () => null, assetBalances: vi.fn(), votingOptions: vi.fn(),
+    session: vi.fn(), balance: async () => balance,
+    identity: vi.fn(async () => ({ ...none, ...options.identity })),
+    validatorSession: (onSent: () => void) => new ValidatorSession({
+      platform: made.platform, profileId: "profile", wallet: { address: FUNDED_ADDRESS }, keyHandle: () => 2, pin,
+      balance: async () => balance, reader: null, onSent,
+    }),
+  } as unknown as ValidatorActionsProps["operations"];
+  const props: ValidatorActionsProps = {
+    operations, walletName: "Main", address: FUNDED_ADDRESS, network: "testnet", canSign: true, status: undefined, takenNames: new Set(["maple"]),
+    balance, onVote: vi.fn(), onActivity: vi.fn(), onChanged: vi.fn(), ...options.props,
+  };
+  render(<ValidatorActions {...props} />);
+  return { ...made, props };
+}
+
+const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(new RegExp(`^${label}`)), { target: { value } });
+const registerButton = () => screen.findByRole<HTMLButtonElement>("button", { name: "Register as a validator" });
+
+async function startRegistration(name = "alder") {
+  fireEvent.click(await registerButton());
+  fill("Validator name", name);
+  fill("Key file passphrase", "correct horse battery");
+  fill("Repeat the passphrase", "correct horse battery");
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+}
+
+// ---- refusals before anything is made --------------------------------------------------------------------
+
+test("a tracked wallet cannot register and is told why", async () => {
+  screenFor({ props: { canSign: false } });
+  expect((await registerButton()).disabled).toBe(true);
+  expect(screen.getByText(/tracked only/).getAttribute("data-refusal")).toBe("watch-only");
+});
+
+test("an account that is already a validator is told so and cannot register again", async () => {
+  screenFor({ identity: { name: "alder", validator: true }, status: undefined } as never);
+  await screen.findByRole("button", { name: "Resign as a validator for now" });
+  expect(screen.queryByRole("button", { name: "Register as a validator" })).toBeNull();
+});
+
+test("an account with too little ROOT cannot register and is told the amounts", async () => {
+  screenFor({ balance: 100n * ROOT });
+  expect((await registerButton()).disabled).toBe(true);
+  expect(screen.getByText(/costs 250 ROOT plus the network fee, and this account holds 100 ROOT/).getAttribute("data-refusal")).toBe("balance");
+});
+
+test("an active vote blocks registration and offers to withdraw it first", async () => {
+  const { props } = screenFor({ identity: { vote: [{ validator: "maple", basisPoints: 10_000 }] } });
+  expect((await registerButton()).disabled).toBe(true);
+  expect(screen.getByText(/active vote/).getAttribute("data-refusal")).toBe("active-vote");
+  fireEvent.click(screen.getByRole("button", { name: "Withdraw the vote first" }));
+  expect(props.onVote).toHaveBeenCalledOnce();
+});
+
+// ---- the details form ------------------------------------------------------------------------------------
+
+test("an invalid or taken name and a bad passphrase each keep the review closed", async () => {
+  screenFor();
+  fireEvent.click(await registerButton());
+  const review = () => screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+  expect(review().disabled).toBe(true);
+  fill("Validator name", "Maple");
+  expect(screen.getByRole("alert").textContent).toMatch(/lowercase letters/);
+  fill("Validator name", "maple");
+  expect(screen.getByRole("alert").textContent).toMatch(/already has this name/);
+  fill("Validator name", "alder");
+  fill("Key file passphrase", "short");
+  expect(screen.getByRole("alert").textContent).toMatch(/at least 8 bytes/);
+  fill("Key file passphrase", "correct horse battery");
+  fill("Repeat the passphrase", "correct horse batterX");
+  expect(screen.getByRole("alert").textContent).toMatch(/not the same/);
+  expect(review().disabled).toBe(true);
+  fill("Repeat the passphrase", "correct horse battery");
+  expect(review().disabled).toBe(false);
+});
+
+test("an account that holds a name does not ask for one", async () => {
+  screenFor({ identity: { name: "alder" } });
+  fireEvent.click(await registerButton());
+  expect(screen.queryByLabelText(/^Validator name/)).toBeNull();
+  expect(screen.getByText("alder")).toBeTruthy();
+});
+
+// ---- the review ------------------------------------------------------------------------------------------
+
+test("the review shows the name, both key ids, the fee with the surcharge and the balance after, and has signed nothing", async () => {
+  const { log } = screenFor();
+  await startRegistration();
+  const review = within(await screen.findByLabelText("What you sign"));
+  expect(review.getByText("Validator name").nextElementSibling?.textContent).toBe("alder");
+  expect(review.getByText("Consensus key id").nextElementSibling?.textContent).toContain(CONSENSUS_ID);
+  expect(review.getByText("Node key id").nextElementSibling?.textContent).toContain(NODE_ID_KEY);
+  expect(review.getByText("Node id").nextElementSibling?.textContent).toContain(NODE_ID);
+  expect(review.getByText("Registration surcharge").nextElementSibling?.textContent).toContain("250 ROOT");
+  expect(review.getByText("Fee").nextElementSibling?.textContent).toContain("250.00003125 ROOT");
+  expect(review.getByText("Balance after").nextElementSibling?.textContent).toBe("749.99996875 ROOT");
+  expect(review.getByText("Key files").nextElementSibling?.textContent).toContain("alder-consensus.key");
+  expect(log).not.toContain("id_validator_keys_save");
+  expect(log).not.toContain("id_draft_sign");
+  // The typed passphrase is not kept in the form once the keys are made.
+  fireEvent.click(screen.getByRole("button", { name: "Edit details" }));
+  await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>(/^Key file passphrase/).value).toBe(""));
+});
+
+test("confirming saves the files first, then signs, then sends, and shows where the files are and what to run", async () => {
+  const { log } = screenFor();
+  await startRegistration();
+  fireEvent.click(await screen.findByRole("button", { name: "Save the key files, sign and send" }));
+  await screen.findByText(/Your key files/);
+  expect(log.indexOf("id_validator_keys_save")).toBeLessThan(log.indexOf("id_draft_sign"));
+  expect(log.indexOf("id_draft_sign")).toBeLessThan(log.indexOf("id_signed_submit"));
+  expect(screen.getAllByText(FILES.consensusFile).length).toBeGreaterThan(0);
+  expect(document.querySelector(".validator-next-steps")?.textContent).toContain("heartwood config forger --network testnet");
+  expect(document.querySelector(".validator-next-steps")?.textContent).toContain("heartwood config node-key --network testnet --keystore alder-node.key");
+});
+
+test("files that cannot be saved or checked stop the registration, say so, and send nothing", async () => {
+  const { log } = screenFor({ platform: { overrides: { id_validator_keys_save: () => { throw Object.assign(new Error("A key file of this name is already there; nothing was overwritten."), { code: "KeyFileExists" }); } } } });
+  await startRegistration();
+  fireEvent.click(await screen.findByRole("button", { name: "Save the key files, sign and send" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/nothing was overwritten.*Nothing was signed or sent/);
+  expect(log).not.toContain("id_draft_sign");
+  expect(log).not.toContain("id_signed_submit");
+});
+
+test("the node's refusal for an active vote at the send offers to withdraw the vote", async () => {
+  const { props } = screenFor({ platform: { overrides: { id_signed_submit: () => { throw notSent("has_active_vote"); } } } });
+  await startRegistration();
+  fireEvent.click(await screen.findByRole("button", { name: "Save the key files, sign and send" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/active vote/);
+  fireEvent.click(screen.getByRole("button", { name: "Withdraw the vote" }));
+  expect(props.onVote).toHaveBeenCalledOnce();
+});
+
+test("the node's refusal of a taken name is worded", async () => {
+  screenFor({ platform: { overrides: { id_signed_submit: () => { throw notSent("name_taken"); } } } });
+  await startRegistration();
+  fireEvent.click(await screen.findByRole("button", { name: "Save the key files, sign and send" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/already taken.*Nothing was sent/);
+});
+
+// ---- resign and revoke -----------------------------------------------------------------------------------
+
+const asValidator = { name: "alder", validator: true };
+
+test.each([
+  ["active", "Resign as a validator for now", "temporary", /106 blocks/],
+  ["active", "Resign as a validator for good", "permanent", /cannot be undone/],
+  ["resigned-temporary", "Revoke the resignation", "revoke", /active again/],
+] as const)("%s validator: %s shows a review and signs only after confirming", async (status, label, kind, note) => {
+  const { log, command } = screenFor({ identity: asValidator, props: { status } });
+  fireEvent.click(await screen.findByRole("button", { name: label }));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const review = within(await screen.findByLabelText("What you sign"));
+  expect(review.getByText("What happens").nextElementSibling?.textContent).toMatch(note);
+  expect(review.getByText("Fee").nextElementSibling?.textContent).toBe("0 ROOT");
+  expect(review.getByText("Balance after").nextElementSibling?.textContent).toBe("1000 ROOT");
+  expect(log).not.toContain("id_draft_sign");
+  expect(command).toHaveBeenCalledWith("id_draft_validator_resign", { link: 3, key: 2, kind });
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  await screen.findByRole("button", { name: "Done" });
+  expect(log).toContain("id_signed_submit");
+  expect(log).not.toContain("id_validator_keys_new");
+});
+
+test("a validator that resigned for good has nothing to resign or revoke", async () => {
+  screenFor({ identity: asValidator, props: { status: "resigned-permanent" } });
+  await screen.findByText(/resigned for good/);
+  expect(screen.queryByRole("button", { name: /Resign as a validator|Revoke the resignation/ })).toBeNull();
+});
+
+test("a tracked validator account shows no resign or revoke buttons", async () => {
+  screenFor({ identity: asValidator, props: { status: "active", canSign: false } });
+  await screen.findByText(/tracked only/);
+  expect(screen.queryByRole("button", { name: /Resign as a validator|Revoke the resignation/ })).toBeNull();
+});
+
+test("the node's refusal of an early revoke is worded", async () => {
+  screenFor({ identity: asValidator, props: { status: "resigned-temporary" }, platform: { overrides: { id_signed_submit: () => { throw notSent("revoke_too_early"); } } } });
+  fireEvent.click(await screen.findByRole("button", { name: "Revoke the resignation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/106 blocks.*Nothing was sent/);
+});

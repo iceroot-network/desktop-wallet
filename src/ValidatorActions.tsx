@@ -1,0 +1,261 @@
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { Copy } from "lucide-react";
+import { afterPaint } from "./afterPaint";
+import { Flow } from "./Flow";
+import { subscribeLocks } from "./keys";
+import { useOnLock } from "./onLock";
+import { pqErrorText } from "./pqKeys";
+import { useOperationRead } from "./useOperationRead";
+import { nextSteps, passphraseProblem, registrationBlocker, validatorNameProblem, type ResignKind } from "./validatorOps";
+import { ValidatorSession, type ValidatorReview } from "./validatorSession";
+import { stateText } from "./shared/wallet-ops/pqSend";
+import { MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
+import { safeText } from "./walletData";
+import type { ValidatorStatus } from "./chainTypes";
+import type { ValidatorWalletOperations } from "./walletOperations";
+import "./wallet-flows.css";
+import "./wallet-operations.css";
+
+export type ValidatorActionsProps = {
+  operations: ValidatorWalletOperations;
+  walletName: string;
+  address: string;
+  network: string;
+  canSign: boolean;
+  /** The status of this account's validator as the network's list shows it, if it is listed. */
+  status: ValidatorStatus | undefined;
+  /** The names of the validators the wallet has listed. */
+  takenNames: ReadonlySet<string>;
+  balance: bigint | null;
+  height?: bigint;
+  onVote: () => void;
+  onActivity: () => void;
+  onChanged: () => void;
+};
+
+type Action = "register" | ResignKind;
+
+const TITLES: Readonly<Record<Action, string>> = {
+  register: "Register as a validator",
+  temporary: "Resign as a validator for now",
+  permanent: "Resign as a validator for good",
+  revoke: "Revoke the resignation",
+};
+const STEPS = [{ id: "details", title: "Details" }, { id: "review", title: "Review" }, { id: "sent", title: "Result" }];
+const LOCKED_NOTICE = "The wallet is locked. Review again to continue.";
+
+/** The validator page's actions for the selected wallet: register, resign, revoke. Nothing is signed from this panel itself. */
+export function ValidatorActions(props: ValidatorActionsProps) {
+  const [action, setAction] = useState<Action | null>(null);
+  const { value, error, retry } = useOperationRead(props.operations.identity, "Could not read the wallet's validator state.", props.height);
+  const close = () => { setAction(null); retry(); props.onChanged(); };
+  if (action) return <ValidatorFlow {...props} action={action} heldName={value?.name ?? null} onExit={close} />;
+  const body = () => {
+    if (error) return <><p role="alert">{error}</p><button className="button button-secondary" onClick={retry}>Try again</button></>;
+    if (!value) return <p role="status">Reading from the network…</p>;
+    if (!value.validator) {
+      const blocker = registrationBlocker({ canSign: props.canSign, heldName: value.name, everValidator: value.validator, takenNames: props.takenNames, hasVote: value.vote.length > 0, balance: props.balance });
+      return <>
+        <p className="flow-note">A validator signs blocks for the network. Registering makes two new keys on this computer, saves them in two encrypted key files for your node, and costs 250 ROOT plus the network fee.</p>
+        {blocker && <p className="flow-note" role="status" data-refusal={blocker.code}>{blocker.text}</p>}
+        <div className="flow-actions">
+          {blocker?.code === "active-vote" && <button className="button button-secondary" onClick={props.onVote}>Withdraw the vote first</button>}
+          <button className="button button-primary" disabled={blocker !== null} onClick={() => setAction("register")}>{TITLES.register}</button>
+        </div>
+      </>;
+    }
+    if (!props.canSign) return <p className="flow-note" role="status" data-refusal="watch-only">This wallet is tracked only: its key is not on this computer, so it cannot sign.</p>;
+    const status = props.status;
+    return <>
+      <p className="flow-note">Resigning stops this validator from producing blocks. Each action shows what you sign before anything is sent.</p>
+      <div className="flow-actions">
+        {(status === "active" || status === "standby" || status === undefined) && <>
+          <button className="button button-secondary" onClick={() => setAction("temporary")}>{TITLES.temporary}</button>
+          <button className="button button-secondary" onClick={() => setAction("permanent")}>{TITLES.permanent}</button>
+        </>}
+        {(status === "resigned-temporary" || status === undefined) && <button className="button button-primary" onClick={() => setAction("revoke")}>{TITLES.revoke}</button>}
+      </div>
+      {status === "resigned-permanent" && <p className="flow-note" role="status">This validator resigned for good. Nothing more can be done with it.</p>}
+    </>;
+  };
+  return <section className="panel validator-actions">
+    <div className="panel-head"><h2>Validator actions</h2><span>{props.walletName}</span></div>
+    <div className="panel-body operation-panel">{body()}</div>
+  </section>;
+}
+
+function ValidatorFlow(props: ValidatorActionsProps & { action: Action; heldName: string | null; onExit: () => void }) {
+  const { operations, onChanged } = props;
+  const changed = useRef(onChanged);
+  changed.current = onChanged;
+  const nextId = useRef(0);
+  const [active, setActive] = useState<{ id: number; session: ValidatorSession; signal: AbortSignal } | null>(null);
+  const [locked, setLocked] = useState(false);
+  useLayoutEffect(() => {
+    const open = () => {
+      const id = ++nextId.current;
+      const session = operations.validatorSession(() => changed.current());
+      const controller = new AbortController();
+      setActive({ id, session, signal: controller.signal });
+      return { id, session, controller };
+    };
+    let current = open();
+    const lock = () => {
+      const view = current.session.view;
+      if (current.controller.signal.aborted || view.stage === "sent") return;
+      if (view.stage === "review" && view.busy) return;
+      current.controller.abort();
+      void current.session.close();
+      current = open();
+      setLocked(true);
+    };
+    const unsubscribe = subscribeLocks(lock);
+    return () => { unsubscribe(); current.controller.abort(); void current.session.close(); setActive(null); };
+  }, [operations]);
+  return active && <ValidatorPane key={active.id} {...props} {...active} locked={locked} />;
+}
+
+function ValidatorPane({ operations, walletName, address, network, action, heldName, onExit, onActivity, onVote, takenNames, session, signal, locked }: ValidatorActionsProps & {
+  action: Action; heldName: string | null; onExit: () => void; session: ValidatorSession; signal: AbortSignal; locked: boolean;
+}) {
+  const view = useSyncExternalStore(session.subscribe, () => session.view);
+  const [name, setName] = useState("");
+  const [passphrase, setPassphrase] = useState("");
+  const [again, setAgain] = useState("");
+  const [opening, setOpening] = useState(false);
+  const [message, setMessage] = useState("");
+  const [copied, setCopied] = useState("");
+  const starting = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const busy = view.busy || opening;
+  const stage = STEPS.findIndex(step => step.id === view.stage);
+  const askNow = useOnLock(stage === 2 || view.kept || (stage === 1 && view.busy) ? "keep" : "stay");
+  const registering = action === "register";
+  const typed = heldName === null ? name.trim() : heldName;
+  const nameBad = registering && heldName === null ? validatorNameProblem(name, takenNames) : null;
+  const filesKept = view.files !== null;
+  const passBad = registering && !filesKept ? passphraseProblem(passphrase) : null;
+  const mismatch = registering && !filesKept && again !== "" && again !== passphrase ? "The two passphrases are not the same." : null;
+  const ready = !registering || (typed !== "" && nameBad === null && (filesKept || (passBad === null && passphrase === again)));
+  const formKey = registering ? JSON.stringify([typed, heldName === null ? typed : null]) : action;
+  const returnToDetails = () => { setMessage(""); void session.editDetails(); };
+
+  async function prepare(event: FormEvent) {
+    event.preventDefault();
+    if (starting.current || busy || !ready) return;
+    starting.current = true;
+    setMessage("");
+    try {
+      operations.requireIdentity();
+      if (!operations.isUnlocked()) {
+        setOpening(true);
+        await afterPaint();
+        if (signal.aborted) return;
+        await operations.unlock(() => !signal.aborted);
+      }
+      if (signal.aborted) return;
+      if (registering) await session.prepareRegistration({ name: heldName === null ? typed : null, heldName, passphrase, again });
+      else await session.prepareResignation(action);
+    } catch (error) {
+      if (!signal.aborted && mounted.current) setMessage(pqErrorText(error, "The wallet could not prepare this operation."));
+    } finally {
+      // The typed passphrases are not kept past the call that used them: the plugin holds the keys.
+      setPassphrase("");
+      setAgain("");
+      starting.current = false;
+      if (mounted.current) setOpening(false);
+    }
+  }
+
+  function confirm() {
+    setMessage("");
+    try {
+      operations.requireIdentity();
+      askNow("keep");
+      if (view.kept) void session.resend();
+      else void session.confirm(formKey);
+    } catch (error) {
+      askNow("stay");
+      setMessage(pqErrorText(error, "The network could not be confirmed."));
+    }
+  }
+
+  async function copyValue(value: string, note: string) {
+    try { await navigator.clipboard.writeText(value); setCopied(note); }
+    catch { setCopied("Copying is not available."); }
+  }
+
+  const steps = view.files ? nextSteps(view.files, address, network) : null;
+  return <Flow title={TITLES[action]} steps={STEPS} current={stage} outcome={stage === 2 ? "success" : undefined}
+    onExit={busy ? undefined : onExit} exitLabel={stage === 2 ? "Close" : "Cancel"}
+    onStep={stage === 1 && !busy && !view.kept ? returnToDetails : undefined}>
+    {stage === 0 && <form onSubmit={prepare}>
+      <fieldset className="flow-form transaction-fields" disabled={busy}>
+        <p className="flow-intro">From {walletName}</p>
+        {registering ? <>
+          <p className="flow-note">The wallet makes a consensus key and a node key from this computer's random source, and saves each in its own encrypted key file in <code>~/iceroot-validator-keys</code>. The files open only with the passphrase below. Keep them and the passphrase private: anyone who has both can act as your validator. Copy the consensus file to your forger host and the node file to your relay host.</p>
+          {heldName === null
+            ? <label className="field"><span>Validator name</span><input value={name} onChange={event => setName(event.target.value)} maxLength={20} autoComplete="off" spellCheck={false} aria-invalid={nameBad !== null || undefined} /><small>Use 1 to 20 lowercase letters. The name is registered to this account.</small></label>
+            : <p className="flow-note">This account already holds the name <strong>{safeText(heldName)}</strong>, which the validator will use.</p>}
+          {nameBad && <p className="flow-error" role="alert">{nameBad}</p>}
+          {filesKept
+            ? <p className="flow-note" role="status">Your key files are already saved. Review again to send the registration with them.</p>
+            : <>
+              <label className="field"><span>Key file passphrase</span><input type="password" value={passphrase} onChange={event => setPassphrase(event.target.value)} autoComplete="new-password" aria-invalid={(passphrase !== "" && passBad !== null) || undefined} /><small>At least 8 bytes. It is asked again when the node opens a file. It is not stored.</small></label>
+              <label className="field"><span>Repeat the passphrase</span><input type="password" value={again} onChange={event => setAgain(event.target.value)} autoComplete="new-password" /></label>
+              {passphrase !== "" && passBad && <p className="flow-error" role="alert">{passBad}</p>}
+              {mismatch && <p className="flow-error" role="alert">{mismatch}</p>}
+            </>}
+        </> : <p className="flow-note">{TITLES[action]}. The next screen shows exactly what you sign. Nothing is sent before you confirm.</p>}
+        {locked && !operations.isUnlocked() && <p className="flow-note" role="status">{LOCKED_NOTICE}</p>}
+        <button className="button button-primary" type="submit" disabled={!ready}>Review transaction</button>
+      </fieldset>
+    </form>}
+    {view.review && <fieldset className="flow-form transaction-fields" disabled={busy}>
+      <Review review={view.review} address={address} />
+      {view.kept
+        ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>Do not send</button><button className="button button-primary" onClick={confirm}>Send again</button></div>
+        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>Edit details</button><button className="button button-primary" onClick={confirm}>{registering ? "Save the key files, sign and send" : "Sign and send"}</button></div>}
+    </fieldset>}
+    {view.sent && <div className="flow-result">
+      <div role="status"><h3>{stateText(view.txState)}</h3><code>{view.sent.id}</code></div>
+      {steps && view.files && <div className="validator-next-steps">
+        <h4>Your key files</h4>
+        <p className="flow-note">Saved, opened again with your passphrase and checked before the registration was sent. Keep them private (mode 0600).</p>
+        <p><code>{view.files.consensusFile}</code><br /><code>{view.files.nodeFile}</code></p>
+        <h4>Next: the forger host</h4>
+        <pre>{steps.forger.join("\n")}</pre>
+        <h4>Next: the relay host</h4>
+        <pre>{steps.relay.join("\n")}</pre>
+        <p className="flow-note">Start the forger and the relay after the registration is in a block. The node asks for each file's passphrase when it starts.</p>
+      </div>}
+      <div className="flow-actions">
+        <button className="button button-secondary" onClick={() => void copyValue(view.sent?.id ?? "", "Transaction id copied")}><Copy size={16} /> Copy id</button>
+        <button className="button button-secondary" onClick={onActivity}>View activity</button>
+        <button className="button button-primary" onClick={onExit}>Done</button>
+      </div>
+    </div>}
+    {copied && <p role="status">{copied}</p>}
+    {busy && <p role="status">{view.status || "Opening the wallet…"}</p>}
+    {view.refusal === "has_active_vote" && <div className="flow-actions"><button className="button button-secondary" onClick={onVote}>Withdraw the vote</button></div>}
+    {(message || view.error) && <p className="flow-error" role="alert">{message || view.error}</p>}
+    {view.kept && view.unknown && <p className="flow-note" role="status">{MAY_HAVE_BEEN_RECEIVED}</p>}
+  </Flow>;
+}
+
+function Review({ review, address }: { review: ValidatorReview; address: string }) {
+  return <div className="transfer-review">
+    <p className="flow-intro">This is exactly what you sign:</p>
+    <dl className="flow-facts" aria-label="What you sign">
+      <div><dt>Operation</dt><dd>{review.operation === "register" ? "Register as a validator" : TITLES[review.operation]}</dd></div>
+      <div><dt>Transaction id</dt><dd><code>{review.preview.id}</code></dd></div>
+      <div><dt>From</dt><dd><code>{safeText(address)}</code></dd></div>
+      {review.rows.map(row => <div key={row.label}><dt>{row.label}</dt><dd>{row.value.split("\n").map(line => row.mono ? <code key={line}>{safeText(line)}<br /></code> : <span key={line}>{safeText(line)}</span>)}{row.note && <small>{row.note}</small>}</dd></div>)}
+      <div><dt>Fee</dt><dd>{review.fee} ROOT{review.operation === "register" && <small>Includes the 250 ROOT registration surcharge.</small>}</dd></div>
+      <div><dt>Balance after</dt><dd>{review.balanceAfter} ROOT</dd></div>
+      <div><dt>Nonce</dt><dd>{review.preview.nonce}</dd></div>
+      <div><dt>Network</dt><dd>{safeText(review.preview.network)} · chain {review.preview.chainId}</dd></div>
+    </dl>
+  </div>;
+}

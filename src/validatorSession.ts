@@ -1,0 +1,364 @@
+// One validator operation, from the form to where the transaction stands: the registration (two new keys, two key
+// files, one transaction) or a resignation or its revocation. Like `TransferSession` of the shared folder, this
+// holds the page's side of the rules and no secret: keys, drafts and signed transactions are handle numbers the
+// native plugin gave.
+//
+// The order that matters, for a registration:
+//   1. the plugin makes the two keys from the OS random source (the passphrase goes to it once);
+//   2. the plugin builds the registration with each key's proof, and the page checks what it previewed;
+//   3. only when the holder confirms: the plugin writes the two key files, reads them again, opens them with the
+//      passphrase and compares the public keys (`saveValidatorKeys`);
+//   4. only then the plugin signs (it refuses a registration whose files were not saved: `KeyFilesNotSaved`), and
+//      the page sends.
+// A review that is abandoned leaves nothing on disk. A registration is never sent before its files exist and open.
+
+import { PqError, pqErrorText } from "./shared/wallet-ops/errors";
+import {
+  formatBaseUnits, isSettled, openLink, closeLink, releaseDraft, releaseSigned, sendNeedsNewDraft, sendOutcomeUnknown,
+  sendWasAdmitted, signDraft, submitSigned, transactionState,
+} from "./shared/wallet-ops/pqSend";
+import type { PqLink, TransactionPreview, TrustedChain, TxState } from "./shared/wallet-ops/pqSend";
+import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
+import type { WalletPlatform } from "./shared/wallet-ops/platform";
+import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
+import {
+  draftRegistration, draftResignation, newValidatorKeys, refusalSentence, releaseValidatorKeys, saveValidatorKeys, validatorRefusal,
+  validatorNameProblem, REGISTRATION_SURCHARGE,
+} from "./validatorOps";
+import type { ResignKind, SavedKeyFiles, ValidatorKeys } from "./validatorOps";
+
+export type RegisterForm = { readonly name: string | null; readonly heldName: string | null; readonly passphrase: string; readonly again: string };
+
+export type ValidatorReviewRow = { readonly label: string; readonly value: string; readonly note?: string; readonly mono?: boolean };
+
+export type ValidatorReview = {
+  readonly operation: "register" | ResignKind;
+  readonly draft: number;
+  readonly preview: TransactionPreview;
+  readonly rows: readonly ValidatorReviewRow[];
+  /** ROOT leaving the account: the fee (it holds the registration surcharge), shown in ROOT. */
+  readonly fee: string;
+  /** The balance after the fee, in ROOT. */
+  readonly balanceAfter: string;
+};
+
+export type ValidatorView = {
+  readonly stage: "details" | "review" | "sent";
+  readonly review: ValidatorReview | null;
+  readonly sent: { readonly id: string; readonly address: string } | null;
+  /** After a registration: where its key files are (they were checked before the send). */
+  readonly files: SavedKeyFiles | null;
+  readonly txState: TxState;
+  readonly busy: boolean;
+  readonly status: string;
+  readonly error: string;
+  /** The node's stable refusal code, when the last try was refused for a reason the holder can act on. */
+  readonly refusal: string | null;
+  readonly kept: boolean;
+  readonly unknown: boolean;
+};
+
+export type ValidatorDeps = {
+  readonly platform: WalletPlatform;
+  readonly profileId: string;
+  readonly wallet: { readonly address: string };
+  readonly keyHandle: () => number | undefined;
+  readonly pin: TrustedChain | null;
+  /** The account's ROOT balance, read fresh from the node. */
+  readonly balance: () => Promise<bigint>;
+  readonly reader: Pick<HeartwoodReader, "history"> | null;
+  readonly onSent?: () => void;
+  readonly pollMs?: number;
+  readonly maxPolls?: number;
+};
+
+type Pending = { readonly form: string; readonly operation: "register" | ResignKind };
+
+const KIND_NAME: Readonly<Record<ResignKind, string>> = {
+  temporary: "Resign as a validator for now",
+  permanent: "Resign as a validator for good",
+  revoke: "Revoke the resignation",
+};
+const RESIGN_NOTE: Readonly<Record<ResignKind, string>> = {
+  temporary: "The validator stops producing blocks and stops earning. It can be revoked after the network's delay (106 blocks).",
+  permanent: "This cannot be undone. The validator never produces blocks again, and its name stays with this account.",
+  revoke: "The validator becomes active again, if the network's revoke delay has passed.",
+};
+
+export class ValidatorSession {
+  #deps: ValidatorDeps;
+  #view: ValidatorView = { stage: "details", review: null, sent: null, files: null, txState: { kind: "waiting" }, busy: false, status: "", error: "", refusal: null, kept: false, unknown: false };
+  #listeners = new Set<() => void>();
+  #link: PqLink | null = null;
+  #keys: ValidatorKeys | null = null;
+  #saved: SavedKeyFiles | null = null;
+  #signed: number | null = null;
+  #pending: Pending | null = null;
+  #working = false;
+  #closed = false;
+  #poll: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(deps: ValidatorDeps) { this.#deps = deps; }
+
+  get view(): ValidatorView { return this.#view; }
+  subscribe = (listener: () => void): (() => void) => { this.#listeners.add(listener); return () => { this.#listeners.delete(listener); }; };
+  #set(change: Partial<ValidatorView>): void {
+    this.#view = { ...this.#view, ...change };
+    for (const listener of [...this.#listeners]) listener();
+  }
+
+  /** Whether key files of this session are on disk and a registration may be reviewed again with them. */
+  get savedFiles(): SavedKeyFiles | null { return this.#saved; }
+
+  /** Closing drops every draft and signed transaction and the held keys, natively. Key files already written stay. */
+  async close(): Promise<void> {
+    this.#closed = true;
+    if (this.#poll !== null) clearTimeout(this.#poll);
+    this.#signed = null;
+    const keys = this.#keys;
+    this.#keys = null;
+    if (keys) await releaseValidatorKeys(this.#deps.platform, keys.keys);
+    if (this.#link) { const { link } = this.#link; this.#link = null; await closeLink(this.#deps.platform, link); }
+  }
+
+  async #step(run: () => Promise<void>): Promise<void> {
+    if (this.#working || this.#closed) return;
+    this.#working = true;
+    this.#set({ busy: true, error: "", refusal: null, status: "Working with the network…" });
+    try { await run(); } finally { this.#working = false; if (!this.#closed) this.#set({ busy: false, status: "" }); }
+  }
+
+  async #dropReview(current: ValidatorReview | null): Promise<void> {
+    this.#set({ review: null, kept: false, stage: "details" });
+    this.#pending = null;
+    if (current) await releaseDraft(this.#deps.platform, current.draft);
+  }
+
+  async #context() {
+    const { pin } = this.#deps;
+    if (pin === null) throw new Error("This network's chain is not confirmed yet. Confirm the network first.");
+    const key = this.#deps.keyHandle();
+    if (key === undefined) throw new PqError("KeyReleased", "The wallet is locked. Enter its password again.");
+    if (!this.#link) {
+      const opened = await openLink(this.#deps.platform, this.#deps.profileId);
+      if (this.#closed) { void closeLink(this.#deps.platform, opened.link); throw new Error("closed"); }
+      this.#link = opened;
+    }
+    return { pin, key, link: this.#link };
+  }
+
+  async #checked(draft: number, preview: TransactionPreview) {
+    if (!/^[a-f0-9]{64}$/.test(preview.id) || !/^[0-9]{1,39}$/.test(preview.nonce) || !/^[0-9]{1,39}$/.test(preview.fee)
+      || preview.fee !== preview.feeFloor || typeof preview.network !== "string") {
+      await releaseDraft(this.#deps.platform, draft);
+      throw new Error("The fee, nonce or transaction id could not be verified. Nothing was signed.");
+    }
+  }
+
+  /** Reads the balance fresh, then states what the fee leaves. A fee above the balance is refused here, before signing. */
+  async #money(draft: number, preview: TransactionPreview, operation: "register" | ResignKind) {
+    const balance = await this.#deps.balance();
+    const fee = BigInt(preview.fee);
+    if (operation === "register" && fee < REGISTRATION_SURCHARGE) {
+      await releaseDraft(this.#deps.platform, draft);
+      throw new Error("The fee of this registration is below its 250 ROOT surcharge, so it cannot be right. Nothing was signed.");
+    }
+    if (fee > balance) {
+      await releaseDraft(this.#deps.platform, draft);
+      const [need, have] = await Promise.all([formatBaseUnits(this.#deps.platform, fee.toString()), formatBaseUnits(this.#deps.platform, balance.toString())]);
+      throw new PqError("InsufficientRoot", `This needs ${need} ROOT for the fee, and the account holds ${have} ROOT. Nothing was sent.`);
+    }
+    const [shownFee, after] = await Promise.all([formatBaseUnits(this.#deps.platform, fee.toString()), formatBaseUnits(this.#deps.platform, (balance - fee).toString())]);
+    return { fee: shownFee, balanceAfter: after };
+  }
+
+  /** Makes (or reuses) the keys, builds the registration and shows its review. Nothing is written to disk yet. */
+  prepareRegistration(form: RegisterForm): Promise<void> {
+    return this.#step(async () => {
+      let draft: number | null = null;
+      try {
+        const name = form.heldName === null ? (form.name ?? "").trim() : null;
+        const label = form.heldName ?? name ?? "";
+        const problem = form.heldName === null ? validatorNameProblem(name ?? "", new Set()) : null;
+        if (problem) throw new Error(problem);
+        if (form.heldName === null && name === "") throw new Error("Enter the validator's name: 1 to 20 lowercase letters.");
+        const { pin, key, link } = await this.#context();
+        // Keys already written to disk by this session are reused: new ones would need new files.
+        if (!this.#keys) this.#keys = await newValidatorKeys(this.#deps.platform, form.passphrase, form.again, label);
+        const keys = this.#keys;
+        const made = await draftRegistration(this.#deps.platform, link, key, keys, name, this.#deps.wallet.address, pin);
+        draft = made.draft;
+        await this.#checked(made.draft, made.preview);
+        const money = await this.#money(made.draft, made.preview, "register");
+        draft = made.draft;
+        const files = this.#saved;
+        const rows: ValidatorReviewRow[] = [
+          { label: "Validator name", value: name ?? form.heldName ?? "" },
+          { label: "Consensus key id", value: keys.consensusKeyId, mono: true, note: "The forger host signs blocks with this key." },
+          { label: "Node key id", value: keys.nodeKeyId, mono: true, note: "The relay host proves itself to other nodes with this key." },
+          { label: "Node id", value: keys.nodeId, mono: true },
+          { label: "Registration surcharge", value: "250 ROOT", note: "Included in the fee below." },
+          { label: "Key files", value: files ? `${files.consensusFile}\n${files.nodeFile}` : `${keys.consensusFile}\n${keys.nodeFile}`, mono: true, note: files ? "Saved and checked." : "Written and checked when you confirm, before anything is signed." },
+        ];
+        if (this.#closed) return;
+        this.#pending = { form: JSON.stringify([label, name]), operation: "register" };
+        this.#set({ stage: "review", review: { operation: "register", draft: made.draft, preview: made.preview, rows, ...money } });
+        draft = null;
+      } catch (reason) {
+        if (!this.#closed) this.#set({ error: this.#words(reason, "The registration could not be prepared.") });
+        // Keys that were never saved are wiped with a failed preparation: the next try makes new ones.
+        if (this.#keys && !this.#saved && !this.#closed && this.#view.stage !== "review") {
+          const keys = this.#keys;
+          this.#keys = null;
+          await releaseValidatorKeys(this.#deps.platform, keys.keys);
+        }
+      } finally {
+        if (draft !== null) await releaseDraft(this.#deps.platform, draft);
+      }
+    });
+  }
+
+  /** Builds a resignation or the revocation of one and shows its review. */
+  prepareResignation(kind: ResignKind): Promise<void> {
+    return this.#step(async () => {
+      let draft: number | null = null;
+      try {
+        const { pin, key, link } = await this.#context();
+        const made = await draftResignation(this.#deps.platform, link, key, kind, this.#deps.wallet.address, pin);
+        draft = made.draft;
+        await this.#checked(made.draft, made.preview);
+        const money = await this.#money(made.draft, made.preview, kind);
+        const rows: ValidatorReviewRow[] = [{ label: "What happens", value: KIND_NAME[kind], note: RESIGN_NOTE[kind] }];
+        if (this.#closed) return;
+        this.#pending = { form: kind, operation: kind };
+        this.#set({ stage: "review", review: { operation: kind, draft: made.draft, preview: made.preview, rows, ...money } });
+        draft = null;
+      } catch (reason) {
+        if (!this.#closed) this.#set({ error: this.#words(reason, "The transaction could not be prepared.") });
+      } finally {
+        if (draft !== null) await releaseDraft(this.#deps.platform, draft);
+      }
+    });
+  }
+
+  #words(reason: unknown, fallback: string): string {
+    const code = validatorRefusal(reason);
+    if (code) { this.#set({ refusal: code }); return refusalSentence(code); }
+    return pqErrorText(reason, fallback);
+  }
+
+  /** Leaves the review for the details: the draft is dropped. Held keys not yet saved are wiped; saved ones stay for the next review. */
+  async editDetails(): Promise<void> {
+    await this.#dropReview(this.#view.review);
+    if (this.#keys && !this.#saved) {
+      const keys = this.#keys;
+      this.#keys = null;
+      await releaseValidatorKeys(this.#deps.platform, keys.keys);
+    }
+    this.#set({ error: "", refusal: null });
+  }
+
+  /** The holder confirmed `form` (the same the review was made for): files first, then the signature, then the send. */
+  confirm(form: string): Promise<void> {
+    return this.#step(async () => {
+      const review = this.#view.review;
+      if (!review || !this.#link || this.#view.kept) return;
+      if (!this.#pending || this.#pending.form !== form) {
+        await this.#dropReview(review);
+        this.#set({ error: "The details changed after the preview. Nothing was signed. Review again." });
+        return;
+      }
+      if (review.operation === "register") {
+        const keys = this.#keys;
+        if (!keys) { await this.#dropReview(review); this.#set({ error: "The keys are gone, so nothing was signed. Review again." }); return; }
+        if (!this.#saved) {
+          this.#set({ status: "Saving and checking the key files…" });
+          try { this.#saved = await saveValidatorKeys(this.#deps.platform, keys); this.#set({ files: this.#saved }); }
+          catch (reason) {
+            // Nothing is signed. The plugin removed what it wrote; the keys are wiped so the next try makes new ones.
+            await this.#dropReview(review);
+            this.#keys = null;
+            await releaseValidatorKeys(this.#deps.platform, keys.keys);
+            this.#set({ error: `${pqErrorText(reason, "The key files could not be saved.")} Nothing was signed or sent.` });
+            return;
+          }
+        }
+      }
+      let id: string;
+      try {
+        const made = await signDraft(this.#deps.platform, review.draft);
+        this.#signed = made.signed;
+        id = made.id;
+        if (id !== review.preview.id) throw new Error("The signed transaction is not the one that was shown, so it was not sent.");
+      } catch (reason) {
+        if (this.#signed !== null) { const held = this.#signed; this.#signed = null; await releaseSigned(this.#deps.platform, held); }
+        await this.#dropReview(review);
+        this.#set({ error: this.#words(reason, "The transaction could not be signed.") });
+        return;
+      }
+      await this.#send(id, review);
+    });
+  }
+
+  async #send(id: string, from: ValidatorReview): Promise<void> {
+    const handle = this.#signed;
+    if (handle === null || !this.#link) return;
+    this.#set({ status: "Sending to the network…" });
+    const done = () => {
+      this.#set({ review: null, kept: false, unknown: false, stage: "sent", sent: { id, address: this.#deps.wallet.address }, files: from.operation === "register" ? this.#saved : null, txState: { kind: "waiting" } });
+      this.#pending = null;
+      this.#deps.onSent?.();
+      this.#watch();
+    };
+    try {
+      await submitSigned(this.#deps.platform, handle);
+      this.#signed = null;
+      done();
+    } catch (reason) {
+      const refusal = validatorRefusal(reason);
+      if (sendWasAdmitted(reason)) {
+        this.#signed = null;
+        await releaseSigned(this.#deps.platform, handle);
+        done();
+      } else if (refusal || sendNeedsNewDraft(reason)) {
+        this.#signed = null;
+        await releaseSigned(this.#deps.platform, handle);
+        const maybe = this.#view.unknown || sendOutcomeUnknown(reason);
+        await this.#dropReview(null);
+        const sentence = refusal ? refusalSentence(refusal) : pqErrorText(reason, "The network did not take the transaction.");
+        this.#set({ unknown: maybe, refusal: refusal ?? null, error: keepUncertainty(sentence, maybe) });
+      } else {
+        const earlier = this.#view.unknown;
+        this.#set({ kept: true, unknown: earlier || sendOutcomeUnknown(reason), error: keepUncertainty(pqErrorText(reason, "The transaction could not be sent."), earlier) });
+      }
+    }
+  }
+
+  resend(): Promise<void> {
+    return this.#step(async () => { const review = this.#view.review; if (review) await this.#send(review.preview.id, review); });
+  }
+
+  async cancelSend(): Promise<void> {
+    if (this.#signed !== null) { const held = this.#signed; this.#signed = null; await releaseSigned(this.#deps.platform, held); }
+    const unknown = this.#view.unknown;
+    await this.#dropReview(this.#view.review);
+    this.#set({ error: unknown ? MAY_HAVE_BEEN_RECEIVED : "Nothing was sent." });
+  }
+
+  #watch(): void {
+    const sent = this.#view.sent;
+    const reader = this.#deps.reader;
+    if (!sent || !reader) return;
+    const pollMs = this.#deps.pollMs ?? 4_000;
+    const max = this.#deps.maxPolls ?? 150;
+    let polls = 0;
+    const tick = async () => {
+      if (this.#closed) return;
+      let state: TxState | null = null;
+      try { state = await transactionState(reader, sent.address, sent.id); if (!this.#closed) this.#set({ txState: state }); } catch { /* the next read tries again */ }
+      polls += 1;
+      if (!this.#closed && !(state && isSettled(state)) && polls < max) this.#poll = setTimeout(() => void tick(), pollMs);
+    };
+    void tick();
+  }
+}

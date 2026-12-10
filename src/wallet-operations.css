@@ -25,3 +25,10 @@
 .operation-recipient > button { justify-self: start; }
 .operation-withdraw-votes { max-height: 240px; overflow: auto; }
 .operation-asset-panels { display: grid; gap: 16px; }
+
+.validator-next-steps { width: 100%; text-align: left; display: grid; gap: 8px; margin: 18px 0; }
+.validator-next-steps h4 { margin: 10px 0 0; font-size: 13px; font-weight: 600; }
+.validator-next-steps p { margin: 0; overflow-wrap: anywhere; }
+.validator-next-steps pre { margin: 0; padding: 12px 14px; background: var(--surface-low); border-radius: 12px; font: 400 11px/1.7 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.flow-facts dd small { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.flow-facts dd code { display: block; }
