@@ -71,7 +71,11 @@ test("the node's error codes are words, and a node's own text is never one", () 
   expect(send("NotSent", { refusal: "fee_too_low" })).toMatch(/^The fee is below what the network asks now/);
   // The node's stable code for a fee under the floor (the plugin reports it as it is) has its sentence.
   expect(send("NotSent", { refusal: "fee_below_floor" })).toMatch(/^The fee is below what the network asks now/);
-  expect(send("NotSent", { refusal: "insufficient_balance" })).toBe("The account does not hold enough ROOT for this amount and the fee.");
+  // The same node code answers a short ROOT balance and a short asset balance, so the sentence names both.
+  expect(send("NotSent", { refusal: "insufficient_balance" })).toBe("The account does not hold enough for this amount and the fee. The amount is taken from the asset being sent and the fee from ROOT: check both balances.");
+  // A claim or an accept the node cannot place is not an outage, and a key the network knows has its own words.
+  expect(send("NotSent", { refusal: "view_unavailable" })).toMatch(/check that the lock or the offer is still open/);
+  expect(send("NotSent", { refusal: "key_in_use" })).toMatch(/already knows this key/);
   expect(send("NotSent", { refusal: "already_in_pool" })).toMatch(/does not need to be sent again/);
   expect(send("NotSent", { reason: "pool_full" })).toMatch(/waiting list is full/);
   expect(send("NotSent", { reason: "sender_pool_limit" })).toMatch(/as many transactions waiting as the network allows/);

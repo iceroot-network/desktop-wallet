@@ -39,14 +39,14 @@ iceroot-keystore = { path = "crates/iceroot-keystore" }
 iceroot-sdk-id = { path = "crates/iceroot-sdk-id" }
 
 # The node's own crates, mirrored into vendor/ by tools/mirror-node.sh (the commit is recorded in
-# vendor/heartwood/SOURCE): ML-DSA-65 keys, Bech32m addresses, the signing message and the finality
-# rules, exactly as the node builds them. Primitives hold the keys, addresses and signatures. No
-# feature is enabled here; tools/check-deps.sh keeps it that way. The node's consensus crates
-# (kernel, state, transactions, p2p) are never dependencies of the SDK. After the final cut these
-# lines change to a tag of the public repository.
+# vendor/heartwood/SOURCE): ML-DSA-65 keys, Bech32m addresses and the signing message, exactly as
+# the node builds them. Primitives hold the keys, addresses and signatures. Both crates are
+# Apache-2.0, like this SDK; the mirror script refuses any other crate. No feature is enabled here;
+# tools/check-deps.sh keeps it that way. The node's other crates (consensus, finality, state,
+# transactions, p2p) are never dependencies of the SDK. After the final cut these lines change to
+# a tag of the public repository.
 heartwood-crypto = { path = "vendor/heartwood/packages/crypto" }
 heartwood-primitives = { path = "vendor/heartwood/packages/primitives" }
-heartwood-finality = { path = "vendor/heartwood/packages/finality" }
 
 # Recovery phrases and wallet derivation: SHA-256 and SHA-512 (digest 0.11, as heartwood-crypto),
 # HMAC-SHA512, PBKDF2 and the NFKD normalisation BIP39 requires. The normaliser is ICU4X's, with its

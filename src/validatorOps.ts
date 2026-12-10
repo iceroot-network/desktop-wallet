@@ -147,7 +147,7 @@ export async function releaseValidatorKeys(platform: WalletPlatform, keys: numbe
 
 /** What a registration builds: the draft with the two keys' proofs, checked against what the form and the keys said. */
 export async function draftRegistration(platform: WalletPlatform, link: PqLink, key: number, keys: ValidatorKeys, name: string | null, sender: string, pin: TrustedChain) {
-  const { draft, preview } = await readDraft<TransactionPreview>(platform, "id_draft_validator_register", { link: link.link, key, keys: keys.keys, name });
+  const { draft, preview } = await readDraft<TransactionPreview>(platform, "id_draft_validator_register_files", { link: link.link, key, keys: keys.keys, name });
   const problem = previewChainProblem(preview, pin, link);
   const operation = preview.operation as RegisterOperation | null;
   const wrong = problem
@@ -165,10 +165,10 @@ export async function draftRegistration(platform: WalletPlatform, link: PqLink, 
 export async function draftResignation(platform: WalletPlatform, link: PqLink, key: number, kind: ResignKind, sender: string, pin: TrustedChain) {
   const { draft, preview } = await readDraft<TransactionPreview>(platform, "id_draft_validator_resign", { link: link.link, key, kind });
   const problem = previewChainProblem(preview, pin, link);
-  const operation = preview.operation as { readonly resign?: string } | null;
+  const operation = preview.operation as { readonly kind?: string } | null;
   const wrong = problem
     ?? (preview.kind !== "validator-resign" || preview.sender !== sender || preview.memo !== "" ? "The preview is not this account's validator resignation." : null)
-    ?? (operation?.resign !== kind ? "The preview does another resignation than the one asked for." : null);
+    ?? (operation?.kind !== kind ? "The preview does another resignation than the one asked for." : null);
   if (wrong) {
     try { await platform.command("id_draft_release", { draft }); } catch { /* a draft that is gone is released */ }
     throw new Error(`${wrong} Nothing was signed.`);

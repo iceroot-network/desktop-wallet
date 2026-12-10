@@ -24,6 +24,8 @@ export type OperationReview = {
   readonly rows: readonly ReviewRow[];
   readonly amount?: { readonly label: string; readonly value: string; readonly symbol: string };
   readonly rootDebit: bigint;
+  /** Rows to show once the transaction is sent (the id a new asset got, the ids of the locks it opened). */
+  readonly after?: readonly ReviewRow[];
 };
 
 const unsigned = /^(0|[1-9][0-9]{0,38})$/;

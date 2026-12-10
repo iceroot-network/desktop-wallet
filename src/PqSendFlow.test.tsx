@@ -148,8 +148,8 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); lockAll(); vi.unstubAllEnvs(); vi.useRealTimers(); });
 
-function mount(wallet: WalletReference = WALLET) {
-  return render(<PqSendFlow profileId="profile" selected={wallet} contacts={[]} privateMode={false} net={net} setting={SETTING} onChanged={onChanged} onExit={() => {}} />);
+function mount(wallet: WalletReference = WALLET, signer?: () => Promise<number | undefined>) {
+  return render(<PqSendFlow profileId="profile" selected={wallet} contacts={[]} privateMode={false} net={net} setting={SETTING} signer={signer} onChanged={onChanged} onExit={() => {}} />);
 }
 const fill = (recipient: string, amount: string) => {
   fireEvent.change(screen.getByLabelText("Recipient address"), { target: { value: recipient } });
@@ -187,6 +187,16 @@ test("the review shows the id, the operation, the sender, every recipient and am
   // Nothing was signed or sent to reach the review.
   expect(named("id_draft_sign")).toHaveLength(0);
   expect(named("id_signed_submit")).toHaveLength(0);
+});
+
+test("an account signed by other keys than its own (a rotation, a second key, a multisig) drafts the send with the account signer", async () => {
+  const signer = vi.fn(async () => { keys.add(77); return 77; });
+  mount(WALLET, signer);
+  fill(FIRST, "1");
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await findReview();
+  expect(signer).toHaveBeenCalledTimes(1);
+  expect(named("id_draft_transfer")[0]!.args["key"]).toBe(77);
 });
 
 test("the draft is made from base units the SDK parsed, in the order of the form, at the floor the plugin read", async () => {

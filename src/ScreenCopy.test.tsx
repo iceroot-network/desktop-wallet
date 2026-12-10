@@ -85,7 +85,7 @@ test("the assets page says that creating assets is not in this version", async (
   await openProfile();
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   fireEvent.click(screen.getByRole("button", { name: "Assets" }));
-  expect((await screen.findAllByText("Creating assets is not in this version.")).length).toBeGreaterThan(0);
+  expect((await screen.findAllByText("Native assets are made and managed from a wallet that can sign.")).length).toBeGreaterThan(0);
 });
 
 const wallet = (balance: bigint) => ({ balance } as unknown as WalletView);
@@ -122,6 +122,6 @@ test("an empty wallet on the connected devnet shows the line on the assets page"
   await openProfile();
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   fireEvent.click(screen.getByRole("button", { name: "Assets" }));
-  await screen.findAllByText("Creating assets is not in this version.");
+  await screen.findAllByText("Native assets are made and managed from a wallet that can sign.");
   expect(screen.getAllByText(/This wallet holds no test ROOT yet\./).length).toBeGreaterThan(0);
 });

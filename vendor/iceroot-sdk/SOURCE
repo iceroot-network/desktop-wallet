@@ -1,15 +1,23 @@
 The IceRoot SDK's Tauri plugin, the SDK crates it needs and the node's key crates, copied so that
 this repository builds on its own (no path outside the repository, no git dependency).
 
-source: IceRoot SDK, branch sdk-main, commit be1e602b1133a59b19e4e9d7eff61b8387591cae.
-        The SDK mirrors Heartwood Core at 385778a9. The plugin builds the burn, vote, name
-        registration, name claim, name authorization and asset transfer through SDK bindings.
-        This refresh uses the same filtered SDK snapshot as the phone wallet. The desktop
-        build uses the plugin's default features and keeps the desktop keystore preset.
-node crates: vendor/heartwood is the SDK's own mirror of the node's crypto, primitives and finality
-        crates (the frozen core, commit 385778a9 of branch fix-int, recorded in vendor/heartwood/SOURCE), with
-        the node's LICENSE and NOTICE; its sources are copied unchanged. The other twelve directories under
-        vendor/ are the crates that decide whether an ML-DSA-65 signature is valid, byte for byte as the SDK
+source: the SDK repository sdk-rust (https://github.com/iceroot-network/sdk-rust), branch all-tx-types-1210 (pull request #12
+        into dev: builders, read-back and bindings for every user transaction type of protocolVersion 2),
+        commit 6b7d6db20fb293431bf6e33f800bd6c3795036d4 "wasm: the browser build test is for the native run only"
+        (the branch tip when this was copied; the earlier copy was be1e602b1133a59b19e4e9d7eff61b8387591cae of the
+        private source). It adds to the plugin the commands of the asset group (asset creation and metadata, the
+        authority operations, the burn and the exit of an asset, time-locked transfers and claims, hash-locked
+        transfers, claims and refunds, swaps and their offers, the checks before building, the burn minimum), the
+        key operations (second key, key rotation, multisig), the signer of an account (`id_account_signer`) and,
+        behind the bindings' feature `validator-builders` (on for this plugin only on a desktop target), the
+        validator's own builders (register, update, resign, share declaration). The desktop build uses the
+        plugin's default features and keeps the desktop keystore preset. Nothing was compared with a node of the
+        SDK's main branch: the hash is the pin of this copy.
+        Updated by copying the paths below again from that commit and redoing the edits below.
+node crates: vendor/heartwood is the SDK's own mirror of the node's crypto and primitives crates (the frozen core,
+        the commit recorded in vendor/heartwood/SOURCE), with the node's LICENSE and NOTICE; its sources are copied
+        unchanged (the SDK no longer mirrors the finality crate, so it is no longer here). The other twelve directories
+        under vendor/ are the crates that decide whether an ML-DSA-65 signature is valid, byte for byte as the SDK
         commits them.
 
 validator key files: vendor/heartwood-keystore and vendor/heartwood-memlock are the node's encrypted key file
@@ -27,7 +35,7 @@ validator key files: vendor/heartwood-keystore and vendor/heartwood-memlock are 
 
 Copied: crates/{iceroot-keystore, iceroot-sdk, iceroot-sdk-api, iceroot-sdk-bindings,
 iceroot-sdk-core, iceroot-sdk-id, iceroot-vote, tauri-plugin-iceroot}, vendor/ (the twelve consensus
-crates, vendor/heartwood/packages/{crypto,primitives,finality}, the one spec file the crypto crate
+crates, vendor/heartwood/packages/{crypto,primitives}, the one spec file the crypto crate
 includes), the workspace manifest Cargo.toml (which the member crates inherit from), LICENSE, NOTICE.
 
 Left out: every Cargo.lock and .cargo_vcs_info.json (this repository's src-tauri/Cargo.lock locks the
@@ -62,22 +70,22 @@ Edits to the copied files:
   helpers (`validate_new_password`, `seal_held_phrase`, `seal_typed_phrase`, `unlock_keystore_key`,
   `reveal_keystore_phrase`, `change_keystore_password`, `lock_webview`, and synchronous profile-JSON helpers)
   with no new Tauri commands or capability permissions.
-- Validator operations: crates/iceroot-sdk-id/src/wire.rs re-exports `ResignKind`; src/build/names_validators.rs
-  adds `IdBuilder::validator_resign` (the heartwood builder of the same name, not used before);
-  crates/iceroot-sdk-bindings/src/id/build.rs adds `Builder::validator_resign` and writes the operation of a
-  validator registration (`{ name, consensusKeyId, nodeKeyId }`) and of a resignation (`{ resign }`) into the
-  preview and the summary of a signed transaction (they were `null`), so that the signed bytes are read back
-  against what the holder was shown. crates/tauri-plugin-iceroot adds src/validator_keys.rs and the commands
-  id_validator_keys_new, id_validator_keys_save, id_validator_keys_release, id_draft_validator_register and
-  id_draft_validator_resign (build.rs list, default permission set, generated permission files, reference and
-  schema regenerated by the build); a held draft may name validator keys whose files must be saved before
-  `id_draft_sign` signs it (`KeyFilesNotSaved`); the keys are wiped by a lock like every other key; and the
-  heartwood-keystore dependency. The key files are written on Unix (mode 0700 folder, 0600 files, the
-  finished temporary file hard-linked into place) and on Windows (src/validator_keys/windows.rs: a protected
-  access list with one entry for the current user's SID on the folder and on every file as it is created,
-  CREATE_NEW, a move without replacing, a read back through a handle that does not follow a link with the list
-  checked); the two sit in src/validator_keys/unix.rs and windows.rs beside the common code in
-  src/validator_keys.rs. On another platform the key commands answer `Unsupported`.
+- Validator key files and the registration with them: the SDK builds a registration from two held keys
+  (`id_draft_validator_register`, with the other validator commands `id_draft_validator_update`,
+  `id_draft_validator_resign` and `id_draft_share_declare`, all in no default permission set and `cfg(desktop)`;
+  this wallet uses the last three). crates/tauri-plugin-iceroot adds src/validator_keys.rs and the commands
+  id_validator_keys_new, id_validator_keys_save, id_validator_keys_release and id_draft_validator_register_files
+  (build.rs list, permission files, reference and schema regenerated by the build): the wallet's registration of
+  a pair of validator keys it makes natively and writes as the node's key files; a held draft may name that pair,
+  and `id_draft_sign` then refuses (`KeyFilesNotSaved`) until the files are saved; the keys are wiped by a lock
+  like every other key; and the heartwood-keystore dependency. The key files are written on Unix (mode 0700
+  folder, 0600 files, the finished temporary file hard-linked into place) and on Windows
+  (src/validator_keys/windows.rs: a protected access list with one entry for the current user's SID on the folder
+  and on every file as it is created, CREATE_NEW, a move without replacing, a read back through a handle that
+  does not follow a link with the list checked); the two sit in src/validator_keys/unix.rs and windows.rs beside
+  the common code in src/validator_keys.rs. state.rs holds the pair (`validator_keys`, `add_validator_keys`,
+  `mark_validator_keys_saved`) and the held draft's `files`. On another platform the key commands answer
+  `Unsupported`.
 - Windows key files: crates/tauri-plugin-iceroot/windows/heartwood-keystore (package
   iceroot-heartwood-keystore-windows: the node's key file sources by path, unchanged, less the Unix file module,
   and src/secret_buf.rs) and crates/tauri-plugin-iceroot/windows/private-files (package iceroot-private-files:

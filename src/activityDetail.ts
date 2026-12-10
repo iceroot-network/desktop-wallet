@@ -1,0 +1,290 @@
+// The activity list in words, for every kind of transaction the network has: the headline (what happened, with the
+// amount and the asset), who the other side was, and the details the body and the operations of the transaction carry
+// (assets, locks, offers, keys). It reads the indexer's own answer for `/search/transactions` (api.md sections 3 and 6);
+// it never signs or sends. A kind this file does not know is shown by its name, with its sender and fee.
+
+import { ask, slotTime } from './chainReads';
+import type { AssetRelease } from './chainReads';
+import { exactAmount } from './shared/wallet-ops/pqOperations';
+import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
+
+type Json = Record<string, unknown>;
+const isRecord = (value: unknown): value is Json => value !== null && typeof value === 'object' && !Array.isArray(value);
+const asRecord = (value: unknown): Json => (isRecord(value) ? value : {});
+const asList = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+const asText = (value: unknown, fallback = ''): string => (typeof value === 'string' ? value : fallback);
+const ROOT_ASSET = '0'.repeat(64);
+
+export type ActivityLine = { readonly label: string; readonly value: string; readonly mono?: boolean };
+export type ActivityRow = {
+  readonly id: string;
+  readonly height: number;
+  /** The operation's name, such as TRANSFER. */
+  readonly type: string;
+  readonly sender: string;
+  readonly fee: bigint;
+  readonly memo: string;
+  readonly finalized: boolean | null;
+  readonly headline: string;
+  readonly direction: 'sent' | 'received' | 'to-self' | 'other';
+  readonly lines: readonly ActivityLine[];
+  readonly timestampMs?: number;
+};
+export type ActivityPage = { readonly rows: readonly ActivityRow[]; readonly total: number; readonly nextOffset: number | null };
+
+const LABELS: Readonly<Record<string, string>> = {
+  GENESIS_ISSUE: 'Genesis issue', TRANSFER: 'Transfer', BURN: 'Burn', VOTE: 'Vote', NAME_REGISTER: 'Name registered', NAME_CLAIM: 'Name claimed',
+  ASSET_CREATE: 'Asset created', ASSET_METADATA_UPDATE: 'Asset metadata changed', AUTHORITY_PROPOSE: 'Asset authority offered',
+  AUTHORITY_ACCEPT: 'Asset authority accepted', AUTHORITY_CANCEL: 'Asset authority offer withdrawn', AUTHORITY_RENOUNCE: 'Asset authority renounced',
+  ASSET_EXIT: 'Asset exit', TIME_LOCK_TRANSFER: 'Time-locked transfer', TIME_LOCK_CLAIM: 'Time lock claimed', HTLC_LOCK: 'Hash lock opened',
+  HTLC_CLAIM: 'Hash lock claimed', HTLC_REFUND: 'Hash lock refunded', SWAP: 'Swap', SECOND_KEY_REGISTER: 'Second key registered',
+  KEY_ROTATE: 'Key replaced', MULTISIG_REGISTER: 'Multisig registered', VALIDATOR_REGISTER: 'Validator registered', VALIDATOR_RESIGN: 'Validator resigned',
+  VALIDATOR_UPDATE: 'Validator key changed', SHARE_DECLARE: 'Reward share declared', EVIDENCE: 'Finality evidence',
+};
+
+/** The words for an operation's name; an unknown name is written out in plain letters. */
+export function typeLabel(type: string): string {
+  const known = LABELS[type.toUpperCase()];
+  if (known) return known;
+  const words = type.toLowerCase().split('_').filter(Boolean).map(part => part[0]!.toUpperCase() + part.slice(1)).join(' ');
+  return words || 'Transaction';
+}
+
+type Currency = { readonly id: string; readonly symbol: string; readonly decimals: number };
+function currencyOf(value: unknown): Currency | null {
+  const currency = asRecord(value);
+  const id = asRecord(currency['metadata'])['asset_id'];
+  if (typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id)) return null;
+  const decimals = currency['decimals'];
+  return typeof decimals === 'number' && Number.isInteger(decimals) && decimals >= 0 && decimals <= 18
+    ? { id, symbol: asText(currency['symbol'], '?'), decimals } : null;
+}
+
+const unitsOf = (value: unknown): bigint | null => (typeof value === 'string' && /^-?(0|[1-9][0-9]{0,40})$/.test(value) ? BigInt(value) : null);
+const show = (amount: bigint, currency: Currency | null): string => (currency ? `${exactAmount(amount, currency.decimals)} ${currency.symbol}` : `${amount} base units`);
+const shortId = (value: string): string => (value.length > 24 ? `${value.slice(0, 12)}…${value.slice(-8)}` : value);
+const keyShort = (value: unknown): string => (typeof value === 'string' && value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : asText(value, '?'));
+
+type Op = { readonly type: string; readonly address: string; readonly amount: bigint | null; readonly currency: Currency | null; readonly metadata: Json };
+function operationsOf(transaction: Json): Op[] {
+  return asList(transaction['operations']).map((raw): Op => {
+    const op = asRecord(raw);
+    const amount = asRecord(op['amount']);
+    return {
+      type: asText(op['type']), address: asText(asRecord(op['account'])['address']), amount: unitsOf(amount['value']),
+      currency: currencyOf(amount['currency']), metadata: asRecord(op['metadata']),
+    };
+  });
+}
+
+/** The slot of a time lock as a UTC date and time, when the network's clock is known; otherwise the slot number. */
+export function unlockText(slot: unknown, release: Pick<AssetRelease, 'epochUnix' | 'blockTime'> | undefined): string {
+  if (typeof slot !== 'number' || !Number.isSafeInteger(slot)) return '?';
+  if (!release) return `slot ${slot}`;
+  return `${new Date(slotTime(slot, release) * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
+
+/** Reads one transaction of the indexer's answer for the viewer at `viewer`. Returns null for an entry that is not one. */
+export function describeTransaction(item: unknown, viewer: string, release?: Pick<AssetRelease, 'epochUnix' | 'blockTime'>): ActivityRow | null {
+  const found = asRecord(item);
+  const block = asRecord(found['block_identifier']);
+  const transaction = asRecord(found['transaction']);
+  const id = asText(asRecord(transaction['transaction_identifier'])['hash']);
+  const meta = asRecord(transaction['metadata']);
+  const type = asText(meta['type_name']);
+  if (!/^[0-9a-f]{64}$/.test(id) || type === '' || typeof block['index'] !== 'number') return null;
+  const sender = asText(meta['sender']);
+  const body = asRecord(meta['body']);
+  const ops = operationsOf(transaction).filter(op => op.type !== 'FEE');
+  const feeText = asText(meta['fee'], '0');
+  const fee = /^[0-9]{1,40}$/.test(feeText) ? BigInt(feeText) : 0n;
+  const finalized = typeof meta['finalized'] === 'boolean' ? meta['finalized'] : typeof found['finalized'] === 'boolean' ? found['finalized'] : null;
+  const mine = sender === viewer;
+  const lines: ActivityLine[] = [];
+  const line = (label: string, value: string, mono = false) => lines.push({ label, value, mono });
+  const asset = (idText: unknown): string => {
+    const value = asText(idText);
+    const seen = ops.find(op => op.currency?.id === value)?.currency;
+    return value === ROOT_ASSET ? 'ROOT' : seen ? `${seen.symbol} · ${shortId(value)}` : shortId(value);
+  };
+  const credited = ops.filter(op => op.amount !== null && op.amount > 0n);
+  const debited = ops.filter(op => op.amount !== null && op.amount < 0n);
+  const mineIn = credited.filter(op => op.address === viewer);
+  const sum = (entries: readonly Op[], sign = 1n) => entries.reduce((total, op) => total + (op.amount ?? 0n) * sign, 0n);
+  let headline = typeLabel(type);
+  let direction: ActivityRow['direction'] = mine ? 'sent' : mineIn.length > 0 ? 'received' : 'other';
+
+  switch (type) {
+    case 'TRANSFER': {
+      const outputs = asList(body['outputs']);
+      const currency = ops.find(op => op.currency)?.currency ?? (asText(body['asset_id']) === ROOT_ASSET || body['asset_id'] === undefined ? { id: ROOT_ASSET, symbol: 'ROOT', decimals: 18 } : null);
+      const total = outputs.reduce<bigint>((all, output) => all + (unitsOf(asRecord(output)['amount']) ?? 0n), 0n);
+      const toSelf = mine && outputs.length > 0 && outputs.every(output => asRecord(output)['recipient'] === viewer);
+      direction = toSelf ? 'to-self' : mine ? 'sent' : mineIn.length > 0 ? 'received' : 'other';
+      const shown = mine ? total : sum(mineIn);
+      headline = `${direction === 'to-self' ? 'To yourself' : direction === 'sent' ? 'Sent' : direction === 'received' ? 'Received' : 'Transfer'} · ${show(shown, currency)}`;
+      if (currency && currency.id !== ROOT_ASSET) line('Asset', `${currency.symbol} · ${currency.id}`, true);
+      if (!mine) line('From', sender, true);
+      outputs.forEach((output, index) => {
+        const entry = asRecord(output);
+        const amount = unitsOf(entry['amount']);
+        if (mine || entry['recipient'] === viewer) line(outputs.length === 1 ? 'To' : `To (${index + 1})`, `${asText(entry['recipient'])} · ${amount === null ? '?' : show(amount, currency)}`, true);
+      });
+      break;
+    }
+    case 'BURN': {
+      const amount = unitsOf(body['amount']);
+      const currency = ops.find(op => op.currency)?.currency ?? { id: ROOT_ASSET, symbol: 'ROOT', decimals: 18 };
+      headline = `Burned · ${amount === null ? '?' : show(amount, currency)}`;
+      if (currency.id !== ROOT_ASSET) line('Asset', `${currency.symbol} · ${currency.id}`, true);
+      break;
+    }
+    case 'VOTE': {
+      const votes = asList(body['votes']);
+      headline = votes.length === 0 ? 'Vote withdrawn' : `Vote for ${votes.length} validator${votes.length === 1 ? '' : 's'}`;
+      for (const vote of votes) { const entry = asRecord(vote); line(asText(entry['validator']), `${Number(entry['basis_points']) / 100}%`); }
+      break;
+    }
+    case 'NAME_REGISTER': headline = `Name registered · ${asText(body['name'])}`; break;
+    case 'NAME_CLAIM': headline = `Name claimed · ${asText(body['name'])}`; line('From holder', asText(body['holder']), true); break;
+    case 'ASSET_CREATE': {
+      const created = ops.find(op => op.currency)?.currency;
+      const symbol = asText(body['symbol'], created?.symbol ?? '?');
+      const decimals = typeof body['decimals'] === 'number' ? body['decimals'] : created?.decimals ?? 0;
+      headline = `Asset created · ${symbol}`;
+      line('Name', asText(body['name']));
+      if (created) line('Asset id', created.id, true);
+      const supply = unitsOf(body['supply']);
+      if (supply !== null) line('Supply', `${exactAmount(supply, decimals)} ${symbol}`);
+      const distribution = asList(body['distribution']);
+      for (const entry of distribution) {
+        const record = asRecord(entry);
+        const amount = unitsOf(record['amount']);
+        line('Given to', `${asText(record['recipient'])} · ${amount === null ? '?' : `${exactAmount(amount, decimals)} ${symbol}`}`, true);
+      }
+      const metadata = asRecord(body['metadata']);
+      if (typeof metadata['uri'] === 'string') line('Metadata', asText(metadata['uri']));
+      break;
+    }
+    case 'ASSET_METADATA_UPDATE': {
+      headline = `Asset metadata changed · ${asset(body['asset_id'])}`;
+      const metadata = asRecord(body['metadata']);
+      line('Metadata', typeof metadata['uri'] === 'string' ? asText(metadata['uri']) : 'Removed');
+      break;
+    }
+    case 'AUTHORITY_PROPOSE': headline = `Asset authority offered · ${asset(body['asset_id'])}`; line('Offered to', asText(body['holder']), true); break;
+    case 'AUTHORITY_ACCEPT':
+    case 'AUTHORITY_CANCEL':
+    case 'AUTHORITY_RENOUNCE': headline = `${typeLabel(type)} · ${asset(body['asset_id'])}`; break;
+    case 'ASSET_EXIT': {
+      const amount = unitsOf(body['amount']);
+      const currency = ops.find(op => op.currency)?.currency ?? null;
+      headline = `Asset exit · ${amount === null ? '?' : show(amount, currency)}`;
+      line('Asset', asText(body['asset_id']), true);
+      break;
+    }
+    case 'TIME_LOCK_TRANSFER': {
+      const entries = asList(body['entries']);
+      const currency = debited[0]?.currency ?? null;
+      // The recipient sees only the entries that are theirs; the indexer credits nobody for a lock, so this view comes from the lock lists.
+      const forYou = !mine && entries.some(entry => asRecord(entry)['recipient'] === viewer);
+      const shownEntries = forYou ? entries.filter(entry => asRecord(entry)['recipient'] === viewer) : entries;
+      const total = forYou ? shownEntries.reduce<bigint>((all, entry) => all + (unitsOf(asRecord(entry)['amount']) ?? 0n), 0n) : sum(debited, -1n);
+      headline = forYou ? `Time lock received · ${show(total, currency)}` : `Time-locked · ${show(total, currency)}`;
+      if (forYou) direction = 'received';
+      line('Asset', asText(body['asset_id']), true);
+      entries.forEach((entry, index) => {
+        const record = asRecord(entry);
+        if (forYou && record['recipient'] !== viewer) return;
+        const amount = unitsOf(record['amount']);
+        const lockId = debited.map(op => asText(op.metadata['lock_id']))[index];
+        line(shownEntries.length === 1 ? 'To' : `To (${index + 1})`, `${asText(record['recipient'])} · ${amount === null ? '?' : show(amount, currency)} · opens ${unlockText(record['unlock_slot'], release)}`, true);
+        if (lockId) line('Lock id', lockId, true);
+      });
+      break;
+    }
+    case 'TIME_LOCK_CLAIM': {
+      const currency = credited[0]?.currency ?? null;
+      headline = `Time lock claimed · ${show(sum(mine ? credited : mineIn), currency)}`;
+      for (const id of asList(body['lock_ids'])) line('Lock id', asText(id), true);
+      break;
+    }
+    case 'HTLC_LOCK': {
+      const currency = debited[0]?.currency ?? null;
+      const amount = unitsOf(body['amount']);
+      const forYou = !mine && body['recipient'] === viewer;
+      headline = `${forYou ? 'Hash lock received' : 'Hash lock'} · ${amount === null ? '?' : show(amount, currency)}`;
+      if (forYou) direction = 'received';
+      line('Asset', asText(body['asset_id']), true);
+      line('Recipient', asText(body['recipient']), true);
+      line('Hash lock', asText(body['hash_lock']), true);
+      line('Refundable from block', String(body['expiry_height'] ?? '?'));
+      const lockId = debited.map(op => asText(op.metadata['lock_id']))[0];
+      line('Lock id', lockId || id, true);
+      break;
+    }
+    case 'HTLC_CLAIM':
+    case 'HTLC_REFUND': {
+      const currency = credited[0]?.currency ?? null;
+      headline = `${type === 'HTLC_CLAIM' ? 'Hash lock claimed' : 'Hash lock refunded'} · ${show(sum(credited), currency)}`;
+      line('Lock id', asText(body['lock_id']), true);
+      line('Asset', asText(body['asset_id']), true);
+      break;
+    }
+    case 'SWAP': {
+      const give = asText(body['give_asset']);
+      const want = asText(body['want_asset']);
+      const giveAmount = unitsOf(body['give_amount']);
+      const wantAmount = unitsOf(body['want_amount']);
+      const named = (assetId: string) => ops.find(op => op.currency?.id === assetId)?.currency ?? (assetId === ROOT_ASSET ? { id: ROOT_ASSET, symbol: 'ROOT', decimals: 18 } : null);
+      const maker = asText(body['maker']);
+      const taker = sender;
+      // The maker gives `give` and gets `want`; the taker is the sender of the transaction.
+      const youMake = maker === viewer;
+      const youTake = taker === viewer;
+      const gave = youMake ? [giveAmount, named(give)] as const : [wantAmount, named(want)] as const;
+      const got = youMake ? [wantAmount, named(want)] as const : [giveAmount, named(give)] as const;
+      headline = youMake || youTake
+        ? `Swap · gave ${gave[0] === null ? '?' : show(gave[0], gave[1])} · got ${got[0] === null ? '?' : show(got[0], got[1])}`
+        : 'Swap';
+      line('Maker', maker, true);
+      line('Taker', taker, true);
+      line('Maker gives', `${giveAmount === null ? '?' : show(giveAmount, named(give))}${named(give) ? '' : ` · ${give}`}`);
+      line('Maker wants', `${wantAmount === null ? '?' : show(wantAmount, named(want))}${named(want) ? '' : ` · ${want}`}`);
+      if (typeof body['offer_id'] === 'string') line('Offer id', body['offer_id'], true);
+      direction = youTake ? 'sent' : youMake ? 'received' : 'other';
+      break;
+    }
+    case 'SECOND_KEY_REGISTER': headline = 'Second key registered'; line('Key id', asText(body['key_id']), true); break;
+    case 'KEY_ROTATE': headline = `${asText(body['target']) === 'second' ? 'Second key' : 'Account key'} replaced`; line('New key id', asText(body['key_id']), true); break;
+    case 'MULTISIG_REGISTER': {
+      const members = asList(body['members']);
+      headline = `Multisig registered · ${String(body['threshold'] ?? '?')} of ${members.length}`;
+      members.forEach((member, index) => line(`Member ${index + 1}`, asText(asRecord(member)['key_id']), true));
+      break;
+    }
+    case 'VALIDATOR_REGISTER': headline = `Validator registered${typeof body['name'] === 'string' && body['name'] ? ` · ${asText(body['name'])}` : ''}`; break;
+    case 'VALIDATOR_RESIGN': headline = `Validator resigned${typeof body['kind'] === 'string' ? ` · ${asText(body['kind'])}` : ''}`; break;
+    case 'VALIDATOR_UPDATE': headline = 'Validator key changed'; break;
+    case 'SHARE_DECLARE': headline = 'Reward share declared'; break;
+    default: break;
+  }
+  if (!mine && sender) { if (!lines.some(entry => entry.label === 'From')) line('From', sender, true); }
+  const timestamp = typeof found['timestamp'] === 'number' ? found['timestamp'] : undefined;
+  return {
+    id, height: block['index'] as number, type, sender, fee, memo: asText(meta['memo']), finalized, headline, direction, lines,
+    ...(timestamp !== undefined ? { timestampMs: timestamp } : {}),
+  };
+}
+
+/** A page of the account's history, newest first, with every kind of transaction in words. */
+export async function readActivity(reader: HeartwoodReader, address: string, offset: number, limit: number, release?: Pick<AssetRelease, 'epochUnix' | 'blockTime'>): Promise<ActivityPage> {
+  const answer = await ask(reader, 'indexer', '/search/transactions', { address, offset, limit });
+  const rows = asList(answer['transactions']).flatMap(item => { const row = describeTransaction(item, address, release); return row ? [row] : []; });
+  const total = typeof answer['total_count'] === 'number' ? answer['total_count'] : rows.length;
+  const next = typeof answer['next_offset'] === 'number' ? answer['next_offset'] : null;
+  return { rows, total, nextOffset: next };
+}
+
+/** `keyShort` is shared with the key screens. */
+export { keyShort };

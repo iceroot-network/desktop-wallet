@@ -52,7 +52,34 @@ const REFUSALS: Readonly<Record<string, { readonly text: string; readonly fresh:
   key_missing: { text: "The network does not have this account's key yet. Review the transfer again.", fresh: true },
   pool_disabled: { text: "This node is not taking transactions right now. Try another node or try later.", fresh: false },
   verifier_unavailable: { text: "This node cannot check signatures right now. Try again later.", fresh: false },
-  view_unavailable: { text: "This node cannot judge this account's waiting transactions right now. Try again later.", fresh: false }
+  view_unavailable: { text: "This node cannot judge this account's waiting transactions right now. Try again later.", fresh: false },
+  // The asset group, the locks and the swaps. Each says what the network found, and that nothing moved.
+  asset_not_found: { text: "The network does not know this asset.", fresh: true },
+  paused: { text: "The network has paused most transactions for now. Try again later.", fresh: false },
+  burn_below_minimum: { text: "A burn of ROOT must be at least the network's minimum.", fresh: true },
+  root_cannot_exit: { text: "ROOT cannot leave this network.", fresh: true },
+  asset_has_no_authority: { text: "This asset has no authority that can be changed.", fresh: true },
+  authority_renounced: { text: "The authority of this asset was given up for good.", fresh: true },
+  not_authority_holder: { text: "This account does not hold the authority of this asset.", fresh: true },
+  metadata_unchanged: { text: "The document of this asset is already the one entered.", fresh: true },
+  proposal_to_holder: { text: "The authority is already held by that account.", fresh: true },
+  no_pending_proposal: { text: "No offer of this authority is waiting.", fresh: true },
+  not_pending_holder: { text: "The authority was not offered to this account.", fresh: true },
+  htlc_expiry_too_soon: { text: "The expiry block is too near. Choose a later block.", fresh: true },
+  htlc_expired: { text: "This hash lock has expired, so it can no longer be claimed.", fresh: true },
+  htlc_not_expired: { text: "This hash lock has not expired yet, so it cannot be taken back.", fresh: true },
+  htlc_secret_mismatch: { text: "That secret does not open this hash lock.", fresh: true },
+  not_lock_sender: { text: "Only the account that made this lock can take it back.", fresh: true },
+  time_lock_not_unlocked: { text: "A lock in the list is not open yet.", fresh: true },
+  escrow_entry_not_found: { text: "This lock is not open any more: it was claimed or taken back.", fresh: true },
+  escrow_kind_mismatch: { text: "This lock is of the other kind: a time lock and a hash lock are claimed differently.", fresh: true },
+  escrow_asset_mismatch: { text: "This lock holds another asset than the one chosen.", fresh: true },
+  escrow_claim_pending: { text: "Someone else's claim of this lock is waiting with a fee at least as high. Try again after it is in a block.", fresh: false },
+  offer_expired: { text: "This offer has expired.", fresh: true },
+  offer_nonce_mismatch: { text: "The maker has sent another transaction since signing this offer, so it no longer holds.", fresh: true },
+  entry_below_minimum: { text: "An entry of a time lock must be at least the network's minimum.", fresh: true },
+  unlock_not_in_future: { text: "The time to open a lock is too soon. The network needs it after the end of the current round, which can be several minutes ahead. Choose a later time.", fresh: true },
+  too_many_balance_rows: { text: "The transaction touches too many accounts at once. Split it.", fresh: true }
 };
 
 /** The numbers of the node's error table the wallet words itself (`details.code` of a `Node` error). */

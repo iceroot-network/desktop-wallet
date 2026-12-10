@@ -158,16 +158,23 @@ export async function draftTransfer(platform: WalletPlatform, link: number, key:
   return readDraft<TransferPreview>(platform, "id_draft_transfer", { link, key, outputs: JSON.stringify(outputs), memo: memo.trim() || null });
 }
 
-export async function readDraft<Preview>(platform: WalletPlatform, command: string, args: Record<string, unknown>): Promise<{ readonly draft: number; readonly preview: Preview }> {
+/** What the plugin adds to a draft of the asset group: the id a new asset will have, and the ids of the locks a transfer opens. */
+export type DraftExtras = { readonly createdAsset?: string; readonly escrowIds?: readonly string[] };
+
+export async function readDraft<Preview>(platform: WalletPlatform, command: string, args: Record<string, unknown>): Promise<{ readonly draft: number; readonly preview: Preview } & DraftExtras> {
   await platform.lockSettled();
-  const made = await platform.command<{ draft: number; preview: string }>(command, args);
+  const made = await platform.command<{ draft: number; preview: string; createdAsset?: string; escrowIds?: string[] }>(command, args);
   let preview: Preview;
   try {
     preview = JSON.parse(made.preview) as Preview;
     if (preview === null || typeof preview !== "object" || Array.isArray(preview)) throw new Error();
   }
   catch { await releaseDraft(platform, made.draft); throw new PqError("BadResponse", "The preview could not be read. Nothing was signed."); }
-  return { draft: made.draft, preview };
+  return {
+    draft: made.draft, preview,
+    ...(typeof made.createdAsset === "string" ? { createdAsset: made.createdAsset } : {}),
+    ...(Array.isArray(made.escrowIds) ? { escrowIds: made.escrowIds } : {}),
+  };
 }
 
 export async function releaseDraft(platform: WalletPlatform, draft: number): Promise<void> {
