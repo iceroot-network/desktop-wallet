@@ -11,6 +11,8 @@ export const NODE_ID = "c".repeat(64);
 export const ROOT = 10n ** 18n;
 /** A registration's fee as the node's floor states it: the 250 ROOT surcharge and a small size-based part. */
 export const REGISTER_FEE = 250n * ROOT + 31_250_000_000_000n;
+/** The files as the plugin names them on a Windows computer (the home folder is `%USERPROFILE%`). */
+export const WINDOWS_FILES = { folder: "C:\\Users\\tymt\\iceroot-validator-keys", consensusFile: "C:\\Users\\tymt\\iceroot-validator-keys\\alder-consensus.key", nodeFile: "C:\\Users\\tymt\\iceroot-validator-keys\\alder-node.key" };
 export const FILES = { folder: "/keys/iceroot-validator-keys", consensusFile: "/keys/iceroot-validator-keys/alder-consensus.key", nodeFile: "/keys/iceroot-validator-keys/alder-node.key" };
 
 type Overrides = { readonly [command: string]: (args: Record<string, unknown>) => unknown };

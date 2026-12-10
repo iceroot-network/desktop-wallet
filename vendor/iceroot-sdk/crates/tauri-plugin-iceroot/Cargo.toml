@@ -35,10 +35,19 @@ tauri = { version = "2.12", default-features = false }
 zeroize = "1.9"
 
 # The node's encrypted key file (Apache-2.0, vendored from Heartwood Core, see ../../vendor/heartwood-keystore/SOURCE):
-# the wallet writes the key files of a validator's consensus key and node key with it. Unix only,
-# like the node.
+# the wallet writes the key files of a validator's consensus key and node key with it. On Unix it is the
+# node's own crate. On Windows the node's crate cannot be built (its file module and its memory-locking
+# crate use Unix system calls, and the sources are frozen), so the plugin takes a crate that includes the
+# node's sources unchanged, less the file module (windows/heartwood-keystore), and writes the files with its
+# own Win32 code (windows/private-files). Cargo wants one source path for one dependency name, so the
+# Windows crate has its own name here and src/lib.rs gives it the name `heartwood_keystore` there: the
+# code that uses it is one.
 [target.'cfg(unix)'.dependencies]
 heartwood-keystore = { path = "../../vendor/heartwood-keystore" }
+
+[target.'cfg(windows)'.dependencies]
+iceroot-heartwood-keystore-windows = { path = "windows/heartwood-keystore" }
+iceroot-private-files = { path = "windows/private-files" }
 
 [build-dependencies]
 tauri-plugin = { version = "2.7", features = ["build"] }

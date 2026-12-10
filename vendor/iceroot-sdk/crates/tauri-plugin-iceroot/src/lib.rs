@@ -38,6 +38,11 @@ use tauri::plugin::{Builder, TauriPlugin};
 use tauri::webview::PageLoadEvent;
 use tauri::{Manager, RunEvent, Runtime, WindowEvent};
 
+// On Windows the node's key file crate is the one in `windows/heartwood-keystore` (its sources, unchanged,
+// less the Unix file module); under this name the code that writes the key files is the same on every platform.
+#[cfg(windows)]
+extern crate iceroot_heartwood_keystore_windows as heartwood_keystore;
+
 mod codec;
 mod commands;
 mod error;

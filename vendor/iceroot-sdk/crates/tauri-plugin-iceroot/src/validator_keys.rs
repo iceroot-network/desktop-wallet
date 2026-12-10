@@ -14,8 +14,13 @@
 //! held keys) -> the draft is signed. `sign` refuses a registration whose keys are not saved
 //! (`KeyFilesNotSaved`), so a registration that was sent never lacks its key files.
 //!
-//! Files are written only on Unix (Linux and macOS); the node's crates use Unix system calls. On
-//! another platform every command here answers `Unsupported`.
+//! Files are written on Unix (Linux and macOS) and on Windows. The two differ only in how a private
+//! file is made and checked: Unix makes a folder `0700` and files `0600` and links the finished
+//! temporary file into place; Windows (`validator_keys/windows.rs`) writes an explicit, protected
+//! access list for the current user alone into each folder and file as it is made and moves the finished
+//! temporary file into place without replacing. Everything else, the key making, the sealing in the
+//! node's own format, the refusals and the checks before anything is signed, is one code. On another
+//! platform every command here answers `Unsupported`.
 
 use serde::Serialize;
 
@@ -24,7 +29,7 @@ use crate::error::{Error, Result};
 use crate::state::{Iceroot, Page};
 
 /// The most key pairs a page holds at once (a registration needs one).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const MOST_HELD: usize = 2;
 
 /// What the page learns when the keys are made.
@@ -59,19 +64,19 @@ pub(crate) struct SavedInfo {
     pub(crate) node_key_id: String,
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn unsupported() -> Error {
     Error::coded(
         "Unsupported",
-        "validator key files can be made on Linux and macOS in this version",
+        "validator key files can be made on Linux, macOS and Windows in this version",
     )
 }
 
-#[cfg(not(unix))]
-pub(crate) use not_unix::Held;
+#[cfg(not(any(unix, windows)))]
+pub(crate) use unsupported_platform::Held;
 
-#[cfg(not(unix))]
-mod not_unix {
+#[cfg(not(any(unix, windows)))]
+mod unsupported_platform {
     use crate::error::Result;
     use iceroot_sdk_bindings::id::build::{Builder, Draft};
 
@@ -92,7 +97,7 @@ mod not_unix {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) async fn new(
     _state: &Iceroot,
     _page: &Page,
@@ -103,18 +108,18 @@ pub(crate) async fn new(
     Err(unsupported())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) async fn save(_state: &Iceroot, _page: &Page, _keys: u64) -> Result<SavedInfo> {
     Err(unsupported())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) use files::Held;
 
 /// Makes a new pair of keys sealed under `passphrase` (typed twice: `again`), for a validator
 /// whose files are named after `label` (1 to 20 lower-case letters), holds it for `page`, and
 /// writes nothing. The key derivation is slow on purpose and runs off the async runtime.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) async fn new(
     state: &Iceroot,
     page: &Page,
@@ -138,7 +143,7 @@ pub(crate) async fn new(
 /// Writes the two key files of `keys` and checks them: each file is read again, opened with the
 /// passphrase, and its public key and key id compared with the held key's. A file that already
 /// exists is never overwritten. When anything fails, the files this call wrote are removed.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) async fn save(state: &Iceroot, page: &Page, keys: u64) -> Result<SavedInfo> {
     let plan = state.with(&page.label, |handles| {
         handles
@@ -156,20 +161,48 @@ pub(crate) async fn save(state: &Iceroot, page: &Page, keys: u64) -> Result<Save
 }
 
 #[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+#[cfg(unix)]
+use unix as os;
+#[cfg(windows)]
+use windows as os;
+
+#[cfg(any(unix, windows))]
+fn refusal(code: &'static str, message: &'static str) -> Error {
+    Error::coded(code, message)
+}
+
+#[cfg(any(unix, windows))]
+fn io_refusal(what: &'static str, error: &std::io::Error) -> Error {
+    // The operating system's reason (a kind, never a path or a secret).
+    Error::argument(format!("{what}: {}", error.kind()))
+}
+
+/// The refusal for a key file that is already there: the path, nothing overwritten.
+#[cfg(any(unix, windows))]
+fn key_file_exists(path: &std::path::Path) -> Error {
+    Error::from(iceroot_sdk_bindings::BindingError::with_details(
+        "KeyFileExists",
+        "a key file of this name is already there; nothing was overwritten",
+        serde_json::json!({ "file": path.to_string_lossy() }),
+    ))
+}
+
+#[cfg(any(unix, windows))]
 mod files {
-    use std::fs::{self, File, OpenOptions};
-    use std::io::{ErrorKind, Write};
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::fs;
+    use std::io::ErrorKind;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use heartwood_keystore::format::FILE_LEN;
     use heartwood_keystore::{KdfParams, KeyKind, Keystore, Passphrase};
     use iceroot_sdk_bindings::id::build::{Builder, Draft};
     use iceroot_sdk_bindings::id::keys::IdKey;
     use zeroize::Zeroizing;
 
-    use super::{KeysInfo, SavedInfo};
+    use super::{KeysInfo, SavedInfo, io_refusal, key_file_exists, os, refusal};
     use crate::codec::{Secret, to_hex};
     use crate::error::{Error, Result};
 
@@ -208,15 +241,6 @@ mod files {
         keystore: Keystore,
         public_key: Vec<u8>,
         key_id: [u8; 32],
-    }
-
-    fn refusal(code: &'static str, message: &'static str) -> Error {
-        Error::coded(code, message)
-    }
-
-    fn io_refusal(what: &'static str, error: &std::io::Error) -> Error {
-        // The operating system's reason (a kind, never a path or a secret).
-        Error::argument(format!("{what}: {}", error.kind()))
     }
 
     /// The folder when the application names none: `iceroot-validator-keys` in the home folder.
@@ -306,13 +330,7 @@ mod files {
             let node_path = folder.join(format!("{label}-node.key"));
             for path in [&consensus_path, &node_path] {
                 if exists(path) {
-                    return Err(Error::from(
-                        iceroot_sdk_bindings::BindingError::with_details(
-                            "KeyFileExists",
-                            "a key file of this name is already there; nothing was overwritten",
-                            serde_json::json!({ "file": path.to_string_lossy() }),
-                        ),
-                    ));
+                    return Err(key_file_exists(path));
                 }
             }
             let make = |path: PathBuf| -> Result<Entry> {
@@ -395,20 +413,16 @@ mod files {
                 "InvalidArgument",
                 "the key folder in the home folder is not a folder",
             )),
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                let mut builder = fs::DirBuilder::new();
-                std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-                builder
-                    .create(folder)
-                    .map_err(|error| io_refusal("the key folder could not be made", &error))
-            }
+            Err(error) if error.kind() == ErrorKind::NotFound => os::create_private_folder(folder)
+                .map_err(|error| io_refusal("the key folder could not be made", &error)),
             Err(error) => Err(io_refusal("the key folder could not be read", &error)),
         }
     }
 
-    /// Writes `bytes` to the new file `path`, mode 0600: to a temporary file beside it, synced,
-    /// then linked into place, which fails when `path` exists, so no file is ever overwritten
-    /// and no part of one is ever left at `path`.
+    /// Writes `bytes` to the new file `path`, private to its user: to a temporary file beside it,
+    /// made private as it is made and synced, then put in place without replacing anything that is
+    /// there (a hard link on Unix, a move on Windows), so no file is ever overwritten and no part of
+    /// one is ever left at `path`.
     fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
         let folder = path
             .parent()
@@ -422,56 +436,18 @@ mod files {
             std::process::id(),
             TEMPORARY.fetch_add(1, Ordering::Relaxed)
         ));
-        let result = (|| -> Result<()> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&temporary)
-                .map_err(|error| io_refusal("the key file could not be written", &error))?;
-            fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
-                .map_err(|error| io_refusal("the key file could not be made private", &error))?;
-            file.write_all(bytes)
-                .and_then(|()| file.sync_all())
-                .map_err(|error| io_refusal("the key file could not be written", &error))?;
-            drop(file);
-            fs::hard_link(&temporary, path).map_err(|error| {
-                if error.kind() == ErrorKind::AlreadyExists {
-                    Error::from(iceroot_sdk_bindings::BindingError::with_details(
-                        "KeyFileExists",
-                        "a key file of this name is already there; nothing was overwritten",
-                        serde_json::json!({ "file": path.to_string_lossy() }),
-                    ))
-                } else {
-                    io_refusal("the key file could not be put in place", &error)
-                }
-            })
-        })();
+        let result = os::write_new(path, &temporary, bytes);
         let _ = fs::remove_file(&temporary);
         result?;
-        // The folder's entry is on disk too.
-        if let Ok(dir) = File::open(folder) {
-            let _ = dir.sync_all();
-        }
+        os::sync_folder(folder);
         Ok(())
     }
 
     /// Reads the file at `path` and opens it: it must be a regular file of exactly the format's
-    /// length that nobody but its owner can reach, the passphrase must open it, and the key id
-    /// and public key it gives must be the expected ones.
+    /// length that nobody but its owner can reach (`os::read_private`), the passphrase must open
+    /// it, and the key id and public key it gives must be the expected ones.
     fn check_file(path: &Path, file: &PlannedFile, passphrase: &Passphrase) -> Result<()> {
-        let meta = fs::symlink_metadata(path)
-            .map_err(|error| io_refusal("the key file could not be read again", &error))?;
-        if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.len() != FILE_LEN as u64 {
-            return Err(refusal(
-                "KeyFileCheck",
-                "the key file written is not a private file of the right size",
-            ));
-        }
-        let bytes = Zeroizing::new(
-            fs::read(path)
-                .map_err(|error| io_refusal("the key file could not be read again", &error))?,
-        );
+        let bytes = os::read_private(path)?;
         let read = Keystore::decode(&bytes).map_err(|_| {
             refusal(
                 "KeyFileCheck",
@@ -513,13 +489,7 @@ mod files {
         // The first refusal: a file that is already there, before anything is written.
         for file in &plan.files {
             if exists(&file.path) {
-                return Err(Error::from(
-                    iceroot_sdk_bindings::BindingError::with_details(
-                        "KeyFileExists",
-                        "a key file of this name is already there; nothing was overwritten",
-                        serde_json::json!({ "file": file.path.to_string_lossy() }),
-                    ),
-                ));
+                return Err(key_file_exists(&file.path));
             }
         }
         let mut written: Vec<&Path> = Vec::new();
@@ -562,7 +532,6 @@ mod files {
             clippy::indexing_slicing
         )]
 
-        use std::os::unix::fs::PermissionsExt;
         use std::sync::atomic::{AtomicU32, Ordering};
 
         use heartwood_keystore::{KdfParams, Keystore, Passphrase};
@@ -616,10 +585,7 @@ mod files {
             let saved = save(keys.save_plan()).unwrap();
             assert_eq!(saved.consensus_key_id, info.consensus_key_id);
             assert_eq!(saved.node_key_id, info.node_key_id);
-            assert_eq!(
-                fs::metadata(&scratch.0).unwrap().permissions().mode() & 0o777,
-                0o700
-            );
+            os::tests::assert_private_folder(&scratch.0);
             for (path, key_id, entry) in [
                 (
                     scratch.0.join("alder-consensus.key"),
@@ -630,7 +596,7 @@ mod files {
             ] {
                 let raw = fs::read(&path).unwrap();
                 assert_eq!(raw.len(), 146, "a version 1 key file");
-                assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+                os::tests::assert_private_file(&path);
                 // The node's own crate reads the file and opens it with the passphrase.
                 let keystore = Keystore::decode(&raw).unwrap();
                 assert_eq!(to_hex(&keystore.info().key_id.0), *key_id);
