@@ -8,24 +8,51 @@ import { TRANSFER_LIMITS } from "./shared/wallet-ops/pqSend";
 import { memoTooLong } from "./shared/wallet-ops/transferSession";
 import { useOperationRead } from "./useOperationRead";
 import { OperationMemo, WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
+import { BurnAsset, CreateAsset, ExitAsset, ManageAsset, MyAssets } from "./AssetTools";
+import type { HeldAsset } from "./requestKit";
+import type { AccountOperations } from "./walletOperations";
 
 type AssetPageProps = Omit<OperationScreenProps, "onExit"> & {
   children: ReactNode;
   canSign: boolean;
   privateMode: boolean;
   height?: bigint;
+  /** The wallet's full operations: with them the page also burns, takes out, makes and manages assets. */
+  account?: AccountOperations;
 };
 
-export function AssetPage(props: AssetPageProps) {
+type View =
+  | { kind: "list" }
+  | { kind: "send"; asset: AssetBalance }
+  | { kind: "burn"; asset: AssetBalance }
+  | { kind: "exit"; asset: AssetBalance }
+  | { kind: "create" }
+  | { kind: "mine" }
+  | { kind: "manage"; id: string };
+
+export function AssetPage({ account, ...props }: AssetPageProps) {
   const { value, error, retry } = useOperationRead(props.operations.assetBalances, copy.assetsError, props.height);
-  const [asset, setAsset] = useState<AssetBalance | null>(null);
-  if (asset) return <AssetTransfer {...props} asset={asset} balance={value?.find(item => item.id === asset.id)?.balance ?? 0n}
-    onExit={() => { setAsset(null); retry(); }} />;
+  const [view, setView] = useState<View>({ kind: "list" });
+  const back = () => { setView({ kind: "list" }); retry(); };
+  const held = (asset: AssetBalance): HeldAsset => ({ id: asset.id, symbol: asset.symbol, decimals: asset.decimals, balance: value?.find(item => item.id === asset.id)?.balance ?? 0n });
+  if (view.kind === "send") return <AssetTransfer {...props} asset={view.asset} balance={value?.find(item => item.id === view.asset.id)?.balance ?? 0n} onExit={back} />;
+  if (account) {
+    const data = { ...props, operations: account, onExit: back };
+    if (view.kind === "burn") return <BurnAsset {...data} asset={held(view.asset)} />;
+    if (view.kind === "exit") return <ExitAsset {...data} asset={held(view.asset)} />;
+    if (view.kind === "create") return <CreateAsset {...data} />;
+    if (view.kind === "mine") return <MyAssets {...data} onOpen={id => setView({ kind: "manage", id })} />;
+    if (view.kind === "manage") return <ManageAsset {...data} id={view.id} onExit={() => setView({ kind: "mine" })} />;
+  }
 
   return <div className="operation-asset-panels">
     {props.children}
     <section className="panel">
       <div className="panel-head"><h2>Native assets</h2><span>{props.walletName}</span></div>
+      {account && props.canSign && <div className="panel-body operation-panel"><div className="flow-actions">
+        <button className="button button-secondary" onClick={() => setView({ kind: "create" })}>Create an asset</button>
+        <button className="button button-secondary" onClick={() => setView({ kind: "mine" })}>Assets I manage</button>
+      </div></div>}
       <div className="panel-body operation-panel">
         {error ? <><p role="alert">{error}</p><button className="button button-secondary" onClick={retry}>Try again</button></>
           : !value ? <p role="status">{copy.reading}</p>
@@ -34,7 +61,11 @@ export function AssetPage(props: AssetPageProps) {
             <li key={item.id}>
               <div><strong>{item.symbol}</strong><code>{item.id}</code></div>
               <span>{props.privateMode ? "••••" : exactAmount(item.balance, item.decimals)}</span>
-              {props.canSign && item.balance > 0n && <button className="button button-secondary" onClick={() => setAsset(item)}>{copy.sendAsset(item.symbol)}</button>}
+              {props.canSign && item.balance > 0n && <span className="operation-row-actions">
+                <button className="button button-secondary" onClick={() => setView({ kind: "send", asset: item })}>{copy.sendAsset(item.symbol)}</button>
+                {account && <button className="button button-secondary" aria-label={`Burn ${item.symbol}`} onClick={() => setView({ kind: "burn", asset: item })}>Burn</button>}
+                {account && <button className="button button-secondary" aria-label={`Take ${item.symbol} out of this network`} onClick={() => setView({ kind: "exit", asset: item })}>Take out</button>}
+              </span>}
             </li>
           )}</ul>}
       </div>

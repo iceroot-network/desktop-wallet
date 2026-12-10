@@ -7,7 +7,7 @@ import { useOnLock } from "./onLock";
 import { PqError, pqErrorText } from "./pqKeys";
 import { MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
 import { walletCopy as copy } from "./shared/wallet-ops/copy";
-import { permissionRows, type OperationForm } from "./shared/wallet-ops/pqOperations";
+import { exactAmount, permissionRows, type OperationForm } from "./shared/wallet-ops/pqOperations";
 import { stateText } from "./shared/wallet-ops/pqSend";
 import { memoTooLong, type DraftRequest, type Review, type TransferSession } from "./shared/wallet-ops/transferSession";
 import { safeText } from "./walletData";
@@ -38,7 +38,13 @@ export type OperationScreenProps = {
  */
 export type RequestForm = { readonly kind: "request"; readonly key: string; readonly make: () => DraftRequest };
 
-type FlowProps = OperationScreenProps & { title: string; form: OperationForm | RequestForm; ready: boolean; children: ReactNode };
+type FlowProps = OperationScreenProps & {
+  title: string; form: OperationForm | RequestForm; ready: boolean; children: ReactNode;
+  /** The wallet's ROOT balance in base units, when the page read it: the review then states the balance after the fee and the debit. */
+  balance?: bigint | null;
+  /** What the result says in place of "N ROOT left the account" (a flow that moves no ROOT, a lock, a swap). */
+  sentSummary?: (total: string) => string;
+};
 
 export function WalletOperationFlow(props: FlowProps) {
   const { operations, onChanged } = props;
@@ -83,7 +89,7 @@ export function WalletOperationFlow(props: FlowProps) {
   return active && <OperationPane key={active.id} {...props} {...active} locked={locked} lockedWarning={lockedWarning} />;
 }
 
-function OperationPane({ operations, walletName, title, form, ready, children, onExit, onActivity, session, signal, locked, lockedWarning }: FlowProps & {
+function OperationPane({ operations, walletName, title, form, ready, children, onExit, onActivity, session, signal, locked, lockedWarning, balance, sentSummary }: FlowProps & {
   session: TransferSession; signal: AbortSignal; locked: boolean; lockedWarning: string;
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
@@ -175,13 +181,14 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
       </fieldset>
     </form>}
     {view.review && <fieldset className="flow-form transaction-fields" disabled={busy}>
-      <OperationReview review={view.review} />
+      <OperationReview review={view.review} balance={balance ?? null} />
       {view.kept
         ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>{copy.doNotSend}</button><button className="button button-primary" onClick={confirm}>{copy.sendAgain}</button></div>
         : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
     </fieldset>}
     {sent && <div className="flow-result">
-      <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code><p>{sentAmount.current ? `${sentAmount.current.value} ${safeText(sentAmount.current.symbol)} sent. Network fee: ${sent.total} ROOT.` : copy.totalPaid(sent.total)}</p></div>
+      <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code><p>{sentAmount.current ? `${sentAmount.current.value} ${safeText(sentAmount.current.symbol)} sent. Network fee: ${sent.total} ROOT.` : sentSummary ? sentSummary(sent.total) : copy.totalPaid(sent.total)}</p>
+        {sent.after && sent.after.length > 0 && <dl className="flow-facts" aria-label="What the transaction made">{sent.after.map(row => <div key={row.label}><dt>{safeText(row.label)}</dt><dd>{row.mono ? <code>{safeText(row.value)}</code> : safeText(row.value)}{row.note && <small>{safeText(row.note)}</small>}</dd></div>)}</dl>}</div>
       <div className="flow-actions">
         <button className="button button-secondary" onClick={() => void copyValue(sent.id, copy.copiedId)}><Copy size={16} /> {copy.copyId}</button>
         <button className="button button-secondary" onClick={onActivity}>{copy.viewActivity}</button>
@@ -214,7 +221,7 @@ export function shownRow<Row extends { readonly label: string; readonly value: s
   return { ...row, value: `${units[1]} base ${units[1] === "1" ? "unit" : "units"}` };
 }
 
-function OperationReview({ review }: { review: Review }) {
+function OperationReview({ review, balance }: { review: Review; balance: bigint | null }) {
   const transaction = review.kind === "transaction" ? review : null;
   const amount = transaction?.details.amount;
   const rows = (review.kind === "permission" ? permissionRows(review.preview) : review.details.rows).map(row => shownRow(row, amount));
@@ -234,6 +241,7 @@ function OperationReview({ review }: { review: Review }) {
         <div><dt>Fee</dt><dd>{transaction.shown.fee} ROOT</dd></div>
         <div><dt>Nonce</dt><dd>{transaction.preview.nonce}</dd></div>
         <div><dt>{isNonRootAsset ? "Total ROOT leaving the account" : "Total leaving the account"}</dt><dd>{transaction.shown.total} ROOT</dd></div>
+        {balance !== null && balance >= transaction.details.rootDebit + BigInt(transaction.preview.fee) && <div><dt>ROOT balance after</dt><dd>{exactAmount(balance - transaction.details.rootDebit - BigInt(transaction.preview.fee), 18)} ROOT</dd></div>}
       </>}
       <div><dt>Network</dt><dd>{safeText(review.preview.network)} · chain {review.preview.chainId}</dd></div>
     </dl>

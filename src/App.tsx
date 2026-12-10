@@ -341,8 +341,11 @@ export default function App() {
   const operationNet = flowNet;
   const operationSetting = activeProfile?.network;
   const operationProfile = activeProfile?.id;
+  // The wallets of this profile, read when an operation asks (another wallet's key can be a second key or a member).
+  const peerWallets = useRef<readonly WalletReference[]>([]);
+  peerWallets.current = state.profiles;
   const operations = useMemo(() => operationNet && operationSetting && operationProfile && selected
-    ? walletOperations(operationNet, operationSetting, operationProfile, selected) : null,
+    ? walletOperations(operationNet, operationSetting, operationProfile, selected, () => peerWallets.current) : null,
   [operationNet, operationSetting, operationProfile, selected]);
   const [connectionStore] = useState(() => createConnection());
   const connection = useSyncExternalStore(connectionStore.subscribe, connectionStore.getSnapshot);
@@ -1068,7 +1071,7 @@ export default function App() {
             ? <EmptyWalletCard name={state.profileName} copy={assetsCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
             : walletProps
               ? operationProps
-                ? <AssetPage key={selected?.id} {...operationProps} privateMode={state.hideBalances}><WalletAssets {...walletProps} heading={walletProps.net.token.symbol} /></AssetPage>
+                ? <AssetPage key={selected?.id} {...operationProps} account={operationProps.operations} privateMode={state.hideBalances}><WalletAssets {...walletProps} heading={walletProps.net.token.symbol} /></AssetPage>
                 : <WalletAssets {...walletProps} />
               : <Assets />)}
           {page === "activity" && (withoutWallets

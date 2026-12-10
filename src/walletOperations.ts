@@ -1,3 +1,4 @@
+import { currentKey, dropSigner, makeSigner, type SignerOutcome } from "./accountSigner";
 import type { Network } from "./chainTypes";
 import { heartwoodOf } from "./heartwoodNetwork";
 import { lockCount } from "./keys";
@@ -12,7 +13,11 @@ import { ValidatorSession } from "./validatorSession";
 import { addressProblem } from "./walletData";
 import { walletPlatform } from "./walletPlatform";
 
-export function walletOperations(net: Network, setting: NetworkSetting, profileId: string, wallet: WalletReference) {
+/**
+ * The operations of one wallet on the connected network. `peers` names the wallets of the same profile and network
+ * (read when asked, so a new wallet shows): their keys can be the second key, the new key or a member of this account.
+ */
+export function walletOperations(net: Network, setting: NetworkSetting, profileId: string, wallet: WalletReference, peers: () => readonly WalletReference[] = () => [wallet]) {
   const connected = heartwoodOf(net);
   const pin = trustedChain(setting);
   const reader = connected ? new HeartwoodReader(connected.reader.target, connected.reader.post) : null;
@@ -56,9 +61,41 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     requireIdentity();
   }
 
+  /** Opens another wallet of the profile (its key opens from the unlocked profile vault, like this wallet's own). */
+  async function unlockPeer(other: WalletReference) {
+    requireIdentity();
+    if (other.kind !== "phrase") throw new Error("A tracked wallet cannot sign.");
+    if (pqKeyFor(other.id) !== undefined) return;
+    const before = lockCount();
+    await openVaultKey(other.id, profileId, { index: other.index ?? 0, address: other.address });
+    if (lockCount() !== before) throw new Error("The wallet closed before the key opened.");
+  }
+  const holders = () => peers().filter(item => item.kind === "phrase");
+  /** The key that signs this account's next transaction: its own key, or the signer the plugin makes from the account's record and the keys held. */
+  const signingKey = async () => {
+    if (!identityChecked(net) || wallet.kind !== "phrase") return undefined;
+    return read(current => currentKey(profileId, wallet, current, holders()));
+  };
+
   return {
     isUnlocked,
     unlock,
+    unlockPeer,
+    /** Every wallet of this profile that can sign, with whether its key is open. */
+    peers: () => peers().filter(item => item.kind === "phrase").map(item => ({ wallet: item, open: pqKeyFor(item.id) !== undefined })),
+    profileId,
+    wallet: () => wallet,
+    platform: walletPlatform,
+    /** A read on the confirmed network: the chain is checked against the pin first. */
+    read,
+    /** Why `text` is not an address of this network, or null. */
+    addressCheck: (text: string) => addressProblem(net, text),
+    /** The address prefix of the network the wallet is connected to. */
+    hrp: () => connected?.config.hrp ?? null,
+    /** Makes the signer of this account from the keys held (after the other wallets were opened). */
+    makeSigner: (): Promise<SignerOutcome> => read(current => makeSigner(profileId, wallet, current, holders())),
+    /** Forgets the signer: a key operation was sent and the old signer no longer names the keys. */
+    dropSigner: () => dropSigner(wallet.id),
     requireIdentity: () => { requireIdentity(); },
     /** The smallest ROOT burn the connected network accepts, in base units, from its configuration; null when it does not state one. */
     burnMinimum: (): bigint | null => connected?.config.burnMinimum ?? null,
@@ -81,7 +118,7 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
       platform: walletPlatform,
       profileId,
       wallet,
-      keyHandle: () => identityChecked(net) && wallet.kind === "phrase" ? pqKeyFor(wallet.id)?.handle : undefined,
+      keyHandle: signingKey,
       addressCheck: text => addressProblem(net, text),
       pin,
       reader: { history: (address, offset, limit) => read(current => current.history(address, offset, limit)) },
@@ -90,6 +127,12 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
   };
 }
 
-/** What the operation screens use. The validator page needs more: `ValidatorWalletOperations`. */
-export type ValidatorWalletOperations = ReturnType<typeof walletOperations>;
-export type WalletOperations = Omit<ValidatorWalletOperations, "balance" | "validatorSession">;
+type Operations = ReturnType<typeof walletOperations>;
+type Basic = "isUnlocked" | "unlock" | "requireIdentity" | "burnMinimum" | "identity" | "votingOptions" | "assetBalances" | "session";
+
+/** What the operation screens of a transfer, a burn, a name and a vote use. */
+export type WalletOperations = Pick<Operations, Basic>;
+/** What the validator page needs besides: `ValidatorWalletOperations`. */
+export type ValidatorWalletOperations = Pick<Operations, Basic | "balance" | "validatorSession">;
+/** Everything of a wallet on the connected network, for the screens of the asset group, the locks, the swaps and the keys. */
+export type AccountOperations = Operations;
