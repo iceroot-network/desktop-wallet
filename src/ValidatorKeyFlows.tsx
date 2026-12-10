@@ -17,7 +17,7 @@ export function ValidatorUpdateFlow(props: DataProps) {
   const wallet = open.find(item => item.id === chosen);
   return <RequestFlow {...props} title="Change a key of your validator" form={{ slot, chosen, understood, memo }} ready={!!wallet && understood}
     make={() => { const key = wallet && pqKeyFor(wallet.id); if (!wallet || !key) throw new Error("Unlock the wallet that holds the new key."); return validatorUpdateRequest(props.operations.platform, slot, key.handle, wallet, memo); }}>
-    <Note>A validator has two keys: the consensus key that signs blocks and the node key that names the node to its peers. Choose the key to change and the wallet that holds the new one.</Note>
+    <Note>A validator has two keys: the consensus key that signs blocks and the node key that names the node to its peers. Choose the key to change and the wallet that holds the new one. The new key must come from a wallet that has never been used on the network: a key that an account already uses is refused.</Note>
     <label className="field"><span>Key to change</span>
       <select value={slot} onChange={event => setSlot(event.target.value as ValidatorSlot)}>
         <option value="consensus">Consensus key</option>

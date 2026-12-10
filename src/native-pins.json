@@ -429,6 +429,7 @@
     ".github/workflows/production.yml": "117416da6dbf42a42a61c22f82b1fc0e9614a1c640ffc01d74dafa1ca6e18eda",
     "package-lock.json": "40a811dfd1cbbc52f8e36cfe0b6b66ef9a58558f41c6cf38e4ea758dc231b924",
     "src-tauri/Cargo.lock": "d474301794b549a3bfe489912727496d22c92d7dfb50631aac68e71e2c87a663",
+    "src-tauri/tests/all_transaction_types_live.rs": "3c63ee18afc7c03a7acf1864426232fa72df83298b6efd46367e8c6a543fa7e7",
     "src-tauri/tests/native_flow.rs": "75a557fa1b15ab66f90c46f1ac29d9a92587ec740ff37cfc141ea868479c4bee",
     "src-tauri/tests/validator_register.rs": "e6002dd8813ea5fd9806a10833dd38fc56e9918397dac7050582239d26cfc048"
   },
@@ -439,6 +440,7 @@
       "src-tauri/src/main.rs"
     ],
     "testOnlySources": [
+      "src-tauri/tests/all_transaction_types_live.rs",
       "src-tauri/tests/native_flow.rs",
       "src-tauri/tests/validator_register.rs"
     ],
@@ -1072,6 +1074,7 @@
       "src-tauri/src/lib.rs",
       "src-tauri/src/main.rs",
       "src-tauri/tauri.conf.json",
+      "src-tauri/tests/all_transaction_types_live.rs",
       "src-tauri/tests/native_flow.rs",
       "src-tauri/tests/validator_register.rs"
     ],
