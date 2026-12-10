@@ -1,0 +1,27 @@
+# Rewritten to stand alone from packages/keystore/Cargo.toml of the commit in SOURCE: the workspace
+# inheritance is replaced by the values it gave and the two Heartwood crates are the copies in this
+# repository. The sources are copied unchanged.
+[package]
+name = "heartwood-keystore"
+description = "The encrypted key file of Heartwood Core: a seed sealed under a passphrase with Argon2id and XChaCha20-Poly1305, its checked reading and atomic writing"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+# The file holds one seed. The crate depends on the crypto crate for the public key and the key id
+# a seed makes, and on RustCrypto's Argon2id and XChaCha20-Poly1305 (pure Rust) for the sealing.
+# It links no node component and no async runtime.
+[dependencies]
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = "=0.4.3"
+heartwood-primitives = { path = "../heartwood/packages/primitives" }
+heartwood-memlock = { path = "../heartwood-memlock" }
+thiserror = "2"
+zeroize = "=1.9.0"

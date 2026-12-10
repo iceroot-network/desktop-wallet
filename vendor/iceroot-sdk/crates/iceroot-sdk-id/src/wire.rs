@@ -9,7 +9,7 @@ pub use heartwood_crypto::transactions::codec::{Transaction, TxRules, Witness};
 pub use heartwood_crypto::transactions::registry::OperationKind;
 pub use heartwood_crypto::transactions::serialiser::encode_unsigned;
 pub use heartwood_crypto::transactions::types::{
-    AuthorizationEntry, Operation, ProvenKey, RotateTarget,
+    AuthorizationEntry, Operation, ProvenKey, ResignKind, RotateTarget,
 };
 pub use heartwood_crypto::transactions::verifier::{Authentication, VerifyError};
 pub use heartwood_crypto::utils::fee_floor::addon_key;

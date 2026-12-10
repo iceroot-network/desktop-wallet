@@ -8,6 +8,7 @@ import { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import { trustedChain } from "./shared/wallet-ops/pqSend";
 import { TransferSession } from "./shared/wallet-ops/transferSession";
 import type { WalletReference } from "./storage";
+import { ValidatorSession } from "./validatorSession";
 import { addressProblem } from "./walletData";
 import { walletPlatform } from "./walletPlatform";
 
@@ -64,6 +65,18 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     identity: () => read(current => current.accountIdentity(wallet.address)),
     votingOptions: () => read(current => current.votingOptions(wallet.address)),
     assetBalances: () => read(current => current.assetBalances(wallet.address)),
+    /** The account's ROOT balance, read fresh. */
+    balance: () => read(current => current.account(wallet.address)).then(state => state.balance),
+    validatorSession: (onSent: () => void) => new ValidatorSession({
+      platform: walletPlatform,
+      profileId,
+      wallet,
+      keyHandle: () => identityChecked(net) && wallet.kind === "phrase" ? pqKeyFor(wallet.id)?.handle : undefined,
+      pin,
+      balance: () => read(current => current.account(wallet.address)).then(state => state.balance),
+      reader: { history: (address, offset, limit) => read(current => current.history(address, offset, limit)) },
+      onSent,
+    }),
     session: (onSent: () => void) => new TransferSession({
       platform: walletPlatform,
       profileId,
@@ -77,4 +90,6 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
   };
 }
 
-export type WalletOperations = ReturnType<typeof walletOperations>;
+/** What the operation screens use. The validator page needs more: `ValidatorWalletOperations`. */
+export type ValidatorWalletOperations = ReturnType<typeof walletOperations>;
+export type WalletOperations = Omit<ValidatorWalletOperations, "balance" | "validatorSession">;

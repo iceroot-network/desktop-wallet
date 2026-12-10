@@ -16,6 +16,8 @@ SPDX-License-Identifier = "Apache-2.0"
 path = [
   "vendor/iceroot-sdk/crates/**",
   "vendor/iceroot-sdk/vendor/heartwood/**",
+  "vendor/iceroot-sdk/vendor/heartwood-keystore/**",
+  "vendor/iceroot-sdk/vendor/heartwood-memlock/**",
   "vendor/iceroot-sdk/vendor/CRATES.txt",
   "vendor/iceroot-sdk/vendor/LOCKED.txt",
   "vendor/iceroot-sdk/Cargo.toml",

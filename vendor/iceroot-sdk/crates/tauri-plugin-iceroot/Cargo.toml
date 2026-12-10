@@ -34,6 +34,12 @@ serde_json = "1"
 tauri = { version = "2.12", default-features = false }
 zeroize = "1.9"
 
+# The node's encrypted key file (Apache-2.0, vendored from Heartwood Core, see ../../vendor/heartwood-keystore/SOURCE):
+# the wallet writes the key files of a validator's consensus key and node key with it. Unix only,
+# like the node.
+[target.'cfg(unix)'.dependencies]
+heartwood-keystore = { path = "../../vendor/heartwood-keystore" }
+
 [build-dependencies]
 tauri-plugin = { version = "2.7", features = ["build"] }
 

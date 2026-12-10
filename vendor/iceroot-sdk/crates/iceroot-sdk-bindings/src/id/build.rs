@@ -19,8 +19,8 @@ use iceroot_sdk::profile::Hrp;
 use iceroot_sdk_id::relay::MilestoneFacts;
 use iceroot_sdk_id::wire::{
     AnyPublicKey, AnySignature, Authentication, AuthorizationEntry, BuildError, CrossCheckPolicy,
-    KeyRole, Operation, OperationKind, ProvenKey, RotateTarget, Sampling, SchemeId, TxRules,
-    Witness, encode_unsigned, mldsa,
+    KeyRole, Operation, OperationKind, ProvenKey, ResignKind, RotateTarget, Sampling, SchemeId,
+    TxRules, Witness, encode_unsigned, mldsa,
 };
 use iceroot_sdk_id::{
     Fee, IdAddress, IdBuilder, IdDraft, IdTransaction, NameAuthorization, NameRules, ValidatorKey,
@@ -57,6 +57,27 @@ fn role_from_text(text: &str) -> Result<KeyRole> {
         _ => Err(BindingError::argument(
             "a key role is \"account\", \"second\", \"consensus\" or \"node\"",
         )),
+    }
+}
+
+/// The kind of a `VALIDATOR_RESIGN` named by `text`.
+fn resign_kind(text: &str) -> Result<ResignKind> {
+    match text {
+        "temporary" => Ok(ResignKind::Temporary),
+        "permanent" => Ok(ResignKind::Permanent),
+        "revoke" => Ok(ResignKind::Revoke),
+        _ => Err(BindingError::argument(
+            "a resignation is \"temporary\", \"permanent\" or \"revoke\"",
+        )),
+    }
+}
+
+/// The word a resignation's kind is written with in a preview.
+fn resign_text(kind: ResignKind) -> &'static str {
+    match kind {
+        ResignKind::Temporary => "temporary",
+        ResignKind::Permanent => "permanent",
+        ResignKind::Revoke => "revoke",
     }
 }
 
@@ -451,6 +472,12 @@ impl Builder {
         )?))
     }
 
+    /// `VALIDATOR_RESIGN`: `kind` is `temporary`, `permanent` or `revoke` (the revocation of a
+    /// temporary resignation).
+    pub fn validator_resign(&self, kind: &str) -> Result<Draft> {
+        Ok(self.draft(self.inner.validator_resign(resign_kind(kind)?)?))
+    }
+
     /// `VALIDATOR_UPDATE`: the key of `slot` (`consensus` or `node`) becomes `key`, proved for the
     /// slot's role.
     pub fn validator_update(&self, slot: &str, key: &str) -> Result<Draft> {
@@ -469,8 +496,10 @@ impl Builder {
 
 /// The fields of an operation a person reads before signing: a transfer (`{ outputs: [{ address,
 /// amount }] }`), a burn (`{ amount }`), a vote (`{ entries }`), a name registration (`{ name }`),
-/// a name claim (`{ name, holder, holderNonce, expiry }`) and a share declaration; `null` for the
-/// others. Shared by [`Draft::preview`] and
+/// a name claim (`{ name, holder, holderNonce, expiry }`), a share declaration, a validator
+/// registration (`{ name, consensusKeyId, nodeKeyId }`, `name` null for an account that holds one)
+/// and a validator resignation (`{ resign }`: `temporary`, `permanent` or `revoke`); `null` for
+/// the others. Shared by [`Draft::preview`] and
 /// [`Signed::summary`], so both write the same operation from the same code.
 fn operation_json(operation: &Operation, hrp: Hrp) -> Value {
     let text = |bytes: &[u8; 32]| IdAddress::from_bytes(*bytes).to_text(hrp);
@@ -516,6 +545,12 @@ fn operation_json(operation: &Operation, hrp: Hrp) -> Value {
             "intervalDays": terms.interval_days,
             "payout": text(&terms.payout),
         }),
+        Operation::ValidatorRegister(registration) => json!({
+            "name": registration.name,
+            "consensusKeyId": hex_encode(&registration.consensus.key.key_id().0),
+            "nodeKeyId": hex_encode(&registration.node.key.key_id().0),
+        }),
+        Operation::ValidatorResign(kind) => json!({ "resign": resign_text(*kind) }),
         _ => Value::Null,
     }
 }
@@ -778,8 +813,9 @@ impl Signed {
     /// signatureCount, members, carriedKey, operation }`, the sender as address text with the
     /// prefix `hrp` (`tice` or `ice`). `operation` holds the fields of a transfer
     /// (`{ outputs: [{ address, amount }] }`), a burn (`{ amount }`), a vote (`{ entries }`), a
-    /// name registration (`{ name }`), a name claim (`{ name, holder, holderNonce, expiry }`) and
-    /// a share declaration; it is `null` for the others.
+    /// name registration (`{ name }`), a name claim (`{ name, holder, holderNonce, expiry }`), a
+    /// share declaration, a validator registration and a validator resignation (see
+    /// `operation_json`); it is `null` for the others.
     pub fn summary(&self, hrp: &str) -> Result<String> {
         let hrp = super::parse_hrp(hrp)?;
         let transaction = self.inner.inner();

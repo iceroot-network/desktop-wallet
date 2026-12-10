@@ -1,0 +1,18 @@
+The encrypted key file of Heartwood Core, so that the wallet writes the key files the node opens.
+
+source: https://github.com/iceroot-network/heartwood-core, branch prod, commit
+        ce2153546c3d178b4a139273972940f3ec42e183 (tag v0.1.0-testnet.2), packages/keystore.
+licence: Apache-2.0 (the crate's own LICENSE, copied; the repository's NOTICE, copied). REUSE.toml of
+        Heartwood Core lists packages/keystore and packages/memlock as Apache-2.0; no other part of that
+        repository (it is AGPL-3.0-only by default) is copied here.
+format: docs/keystore-format.md of the same commit, version 1, 146 bytes.
+
+Copied: src/ and LICENSE, byte for byte. Left out: tests/ (as for the SDK crates). Changed: Cargo.toml,
+rewritten to stand alone (workspace inheritance replaced by its values; the dependency on
+heartwood-primitives is the copy under ../heartwood, whose crypto, primitives
+and finality sources match the same commit apart from three comment lines in crypto); the crate's
+sources and the dependency versions are those of the node.
+Use: only on Unix (Linux, macOS), as a target-specific dependency of the wallet's native plugin. The
+wallet reads and writes the files through its own code in tauri-plugin-iceroot (src/validator_keys.rs)
+and uses this crate for the format (seal, open, encode, decode) and the passphrase and secret
+memory; it does not call the crate's `file` module, which opens with Linux's flag values.

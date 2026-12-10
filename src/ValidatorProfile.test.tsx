@@ -140,3 +140,22 @@ test("the address shows whole and wraps on any screen", () => {
   expect(declared("text-overflow").filter(value => value !== "clip")).toEqual([]);
   expect(declared("line-clamp", "-webkit-line-clamp").filter(value => value !== "none")).toEqual([]);
 }, 30_000);
+
+test("the operations are offered only when the page is given them, and the profile itself reads only", async () => {
+  const { container } = show(asValidator({ status: "active" }));
+  expect(screen.queryByRole("button", { name: /Register as a validator|Resign|Revoke/ })).toBeNull();
+  expect(container.querySelector(".validator-actions")).toBeNull();
+  cleanup();
+  const operations = { identity: async () => ({ name: recorded.name, vote: [], validator: true, nonce: 3n }), isUnlocked: () => true, requireIdentity: () => {}, unlock: async () => {}, balance: async () => 0n, validatorSession: () => { throw new Error("not opened"); } };
+  render(createElement(ValidatorProfile, { net, data: asValidator({ status: "active" }), selectedWalletId: ref.id, onSelectWallet: () => {}, selected: ref,
+    actions: { operations: operations as never, canSign: true, onVote: () => {}, onActivity: () => {}, onChanged: () => {} } }));
+  expect(await screen.findByRole("button", { name: "Resign as a validator for now" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Resign as a validator for good" })).toBeTruthy();
+});
+
+test("a wallet that is no validator is offered the registration", async () => {
+  const operations = { identity: async () => ({ name: null, vote: [], validator: false, nonce: 0n }), isUnlocked: () => true, requireIdentity: () => {}, unlock: async () => {}, balance: async () => 0n, validatorSession: () => { throw new Error("not opened"); } };
+  render(createElement(ValidatorProfile, { net, data, selectedWalletId: ref.id, onSelectWallet: () => {}, selected: ref,
+    actions: { operations: operations as never, canSign: true, onVote: () => {}, onActivity: () => {}, onChanged: () => {} } }));
+  expect(await screen.findByRole("button", { name: "Register as a validator" })).toBeTruthy();
+});

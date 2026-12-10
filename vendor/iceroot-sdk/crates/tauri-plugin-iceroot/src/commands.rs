@@ -20,6 +20,7 @@ use crate::error::{Error, Result};
 use crate::id::{self, AuthorizationInfo, DraftInfo, KeyInfo, SignedInfo, SubmitInfo};
 use crate::link::LinkInfo;
 use crate::state::{Iceroot, Page};
+use crate::validator_keys::{self, KeysInfo, SavedInfo};
 use crate::wallet::{self, Restored, Sealed};
 
 /// Runs `f` on a blocking thread and waits for it.
@@ -450,6 +451,77 @@ pub(crate) async fn id_draft_name_claim<R: Runtime>(
 ) -> Result<DraftInfo> {
     let page = page_of(&state, &webview);
     id::draft_name_claim(&state, &page, link, key, &authorization, memo.as_deref()).await
+}
+
+/// Builds the registration of a validator by a held key's account and previews it from the
+/// unsigned bytes. The two keys of the registration are the pair `keys` (made by
+/// `id_validator_keys_new`); each makes its proof of possession for the account and the nonce the
+/// draft is built with. `name` is the name to register, or none for an account that holds one.
+/// The draft is signed only after `id_validator_keys_save` wrote and checked the key files.
+#[command]
+pub(crate) async fn id_draft_validator_register<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    keys: u64,
+    name: Option<String>,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_validator_register(&state, &page, link, key, keys, name.as_deref()).await
+}
+
+/// Builds the resignation of a held key's account's validator (`kind`: `temporary`, `permanent`
+/// or `revoke`, the revocation of a temporary resignation) and previews it from the unsigned bytes.
+#[command]
+pub(crate) async fn id_draft_validator_resign<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    link: u64,
+    key: u64,
+    kind: String,
+) -> Result<DraftInfo> {
+    let page = page_of(&state, &webview);
+    id::draft_validator_resign(&state, &page, link, key, &kind).await
+}
+
+/// Makes a validator's consensus key and node key from the system's randomness, sealed under the
+/// passphrase (typed twice) at the cost of `heartwood key new`, and holds them. Nothing is written
+/// yet. The answer has the keys' ids and the paths the files will be written to.
+#[command]
+pub(crate) async fn id_validator_keys_new<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    passphrase: Secret,
+    again: Secret,
+    label: String,
+) -> Result<KeysInfo> {
+    let page = page_of(&state, &webview);
+    validator_keys::new(&state, &page, passphrase, again, &label).await
+}
+
+/// Writes the two key files of a held pair of validator keys, reads them again, opens them with the
+/// passphrase and compares their public keys with the held ones. Refuses to overwrite a file.
+#[command]
+pub(crate) async fn id_validator_keys_save<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    keys: u64,
+) -> Result<SavedInfo> {
+    let page = page_of(&state, &webview);
+    validator_keys::save(&state, &page, keys).await
+}
+
+/// Drops a held pair of validator keys, which wipes them, and the drafts that need their files.
+/// Files already written stay where they are.
+#[command]
+pub(crate) async fn id_validator_keys_release<R: Runtime>(
+    webview: Webview<R>,
+    state: State<'_, Iceroot>,
+    keys: u64,
+) -> Result<()> {
+    state.release_validator_keys(webview.label(), keys);
+    Ok(())
 }
 
 /// Prepares a held key's account's permission for `claimant` to claim its name, void from the

@@ -31,6 +31,11 @@ needs, is `allow-keystore-decrypt`.
 - `allow-id-draft-burn`
 - `allow-id-draft-vote`
 - `allow-id-draft-name-register`
+- `allow-id-draft-validator-register`
+- `allow-id-draft-validator-resign`
+- `allow-id-validator-keys-new`
+- `allow-id-validator-keys-save`
+- `allow-id-validator-keys-release`
 - `allow-id-draft-name-claim`
 - `allow-id-draft-name-authorization`
 - `allow-id-name-authorization-sign`
@@ -306,6 +311,58 @@ Enables the id_draft_transfer command without any pre-configured scope.
 <td>
 
 Denies the id_draft_transfer command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-validator-register`
+
+</td>
+<td>
+
+Enables the id_draft_validator_register command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-validator-register`
+
+</td>
+<td>
+
+Denies the id_draft_validator_register command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-draft-validator-resign`
+
+</td>
+<td>
+
+Enables the id_draft_validator_resign command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-draft-validator-resign`
+
+</td>
+<td>
+
+Denies the id_draft_validator_resign command without any pre-configured scope.
 
 </td>
 </tr>
@@ -592,6 +649,84 @@ Enables the id_signed_submit command without any pre-configured scope.
 <td>
 
 Denies the id_signed_submit command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-validator-keys-new`
+
+</td>
+<td>
+
+Enables the id_validator_keys_new command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-validator-keys-new`
+
+</td>
+<td>
+
+Denies the id_validator_keys_new command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-validator-keys-release`
+
+</td>
+<td>
+
+Enables the id_validator_keys_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-validator-keys-release`
+
+</td>
+<td>
+
+Denies the id_validator_keys_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:allow-id-validator-keys-save`
+
+</td>
+<td>
+
+Enables the id_validator_keys_save command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`iceroot:deny-id-validator-keys-save`
+
+</td>
+<td>
+
+Denies the id_validator_keys_save command without any pre-configured scope.
 
 </td>
 </tr>
