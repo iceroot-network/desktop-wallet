@@ -11,15 +11,28 @@
 import { PqError, pqErrorText } from './errors.ts';
 import { bytes, memoLimitText } from './copy.ts';
 import {
-  closeLink, draftTransfer, formatBaseUnits, formKey, isSettled, openLink, previewProblem, releaseDraft, releaseSigned, sendNeedsNewDraft,
+  closeLink, draftTransfer, formatBaseUnits, formKey, isSettled, openLink, previewChainProblem, previewProblem, releaseDraft, releaseSigned, sendNeedsNewDraft,
   sendOutcomeUnknown, sendWasAdmitted, signDraft, submitSigned, transactionState, transferOutputs, TRANSFER_LIMITS,
 } from './pqSend.ts';
-import type { PqLink, TransactionPreview, TransferEntry, TrustedChain, TxState } from './pqSend.ts';
+import type { DraftExtras, PqLink, TransactionPreview, TransferEntry, TrustedChain, TxState } from './pqSend.ts';
 import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from './pqSentences.ts';
 import type { WalletPlatform } from './platform.ts';
 import type { HeartwoodReader } from './heartwood.ts';
 import { requestOperation, requestPermission, signNamePermission, transferRows } from './pqOperations.ts';
-import type { OperationForm, OperationReview, PermissionPreview } from './pqOperations.ts';
+import type { OperationForm, OperationReview, PermissionPreview, ReviewRow } from './pqOperations.ts';
+
+/**
+ * A transaction of a host's own (the asset group, the locks, swaps and key operations): the host builds the draft with
+ * the plugin and checks the preview against its own form. The session keeps the rules it keeps for every send: the
+ * chain, the sender and the memo of the preview, one signature, and the kept signed transaction.
+ */
+export type DraftRequest = {
+  readonly memo: string;
+  /** Builds the draft natively; `key` is the wallet's open key handle. */
+  readonly build: (link: PqLink, key: number) => Promise<{ readonly draft: number; readonly preview: TransactionPreview } & DraftExtras>;
+  /** Throws when the preview is not the transaction the form asked for; answers what the holder reads. */
+  readonly check: (preview: TransactionPreview, extras: DraftExtras) => OperationReview;
+};
 
 type TransactionReview = {
   readonly kind: 'transaction';
@@ -32,7 +45,7 @@ type PermissionReview = { readonly kind: 'permission'; readonly draft: number; r
 export type Review = (TransactionReview | PermissionReview) & { readonly form: string };
 type DraftContext = { readonly key: number; readonly pin: TrustedChain; readonly link: PqLink };
 
-export type Sent = { readonly id: string; readonly address: string; readonly total: string };
+export type Sent = { readonly id: string; readonly address: string; readonly total: string; readonly after?: readonly ReviewRow[] };
 
 export type SessionView = {
   readonly stage: 'details' | 'review' | 'sent';
@@ -206,6 +219,27 @@ export class TransferSession {
     });
   }
 
+  /** Prepares a transaction of the host's own (`DraftRequest`); `form` is the one text of everything the holder typed. */
+  prepareRequest(form: string, request: DraftRequest): Promise<void> {
+    const { wallet } = this.#deps;
+    return this.#prepare(form, request.memo, async ({ link, key, pin }, hold) => {
+      const made = await request.build(link, key);
+      hold(made.draft);
+      const problem = previewChainProblem(made.preview, pin, link);
+      if (problem) throw new Error(`${problem} Nothing was signed.`);
+      if (made.preview.sender !== wallet.address || made.preview.memo !== request.memo.trim()) {
+        throw new Error('The preview shows different transaction details. Nothing was signed.');
+      }
+      const details = request.check(made.preview, made);
+      return this.#transaction(made.draft, made.preview, details);
+    });
+  }
+
+  /** Signs and sends what `prepareRequest` made, when `form` is still the one it was made from. */
+  confirmRequest(form: string): Promise<void> {
+    return this.#confirm(form);
+  }
+
   /** Leaves the review for the details: the draft is dropped, a new review is needed. */
   async editDetails(): Promise<void> {
     await this.#dropReview(this.#view.review);
@@ -264,7 +298,7 @@ export class TransferSession {
     this.#set({ status: 'Sending to the network…' });
     const done = () => {
       UNRESOLVED.delete(this.#deps.wallet.address);
-      this.#set({ review: null, kept: false, unknown: false, stage: 'sent', sent: { id, address: this.#deps.wallet.address, total: from.shown.total }, txState: { kind: 'waiting' } });
+      this.#set({ review: null, kept: false, unknown: false, stage: 'sent', sent: { id, address: this.#deps.wallet.address, total: from.shown.total, ...(from.details.after ? { after: from.details.after } : {}) }, txState: { kind: 'waiting' } });
       this.#deps.onSent?.();
       this.#watch();
     };
