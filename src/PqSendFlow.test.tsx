@@ -349,6 +349,41 @@ test("a network without finality is never called final", async () => {
   expect(await screen.findByText("In block 9. Not final: this network has no finality.")).toBeTruthy();
 });
 
+test("finality that comes 14.4 minutes after inclusion is still shown; a watch that ends unsettled says so and checks again on request", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  await reachReview();
+  const id = [...drafts.values()][0]!.id;
+  chain.history.mockResolvedValue({ entries: [{ id, height: 12, finalized: false }], total: 1, nextOffset: null });
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  expect(await screen.findByText("In block 12. Not final yet.")).toBeTruthy();
+  // Past the old 10 minute limit and the worst case of 14.4 minutes: still reading, nothing said about stopping.
+  await act(async () => { await vi.advanceTimersByTimeAsync(15 * 60_000); });
+  expect(screen.queryByText(/Stopped checking/)).toBeNull();
+  chain.history.mockResolvedValue({ entries: [{ id, height: 12, finalized: true }], total: 1, nextOffset: null });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_100); });
+  expect(await screen.findByText("In block 12, and final.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+});
+
+test("a watch that ends with the transaction not final says it stopped, points to Activity, and starts again on Check again", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  await reachReview();
+  const id = [...drafts.values()][0]!.id;
+  chain.history.mockResolvedValue({ entries: [{ id, height: 12, finalized: false }], total: 1, nextOffset: null });
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  expect(await screen.findByText("In block 12. Not final yet.")).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(31 * 60_000); });
+  expect((await screen.findByText(/Stopped checking\./)).textContent).toBe("Stopped checking. Open Activity to see where this stands.");
+  const reads = chain.history.mock.calls.length;
+  await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+  expect(chain.history.mock.calls.length).toBe(reads);
+  chain.history.mockResolvedValue({ entries: [{ id, height: 12, finalized: true }], total: 1, nextOffset: null });
+  fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+  expect(await screen.findByText("In block 12, and final.")).toBeTruthy();
+  expect(screen.queryByText(/Stopped checking/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+});
+
 test("a node that gave no answer keeps the signed transaction: sending again sends the same one", async () => {
   behavior.submit = [() => refuse("NodeUnavailable", {}, "unreachable")];
   await reachReview();

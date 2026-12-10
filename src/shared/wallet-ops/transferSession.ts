@@ -11,13 +11,13 @@
 import { PqError, pqErrorText } from './errors.ts';
 import { bytes, memoLimitText } from './copy.ts';
 import {
-  closeLink, draftTransfer, formatBaseUnits, formKey, isSettled, openLink, previewChainProblem, previewProblem, releaseDraft, releaseSigned, sendNeedsNewDraft,
+  closeLink, draftTransfer, formatBaseUnits, formKey, openLink, previewChainProblem, previewProblem, releaseDraft, releaseSigned, sendNeedsNewDraft,
   sendOutcomeUnknown, sendWasAdmitted, signDraft, submitSigned, transactionState, transferOutputs, TRANSFER_LIMITS,
 } from './pqSend.ts';
-import type { DraftExtras, PqLink, TransactionPreview, TransferEntry, TrustedChain, TxState } from './pqSend.ts';
+import type { DraftExtras, PqLink, StateReader, TransactionPreview, TransferEntry, TrustedChain, TxState } from './pqSend.ts';
+import { watchFinality } from './finalityWatch.ts';
 import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from './pqSentences.ts';
 import type { WalletPlatform } from './platform.ts';
-import type { HeartwoodReader } from './heartwood.ts';
 import { requestOperation, requestPermission, signNamePermission, transferRows } from './pqOperations.ts';
 import type { OperationForm, OperationReview, PermissionPreview, ReviewRow } from './pqOperations.ts';
 
@@ -53,6 +53,8 @@ export type SessionView = {
   readonly sent: Sent | null;
   readonly permission: string | null;
   readonly txState: TxState;
+  /** The watch of the sent transaction ended with it not final: the screen says so and offers `checkAgain`. */
+  readonly watchStopped: boolean;
   readonly busy: boolean;
   readonly status: string;
   readonly error: string;
@@ -76,10 +78,8 @@ export type SessionDeps = {
   readonly pin: TrustedChain | null;
   /** Why `text` is not an address of this network, or null. */
   readonly addressCheck: (text: string) => string | null;
-  readonly reader: Pick<HeartwoodReader, 'history'> | null;
+  readonly reader: StateReader | null;
   readonly onSent?: () => void;
-  readonly pollMs?: number;
-  readonly maxPolls?: number;
 };
 
 /**
@@ -100,13 +100,13 @@ export const memoTooLong = (memo: string) => bytes(memo.trim()) > TRANSFER_LIMIT
 
 export class TransferSession {
   #deps: SessionDeps;
-  #view: SessionView = { stage: 'details', review: null, sent: null, permission: null, txState: { kind: 'waiting' }, busy: false, status: '', error: '', kept: false, unknown: false };
+  #view: SessionView = { stage: 'details', review: null, sent: null, permission: null, txState: { kind: 'waiting' }, watchStopped: false, busy: false, status: '', error: '', kept: false, unknown: false };
   #listeners = new Set<() => void>();
   #link: PqLink | null = null;
   #signed: number | null = null;
   #working = false;
   #closed = false;
-  #poll: ReturnType<typeof setTimeout> | null = null;
+  #stopWatch: (() => void) | null = null;
 
   constructor(deps: SessionDeps) {
     this.#deps = deps;
@@ -124,7 +124,7 @@ export class TransferSession {
   /** Closing the link drops every draft and signed transaction made on it, natively. A lock does the same. */
   async close(): Promise<void> {
     this.#closed = true;
-    if (this.#poll !== null) clearTimeout(this.#poll);
+    this.#stopWatch?.();
     this.#signed = null;
     if (this.#link) { const { link } = this.#link; this.#link = null; await closeLink(this.#deps.platform, link); }
   }
@@ -302,7 +302,7 @@ export class TransferSession {
     this.#set({ status: 'Sending to the network…' });
     const done = () => {
       UNRESOLVED.delete(this.#deps.wallet.address);
-      this.#set({ review: null, kept: false, unknown: false, stage: 'sent', sent: { id, address: this.#deps.wallet.address, total: from.shown.total, ...(from.details.after ? { after: from.details.after } : {}) }, txState: { kind: 'waiting' } });
+      this.#set({ review: null, kept: false, unknown: false, stage: 'sent', sent: { id, address: this.#deps.wallet.address, total: from.shown.total, ...(from.details.after ? { after: from.details.after } : {}) }, txState: { kind: 'waiting' }, watchStopped: false });
       this.#deps.onSent?.();
       this.#watch();
     };
@@ -349,21 +349,23 @@ export class TransferSession {
     this.#set({ error: unknown ? MAY_HAVE_BEEN_RECEIVED : 'Nothing was sent.' });
   }
 
-  /** Reads where the sent transaction stands until it is settled. */
+  /** Reads where the sent transaction stands until it is settled, or for 30 minutes (finalityWatch.ts). */
   #watch(): void {
     const sent = this.#view.sent;
     const reader = this.#deps.reader;
     if (!sent || !reader) return;
-    const pollMs = this.#deps.pollMs ?? 4_000;
-    const max = this.#deps.maxPolls ?? 150;
-    let polls = 0;
-    const tick = async () => {
-      if (this.#closed) return;
-      let state: TxState | null = null;
-      try { state = await transactionState(reader, sent.address, sent.id); if (!this.#closed) this.#set({ txState: state }); } catch { /* the next read tries again */ }
-      polls += 1;
-      if (!this.#closed && !(state && isSettled(state)) && polls < max) this.#poll = setTimeout(() => void tick(), pollMs);
-    };
-    void tick();
+    this.#stopWatch?.();
+    this.#stopWatch = watchFinality({
+      read: () => transactionState(reader, sent.address, sent.id),
+      onState: (txState) => this.#set({ txState }),
+      onStopped: () => this.#set({ watchStopped: true }),
+    });
+  }
+
+  /** Starts the watch again after it stopped with the transaction not final. */
+  checkAgain(): void {
+    if (this.#closed || !this.#view.sent || !this.#view.watchStopped) return;
+    this.#set({ watchStopped: false });
+    this.#watch();
   }
 }

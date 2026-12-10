@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { PqError } from "./shared/wallet-ops/errors";
 import { ValidatorSession, type ValidatorDeps } from "./validatorSession";
 import { CONSENSUS_ID, FILES, FUNDED_ADDRESS, NODE_ID_KEY, ROOT, notSent, pin, validatorPlatform } from "./test/validatorPlatform";
@@ -333,4 +333,36 @@ test("the fee floor above the balance for a resignation is refused", async () =>
   const { session } = open({ fee: 5n * ROOT }, { balance: async () => 1n * ROOT });
   await session.prepareResignation("temporary");
   expect(session.view.error).toMatch(/needs 5 ROOT/);
+});
+
+describe("the watch of the sent transaction", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  test("it runs for 30 minutes, says it stopped, and starts again on request", async () => {
+    vi.useFakeTimers();
+    let found: { id: string; height: number; finalized: boolean | null }[] = [];
+    const history = vi.fn(async () => ({ entries: found, total: found.length, nextOffset: null }));
+    const { session } = open({}, { reader: { history } });
+    await session.prepareRegistration(form);
+    await session.confirm(JSON.stringify(["alder", "alder"]));
+    expect(session.view.stage).toBe("sent");
+    const id = (session.view.sent as { id: string }).id;
+    found = [{ id, height: 9, finalized: false }];
+    await vi.advanceTimersByTimeAsync(14.4 * 60_000 + 10_000);
+    expect(session.view.txState).toEqual({ kind: "included", height: 9 });
+    expect(session.view.watchStopped).toBe(false);
+    await vi.advanceTimersByTimeAsync(16 * 60_000);
+    expect(session.view.watchStopped).toBe(true);
+    const reads = history.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(history.mock.calls.length).toBe(reads);
+    found = [{ id, height: 9, finalized: true }];
+    session.checkAgain();
+    expect(session.view.watchStopped).toBe(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.view.txState).toEqual({ kind: "final", height: 9 });
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(history.mock.calls.length).toBe(reads + 1);
+    await session.close();
+  });
 });

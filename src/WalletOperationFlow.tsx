@@ -9,6 +9,7 @@ import { MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
 import { walletCopy as copy } from "./shared/wallet-ops/copy";
 import { exactAmount, permissionRows, type OperationForm } from "./shared/wallet-ops/pqOperations";
 import { stateText } from "./shared/wallet-ops/pqSend";
+import { WatchStopped } from "./WatchStopped";
 import { memoTooLong, type DraftRequest, type Review, type TransferSession } from "./shared/wallet-ops/transferSession";
 import { safeText } from "./walletData";
 import type { WalletOperations } from "./walletOperations";
@@ -188,6 +189,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
     </fieldset>}
     {sent && <div className="flow-result">
       <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code><p>{sentAmount.current ? `${sentAmount.current.value} ${safeText(sentAmount.current.symbol)} sent. Network fee: ${sent.total} ROOT.` : sentSummary ? sentSummary(sent.total) : copy.totalPaid(sent.total)}</p>
+        {view.watchStopped && <WatchStopped onAgain={() => session.checkAgain()} />}
         {sent.after && sent.after.length > 0 && <dl className="flow-facts" aria-label="What the transaction made">{sent.after.map(row => <div key={row.label}><dt>{safeText(row.label)}</dt><dd>{row.mono ? <code>{safeText(row.value)}</code> : safeText(row.value)}{row.note && <small>{safeText(row.note)}</small>}</dd></div>)}</dl>}</div>
       <div className="flow-actions">
         <button className="button button-secondary" onClick={() => void copyValue(sent.id, copy.copiedId)}><Copy size={16} /> {copy.copyId}</button>
