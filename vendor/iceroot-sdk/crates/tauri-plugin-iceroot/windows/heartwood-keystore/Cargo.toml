@@ -1,0 +1,27 @@
+[package]
+name = "iceroot-heartwood-keystore-windows"
+description = "The node's encrypted key file crate (heartwood-keystore) for Windows: its sealing, opening and format sources included unchanged, without its Unix file module, and a secret buffer with no memory locking in place of heartwood-memlock"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+# The plugin names this crate `heartwood_keystore` on every platform (a renamed dependency), so that
+# its code is the same on Unix and on Windows.
+name = "iceroot_heartwood_keystore_windows"
+
+# The same dependencies at the same exact versions as vendor/heartwood-keystore/Cargo.toml, less
+# heartwood-memlock (its mmap and mlock are Unix calls; `src/secret_buf.rs` stands in for it).
+[dependencies]
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = "=0.4.3"
+heartwood-primitives = { path = "../../../../vendor/heartwood/packages/primitives" }
+thiserror = "2"
+zeroize = "=1.9.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"

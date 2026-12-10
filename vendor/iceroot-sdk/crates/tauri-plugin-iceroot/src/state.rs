@@ -171,8 +171,8 @@ pub struct Iceroot {
 
 impl Iceroot {
     /// The folder the application names for validator key files, or none for the default. Only
-    /// where the files are written (Unix); elsewhere no command asks for it.
-    #[cfg(unix)]
+    /// where the files are written (Unix and Windows); elsewhere no command asks for it.
+    #[cfg(any(unix, windows))]
     pub(crate) fn validator_keys_folder(&self) -> Option<std::path::PathBuf> {
         self.source
             .as_ref()
@@ -462,7 +462,7 @@ impl Iceroot {
         drop(removed);
     }
 
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     /// Holds a validator's pair of keys for `page` (at most `most` at once) and returns its
     /// number; a page that has gone gets `KeyReleased`, and the keys are wiped.
     pub(crate) fn add_validator_keys(&self, page: &Page, keys: Held, most: usize) -> Result<u64> {
@@ -478,7 +478,7 @@ impl Iceroot {
         )
     }
 
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     /// Records that the files of the pair `id` were written and checked, if `page` is still
     /// current and holds it.
     pub(crate) fn mark_validator_keys_saved(&self, page: &Page, id: u64) -> Result<()> {

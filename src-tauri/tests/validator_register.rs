@@ -7,19 +7,22 @@
 //! - a registration cannot be signed before its files were saved (`KeyFilesNotSaved`), and the signed
 //!   registration (its signatures and both proofs of possession are verified by the plugin when it signs)
 //!   is what the preview said;
-//! - the two files are 146 bytes, mode 0600, version 1 of the key file format at the default cost
-//!   (256 MiB, 3 passes), and their headers name the key ids the page was shown;
+//! - the two files are 146 bytes, private to their user (mode 0600 on Unix; on Windows one protected,
+//!   not inherited access-list entry for the current user, read back with `icacls`), version 1 of the
+//!   key file format at the default cost (256 MiB, 3 passes), and their headers name the key ids the
+//!   page was shown;
 //! - an existing file is never overwritten, and the files exist and open before the relay is asked to take
 //!   the transaction;
 //! - nothing in an answer is a seed or the passphrase.
 //!
-//! `live_the_real_node_opens_the_key_files` (run with `--ignored`) feeds files the wallet wrote to the node's
-//! own `heartwood key inspect --unlock --passphrase-file`.
+//! `live_the_real_node_opens_the_key_files` (Unix; run with `--ignored`) feeds files the wallet wrote to the
+//! node's own `heartwood key inspect --unlock --passphrase-file`.
 
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -277,7 +280,51 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Checks one key file by hand: its length, mode, header fields, and the key id its header holds.
+/// The folder or file is private to its user: mode 0700 or 0600 on Unix.
+#[cfg(unix)]
+fn assert_private(path: &Path, folder: bool) {
+    let mode = std::fs::metadata(path)
+        .expect("the key file or folder")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(
+        mode,
+        if folder { 0o700 } else { 0o600 },
+        "{path:?} is private to its user"
+    );
+}
+
+/// The folder or file is private to its user on Windows: `icacls` lists one entry, for the current
+/// user, full control, not inherited (a folder's passes on to what is made in it).
+#[cfg(windows)]
+fn assert_private(path: &Path, folder: bool) {
+    let output = std::process::Command::new("icacls")
+        .arg(path)
+        .output()
+        .expect("icacls runs");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    println!("icacls {}:\n{text}", path.display());
+    let rest = text.replace(path.to_string_lossy().as_ref(), "");
+    let entries: Vec<&str> = rest
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("Successfully processed"))
+        .collect();
+    assert_eq!(entries.len(), 1, "{path:?} has one access entry: {text}");
+    let user = std::env::var("USERNAME").expect("USERNAME");
+    let expected = if folder { ":(OI)(CI)(F)" } else { ":(F)" };
+    assert!(
+        entries[0].contains(&format!("\\{user}{expected}")),
+        "{path:?} is for {user} only, full control, not inherited: {text}"
+    );
+    assert!(
+        !entries[0].contains("(I)"),
+        "{path:?} inherits nothing: {text}"
+    );
+}
+
+/// Checks one key file by hand: its length, access, header fields, and the key id its header holds.
 fn check_file(path: &Path, key_id: &str) {
     let meta = std::fs::metadata(path).expect("the key file");
     assert_eq!(
@@ -285,11 +332,7 @@ fn check_file(path: &Path, key_id: &str) {
         FILE_LEN as u64,
         "{path:?} is a version 1 key file"
     );
-    assert_eq!(
-        meta.permissions().mode() & 0o777,
-        0o600,
-        "{path:?} is private to its user"
-    );
+    assert_private(path, false);
     let raw = std::fs::read(path).expect("read");
     assert_eq!(&raw[..8], b"HWKEYSTR");
     assert_eq!(u16::from_be_bytes([raw[8], raw[9]]), 1, "version 1");
@@ -387,14 +430,7 @@ fn a_registration_is_signed_only_after_its_key_files_were_saved_and_sent_only_af
     assert_eq!(saved["consensusKeyId"], json!(consensus_id));
     assert_eq!(saved["nodeKeyId"], json!(node_id));
     assert_eq!(names(&folder), ["alder-consensus.key", "alder-node.key"]);
-    assert_eq!(
-        std::fs::metadata(&folder)
-            .expect("folder")
-            .permissions()
-            .mode()
-            & 0o777,
-        0o700
-    );
+    assert_private(&folder, true);
     check_file(&consensus_file, &consensus_id);
     check_file(&node_file, &node_id);
     let before = (
@@ -544,6 +580,7 @@ fn a_resignation_and_its_revocation_are_previewed_and_signed_with_no_key_files()
 /// Environment: `HEARTWOOD_BIN`, the node's binary (`v0.1.0-testnet.2`, its SHA-256 checked by the caller).
 /// The passphrase is handed over as the node asks for it in a script: a private file (mode 0600) named by
 /// `--passphrase-file`, never an argument or the environment.
+#[cfg(unix)]
 #[test]
 #[ignore = "needs the node's binary: set HEARTWOOD_BIN"]
 fn live_the_real_node_opens_the_key_files() {
