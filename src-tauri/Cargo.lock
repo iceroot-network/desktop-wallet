@@ -1713,7 +1713,7 @@ dependencies = [
 
 [[package]]
 name = "iceroot-wallet"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "opener",
  "reqwest 0.12.28",
