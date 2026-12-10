@@ -170,6 +170,14 @@ pub struct Iceroot {
 }
 
 impl Iceroot {
+    /// The folder the application names for validator key files, or none for the default.
+    pub(crate) fn validator_keys_folder(&self) -> Option<std::path::PathBuf> {
+        self.source
+            .as_ref()
+            .and_then(|source| source.validator_keys_folder())
+            .filter(|folder| folder.is_absolute())
+    }
+
     /// State whose commands resolve a profile id with `source`, when there is one.
     pub fn new(source: Option<Box<dyn crate::ProfileSource>>) -> Iceroot {
         Iceroot {

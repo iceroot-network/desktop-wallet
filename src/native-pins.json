@@ -401,7 +401,8 @@
     ".github/workflows/production.yml": "117416da6dbf42a42a61c22f82b1fc0e9614a1c640ffc01d74dafa1ca6e18eda",
     "package-lock.json": "bdc2e6b79fd2bb6db7574d0be391cd4571364a0604c54dcfd0de0f342f5a7ed1",
     "src-tauri/Cargo.lock": "6991b8399b02f9abf3813614f1315458ff1212f857908d999d7238b30b1b1123",
-    "src-tauri/tests/native_flow.rs": "75a557fa1b15ab66f90c46f1ac29d9a92587ec740ff37cfc141ea868479c4bee"
+    "src-tauri/tests/native_flow.rs": "75a557fa1b15ab66f90c46f1ac29d9a92587ec740ff37cfc141ea868479c4bee",
+    "src-tauri/tests/validator_register.rs": "7f88ec65175257d5e851a4acf463bd4b196af33023daca0b3b9e4c3f82aa0dac"
   },
   "rust": {
     "appSources": [
@@ -410,7 +411,8 @@
       "src-tauri/src/main.rs"
     ],
     "testOnlySources": [
-      "src-tauri/tests/native_flow.rs"
+      "src-tauri/tests/native_flow.rs",
+      "src-tauri/tests/validator_register.rs"
     ],
     "run": [
       "pub fn run() {",
@@ -1021,7 +1023,8 @@
       "src-tauri/src/lib.rs",
       "src-tauri/src/main.rs",
       "src-tauri/tauri.conf.json",
-      "src-tauri/tests/native_flow.rs"
+      "src-tauri/tests/native_flow.rs",
+      "src-tauri/tests/validator_register.rs"
     ],
     "github": [
       ".github/scripts/README.md",
@@ -1063,6 +1066,6 @@
   "vendored": {
     "root": "vendor/iceroot-sdk",
     "files": 482,
-    "digest": "5833c9200dac201b46f0295c2f161ee37f3d547d9841dc549010bb9d6463a940"
+    "digest": "968a2a48e7409a21bc25d7b3d1068180e03712a509338a463599370cfb884304"
   }
 }

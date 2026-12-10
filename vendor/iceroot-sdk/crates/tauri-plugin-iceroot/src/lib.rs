@@ -60,6 +60,13 @@ pub trait ProfileSource: Send + Sync + 'static {
     /// Called when a webview session ends (page load, destroyed window, or native [`lock_all`]).
     /// Not called on `wallet_lock` so wallet-key-only resets keep the profile vault unlocked.
     fn on_session_end(&self) {}
+
+    /// The folder the validator key files are written to, when the application names one (an
+    /// absolute path of its own: never one the page sends). Without one it is
+    /// `iceroot-validator-keys` in the home folder.
+    fn validator_keys_folder(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 pub use crate::codec::{Secret, SecretText};

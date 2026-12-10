@@ -123,8 +123,9 @@ pub(crate) async fn new(
     label: &str,
 ) -> Result<KeysInfo> {
     let label = label.to_owned();
+    let folder = state.validator_keys_folder();
     let (held, info) = tauri::async_runtime::spawn_blocking(move || {
-        let held = files::Held::create(&passphrase, &again, &label)?;
+        let held = files::Held::create(&passphrase, &again, &label, folder)?;
         let info = held.info()?;
         Ok::<_, Error>((held, info))
     })
@@ -218,8 +219,8 @@ mod files {
         Error::argument(format!("{what}: {}", error.kind()))
     }
 
-    /// The folder: `iceroot-validator-keys` in the home folder.
-    fn folder() -> Result<PathBuf> {
+    /// The folder when the application names none: `iceroot-validator-keys` in the home folder.
+    fn default_folder() -> Result<PathBuf> {
         let home = std::env::home_dir()
             .filter(|home| home.is_absolute())
             .ok_or_else(|| refusal("InvalidArgument", "the home folder could not be found"))?;
@@ -270,7 +271,12 @@ mod files {
         /// Makes the pair: two new keys from the system's randomness, sealed under the passphrase
         /// at the default cost of `heartwood key new` (256 MiB, 3 passes), and the keys opened
         /// from them. Nothing is written.
-        pub(crate) fn create(passphrase: &Secret, again: &Secret, label: &str) -> Result<Held> {
+        pub(crate) fn create(
+            passphrase: &Secret,
+            again: &Secret,
+            label: &str,
+            folder: Option<PathBuf>,
+        ) -> Result<Held> {
             if !label_ok(label) {
                 return Err(refusal(
                     "InvalidArgument",
@@ -292,7 +298,10 @@ mod files {
                     "the passphrase of a key file is 8 to 1,024 bytes",
                 )
             })?;
-            let folder = folder()?;
+            let folder = match folder {
+                Some(folder) => folder,
+                None => default_folder()?,
+            };
             let consensus_path = folder.join(format!("{label}-consensus.key"));
             let node_path = folder.join(format!("{label}-node.key"));
             for path in [&consensus_path, &node_path] {
@@ -541,6 +550,167 @@ mod files {
             node_file: node.path.to_string_lossy().into_owned(),
             consensus_key_id: to_hex(&consensus.key_id),
             node_key_id: to_hex(&node.key_id),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #![allow(
+            clippy::unwrap_used,
+            clippy::expect_used,
+            clippy::panic,
+            clippy::indexing_slicing
+        )]
+
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        use heartwood_keystore::{KdfParams, Keystore, Passphrase};
+
+        use super::*;
+
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+
+        /// A folder of the test's own under the system's temporary folder, removed at the end.
+        struct Scratch(PathBuf);
+
+        impl Scratch {
+            fn new() -> Scratch {
+                let path = std::env::temp_dir().join(format!(
+                    "iceroot-validator-keys-test-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::SeqCst)
+                ));
+                Scratch(path)
+            }
+        }
+
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn secret(text: &str) -> Secret {
+            serde_json::from_value(serde_json::json!(text.as_bytes())).unwrap()
+        }
+
+        const PASSPHRASE: &str = "correct horse battery staple";
+
+        fn held(folder: &Path) -> Held {
+            Held::create(
+                &secret(PASSPHRASE),
+                &secret(PASSPHRASE),
+                "alder",
+                Some(folder.to_path_buf()),
+            )
+            .unwrap()
+        }
+
+        #[test]
+        fn the_files_open_with_the_nodes_keystore_and_hold_the_keys_the_header_names() {
+            let scratch = Scratch::new();
+            let keys = held(&scratch.0);
+            let info = keys.info().unwrap();
+            assert!(!scratch.0.exists(), "making the keys writes nothing");
+            let saved = save(keys.save_plan()).unwrap();
+            assert_eq!(saved.consensus_key_id, info.consensus_key_id);
+            assert_eq!(saved.node_key_id, info.node_key_id);
+            assert_eq!(
+                fs::metadata(&scratch.0).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            for (path, key_id, entry) in [
+                (
+                    scratch.0.join("alder-consensus.key"),
+                    &info.consensus_key_id,
+                    &keys.consensus,
+                ),
+                (scratch.0.join("alder-node.key"), &info.node_key_id, &keys.node),
+            ] {
+                let raw = fs::read(&path).unwrap();
+                assert_eq!(raw.len(), 146, "a version 1 key file");
+                assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+                // The node's own crate reads the file and opens it with the passphrase.
+                let keystore = Keystore::decode(&raw).unwrap();
+                assert_eq!(to_hex(&keystore.info().key_id.0), *key_id);
+                assert_eq!(keystore.info().kdf, KdfParams::DEFAULT);
+                let unlocked = keystore
+                    .open(&Passphrase::new(PASSPHRASE.as_bytes().to_vec()))
+                    .unwrap();
+                let public = unlocked.public_key().unwrap();
+                assert_eq!(public.as_bytes(), entry.public_key.as_slice());
+                assert_eq!(to_hex(&public.key_id().0), *key_id);
+                assert!(
+                    keystore
+                        .open(&Passphrase::new(b"not the passphrase".to_vec()))
+                        .is_err()
+                );
+            }
+            assert_ne!(info.consensus_key_id, info.node_key_id);
+        }
+
+        #[test]
+        fn a_file_that_is_there_is_never_overwritten_and_nothing_else_is_written() {
+            let scratch = Scratch::new();
+            fs::create_dir_all(&scratch.0).unwrap();
+            fs::write(scratch.0.join("alder-node.key"), b"keep me").unwrap();
+            let error = Held::create(
+                &secret(PASSPHRASE),
+                &secret(PASSPHRASE),
+                "alder",
+                Some(scratch.0.clone()),
+            )
+            .err()
+            .unwrap();
+            assert_eq!(serde_json::to_value(&error).unwrap()["code"], "KeyFileExists");
+            // A file that appears after the keys were made refuses the save before anything is written.
+            fs::remove_file(scratch.0.join("alder-node.key")).unwrap();
+            let keys = held(&scratch.0);
+            fs::write(scratch.0.join("alder-node.key"), b"keep me").unwrap();
+            let error = save(keys.save_plan()).err().unwrap();
+            assert_eq!(serde_json::to_value(&error).unwrap()["code"], "KeyFileExists");
+            assert_eq!(fs::read(scratch.0.join("alder-node.key")).unwrap(), b"keep me");
+            assert!(!scratch.0.join("alder-consensus.key").exists());
+        }
+
+        #[test]
+        fn a_saved_pair_is_checked_again_and_not_rewritten() {
+            let scratch = Scratch::new();
+            let mut keys = held(&scratch.0);
+            save(keys.save_plan()).unwrap();
+            keys.mark_saved();
+            let before = fs::read(scratch.0.join("alder-consensus.key")).unwrap();
+            save(keys.save_plan()).unwrap();
+            assert_eq!(fs::read(scratch.0.join("alder-consensus.key")).unwrap(), before);
+            // A file changed meanwhile is caught by the check.
+            let mut changed = before.clone();
+            changed[100] ^= 1;
+            fs::write(scratch.0.join("alder-consensus.key"), changed).unwrap();
+            assert!(save(keys.save_plan()).is_err());
+        }
+
+        #[test]
+        fn the_passphrase_and_the_name_follow_the_rules_of_key_new() {
+            let scratch = Scratch::new();
+            let make = |passphrase: &str, again: &str, label: &str| {
+                Held::create(
+                    &secret(passphrase),
+                    &secret(again),
+                    label,
+                    Some(scratch.0.clone()),
+                )
+                .err()
+                .map(|error| serde_json::to_value(&error).unwrap()["code"].clone())
+            };
+            assert_eq!(make("12345678", "1234567x", "alder"), Some("PassphrasesDiffer".into()));
+            assert_eq!(make("1234567", "1234567", "alder"), Some("PassphraseLength".into()));
+            let long = "x".repeat(1025);
+            assert_eq!(make(&long, &long, "alder"), Some("PassphraseLength".into()));
+            for label in ["", "Alder", "al-der", "abcdefghijklmnopqrstu", "../x"] {
+                assert_eq!(make(PASSPHRASE, PASSPHRASE, label), Some("InvalidArgument".into()), "{label}");
+            }
+            assert!(!scratch.0.exists(), "a refusal makes no folder and no file");
         }
     }
 }
