@@ -11,12 +11,14 @@ import type { NetworkSetting } from "./network";
 import { useOnLock } from "./onLock";
 import { PqError, openLegacyVaultKey, openVaultKey, pqErrorText, pqKeyFor } from "./pqKeys";
 import {
-  closeLink, draftTransfer, formatBaseUnits, formKey, isSettled, openLink, previewProblem, releaseDraft, releaseSigned, sendNeedsNewDraft,
+  closeLink, draftTransfer, formatBaseUnits, formKey, openLink, previewProblem, releaseDraft, releaseSigned, sendNeedsNewDraft,
   sendOutcomeUnknown, sendWasAdmitted, signDraft, stateText, submitSigned, transactionState, transferOutputs, trustedChain, TRANSFER_LIMITS,
   type Output, type PqLink, type TransferEntry, type TransferPreview, type TxState
 } from "./pqSend";
 import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED, sentenceFor } from "./pqSentences";
 import { clearSendForm, saveSendForm, savedSendForm } from "./sendForm";
+import { watchFinality } from "./shared/wallet-ops/finalityWatch";
+import { WatchStopped } from "./WatchStopped";
 import { holdUnresolved, settleUnresolved, unresolvedSend } from "./shared/wallet-ops/transferSession";
 import type { Contact, WalletReference } from "./storage";
 import type { WalletOperations } from "./walletOperations";
@@ -26,11 +28,6 @@ import "./wallet-flows.css";
 type Entry = TransferEntry & { id: string };
 const entry = (): Entry => ({ id: crypto.randomUUID(), recipient: "", amount: "" });
 const bytes = (text: string) => new TextEncoder().encode(text).length;
-
-/** The wait between two reads of a sent transaction's state, in milliseconds. */
-const POLL_MS = 4_000;
-/** The most reads of a transaction's state; then the screen says to look in the activity. */
-const MAX_POLLS = 150;
 
 /** What the holder confirms: the plugin's preview, the payments it was made from and the amounts in ROOT. */
 type Review = {
@@ -80,6 +77,8 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
   const [review, setReview] = useState<Review | null>(null);
   const [sent, setSent] = useState<Sent | null>(null);
   const [txState, setTxState] = useState<TxState>({ kind: "waiting" });
+  const [watchStopped, setWatchStopped] = useState(false);
+  const [watchRound, setWatchRound] = useState(0);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   // A send of this address that may have reached the node and is not settled (transferSession.ts) is said at once.
@@ -162,23 +161,20 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
     return () => { cancelled = true; };
   }, [operations, onAssets, height]);
 
-  // Where the sent transaction stands, read from the indexer until it is final (or the network has no finality).
+  // Where the sent transaction stands, read from the indexer until it is final (or the network has no finality), or until
+  // the watch gives up: then the screen says so, and "Check again" starts it over.
   useEffect(() => {
     if (!sent) return;
     const reader = heartwoodOf(net)?.reader;
     if (!reader) return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let polls = 0;
-    const tick = async () => {
-      let state: TxState | null = null;
-      try { state = await transactionState(reader, sent.address, sent.id); if (!stopped) setTxState(state); } catch { /* the next read tries again */ }
-      polls += 1;
-      if (!stopped && !(state && isSettled(state)) && polls < MAX_POLLS) timer = setTimeout(() => void tick(), POLL_MS);
-    };
-    void tick();
-    return () => { stopped = true; if (timer) clearTimeout(timer); };
-  }, [sent, net]);
+    setWatchStopped(false);
+    // Reads every 4 s for a minute, then every 10 s, for 30 minutes: finality can come 14.4 minutes after inclusion.
+    return watchFinality({
+      read: () => transactionState(reader, sent.address, sent.id),
+      onState: setTxState,
+      onStopped: () => setWatchStopped(true),
+    });
+  }, [sent, net, watchRound]);
 
   if (!selected) return <section className="simple-empty-page"><span className="simple-empty-icon"><Wallet2 size={27} /></span><h2>No wallet yet</h2><p>Create or import a wallet to send.</p></section>;
   if (selected.kind !== "phrase") return <section className="simple-empty-page"><span className="simple-empty-icon"><Wallet2 size={27} /></span><h2>{selected.name} cannot send</h2><p>This wallet tracks an address without its key. To send from it, delete it and import its recovery phrase as a wallet.</p></section>;
@@ -401,6 +397,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       {stage === 2 && sent && <div className="flow-result" role="status">
         <h3>{stateText(txState)}</h3>
         <code>{sent.id}</code>
+        {watchStopped && <WatchStopped onAgain={() => setWatchRound(round => round + 1)} />}
         <p>{sent.total} {symbol} left the account, fee included.</p>
         <div className="flow-actions">
           <button className="button button-secondary" onClick={() => copy(sent.id, "Transaction id copied")}><Copy size={16} /> Copy id</button>

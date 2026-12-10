@@ -14,13 +14,13 @@
 
 import { PqError, pqErrorText } from "./shared/wallet-ops/errors";
 import {
-  formatBaseUnits, isSettled, openLink, closeLink, releaseDraft, releaseSigned, sendNeedsNewDraft, sendOutcomeUnknown,
+  formatBaseUnits, openLink, closeLink, releaseDraft, releaseSigned, sendNeedsNewDraft, sendOutcomeUnknown,
   sendWasAdmitted, signDraft, submitSigned, transactionState,
 } from "./shared/wallet-ops/pqSend";
-import type { PqLink, TransactionPreview, TrustedChain, TxState } from "./shared/wallet-ops/pqSend";
+import type { PqLink, StateReader, TransactionPreview, TrustedChain, TxState } from "./shared/wallet-ops/pqSend";
+import { watchFinality } from "./shared/wallet-ops/finalityWatch";
 import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
 import type { WalletPlatform } from "./shared/wallet-ops/platform";
-import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import {
   draftRegistration, draftResignation, newValidatorKeys, refusalSentence, releaseValidatorKeys, saveValidatorKeys, validatorRefusal,
   validatorNameProblem, keyFileText, sentence, REGISTRATION_SURCHARGE,
@@ -51,6 +51,8 @@ export type ValidatorView = {
   /** The chain's own network id (lower case, as the node's `--network` names it) the transaction was sent to; null before a send. */
   readonly network: string | null;
   readonly txState: TxState;
+  /** The watch of the sent transaction ended with it not final: the screen says so and offers `checkAgain`. */
+  readonly watchStopped: boolean;
   readonly busy: boolean;
   readonly status: string;
   readonly error: string;
@@ -68,10 +70,8 @@ export type ValidatorDeps = {
   readonly pin: TrustedChain | null;
   /** The account's ROOT balance, read fresh from the node. */
   readonly balance: () => Promise<bigint>;
-  readonly reader: Pick<HeartwoodReader, "history"> | null;
+  readonly reader: StateReader | null;
   readonly onSent?: () => void;
-  readonly pollMs?: number;
-  readonly maxPolls?: number;
 };
 
 type Pending = { readonly form: string; readonly operation: "register" | ResignKind };
@@ -89,7 +89,7 @@ const RESIGN_NOTE: Readonly<Record<ResignKind, string>> = {
 
 export class ValidatorSession {
   #deps: ValidatorDeps;
-  #view: ValidatorView = { stage: "details", review: null, sent: null, files: null, network: null, txState: { kind: "waiting" }, busy: false, status: "", error: "", refusal: null, kept: false, unknown: false };
+  #view: ValidatorView = { stage: "details", review: null, sent: null, files: null, network: null, txState: { kind: "waiting" }, watchStopped: false, busy: false, status: "", error: "", refusal: null, kept: false, unknown: false };
   #listeners = new Set<() => void>();
   #link: PqLink | null = null;
   #keys: ValidatorKeys | null = null;
@@ -98,7 +98,7 @@ export class ValidatorSession {
   #pending: Pending | null = null;
   #working = false;
   #closed = false;
-  #poll: ReturnType<typeof setTimeout> | null = null;
+  #stopWatch: (() => void) | null = null;
 
   constructor(deps: ValidatorDeps) { this.#deps = deps; }
 
@@ -115,7 +115,7 @@ export class ValidatorSession {
   /** Closing drops every draft and signed transaction and the held keys, natively. Key files already written stay. */
   async close(): Promise<void> {
     this.#closed = true;
-    if (this.#poll !== null) clearTimeout(this.#poll);
+    this.#stopWatch?.();
     this.#signed = null;
     const keys = this.#keys;
     this.#keys = null;
@@ -316,7 +316,7 @@ export class ValidatorSession {
       // The keys are no longer needed: the files are written and checked, and the transaction is signed and in
       // the network's hands. Release them now (seeds and passphrase are wiped natively), not when the page closes.
       await this.#releaseKeys();
-      this.#set({ review: null, kept: false, unknown: false, stage: "sent", sent: { id, address: this.#deps.wallet.address }, files: from.operation === "register" ? this.#saved : null, network: from.preview.network, txState: { kind: "waiting" } });
+      this.#set({ review: null, kept: false, unknown: false, stage: "sent", sent: { id, address: this.#deps.wallet.address }, files: from.operation === "register" ? this.#saved : null, network: from.preview.network, txState: { kind: "waiting" }, watchStopped: false });
       this.#pending = null;
       this.#deps.onSent?.();
       this.#watch();
@@ -356,20 +356,23 @@ export class ValidatorSession {
     this.#set({ error: unknown ? MAY_HAVE_BEEN_RECEIVED : "Nothing was sent." });
   }
 
+  /** Reads where the sent transaction stands until it is settled, or for 30 minutes (finalityWatch.ts). */
   #watch(): void {
     const sent = this.#view.sent;
     const reader = this.#deps.reader;
     if (!sent || !reader) return;
-    const pollMs = this.#deps.pollMs ?? 4_000;
-    const max = this.#deps.maxPolls ?? 150;
-    let polls = 0;
-    const tick = async () => {
-      if (this.#closed) return;
-      let state: TxState | null = null;
-      try { state = await transactionState(reader, sent.address, sent.id); if (!this.#closed) this.#set({ txState: state }); } catch { /* the next read tries again */ }
-      polls += 1;
-      if (!this.#closed && !(state && isSettled(state)) && polls < max) this.#poll = setTimeout(() => void tick(), pollMs);
-    };
-    void tick();
+    this.#stopWatch?.();
+    this.#stopWatch = watchFinality({
+      read: () => transactionState(reader, sent.address, sent.id),
+      onState: txState => this.#set({ txState }),
+      onStopped: () => this.#set({ watchStopped: true }),
+    });
+  }
+
+  /** Starts the watch again after it stopped with the transaction not final. */
+  checkAgain(): void {
+    if (this.#closed || !this.#view.sent || !this.#view.watchStopped) return;
+    this.#set({ watchStopped: false });
+    this.#watch();
   }
 }

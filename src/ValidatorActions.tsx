@@ -9,6 +9,7 @@ import { useOperationRead } from "./useOperationRead";
 import { keyFolderText, nextSteps, onWindows, passphraseProblem, registrationBlocker, validatorNameProblem, type ResignKind } from "./validatorOps";
 import { ValidatorSession, type ValidatorReview } from "./validatorSession";
 import { stateText } from "./shared/wallet-ops/pqSend";
+import { WatchStopped } from "./WatchStopped";
 import { MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
 import { safeText } from "./walletData";
 import type { ValidatorStatus } from "./chainTypes";
@@ -235,7 +236,7 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
         : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>Edit details</button><button className="button button-primary" onClick={confirm}>{registering ? "Save the key files, sign and send" : "Sign and send"}</button></div>}
     </fieldset>}
     {view.sent && <div className="flow-result">
-      <div role="status"><h3>{stateText(view.txState)}</h3><code>{view.sent.id}</code></div>
+      <div role="status"><h3>{stateText(view.txState)}</h3><code>{view.sent.id}</code>{view.watchStopped && <WatchStopped onAgain={() => session.checkAgain()} />}</div>
       {steps && view.files && <div className="validator-next-steps">
         <h4>Your key files</h4>
         <p className="flow-note">Saved, opened again with your passphrase and checked before the registration was sent. {windows ? "Only your Windows user can open them: nothing is inherited from the folder and no other account is listed." : "Keep them private (mode 0600)."}</p>

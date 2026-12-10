@@ -1,6 +1,6 @@
 // The map of sends that may have reached the node and are not settled (shared/wallet-ops/transferSession.ts),
 // shared by the operation sessions and the desktop's own Send page: what keeps an entry, and what settles it.
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { WalletPlatform } from "./shared/wallet-ops/platform";
 import { PqError } from "./shared/wallet-ops/errors";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
@@ -13,7 +13,7 @@ const pin = { chainId: "27668", genesisHash: "2".repeat(64) };
 const entries = [{ recipient: RECIPIENT, amount: "1" }];
 
 let submits: (() => Promise<unknown>)[] = [];
-function session(): TransferSession {
+function session(reader: ConstructorParameters<typeof TransferSession>[0]["reader"] = null): TransferSession {
   const network = { ...pin, network: "devnet" };
   const command = vi.fn(async (name: string, args: Record<string, unknown>) => {
     switch (name) {
@@ -30,7 +30,7 @@ function session(): TransferSession {
     }
   });
   const platform: WalletPlatform = { command: async <T>(name: string, args: Record<string, unknown>) => await command(name, args) as T, lockSettled: vi.fn(async () => {}) };
-  return new TransferSession({ platform, pin, profileId: "profile", wallet: { address: ADDRESS }, keyHandle: () => 2, addressCheck: () => null, reader: null });
+  return new TransferSession({ platform, pin, profileId: "profile", wallet: { address: ADDRESS }, keyHandle: () => 2, addressCheck: () => null, reader });
 }
 const timeout = () => Promise.reject(new PqError("Timeout", "no answer"));
 async function sendWithNoAnswer(): Promise<TransferSession> {
@@ -44,6 +44,7 @@ async function sendWithNoAnswer(): Promise<TransferSession> {
 }
 
 beforeEach(() => { forgetUnresolved(); submits = []; });
+afterEach(() => { vi.useRealTimers(); });
 
 test("an entry kept by a host's own send screen makes a new session start unknown", () => {
   expect(session().view.unknown).toBe(false);
@@ -93,4 +94,53 @@ test("the app's own reset forgets every entry", () => {
   forgetUnresolved();
   expect(unresolvedSend(ADDRESS)).toBeUndefined();
   expect(unresolvedSend(RECIPIENT)).toBeUndefined();
+});
+
+test("the watch of a sent transaction outlasts the worst case of finality, then says it stopped and checks again on request", async () => {
+  vi.useFakeTimers();
+  let found: { id: string; height: number; finalized: boolean | null }[] = [];
+  const history = vi.fn(async () => ({ entries: found, total: found.length, nextOffset: null }));
+  const one = session({ history });
+  await one.prepare(entries, "");
+  await one.confirm(entries, "");
+  expect(one.view.stage).toBe("sent");
+  // In a block at once, final only after 14.4 minutes: still seen.
+  found = [{ id: ID, height: 12, finalized: false }];
+  await vi.advanceTimersByTimeAsync(14.4 * 60_000);
+  expect(one.view.txState).toEqual({ kind: "included", height: 12 });
+  expect(one.view.watchStopped).toBe(false);
+  // Never final: after 30 minutes the session says it stopped, and reads no more.
+  await vi.advanceTimersByTimeAsync(16 * 60_000);
+  expect(one.view.watchStopped).toBe(true);
+  const reads = history.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(history.mock.calls.length).toBe(reads);
+  // "Check again" reads at once, and the finality it finds ends the watch.
+  found = [{ id: ID, height: 12, finalized: true }];
+  one.checkAgain();
+  expect(one.view.watchStopped).toBe(false);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(history.mock.calls.length).toBe(reads + 1);
+  expect(one.view.txState).toEqual({ kind: "final", height: 12 });
+  await vi.advanceTimersByTimeAsync(60 * 60_000);
+  expect(history.mock.calls.length).toBe(reads + 1);
+  expect(one.view.watchStopped).toBe(false);
+  await one.close();
+});
+
+test("checking again does nothing while the watch runs, and closing the session ends it", async () => {
+  vi.useFakeTimers();
+  const history = vi.fn(async () => ({ entries: [], total: 0, nextOffset: null }));
+  const one = session({ history });
+  await one.prepare(entries, "");
+  await one.confirm(entries, "");
+  await vi.advanceTimersByTimeAsync(0);
+  const reads = history.mock.calls.length;
+  one.checkAgain();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(history.mock.calls.length).toBe(reads);
+  await one.close();
+  await vi.advanceTimersByTimeAsync(40 * 60_000);
+  expect(history.mock.calls.length).toBe(reads);
+  expect(one.view.watchStopped).toBe(false);
 });

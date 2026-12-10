@@ -409,7 +409,22 @@ export class HeartwoodReader {
   /** A page of the transactions that touch `address`, newest first (`/search/transactions` of the indexer). */
   async history(address: string, offset = 0, limit = 25): Promise<HistoryPage> {
     const answer = await this.#ask(this.#indexer(), '/search/transactions', { address, offset, limit });
-    const entries = list(answer['transactions'], 'transactions').map((item): HistoryEntry => {
+    return { entries: this.#transactions(answer, address), total: count(answer['total_count'], 'total_count'), nextOffset: nextOffset(answer) };
+  }
+
+  /**
+   * The transaction `id` as the indexer's search finds it by its identifier (the `transaction_identifier` filter of
+   * `/search/transactions`), read for `address`: no entry when the chain has not included it. One request, however
+   * old or new the transaction and however busy the account.
+   */
+  async lookup(address: string, id: string): Promise<readonly HistoryEntry[]> {
+    const answer = await this.#ask(this.#indexer(), '/search/transactions', { transaction_identifier: { hash: id }, limit: 1 });
+    return this.#transactions(answer, address);
+  }
+
+  /** The history entries of a search answer, read for `address`. */
+  #transactions(answer: Json, address: string): HistoryEntry[] {
+    return list(answer['transactions'], 'transactions').map((item): HistoryEntry => {
       const found = rec(item, 'transactions[]');
       const block = blockIdentifier(found['block_identifier'], 'block_identifier');
       const transaction = rec(found['transaction'], 'transaction');
@@ -444,7 +459,6 @@ export class HeartwoodReader {
         finalized: optionalBool(meta['finalized'] ?? found['finalized'], 'finalized'), direction, payments, paymentCurrency,
       };
     });
-    return { entries, total: count(answer['total_count'], 'total_count'), nextOffset: nextOffset(answer) };
   }
 
   /** A page of the newest blocks (`/search/blocks` of the indexer). */
