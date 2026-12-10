@@ -201,6 +201,7 @@ fn hold(
     key: u64,
     pending: Pending,
     preview: Value,
+    files: Option<u64>,
 ) -> Result<DraftInfo> {
     let text = preview.to_string();
     let number = state.add_draft(
@@ -211,6 +212,7 @@ fn hold(
             chain: link.chain.clone(),
             link: link_number,
             preview,
+            files,
         },
     )?;
     Ok(DraftInfo {
@@ -240,6 +242,22 @@ async fn draft_with(
     milestone: Milestone,
     make: impl FnOnce(&Builder, &Link) -> Result<Draft>,
 ) -> Result<DraftInfo> {
+    draft_with_files(state, page, link_number, key, memo, milestone, None, make).await
+}
+
+/// As [`draft_with`], for a draft that is signed only once the files of the validator keys
+/// `files` are saved.
+#[allow(clippy::too_many_arguments)]
+async fn draft_with_files(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    memo: Option<&str>,
+    milestone: Milestone,
+    files: Option<u64>,
+    make: impl FnOnce(&Builder, &Link) -> Result<Draft>,
+) -> Result<DraftInfo> {
     let (link, sender) = link_for(state, page, link_number, key)?;
     let nonce = link.next_nonce(&sender).await?;
     let fees = link.next_block_fees().await?;
@@ -265,6 +283,7 @@ async fn draft_with(
         key,
         Pending::Transaction(Box::new(draft)),
         preview,
+        files,
     )
 }
 
@@ -381,6 +400,61 @@ pub(crate) async fn draft_name_register(
     .await
 }
 
+/// Builds the registration of the validator of the held key's account with the pair of keys
+/// `keys` and previews it. `name` is the name to register, or `None` for an account that holds one;
+/// either way the name rules of the milestone the relay's configuration states judge it. The
+/// nonce is read from the relay now, and each key proves itself for it. The draft is signed only
+/// after the pair's files are saved ([`crate::validator_keys::save`]). See [`draft_with`].
+pub(crate) async fn draft_validator_register(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    keys: u64,
+    name: Option<&str>,
+) -> Result<DraftInfo> {
+    draft_with_files(
+        state,
+        page,
+        link_number,
+        key,
+        None,
+        Milestone::Relay,
+        Some(keys),
+        |builder, _| {
+            state.with(&page.label, |handles| {
+                handles
+                    .validator_keys
+                    .get(&keys)
+                    .ok_or_else(Error::key_released)?
+                    .register(builder, name)
+            })
+        },
+    )
+    .await
+}
+
+/// Builds the resignation of the held key's account's validator (`temporary`, `permanent` or
+/// `revoke`) and previews it. See [`draft_with`].
+pub(crate) async fn draft_validator_resign(
+    state: &Iceroot,
+    page: &Page,
+    link_number: u64,
+    key: u64,
+    kind: &str,
+) -> Result<DraftInfo> {
+    draft_with(
+        state,
+        page,
+        link_number,
+        key,
+        None,
+        Milestone::Builder,
+        |builder, _| Ok(builder.validator_resign(kind)?),
+    )
+    .await
+}
+
 /// Builds the claim of the name `authorization` (JSON `{ name, holder, claimant, holderNonce,
 /// expiry, entries }`, as [`sign_name_authorization`] answers it on the holder's side) gives the
 /// held key's account, and previews it. The claim is the account's first transaction. The
@@ -448,6 +522,7 @@ pub(crate) async fn draft_name_authorization(
         key,
         Pending::Authorization(Box::new(authorization)),
         preview,
+        None,
     )
 }
 
@@ -482,6 +557,18 @@ pub(crate) fn sign(state: &Iceroot, page: &Page, draft: u64) -> Result<SignedInf
                 "this draft is a name authorization: it is signed by id_name_authorization_sign",
             ));
         };
+        // A registration is signed only when the files of its keys are on disk and were checked.
+        if let Some(keys) = held.files
+            && !handles
+                .validator_keys
+                .get(&keys)
+                .is_some_and(crate::validator_keys::Held::is_saved)
+        {
+            return Err(Error::coded(
+                "KeyFilesNotSaved",
+                "the validator's key files are not saved yet: nothing was signed",
+            ));
+        }
         let key = handles
             .id_keys
             .get(&held.key)

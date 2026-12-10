@@ -21,6 +21,8 @@ import { formatAmount, loadWalletData } from "./walletData";
 import { blockEvent, recordedAddresses, recordedNetwork, switchableNetwork } from "./test/replay";
 import { loadSheet, reachable, reaches } from "./test/stylesheets";
 import { TEST_PASSWORD, testVault, unlockFromChooser } from "./test/vaultHarness";
+import { ValidatorSession } from "./validatorSession";
+import { pin as validatorPin, validatorPlatform } from "./test/validatorPlatform";
 
 // The profiles of these tests are saved on a network of the current API, where the wallet signs with post-quantum
 // keys. The network the app reads is still the recorded devnet.
@@ -63,6 +65,14 @@ const stores = vi.hoisted(() => ({ save: vi.fn(), load: vi.fn(), remove: vi.fn()
 const persist = vi.hoisted(() => ({ on: false }));
 vi.mock("./keystores", async original => ({ ...await original<typeof import("./keystores")>(), saveKeystore: stores.save, loadKeystore: stores.load, removeKeystore: stores.remove, removeProfileKeystores: stores.removeProfile, removeAllKeystores: stores.removeAll, keystoresPersist: () => persist.on }));
 
+// The wallet's operations (the plugin's side of signing) are the real ones, unless a test hands the app its own:
+// the validator registration is driven through the app's real wiring over a recording plugin.
+const operationsOf = vi.hoisted(() => ({ fake: null as null | (() => unknown) }));
+vi.mock("./walletOperations", async original => {
+  const real = await original<typeof import("./walletOperations")>();
+  return { ...real, walletOperations: (...args: Parameters<typeof real.walletOperations>) => (operationsOf.fake ? operationsOf.fake() : real.walletOperations(...args)) as ReturnType<typeof real.walletOperations> };
+});
+
 function wireNativeVaultHelpers() {
   testVault.mocks.sealNew.mockImplementation(async (_profile: string, _walletId: string, phrase: number) => {
     const words = native.held.get(phrase);
@@ -98,7 +108,7 @@ beforeEach(async () => {
   for (const store of Object.values(stores)) store.mockResolvedValue(undefined);
   stores.load.mockResolvedValue(null);
 });
-afterEach(() => { cleanup(); testVault.reset(); vi.unstubAllEnvs(); vi.clearAllMocks(); vi.unstubAllGlobals(); persist.on = false; lockAll(); });
+afterEach(() => { operationsOf.fake = null; cleanup(); testVault.reset(); vi.unstubAllEnvs(); vi.clearAllMocks(); vi.unstubAllGlobals(); persist.on = false; lockAll(); });
 
 test("shows only the load error when the local wallet data is refused", async () => {
   testVault.mocks.loadIndex.mockRejectedValue(new Error("Invalid wallet reference. Existing data was not changed."));
@@ -825,6 +835,41 @@ function loadHeldProfile(selectedWalletId = "held") {
   const [held, tracked] = recordedAddresses();
   testVault.seed({ theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId, wallets: [{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt: "2026-01-01" }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt: "2026-01-01" }], contacts: [] }] });
 }
+
+test("registering a validator from the app shows the node's commands with the chain's lowercase network id, never the display label", async () => {
+  const [held] = recordedAddresses();
+  const platform = validatorPlatform({ network: "testnet" });
+  const session = (onSent: () => void) => new ValidatorSession({
+    platform: platform.platform, profileId: "profile", wallet: { address: held }, keyHandle: () => 2, pin: validatorPin,
+    balance: async () => 1_000n * 10n ** 18n, reader: null, onSent,
+  });
+  const operations = {
+    isUnlocked: () => true, unlock: vi.fn(), requireIdentity: vi.fn(), burnMinimum: () => null, assetBalances: vi.fn(), votingOptions: vi.fn(), session: vi.fn(),
+    identity: async () => ({ name: null, vote: [], validator: false, nonce: 0n }), balance: async () => 1_000n * 10n ** 18n, validatorSession: session,
+  };
+  operationsOf.fake = () => operations;
+  loadHeldProfile();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  await screen.findByText(/^Read at block/, { selector: ".connection-note" });
+  // The app's own label for this network is a capitalised display word: that is what used to reach the commands.
+  expect(screen.getAllByRole("button", { name: /^(Devnet|Testnet|Custom network), choose network$/ }).length).toBeGreaterThan(0);
+  fireEvent.click(within(screen.getByRole("group", { name: "My validator" })).getByRole("button", { name: "Profile" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Register as a validator" }));
+  fireEvent.change(screen.getByLabelText(/^Validator name/), { target: { value: "alder" } });
+  fireEvent.change(screen.getByLabelText(/^Key file passphrase/), { target: { value: "correct horse battery" } });
+  fireEvent.change(screen.getByLabelText(/^Repeat the passphrase/), { target: { value: "correct horse battery" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Save the key files, sign and send" }));
+  await screen.findByText("Your key files");
+  const steps = document.querySelector(".validator-next-steps")?.textContent ?? "";
+  expect(steps).toContain("heartwood config forger --network testnet --address");
+  expect(steps).toContain("heartwood config node-key --network testnet --keystore alder-node.key");
+  expect(steps).toContain("mkdir -p -m 700 ~/.config/heartwood/testnet");
+  expect(steps).not.toContain("<network>");
+  expect(steps).not.toMatch(/Testnet|Devnet|Custom/);
+});
 
 test("a tracked address supports Receive with a view-only note and shows SigningWalletPrompt on Send instead of signing", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });

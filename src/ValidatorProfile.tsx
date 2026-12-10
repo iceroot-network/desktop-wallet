@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { ownValidator } from "./validator";
 import { STATUS_WORDS, formatAmount, productionText, safeText } from "./walletData";
 import { WalletSelect, type WalletPageProps } from "./WalletPages";
+import { ValidatorActions, type ValidatorActionsProps } from "./ValidatorActions";
 import type { WalletReference } from "./storage";
 import "./wallet-flows.css";
 
@@ -13,7 +14,10 @@ import "./wallet-flows.css";
  * the address and the vote weight. The page builds nothing and signs nothing (it imports nothing
  * from session.ts), so a tracked wallet shows its validator too.
  */
-export function ValidatorProfile(props: WalletPageProps & { selected: WalletReference | null }) {
+/** What the page needs to offer the validator operations: the wallet's operations and where to go after. Without it the page only reads. */
+export type ValidatorOperationProps = Pick<ValidatorActionsProps, "operations" | "canSign" | "onVote" | "onActivity" | "onChanged">;
+
+export function ValidatorProfile(props: WalletPageProps & { selected: WalletReference | null; actions?: ValidatorOperationProps }) {
   const { net, data, selected } = props;
   const view = data.wallets.find(wallet => wallet.ref.id === selected?.id);
   const own = view ? ownValidator(view.info, data.validators) : undefined;
@@ -30,8 +34,12 @@ export function ValidatorProfile(props: WalletPageProps & { selected: WalletRefe
     <div><dt>Vote weight</dt><dd>{props.hideBalances ? "••••" : formatAmount(net, own.voteWeight)}</dd></div>
     <div><dt>Lifetime block production</dt><dd>{productionText(own)}</dd></div>
   </dl>;
+  const { actions } = props;
   return <div><section className="panel">
     <div className="panel-head"><h2>This wallet's validator</h2><WalletSelect {...props} /></div>
     <div className="panel-body">{body}</div>
-  </section></div>;
+  </section>
+  {actions && selected && view && <ValidatorActions key={selected.id} {...actions} walletName={selected.name} address={selected.address}
+    status={own?.status} takenNames={new Set(data.validators.map(validator => validator.name))} balance={view.balance} height={data.height} />}
+  </div>;
 }

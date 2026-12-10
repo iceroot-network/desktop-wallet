@@ -37,7 +37,7 @@
     "src-tauri/Cargo.toml": [
       "[package]",
       "name = \"iceroot-wallet\"",
-      "version = \"0.1.4\"",
+      "version = \"0.1.5\"",
       "description = \"IceRoot desktop wallet shell\"",
       "authors = [\"IceRoot\"]",
       "edition = \"2021\"",
@@ -178,7 +178,7 @@
       "name": "iceroot-wallet-preview",
       "private": true,
       "license": "Apache-2.0",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "type": "module",
       "scripts": {
         "dev": "vite --host 127.0.0.1",
@@ -212,7 +212,7 @@
     "src-tauri/tauri.conf.json": {
       "$schema": "https://schema.tauri.app/config/2",
       "productName": "IceRoot Wallet",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "identifier": "network.iceroot.wallet",
       "build": {
         "beforeDevCommand": "npm run dev",
@@ -380,6 +380,11 @@
         "iceroot:allow-id-draft-name-register",
         "iceroot:allow-id-draft-name-claim",
         "iceroot:allow-id-draft-name-authorization",
+        "iceroot:allow-id-draft-validator-register",
+        "iceroot:allow-id-draft-validator-resign",
+        "iceroot:allow-id-validator-keys-new",
+        "iceroot:allow-id-validator-keys-save",
+        "iceroot:allow-id-validator-keys-release",
         "iceroot:allow-id-name-authorization-sign",
         "iceroot:allow-id-draft-sign",
         "iceroot:allow-id-draft-release",
@@ -394,9 +399,10 @@
     ".github/scripts/release-manifest.mjs": "e5deeae9117ec24a23b23474b0b56c6626ab6713957d525c2f981059837560bd",
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
     ".github/workflows/production.yml": "117416da6dbf42a42a61c22f82b1fc0e9614a1c640ffc01d74dafa1ca6e18eda",
-    "package-lock.json": "bdc2e6b79fd2bb6db7574d0be391cd4571364a0604c54dcfd0de0f342f5a7ed1",
-    "src-tauri/Cargo.lock": "b652824a78a8623e65a48c20fe593c086d429d72fd2c004d588f5f874e80c355",
-    "src-tauri/tests/native_flow.rs": "75a557fa1b15ab66f90c46f1ac29d9a92587ec740ff37cfc141ea868479c4bee"
+    "package-lock.json": "9f8edb18cc0059ae3b943b682c454dbd8b429e10d62f839305bd79912454ddae",
+    "src-tauri/Cargo.lock": "fd514389d1544d2abb934bc52ccb93253cebdfb34316c72df0f39795499b1300",
+    "src-tauri/tests/native_flow.rs": "75a557fa1b15ab66f90c46f1ac29d9a92587ec740ff37cfc141ea868479c4bee",
+    "src-tauri/tests/validator_register.rs": "7f88ec65175257d5e851a4acf463bd4b196af33023daca0b3b9e4c3f82aa0dac"
   },
   "rust": {
     "appSources": [
@@ -405,7 +411,8 @@
       "src-tauri/src/main.rs"
     ],
     "testOnlySources": [
-      "src-tauri/tests/native_flow.rs"
+      "src-tauri/tests/native_flow.rs",
+      "src-tauri/tests/validator_register.rs"
     ],
     "run": [
       "pub fn run() {",
@@ -621,7 +628,7 @@
     ],
     "app": {
       "name": "iceroot-wallet",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "dependencies": [
         "opener",
         "reqwest",
@@ -708,6 +715,27 @@
           "indexmap",
           "serde_json",
           "thiserror",
+          "zeroize"
+        ]
+      },
+      {
+        "name": "heartwood-keystore",
+        "version": "0.1.0",
+        "dependencies": [
+          "argon2",
+          "chacha20poly1305",
+          "getrandom",
+          "heartwood-memlock",
+          "heartwood-primitives",
+          "thiserror",
+          "zeroize"
+        ]
+      },
+      {
+        "name": "heartwood-memlock",
+        "version": "0.1.0",
+        "dependencies": [
+          "nix",
           "zeroize"
         ]
       },
@@ -892,6 +920,7 @@
         "name": "tauri-plugin-iceroot",
         "version": "0.1.0",
         "dependencies": [
+          "heartwood-keystore",
           "iceroot-sdk",
           "iceroot-sdk-bindings",
           "iceroot-sdk-id",
@@ -994,7 +1023,8 @@
       "src-tauri/src/lib.rs",
       "src-tauri/src/main.rs",
       "src-tauri/tauri.conf.json",
-      "src-tauri/tests/native_flow.rs"
+      "src-tauri/tests/native_flow.rs",
+      "src-tauri/tests/validator_register.rs"
     ],
     "github": [
       ".github/scripts/README.md",
@@ -1035,7 +1065,7 @@
   },
   "vendored": {
     "root": "vendor/iceroot-sdk",
-    "files": 456,
-    "digest": "dd353f4285bb1768f460c4ff02815232f8c174370f7dde1f38d9e5fba3ad9bfe"
+    "files": 482,
+    "digest": "0823af10c61871b1b308fb01507df2813310510991b51185d76b1093fab91f6a"
   }
 }

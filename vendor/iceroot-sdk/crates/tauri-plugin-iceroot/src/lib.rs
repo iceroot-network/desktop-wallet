@@ -46,6 +46,7 @@ mod id;
 mod id_commands_tests;
 mod link;
 mod state;
+mod validator_keys;
 mod wallet;
 
 /// Where an application keeps the profiles its wallets are saved under. Registered with
@@ -59,6 +60,13 @@ pub trait ProfileSource: Send + Sync + 'static {
     /// Called when a webview session ends (page load, destroyed window, or native [`lock_all`]).
     /// Not called on `wallet_lock` so wallet-key-only resets keep the profile vault unlocked.
     fn on_session_end(&self) {}
+
+    /// The folder the validator key files are written to, when the application names one (an
+    /// absolute path of its own: never one the page sends). Without one it is
+    /// `iceroot-validator-keys` in the home folder.
+    fn validator_keys_folder(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 pub use crate::codec::{Secret, SecretText};
@@ -320,6 +328,11 @@ macro_rules! handler {
             commands::id_draft_name_register,
             commands::id_draft_name_claim,
             commands::id_draft_name_authorization,
+            commands::id_draft_validator_register,
+            commands::id_draft_validator_resign,
+            commands::id_validator_keys_new,
+            commands::id_validator_keys_save,
+            commands::id_validator_keys_release,
             commands::id_name_authorization_sign,
             commands::id_draft_sign,
             commands::id_draft_release,
