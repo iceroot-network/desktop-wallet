@@ -1,5 +1,5 @@
 // The transactions of the asset group, the locks, swaps and the key operations, as requests for the shared session
-// (`DraftRequest`): each one asks the plugin to build the draft from what the holder typed, and checks the preview the
+// (`DraftRequest`, with what the page checks before signing: `GuardedRequest`): each one asks the plugin to build the draft from what the holder typed, and checks the preview the
 // plugin wrote from the unsigned bytes against that same form before anything is shown to be signed. The plugin owns every
 // key, signature and byte; this file only words the review and compares. No validator operation is here, by rule: they
 // stay on the desktop wallet.
@@ -8,10 +8,14 @@ import { assetUnits, exactAmount } from './shared/wallet-ops/pqOperations';
 import type { OperationReview, ReviewRow } from './shared/wallet-ops/pqOperations';
 import { readDraft } from './shared/wallet-ops/pqSend';
 import type { TransactionPreview } from './shared/wallet-ops/pqSend';
-import type { DraftRequest } from './shared/wallet-ops/transferSession';
 import type { WalletPlatform } from './shared/wallet-ops/platform';
 import { unlockText } from './activityDetail';
+import { readAssetInfo, readLock } from './chainReads';
 import type { AssetRelease } from './chainReads';
+import { ChainError } from './shared/wallet-ops/heartwood';
+import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
+import { PreSignRefusal } from './requestGuards';
+import type { GuardedRequest, Spend } from './requestGuards';
 
 export const ROOT_ASSET_ID = '0'.repeat(64);
 export type AssetRef = { readonly id: string; readonly symbol: string; readonly decimals: number };
@@ -31,6 +35,19 @@ export function positiveUnits(text: string, asset: AssetRef, what = 'the amount'
   return units;
 }
 
+const NO_OPEN_LOCK = 'This lock is not open any more: it was claimed or taken back, or it never existed.';
+
+/** Throws a `PreSignRefusal` when the lock `id` is not an open lock of `kind` (a time lock is claimed one way, a hash lock another). */
+async function requireOpenLock(reader: HeartwoodReader, id: string, kind: 'time-lock' | 'htlc'): Promise<void> {
+  let lock;
+  try { lock = await readLock(reader, id); } catch (reason) {
+    if (reason instanceof ChainError && reason.code === 'refused' && reason.details['status'] === 404 && reason.details['nodeCode'] === 'lock_not_found') throw new PreSignRefusal(NO_OPEN_LOCK);
+    throw reason;
+  }
+  if (lock.state !== 'open') throw new PreSignRefusal(NO_OPEN_LOCK);
+  if (lock.kind !== kind) throw new PreSignRefusal('This lock is of the other kind: a time lock and a hash lock are claimed differently.');
+}
+
 export const assetRows = (asset: AssetRef): ReviewRow[] => [
   { label: 'Asset', value: asset.symbol },
   { label: 'Asset id', value: asset.id, mono: true },
@@ -41,9 +58,11 @@ function build(
   platform: WalletPlatform, command: string, args: Record<string, unknown>, memo: string, kind: string,
   verify: (operation: Operation, preview: TransactionPreview, extras: { createdAsset?: string; escrowIds?: readonly string[] }) => OperationReview,
   before?: (link: number, key: number) => Promise<void>,
-): DraftRequest {
+  guards: { readonly spends?: readonly Spend[]; readonly precheck?: GuardedRequest['precheck'] } = {},
+): GuardedRequest {
   const text = memo.trim();
   return {
+    ...guards,
     memo: text,
     build: async (link, key) => {
       if (before) await before(link.link, key);
@@ -59,7 +78,7 @@ function build(
 // ---- native asset: burn and exit ----------------------------------------------------------------------
 
 /** A burn of a native asset: the units leave the supply for good. (A burn of ROOT is the wallet's own Burn screen.) */
-export function burnAssetRequest(platform: WalletPlatform, asset: AssetRef, amountText: string, memo: string): DraftRequest {
+export function burnAssetRequest(platform: WalletPlatform, asset: AssetRef, amountText: string, memo: string): GuardedRequest {
   const amount = positiveUnits(amountText, asset, 'the amount to burn');
   if (asset.id === ROOT_ASSET_ID) throw new Error('Burn ROOT from the Burn screen of the wallet.');
   return build(platform, 'id_draft_burn_asset', { asset: asset.id, amount }, memo, 'burn', (op) => {
@@ -69,11 +88,11 @@ export function burnAssetRequest(platform: WalletPlatform, asset: AssetRef, amou
       title: `Burn ${asset.symbol}`, rootDebit: 0n, amount: { label: 'BURN AMOUNT', value, symbol: asset.symbol },
       rows: [...assetRows(asset), { label: 'Burned for good', value: `${value} ${asset.symbol}`, note: `${amountNote(amount)}. The supply of this asset shrinks and nobody can get these units back.` }],
     };
-  });
+}, undefined, { spends: [{ asset, amount: BigInt(amount) }] });
 }
 
 /** An exit of a native asset from this network. The memo is the destination and is required. ROOT never exits. */
-export function assetExitRequest(platform: WalletPlatform, asset: AssetRef, amountText: string, destination: string): DraftRequest {
+export function assetExitRequest(platform: WalletPlatform, asset: AssetRef, amountText: string, destination: string): GuardedRequest {
   if (asset.id === ROOT_ASSET_ID) throw new Error('ROOT cannot leave this network.');
   const memo = destination.trim();
   if (memo === '') throw new Error('Enter where the asset goes. The destination is written as the memo, and an exit without one would lose the units.');
@@ -86,7 +105,7 @@ export function assetExitRequest(platform: WalletPlatform, asset: AssetRef, amou
       rows: [...assetRows(asset), { label: 'Leaving this network', value: `${value} ${asset.symbol}`, note: `${amountNote(amount)}. They are taken from your balance here and the network does not check the destination.` },
         { label: 'Destination (the memo)', value: memo }],
     };
-  });
+}, undefined, { spends: [{ asset, amount: BigInt(amount) }] });
 }
 
 // ---- creating an asset and its metadata ------------------------------------------------------------
@@ -112,7 +131,7 @@ export function metadataProblem(uri: string, hash: string): string | null {
 }
 
 /** A new native asset whose authority is this account; the whole supply is credited at once. */
-export function assetCreateRequest(platform: WalletPlatform, form: AssetSpecForm, memo: string, addressCheck: (text: string) => string | null): DraftRequest {
+export function assetCreateRequest(platform: WalletPlatform, form: AssetSpecForm, memo: string, addressCheck: (text: string) => string | null): GuardedRequest {
   const name = form.name.trim();
   const symbol = form.symbol.trim();
   if (name === '' || new TextEncoder().encode(name).length > 32) throw new Error('Enter a name of 1 to 32 characters.');
@@ -160,7 +179,7 @@ export function assetCreateRequest(platform: WalletPlatform, form: AssetSpecForm
 }
 
 /** Sets or removes the pointer to the hosted document of an asset this account holds the authority of. */
-export function assetMetadataRequest(platform: WalletPlatform, asset: AssetRef, uri: string, hash: string, remove: boolean, memo: string): DraftRequest {
+export function assetMetadataRequest(platform: WalletPlatform, asset: AssetRef, uri: string, hash: string, remove: boolean, memo: string): GuardedRequest {
   if (!remove) { const problem = metadataProblem(uri, hash); if (problem) throw new Error(problem); if (uri.trim() === '') throw new Error('Enter the address of the document and its content hash.'); }
   const metadata = remove ? null : { uri: uri.trim(), contentHash: hash.trim().toLowerCase() };
   return build(platform, 'id_draft_asset_metadata_update', { asset: asset.id, metadata: JSON.stringify(metadata) }, memo, 'asset-metadata-update', (op) => {
@@ -184,13 +203,26 @@ const AUTHORITY_TEXT: Record<AuthorityAction, { title: (symbol: string) => strin
   renounce: { title: symbol => `Give up the authority of ${symbol} for good`, note: 'This cannot be undone. Nobody will ever be able to change the document of this asset again.' },
 };
 
-export function authorityRequest(platform: WalletPlatform, action: AuthorityAction, asset: AssetRef, holder: string, memo: string, addressCheck: (text: string) => string | null): DraftRequest {
+export function authorityRequest(platform: WalletPlatform, action: AuthorityAction, asset: AssetRef, holder: string, memo: string, addressCheck: (text: string) => string | null): GuardedRequest {
   const target = holder.trim();
   if (action === 'propose') {
     const problem = addressCheck(target);
     if (problem) throw new Error(problem);
   }
   const args: Record<string, unknown> = action === 'propose' ? { asset: asset.id, holder: target } : { asset: asset.id };
+  const precheck = async (reader: HeartwoodReader, me: string): Promise<void> => {
+    const { authority } = await readAssetInfo(reader, asset.id);
+    if (authority.kind === 'protocol') throw new PreSignRefusal('This asset has no authority that can be changed.');
+    if (authority.kind === 'renounced') throw new PreSignRefusal('The authority of this asset was given up for good.');
+    if (action === 'accept') {
+      if (authority.holder === me) throw new PreSignRefusal('This account already holds the authority of this asset.');
+      if (authority.pending !== me) throw new PreSignRefusal('The authority of this asset was not offered to this account.');
+    } else {
+      if (authority.holder !== me) throw new PreSignRefusal('This account does not hold the authority of this asset.');
+      if (action === 'propose' && authority.holder === lower(target)) throw new PreSignRefusal('The authority is already held by that account.');
+      if (action === 'cancel' && !authority.pending) throw new PreSignRefusal('No offer of this authority is waiting.');
+    }
+  };
   return build(platform, `id_draft_authority_${action}`, args, memo, `authority-${action}`, (op) => {
     need(op['asset'] === asset.id && op['role'] === 0);
     if (action === 'propose') need(typeof op['holder'] === 'string' && op['holder'] === lower(target));
@@ -201,21 +233,34 @@ export function authorityRequest(platform: WalletPlatform, action: AuthorityActi
         ...(action === 'propose' ? [{ label: 'Offered to', value: target, mono: true }] : []),
         { label: 'What it means', value: text.note }],
     };
-  });
+  }, undefined, { precheck });
 }
 
 // ---- time locks ----------------------------------------------------------------------------------------
 
+/**
+ * The first unlock slot the network can take now, and how many minutes ahead that is: a time lock opens only after the end
+ * of the current round, a round being `roundSlots` slots, so a whole round past the slot of `now` is always after it.
+ * Null where the network states no round.
+ */
+export function soonestUnlock(release: (Pick<AssetRelease, 'epochUnix' | 'blockTime'> & Partial<Pick<AssetRelease, 'roundSlots'>>) | undefined, now: number): { readonly slot: number; readonly minutes: number } | null {
+  if (!release || !release.roundSlots) return null;
+  const slot = Math.ceil((now / 1000 - release.epochUnix) / release.blockTime) + release.roundSlots + 1;
+  return { slot, minutes: Math.ceil((release.epochUnix + slot * release.blockTime - now / 1000) / 60) };
+}
+
 export type LockEntryForm = { readonly recipient: string; readonly amount: string; readonly unlockSlot: number };
 
 /** A transfer whose entries open at a time each: the units are held until then and the recipient claims them. */
-export function timeLockTransferRequest(platform: WalletPlatform, asset: AssetRef, entries: readonly LockEntryForm[], memo: string, release: Pick<AssetRelease, 'epochUnix' | 'blockTime'> | undefined, addressCheck: (text: string) => string | null): DraftRequest {
+export function timeLockTransferRequest(platform: WalletPlatform, asset: AssetRef, entries: readonly LockEntryForm[], memo: string, release: (Pick<AssetRelease, 'epochUnix' | 'blockTime'> & Partial<Pick<AssetRelease, 'roundSlots'>>) | undefined, addressCheck: (text: string) => string | null, now: number = Date.now()): GuardedRequest {
   if (entries.length < 1) throw new Error('Enter at least one recipient.');
   const wire = entries.map((entry, index) => {
     const address = entry.recipient.trim();
     const problem = addressCheck(address);
     if (problem) throw new Error(entries.length === 1 ? problem : `Recipient ${index + 1}: ${problem}`);
     if (!Number.isSafeInteger(entry.unlockSlot) || entry.unlockSlot < 1) throw new Error('Choose a date and time in the future.');
+    const soonest = soonestUnlock(release, now);
+    if (soonest !== null && entry.unlockSlot < soonest.slot) throw new Error(`${entries.length === 1 ? 'The time' : `The time of recipient ${index + 1}`} to open the lock is too soon. The network opens a lock only after the end of its current round: choose a time at least ${soonest.minutes} minutes from now.`);
     return { address, amount: positiveUnits(entry.amount, asset, entries.length === 1 ? 'the amount' : `the amount of recipient ${index + 1}`), unlockSlot: entry.unlockSlot };
   });
   const json = JSON.stringify(wire);
@@ -238,10 +283,10 @@ export function timeLockTransferRequest(platform: WalletPlatform, asset: AssetRe
     };
   }, async (link, key) => {
     await platform.command('id_check_time_lock_minimum', { link, key, decimals: asset.decimals, entries: json });
-  });
+  }, { spends: [{ asset, amount: sum }] });
 }
 
-export function timeLockClaimRequest(platform: WalletPlatform, asset: AssetRef, ids: readonly string[], memo: string): DraftRequest {
+export function timeLockClaimRequest(platform: WalletPlatform, asset: AssetRef, ids: readonly string[], memo: string): GuardedRequest {
   if (ids.length < 1) throw new Error('Choose at least one lock to claim.');
   if (!ids.every(isId) || new Set(ids).size !== ids.length) throw new Error('A lock id is 64 digits, 0 to 9 and a to f, and is named once.');
   return build(platform, 'id_draft_time_lock_claim', { asset: asset.id, ids: JSON.stringify(ids) }, memo, 'time-lock-claim', (op) => {
@@ -252,12 +297,12 @@ export function timeLockClaimRequest(platform: WalletPlatform, asset: AssetRef, 
       rows: [...assetRows(asset), ...ids.map((id, index) => ({ label: ids.length === 1 ? 'Lock id' : `Lock id (${index + 1})`, value: id, mono: true })),
         { label: 'What it means', value: 'The units of each lock are paid to you. A lock whose time has not come is refused by the network.' }],
     };
-  });
+  }, undefined, { precheck: async reader => { for (const id of ids) await requireOpenLock(reader, id, 'time-lock'); } });
 }
 
 // ---- hash locks ------------------------------------------------------------------------------------------
 
-export function htlcLockRequest(platform: WalletPlatform, asset: AssetRef, recipient: string, amountText: string, hashLock: string, expiryHeight: number, memo: string, addressCheck: (text: string) => string | null): DraftRequest {
+export function htlcLockRequest(platform: WalletPlatform, asset: AssetRef, recipient: string, amountText: string, hashLock: string, expiryHeight: number, memo: string, addressCheck: (text: string) => string | null): GuardedRequest {
   const to = recipient.trim();
   const problem = addressCheck(to);
   if (problem) throw new Error(problem);
@@ -280,10 +325,10 @@ export function htlcLockRequest(platform: WalletPlatform, asset: AssetRef, recip
     };
   }, async (link, key) => {
     await platform.command('id_check_htlc_expiry', { link, key, expiryHeight });
-  });
+  }, { spends: [{ asset, amount: BigInt(amount) }] });
 }
 
-export function htlcClaimRequest(platform: WalletPlatform, asset: AssetRef, lockId: string, secret: string, memo: string): DraftRequest {
+export function htlcClaimRequest(platform: WalletPlatform, asset: AssetRef, lockId: string, secret: string, memo: string): GuardedRequest {
   const id = lockId.trim().toLowerCase(); const hex = secret.trim().toLowerCase();
   if (!isId(id)) throw new Error('A lock id is 64 digits, 0 to 9 and a to f.');
   if (!isId(hex)) throw new Error('The secret is 64 digits, 0 to 9 and a to f.');
@@ -294,10 +339,10 @@ export function htlcClaimRequest(platform: WalletPlatform, asset: AssetRef, lock
       rows: [...assetRows(asset), { label: 'Lock id', value: id, mono: true },
         { label: 'What it means', value: 'The units are paid to you. Claiming writes the secret into the transaction, and then everybody can read it.' }],
     };
-  });
+  }, undefined, { precheck: reader => requireOpenLock(reader, id, 'htlc') });
 }
 
-export function htlcRefundRequest(platform: WalletPlatform, asset: AssetRef, lockId: string, memo: string): DraftRequest {
+export function htlcRefundRequest(platform: WalletPlatform, asset: AssetRef, lockId: string, memo: string): GuardedRequest {
   const id = lockId.trim().toLowerCase();
   if (!isId(id)) throw new Error('A lock id is 64 digits, 0 to 9 and a to f.');
   return build(platform, 'id_draft_htlc_refund', { asset: asset.id, lockId: id }, memo, 'htlc-refund', (op) => {
@@ -307,7 +352,7 @@ export function htlcRefundRequest(platform: WalletPlatform, asset: AssetRef, loc
       rows: [...assetRows(asset), { label: 'Lock id', value: id, mono: true },
         { label: 'What it means', value: 'The units come back to you. The network allows it only once the expiry block is final, and refuses it before.' }],
     };
-  });
+  }, undefined, { precheck: reader => requireOpenLock(reader, id, 'htlc') });
 }
 
 // ---- swaps ---------------------------------------------------------------------------------------------
@@ -346,7 +391,7 @@ const sideRows = (label: string, side: { asset: string; amount: string }, names:
 };
 
 /** The taker's side of a swap: this account takes the maker's offer file. */
-export function swapTakerRequest(platform: WalletPlatform, offerFile: string, offer: OfferSummary, names: Readonly<Record<string, AssetRef>>, memo: string): DraftRequest {
+export function swapTakerRequest(platform: WalletPlatform, offerFile: string, offer: OfferSummary, names: Readonly<Record<string, AssetRef>>, memo: string): GuardedRequest {
   return build(platform, 'id_draft_swap', { offerFile }, memo, 'swap', (op) => {
     const shown = (op['offer'] ?? {}) as Operation;
     const give = (shown['give'] ?? {}) as Operation; const want = (shown['want'] ?? {}) as Operation;
@@ -361,14 +406,14 @@ export function swapTakerRequest(platform: WalletPlatform, offerFile: string, of
     };
   }, async (link, key) => {
     await platform.command('id_check_offer_expiry', { link, key, expiryHeight: offer.expiryHeight });
-  });
+  }, { spends: [{ asset: named(names, offer.want.asset), amount: BigInt(offer.want.amount) }] });
 }
 
 // ---- keys --------------------------------------------------------------------------------------------
 
 export type KeyHolder = { readonly name: string; readonly address: string };
 
-export function secondKeyRequest(platform: WalletPlatform, secondHandle: number, holder: KeyHolder, memo: string): DraftRequest {
+export function secondKeyRequest(platform: WalletPlatform, secondHandle: number, holder: KeyHolder, memo: string): GuardedRequest {
   return build(platform, 'id_draft_second_key_register', { secondKey: secondHandle }, memo, 'second-key-register', (op) => {
     need(typeof op['keyId'] === 'string' && isId(op['keyId'] as string));
     return {
@@ -379,7 +424,7 @@ export function secondKeyRequest(platform: WalletPlatform, secondHandle: number,
   });
 }
 
-export function keyRotateRequest(platform: WalletPlatform, target: 'account' | 'second', newHandle: number, holder: KeyHolder, memo: string): DraftRequest {
+export function keyRotateRequest(platform: WalletPlatform, target: 'account' | 'second', newHandle: number, holder: KeyHolder, memo: string): GuardedRequest {
   return build(platform, 'id_draft_key_rotate', { target, newKey: newHandle }, memo, 'key-rotate', (op) => {
     need(op['target'] === target && typeof op['newKeyId'] === 'string' && isId(op['newKeyId'] as string));
     return {
@@ -390,7 +435,7 @@ export function keyRotateRequest(platform: WalletPlatform, target: 'account' | '
   });
 }
 
-export function multisigRequest(platform: WalletPlatform, threshold: number, members: readonly (KeyHolder & { readonly publicKey: string })[], memo: string): DraftRequest {
+export function multisigRequest(platform: WalletPlatform, threshold: number, members: readonly (KeyHolder & { readonly publicKey: string })[], memo: string): GuardedRequest {
   if (members.length < 2 || members.length > 5) throw new Error('A multisig account has 2 to 5 members.');
   if (!Number.isInteger(threshold) || threshold < 1 || threshold > members.length) throw new Error('The number of signatures needed is from 1 to the number of members.');
   if (new Set(members.map(member => member.publicKey)).size !== members.length) throw new Error('Each member must be a different key.');
@@ -411,7 +456,7 @@ export function multisigRequest(platform: WalletPlatform, threshold: number, mem
 export type ValidatorSlot = 'consensus' | 'node';
 
 /** Updates one key of this account's validator to the key of a wallet that is open. The mobile and browser wallets have no such command. */
-export function validatorUpdateRequest(platform: WalletPlatform, slot: ValidatorSlot, newHandle: number, holder: KeyHolder, memo: string): DraftRequest {
+export function validatorUpdateRequest(platform: WalletPlatform, slot: ValidatorSlot, newHandle: number, holder: KeyHolder, memo: string): GuardedRequest {
   return build(platform, 'id_draft_validator_update', { slot, newKey: newHandle }, memo, 'validator-update', (op) => {
     need(op['slot'] === slot && typeof op['keyId'] === 'string' && isId(op['keyId'] as string));
     return {
@@ -424,7 +469,7 @@ export function validatorUpdateRequest(platform: WalletPlatform, slot: Validator
 }
 
 /** Declares how much of this validator's rewards go to its voters, how often they are paid, and from which address. */
-export function shareDeclareRequest(platform: WalletPlatform, shareText: string, intervalDays: number, payout: string, memo: string, addressCheck: (text: string) => string | null): DraftRequest {
+export function shareDeclareRequest(platform: WalletPlatform, shareText: string, intervalDays: number, payout: string, memo: string, addressCheck: (text: string) => string | null): GuardedRequest {
   const percent = shareText.trim().replace(',', '.');
   if (!/^(0|[1-9][0-9]{0,2})(\.[0-9]{1,2})?$/.test(percent)) throw new Error('Enter the share of the rewards as a percentage from 0 to 100, with at most two decimals.');
   const [whole, fraction = ''] = percent.split('.');

@@ -9,7 +9,7 @@ import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { QrCode } from "./QrCode";
 import { TEST_ROOT_URL, isTestNetwork } from "./testRoot";
 import { canOpenPages, openPublicPage } from "./openPage";
-import { activityRowsOf } from "./activityRows";
+import { activityRowsOf, incomingLockRows } from "./activityRows";
 import { typeLabel, type ActivityRow } from "./activityDetail";
 import { formatAmount, historyOf, safeText, type WalletData, type WalletView } from "./walletData";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
@@ -222,7 +222,15 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
   const [retry, setRetry] = useState(0);
   // Every kind of transaction in words (activityRows.ts); the list reads without it.
   const [words, setWords] = useState<ReadonlyMap<string, ActivityRow>>(() => new Map());
+  // The locks others opened for this address that are not claimed yet: the indexer lists no history of them (activityRows.ts).
+  const [incoming, setIncoming] = useState<readonly ActivityRow[]>([]);
   useEffect(() => { setPage(1); }, [wallet?.ref.address]);
+  useEffect(() => {
+    let cancelled = false;
+    if (wallet && !props.compact && page === 1) void incomingLockRows(props.net, wallet.ref.address).then(rows => { if (!cancelled) setIncoming(rows); }, () => { if (!cancelled) setIncoming([]); });
+    else setIncoming([]);
+    return () => { cancelled = true; };
+  }, [props.net, wallet?.ref.address, props.data.height, page, retry, props.compact]);
   useEffect(() => {
     let cancelled = false;
     if (wallet) void activityRowsOf(props.net, wallet.ref.address, page).then(rows => { if (!cancelled) setWords(rows); }, () => { if (!cancelled) setWords(new Map()); });
@@ -253,6 +261,18 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
         {record.details.kind === "vote" && <div><dt>Vote</dt><dd>{record.details.entries.length ? `${record.details.entries.length} validators` : "Withdrawn"}</dd></div>}
       </dl>
     </details>)}
+    {!props.hideBalances && incoming.length > 0 && <>
+      <h3>Locks sent to you, not claimed yet</h3>
+      {incoming.map(row => <details className="tx-detail" key={`lock-${row.id}`}>
+        <summary>{safeText(row.headline)} · Received · confirmed in block {row.height}</summary>
+        <dl className="tx-facts">
+          <div><dt>Transaction</dt><dd><code>{safeText(row.id)}</code></dd></div>
+          <div><dt>Sender</dt><dd><code>{safeText(row.sender)}</code></dd></div>
+          {row.memo && <div><dt>Memo</dt><dd>{safeText(row.memo)}</dd></div>}
+          {row.lines.map((line, index) => <div key={`lock-line-${index}`}><dt>{safeText(line.label)}</dt><dd>{line.mono ? <code>{safeText(line.value)}</code> : safeText(line.value)}</dd></div>)}
+        </dl>
+      </details>)}
+    </>}
     {!props.compact && <div className="flow-actions"><button className="button button-ghost" disabled={page === 1} onClick={() => setPage(page - 1)}>Newer</button><span>Page {page}</span><button className="button button-ghost" disabled={!hasNext} onClick={() => setPage(page + 1)}>Older</button></div>}
   </section>;
 }

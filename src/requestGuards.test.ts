@@ -1,0 +1,212 @@
+import { expect, test, vi } from "vitest";
+import { ROOT_REF, authorityRequest, burnAssetRequest, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, soonestUnlock, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
+import { incomingLockRowsFrom } from "./activityRows";
+import { describeTransaction } from "./activityDetail";
+import { PreSignRefusal, guarded } from "./requestGuards";
+import { ChainError, type HeartwoodReader } from "./shared/wallet-ops/heartwood";
+import type { WalletPlatform } from "./shared/wallet-ops/platform";
+
+const OWN = "tice1t570a4fs7epum2rqszxp76xtpuza7s6xsv433rgyt787mg7qw5aspxxkr5";
+const FIRST = "tice1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzs4j38de";
+const TNY: AssetRef = { id: "ee".repeat(32), symbol: "TNY", decimals: 0 };
+const LOCK = "1a".repeat(32);
+const okAddress = (text: string) => (text.trim().startsWith("tice1") ? null : "That address is not valid.");
+const ROOT = (whole: number) => BigInt(whole) * 10n ** 18n;
+
+/** A plugin that answers a draft command with a preview (its fee is 1000 base units); the commands it was asked are kept. */
+function plugin(preview: Record<string, unknown>, extras: Record<string, unknown> = {}) {
+  const asked: string[] = [];
+  const platform: WalletPlatform = {
+    lockSettled: async () => undefined,
+    command: async <T>(name: string, args: Record<string, unknown>) => {
+      asked.push(name);
+      return { draft: 7, preview: JSON.stringify({ id: "ab".repeat(32), sender: OWN, nonce: "1", fee: "1000", feeFloor: "1000", memo: args["memo"] ?? "", ...preview }), ...extras } as T;
+    },
+  };
+  return { platform, asked };
+}
+
+/** A reader with ROOT and TNY balances, and the node's answers for the routes a precheck reads. */
+function chain(balances: { root: bigint; tny: bigint }, routes: Record<string, (body: Record<string, unknown>) => unknown> = {}) {
+  return {
+    networkName: "devnet",
+    target: { relay: { id: "relay" }, indexer: { id: "indexer" } },
+    account: async () => ({ balance: balances.root }),
+    assetBalances: async () => (balances.tny > 0n ? [{ ...TNY, balance: balances.tny }] : []),
+    post: async (_base: unknown, route: string, body: Record<string, unknown>) => {
+      const answer = routes[route];
+      if (!answer) throw new ChainError("unavailable", "The network is unavailable.");
+      return answer(body);
+    },
+  } as unknown as HeartwoodReader;
+}
+const readOn = (reader: HeartwoodReader) => <T>(query: (reader: HeartwoodReader) => Promise<T>) => query(reader);
+const link = { link: 5 } as never;
+
+async function refusal(promise: Promise<unknown>): Promise<string> {
+  try { await promise; } catch (reason) { expect(reason).toBeInstanceOf(PreSignRefusal); return (reason as Error).message; }
+  throw new Error("nothing refused");
+}
+
+test("an asset the account does not hold enough of is refused before a draft is made", async () => {
+  const request = burnAssetRequest(plugin({}).platform, TNY, "11", "");
+  const { platform, asked } = plugin({ kind: "burn", operation: { asset: TNY.id, amount: "11" } });
+  const held = guarded(burnAssetRequest(platform, TNY, "11", ""), readOn(chain({ root: ROOT(100), tny: 10n })), OWN);
+  expect(request.spends).toEqual([{ asset: TNY, amount: 11n }]);
+  expect(await refusal(held.build(link, 9))).toBe("This account holds 10 TNY, which is less than the 11 TNY this needs. Nothing was signed.");
+  expect(asked).toEqual([]);
+  // An asset the account has never held is a balance of zero.
+  expect(await refusal(guarded(burnAssetRequest(platform, TNY, "1", ""), readOn(chain({ root: ROOT(100), tny: 0n })), OWN).build(link, 9))).toMatch(/holds 0 TNY/);
+  expect(asked).toEqual([]);
+});
+
+test("the amount held is enough for a burn, an exit, a time lock and a hash lock of exactly that amount", async () => {
+  const reader = chain({ root: ROOT(100), tny: 10n });
+  const when = Math.ceil(Date.now() / 8000) + 500;
+  const cases: [string, ReturnType<typeof plugin>, () => ReturnType<typeof burnAssetRequest>][] = [
+    ["burn", plugin({ kind: "burn", operation: { asset: TNY.id, amount: "10" } }), () => burnAssetRequest(cases[0]![1].platform, TNY, "10", "")],
+    ["time lock", plugin({ kind: "time-lock-transfer", operation: { asset: TNY.id, entries: [{ address: FIRST, amount: "10", unlockSlot: when }] } }, { escrowIds: [LOCK] }),
+      () => timeLockTransferRequest(cases[1]![1].platform, TNY, [{ recipient: FIRST, amount: "10", unlockSlot: when }], "", undefined, okAddress)],
+    ["hash lock", plugin({ kind: "htlc-lock", operation: { asset: TNY.id, recipient: FIRST, amount: "10", hashLock: "bb".repeat(32), expiryHeight: 900 } }, { escrowIds: [LOCK] }),
+      () => htlcLockRequest(cases[2]![1].platform, TNY, FIRST, "10", "bb".repeat(32), 900, "", okAddress)],
+  ];
+  for (const [name, , make] of cases) {
+    const request = guarded(make(), readOn(reader), OWN);
+    const made = await request.build(link, 9);
+    expect(() => request.check(made.preview, made), name).not.toThrow();
+  }
+});
+
+test("a time lock or a hash lock of more than the account holds is refused, in the asset and in ROOT", async () => {
+  const short = readOn(chain({ root: ROOT(100), tny: 10n }));
+  const lock = timeLockTransferRequest(plugin({}).platform, TNY, [{ recipient: FIRST, amount: "11", unlockSlot: 99_999_999 }], "", undefined, okAddress);
+  expect(lock.spends).toEqual([{ asset: TNY, amount: 11n }]);
+  expect(await refusal(guarded(lock, short, OWN).build(link, 9))).toMatch(/holds 10 TNY, which is less than the 11 TNY/);
+  const hash = htlcLockRequest(plugin({}).platform, TNY, FIRST, "11", "bb".repeat(32), 900, "", okAddress);
+  expect(await refusal(guarded(hash, short, OWN).build(link, 9))).toMatch(/holds 10 TNY, which is less than the 11 TNY/);
+  const root = timeLockTransferRequest(plugin({}).platform, ROOT_REF, [{ recipient: FIRST, amount: "200", unlockSlot: 99_999_999 }], "", undefined, okAddress);
+  expect(await refusal(guarded(root, short, OWN).build(link, 9))).toBe("This account holds 100 ROOT, which is less than the 200 ROOT this needs, before the network fee. Nothing was signed.");
+});
+
+test("a swap that pays more than the account holds is refused", async () => {
+  const offer = { id: "dc".repeat(32), maker: FIRST, give: { asset: ROOT_REF.id, amount: "5" }, want: { asset: TNY.id, amount: "11" }, expiryHeight: 99, makerNonce: "3", signers: [], carriedKey: false };
+  const request = swapTakerRequest(plugin({}).platform, "offer.json", offer, { [TNY.id]: TNY }, "");
+  expect(await refusal(guarded(request, readOn(chain({ root: ROOT(100), tny: 10n })), OWN).build(link, 9))).toMatch(/holds 10 TNY, which is less than the 11 TNY/);
+});
+
+test("ROOT that cannot pay the fee on top of the ROOT moved is refused after the draft, before it is shown", async () => {
+  // 1000 base units of fee: a balance of 600 cannot pay even a burn of an asset, and 5 ROOT cannot pay 5 ROOT and the fee.
+  const { platform } = plugin({ kind: "burn", operation: { asset: TNY.id, amount: "1" } });
+  const poor = guarded(burnAssetRequest(platform, TNY, "1", ""), readOn(chain({ root: 600n, tny: 10n })), OWN);
+  const made = await poor.build(link, 9);
+  expect(() => poor.check(made.preview, made)).toThrow("This account holds 0.0000000000000006 ROOT, which does not cover the network fee of 0.000000000000001 ROOT. Nothing was signed.");
+  const hash = plugin({ kind: "htlc-lock", operation: { asset: ROOT_REF.id, recipient: FIRST, amount: ROOT(5).toString(), hashLock: "bb".repeat(32), expiryHeight: 900 } }, { escrowIds: [LOCK] });
+  const edge = guarded(htlcLockRequest(hash.platform, ROOT_REF, FIRST, "5", "bb".repeat(32), 900, "", okAddress), readOn(chain({ root: ROOT(5), tny: 0n })), OWN);
+  const built = await edge.build(link, 9);
+  expect(() => edge.check(built.preview, built)).toThrow(/holds 5 ROOT, which does not cover 5 ROOT and the network fee of 0.000000000000001 ROOT/);
+});
+
+test("a read that fails refuses nothing: the node decides", async () => {
+  const { platform, asked } = plugin({ kind: "burn", operation: { asset: TNY.id, amount: "11" } });
+  const broken = { account: async () => { throw new ChainError("unavailable", "down"); }, assetBalances: async () => [] } as unknown as HeartwoodReader;
+  const request = guarded(burnAssetRequest(platform, TNY, "11", ""), readOn(broken), OWN);
+  const made = await request.build(link, 9);
+  expect(asked).toEqual(["id_draft_burn_asset"]);
+  expect(() => request.check(made.preview, made)).not.toThrow();
+});
+
+test("a claim of a lock that is not there, is closed or is of the other kind is refused before it is drafted", async () => {
+  const lock = (state: string, kind = "htlc") => ({ lock: { lock_id: LOCK, kind, state } });
+  const missing = () => { throw new ChainError("refused", "The node refused the request.", { status: 404, nodeCode: "lock_not_found" }); };
+  const claim = () => htlcClaimRequest(plugin({}).platform, TNY, LOCK, "a5".repeat(32), "");
+  const refuse = (route: (body: Record<string, unknown>) => unknown) => refusal(guarded(claim(), readOn(chain({ root: ROOT(1), tny: 0n }, { "/lock": route })), OWN).build(link, 9));
+  expect(await refuse(missing)).toBe("This lock is not open any more: it was claimed or taken back, or it never existed. Nothing was signed.");
+  expect(await refuse(() => lock("claimed"))).toMatch(/not open any more/);
+  expect(await refuse(() => lock("open", "time-lock"))).toMatch(/other kind/);
+  const open = plugin({ kind: "htlc-claim", operation: { asset: TNY.id, lockId: LOCK, secret: "a5".repeat(32) } });
+  const fine = guarded(htlcClaimRequest(open.platform, TNY, LOCK, "a5".repeat(32), ""), readOn(chain({ root: ROOT(1), tny: 0n }, { "/lock": () => lock("open") })), OWN);
+  await fine.build(link, 9);
+  expect(open.asked).toEqual(["id_draft_htlc_claim"]);
+  // A node that cannot answer the read leaves the judgment to the network.
+  const dark = plugin({ kind: "htlc-refund", operation: { asset: TNY.id, lockId: LOCK } });
+  await guarded(htlcRefundRequest(dark.platform, TNY, LOCK, ""), readOn(chain({ root: ROOT(1), tny: 0n })), OWN).build(link, 9);
+  expect(dark.asked).toEqual(["id_draft_htlc_refund"]);
+  expect(await refusal(guarded(timeLockClaimRequest(plugin({}).platform, TNY, [LOCK], ""), readOn(chain({ root: ROOT(1), tny: 0n }, { "/lock": () => lock("refunded", "time-lock") })), OWN).build(link, 9))).toMatch(/not open any more/);
+});
+
+test("the authority is accepted only by the account it was offered to, and changed only by its holder", async () => {
+  const asset = (holder: string, pending: string | null) => () => ({
+    asset: { currency: { symbol: "TNY", decimals: 0, metadata: { asset_id: TNY.id } }, supply: "100", authorities: { asset: { holder, pending } } },
+  });
+  const run = (action: "accept" | "propose" | "cancel" | "renounce", answer: () => unknown) =>
+    guarded(authorityRequest(plugin({}).platform, action, TNY, FIRST, "", okAddress), readOn(chain({ root: ROOT(1), tny: 0n }, { "/asset": answer })), OWN).build(link, 9);
+  expect(await refusal(run("accept", asset(OWN, null)))).toBe("This account already holds the authority of this asset. Nothing was signed.");
+  expect(await refusal(run("accept", asset(FIRST, null)))).toBe("The authority of this asset was not offered to this account. Nothing was signed.");
+  expect(await refusal(run("propose", asset(FIRST, OWN)))).toBe("This account does not hold the authority of this asset. Nothing was signed.");
+  expect(await refusal(run("cancel", asset(OWN, null)))).toBe("No offer of this authority is waiting. Nothing was signed.");
+  expect(await refusal(run("renounce", () => ({ asset: { currency: { symbol: "TNY", decimals: 0, metadata: { asset_id: TNY.id } }, supply: "100", authorities: "renounced" } })))).toBe("The authority of this asset was given up for good. Nothing was signed.");
+  const accept = plugin({ kind: "authority-accept", operation: { asset: TNY.id, role: 0 } });
+  await guarded(authorityRequest(accept.platform, "accept", TNY, "", "", okAddress), readOn(chain({ root: ROOT(1), tny: 0n }, { "/asset": asset(FIRST, OWN) })), OWN).build(link, 9);
+  expect(accept.asked).toEqual(["id_draft_authority_accept"]);
+});
+
+test("a time lock that opens inside the current round is refused with the minutes to wait", () => {
+  const release = { epochUnix: 1_000_000, blockTime: 8, roundSlots: 53 };
+  const now = (1_000_000 + 8 * 1_000) * 1000;
+  // The slot of now is 1000: a whole round and one more slot ahead is the soonest.
+  expect(soonestUnlock(release, now)).toEqual({ slot: 1_054, minutes: 8 });
+  expect(soonestUnlock({ epochUnix: 1_000_000, blockTime: 8 }, now)).toBeNull();
+  const make = (unlockSlot: number) => () => timeLockTransferRequest(plugin({}).platform, TNY, [{ recipient: FIRST, amount: "1", unlockSlot }], "", release, okAddress, now);
+  expect(make(1_008)).toThrow("The time to open the lock is too soon. The network opens a lock only after the end of its current round: choose a time at least 8 minutes from now.");
+  expect(make(1_053)).toThrow(/too soon/);
+  expect(make(1_054)).not.toThrow();
+  expect(() => timeLockTransferRequest(plugin({}).platform, TNY, [{ recipient: FIRST, amount: "1", unlockSlot: 1_054 }, { recipient: FIRST, amount: "1", unlockSlot: 1_020 }], "", release, okAddress, now)).toThrow(/time of recipient 2 to open/);
+});
+
+// ---- the history of the recipient of a lock ----------------------------------------------------------------
+
+const spent = { type: "TIME_LOCK_TRANSFER", account: { address: FIRST }, amount: { value: "-10", currency: { symbol: "TNY", decimals: 0, metadata: { asset_id: TNY.id } } }, metadata: { lock_id: LOCK } };
+const txItem = (type: string, body: Record<string, unknown>, sender = FIRST, operations: unknown[] = [spent]) => ({
+  block_identifier: { index: 12, hash: "00".repeat(32) },
+  timestamp: 1_767_225_696_000,
+  transaction: { transaction_identifier: { hash: LOCK }, operations, metadata: { type_name: type, sender, fee: "1000", memo: "", body } },
+});
+
+test("a time lock and a hash lock are described to the account they are for, as received", () => {
+  const release = { epochUnix: 1_700_000_000, blockTime: 8 };
+  const debit = { type: "TIME_LOCK_TRANSFER", account: { address: FIRST }, amount: { value: "-30", currency: { symbol: "TNY", decimals: 0, metadata: { asset_id: TNY.id } } }, metadata: { lock_id: LOCK } };
+  const timeLock = describeTransaction(txItem("TIME_LOCK_TRANSFER", { asset_id: TNY.id, entries: [{ recipient: OWN, amount: "20", unlock_slot: 5_000 }, { recipient: FIRST, amount: "10", unlock_slot: 5_000 }] }, FIRST, [debit]), OWN, release)!;
+  expect(timeLock.headline).toBe("Time lock received · 20 TNY");
+  expect(timeLock.direction).toBe("received");
+  expect(timeLock.lines.filter(line => line.label.startsWith("To")).map(line => line.value)).toEqual([expect.stringContaining(OWN)]);
+  const hash = describeTransaction(txItem("HTLC_LOCK", { asset_id: TNY.id, recipient: OWN, amount: "8", hash_lock: "bb".repeat(32), expiry_height: 900 }, FIRST, [{ ...debit, amount: { ...debit.amount, value: "-8" } }]), OWN, release)!;
+  expect(hash.headline).toBe("Hash lock received · 8 TNY");
+  expect(hash.direction).toBe("received");
+  // The sender still reads their own lock as before.
+  expect(describeTransaction(txItem("HTLC_LOCK", { asset_id: TNY.id, recipient: OWN, amount: "8", hash_lock: "bb".repeat(32), expiry_height: 900 }, FIRST, [{ ...debit, amount: { ...debit.amount, value: "-8" } }]), FIRST, release)!.headline).toBe("Hash lock · 8 TNY");
+});
+
+test("the open locks sent to an account are traced to the transactions that opened them, newest first and once each", async () => {
+  const second = "2b".repeat(32);
+  const third = "3c".repeat(32);
+  const created = new Map([[LOCK, LOCK], [second, LOCK], [third, third]]);
+  const locks = [LOCK, second, third].map(id => ({ lock_id: id, kind: id === third ? "htlc" : "time-lock", role: "recipient", currency: { symbol: "TNY", decimals: 0, metadata: { asset_id: TNY.id } }, amount: "5", sender: FIRST, recipient: OWN, claimable_now: false }));
+  const search = vi.fn((body: Record<string, unknown>) => {
+    const id = body["transaction_identifier"] as string;
+    const item = id === third
+      ? txItem("HTLC_LOCK", { asset_id: TNY.id, recipient: OWN, amount: "5", hash_lock: "bb".repeat(32), expiry_height: 900 })
+      : txItem("TIME_LOCK_TRANSFER", { asset_id: TNY.id, entries: [{ recipient: OWN, amount: "5", unlock_slot: 5_000 }, { recipient: OWN, amount: "5", unlock_slot: 5_000 }] });
+    return { transactions: [{ ...item, transaction: { ...item.transaction, transaction_identifier: { hash: id } } }], total_count: 1 };
+  });
+  const reader = chain({ root: 0n, tny: 0n }, {
+    "/network/configuration": () => ({ epoch_unix: 1_700_000_000, milestone: { blockTime: 8 }, seedbed: {} }),
+    "/account/locks": () => ({ locks }),
+    "/lock": body => ({ lock: { lock_id: body["lock_id"], kind: "time-lock", state: "open", created: { transaction_identifier: { hash: created.get(body["lock_id"] as string) }, height: 12 } } }),
+    "/search/transactions": search,
+  });
+  const rows = await incomingLockRowsFrom(reader, OWN);
+  expect(rows.map(row => row.id)).toEqual([third, LOCK]);
+  expect(rows.map(row => row.headline)).toEqual(["Hash lock received · 5 TNY", "Time lock received · 10 TNY"]);
+  expect(search).toHaveBeenCalledTimes(2);
+  expect((await incomingLockRowsFrom(reader, OWN, 1)).map(row => row.id)).toEqual([third]);
+});

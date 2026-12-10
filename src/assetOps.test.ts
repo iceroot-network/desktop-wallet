@@ -226,6 +226,12 @@ test("every kind of transaction has a label and a readable headline", () => {
   }
 });
 
+test("the members of a registered multisig are numbered from 1, as the Account keys page numbers them", () => {
+  const row = describeTransaction(item("MULTISIG_REGISTER", { threshold: 2, members: [{ scheme: 2, key_id: "7f".repeat(32) }, { scheme: 2, key_id: "8e".repeat(32) }] }), OWN)!;
+  expect(row.lines.map(line => line.label)).toEqual(expect.arrayContaining(["Member 1", "Member 2"]));
+  expect(row.lines.map(line => line.label)).not.toContain("Member 0");
+});
+
 test("a transaction that is not understood is still listed with its type and never as nothing", () => {
   const row = describeTransaction(item("SOMETHING_NEW", {}), OWN);
   expect(row).not.toBeNull();

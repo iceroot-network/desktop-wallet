@@ -41,6 +41,8 @@ export type AssetRelease = {
   /** A hash lock's expiry is at least this many blocks away, or null when the network states none. */
   readonly minLockBlocks: number | null;
   readonly burnMinimum: bigint | null;
+  /** The slots of one round (the active validators), or null when the network states none: a time lock opens only after the end of the current round. */
+  readonly roundSlots: number | null;
 };
 
 /** What the next block accepts of the asset release, and the clock the time locks are counted by. */
@@ -58,6 +60,7 @@ export async function readRelease(reader: HeartwoodReader): Promise<AssetRelease
     minEntryWholeUnits: optionalUnits(milestone['timeLocks.minEntryWholeUnits']),
     minLockBlocks: minLock === null ? null : Number(minLock),
     burnMinimum: optionalUnits(milestone['burn.minimumAmount']),
+    roundSlots: typeof milestone['activeValidators'] === 'number' && Number.isSafeInteger(milestone['activeValidators']) && milestone['activeValidators'] >= 1 ? milestone['activeValidators'] : null,
   };
 }
 
@@ -238,6 +241,8 @@ export type LockDetail = {
   /** A hash lock: whether the finalized height has reached the expiry, so the sender may refund. */
   readonly expiryFinal: boolean | null;
   readonly secret: string | null;
+  /** The transaction that opened the lock, when the node says. */
+  readonly createdBy: string | null;
 };
 
 /** One lock by its id: the unlock slot of a time lock, the hash and expiry of a hash lock. */
@@ -255,6 +260,8 @@ export async function readLock(reader: HeartwoodReader, id: string): Promise<Loc
     expiryHeight: optional(lock['expiry_height'], value => count(value, 'expiry_height')),
     expiryFinal: typeof lock['expiry_final'] === 'boolean' ? lock['expiry_final'] : null,
     secret: optional(lock['secret'], value => hash(value, 'secret')),
+    createdBy: isRecord(lock['created']) && isRecord(lock['created']['transaction_identifier']) && typeof lock['created']['transaction_identifier']['hash'] === 'string' && /^[0-9a-f]{64}$/.test(lock['created']['transaction_identifier']['hash'])
+      ? lock['created']['transaction_identifier']['hash'] : null,
   };
 }
 

@@ -186,13 +186,19 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
     case 'TIME_LOCK_TRANSFER': {
       const entries = asList(body['entries']);
       const currency = debited[0]?.currency ?? null;
-      headline = `Time-locked · ${show(sum(debited, -1n), currency)}`;
+      // The recipient sees only the entries that are theirs; the indexer credits nobody for a lock, so this view comes from the lock lists.
+      const forYou = !mine && entries.some(entry => asRecord(entry)['recipient'] === viewer);
+      const shownEntries = forYou ? entries.filter(entry => asRecord(entry)['recipient'] === viewer) : entries;
+      const total = forYou ? shownEntries.reduce<bigint>((all, entry) => all + (unitsOf(asRecord(entry)['amount']) ?? 0n), 0n) : sum(debited, -1n);
+      headline = forYou ? `Time lock received · ${show(total, currency)}` : `Time-locked · ${show(total, currency)}`;
+      if (forYou) direction = 'received';
       line('Asset', asText(body['asset_id']), true);
       entries.forEach((entry, index) => {
         const record = asRecord(entry);
+        if (forYou && record['recipient'] !== viewer) return;
         const amount = unitsOf(record['amount']);
         const lockId = debited.map(op => asText(op.metadata['lock_id']))[index];
-        line(entries.length === 1 ? 'To' : `To (${index + 1})`, `${asText(record['recipient'])} · ${amount === null ? '?' : show(amount, currency)} · opens ${unlockText(record['unlock_slot'], release)}`, true);
+        line(shownEntries.length === 1 ? 'To' : `To (${index + 1})`, `${asText(record['recipient'])} · ${amount === null ? '?' : show(amount, currency)} · opens ${unlockText(record['unlock_slot'], release)}`, true);
         if (lockId) line('Lock id', lockId, true);
       });
       break;
@@ -206,7 +212,9 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
     case 'HTLC_LOCK': {
       const currency = debited[0]?.currency ?? null;
       const amount = unitsOf(body['amount']);
-      headline = `Hash lock · ${amount === null ? '?' : show(amount, currency)}`;
+      const forYou = !mine && body['recipient'] === viewer;
+      headline = `${forYou ? 'Hash lock received' : 'Hash lock'} · ${amount === null ? '?' : show(amount, currency)}`;
+      if (forYou) direction = 'received';
       line('Asset', asText(body['asset_id']), true);
       line('Recipient', asText(body['recipient']), true);
       line('Hash lock', asText(body['hash_lock']), true);
@@ -252,7 +260,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
     case 'MULTISIG_REGISTER': {
       const members = asList(body['members']);
       headline = `Multisig registered · ${String(body['threshold'] ?? '?')} of ${members.length}`;
-      members.forEach((member, index) => line(`Member ${index}`, asText(asRecord(member)['key_id']), true));
+      members.forEach((member, index) => line(`Member ${index + 1}`, asText(asRecord(member)['key_id']), true));
       break;
     }
     case 'VALIDATOR_REGISTER': headline = `Validator registered${typeof body['name'] === 'string' && body['name'] ? ` · ${asText(body['name'])}` : ''}`; break;

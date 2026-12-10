@@ -52,6 +52,28 @@ test("burning an asset is reviewed with its fee and the ROOT balance after, then
   expect(await screen.findByText(/ROOT left the account|0.5 GOLD sent|ROOT fee paid/)).toBeTruthy();
 });
 
+test("a burn of more than the account holds is refused on the details, before any draft or signature", async () => {
+  const { props, command } = account({ kind: "burn", operation: { asset: GOLD.id, amount: "1300" } });
+  render(<BurnAsset {...props} asset={GOLD} />);
+  fireEvent.change(screen.getByLabelText("Amount in GOLD"), { target: { value: "13" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("This account holds 12.05 GOLD, which is less than the 13 GOLD this needs. Nothing was signed.");
+  expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+  expect(command).not.toHaveBeenCalledWith("id_draft_burn_asset", expect.anything());
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
+test("an account that cannot pay the fee in ROOT is told so before the review, and the draft is released", async () => {
+  const { props, command } = account({ kind: "burn", operation: { asset: GOLD.id, amount: "50" } }, { reader: { account: async () => ({ balance: 400n }) } });
+  render(<BurnAsset {...props} asset={GOLD} />);
+  fireEvent.change(screen.getByLabelText("Amount in GOLD"), { target: { value: "0.5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/does not cover the network fee of 0.000000000000001 ROOT. Nothing was signed.$/);
+  expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+  expect(command).toHaveBeenCalledWith("id_draft_release", expect.anything());
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
 test("a preview that burns another amount than the form says is refused before any signature", async () => {
   const { props, command } = account({ kind: "burn", operation: { asset: GOLD.id, amount: "51" } });
   render(<BurnAsset {...props} asset={GOLD} />);

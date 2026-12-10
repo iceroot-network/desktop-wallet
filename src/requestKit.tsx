@@ -9,7 +9,7 @@ import { ROOT_REF, type AssetRef } from "./assetOps";
 import { readRelease, type AssetRelease } from "./chainReads";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
-import type { DraftRequest } from "./shared/wallet-ops/transferSession";
+import { guarded, type GuardedRequest } from "./requestGuards";
 import type { AccountOperations } from "./walletOperations";
 import { OperationMemo, WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
 import "./wallet-flows.css";
@@ -53,11 +53,11 @@ export function useHeldAssets(props: Pick<DataProps, "operations" | "height" | "
  * only for the form it was made from), and `make` builds the request from it, or throws the sentence that names the wrong field.
  */
 export function RequestFlow({ title, form, ready, make, sentSummary, children, ...props }: DataProps & {
-  title: string; form: unknown; ready: boolean; make: () => DraftRequest; sentSummary?: (total: string) => string; children: ReactNode;
+  title: string; form: unknown; ready: boolean; make: () => GuardedRequest; sentSummary?: (total: string) => string; children: ReactNode;
 }) {
   const address = props.operations.wallet().address;
   const { data: balance } = useChain(props.operations, [props.height, props.revision], reader => reader.account(address).then(state => state.balance), "");
-  return <WalletOperationFlow {...props} title={title} form={{ kind: "request", key: JSON.stringify(form), make }} ready={ready} balance={balance} sentSummary={sentSummary}>
+  return <WalletOperationFlow {...props} title={title} form={{ kind: "request", key: JSON.stringify(form), make: () => guarded(make(), props.operations.read, address) }} ready={ready} balance={balance} sentSummary={sentSummary}>
     {children}
   </WalletOperationFlow>;
 }
