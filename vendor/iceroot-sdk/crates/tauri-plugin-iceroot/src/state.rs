@@ -170,7 +170,9 @@ pub struct Iceroot {
 }
 
 impl Iceroot {
-    /// The folder the application names for validator key files, or none for the default.
+    /// The folder the application names for validator key files, or none for the default. Only
+    /// where the files are written (Unix); elsewhere no command asks for it.
+    #[cfg(unix)]
     pub(crate) fn validator_keys_folder(&self) -> Option<std::path::PathBuf> {
         self.source
             .as_ref()
