@@ -406,7 +406,7 @@ fn a_registration_is_signed_only_after_its_key_files_were_saved_and_sent_only_af
 
     // The registration is built with each key's proof for this account; the preview names the keys.
     let draft = w.ok(
-        "id_draft_validator_register",
+        "id_draft_validator_register_files",
         json!({ "link": link["link"], "key": key, "keys": made["keys"], "name": "alder" }),
     );
     let shown = preview(&draft);
@@ -507,7 +507,7 @@ fn a_registration_whose_files_cannot_be_written_is_never_signed_and_leaves_nothi
         json!({ "passphrase": bytes(PASSPHRASE), "again": bytes(PASSPHRASE), "label": "maple" }),
     );
     let draft = w.ok(
-        "id_draft_validator_register",
+        "id_draft_validator_register_files",
         json!({ "link": link["link"], "key": key, "keys": made["keys"], "name": "maple" }),
     );
     // A file of the same name appears between the review and the confirmation: the save refuses and
@@ -564,7 +564,7 @@ fn a_resignation_and_its_revocation_are_previewed_and_signed_with_no_key_files()
         let shown = preview(&draft);
         assert_eq!(shown["kind"], "validator-resign");
         assert_eq!(shown["sender"], json!(address));
-        assert_eq!(shown["operation"], json!({ "resign": kind }));
+        assert_eq!(shown["operation"], json!({ "kind": kind }));
         assert_eq!(shown["fee"], "0", "a resignation's fee floor is 0");
         let signed = w.ok("id_draft_sign", json!({ "draft": draft["draft"] }));
         assert_eq!(signed["id"], shown["id"]);

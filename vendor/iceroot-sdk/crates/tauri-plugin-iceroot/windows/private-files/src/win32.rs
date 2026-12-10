@@ -324,8 +324,12 @@ pub fn is_private_to(file: &File, user: &UserSid) -> io::Result<bool> {
     if unsafe { GetAce(found.dacl, 0, &mut entry) } == 0 {
         return Err(last_error());
     }
-    // SAFETY: the entry starts with the header of every entry; read unaligned to ask nothing of
-    // the placement.
+    // A call that reports success leaves a pointer to the entry; it is never read unchecked.
+    if entry.is_null() {
+        return Err(io::Error::other("the access list entry could not be read"));
+    }
+    // SAFETY: the entry is not null (checked above) and starts with the header of every entry;
+    // read unaligned to ask nothing of the placement.
     let header = unsafe { entry.cast::<ACE_HEADER>().read_unaligned() };
     let long_enough = usize::from(header.AceSize) >= std::mem::size_of::<ACCESS_ALLOWED_ACE>();
     if header.AceType != ACCESS_ALLOWED

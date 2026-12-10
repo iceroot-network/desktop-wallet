@@ -1,0 +1,120 @@
+// The parts the pages of the asset group, the locks, the swaps and the account keys share: one flow for any request of
+// the page's own (the form, the review, the signing and the result are the wallet's own, WalletOperationFlow), the
+// reads these pages need from the confirmed node, and the form fields. Nothing here signs: a draft is built natively,
+// and the review states what it signs.
+
+import { useEffect, useState, type ReactNode } from "react";
+import { errorText } from "./network";
+import { ROOT_REF, type AssetRef } from "./assetOps";
+import { readRelease, type AssetRelease } from "./chainReads";
+import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
+import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
+import { guarded, type GuardedRequest } from "./requestGuards";
+import type { AccountOperations } from "./walletOperations";
+import { OperationMemo, WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
+import "./wallet-flows.css";
+import "./wallet-operations.css";
+
+/** What a page of this kind needs: the wallet's operations, the chain's height and a counter that asks for a fresh read. */
+export type DataProps = Omit<OperationScreenProps, "operations"> & { operations: AccountOperations; height?: bigint; revision?: number };
+
+/** Runs a read on the confirmed node when the page shows and when the chain moves; answers its data or the sentence of its failure. */
+export function useChain<T>(operations: AccountOperations, deps: readonly unknown[], load: (reader: HeartwoodReader) => Promise<T>, failure: string) {
+  const [state, setState] = useState<{ data: T | null; error: string }>({ data: null, error: "" });
+  useEffect(() => {
+    let active = true;
+    operations.read(load).then(
+      data => { if (active) setState({ data, error: "" }); },
+      reason => { if (active) setState(before => ({ ...before, error: errorText(reason, failure) })); },
+    );
+    return () => { active = false; };
+    // The load is a closure over what `deps` names.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [operations, ...deps]);
+  return state;
+}
+
+/** The asset release's facts of the network (the clock the time locks count by, the minimums, what is switched on). */
+export function useRelease(operations: AccountOperations): { release: AssetRelease | null; error: string } {
+  const { data, error } = useChain(operations, [], readRelease, "The network settings could not be read.");
+  return { release: data, error };
+}
+
+export type HeldAsset = AssetRef & { readonly balance: bigint | null };
+
+/** ROOT and every native asset this account holds, for a picker. */
+export function useHeldAssets(props: Pick<DataProps, "operations" | "height" | "revision">): { assets: readonly HeldAsset[]; error: string } {
+  const { data, error } = useChain(props.operations, [props.height, props.revision], reader => reader.assetBalances(props.operations.wallet().address), copy.assetsError);
+  return { assets: [{ ...ROOT_REF, balance: null }, ...(data ?? []).map(item => ({ id: item.id, symbol: item.symbol, decimals: item.decimals, balance: item.balance }))], error };
+}
+
+/**
+ * One flow for any transaction of the page's own. `form` is everything typed (it names the preview: a preview is signed
+ * only for the form it was made from), and `make` builds the request from it, or throws the sentence that names the wrong field.
+ */
+export function RequestFlow({ title, form, ready, make, sentSummary, children, ...props }: DataProps & {
+  title: string; form: unknown; ready: boolean; make: () => GuardedRequest; sentSummary?: (total: string) => string; children: ReactNode;
+}) {
+  const address = props.operations.wallet().address;
+  const { data: balance } = useChain(props.operations, [props.height, props.revision], reader => reader.account(address).then(state => state.balance), "");
+  return <WalletOperationFlow {...props} title={title} form={{ kind: "request", key: JSON.stringify(form), make: () => guarded(make(), props.operations.read, address) }} ready={ready} balance={balance} sentSummary={sentSummary}>
+    {children}
+  </WalletOperationFlow>;
+}
+
+export function Unavailable({ title, what, onExit }: { title: string; what: string; onExit: () => void }) {
+  return <section className="panel">
+    <div className="panel-head"><h2>{title}</h2></div>
+    <div className="panel-body operation-panel" role="status">
+      <p>This network does not have {what} yet, so nothing here can be sent. It will work as soon as the network turns it on.</p>
+      <button className="button button-secondary" onClick={onExit}>{copy.back}</button>
+    </div>
+  </section>;
+}
+
+/** A page's frame: a title with a way back, and what the page holds. */
+export function Section({ title, onExit, children, aside }: { title: string; onExit?: () => void; children: ReactNode; aside?: ReactNode }) {
+  return <section className="panel">
+    <div className="panel-head"><h2>{title}</h2>{aside ?? (onExit && <button className="button button-secondary" onClick={onExit}>{copy.back}</button>)}</div>
+    <div className="panel-body operation-panel">{children}</div>
+  </section>;
+}
+
+export function Loading({ error }: { error: string }) {
+  return error ? <p role="alert">{error}</p> : <p role="status">{copy.reading}</p>;
+}
+
+export function Note({ children }: { children: ReactNode }) {
+  return <p className="flow-note">{children}</p>;
+}
+
+export function Field({ label, value, onChange, mono = false, maxLength = 200, inputMode, placeholder }: {
+  label: string; value: string; onChange: (text: string) => void; mono?: boolean; maxLength?: number; inputMode?: "numeric" | "decimal" | "text"; placeholder?: string;
+}) {
+  return <label className="field"><span>{label}</span>
+    <input className={mono ? "mono" : undefined} value={value} maxLength={maxLength} inputMode={inputMode} placeholder={placeholder} onChange={event => onChange(event.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} />
+  </label>;
+}
+
+export function Memo({ memo, onChange }: { memo: string; onChange: (text: string) => void }) {
+  return <OperationMemo memo={memo} onChange={onChange} />;
+}
+
+export function AssetSelect({ assets, value, onChange, label = "Asset" }: { assets: readonly AssetRef[]; value: string; onChange: (id: string) => void; label?: string }) {
+  return <label className="field"><span>{label}</span>
+    <select value={value} onChange={event => onChange(event.target.value)}>
+      {assets.map(asset => <option key={asset.id} value={asset.id}>{safe(asset.symbol)}{asset.id === ROOT_REF.id ? "" : ` · ${asset.id.slice(0, 8)}…`}</option>)}
+    </select>
+  </label>;
+}
+
+export function Confirm({ checked, onChange, children }: { checked: boolean; onChange: (value: boolean) => void; children: string }) {
+  return <label className="operation-choice"><input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)} /><span>{children}</span></label>;
+}
+
+/** Facts as a list: a label, a value (code when `mono`), a note beneath. */
+export function Facts({ label, rows }: { label: string; rows: readonly { readonly label: string; readonly value: string; readonly mono?: boolean; readonly note?: string }[] }) {
+  return <dl className="flow-facts" aria-label={label}>
+    {rows.map(row => <div key={row.label}><dt>{safe(row.label)}</dt><dd>{row.mono ? <code>{safe(row.value)}</code> : safe(row.value)}{row.note && <small>{safe(row.note)}</small>}</dd></div>)}
+  </dl>;
+}

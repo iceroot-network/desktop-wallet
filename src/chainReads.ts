@@ -1,0 +1,277 @@
+// The node reads of the asset group, the locks and the account's keys, which the shared reader does not make: the raw
+// account details (the plugin builds the signer of an account from them), the network's asset-release facts, the open
+// locks of an account, one asset and the assets an account made, and the history with the body of every kind of
+// transaction. Reads only: nothing here signs or sends. Each answer is read by shape and refused when it does not fit
+// (a `ChainError`), as the shared reader does.
+
+import { ChainError } from './shared/wallet-ops/heartwood';
+import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
+
+type Json = Record<string, unknown>;
+
+const isRecord = (value: unknown): value is Json => value !== null && typeof value === 'object' && !Array.isArray(value);
+function bad(what: string): never { throw new ChainError('bad-answer', "The node's answer was not in the expected form.", { what }); }
+const rec = (value: unknown, what: string): Json => (isRecord(value) ? value : bad(what));
+const list = (value: unknown, what: string): unknown[] => (Array.isArray(value) ? value : bad(what));
+const text = (value: unknown, what: string): string => (typeof value === 'string' ? value : bad(what));
+const count = (value: unknown, what: string): number => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : bad(what));
+const units = (value: unknown, what: string): bigint => (typeof value === 'string' && /^(0|[1-9][0-9]{0,40})$/.test(value) ? BigInt(value) : bad(what));
+const hash = (value: unknown, what: string): string => (typeof value === 'string' && /^[0-9a-f]{64}$/.test(value) ? value : bad(what));
+
+/** One request to the relay or to the indexer, named by the network the reader already knows. */
+export async function ask(reader: HeartwoodReader, to: 'relay' | 'indexer', route: string, extra: Json = {}): Promise<Json> {
+  if (reader.networkName === null) await reader.configuration();
+  const base = to === 'relay' ? reader.target.relay : reader.target.indexer;
+  if (base === null) throw new ChainError('unavailable', 'No indexer address is set for this network.');
+  return rec(await reader.post(base, route, { network_identifier: { blockchain: 'iceroot', network: reader.networkName ?? '' }, ...extra }), route);
+}
+
+// ---- the network's facts ------------------------------------------------------------------------
+
+export type AssetRelease = {
+  readonly assets: boolean;
+  readonly timeLocks: boolean;
+  readonly htlc: boolean;
+  readonly swaps: boolean;
+  /** The network epoch in seconds since 1970, and the seconds one slot lasts: an unlock slot is (time - epoch) / blockTime. */
+  readonly epochUnix: number;
+  readonly blockTime: number;
+  /** A time-locked entry is at least this many whole units of its asset, or null when the network states none. */
+  readonly minEntryWholeUnits: bigint | null;
+  /** A hash lock's expiry is at least this many blocks away, or null when the network states none. */
+  readonly minLockBlocks: number | null;
+  readonly burnMinimum: bigint | null;
+  /** The slots of one round (the active validators), or null when the network states none: a time lock opens only after the end of the current round. */
+  readonly roundSlots: number | null;
+};
+
+/** What the next block accepts of the asset release, and the clock the time locks are counted by. */
+export async function readRelease(reader: HeartwoodReader): Promise<AssetRelease> {
+  const answer = await ask(reader, 'relay', '/network/configuration');
+  const milestone = isRecord(answer['milestone']) ? answer['milestone'] : {};
+  const seedbed = isRecord(answer['seedbed']) ? answer['seedbed'] : {};
+  const flag = (name: string) => seedbed[name] === true;
+  const optionalUnits = (value: unknown) => (typeof value === 'string' && /^[0-9]{1,40}$/.test(value) ? BigInt(value) : typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : null);
+  const blockTime = typeof milestone['blockTime'] === 'number' && milestone['blockTime'] >= 1 ? milestone['blockTime'] : 8;
+  const minLock = optionalUnits(milestone['htlc.minLockBlocks']);
+  return {
+    assets: flag('assets'), timeLocks: flag('time_locks'), htlc: flag('htlc'), swaps: flag('swaps'),
+    epochUnix: count(answer['epoch_unix'], 'epoch_unix'), blockTime,
+    minEntryWholeUnits: optionalUnits(milestone['timeLocks.minEntryWholeUnits']),
+    minLockBlocks: minLock === null ? null : Number(minLock),
+    burnMinimum: optionalUnits(milestone['burn.minimumAmount']),
+    roundSlots: typeof milestone['activeValidators'] === 'number' && Number.isSafeInteger(milestone['activeValidators']) && milestone['activeValidators'] >= 1 ? milestone['activeValidators'] : null,
+  };
+}
+
+// ---- the account --------------------------------------------------------------------------------
+
+export type AuthState = 'none' | 'key' | 'key_and_second' | 'multisig';
+export type Authentication = {
+  readonly state: AuthState;
+  readonly keyId?: string;
+  readonly secondKeyId?: string;
+  readonly threshold?: number;
+  readonly members: readonly { readonly member: number; readonly keyId: string }[];
+};
+export type AccountRecord = {
+  readonly address: string;
+  /** The confirmed nonce: a swap offer binds to it. */
+  readonly nonce: bigint;
+  readonly mempoolNonce: bigint;
+  readonly authentication: Authentication;
+  /** The height the answer was read at; the next block is one more. */
+  readonly height: number;
+  /** The record as the plugin reads it to make the signer: the address and the authentication, as the node wrote them. */
+  readonly signerJson: string;
+};
+
+/** The account's record: nonces and how it authenticates (`/account/details`). */
+export async function readAccountRecord(reader: HeartwoodReader, address: string): Promise<AccountRecord> {
+  const answer = await ask(reader, 'relay', '/account/details', { account_identifier: { address } });
+  if (answer['address'] !== address) bad('address');
+  const auth = rec(answer['authentication'], 'authentication');
+  const state = text(auth['state'], 'state');
+  if (state !== 'none' && state !== 'key' && state !== 'key_and_second' && state !== 'multisig') bad('state');
+  const members = auth['members'] === undefined ? [] : list(auth['members'], 'members').map(entry => {
+    const item = rec(entry, 'members[]');
+    return { member: count(item['member'], 'member'), keyId: hash(item['key_id'], 'key_id') };
+  });
+  const optionalHash = (name: string) => (auth[name] === undefined ? undefined : hash(auth[name], name));
+  const authentication: Authentication = {
+    state, keyId: optionalHash('key_id'), secondKeyId: optionalHash('second_key_id'),
+    threshold: auth['threshold'] === undefined ? undefined : count(auth['threshold'], 'threshold'), members,
+  };
+  const stamp = rec(answer['block_identifier'], 'block_identifier');
+  const wire: Json = { address, authentication: auth };
+  return {
+    address, nonce: units(answer['nonce'], 'nonce'), mempoolNonce: units(answer['mempool_nonce'], 'mempool_nonce'),
+    authentication, height: count(stamp['index'], 'index'), signerJson: JSON.stringify(wire),
+  };
+}
+
+// ---- assets ---------------------------------------------------------------------------------------
+
+export type Authority =
+  | { readonly kind: 'held'; readonly holder: string; readonly pending: string | null }
+  | { readonly kind: 'renounced' }
+  | { readonly kind: 'protocol' };
+export type AssetInfo = {
+  readonly id: string;
+  readonly symbol: string;
+  readonly name: string;
+  readonly decimals: number;
+  readonly supply: bigint;
+  readonly authority: Authority;
+  readonly metadata: { readonly uri: string; readonly contentHash: string } | null;
+  readonly creator: string | null;
+};
+
+function readCurrency(value: unknown): { id: string; symbol: string; decimals: number } {
+  const currency = rec(value, 'currency');
+  const metadata = rec(currency['metadata'], 'currency.metadata');
+  const decimals = count(currency['decimals'], 'decimals');
+  if (decimals > 18) bad('decimals');
+  return { id: hash(metadata['asset_id'], 'asset_id'), symbol: text(currency['symbol'], 'symbol'), decimals };
+}
+
+function readAsset(value: unknown): AssetInfo {
+  const asset = rec(value, 'asset');
+  const currency = readCurrency(asset['currency']);
+  const authorities = asset['authorities'];
+  let authority: Authority = { kind: 'protocol' };
+  if (authorities === 'renounced') authority = { kind: 'renounced' };
+  else if (isRecord(authorities) && isRecord(authorities['asset'])) {
+    const held = authorities['asset'];
+    authority = { kind: 'held', holder: text(held['holder'], 'holder'), pending: held['pending'] == null ? null : text(held['pending'], 'pending') };
+  } else if (isRecord(authorities) && authorities['asset'] === 'renounced') authority = { kind: 'renounced' };
+  const pointer = asset['metadata'];
+  const created = isRecord(asset['created']) ? asset['created'] : null;
+  return {
+    ...currency, name: typeof asset['name'] === 'string' ? asset['name'] : currency.symbol, supply: units(asset['supply'], 'supply'), authority,
+    metadata: isRecord(pointer) ? { uri: text(pointer['uri'], 'uri'), contentHash: hash(pointer['content_hash'], 'content_hash') } : null,
+    creator: created && typeof created['creator'] === 'string' ? created['creator'] : null,
+  };
+}
+
+/** One asset by its id: its symbol, decimals, name and who holds its authority. */
+export async function readAssetInfo(reader: HeartwoodReader, id: string): Promise<AssetInfo> {
+  if (!/^[0-9a-f]{64}$/.test(id)) throw new Error('An asset id is 64 digits, 0 to 9 and a to f.');
+  const answer = await ask(reader, 'relay', '/asset', { asset_id: id });
+  const asset = readAsset(answer['asset']);
+  if (asset.id !== id) bad('asset_id');
+  return asset;
+}
+
+/** The assets an account created, newest pages first read to the end (at most 300). */
+export async function readCreatedAssets(reader: HeartwoodReader, address: string): Promise<AssetInfo[]> {
+  const found: AssetInfo[] = [];
+  let offset = 0;
+  for (let page = 0; page < 3; page += 1) {
+    const answer = await ask(reader, 'relay', '/asset/list', { creator: address, offset, limit: 100 });
+    for (const item of list(answer['assets'], 'assets')) found.push(readAsset(item));
+    const next = answer['next_offset'];
+    if (typeof next !== 'number' || next <= offset) break;
+    offset = next;
+  }
+  return found;
+}
+
+export type AssetExit = { readonly id: string; readonly height: number; readonly sender: string; readonly amount: bigint; readonly destination: string };
+/** What left the chain through the exit of an asset: the amounts and the destinations their memos name (the chain checks none). */
+export async function readAssetExits(reader: HeartwoodReader, id: string): Promise<{ readonly migratedOut: bigint; readonly exits: AssetExit[] }> {
+  const answer = await ask(reader, 'relay', '/asset/exits', { asset_id: id, offset: 0, limit: 50 });
+  const exits = list(answer['exits'], 'exits').map((entry): AssetExit => {
+    const item = rec(entry, 'exits[]');
+    const memo = rec(item['memo'], 'memo');
+    return {
+      id: hash(rec(item['transaction_identifier'], 'transaction_identifier')['hash'], 'hash'), height: count(item['height'], 'height'),
+      sender: text(item['sender'], 'sender'), amount: units(item['amount'], 'amount'), destination: text(memo['text'], 'memo.text'),
+    };
+  });
+  return { migratedOut: units(answer['migrated_out'], 'migrated_out'), exits };
+}
+
+// ---- locks ----------------------------------------------------------------------------------------
+
+export type LockKind = 'time-lock' | 'htlc';
+export type LockRole = 'sender' | 'recipient';
+export type AccountLock = {
+  readonly id: string;
+  readonly kind: LockKind;
+  readonly role: LockRole;
+  readonly asset: { readonly id: string; readonly symbol: string; readonly decimals: number };
+  readonly amount: bigint;
+  readonly sender: string;
+  readonly recipient: string;
+  readonly claimableNow: boolean;
+};
+
+/** The open locks of an account, by role and kind (the first 300). A lock the account holds in both roles is listed once for each. */
+export async function readAccountLocks(reader: HeartwoodReader, address: string, filter: { role?: LockRole; kind?: LockKind } = {}): Promise<AccountLock[]> {
+  const found: AccountLock[] = [];
+  let offset = 0;
+  for (let page = 0; page < 3; page += 1) {
+    const answer = await ask(reader, 'relay', '/account/locks', { account_identifier: { address }, ...filter, offset, limit: 100 });
+    for (const entry of list(answer['locks'], 'locks')) {
+      const item = rec(entry, 'locks[]');
+      const kind = text(item['kind'], 'kind');
+      const role = text(item['role'], 'role');
+      if ((kind !== 'time-lock' && kind !== 'htlc') || (role !== 'sender' && role !== 'recipient')) bad('lock');
+      found.push({
+        id: hash(item['lock_id'], 'lock_id'), kind, role, asset: readCurrency(item['currency']), amount: units(item['amount'], 'amount'),
+        sender: text(item['sender'], 'sender'), recipient: text(item['recipient'], 'recipient'), claimableNow: item['claimable_now'] === true,
+      });
+    }
+    const next = answer['next_offset'];
+    if (typeof next !== 'number' || next <= offset) break;
+    offset = next;
+  }
+  return found;
+}
+
+export type LockDetail = {
+  readonly id: string;
+  readonly kind: LockKind;
+  readonly state: 'open' | 'claimed' | 'refunded';
+  /** A time lock: the first slot it can be claimed in, and when that slot starts (seconds since 1970). */
+  readonly unlockSlot: number | null;
+  readonly hashLock: string | null;
+  readonly expiryHeight: number | null;
+  /** A hash lock: whether the finalized height has reached the expiry, so the sender may refund. */
+  readonly expiryFinal: boolean | null;
+  readonly secret: string | null;
+  /** The transaction that opened the lock, when the node says. */
+  readonly createdBy: string | null;
+};
+
+/** One lock by its id: the unlock slot of a time lock, the hash and expiry of a hash lock. */
+export async function readLock(reader: HeartwoodReader, id: string): Promise<LockDetail> {
+  const answer = await ask(reader, 'relay', '/lock', { lock_id: id });
+  const lock = rec(answer['lock'], 'lock');
+  const kind = text(lock['kind'], 'kind');
+  const state = text(lock['state'], 'state');
+  if ((kind !== 'time-lock' && kind !== 'htlc') || (state !== 'open' && state !== 'claimed' && state !== 'refunded')) bad('lock');
+  const optional = <T,>(value: unknown, read: (item: unknown) => T): T | null => (value == null ? null : read(value));
+  return {
+    id: hash(lock['lock_id'], 'lock_id'), kind, state,
+    unlockSlot: optional(lock['unlock_slot'], value => count(value, 'unlock_slot')),
+    hashLock: optional(lock['hash_lock'], value => hash(value, 'hash_lock')),
+    expiryHeight: optional(lock['expiry_height'], value => count(value, 'expiry_height')),
+    expiryFinal: typeof lock['expiry_final'] === 'boolean' ? lock['expiry_final'] : null,
+    secret: optional(lock['secret'], value => hash(value, 'secret')),
+    createdBy: isRecord(lock['created']) && isRecord(lock['created']['transaction_identifier']) && typeof lock['created']['transaction_identifier']['hash'] === 'string' && /^[0-9a-f]{64}$/.test(lock['created']['transaction_identifier']['hash'])
+      ? lock['created']['transaction_identifier']['hash'] : null,
+  };
+}
+
+// ---- time ----------------------------------------------------------------------------------------
+
+/** The unlock slot of a clock time (seconds since 1970): `(time - epoch) / blockTime`, rounded up so the lock is never earlier than asked. */
+export function slotAt(unixSeconds: number, release: Pick<AssetRelease, 'epochUnix' | 'blockTime'>): number {
+  return Math.ceil((unixSeconds - release.epochUnix) / release.blockTime);
+}
+/** The clock time (seconds since 1970) a slot starts at. */
+export function slotTime(slot: number, release: Pick<AssetRelease, 'epochUnix' | 'blockTime'>): number {
+  return release.epochUnix + slot * release.blockTime;
+}

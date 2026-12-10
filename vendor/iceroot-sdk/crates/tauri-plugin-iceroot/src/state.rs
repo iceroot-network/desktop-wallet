@@ -25,6 +25,7 @@ use iceroot_sdk::phrase::Mnemonic;
 use iceroot_sdk_bindings::id::build::{Authorization, Draft, Signed};
 use iceroot_sdk_bindings::id::chain::IdChainHandle;
 use iceroot_sdk_bindings::id::keys::IdKey;
+use iceroot_sdk_bindings::id::offer::Offer;
 use serde_json::Value;
 
 use crate::error::{Error, Result};
@@ -39,11 +40,13 @@ const MOST_HELD: usize = 32;
 /// decoy words another).
 const MOST_PHRASES: usize = 4;
 
-/// What a held draft is: a transaction, or a name authorization (signed off chain by a holder for
-/// a claimant).
+/// What a held draft is: a transaction, a name authorization (signed off chain by a holder for a
+/// claimant) or a swap offer (signed off chain by its maker for a taker).
 pub(crate) enum Pending {
     Transaction(Box<Draft>),
     Authorization(Box<Authorization>),
+    /// A swap offer, signed off chain by its maker for a taker.
+    Offer(Box<Offer>),
 }
 
 /// A transaction or a name authorization built and shown, waiting for the holder's confirmation:
@@ -57,6 +60,16 @@ pub(crate) struct HeldDraft {
     /// The validator keys whose files must be saved before this draft is signed (a validator
     /// registration), when it is one.
     pub(crate) files: Option<u64>,
+}
+
+/// An account that more than one key signs for, or whose signing key is not the one its address
+/// came from: the account's address and the held keys that sign, by member. It takes the place of
+/// a key's number in a draft, and holds no secret: the keys it names stay held as keys.
+pub(crate) struct HeldSigner {
+    pub(crate) address: String,
+    pub(crate) members: Vec<(u8, u64)>,
+    /// The profile the keys were opened for.
+    pub(crate) tag: String,
 }
 
 /// A new recovery phrase made here, not yet sealed in a keystore: its words are shown once.
@@ -145,9 +158,11 @@ pub(crate) struct Handles {
     /// The label of the window the webview was in when it last asked to hold a value.
     window: Option<String>,
     pub(crate) id_keys: HashMap<u64, IdKey>,
+    /// The accounts made with [`Iceroot::add_signer`], by number: used wherever a key's number is.
+    pub(crate) signers: HashMap<u64, HeldSigner>,
     /// The profile each key was opened for ([`crate::link::profile_tag`]); a draft needs the same
     /// tag on its key and on its link.
-    key_tags: HashMap<u64, String>,
+    pub(crate) key_tags: HashMap<u64, String>,
     pub(crate) phrases: HashMap<u64, HeldPhrase>,
     pub(crate) links: HashMap<u64, Link>,
     pub(crate) drafts: HashMap<u64, HeldDraft>,
@@ -167,6 +182,32 @@ pub struct Iceroot {
     /// command is then named by id, and its relays, indexer and pin are the application's saved
     /// values, never ones the page sends.
     source: Option<Box<dyn crate::ProfileSource>>,
+}
+
+/// The (member, key) pairs that sign.
+pub(crate) type Signers<'a> = Vec<(u8, &'a IdKey)>;
+
+impl Handles {
+    /// What signs for the number `id`: the account's address (none for a key alone, which is its
+    /// own address's) and the (member, key) pairs. `KeyReleased` when the key, or a key the signer
+    /// names, is gone.
+    pub(crate) fn signing(&self, id: u64) -> Result<(Option<&str>, Signers<'_>)> {
+        if let Some(signer) = self.signers.get(&id) {
+            let keys = signer
+                .members
+                .iter()
+                .map(|(member, key)| {
+                    self.id_keys
+                        .get(key)
+                        .map(|key| (*member, key))
+                        .ok_or_else(Error::key_released)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            return Ok((Some(signer.address.as_str()), keys));
+        }
+        let key = self.id_keys.get(&id).ok_or_else(Error::key_released)?;
+        Ok((None, vec![(0, key)]))
+    }
 }
 
 impl Iceroot {
@@ -295,32 +336,38 @@ impl Iceroot {
         drop(removed);
     }
 
-    /// Runs `insert` with the handles of `page` if the webview still shows it, and returns a new
-    /// number for the value; otherwise the value is dropped (a key is wiped) and the refusal is
-    /// `gone`.
+    /// Runs `insert` with the handles of `page` if the webview still shows it and `room` finds
+    /// space for the value, and returns a new number for the value; otherwise the value is dropped
+    /// (a key is wiped) and the refusal is the one `room` gave, or `gone` for a page that has
+    /// gone. `room` and the insertion are one step under the state's lock, so concurrent commands
+    /// cannot pass the same check and then all insert.
     fn hold<T>(
         &self,
         page: &Page,
         value: T,
+        room: impl FnOnce(&Handles) -> Result<()>,
         insert: impl FnOnce(&mut Handles, u64, T),
         gone: impl FnOnce() -> Error,
     ) -> Result<u64> {
         let id = self.next_id();
-        let held = self.with(&page.label, |handles| {
+        let refused = self.with(&page.label, |handles| {
+            if let Err(error) = room(handles) {
+                return Some((value, error));
+            }
             // A lock that ran since the command started leaves no key, draft or signed
             // transaction behind: the value of a command that started before it is dropped.
             if handles.page == page.number && handles.lock == page.lock {
                 insert(handles, id, value);
                 None
             } else {
-                Some(value)
+                Some((value, gone()))
             }
         });
-        match held {
+        match refused {
             None => Ok(id),
-            Some(value) => {
+            Some((value, error)) => {
                 drop(value);
-                Err(gone())
+                Err(error)
             }
         }
     }
@@ -333,6 +380,7 @@ impl Iceroot {
         let (keys, drafts, signed, sending, validator_keys, lock) = self.with(label, |handles| {
             handles.lock = handles.lock.saturating_add(1);
             drop(std::mem::take(&mut handles.phrases));
+            drop(std::mem::take(&mut handles.signers));
             (
                 std::mem::take(&mut handles.id_keys),
                 std::mem::take(&mut handles.drafts),
@@ -357,6 +405,7 @@ impl Iceroot {
                 .values_mut()
                 .map(|handles| {
                     handles.lock = handles.lock.saturating_add(1);
+                    drop(std::mem::take(&mut handles.signers));
                     (
                         std::mem::take(&mut handles.phrases),
                         std::mem::take(&mut handles.id_keys),
@@ -421,6 +470,7 @@ impl Iceroot {
         self.hold(
             page,
             (key, tag),
+            |_| Ok(()),
             |handles, id, (key, tag)| {
                 handles.key_tags.insert(id, tag);
                 drop(handles.id_keys.insert(id, key));
@@ -431,9 +481,51 @@ impl Iceroot {
 
     /// The profile tag the key `id` was opened for; `KeyReleased` when the key is gone.
     pub(crate) fn key_tag(&self, label: &str, id: u64) -> Result<String> {
-        self.with(label, |handles| match handles.id_keys.contains_key(&id) {
-            true => Ok(handles.key_tags.get(&id).cloned().unwrap_or_default()),
-            false => Err(Error::key_released()),
+        self.with(label, |handles| {
+            if let Some(signer) = handles.signers.get(&id) {
+                return Ok(signer.tag.clone());
+            }
+            match handles.id_keys.contains_key(&id) {
+                true => Ok(handles.key_tags.get(&id).cloned().unwrap_or_default()),
+                false => Err(Error::key_released()),
+            }
+        })
+    }
+
+    /// Holds the signer of an account for `page` and returns its number. The keys it names must
+    /// be held by the page and opened for the signer's profile; a signer is dropped with any of
+    /// them.
+    pub(crate) fn add_signer(&self, page: &Page, signer: HeldSigner) -> Result<u64> {
+        let named: Vec<u64> = signer.members.iter().map(|(_, key)| *key).collect();
+        self.hold(
+            page,
+            signer,
+            |handles| {
+                if handles.signers.len() >= MOST_HELD {
+                    return Err(Error::too_many("account signers"));
+                }
+                // A key released since the signer was planned is not one it can name.
+                match named.iter().all(|key| handles.id_keys.contains_key(key)) {
+                    true => Ok(()),
+                    false => Err(Error::key_released()),
+                }
+            },
+            |handles, id, signer| drop(handles.signers.insert(id, signer)),
+            Error::key_released,
+        )
+    }
+
+    /// Runs `f` with what signs for the number `id` of the webview `label` (see
+    /// [`Handles::signing`]).
+    pub(crate) fn with_signing<T>(
+        &self,
+        label: &str,
+        id: u64,
+        f: impl FnOnce(Option<&str>, &[(u8, &IdKey)]) -> Result<T>,
+    ) -> Result<T> {
+        self.with(label, |handles| {
+            let (address, keys) = handles.signing(id)?;
+            f(address, &keys)
         })
     }
 
@@ -451,12 +543,25 @@ impl Iceroot {
     }
 
     /// Drops the ID chain key `id` of the webview `label`, which wipes it, and with it every
-    /// draft made for it: a draft cannot outlive the key that will sign it.
+    /// signer that names it and every draft made for it or for such a signer: a draft cannot
+    /// outlive the keys that will sign it. A signer's number drops the signer only.
     pub(crate) fn release_id_key(&self, label: &str, id: u64) {
         let removed = self.with(label, |handles| {
             let key = handles.id_keys.remove(&id);
             handles.key_tags.remove(&id);
-            handles.drafts.retain(|_, held| held.key != id);
+            handles.signers.remove(&id);
+            let gone: Vec<u64> = handles
+                .signers
+                .iter()
+                .filter(|(_, signer)| signer.members.iter().any(|(_, key)| *key == id))
+                .map(|(number, _)| *number)
+                .collect();
+            for number in &gone {
+                handles.signers.remove(number);
+            }
+            handles
+                .drafts
+                .retain(|_, held| held.key != id && !gone.contains(&held.key));
             key
         });
         drop(removed);
@@ -466,13 +571,15 @@ impl Iceroot {
     /// Holds a validator's pair of keys for `page` (at most `most` at once) and returns its
     /// number; a page that has gone gets `KeyReleased`, and the keys are wiped.
     pub(crate) fn add_validator_keys(&self, page: &Page, keys: Held, most: usize) -> Result<u64> {
-        let full = self.with(&page.label, |handles| handles.validator_keys.len() >= most);
-        if full {
-            return Err(Error::too_many("validator key pairs"));
-        }
         self.hold(
             page,
             keys,
+            |handles| {
+                if handles.validator_keys.len() >= most {
+                    return Err(Error::too_many("validator key pairs"));
+                }
+                Ok(())
+            },
             |handles, id, keys| drop(handles.validator_keys.insert(id, keys)),
             Error::key_released,
         )
@@ -508,15 +615,18 @@ impl Iceroot {
 
     /// Holds a new phrase for `page`.
     pub(crate) fn add_phrase(&self, page: &Page, mnemonic: Mnemonic) -> Result<u64> {
-        let full = self.with(&page.label, |handles| handles.phrases.len() >= MOST_PHRASES);
-        if full {
-            return Err(Error::too_many("new phrases"));
-        }
         self.hold(
             page,
             HeldPhrase {
                 mnemonic,
                 shown: false,
+            },
+            |handles| {
+                if handles.phrases.len() >= MOST_PHRASES {
+                    Err(Error::too_many("new phrases"))
+                } else {
+                    Ok(())
+                }
             },
             |handles, id, phrase| drop(handles.phrases.insert(id, phrase)),
             Error::key_released,
@@ -559,13 +669,16 @@ impl Iceroot {
 
     /// Holds a node link for `page`.
     pub(crate) fn add_link(&self, page: &Page, link: Link) -> Result<u64> {
-        let full = self.with(&page.label, |handles| handles.links.len() >= MOST_HELD);
-        if full {
-            return Err(Error::too_many("links"));
-        }
         self.hold(
             page,
             link,
+            |handles| {
+                if handles.links.len() >= MOST_HELD {
+                    Err(Error::too_many("links"))
+                } else {
+                    Ok(())
+                }
+            },
             |handles, id, link| drop(handles.links.insert(id, link)),
             Error::key_released,
         )
@@ -595,13 +708,16 @@ impl Iceroot {
 
     /// Holds a draft for `page`.
     pub(crate) fn add_draft(&self, page: &Page, draft: HeldDraft) -> Result<u64> {
-        let full = self.with(&page.label, |handles| handles.drafts.len() >= MOST_HELD);
-        if full {
-            return Err(Error::too_many("drafts"));
-        }
         self.hold(
             page,
             draft,
+            |handles| {
+                if handles.drafts.len() >= MOST_HELD {
+                    Err(Error::too_many("drafts"))
+                } else {
+                    Ok(())
+                }
+            },
             |handles, id, draft| drop(handles.drafts.insert(id, draft)),
             Error::key_released,
         )
@@ -609,13 +725,16 @@ impl Iceroot {
 
     /// Holds a signed transaction for `page`.
     pub(crate) fn add_signed(&self, page: &Page, signed: HeldSigned) -> Result<u64> {
-        let full = self.with(&page.label, |handles| handles.signed.len() >= MOST_HELD);
-        if full {
-            return Err(Error::too_many("signed transactions"));
-        }
         self.hold(
             page,
             signed,
+            |handles| {
+                if handles.signed.len() >= MOST_HELD {
+                    Err(Error::too_many("signed transactions"))
+                } else {
+                    Ok(())
+                }
+            },
             |handles, id, signed| drop(handles.signed.insert(id, signed)),
             Error::key_released,
         )
@@ -653,5 +772,109 @@ impl std::fmt::Debug for Iceroot {
             );
         }
         out.finish()
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+
+    fn key(label: &str) -> IdKey {
+        let mut seed = [7u8; 32];
+        seed[0] = label.bytes().next().unwrap_or(0);
+        IdKey::from_seed(&mut seed).unwrap()
+    }
+
+    fn open(state: &Iceroot, label: &str, window: &str, who: &str) -> u64 {
+        state
+            .add_id_key(&state.page(label, window), key(who))
+            .unwrap()
+    }
+
+    #[test]
+    fn id_keys_belong_to_their_webview_and_go_with_its_page() {
+        let state = Iceroot::default();
+        let id = open(&state, "main", "main", "a");
+        assert!(
+            state
+                .with_id_key("main", id, |key| Ok(key.public_key()?))
+                .is_ok()
+        );
+        // Another webview cannot use it.
+        let refused = state.with_id_key("other", id, |_| Ok(())).unwrap_err();
+        assert_eq!(refused.code(), "KeyReleased");
+        // A new page of the same webview drops it.
+        state.clear("main");
+        assert!(state.with_id_key("main", id, |_| Ok(())).is_err());
+        // A released key is gone, and its number is not reused.
+        let second = open(&state, "main", "main", "b");
+        assert_ne!(second, id);
+        state.release_id_key("main", second);
+        assert!(state.with_id_key("main", second, |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn a_command_whose_page_went_away_holds_no_key() {
+        let state = Iceroot::default();
+        let page = state.page("main", "main");
+        state.clear("main");
+        assert_eq!(
+            state.add_id_key(&page, key("late")).unwrap_err().code(),
+            "KeyReleased"
+        );
+        let fresh = state.page("main", "main");
+        let id = state.add_id_key(&fresh, key("fresh")).unwrap();
+        assert!(state.with_id_key("main", id, |_| Ok(())).is_ok());
+    }
+
+    #[test]
+    fn a_lock_drops_every_key_and_a_key_still_deriving_is_dropped_too() {
+        let state = Iceroot::default();
+        let id = open(&state, "main", "main", "a");
+        let other = open(&state, "side", "side", "b");
+        // A derivation that started before the lock finishes after it.
+        let before = state.page("main", "main");
+        assert_eq!(state.lock_wallets("main"), 1);
+        assert_eq!(
+            state
+                .with_id_key("main", id, |_| Ok(()))
+                .unwrap_err()
+                .code(),
+            "KeyReleased"
+        );
+        assert_eq!(
+            state.add_id_key(&before, key("late")).unwrap_err().code(),
+            "KeyReleased"
+        );
+        // Another webview is not locked, and the same webview holds again from a new command.
+        assert!(state.with_id_key("side", other, |_| Ok(())).is_ok());
+        let again = state
+            .add_id_key(&state.page("main", "main"), key("c"))
+            .unwrap();
+        assert!(state.with_id_key("main", again, |_| Ok(())).is_ok());
+    }
+
+    #[test]
+    fn a_destroyed_window_drops_the_keys_of_every_webview_in_it() {
+        let state = Iceroot::default();
+        let own = open(&state, "main", "main", "a");
+        let child = open(&state, "panel", "main", "b");
+        let other = open(&state, "side", "side", "c");
+        state.clear_window("main");
+        assert!(state.with_id_key("main", own, |_| Ok(())).is_err());
+        assert!(state.with_id_key("panel", child, |_| Ok(())).is_err());
+        assert!(state.with_id_key("side", other, |_| Ok(())).is_ok());
+    }
+
+    #[test]
+    fn the_debug_output_counts_values_and_shows_no_key() {
+        let state = Iceroot::default();
+        let id = open(&state, "main", "main", "a");
+        let shown = format!("{state:?}");
+        assert!(shown.contains("main") && shown.contains('1'));
+        let public = state
+            .with_id_key("main", id, |key| Ok(key.identity()?))
+            .unwrap();
+        assert!(!shown.contains(&public));
     }
 }

@@ -21,6 +21,7 @@ const COMMANDS: &[&str] = &[
     "id_key_unlock",
     "id_key_info",
     "id_key_release",
+    "id_account_signer",
     "wallet_lock",
     "wallet_phrase_new",
     "wallet_phrase_words",
@@ -36,13 +37,37 @@ const COMMANDS: &[&str] = &[
     "id_pending_nonce",
     "id_draft_transfer",
     "id_draft_asset_transfer",
+    "id_draft_asset_create",
+    "id_draft_asset_metadata_update",
+    "id_draft_authority_propose",
+    "id_draft_authority_accept",
+    "id_draft_authority_cancel",
+    "id_draft_authority_renounce",
+    "id_draft_burn_asset",
+    "id_draft_asset_exit",
+    "id_draft_time_lock_transfer",
+    "id_draft_time_lock_claim",
+    "id_draft_htlc_lock",
+    "id_draft_htlc_claim",
+    "id_draft_htlc_refund",
+    "id_draft_swap",
+    "id_draft_second_key_register",
+    "id_draft_key_rotate",
+    "id_draft_multisig_register",
+    "id_draft_offer",
+    "id_offer_sign",
+    "id_offer_read",
+    "id_check_time_lock_minimum",
+    "id_check_htlc_expiry",
+    "id_check_offer_expiry",
+    "id_check_burn_minimum",
+    "id_htlc_secret_new",
+    "id_htlc_hash_lock",
     "id_draft_burn",
     "id_draft_vote",
     "id_draft_name_register",
     "id_draft_name_claim",
     "id_draft_name_authorization",
-    "id_draft_validator_register",
-    "id_draft_validator_resign",
     "id_validator_keys_new",
     "id_validator_keys_save",
     "id_validator_keys_release",
@@ -53,8 +78,19 @@ const COMMANDS: &[&str] = &[
     "id_signed_release",
     "id_amount_parse",
     "id_amount_format",
+    // The validator's own operations exist in a desktop build only; their permissions are
+    // generated all the same and are in no default set.
+    "id_draft_validator_resign",
+    "id_draft_share_declare",
+    "id_draft_validator_register",
+    "id_draft_validator_update",
+    // The registration with the key files this wallet writes (`id_validator_keys_*`): the desktop wallet's own.
+    "id_draft_validator_register_files",
 ];
 
 fn main() {
+    // The test seams' commands (feature `test-seams`) are not listed here: their permission,
+    // `test-seams`, is written by hand in permissions/test-seams.toml, so that the files this
+    // generates are the same for every build.
     tauri_plugin::Builder::new(COMMANDS).build();
 }

@@ -62,9 +62,11 @@ type Sent = { readonly id: string; readonly address: string; readonly total: str
  *   differently from the preview.
  * - Result: the transaction id and where it stands: waiting, in a block, final.
  */
-export function PqSendFlow({ profileId, selected, contacts, privateMode, net, setting, balance, height, operations, onAssets, onChanged, onActivity, onExit }: {
+export function PqSendFlow({ profileId, selected, contacts, privateMode, net, setting, balance, height, operations, signer, onAssets, onChanged, onActivity, onExit }: {
   profileId: string; selected: WalletReference | null; contacts: Contact[]; privateMode: boolean; net: Network; setting: NetworkSetting;
-  balance?: bigint; height?: bigint; operations?: Pick<WalletOperations, "assetBalances">; onAssets?: () => void; onChanged: () => Promise<void>; onActivity?: () => void; onExit: () => void;
+  balance?: bigint; height?: bigint; operations?: Pick<WalletOperations, "assetBalances">;
+  /** The key that signs this account's next transaction (a rotated, second-key or multisig account is signed by the account signer, not the wallet's own key). */
+  signer?: () => Promise<number | undefined>; onAssets?: () => void; onChanged: () => Promise<void>; onActivity?: () => void; onExit: () => void;
 }) {
   // What was typed before the page went away and came back (sendForm.ts); never a password or a preview.
   const [restored] = useState(() => savedSendForm(profileId, selected?.id ?? ""));
@@ -252,7 +254,8 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         link.current = opened;
       }
       const form = formKey(entries, memo);
-      const made = await draftTransfer(link.current.link, key.handle, outputs, memo);
+      const signing = signer ? await signer() : undefined;
+      const made = await draftTransfer(link.current.link, signing ?? key.handle, outputs, memo);
       const problem = previewProblem(made.preview, outputs, memo, selected.address, pin, link.current);
       if (problem) { await releaseDraft(made.draft); throw new Error(`${problem} Nothing was signed.`); }
       // The sums are added as whole numbers of base units and written in ROOT by the SDK.

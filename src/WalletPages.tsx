@@ -9,6 +9,8 @@ import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { QrCode } from "./QrCode";
 import { TEST_ROOT_URL, isTestNetwork } from "./testRoot";
 import { canOpenPages, openPublicPage } from "./openPage";
+import { activityRowsOf, incomingLockRows } from "./activityRows";
+import { typeLabel, type ActivityRow } from "./activityDetail";
 import { formatAmount, historyOf, safeText, type WalletData, type WalletView } from "./walletData";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
 import "./wallet-pages.css";
@@ -120,7 +122,7 @@ export function WalletAssets(props: WalletPageProps & { heading?: string }) {
   return <section className="panel"><div className="panel-head"><h2>{props.heading ?? "Assets"}</h2><WalletSelect {...props} /></div><div className="asset-row"><strong>{props.net.token.symbol}</strong><span>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</span></div>
     <ZeroBalanceNote net={props.net} wallet={wallet} hidden={props.hideBalances === true} />
     <AccountFacts wallet={wallet} hidden={props.hideBalances === true} />
-    <p className="settings-copy">Creating assets is not in this version.</p></section>;
+    <p className="settings-copy">Native assets are made and managed from a wallet that can sign.</p></section>;
 }
 
 /** What the current API reports about an account besides its balance: nonces and how it is authenticated. */
@@ -218,7 +220,22 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
   const [hasNext, setHasNext] = useState(false);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  // Every kind of transaction in words (activityRows.ts); the list reads without it.
+  const [words, setWords] = useState<ReadonlyMap<string, ActivityRow>>(() => new Map());
+  // The locks others opened for this address that are not claimed yet: the indexer lists no history of them (activityRows.ts).
+  const [incoming, setIncoming] = useState<readonly ActivityRow[]>([]);
   useEffect(() => { setPage(1); }, [wallet?.ref.address]);
+  useEffect(() => {
+    let cancelled = false;
+    if (wallet && !props.compact && page === 1) void incomingLockRows(props.net, wallet.ref.address).then(rows => { if (!cancelled) setIncoming(rows); }, () => { if (!cancelled) setIncoming([]); });
+    else setIncoming([]);
+    return () => { cancelled = true; };
+  }, [props.net, wallet?.ref.address, props.data.height, page, retry, props.compact]);
+  useEffect(() => {
+    let cancelled = false;
+    if (wallet) void activityRowsOf(props.net, wallet.ref.address, page).then(rows => { if (!cancelled) setWords(rows); }, () => { if (!cancelled) setWords(new Map()); });
+    return () => { cancelled = true; };
+  }, [props.net, wallet?.ref.address, props.data.height, page, retry]);
   useEffect(() => {
     let cancelled = false; setError("");
     if (wallet) void historyOf(props.net, wallet.ref.address, page).then(
@@ -232,16 +249,30 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
     {!error && !records && wallet && <p role="status">Reading the history…</p>}
     {records?.length === 0 && <p>No transactions {page === 1 ? "yet" : "on this page"}.</p>}
     {shown?.map(record => <details className="tx-detail" key={record.id}>
-      <summary>{recordKind(record)} · {DIRECTION[record.direction ?? "other"]}{summaryOf(record, wallet?.ref.address, props.net, props.hideBalances === true).map(part => <Fragment key={part.key}> · {part.element}</Fragment>)} · {record.block ? `confirmed in block ${record.block.height} · ${recordFinality(record) === null ? notFinalText(props.net) : recordFinality(record) ? "Final." : "Not final yet."}` : "pending"}</summary>
+      <summary>{words.get(record.id) && record.details.kind !== "transfer" ? safeText(typeLabel(words.get(record.id)!.type)) : recordKind(record)} · {DIRECTION[record.direction ?? "other"]}{summaryOf(record, wallet?.ref.address, props.net, props.hideBalances === true).map(part => <Fragment key={part.key}> · {part.element}</Fragment>)} · {record.block ? `confirmed in block ${record.block.height} · ${recordFinality(record) === null ? notFinalText(props.net) : recordFinality(record) ? "Final." : "Not final yet."}` : "pending"}</summary>
       <dl className="tx-facts">
         <div><dt>Transaction</dt><dd><code>{safeText(record.id)}</code></dd></div>
         <div><dt>Sender</dt><dd><code>{safeText(record.sender)}</code></dd></div>
         <div><dt>Fee</dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, record.fee)}</dd></div>
         {record.memo && <div><dt>Memo</dt><dd>{safeText(record.memo)}</dd></div>}
+        {!props.hideBalances && words.get(record.id) && record.details.kind !== "transfer" && <div><dt>What it did</dt><dd>{safeText(words.get(record.id)!.headline)}</dd></div>}
+        {!props.hideBalances && words.get(record.id) && record.details.kind !== "transfer" && words.get(record.id)!.lines.map((line, index) => <div key={`word-${index}`}><dt>{safeText(line.label)}</dt><dd>{line.mono ? <code>{safeText(line.value)}</code> : safeText(line.value)}</dd></div>)}
         {record.details.kind === "transfer" && record.details.recipients.map((recipient, index) => <div key={index}><dt><code>{safeText(recipient.address)}</code></dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, recipient.amount)}</dd></div>)}
         {record.details.kind === "vote" && <div><dt>Vote</dt><dd>{record.details.entries.length ? `${record.details.entries.length} validators` : "Withdrawn"}</dd></div>}
       </dl>
     </details>)}
+    {!props.hideBalances && incoming.length > 0 && <>
+      <h3>Locks sent to you, not claimed yet</h3>
+      {incoming.map(row => <details className="tx-detail" key={`lock-${row.id}`}>
+        <summary>{safeText(row.headline)} · Received · confirmed in block {row.height}</summary>
+        <dl className="tx-facts">
+          <div><dt>Transaction</dt><dd><code>{safeText(row.id)}</code></dd></div>
+          <div><dt>Sender</dt><dd><code>{safeText(row.sender)}</code></dd></div>
+          {row.memo && <div><dt>Memo</dt><dd>{safeText(row.memo)}</dd></div>}
+          {row.lines.map((line, index) => <div key={`lock-line-${index}`}><dt>{safeText(line.label)}</dt><dd>{line.mono ? <code>{safeText(line.value)}</code> : safeText(line.value)}</dd></div>)}
+        </dl>
+      </details>)}
+    </>}
     {!props.compact && <div className="flow-actions"><button className="button button-ghost" disabled={page === 1} onClick={() => setPage(page - 1)}>Newer</button><span>Page {page}</span><button className="button button-ghost" disabled={!hasNext} onClick={() => setPage(page + 1)}>Older</button></div>}
   </section>;
 }

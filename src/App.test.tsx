@@ -916,7 +916,8 @@ test("even in dev mode, a tracked address alone shows neither Accounts nor Votin
     render(<App />);
     await unlockFromChooser("Test profile");
     const nav = within(await screen.findByRole("navigation", { name: "Main navigation" }));
-    expect(nav.getByRole("button", { name: "Multisig" })).toBeTruthy();
+    expect(nav.getByRole("button", { name: "Account keys" })).toBeTruthy();
+    expect(nav.queryByRole("button", { name: "Multisig" })).toBeNull();
     await screen.findByText(/^Read at block/, { selector: ".connection-note" });
     for (const name of ["Accounts", "Voting", "Staking", "Registration", "Resignation"]) expect(nav.queryByRole("button", { name })).toBeNull();
     expect(groupItems("My validator")).toEqual(["Proposal", "Profile"]);
@@ -948,7 +949,7 @@ test("a contact card shows the contact's full address", async () => {
   expect(document.querySelector(".contact-card-main code")?.textContent).toBe(address);
 });
 
-test("dev mode lists the planned Multisig page in the Wallet section, disabled", async () => {
+test("the Wallet section lists the Account keys page, enabled, and no planned Multisig item", async () => {
   window.localStorage.setItem("iceroot.wallet.preview.dev-mode", "1");
   try {
     loadHeldProfile();
@@ -956,7 +957,8 @@ test("dev mode lists the planned Multisig page in the Wallet section, disabled",
     render(<App />);
     await unlockFromChooser("Test profile");
     const wallet = within(await screen.findByRole("group", { name: "Wallet" }));
-    expect(wallet.getByRole("button", { name: "Multisig" }).getAttribute("aria-disabled")).toBe("true");
+    expect(wallet.getByRole("button", { name: "Account keys" }).getAttribute("aria-disabled")).not.toBe("true");
+    expect(wallet.queryByRole("button", { name: "Multisig" })).toBeNull();
   } finally { window.localStorage.clear(); }
 });
 

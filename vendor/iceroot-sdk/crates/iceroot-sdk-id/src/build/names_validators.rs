@@ -7,7 +7,7 @@
 //! ([`MlDsaKey::from_seed`](crate::MlDsaKey::from_seed)), never from a recovery phrase.
 
 use heartwood_crypto::transactions::registry::OperationKind;
-use heartwood_crypto::transactions::types::{ProvenKey, ResignKind};
+use heartwood_crypto::transactions::types::ProvenKey;
 use heartwood_primitives::KeyRole;
 
 use super::{IdBuilder, IdDraft};
@@ -122,12 +122,6 @@ impl IdBuilder {
             self.check_name(name)?;
         }
         self.draft(|builder| builder.validator_register(name, consensus.clone(), node.clone()))
-    }
-
-    /// `VALIDATOR_RESIGN` of the sender: temporary, permanent, or the revocation of a temporary
-    /// resignation. The operation carries one byte and no key; its fee floor is 0.
-    pub fn validator_resign(&self, kind: ResignKind) -> Result<IdDraft, Error> {
-        self.draft(|builder| builder.validator_resign(kind))
     }
 
     /// `VALIDATOR_UPDATE`: the key of `slot` becomes `key`, proved for the slot's role.
