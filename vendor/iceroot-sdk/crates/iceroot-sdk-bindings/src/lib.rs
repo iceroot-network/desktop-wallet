@@ -27,8 +27,9 @@
 //! turns default features off links none of ML-DSA-65, the Bech32m addresses, the builders and the
 //! version 2 node client.
 //!
-//! The feature `keystore-testing` adds the test seams of the bindings' test builds (the keystore
-//! vectors' salts and nonces); no build that ships enables it.
+//! The features `fixed-aux` and `keystore-testing` add the test seams of the bindings' test builds
+//! (fixed signing randomness, the keystore vectors' salts and nonces); no build that ships enables
+//! them.
 
 pub mod api;
 pub mod digest;

@@ -917,4 +917,5 @@ mod tests {
         assert!(problems[0]["text"].is_string());
         assert!(vote_validate(&entries, &iceroot().to_string(), "nobody").is_err());
     }
+
 }

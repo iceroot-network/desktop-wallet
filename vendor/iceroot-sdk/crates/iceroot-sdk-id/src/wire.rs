@@ -4,6 +4,8 @@
 //! in its own forms and needs these types to do it; naming them here keeps the dependency on
 //! Heartwood Core in one place.
 
+pub use heartwood_crypto::assets::{EscrowId, OfferId, TimeLockBounds};
+pub use heartwood_crypto::managers::SeedbedFeatures;
 pub use heartwood_crypto::transactions::builders::BuildError;
 pub use heartwood_crypto::transactions::codec::{Transaction, TxRules, Witness};
 pub use heartwood_crypto::transactions::registry::OperationKind;
