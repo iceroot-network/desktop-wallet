@@ -46,6 +46,7 @@ mod id;
 mod id_commands_tests;
 mod link;
 mod state;
+mod validator_keys;
 mod wallet;
 
 /// Where an application keeps the profiles its wallets are saved under. Registered with
@@ -320,6 +321,11 @@ macro_rules! handler {
             commands::id_draft_name_register,
             commands::id_draft_name_claim,
             commands::id_draft_name_authorization,
+            commands::id_draft_validator_register,
+            commands::id_draft_validator_resign,
+            commands::id_validator_keys_new,
+            commands::id_validator_keys_save,
+            commands::id_validator_keys_release,
             commands::id_name_authorization_sign,
             commands::id_draft_sign,
             commands::id_draft_release,

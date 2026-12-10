@@ -29,6 +29,7 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::link::Link;
+use crate::validator_keys::Held;
 
 /// The most drafts, signed transactions and links one page holds at once: a page that asks for
 /// more has to release some first.
@@ -53,6 +54,9 @@ pub(crate) struct HeldDraft {
     pub(crate) chain: IdChainHandle,
     pub(crate) link: u64,
     pub(crate) preview: Value,
+    /// The validator keys whose files must be saved before this draft is signed (a validator
+    /// registration), when it is one.
+    pub(crate) files: Option<u64>,
 }
 
 /// A new recovery phrase made here, not yet sealed in a keystore: its words are shown once.
@@ -148,6 +152,8 @@ pub(crate) struct Handles {
     pub(crate) links: HashMap<u64, Link>,
     pub(crate) drafts: HashMap<u64, HeldDraft>,
     pub(crate) signed: HashMap<u64, HeldSigned>,
+    /// The validator keys made for a registration ([`crate::validator_keys`]).
+    pub(crate) validator_keys: HashMap<u64, Held>,
     /// The sends that wait on a relay, by the signed transaction they carry.
     sending: Sending,
 }
@@ -314,7 +320,7 @@ impl Iceroot {
     /// a command that is still working makes afterwards is dropped too. Links stay: they hold no
     /// secret. Returns the new generation.
     pub(crate) fn lock_wallets(&self, label: &str) -> u64 {
-        let (keys, drafts, signed, sending, lock) = self.with(label, |handles| {
+        let (keys, drafts, signed, sending, validator_keys, lock) = self.with(label, |handles| {
             handles.lock = handles.lock.saturating_add(1);
             drop(std::mem::take(&mut handles.phrases));
             (
@@ -322,11 +328,12 @@ impl Iceroot {
                 std::mem::take(&mut handles.drafts),
                 std::mem::take(&mut handles.signed),
                 std::mem::take(&mut handles.sending),
+                std::mem::take(&mut handles.validator_keys),
                 handles.lock,
             )
         });
         // Dropping the switches stops every send that waits on a relay.
-        drop((keys, drafts, signed, sending));
+        drop((keys, drafts, signed, sending, validator_keys));
         lock
     }
 
@@ -346,6 +353,7 @@ impl Iceroot {
                         std::mem::take(&mut handles.drafts),
                         std::mem::take(&mut handles.signed),
                         std::mem::take(&mut handles.sending),
+                        std::mem::take(&mut handles.validator_keys),
                     )
                 })
                 .collect()
@@ -440,6 +448,50 @@ impl Iceroot {
             handles.key_tags.remove(&id);
             handles.drafts.retain(|_, held| held.key != id);
             key
+        });
+        drop(removed);
+    }
+
+    #[cfg_attr(not(unix), allow(dead_code))]
+    /// Holds a validator's pair of keys for `page` (at most `most` at once) and returns its
+    /// number; a page that has gone gets `KeyReleased`, and the keys are wiped.
+    pub(crate) fn add_validator_keys(&self, page: &Page, keys: Held, most: usize) -> Result<u64> {
+        let full = self.with(&page.label, |handles| handles.validator_keys.len() >= most);
+        if full {
+            return Err(Error::too_many("validator key pairs"));
+        }
+        self.hold(
+            page,
+            keys,
+            |handles, id, keys| drop(handles.validator_keys.insert(id, keys)),
+            Error::key_released,
+        )
+    }
+
+    #[cfg_attr(not(unix), allow(dead_code))]
+    /// Records that the files of the pair `id` were written and checked, if `page` is still
+    /// current and holds it.
+    pub(crate) fn mark_validator_keys_saved(&self, page: &Page, id: u64) -> Result<()> {
+        self.with(&page.label, |handles| {
+            if handles.page != page.number || handles.lock != page.lock {
+                return Err(Error::key_released());
+            }
+            match handles.validator_keys.get_mut(&id) {
+                Some(keys) => {
+                    keys.mark_saved();
+                    Ok(())
+                }
+                None => Err(Error::key_released()),
+            }
+        })
+    }
+
+    /// Drops the pair of validator keys `id` of the webview `label`, which wipes it, and with it
+    /// every draft that needs its files.
+    pub(crate) fn release_validator_keys(&self, label: &str, id: u64) {
+        let removed = self.with(label, |handles| {
+            handles.drafts.retain(|_, held| held.files != Some(id));
+            handles.validator_keys.remove(&id)
         });
         drop(removed);
     }

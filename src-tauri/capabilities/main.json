@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Core window APIs and the native SDK commands for local keys, keystores, recovery phrases, transfers, burns, votes and names. The wallet signs reviewed transactions and name permissions through the SDK. The SDK resolves the saved profile and chain pin by profile id. Node reads use the app's node_request command.",
+  "description": "Core window APIs and the native SDK commands for local keys, keystores, recovery phrases, transfers, burns, votes, names and validator registration and resignation. The wallet signs reviewed transactions and name permissions through the SDK. The SDK resolves the saved profile and chain pin by profile id. Node reads use the app's node_request command.",
   "windows": [
     "main"
   ],
@@ -31,6 +31,11 @@
     "iceroot:allow-id-draft-name-register",
     "iceroot:allow-id-draft-name-claim",
     "iceroot:allow-id-draft-name-authorization",
+    "iceroot:allow-id-draft-validator-register",
+    "iceroot:allow-id-draft-validator-resign",
+    "iceroot:allow-id-validator-keys-new",
+    "iceroot:allow-id-validator-keys-save",
+    "iceroot:allow-id-validator-keys-release",
     "iceroot:allow-id-name-authorization-sign",
     "iceroot:allow-id-draft-sign",
     "iceroot:allow-id-draft-release",

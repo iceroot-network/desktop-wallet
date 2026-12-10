@@ -1,0 +1,10 @@
+Secret memory for the key file crate (pages locked out of swap, wiped on drop).
+
+source: https://github.com/iceroot-network/heartwood-core, branch prod, commit
+        ce2153546c3d178b4a139273972940f3ec42e183 (tag v0.1.0-testnet.2), packages/memlock.
+licence: Apache-2.0 (the crate's own LICENSE, copied; the repository's NOTICE, copied).
+
+Copied: src/ and LICENSE, byte for byte. Left out: tests/. Changed: Cargo.toml, rewritten to stand
+alone (workspace inheritance replaced by its values; nix needs only its `mman` feature here, the
+node's workspace enables more for its other crates).
+Use: only on Unix, as a dependency of heartwood-keystore.
