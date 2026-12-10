@@ -1,0 +1,245 @@
+// Locks: units held by the network for someone until a time (time locks) or until a secret is shown (hash locks). The
+// account sees the locks it can claim, the locks it made, and makes new ones. Reading is from the node; every transaction
+// goes through the wallet's own review and signing. A new secret exists only in this page's memory: it is shown once,
+// to be copied, and is never saved or logged.
+
+import { useState } from "react";
+import { htlcClaimRequest, htlcLockRequest, htlcRefundRequest, ROOT_ASSET_ID, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
+import { unlockText } from "./activityDetail";
+import { readAccountLocks, readLock, slotAt, type AccountLock } from "./chainReads";
+import { pqCommand, pqErrorText } from "./pqKeys";
+import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RequestFlow, Section, Unavailable, useChain, useHeldAssets, useRelease, type DataProps } from "./requestKit";
+import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
+import { exactAmount } from "./shared/wallet-ops/pqOperations";
+
+type View =
+  | { kind: "home" }
+  | { kind: "time-lock" }
+  | { kind: "htlc-lock" }
+  | { kind: "claim"; locks: readonly AccountLock[] }
+  | { kind: "htlc-claim"; lock: AccountLock }
+  | { kind: "htlc-refund"; lock: AccountLock };
+
+const refOf = (lock: AccountLock): AssetRef => ({ id: lock.asset.id, symbol: lock.asset.symbol, decimals: lock.asset.decimals });
+const lockLine = (lock: AccountLock) => `${exactAmount(lock.amount, lock.asset.decimals)} ${safe(lock.asset.symbol)}`;
+
+export function LocksPage(props: DataProps) {
+  const [view, setView] = useState<View>({ kind: "home" });
+  const [refresh, setRefresh] = useState(0);
+  const back = () => { setView({ kind: "home" }); setRefresh(value => value + 1); };
+  const data = { ...props, onExit: back, revision: (props.revision ?? 0) + refresh };
+  const { release } = useRelease(props.operations);
+  if (release && !release.timeLocks && !release.htlc) return <Unavailable title="Locks" what="time locks or hash locks" onExit={props.onExit} />;
+  switch (view.kind) {
+    case "time-lock": return <TimeLockFlow {...data} />;
+    case "htlc-lock": return <HtlcLockFlow {...data} />;
+    case "claim": return <TimeLockClaimFlow {...data} locks={view.locks} />;
+    case "htlc-claim": return <HtlcClaimFlow {...data} lock={view.lock} />;
+    case "htlc-refund": return <HtlcRefundFlow {...data} lock={view.lock} />;
+    default: return <LocksHome {...data} onView={setView} />;
+  }
+}
+
+function LocksHome({ onView, ...props }: DataProps & { onView: (view: View) => void }) {
+  const address = props.operations.wallet().address;
+  const deps = [address, props.height, props.revision];
+  const incoming = useChain(props.operations, deps, reader => readAccountLocks(reader, address, { role: "recipient" }), "The locks you can claim could not be read.");
+  const outgoing = useChain(props.operations, deps, reader => readAccountLocks(reader, address, { role: "sender" }), "The locks you made could not be read.");
+  const { release } = useRelease(props.operations);
+  const [chosen, setChosen] = useState<readonly string[]>([]);
+  const timeLocks = (incoming.data ?? []).filter(lock => lock.kind === "time-lock");
+  const hashLocks = (incoming.data ?? []).filter(lock => lock.kind === "htlc");
+  const picked = timeLocks.filter(lock => chosen.includes(lock.id));
+  const oneAsset = new Set(picked.map(lock => lock.asset.id)).size === 1;
+  return <div className="operation-asset-panels">
+    <Section title="Locks">
+      <Note>A lock holds units for someone. A time lock opens at a time; a hash lock opens for whoever shows the secret before it expires.</Note>
+      <div className="flow-actions">
+        <button className="button button-secondary" disabled={release !== null && !release.timeLocks} onClick={() => onView({ kind: "time-lock" })}>Lock until a time</button>
+        <button className="button button-secondary" disabled={release !== null && !release.htlc} onClick={() => onView({ kind: "htlc-lock" })}>Lock with a hash</button>
+      </div>
+      {release !== null && (!release.timeLocks || !release.htlc) && <Note>{release.timeLocks ? "Hash locks are not on yet" : "Time locks are not on yet"} on this network.</Note>}
+    </Section>
+    <Section title="Time locks for you">
+      {!incoming.data && <Loading error={incoming.error} />}
+      {incoming.data && timeLocks.length === 0 && <p>No time lock is waiting for you.</p>}
+      {timeLocks.length > 0 && <ul className="operation-assets">{timeLocks.map(lock => <li key={lock.id}>
+        <div>
+          <strong>{lockLine(lock)}</strong>
+          <code>Asset {lock.asset.id}</code>
+          <code>Lock {lock.id}</code>
+          <small>From {lock.sender} · {lock.claimableNow ? "ready to claim" : "not open yet"}</small>
+        </div>
+        <label className="operation-choice"><input type="checkbox" aria-label={`Claim ${lockLine(lock)} from lock ${lock.id.slice(0, 8)}`} checked={chosen.includes(lock.id)} onChange={event => setChosen(before => event.target.checked ? [...before, lock.id] : before.filter(id => id !== lock.id))} /><span>Claim</span></label>
+      </li>)}</ul>}
+      {timeLocks.length > 0 && <button className="button button-primary" disabled={picked.length === 0 || !oneAsset} onClick={() => onView({ kind: "claim", locks: picked })}>Claim the chosen locks</button>}
+      {picked.length > 0 && !oneAsset && <Note>Claim the locks of one asset at a time.</Note>}
+    </Section>
+    <Section title="Hash locks for you">
+      {incoming.data && hashLocks.length === 0 && <p>No hash lock is waiting for you.</p>}
+      {hashLocks.length > 0 && <ul className="operation-assets">{hashLocks.map(lock => <li key={lock.id}>
+        <div><strong>{lockLine(lock)}</strong><code>Asset {lock.asset.id}</code><code>Lock {lock.id}</code><small>From {lock.sender}</small></div>
+        <button className="button button-secondary" aria-label={`Claim hash lock ${lock.id.slice(0, 8)}`} onClick={() => onView({ kind: "htlc-claim", lock })}>Claim</button>
+      </li>)}</ul>}
+    </Section>
+    <Section title="Locks you made">
+      {!outgoing.data && <Loading error={outgoing.error} />}
+      {outgoing.data && outgoing.data.length === 0 && <p>You have no open lock.</p>}
+      {outgoing.data && outgoing.data.length > 0 && <ul className="operation-assets">{outgoing.data.map(lock => <li key={`${lock.id}-${lock.role}`}>
+        <div>
+          <strong>{lock.kind === "htlc" ? "Hash lock" : "Time lock"} · {lockLine(lock)}</strong>
+          <code>Asset {lock.asset.id}</code>
+          <code>Lock {lock.id}</code>
+          <small>To {lock.recipient}</small>
+          {lock.kind === "time-lock" && <OpenTime {...props} id={lock.id} release={release} />}
+        </div>
+        {lock.kind === "htlc" && <button className="button button-secondary" aria-label={`Take back hash lock ${lock.id.slice(0, 8)}`} onClick={() => onView({ kind: "htlc-refund", lock })}>Take back</button>}
+      </li>)}</ul>}
+    </Section>
+  </div>;
+}
+
+function OpenTime({ id, release, ...props }: DataProps & { id: string; release: ReturnType<typeof useRelease>["release"] }) {
+  const { data } = useChain(props.operations, [id], reader => readLock(reader, id), "");
+  return data?.unlockSlot != null ? <small>Opens {unlockText(data.unlockSlot, release ?? undefined)}</small> : null;
+}
+
+const toLocalInput = (ms: number) => new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+
+function TimeLockFlow(props: DataProps) {
+  const { assets, error } = useHeldAssets(props);
+  const { release, error: releaseError } = useRelease(props.operations);
+  const [assetId, setAssetId] = useState(ROOT_ASSET_ID);
+  const [rows, setRows] = useState([{ recipient: "", amount: "", when: toLocalInput(Date.now() + 3_600_000) }]);
+  const [memo, setMemo] = useState("");
+  const asset = assets.find(item => item.id === assetId) ?? assets[0]!;
+  const slotOf = (when: string): number => {
+    if (!release) throw new Error("The network clock has not been read yet. Try again in a moment.");
+    const ms = new Date(when).getTime();
+    if (!Number.isFinite(ms)) throw new Error("Choose a date and time.");
+    if (ms <= Date.now()) throw new Error("Choose a date and time in the future.");
+    return slotAt(ms / 1000, release);
+  };
+  const change = (index: number, next: Partial<(typeof rows)[number]>) => setRows(before => before.map((row, at) => at === index ? { ...row, ...next } : row));
+  return <RequestFlow {...props} title="Lock until a time" form={{ assetId, rows, memo }} ready={!!release && rows.every(row => row.recipient.trim() !== "" && row.amount.trim() !== "" && row.when !== "")}
+    make={() => timeLockTransferRequest(props.operations.platform, asset, rows.map(row => ({ recipient: row.recipient, amount: row.amount, unlockSlot: slotOf(row.when) })), memo, release ?? undefined, props.operations.addressCheck)}>
+    <Note>The units leave your balance now and are held by the network. The recipient can claim each entry from the time you choose; you cannot take it back. Choose a time at least about ten minutes ahead: the network accepts only a time after the end of its current round. The fee is paid in ROOT.</Note>
+    {(error || releaseError) && <Loading error={error || releaseError} />}
+    <AssetSelect assets={assets} value={asset.id} onChange={setAssetId} />
+    <Facts label="The asset" rows={[{ label: "Asset id", value: asset.id, mono: true }]} />
+    {rows.map((row, index) => {
+      const suffix = rows.length > 1 ? ` ${index + 1}` : "";
+      let opens = "";
+      try { opens = release ? `Opens ${unlockText(slotOf(row.when), release)}` : ""; } catch { opens = ""; }
+      return <fieldset className="operation-recipient" key={index}>
+        <legend>{copy.recipient(suffix)}</legend>
+        <Field label={copy.recipientAddress(suffix)} value={row.recipient} onChange={recipient => change(index, { recipient })} mono />
+        <Field label={copy.recipientAmountLabel(safe(asset.symbol), suffix)} value={row.amount} onChange={amount => change(index, { amount })} maxLength={60} inputMode="decimal" placeholder="0.00" />
+        <label className="field"><span>{`Opens at${suffix}`}</span><input type="datetime-local" value={row.when} onChange={event => change(index, { when: event.target.value })} /></label>
+        {opens && <small>{opens} (the network counts time in blocks of {release?.blockTime} seconds).</small>}
+        {rows.length > 1 && <button type="button" className="button button-secondary" onClick={() => setRows(before => before.filter((_, at) => at !== index))}>{copy.removeRecipient(suffix)}</button>}
+      </fieldset>;
+    })}
+    {rows.length < 16 && <button type="button" className="button button-secondary" onClick={() => setRows(before => [...before, { recipient: "", amount: "", when: before[before.length - 1]!.when }])}>{copy.addRecipient}</button>}
+    <Memo memo={memo} onChange={setMemo} />
+  </RequestFlow>;
+}
+
+function TimeLockClaimFlow({ locks, ...props }: DataProps & { locks: readonly AccountLock[] }) {
+  const [memo, setMemo] = useState("");
+  const asset = refOf(locks[0]!);
+  const ids = locks.map(lock => lock.id);
+  return <RequestFlow {...props} title={`Claim locked ${safe(asset.symbol)}`} form={{ ids, memo }} ready={locks.every(lock => lock.claimableNow)}
+    make={() => timeLockClaimRequest(props.operations.platform, asset, ids, memo)}>
+    <Facts label="Locks to claim" rows={locks.map(lock => ({ label: lockLine(lock), value: lock.id, mono: true, note: lock.claimableNow ? "Ready to claim" : "Not open yet: the network refuses it until its time" }))} />
+    {!locks.every(lock => lock.claimableNow) && <p className="flow-error" role="alert">A lock in this list is not open yet. Claim it once its time has come: the network refuses it before.</p>}
+    <Memo memo={memo} onChange={setMemo} />
+  </RequestFlow>;
+}
+
+function HtlcLockFlow(props: DataProps) {
+  const { assets, error } = useHeldAssets(props);
+  const { release } = useRelease(props.operations);
+  const [assetId, setAssetId] = useState(ROOT_ASSET_ID);
+  const [recipient, setRecipient] = useState("");
+  const [amount, setAmount] = useState("");
+  const [expiry, setExpiry] = useState("");
+  const [mode, setMode] = useState<"new" | "paste">("new");
+  const [secret, setSecret] = useState("");
+  const [hash, setHash] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [copied, setCopied] = useState("");
+  const [memo, setMemo] = useState("");
+  const asset = assets.find(item => item.id === assetId) ?? assets[0]!;
+  async function makeSecret() {
+    setProblem(""); setSaved(false); setCopied("");
+    try {
+      const made = await pqCommand<string>("id_htlc_secret_new");
+      setSecret(made);
+      setHash(await pqCommand<string>("id_htlc_hash_lock", { secret: made }));
+    } catch (reason) { setProblem(pqErrorText(reason, "A secret could not be made.")); }
+  }
+  const expiryHeight = /^\d+$/.test(expiry.trim()) ? Number(expiry) : 0;
+  const ready = recipient.trim() !== "" && amount.trim() !== "" && expiryHeight > 0 && /^[0-9a-fA-F]{64}$/.test(hash.trim()) && (mode === "paste" || saved);
+  return <RequestFlow {...props} title="Lock with a hash" form={{ assetId, recipient, amount, expiry, hash, memo }} ready={ready}
+    make={() => htlcLockRequest(props.operations.platform, asset, recipient, amount, hash, expiryHeight, memo, props.operations.addressCheck)}>
+    <Note>The recipient can claim before the expiry block by showing the secret that makes the hash. After the expiry is final you can take the units back. The fee is paid in ROOT.</Note>
+    {error && <Loading error={error} />}
+    <AssetSelect assets={assets} value={asset.id} onChange={setAssetId} />
+    <Facts label="The asset" rows={[{ label: "Asset id", value: asset.id, mono: true }]} />
+    <Field label={copy.recipientAddress("")} value={recipient} onChange={setRecipient} mono />
+    <Field label={copy.amountIn(safe(asset.symbol))} value={amount} onChange={setAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />
+    <Field label="Expiry block" value={expiry} onChange={setExpiry} inputMode="numeric" maxLength={10} />
+    <Note>{props.height !== undefined ? `Current block: ${props.height.toLocaleString("en")}. ` : ""}{release?.minLockBlocks != null ? `The expiry must be at least ${release.minLockBlocks} blocks away.` : "Choose a block well in the future."}</Note>
+    <div className="flow-actions" role="group" aria-label="Hash lock source">
+      <button type="button" className="button button-secondary" aria-pressed={mode === "new"} onClick={() => { setMode("new"); setHash(""); setSecret(""); }}>New secret</button>
+      <button type="button" className="button button-secondary" aria-pressed={mode === "paste"} onClick={() => { setMode("paste"); setHash(""); setSecret(""); setSaved(false); }}>I have a hash</button>
+    </div>
+    {mode === "new" && <>
+      {!secret && <button className="button button-secondary" type="button" onClick={() => void makeSecret()}>Make a secret</button>}
+      {secret && <>
+        <Note>Copy this secret now and keep it safe. It is shown only here and is not saved. You give it to the recipient when they should claim. Whoever holds it can claim the lock.</Note>
+        <p><code aria-label="The secret">{secret}</code></p>
+        <button className="button button-secondary" type="button" onClick={() => { void navigator.clipboard.writeText(secret).then(() => setCopied("Secret copied."), () => setCopied(copy.copyUnavailable)); }}>Copy the secret</button>
+        {copied && <p role="status">{copied}</p>}
+        <Confirm checked={saved} onChange={setSaved}>I have saved the secret</Confirm>
+        <p><small>Hash lock <code>{hash}</code></small></p>
+      </>}
+    </>}
+    {mode === "paste" && <Field label="Hash lock" value={hash} onChange={setHash} mono maxLength={64} />}
+    {problem && <p className="flow-error" role="alert">{problem}</p>}
+    <Memo memo={memo} onChange={setMemo} />
+  </RequestFlow>;
+}
+
+function HtlcClaimFlow({ lock, ...props }: DataProps & { lock: AccountLock }) {
+  const [secret, setSecret] = useState("");
+  const [memo, setMemo] = useState("");
+  const detail = useChain(props.operations, [lock.id], reader => readLock(reader, lock.id), "The lock could not be read.");
+  return <RequestFlow {...props} title={`Claim a hash lock of ${safe(lock.asset.symbol)}`} form={{ id: lock.id, secret, memo }} ready={/^[0-9a-fA-F]{64}$/.test(secret.trim())}
+    make={() => htlcClaimRequest(props.operations.platform, refOf(lock), lock.id, secret, memo)}>
+    <Facts label="The lock" rows={[
+      { label: "Amount", value: lockLine(lock) }, { label: "Asset id", value: lock.asset.id, mono: true }, { label: "Lock id", value: lock.id, mono: true }, { label: "From", value: lock.sender, mono: true },
+      ...(detail.data?.expiryHeight != null ? [{ label: "Claim before block", value: String(detail.data.expiryHeight) }] : []),
+    ]} />
+    <Note>Claiming writes the secret into the transaction, and then everybody can read it.</Note>
+    <Field label="Secret" value={secret} onChange={setSecret} mono maxLength={64} />
+    <Memo memo={memo} onChange={setMemo} />
+  </RequestFlow>;
+}
+
+function HtlcRefundFlow({ lock, ...props }: DataProps & { lock: AccountLock }) {
+  const [memo, setMemo] = useState("");
+  const detail = useChain(props.operations, [lock.id, props.height], reader => readLock(reader, lock.id), "The lock could not be read.");
+  const final = detail.data?.expiryFinal;
+  return <RequestFlow {...props} title={`Take back a hash lock of ${safe(lock.asset.symbol)}`} form={{ id: lock.id, memo }} ready={final !== false}
+    make={() => htlcRefundRequest(props.operations.platform, refOf(lock), lock.id, memo)}>
+    <Facts label="The lock" rows={[
+      { label: "Amount", value: lockLine(lock) }, { label: "Asset id", value: lock.asset.id, mono: true }, { label: "Lock id", value: lock.id, mono: true }, { label: "To", value: lock.recipient, mono: true },
+      ...(detail.data?.expiryHeight != null ? [{ label: "Expires at block", value: String(detail.data.expiryHeight) }] : []),
+    ]} />
+    <Note>{final === false ? "The expiry is not final yet. The network refuses a refund until it is." : "The units come back to you once the expiry is final."}</Note>
+    <Memo memo={memo} onChange={setMemo} />
+  </RequestFlow>;
+}

@@ -1,5 +1,6 @@
 import { currentKey, dropSigner, makeSigner, type SignerOutcome } from "./accountSigner";
 import type { Network } from "./chainTypes";
+import type { AccountRecord } from "./chainReads";
 import { heartwoodOf } from "./heartwoodNetwork";
 import { lockCount } from "./keys";
 import { identityChecked } from "./lifecycle";
@@ -72,9 +73,9 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
   }
   const holders = () => peers().filter(item => item.kind === "phrase");
   /** The key that signs this account's next transaction: its own key, or the signer the plugin makes from the account's record and the keys held. */
-  const signingKey = async () => {
+  const signingKey = async (known?: AccountRecord) => {
     if (!identityChecked(net) || wallet.kind !== "phrase") return undefined;
-    return read(current => currentKey(profileId, wallet, current, holders()));
+    return read(current => currentKey(profileId, wallet, current, holders(), known));
   };
 
   return {
@@ -85,6 +86,9 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     peers: () => peers().filter(item => item.kind === "phrase").map(item => ({ wallet: item, open: pqKeyFor(item.id) !== undefined })),
     profileId,
     wallet: () => wallet,
+    /** The chain the holder confirmed for this network (the saved pin), or null. */
+    pin: () => pin,
+    signingKey,
     platform: walletPlatform,
     /** A read on the confirmed network: the chain is checked against the pin first. */
     read,
