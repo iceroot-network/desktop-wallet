@@ -15,7 +15,7 @@ import "./wallet-flows.css";
  * from session.ts), so a tracked wallet shows its validator too.
  */
 /** What the page needs to offer the validator operations: the wallet's operations and where to go after. Without it the page only reads. */
-export type ValidatorOperationProps = Pick<ValidatorActionsProps, "operations" | "canSign" | "onVote" | "onActivity" | "onChanged">;
+export type ValidatorOperationProps = Pick<ValidatorActionsProps, "operations" | "canSign" | "onVote" | "onActivity" | "onChanged" | "account">;
 
 export function ValidatorProfile(props: WalletPageProps & { selected: WalletReference | null; actions?: ValidatorOperationProps }) {
   const { net, data, selected } = props;

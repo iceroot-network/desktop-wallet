@@ -12,12 +12,15 @@ import { stateText } from "./shared/wallet-ops/pqSend";
 import { MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
 import { safeText } from "./walletData";
 import type { ValidatorStatus } from "./chainTypes";
-import type { ValidatorWalletOperations } from "./walletOperations";
+import type { AccountOperations, ValidatorWalletOperations } from "./walletOperations";
+import { ShareDeclareFlow, ValidatorUpdateFlow } from "./ValidatorKeyFlows";
 import "./wallet-flows.css";
 import "./wallet-operations.css";
 
 export type ValidatorActionsProps = {
   operations: ValidatorWalletOperations;
+  /** The wallet's full operations: with them a validator can also change a key and declare how it shares its rewards (desktop only). */
+  account?: AccountOperations;
   walletName: string;
   address: string;
   canSign: boolean;
@@ -46,8 +49,14 @@ const LOCKED_NOTICE = "The wallet is locked. Review again to continue.";
 /** The validator page's actions for the selected wallet: register, resign, revoke. Nothing is signed from this panel itself. */
 export function ValidatorActions(props: ValidatorActionsProps) {
   const [action, setAction] = useState<Action | null>(null);
+  const [own, setOwn] = useState<"update" | "share" | null>(null);
   const { value, error, retry } = useOperationRead(props.operations.identity, "Could not read the wallet's validator state.", props.height);
   const close = () => { setAction(null); retry(); props.onChanged(); };
+  const closeOwn = () => { setOwn(null); retry(); props.onChanged(); };
+  if (own && props.account) {
+    const data = { operations: props.account, walletName: props.walletName, height: props.height, onExit: closeOwn, onActivity: props.onActivity, onChanged: props.onChanged };
+    return own === "update" ? <ValidatorUpdateFlow {...data} /> : <ShareDeclareFlow {...data} />;
+  }
   if (action) return <ValidatorFlow {...props} action={action} heldName={value?.name ?? null} onExit={close} />;
   const body = () => {
     if (error) return <><p role="alert">{error}</p><button className="button button-secondary" onClick={retry}>Try again</button></>;
@@ -74,6 +83,13 @@ export function ValidatorActions(props: ValidatorActionsProps) {
         </>}
         {(status === "resigned-temporary" || status === undefined) && <button className="button button-primary" onClick={() => setAction("revoke")}>{TITLES.revoke}</button>}
       </div>
+      {props.account && status !== "resigned-permanent" && <>
+        <p className="flow-note">Change one of the validator's keys, or declare how much of its rewards the voters receive.</p>
+        <div className="flow-actions">
+          <button className="button button-secondary" onClick={() => setOwn("update")}>Change a validator key</button>
+          <button className="button button-secondary" onClick={() => setOwn("share")}>Declare the reward share</button>
+        </div>
+      </>}
       {status === "resigned-permanent" && <p className="flow-note" role="status">This validator resigned for good. Nothing more can be done with it.</p>}
     </>;
   };

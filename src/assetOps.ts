@@ -405,3 +405,42 @@ export function multisigRequest(platform: WalletPlatform, threshold: number, mem
     };
   });
 }
+
+// ---- the validator's own transactions (desktop only) -----------------------------------------------------
+
+export type ValidatorSlot = 'consensus' | 'node';
+
+/** Updates one key of this account's validator to the key of a wallet that is open. The mobile and browser wallets have no such command. */
+export function validatorUpdateRequest(platform: WalletPlatform, slot: ValidatorSlot, newHandle: number, holder: KeyHolder, memo: string): DraftRequest {
+  return build(platform, 'id_draft_validator_update', { slot, newKey: newHandle }, memo, 'validator-update', (op) => {
+    need(op['slot'] === slot && typeof op['keyId'] === 'string' && isId(op['keyId'] as string));
+    return {
+      title: `Change the ${slot} key of your validator`, rootDebit: 0n,
+      rows: [{ label: 'Key to change', value: slot === 'consensus' ? 'Consensus key (signs blocks)' : 'Node key (names the node to its peers)' },
+        { label: 'New key from', value: holder.name, note: holder.address }, { label: 'New key id', value: op['keyId'] as string, mono: true },
+        { label: 'What it means', value: 'The validator uses the new key for this role from the next block on. Your node must run with the matching key file, or this validator stops signing. Keep the wallet that holds the new key and its recovery words.' }],
+    };
+  });
+}
+
+/** Declares how much of this validator's rewards go to its voters, how often they are paid, and from which address. */
+export function shareDeclareRequest(platform: WalletPlatform, shareText: string, intervalDays: number, payout: string, memo: string, addressCheck: (text: string) => string | null): DraftRequest {
+  const percent = shareText.trim().replace(',', '.');
+  if (!/^(0|[1-9][0-9]{0,2})(\.[0-9]{1,2})?$/.test(percent)) throw new Error('Enter the share of the rewards as a percentage from 0 to 100, with at most two decimals.');
+  const [whole, fraction = ''] = percent.split('.');
+  const basisPoints = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+  if (basisPoints > 10_000) throw new Error('The share of the rewards is at most 100 percent.');
+  if (intervalDays !== 1 && intervalDays !== 7) throw new Error('Rewards are paid every day or every 7 days.');
+  const address = payout.trim();
+  const problem = addressCheck(address);
+  if (problem) throw new Error(problem);
+  return build(platform, 'id_draft_share_declare', { shareBasisPoints: basisPoints, intervalDays, payout: address }, memo, 'share-declare', (op) => {
+    need(op['shareBasisPoints'] === basisPoints && op['intervalDays'] === intervalDays && op['payout'] === address);
+    return {
+      title: 'Declare how this validator shares its rewards', rootDebit: 0n,
+      rows: [{ label: 'Share for voters', value: `${percent} percent`, note: `${basisPoints} of 10,000 basis points` }, { label: 'Paid every', value: intervalDays === 1 ? 'day' : '7 days' },
+        { label: 'Paid from', value: address, mono: true },
+        { label: 'What it means', value: 'From the next payout round, this share of what the validator earns is paid to the accounts that vote for it, from the address above. The address must hold the funds when a payout is due.' }],
+    };
+  });
+}
