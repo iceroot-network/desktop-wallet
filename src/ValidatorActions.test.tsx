@@ -22,7 +22,7 @@ function screenFor(options: { identity?: object; platform?: Parameters<typeof va
     }),
   } as unknown as ValidatorActionsProps["operations"];
   const props: ValidatorActionsProps = {
-    operations, walletName: "Main", address: FUNDED_ADDRESS, network: "testnet", canSign: true, status: undefined, takenNames: new Set(["maple"]),
+    operations, walletName: "Main", address: FUNDED_ADDRESS, canSign: true, status: undefined, takenNames: new Set(["maple"]),
     balance, onVote: vi.fn(), onActivity: vi.fn(), onChanged: vi.fn(), ...options.props,
   };
   render(<ValidatorActions {...props} />);
@@ -41,6 +41,16 @@ async function startRegistration(name = "alder") {
 }
 
 // ---- refusals before anything is made --------------------------------------------------------------------
+
+test("on Windows the register button is not offered, and the reason is given before anything is typed", async () => {
+  const agent = vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0 Safari/537.36 Edg/140.0");
+  try {
+    const { log } = screenFor();
+    expect((await registerButton()).disabled).toBe(true);
+    expect(screen.getByText(/Linux and macOS only/).getAttribute("data-refusal")).toBe("unsupported-platform");
+    expect(log).not.toContain("id_validator_keys_new");
+  } finally { agent.mockRestore(); }
+});
 
 test("a tracked wallet cannot register and is told why", async () => {
   screenFor({ props: { canSign: false } });
@@ -119,7 +129,7 @@ test("the review shows the name, both key ids, the fee with the surcharge and th
 });
 
 test("confirming saves the files first, then signs, then sends, and shows where the files are and what to run", async () => {
-  const { log } = screenFor();
+  const { log } = screenFor({ platform: { network: "testnet" } });
   await startRegistration();
   fireEvent.click(await screen.findByRole("button", { name: "Save the key files, sign and send" }));
   await screen.findByText(/Your key files/);
@@ -128,6 +138,7 @@ test("confirming saves the files first, then signs, then sends, and shows where 
   expect(screen.getAllByText(FILES.consensusFile).length).toBeGreaterThan(0);
   expect(document.querySelector(".validator-next-steps")?.textContent).toContain("heartwood config forger --network testnet");
   expect(document.querySelector(".validator-next-steps")?.textContent).toContain("heartwood config node-key --network testnet --keystore alder-node.key");
+  expect(document.querySelector(".validator-next-steps")?.textContent).not.toContain("<network>");
 });
 
 test("files that cannot be saved or checked stop the registration, say so, and send nothing", async () => {

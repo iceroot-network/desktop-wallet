@@ -160,6 +160,111 @@ describe("registration", () => {
     expect(session.view.kept).toBe(false);
   });
 
+  test("after the send the keys are released at once, not when the page closes", async () => {
+    const { session, log } = open();
+    await session.prepareRegistration(form);
+    await session.confirm(JSON.stringify(["alder", "alder"]));
+    expect(session.view.stage).toBe("sent");
+    expect(log.filter(name => name === "id_validator_keys_release")).toHaveLength(1);
+    expect(log.indexOf("id_validator_keys_release")).toBeGreaterThan(log.indexOf("id_signed_submit"));
+    // Closing afterwards does not release them twice, and the files stay named.
+    await session.close();
+    expect(log.filter(name => name === "id_validator_keys_release")).toHaveLength(1);
+    expect(session.view.files).toMatchObject({ consensusFile: FILES.consensusFile });
+  });
+
+  test("keys are not released while the registration is not yet in the network's hands", async () => {
+    const { session, log } = open({ overrides: { id_signed_submit: () => { throw new PqError("Timeout", "The node did not answer.") } } });
+    await session.prepareRegistration(form);
+    await session.confirm(JSON.stringify(["alder", "alder"]));
+    expect(session.view.kept).toBe(true);
+    expect(log).not.toContain("id_validator_keys_release");
+  });
+
+  test("the node's already-in-pool answer also releases the keys", async () => {
+    const { session, log } = open({ overrides: { id_signed_submit: () => { throw notSent("already_in_pool"); } } });
+    await session.prepareRegistration(form);
+    await session.confirm(JSON.stringify(["alder", "alder"]));
+    expect(session.view.stage).toBe("sent");
+    expect(log).toContain("id_validator_keys_release");
+  });
+
+  test("two sent registrations hold nothing, so a third can be made without closing the others", async () => {
+    // The plugin holds two key pairs at most; the fake counts what is held.
+    let held = 0;
+    const overrides = {
+      id_validator_keys_new: () => { if (held >= 2) throw new PqError("TooManyKeys", "too many validator key pairs are held"); held += 1; return { keys: 5 + held, consensusKeyId: CONSENSUS_ID, nodeKeyId: NODE_ID_KEY, nodeId: "c".repeat(64), ...FILES }; },
+      id_validator_keys_release: () => { held -= 1; },
+    };
+    for (let round = 0; round < 3; round += 1) {
+      const { session } = open({ overrides });
+      await session.prepareRegistration(form);
+      await session.confirm(JSON.stringify(["alder", "alder"]));
+      expect(session.view.stage).toBe("sent");
+    }
+    expect(held).toBe(0);
+  });
+
+  test("the network id of the sent transaction is the chain's own, lower case", async () => {
+    const { session } = open({ network: "testnet" });
+    expect(session.view.network).toBeNull();
+    await session.prepareRegistration(form);
+    await session.confirm(JSON.stringify(["alder", "alder"]));
+    expect(session.view.network).toBe("testnet");
+  });
+
+  test("a stale number on a first transaction (the node says the key is in use) is worded for the registration, and the same files register on the next review", async () => {
+    let sends = 0;
+    const { session, log } = open({ overrides: { id_signed_submit: () => { sends += 1; if (sends === 1) throw notSent("key_in_use"); return { id: "x", broadcast: true }; } } });
+    await session.prepareRegistration(form);
+    await session.confirm(JSON.stringify(["alder", "alder"]));
+    expect(session.view.refusal).toBe("key_in_use");
+    expect(session.view.error).toContain("registration");
+    expect(session.view.error).toContain("another transaction from this account was sent meanwhile");
+    expect(session.view.error).not.toMatch(/to make new keys/);
+    expect(session.view.stage).toBe("details");
+    expect(log).not.toContain("id_validator_keys_release");
+    await session.prepareRegistration({ ...form, passphrase: "", again: "" });
+    await session.confirm(JSON.stringify(["alder", "alder"]));
+    expect(session.view.stage).toBe("sent");
+    expect(log.filter(name => name === "id_validator_keys_new")).toHaveLength(1);
+    expect(log.filter(name => name === "id_validator_keys_save")).toHaveLength(1);
+  });
+
+  test("a stale number on an account that has sent before says registration, not transfer", async () => {
+    const { session } = open({ overrides: { id_signed_submit: () => { throw notSent("bad_nonce"); } } });
+    await session.prepareRegistration(form);
+    await session.confirm(JSON.stringify(["alder", "alder"]));
+    expect(session.view.error).toContain("Review the registration again");
+    expect(session.view.error).not.toMatch(/transfer/);
+  });
+
+  test("key files left from an earlier refused registration are named with their path and what to do", async () => {
+    const file = `${FILES.folder}/alder-node.key`;
+    const { session } = open({ overrides: { id_validator_keys_new: () => { throw new PqError("KeyFileExists", "a key file of this name is already there; nothing was overwritten", { file }); } } });
+    await session.prepareRegistration(form);
+    expect(session.view.error).toContain(file);
+    expect(session.view.error).toContain(`mv ${file} ${file}.old`);
+    expect(session.view.error).toContain("choose another validator name");
+  });
+
+  test("a key file that appears between the review and the confirmation ends the sentence before the next one", async () => {
+    const file = `${FILES.folder}/alder-consensus.key`;
+    const { session, log } = open({ overrides: { id_validator_keys_save: () => { throw new PqError("KeyFileExists", "a key file of this name is already there; nothing was overwritten", { file }); } } });
+    await session.prepareRegistration(form);
+    await session.confirm(JSON.stringify(["alder", "alder"]));
+    expect(session.view.error).toContain(file);
+    expect(session.view.error).toMatch(/belongs to that validator\. Nothing was signed or sent\.$/);
+    expect(log).not.toContain("id_draft_sign");
+  });
+
+  test("a message without a full stop gets one before Nothing was signed or sent", async () => {
+    const { session } = open({ overrides: { id_validator_keys_save: () => { throw new PqError("KeyFileCheck", "the key file did not open again"); } } });
+    await session.prepareRegistration(form);
+    await session.confirm(JSON.stringify(["alder", "alder"]));
+    expect(session.view.error).toBe("the key file did not open again. Nothing was signed or sent.");
+  });
+
   test("a change of the details after the review signs nothing", async () => {
     const { session, log } = open();
     await session.prepareRegistration(form);
@@ -206,6 +311,14 @@ describe("resignation", () => {
     expect(session.view.stage).toBe("details");
     expect(session.view.error).toContain("another resignation");
     expect(log).not.toContain("id_draft_sign");
+  });
+
+  test("a stale number names the resignation, not a transfer", async () => {
+    const { session } = open({ overrides: { id_signed_submit: () => { throw notSent("bad_nonce"); } } });
+    await session.prepareResignation("temporary");
+    await session.confirm("temporary");
+    expect(session.view.error).toContain("Review the resignation again");
+    expect(session.view.error).not.toMatch(/transfer/);
   });
 
   test("the node's refusals are worded", async () => {

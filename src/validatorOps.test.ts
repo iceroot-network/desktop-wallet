@@ -1,12 +1,22 @@
 import { describe, expect, test } from "vitest";
-import { nextSteps, passphraseProblem, refusalSentence, registrationBlocker, REGISTRATION_SURCHARGE, rootText, validatorNameProblem, validatorRefusal } from "./validatorOps";
+import { keyFileText, keyFilesSupported, nextSteps, passphraseProblem, refusalSentence, registrationBlocker, REGISTRATION_SURCHARGE, rootText, sentence, validatorNameProblem, validatorRefusal } from "./validatorOps";
 import { PqError } from "./shared/wallet-ops/errors";
 
-const base = { canSign: true, heldName: null, everValidator: false, takenNames: new Set<string>(), hasVote: false, balance: 1_000n * 10n ** 18n };
+const base = { canSign: true, heldName: null, everValidator: false, takenNames: new Set<string>(), hasVote: false, balance: 1_000n * 10n ** 18n, keyFilesSupported: true };
 
 describe("what stops a registration before anything is made", () => {
   test("nothing, for a wallet that can sign", () => expect(registrationBlocker(base)).toBeNull());
   test("a tracked wallet", () => expect(registrationBlocker({ ...base, canSign: false })?.code).toBe("watch-only"));
+  test("a computer that cannot write the key files, said before anything is typed", () => {
+    const blocker = registrationBlocker({ ...base, keyFilesSupported: false });
+    expect(blocker?.code).toBe("unsupported-platform");
+    expect(blocker?.text).toMatch(/Linux and macOS/);
+  });
+  test("Windows cannot, Linux and macOS can", () => {
+    expect(keyFilesSupported("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/140.0")).toBe(false);
+    expect(keyFilesSupported("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15")).toBe(true);
+    expect(keyFilesSupported("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15")).toBe(true);
+  });
   test("an account that is or was a validator", () => expect(registrationBlocker({ ...base, everValidator: true })?.code).toBe("already-validator"));
   test("an active vote", () => {
     const blocker = registrationBlocker({ ...base, hasVote: true });
@@ -57,9 +67,47 @@ describe("the node's refusals", () => {
     }
   });
   test("other errors are not validator refusals", () => {
-    expect(validatorRefusal(new PqError("NotSent", "x", { refusal: "bad_nonce" }))).toBeUndefined();
+    expect(validatorRefusal(new PqError("NotSent", "x", { refusal: "pool_disabled" }))).toBeUndefined();
     expect(validatorRefusal(new PqError("Timeout", "x"))).toBeUndefined();
     expect(validatorRefusal(new Error("x"))).toBeUndefined();
+  });
+});
+
+describe("the words for a refused registration, resignation or revocation", () => {
+  test("a stale number says registration for a registration, and never transfer", () => {
+    const text = refusalSentence("bad_nonce", "register");
+    expect(text).toContain("Review the registration again");
+    expect(text).not.toMatch(/transfer/);
+    expect(refusalSentence("bad_nonce", "temporary")).toContain("Review the resignation again");
+    expect(refusalSentence("bad_nonce", "revoke")).toContain("Review the revocation again");
+  });
+  test("a key the network already knows is not blamed on the new keys, and the saved files are kept", () => {
+    const text = refusalSentence("key_in_use", "register");
+    expect(text).toContain("another transaction from this account was sent meanwhile");
+    expect(text).toContain("saved key files are used again");
+    expect(text).not.toMatch(/register again to make new keys/i);
+    expect(text).toMatch(/Nothing was sent\.$/);
+  });
+  test("every fee and key refusal names the operation", () => {
+    for (const code of ["fee_below_floor", "fee_too_low", "key_missing"]) expect(refusalSentence(code, "register")).toContain("registration");
+  });
+});
+
+describe("key files that are already there", () => {
+  const exists = (details: Record<string, unknown>) => new PqError("KeyFileExists", "a key file of this name is already there; nothing was overwritten", details);
+  test("the path and what to do about it are named", () => {
+    const text = keyFileText(exists({ file: "/keys/my folder/iceroot-validator-keys/alder-node.key" }));
+    expect(text).toContain("/keys/my folder/iceroot-validator-keys/alder-node.key");
+    expect(text).toContain("mv '/keys/my folder/iceroot-validator-keys/alder-node.key' '/keys/my folder/iceroot-validator-keys/alder-node.key.old'");
+    expect(text).toContain("choose another validator name");
+    expect(text).toContain("keep it");
+  });
+  test("without a path it still says what to do", () => expect(keyFileText(exists({}))).toMatch(/Move it aside or choose another validator name/));
+  test("other errors are not this one", () => { expect(keyFileText(new PqError("KeyFileCheck", "x"))).toBeNull(); expect(keyFileText(new Error("x"))).toBeNull(); });
+  test("a sentence is ended once", () => {
+    expect(sentence("nothing was overwritten")).toBe("nothing was overwritten.");
+    expect(sentence("done.")).toBe("done.");
+    expect(sentence("really? ")).toBe("really?");
   });
 });
 
@@ -72,4 +120,9 @@ test("the commands name the files and the hosts", () => {
 test("a network name with odd characters is not put into a command", () => {
   const steps = nextSteps({ folder: "/f", consensusFile: "/f/a-consensus.key", nodeFile: "/f/a-node.key", consensusKeyId: "a", nodeKeyId: "b" }, "x", "test; rm -rf ~");
   expect(steps.forger.join("\n")).toContain("--network <network>");
+});
+
+test("a display label is not a network id: the commands then keep the placeholder", () => {
+  const files = { folder: "/h/k", consensusFile: "/h/k/a-consensus.key", nodeFile: "/h/k/a-node.key", consensusKeyId: "a", nodeKeyId: "b" };
+  expect(nextSteps(files, "iceroot1abc", "Testnet").forger.join("\n")).toContain("--network <network>");
 });

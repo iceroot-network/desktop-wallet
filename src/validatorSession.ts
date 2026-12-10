@@ -23,7 +23,7 @@ import type { WalletPlatform } from "./shared/wallet-ops/platform";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import {
   draftRegistration, draftResignation, newValidatorKeys, refusalSentence, releaseValidatorKeys, saveValidatorKeys, validatorRefusal,
-  validatorNameProblem, REGISTRATION_SURCHARGE,
+  validatorNameProblem, keyFileText, sentence, REGISTRATION_SURCHARGE,
 } from "./validatorOps";
 import type { ResignKind, SavedKeyFiles, ValidatorKeys } from "./validatorOps";
 
@@ -48,6 +48,8 @@ export type ValidatorView = {
   readonly sent: { readonly id: string; readonly address: string } | null;
   /** After a registration: where its key files are (they were checked before the send). */
   readonly files: SavedKeyFiles | null;
+  /** The chain's own network id (lower case, as the node's `--network` names it) the transaction was sent to; null before a send. */
+  readonly network: string | null;
   readonly txState: TxState;
   readonly busy: boolean;
   readonly status: string;
@@ -87,7 +89,7 @@ const RESIGN_NOTE: Readonly<Record<ResignKind, string>> = {
 
 export class ValidatorSession {
   #deps: ValidatorDeps;
-  #view: ValidatorView = { stage: "details", review: null, sent: null, files: null, txState: { kind: "waiting" }, busy: false, status: "", error: "", refusal: null, kept: false, unknown: false };
+  #view: ValidatorView = { stage: "details", review: null, sent: null, files: null, network: null, txState: { kind: "waiting" }, busy: false, status: "", error: "", refusal: null, kept: false, unknown: false };
   #listeners = new Set<() => void>();
   #link: PqLink | null = null;
   #keys: ValidatorKeys | null = null;
@@ -126,6 +128,12 @@ export class ValidatorSession {
     this.#working = true;
     this.#set({ busy: true, error: "", refusal: null, status: "Working with the network…" });
     try { await run(); } finally { this.#working = false; if (!this.#closed) this.#set({ busy: false, status: "" }); }
+  }
+
+  async #releaseKeys(): Promise<void> {
+    const keys = this.#keys;
+    this.#keys = null;
+    if (keys) await releaseValidatorKeys(this.#deps.platform, keys.keys);
   }
 
   async #dropReview(current: ValidatorReview | null): Promise<void> {
@@ -205,7 +213,7 @@ export class ValidatorSession {
         this.#set({ stage: "review", review: { operation: "register", draft: made.draft, preview: made.preview, rows, ...money } });
         draft = null;
       } catch (reason) {
-        if (!this.#closed) this.#set({ error: this.#words(reason, "The registration could not be prepared.") });
+        if (!this.#closed) this.#set({ error: this.#words(reason, "The registration could not be prepared.", "register") });
         // Keys that were never saved are wiped with a failed preparation: the next try makes new ones.
         if (this.#keys && !this.#saved && !this.#closed && this.#view.stage !== "review") {
           const keys = this.#keys;
@@ -234,17 +242,17 @@ export class ValidatorSession {
         this.#set({ stage: "review", review: { operation: kind, draft: made.draft, preview: made.preview, rows, ...money } });
         draft = null;
       } catch (reason) {
-        if (!this.#closed) this.#set({ error: this.#words(reason, "The transaction could not be prepared.") });
+        if (!this.#closed) this.#set({ error: this.#words(reason, "The transaction could not be prepared.", kind) });
       } finally {
         if (draft !== null) await releaseDraft(this.#deps.platform, draft);
       }
     });
   }
 
-  #words(reason: unknown, fallback: string): string {
+  #words(reason: unknown, fallback: string, operation: "register" | ResignKind): string {
     const code = validatorRefusal(reason);
-    if (code) { this.#set({ refusal: code }); return refusalSentence(code); }
-    return pqErrorText(reason, fallback);
+    if (code) { this.#set({ refusal: code }); return refusalSentence(code, operation); }
+    return keyFileText(reason) ?? pqErrorText(reason, fallback);
   }
 
   /** Leaves the review for the details: the draft is dropped. Held keys not yet saved are wiped; saved ones stay for the next review. */
@@ -279,7 +287,7 @@ export class ValidatorSession {
             await this.#dropReview(review);
             this.#keys = null;
             await releaseValidatorKeys(this.#deps.platform, keys.keys);
-            this.#set({ error: `${pqErrorText(reason, "The key files could not be saved.")} Nothing was signed or sent.` });
+            this.#set({ error: `${sentence(keyFileText(reason) ?? pqErrorText(reason, "The key files could not be saved."))} Nothing was signed or sent.` });
             return;
           }
         }
@@ -293,7 +301,7 @@ export class ValidatorSession {
       } catch (reason) {
         if (this.#signed !== null) { const held = this.#signed; this.#signed = null; await releaseSigned(this.#deps.platform, held); }
         await this.#dropReview(review);
-        this.#set({ error: this.#words(reason, "The transaction could not be signed.") });
+        this.#set({ error: this.#words(reason, "The transaction could not be signed.", review.operation) });
         return;
       }
       await this.#send(id, review);
@@ -304,8 +312,11 @@ export class ValidatorSession {
     const handle = this.#signed;
     if (handle === null || !this.#link) return;
     this.#set({ status: "Sending to the network…" });
-    const done = () => {
-      this.#set({ review: null, kept: false, unknown: false, stage: "sent", sent: { id, address: this.#deps.wallet.address }, files: from.operation === "register" ? this.#saved : null, txState: { kind: "waiting" } });
+    const done = async () => {
+      // The keys are no longer needed: the files are written and checked, and the transaction is signed and in
+      // the network's hands. Release them now (seeds and passphrase are wiped natively), not when the page closes.
+      await this.#releaseKeys();
+      this.#set({ review: null, kept: false, unknown: false, stage: "sent", sent: { id, address: this.#deps.wallet.address }, files: from.operation === "register" ? this.#saved : null, network: from.preview.network, txState: { kind: "waiting" } });
       this.#pending = null;
       this.#deps.onSent?.();
       this.#watch();
@@ -313,19 +324,19 @@ export class ValidatorSession {
     try {
       await submitSigned(this.#deps.platform, handle);
       this.#signed = null;
-      done();
+      await done();
     } catch (reason) {
       const refusal = validatorRefusal(reason);
       if (sendWasAdmitted(reason)) {
         this.#signed = null;
         await releaseSigned(this.#deps.platform, handle);
-        done();
+        await done();
       } else if (refusal || sendNeedsNewDraft(reason)) {
         this.#signed = null;
         await releaseSigned(this.#deps.platform, handle);
         const maybe = this.#view.unknown || sendOutcomeUnknown(reason);
         await this.#dropReview(null);
-        const sentence = refusal ? refusalSentence(refusal) : pqErrorText(reason, "The network did not take the transaction.");
+        const sentence = refusal ? refusalSentence(refusal, from.operation) : pqErrorText(reason, "The network did not take the transaction.");
         this.#set({ unknown: maybe, refusal: refusal ?? null, error: keepUncertainty(sentence, maybe) });
       } else {
         const earlier = this.#view.unknown;

@@ -1100,7 +1100,7 @@ export default function App() {
               ? <VotePage key={selected.id} {...operationProps} signingPrompt={selected.kind !== "phrase" ? renderSigningPrompt("vote") : undefined} />
               : <p>Connect to the confirmed network to read the vote.</p>)}
           {page === "validatorProfile" && walletProps && <ValidatorProfile {...walletProps} selected={selected}
-            actions={operationProps ? { operations: operationProps.operations, canSign: operationProps.canSign, network: networkLabel, onVote: () => navigate("vote"), onActivity: operationProps.onActivity, onChanged: operationProps.onChanged } : undefined} />}
+            actions={operationProps ? { operations: operationProps.operations, canSign: operationProps.canSign, onVote: () => navigate("vote"), onActivity: operationProps.onActivity, onChanged: operationProps.onChanged } : undefined} />}
           {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={listedAlerts} error={alertError} privacy={state.hideBalances}
             kindLabel={wallet => KIND_LABEL[wallet.kind]} onTrack={() => setAction({ kind: "track" })} onSave={(id, alerts) => applyWalletChange({ kind: "setAlerts", id, alerts })} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} calendar={calendar} />}

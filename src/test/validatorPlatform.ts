@@ -16,8 +16,8 @@ export const FILES = { folder: "/keys/iceroot-validator-keys", consensusFile: "/
 type Overrides = { readonly [command: string]: (args: Record<string, unknown>) => unknown };
 
 /** A native plugin that answers the validator commands, with a log of the calls in order. `overrides` replace a command's answer. */
-export function validatorPlatform(options: { readonly fee?: bigint; readonly operation?: Record<string, unknown>; readonly kind?: string; readonly overrides?: Overrides } = {}) {
-  const network = { ...pin, network: "devnet" };
+export function validatorPlatform(options: { readonly fee?: bigint; readonly operation?: Record<string, unknown>; readonly kind?: string; readonly network?: string; readonly overrides?: Overrides } = {}) {
+  const network = { ...pin, network: options.network ?? "devnet" };
   const log: string[] = [];
   const command = vi.fn(async (name: string, args: Record<string, unknown>) => {
     log.push(name);

@@ -70,10 +70,22 @@ export type RegistrationFacts = {
   /** Whether the account has an active vote. */
   readonly hasVote: boolean;
   readonly balance: bigint | null;
+  /** Whether this computer can write the key files (`keyFilesSupported`). */
+  readonly keyFilesSupported: boolean;
 };
 
-export function registrationBlocker(facts: RegistrationFacts): { readonly code: "watch-only" | "already-validator" | "active-vote" | "balance"; readonly text: string } | null {
+/**
+ * Whether the wallet can write validator key files on this computer: on Linux and macOS only in this version, as the
+ * plugin uses the node's Unix file code (it answers `Unsupported` elsewhere). Asked before anything is typed, from the
+ * webview's own description of the system.
+ */
+export function keyFilesSupported(agent: string = typeof navigator === "undefined" ? "" : navigator.userAgent): boolean {
+  return !/windows/i.test(agent);
+}
+
+export function registrationBlocker(facts: RegistrationFacts): { readonly code: "watch-only" | "unsupported-platform" | "already-validator" | "active-vote" | "balance"; readonly text: string } | null {
   if (!facts.canSign) return { code: "watch-only", text: "This wallet is tracked only: its key is not on this computer, so it cannot sign. Open a wallet with its recovery phrase to register a validator." };
+  if (!facts.keyFilesSupported) return { code: "unsupported-platform", text: "Registering a validator makes encrypted key files, which this version of the wallet can do on Linux and macOS only. Register from the wallet on one of those; this account's resignation and revocation work here." };
   if (facts.everValidator) return { code: "already-validator", text: "This account is already a validator, or was one. An account registers as a validator once." };
   if (facts.hasVote) return { code: "active-vote", text: "This account has an active vote. A vote must be withdrawn before the account can register as a validator." };
   if (facts.balance !== null && facts.balance < REGISTRATION_SURCHARGE) return { code: "balance", text: `Registering costs ${rootText(REGISTRATION_SURCHARGE)} ROOT plus the network fee, and this account holds ${rootText(facts.balance)} ROOT.` };
@@ -162,8 +174,20 @@ export async function draftResignation(platform: WalletPlatform, link: PqLink, k
   return { draft, preview };
 }
 
+/** What a validator transaction is called in a sentence about it. */
+export type ValidatorWhat = "registration" | "resignation" | "revocation";
+
+/** The name of what is sent, for the sentences that point back to it. */
+export function whatIs(operation: "register" | ResignKind): ValidatorWhat {
+  return operation === "register" ? "registration" : operation === "revoke" ? "revocation" : "resignation";
+}
+
 /** The words for a refusal of the node that is specific to validator operations, by its stable code. */
-const REFUSALS: Readonly<Record<string, string>> = {
+const REFUSALS: Readonly<Record<string, string | ((what: ValidatorWhat) => string)>> = {
+  bad_nonce: what => `Another transaction from this account was sent meanwhile, so this ${what}'s number is taken. Review the ${what} again.${what === "registration" ? " Your saved key files are used again." : ""}`,
+  fee_below_floor: what => `The fee is below what the network asks now. Review the ${what} again to see the new fee.`,
+  fee_too_low: what => `The fee is below what the network asks now. Review the ${what} again to see the new fee.`,
+  key_missing: what => `The network does not have this account's key yet. Review the ${what} again.`,
   has_active_vote: "This account has an active vote, and a vote must be withdrawn before it can register as a validator. Withdraw the vote first.",
   already_validator: "This account is already a validator.",
   name_taken: "That name is already taken. Choose another name.",
@@ -174,7 +198,10 @@ const REFUSALS: Readonly<Record<string, string>> = {
   name_reserved: "That name is reserved. Choose another name.",
   name_banned: "That name is not allowed. Choose another name.",
   insufficient_balance: "The account does not hold enough ROOT for the 250 ROOT registration surcharge and the network fee.",
-  key_in_use: "One of the new keys is already used on the network. Nothing was registered. Close this and register again to make new keys.",
+  // The new keys are random and made just now, so the key the network already knows is almost surely the
+  // account's own: another transaction from this account registered it meanwhile (a first transaction
+  // carries the account key). The saved key files are fine, and a new review reuses them.
+  key_in_use: what => `The network already knows a key of this ${what}. Your new keys were made just now, so this usually means another transaction from this account was sent meanwhile. Nothing was registered. Review the ${what} again: your saved key files are used again, and no new ones are needed.`,
   duplicate_key: "The two new keys are the same key. Nothing was registered. Close this and register again.",
   bad_proof: "The network did not accept a key's proof. Nothing was registered. Review the registration again.",
   not_validator: "This account is not a validator.",
@@ -195,8 +222,10 @@ export function validatorRefusal(reason: unknown): string | undefined {
 }
 
 /** The sentence for a refusal code of a validator operation, with the plain "Nothing was sent." that goes with it. */
-export function refusalSentence(code: string): string {
-  return `${REFUSALS[code] ?? `The network refused the transaction (${code}).`} Nothing was sent.`;
+export function refusalSentence(code: string, operation: "register" | ResignKind = "register"): string {
+  const known = Object.hasOwn(REFUSALS, code) ? REFUSALS[code] : undefined;
+  const words = typeof known === "function" ? known(whatIs(operation)) : known;
+  return `${words ?? `The network refused the transaction (${code}).`} Nothing was sent.`;
 }
 
 /** The commands the operator runs, for the keys' files, in the words of docs/operating.md of Heartwood Core v0.1.0-testnet.2. */
@@ -221,3 +250,21 @@ export function nextSteps(saved: SavedKeyFiles, address: string, network: string
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 const quoted = (path: string) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`);
+
+/** `text` as a sentence: ended by a full stop unless it already ends in one of `.!?`. */
+export function sentence(text: string): string {
+  const trimmed = text.trim();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+/**
+ * The words for the plugin's refusal to overwrite a key file: where the file is and what to do. The files of a
+ * registration the node refused stay on disk (they were written before the send, as they must be), so a new
+ * registration with the same name meets them. Null for any other error.
+ */
+export function keyFileText(reason: unknown): string | null {
+  if (!(reason instanceof PqError) || reason.code !== "KeyFileExists") return null;
+  const file = reason.details["file"];
+  if (typeof file !== "string" || file === "") return "A key file of this name is already there, and nothing was overwritten. Move it aside or choose another validator name, then review again.";
+  return `A key file of this name is already there: ${file}. Nothing was overwritten. It may be left from a registration the network refused. If it was never registered, move it aside (for example: mv ${quoted(file)} ${quoted(`${file}.old`)}) or choose another validator name, then review again. If a validator was registered with it, keep it: it belongs to that validator.`;
+}

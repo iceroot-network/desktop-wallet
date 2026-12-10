@@ -6,7 +6,7 @@ import { subscribeLocks } from "./keys";
 import { useOnLock } from "./onLock";
 import { pqErrorText } from "./pqKeys";
 import { useOperationRead } from "./useOperationRead";
-import { nextSteps, passphraseProblem, registrationBlocker, validatorNameProblem, type ResignKind } from "./validatorOps";
+import { keyFilesSupported, nextSteps, passphraseProblem, registrationBlocker, validatorNameProblem, type ResignKind } from "./validatorOps";
 import { ValidatorSession, type ValidatorReview } from "./validatorSession";
 import { stateText } from "./shared/wallet-ops/pqSend";
 import { MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
@@ -20,7 +20,6 @@ export type ValidatorActionsProps = {
   operations: ValidatorWalletOperations;
   walletName: string;
   address: string;
-  network: string;
   canSign: boolean;
   /** The status of this account's validator as the network's list shows it, if it is listed. */
   status: ValidatorStatus | undefined;
@@ -54,7 +53,7 @@ export function ValidatorActions(props: ValidatorActionsProps) {
     if (error) return <><p role="alert">{error}</p><button className="button button-secondary" onClick={retry}>Try again</button></>;
     if (!value) return <p role="status">Reading from the network…</p>;
     if (!value.validator) {
-      const blocker = registrationBlocker({ canSign: props.canSign, heldName: value.name, everValidator: value.validator, takenNames: props.takenNames, hasVote: value.vote.length > 0, balance: props.balance });
+      const blocker = registrationBlocker({ canSign: props.canSign, heldName: value.name, everValidator: value.validator, takenNames: props.takenNames, hasVote: value.vote.length > 0, balance: props.balance, keyFilesSupported: keyFilesSupported() });
       return <>
         <p className="flow-note">A validator signs blocks for the network. Registering makes two new keys on this computer, saves them in two encrypted key files for your node, and costs 250 ROOT plus the network fee.</p>
         {blocker && <p className="flow-note" role="status" data-refusal={blocker.code}>{blocker.text}</p>}
@@ -115,7 +114,7 @@ function ValidatorFlow(props: ValidatorActionsProps & { action: Action; heldName
   return active && <ValidatorPane key={active.id} {...props} {...active} locked={locked} />;
 }
 
-function ValidatorPane({ operations, walletName, address, network, action, heldName, onExit, onActivity, onVote, takenNames, session, signal, locked }: ValidatorActionsProps & {
+function ValidatorPane({ operations, walletName, address, action, heldName, onExit, onActivity, onVote, takenNames, session, signal, locked }: ValidatorActionsProps & {
   action: Action; heldName: string | null; onExit: () => void; session: ValidatorSession; signal: AbortSignal; locked: boolean;
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
@@ -186,7 +185,7 @@ function ValidatorPane({ operations, walletName, address, network, action, heldN
     catch { setCopied("Copying is not available."); }
   }
 
-  const steps = view.files ? nextSteps(view.files, address, network) : null;
+  const steps = view.files ? nextSteps(view.files, address, view.network ?? "") : null;
   return <Flow title={TITLES[action]} steps={STEPS} current={stage} outcome={stage === 2 ? "success" : undefined}
     onExit={busy ? undefined : onExit} exitLabel={stage === 2 ? "Close" : "Cancel"}
     onStep={stage === 1 && !busy && !view.kept ? returnToDetails : undefined}>
