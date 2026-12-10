@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { htlcClaimRequest, htlcLockRequest, htlcRefundRequest, ROOT_ASSET_ID, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
 import { unlockText } from "./activityDetail";
-import { readAccountLocks, readLock, slotAt, type AccountLock } from "./chainReads";
+import { readAccountLocks, readLock, slotAt, type AccountLock, type AssetRelease } from "./chainReads";
 import { pqCommand, pqErrorText } from "./pqKeys";
 import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RequestFlow, Section, Unavailable, useChain, useHeldAssets, useRelease, type DataProps } from "./requestKit";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
@@ -99,7 +99,7 @@ function LocksHome({ onView, ...props }: DataProps & { onView: (view: View) => v
   </div>;
 }
 
-function OpenTime({ id, release, ...props }: DataProps & { id: string; release: ReturnType<typeof useRelease>["release"] }) {
+function OpenTime({ id, release, ...props }: DataProps & { id: string; release: AssetRelease | null }) {
   const { data } = useChain(props.operations, [id], reader => readLock(reader, id), "");
   return data?.unlockSlot != null ? <small>Opens {unlockText(data.unlockSlot, release ?? undefined)}</small> : null;
 }

@@ -380,8 +380,36 @@
         "iceroot:allow-id-draft-name-register",
         "iceroot:allow-id-draft-name-claim",
         "iceroot:allow-id-draft-name-authorization",
-        "iceroot:allow-id-draft-validator-register",
+        "iceroot:allow-id-draft-validator-register-files",
         "iceroot:allow-id-draft-validator-resign",
+        "iceroot:allow-id-draft-validator-update",
+        "iceroot:allow-id-draft-share-declare",
+        "iceroot:allow-id-account-signer",
+        "iceroot:allow-id-check-time-lock-minimum",
+        "iceroot:allow-id-check-htlc-expiry",
+        "iceroot:allow-id-check-offer-expiry",
+        "iceroot:allow-id-htlc-secret-new",
+        "iceroot:allow-id-htlc-hash-lock",
+        "iceroot:allow-id-draft-asset-create",
+        "iceroot:allow-id-draft-asset-metadata-update",
+        "iceroot:allow-id-draft-authority-propose",
+        "iceroot:allow-id-draft-authority-accept",
+        "iceroot:allow-id-draft-authority-cancel",
+        "iceroot:allow-id-draft-authority-renounce",
+        "iceroot:allow-id-draft-burn-asset",
+        "iceroot:allow-id-draft-asset-exit",
+        "iceroot:allow-id-draft-time-lock-transfer",
+        "iceroot:allow-id-draft-time-lock-claim",
+        "iceroot:allow-id-draft-htlc-lock",
+        "iceroot:allow-id-draft-htlc-claim",
+        "iceroot:allow-id-draft-htlc-refund",
+        "iceroot:allow-id-draft-swap",
+        "iceroot:allow-id-draft-offer",
+        "iceroot:allow-id-offer-sign",
+        "iceroot:allow-id-offer-read",
+        "iceroot:allow-id-draft-second-key-register",
+        "iceroot:allow-id-draft-key-rotate",
+        "iceroot:allow-id-draft-multisig-register",
         "iceroot:allow-id-validator-keys-new",
         "iceroot:allow-id-validator-keys-save",
         "iceroot:allow-id-validator-keys-release",
@@ -402,7 +430,7 @@
     "package-lock.json": "40a811dfd1cbbc52f8e36cfe0b6b66ef9a58558f41c6cf38e4ea758dc231b924",
     "src-tauri/Cargo.lock": "d474301794b549a3bfe489912727496d22c92d7dfb50631aac68e71e2c87a663",
     "src-tauri/tests/native_flow.rs": "75a557fa1b15ab66f90c46f1ac29d9a92587ec740ff37cfc141ea868479c4bee",
-    "src-tauri/tests/validator_register.rs": "f2bfe1c3b084ddad29117c708c67ab287319bf51a6a812edf0a931e79d87f953"
+    "src-tauri/tests/validator_register.rs": "5049af0e0a0becddad0c5857019292a4bae7cc331d09f40be6cd5ad3d4876277"
   },
   "rust": {
     "appSources": [
@@ -1086,7 +1114,7 @@
   },
   "vendored": {
     "root": "vendor/iceroot-sdk",
-    "files": 492,
-    "digest": "5bf9087ba85a6fe95bb9045bf3c4a32e92e9770c4ab72d2755fc4bf5e1bda82a"
+    "files": 506,
+    "digest": "2fd6a0410cf1b8638cc493c01584a0c1fc1c22c27069fb8624fc0ffb1cc439bb"
   }
 }
