@@ -8,7 +8,7 @@ All key generation, **ML-DSA-65** signing, and **XChaCha20-Poly1305 / Argon2id**
 
 [Downloads](https://iceroot.com/downloads) · [Verify Download](https://iceroot.com/verify-download) · [Wallet Guide](https://docs.iceroot.com/wallets/desktop/) · [Compare Wallets](https://docs.iceroot.com/getting-started/choose-wallet/) · [Support](https://iceroot.com/support) · [Telegram](https://t.me/monolabs_org)
 
-> **Network status:** Heartwood Core runs the live public IceRoot Devnet (`https://api-devnet.iceroot.com`), and the GPG-signed [`v0.1.0-testnet.1`](https://github.com/iceroot-network/heartwood-core/releases/tag/v0.1.0-testnet.1) release and bootstrap nodes (`https://api-testnet.iceroot.com`) are live at height 1 ahead of Public Testnet block production on **Friday, 11 December 2026 at 18:00 UTC**. The wallet connects to Testnet, Devnet or any custom node endpoint; Mainnet is not live yet. Test and devnet tokens have no value.
+> **Network status:** Heartwood Core runs the live public IceRoot Devnet (`https://api-devnet.iceroot.com`). The current GPG-signed node release is [`v0.1.0-testnet.3`](https://github.com/iceroot-network/heartwood-core/releases/tag/v0.1.0-testnet.3); the Public Testnet bootstrap nodes (`https://api-testnet.iceroot.com`) are live at height 1 ahead of Public Testnet block production on **Friday, 11 December 2026 at 18:00 UTC**. The wallet connects to Testnet, Devnet or any custom node endpoint; Mainnet is not live yet. Test and devnet tokens have no value.
 
 ---
 
