@@ -66,8 +66,12 @@ export type SessionDeps = {
   readonly platform: WalletPlatform;
   readonly profileId: string;
   readonly wallet: { readonly address: string };
-  /** The wallet's open key handle, or undefined when it is locked. */
-  readonly keyHandle: () => number | undefined;
+  /**
+   * The key handle that signs this draft, or undefined when the wallet is locked. It is asked for before every draft, and may
+   * wait: a wallet whose account is signed by other keys than its own (after a key rotation, with a second key, as a
+   * multisig) reads the account's current record and answers the signer made for it.
+   */
+  readonly keyHandle: () => number | undefined | Promise<number | undefined>;
   /** The chain the holder confirmed for this network (the saved pin). */
   readonly pin: TrustedChain | null;
   /** Why `text` is not an address of this network, or null. */
@@ -146,7 +150,7 @@ export class TransferSession {
         if (memoTooLong(memo)) throw new Error(memoLimitText);
         const { pin } = this.#deps;
         if (pin === null) throw new Error("This network's chain is not confirmed yet. Confirm the network first.");
-        const key = this.#deps.keyHandle();
+        const key = await this.#deps.keyHandle();
         if (key === undefined) throw new PqError('KeyReleased', 'The wallet is locked. Enter its password again.');
         if (!this.#link) {
           const opened = await openLink(this.#deps.platform, this.#deps.profileId);

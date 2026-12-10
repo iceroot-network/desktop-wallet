@@ -30,7 +30,7 @@ export function validatorPlatform(options: { readonly fee?: bigint; readonly ope
       case "id_amount_format": return exactAmount(BigInt(args["baseUnits"] as string), 18);
       case "id_validator_keys_new": return { keys: 5, consensusKeyId: CONSENSUS_ID, nodeKeyId: NODE_ID_KEY, nodeId: NODE_ID, ...FILES };
       case "id_validator_keys_save": return { ...FILES, consensusKeyId: CONSENSUS_ID, nodeKeyId: NODE_ID_KEY };
-      case "id_draft_validator_register":
+      case "id_draft_validator_register_files":
         return { draft: 7, preview: JSON.stringify({ ...network, sender: FUNDED_ADDRESS, nonce: "1", id: transactionId, fee: String(options.fee ?? REGISTER_FEE), feeFloor: String(options.fee ?? REGISTER_FEE), memo: "", kind: "validator-register", operation: options.operation ?? { name: "alder", consensusKeyId: CONSENSUS_ID, nodeKeyId: NODE_ID_KEY } }) };
       case "id_draft_validator_resign":
         return { draft: 8, preview: JSON.stringify({ ...network, sender: FUNDED_ADDRESS, nonce: "1", id: transactionId, fee: String(options.fee ?? 0n), feeFloor: String(options.fee ?? 0n), memo: "", kind: "validator-resign", operation: options.operation ?? { resign: args["kind"] } }) };

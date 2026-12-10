@@ -406,7 +406,7 @@ fn a_registration_is_signed_only_after_its_key_files_were_saved_and_sent_only_af
 
     // The registration is built with each key's proof for this account; the preview names the keys.
     let draft = w.ok(
-        "id_draft_validator_register",
+        "id_draft_validator_register_files",
         json!({ "link": link["link"], "key": key, "keys": made["keys"], "name": "alder" }),
     );
     let shown = preview(&draft);
@@ -507,7 +507,7 @@ fn a_registration_whose_files_cannot_be_written_is_never_signed_and_leaves_nothi
         json!({ "passphrase": bytes(PASSPHRASE), "again": bytes(PASSPHRASE), "label": "maple" }),
     );
     let draft = w.ok(
-        "id_draft_validator_register",
+        "id_draft_validator_register_files",
         json!({ "link": link["link"], "key": key, "keys": made["keys"], "name": "maple" }),
     );
     // A file of the same name appears between the review and the confirmation: the save refuses and

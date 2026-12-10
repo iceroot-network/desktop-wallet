@@ -38,7 +38,7 @@ describe("registration", () => {
     expect(session.view.stage).toBe("sent");
     expect(session.view.files).toMatchObject({ consensusFile: FILES.consensusFile, nodeFile: FILES.nodeFile });
     const order = (name: string) => log.indexOf(name);
-    expect(order("id_validator_keys_save")).toBeGreaterThan(order("id_draft_validator_register"));
+    expect(order("id_validator_keys_save")).toBeGreaterThan(order("id_draft_validator_register_files"));
     expect(order("id_draft_sign")).toBeGreaterThan(order("id_validator_keys_save"));
     expect(order("id_signed_submit")).toBeGreaterThan(order("id_draft_sign"));
   });
@@ -113,15 +113,15 @@ describe("registration", () => {
     const { session, command } = open();
     await session.prepareRegistration(form);
     const names = command.mock.calls.map(call => call[0]);
-    expect(names.indexOf("id_validator_keys_new")).toBeLessThan(names.indexOf("id_draft_validator_register"));
-    expect(command).toHaveBeenCalledWith("id_draft_validator_register", { link: 3, key: 2, keys: 5, name: "alder" });
+    expect(names.indexOf("id_validator_keys_new")).toBeLessThan(names.indexOf("id_draft_validator_register_files"));
+    expect(command).toHaveBeenCalledWith("id_draft_validator_register_files", { link: 3, key: 2, keys: 5, name: "alder" });
   });
 
   test("an account that holds a name registers without a new one", async () => {
     const { session, command } = open({ operation: { name: null, consensusKeyId: CONSENSUS_ID, nodeKeyId: NODE_ID_KEY } });
     await session.prepareRegistration({ ...form, name: null, heldName: "alder" });
     expect(command).toHaveBeenCalledWith("id_validator_keys_new", expect.objectContaining({ label: "alder" }));
-    expect(command).toHaveBeenCalledWith("id_draft_validator_register", { link: 3, key: 2, keys: 5, name: null });
+    expect(command).toHaveBeenCalledWith("id_draft_validator_register_files", { link: 3, key: 2, keys: 5, name: null });
     expect(session.view.stage).toBe("review");
   });
 

@@ -1,0 +1,407 @@
+// The transactions of the asset group, the locks, swaps and the key operations, as requests for the shared session
+// (`DraftRequest`): each one asks the plugin to build the draft from what the holder typed, and checks the preview the
+// plugin wrote from the unsigned bytes against that same form before anything is shown to be signed. The plugin owns every
+// key, signature and byte; this file only words the review and compares. No validator operation is here, by rule: they
+// stay on the desktop wallet.
+
+import { assetUnits, exactAmount } from './shared/wallet-ops/pqOperations';
+import type { OperationReview, ReviewRow } from './shared/wallet-ops/pqOperations';
+import { readDraft } from './shared/wallet-ops/pqSend';
+import type { TransactionPreview } from './shared/wallet-ops/pqSend';
+import type { DraftRequest } from './shared/wallet-ops/transferSession';
+import type { WalletPlatform } from './shared/wallet-ops/platform';
+import { unlockText } from './activityDetail';
+import type { AssetRelease } from './chainReads';
+
+export const ROOT_ASSET_ID = '0'.repeat(64);
+export type AssetRef = { readonly id: string; readonly symbol: string; readonly decimals: number };
+export const ROOT_REF: AssetRef = { id: ROOT_ASSET_ID, symbol: 'ROOT', decimals: 18 };
+
+type Operation = Record<string, unknown>;
+const mismatch = () => new Error('The preview shows different transaction details. Nothing was signed.');
+const need = (condition: boolean): void => { if (!condition) throw mismatch(); };
+const lower = (value: string) => value.trim().toLowerCase();
+const isId = (value: string) => /^[0-9a-f]{64}$/.test(value);
+const operationOf = (preview: TransactionPreview): Operation => (preview.operation !== null && typeof preview.operation === 'object' ? preview.operation as Operation : {});
+
+/** The base units of an asset amount the holder typed, never zero. */
+export function positiveUnits(text: string, asset: AssetRef, what = 'the amount'): string {
+  const units = assetUnits(text.trim(), asset.decimals);
+  if (BigInt(units) === 0n) throw new Error(`${what[0]!.toUpperCase()}${what.slice(1)} must be more than zero.`);
+  return units;
+}
+
+export const assetRows = (asset: AssetRef): ReviewRow[] => [
+  { label: 'Asset', value: asset.symbol },
+  { label: 'Asset id', value: asset.id, mono: true },
+];
+const amountNote = (units: string | bigint) => `${units} base units`;
+
+function build(
+  platform: WalletPlatform, command: string, args: Record<string, unknown>, memo: string, kind: string,
+  verify: (operation: Operation, preview: TransactionPreview, extras: { createdAsset?: string; escrowIds?: readonly string[] }) => OperationReview,
+  before?: (link: number, key: number) => Promise<void>,
+): DraftRequest {
+  const text = memo.trim();
+  return {
+    memo: text,
+    build: async (link, key) => {
+      if (before) await before(link.link, key);
+      return readDraft<TransactionPreview>(platform, command, { ...args, link: link.link, key, memo: text || null });
+    },
+    check: (preview, extras) => {
+      if (preview.kind !== kind) throw mismatch();
+      return verify(operationOf(preview), preview, extras);
+    },
+  };
+}
+
+// ---- native asset: burn and exit ----------------------------------------------------------------------
+
+/** A burn of a native asset: the units leave the supply for good. (A burn of ROOT is the wallet's own Burn screen.) */
+export function burnAssetRequest(platform: WalletPlatform, asset: AssetRef, amountText: string, memo: string): DraftRequest {
+  const amount = positiveUnits(amountText, asset, 'the amount to burn');
+  if (asset.id === ROOT_ASSET_ID) throw new Error('Burn ROOT from the Burn screen of the wallet.');
+  return build(platform, 'id_draft_burn_asset', { asset: asset.id, amount }, memo, 'burn', (op) => {
+    need(op['asset'] === asset.id && op['amount'] === amount);
+    const value = exactAmount(BigInt(amount), asset.decimals);
+    return {
+      title: `Burn ${asset.symbol}`, rootDebit: 0n, amount: { label: 'BURN AMOUNT', value, symbol: asset.symbol },
+      rows: [...assetRows(asset), { label: 'Burned for good', value: `${value} ${asset.symbol}`, note: `${amountNote(amount)}. The supply of this asset shrinks and nobody can get these units back.` }],
+    };
+  });
+}
+
+/** An exit of a native asset from this network. The memo is the destination and is required. ROOT never exits. */
+export function assetExitRequest(platform: WalletPlatform, asset: AssetRef, amountText: string, destination: string): DraftRequest {
+  if (asset.id === ROOT_ASSET_ID) throw new Error('ROOT cannot leave this network.');
+  const memo = destination.trim();
+  if (memo === '') throw new Error('Enter where the asset goes. The destination is written as the memo, and an exit without one would lose the units.');
+  const amount = positiveUnits(amountText, asset, 'the amount to take out');
+  return build(platform, 'id_draft_asset_exit', { asset: asset.id, amount }, memo, 'asset-exit', (op) => {
+    need(op['asset'] === asset.id && op['amount'] === amount);
+    const value = exactAmount(BigInt(amount), asset.decimals);
+    return {
+      title: `Take ${asset.symbol} out of this network`, rootDebit: 0n, amount: { label: 'EXIT AMOUNT', value, symbol: asset.symbol },
+      rows: [...assetRows(asset), { label: 'Leaving this network', value: `${value} ${asset.symbol}`, note: `${amountNote(amount)}. They are taken from your balance here and the network does not check the destination.` },
+        { label: 'Destination (the memo)', value: memo }],
+    };
+  });
+}
+
+// ---- creating an asset and its metadata ------------------------------------------------------------
+
+export type AssetSpecForm = {
+  readonly name: string;
+  readonly symbol: string;
+  readonly decimals: string;
+  readonly supply: string;
+  readonly metadataUri: string;
+  readonly metadataHash: string;
+  readonly distribution: readonly { readonly recipient: string; readonly amount: string }[];
+};
+
+/** Why `uri`/`hash` cannot be a metadata pointer, or null; both empty is "no pointer". */
+export function metadataProblem(uri: string, hash: string): string | null {
+  const u = uri.trim(); const h = hash.trim();
+  if (u === '' && h === '') return null;
+  if (u === '' || h === '') return 'Enter both the web address of the document and its content hash, or neither.';
+  if (!/^[a-z][a-z0-9+.-]*:\/\/\S+$/i.test(u) || new TextEncoder().encode(u).length > 200) return 'Enter the address of the document, such as https://example.org/asset.json.';
+  if (!isId(h.toLowerCase())) return 'The content hash is 64 digits, 0 to 9 and a to f.';
+  return null;
+}
+
+/** A new native asset whose authority is this account; the whole supply is credited at once. */
+export function assetCreateRequest(platform: WalletPlatform, form: AssetSpecForm, memo: string, addressCheck: (text: string) => string | null): DraftRequest {
+  const name = form.name.trim();
+  const symbol = form.symbol.trim();
+  if (name === '' || new TextEncoder().encode(name).length > 32) throw new Error('Enter a name of 1 to 32 characters.');
+  if (symbol === '') throw new Error('Enter a symbol, such as GOLD.');
+  if (!/^(0|[1-9][0-9]?)$/.test(form.decimals.trim()) || Number(form.decimals) > 18) throw new Error('Decimals is a whole number from 0 to 18.');
+  const decimals = Number(form.decimals);
+  const asset: AssetRef = { id: '', symbol, decimals };
+  const supply = positiveUnits(form.supply, asset, 'the supply');
+  const problem = metadataProblem(form.metadataUri, form.metadataHash);
+  if (problem) throw new Error(problem);
+  const distribution = form.distribution.filter(row => row.recipient.trim() !== '' || row.amount.trim() !== '').map((row, index) => {
+    const address = row.recipient.trim();
+    const why = addressCheck(address);
+    if (why) throw new Error(`Recipient ${index + 1}: ${why}`);
+    return { address, amount: positiveUnits(row.amount, asset, `the amount of recipient ${index + 1}`) };
+  });
+  const given = distribution.reduce((total, row) => total + BigInt(row.amount), 0n);
+  if (given > BigInt(supply)) throw new Error('The amounts given to others are more than the supply.');
+  const remainder = BigInt(supply) - given;
+  const metadata = form.metadataUri.trim() === '' ? null : { uri: form.metadataUri.trim(), contentHash: form.metadataHash.trim().toLowerCase() };
+  const spec = { name, symbol, decimals, supply, ...(metadata ? { metadata } : {}), ...(distribution.length ? { distribution } : {}) };
+  return build(platform, 'id_draft_asset_create', { spec: JSON.stringify(spec) }, memo, 'asset-create', (op, _preview, extras) => {
+    const shown = Array.isArray(op['distribution']) ? op['distribution'] as Operation[] : [];
+    need(op['name'] === name && op['symbol'] === symbol && op['decimals'] === decimals && op['supply'] === supply);
+    need(shown.length === distribution.length && shown.every((entry, index) => entry['address'] === lower(distribution[index]!.address) && entry['amount'] === distribution[index]!.amount));
+    need(op['creatorRemainder'] === remainder.toString());
+    const pointer = op['metadata'] as Operation | null;
+    need(metadata === null ? pointer === null : pointer !== null && pointer['uri'] === metadata.uri && pointer['contentHash'] === metadata.contentHash);
+    const id = extras.createdAsset;
+    need(typeof id === 'string' && isId(id));
+    const rows: ReviewRow[] = [
+      { label: 'Asset name', value: name }, { label: 'Symbol', value: symbol }, { label: 'Asset id (once created)', value: id!, mono: true },
+      { label: 'Decimals', value: String(decimals) },
+      { label: 'Whole supply', value: `${exactAmount(BigInt(supply), decimals)} ${symbol}`, note: amountNote(supply) },
+      { label: 'You keep', value: `${exactAmount(remainder, decimals)} ${symbol}`, note: amountNote(remainder) },
+      ...distribution.map((entry, index) => ({ label: distribution.length === 1 ? 'Given to' : `Given to (${index + 1})`, value: entry.address, mono: true, note: `${exactAmount(BigInt(entry.amount), decimals)} ${symbol} · ${amountNote(entry.amount)}` })),
+      { label: 'Document', value: metadata ? metadata.uri : 'None', ...(metadata ? { note: `Content hash ${metadata.contentHash}` } : {}) },
+      { label: 'Authority', value: 'This account holds the asset authority', note: 'It can change the document and hand the authority on. It cannot mint more of the asset.' },
+    ];
+    return {
+      title: `Create the asset ${symbol}`, rootDebit: 0n, rows,
+      after: [{ label: 'New asset id', value: id!, mono: true, note: `${symbol} · decimals ${decimals}` }],
+    };
+  });
+}
+
+/** Sets or removes the pointer to the hosted document of an asset this account holds the authority of. */
+export function assetMetadataRequest(platform: WalletPlatform, asset: AssetRef, uri: string, hash: string, remove: boolean, memo: string): DraftRequest {
+  if (!remove) { const problem = metadataProblem(uri, hash); if (problem) throw new Error(problem); if (uri.trim() === '') throw new Error('Enter the address of the document and its content hash.'); }
+  const metadata = remove ? null : { uri: uri.trim(), contentHash: hash.trim().toLowerCase() };
+  return build(platform, 'id_draft_asset_metadata_update', { asset: asset.id, metadata: JSON.stringify(metadata) }, memo, 'asset-metadata-update', (op) => {
+    need(op['asset'] === asset.id);
+    const pointer = op['metadata'] as Operation | null;
+    need(metadata === null ? pointer === null : pointer !== null && pointer['uri'] === metadata.uri && pointer['contentHash'] === metadata.contentHash);
+    return {
+      title: `${metadata ? 'Change' : 'Remove'} the document of ${asset.symbol}`, rootDebit: 0n,
+      rows: [...assetRows(asset), { label: 'New document', value: metadata ? metadata.uri : 'None (the pointer is removed)', ...(metadata ? { note: `Content hash ${metadata.contentHash}` } : {}) }],
+    };
+  });
+}
+
+// ---- authority ------------------------------------------------------------------------------------------
+
+export type AuthorityAction = 'propose' | 'accept' | 'cancel' | 'renounce';
+const AUTHORITY_TEXT: Record<AuthorityAction, { title: (symbol: string) => string; note: string }> = {
+  propose: { title: symbol => `Offer the authority of ${symbol}`, note: 'The new holder takes it only by accepting. Until then you hold it and can withdraw the offer.' },
+  accept: { title: symbol => `Accept the authority of ${symbol}`, note: 'You become the holder of the asset authority. It can change the asset document and hand the authority on.' },
+  cancel: { title: symbol => `Withdraw the authority offer of ${symbol}`, note: 'The pending offer is withdrawn. You keep the authority.' },
+  renounce: { title: symbol => `Give up the authority of ${symbol} for good`, note: 'This cannot be undone. Nobody will ever be able to change the document of this asset again.' },
+};
+
+export function authorityRequest(platform: WalletPlatform, action: AuthorityAction, asset: AssetRef, holder: string, memo: string, addressCheck: (text: string) => string | null): DraftRequest {
+  const target = holder.trim();
+  if (action === 'propose') {
+    const problem = addressCheck(target);
+    if (problem) throw new Error(problem);
+  }
+  const args: Record<string, unknown> = action === 'propose' ? { asset: asset.id, holder: target } : { asset: asset.id };
+  return build(platform, `id_draft_authority_${action}`, args, memo, `authority-${action}`, (op) => {
+    need(op['asset'] === asset.id && op['role'] === 0);
+    if (action === 'propose') need(typeof op['holder'] === 'string' && op['holder'] === lower(target));
+    const text = AUTHORITY_TEXT[action];
+    return {
+      title: text.title(asset.symbol), rootDebit: 0n,
+      rows: [...assetRows(asset), { label: 'Role', value: 'Asset authority' },
+        ...(action === 'propose' ? [{ label: 'Offered to', value: target, mono: true }] : []),
+        { label: 'What it means', value: text.note }],
+    };
+  });
+}
+
+// ---- time locks ----------------------------------------------------------------------------------------
+
+export type LockEntryForm = { readonly recipient: string; readonly amount: string; readonly unlockSlot: number };
+
+/** A transfer whose entries open at a time each: the units are held until then and the recipient claims them. */
+export function timeLockTransferRequest(platform: WalletPlatform, asset: AssetRef, entries: readonly LockEntryForm[], memo: string, release: Pick<AssetRelease, 'epochUnix' | 'blockTime'> | undefined, addressCheck: (text: string) => string | null): DraftRequest {
+  if (entries.length < 1) throw new Error('Enter at least one recipient.');
+  const wire = entries.map((entry, index) => {
+    const address = entry.recipient.trim();
+    const problem = addressCheck(address);
+    if (problem) throw new Error(entries.length === 1 ? problem : `Recipient ${index + 1}: ${problem}`);
+    if (!Number.isSafeInteger(entry.unlockSlot) || entry.unlockSlot < 1) throw new Error('Choose a date and time in the future.');
+    return { address, amount: positiveUnits(entry.amount, asset, entries.length === 1 ? 'the amount' : `the amount of recipient ${index + 1}`), unlockSlot: entry.unlockSlot };
+  });
+  const json = JSON.stringify(wire);
+  const sum = wire.reduce((total, entry) => total + BigInt(entry.amount), 0n);
+  const root = asset.id === ROOT_ASSET_ID;
+  return build(platform, 'id_draft_time_lock_transfer', { asset: asset.id, entries: json }, memo, 'time-lock-transfer', (op, _preview, extras) => {
+    const shown = Array.isArray(op['entries']) ? op['entries'] as Operation[] : [];
+    need(op['asset'] === asset.id && shown.length === wire.length
+      && shown.every((entry, index) => entry['address'] === lower(wire[index]!.address) && entry['amount'] === wire[index]!.amount && entry['unlockSlot'] === wire[index]!.unlockSlot));
+    const ids = extras.escrowIds ?? [];
+    need(ids.length === wire.length && ids.every(isId));
+    return {
+      title: `Lock ${asset.symbol} until a time`, rootDebit: root ? sum : 0n,
+      amount: { label: 'LOCKED AMOUNT', value: exactAmount(sum, asset.decimals), symbol: asset.symbol },
+      rows: [...assetRows(asset), ...wire.map((entry, index) => ({
+        label: wire.length === 1 ? 'To' : `To (${index + 1})`, value: entry.address, mono: true,
+        note: `${exactAmount(BigInt(entry.amount), asset.decimals)} ${asset.symbol} · ${amountNote(entry.amount)} · opens ${unlockText(entry.unlockSlot, release)} (slot ${entry.unlockSlot})`,
+      })), { label: 'What it means', value: 'The units leave your balance now and are held by the network. The recipient claims each entry once its time has come; you cannot take it back.' }],
+      after: ids.map((id, index) => ({ label: ids.length === 1 ? 'Lock id' : `Lock id (${index + 1})`, value: id, mono: true, note: 'The recipient claims with this id.' })),
+    };
+  }, async (link, key) => {
+    await platform.command('id_check_time_lock_minimum', { link, key, decimals: asset.decimals, entries: json });
+  });
+}
+
+export function timeLockClaimRequest(platform: WalletPlatform, asset: AssetRef, ids: readonly string[], memo: string): DraftRequest {
+  if (ids.length < 1) throw new Error('Choose at least one lock to claim.');
+  if (!ids.every(isId) || new Set(ids).size !== ids.length) throw new Error('A lock id is 64 digits, 0 to 9 and a to f, and is named once.');
+  return build(platform, 'id_draft_time_lock_claim', { asset: asset.id, ids: JSON.stringify(ids) }, memo, 'time-lock-claim', (op) => {
+    const shown = Array.isArray(op['ids']) ? op['ids'] as unknown[] : [];
+    need(op['asset'] === asset.id && shown.length === ids.length && shown.every((id, index) => id === ids[index]));
+    return {
+      title: `Claim locked ${asset.symbol}`, rootDebit: 0n,
+      rows: [...assetRows(asset), ...ids.map((id, index) => ({ label: ids.length === 1 ? 'Lock id' : `Lock id (${index + 1})`, value: id, mono: true })),
+        { label: 'What it means', value: 'The units of each lock are paid to you. A lock whose time has not come is refused by the network.' }],
+    };
+  });
+}
+
+// ---- hash locks ------------------------------------------------------------------------------------------
+
+export function htlcLockRequest(platform: WalletPlatform, asset: AssetRef, recipient: string, amountText: string, hashLock: string, expiryHeight: number, memo: string, addressCheck: (text: string) => string | null): DraftRequest {
+  const to = recipient.trim();
+  const problem = addressCheck(to);
+  if (problem) throw new Error(problem);
+  const amount = positiveUnits(amountText, asset);
+  const hash = hashLock.trim().toLowerCase();
+  if (!isId(hash)) throw new Error('A hash lock is 64 digits, 0 to 9 and a to f.');
+  if (!Number.isSafeInteger(expiryHeight) || expiryHeight < 1 || expiryHeight > 0xffff_ffff) throw new Error('Enter a valid expiry block.');
+  const root = asset.id === ROOT_ASSET_ID;
+  return build(platform, 'id_draft_htlc_lock', { asset: asset.id, recipient: to, amount, hashLock: hash, expiryHeight }, memo, 'htlc-lock', (op, preview, extras) => {
+    need(op['asset'] === asset.id && op['recipient'] === lower(to) && op['amount'] === amount && op['hashLock'] === hash && op['expiryHeight'] === expiryHeight);
+    const id = extras.escrowIds?.[0] ?? preview.id;
+    need(isId(id));
+    const value = exactAmount(BigInt(amount), asset.decimals);
+    return {
+      title: `Lock ${asset.symbol} with a hash`, rootDebit: root ? BigInt(amount) : 0n, amount: { label: 'LOCKED AMOUNT', value, symbol: asset.symbol },
+      rows: [...assetRows(asset), { label: 'Recipient', value: to, mono: true, note: `${value} ${asset.symbol} · ${amountNote(amount)}` },
+        { label: 'Hash lock', value: hash, mono: true }, { label: 'Expires at block', value: String(expiryHeight) },
+        { label: 'What it means', value: `The recipient claims with the secret that makes this hash, before block ${expiryHeight}. After that, once the expiry is final, you can take the units back.` }],
+      after: [{ label: 'Lock id', value: id, mono: true, note: 'The recipient claims with this id and the secret.' }],
+    };
+  }, async (link, key) => {
+    await platform.command('id_check_htlc_expiry', { link, key, expiryHeight });
+  });
+}
+
+export function htlcClaimRequest(platform: WalletPlatform, asset: AssetRef, lockId: string, secret: string, memo: string): DraftRequest {
+  const id = lockId.trim().toLowerCase(); const hex = secret.trim().toLowerCase();
+  if (!isId(id)) throw new Error('A lock id is 64 digits, 0 to 9 and a to f.');
+  if (!isId(hex)) throw new Error('The secret is 64 digits, 0 to 9 and a to f.');
+  return build(platform, 'id_draft_htlc_claim', { asset: asset.id, lockId: id, secret: hex }, memo, 'htlc-claim', (op) => {
+    need(op['asset'] === asset.id && op['lockId'] === id && op['secret'] === hex);
+    return {
+      title: `Claim a hash lock of ${asset.symbol}`, rootDebit: 0n,
+      rows: [...assetRows(asset), { label: 'Lock id', value: id, mono: true },
+        { label: 'What it means', value: 'The units are paid to you. Claiming writes the secret into the transaction, and then everybody can read it.' }],
+    };
+  });
+}
+
+export function htlcRefundRequest(platform: WalletPlatform, asset: AssetRef, lockId: string, memo: string): DraftRequest {
+  const id = lockId.trim().toLowerCase();
+  if (!isId(id)) throw new Error('A lock id is 64 digits, 0 to 9 and a to f.');
+  return build(platform, 'id_draft_htlc_refund', { asset: asset.id, lockId: id }, memo, 'htlc-refund', (op) => {
+    need(op['asset'] === asset.id && op['lockId'] === id);
+    return {
+      title: `Take back a hash lock of ${asset.symbol}`, rootDebit: 0n,
+      rows: [...assetRows(asset), { label: 'Lock id', value: id, mono: true },
+        { label: 'What it means', value: 'The units come back to you. The network allows it only once the expiry block is final, and refuses it before.' }],
+    };
+  });
+}
+
+// ---- swaps ---------------------------------------------------------------------------------------------
+
+/** What an offer file says (the plugin's `id_offer_read`). */
+export type OfferSummary = {
+  readonly id: string;
+  readonly maker: string;
+  readonly give: { readonly asset: string; readonly amount: string };
+  readonly want: { readonly asset: string; readonly amount: string };
+  readonly expiryHeight: number;
+  readonly makerNonce: string;
+  readonly signers: readonly number[];
+  readonly carriedKey: boolean;
+};
+
+export function parseOfferSummary(text: string): OfferSummary {
+  let value: Record<string, unknown>;
+  try { value = JSON.parse(text) as Record<string, unknown>; } catch { throw new Error('This offer could not be read.'); }
+  const side = (item: unknown) => {
+    const entry = item as Record<string, unknown> | null;
+    if (!entry || typeof entry['asset'] !== 'string' || !isId(entry['asset']) || typeof entry['amount'] !== 'string' || !/^[0-9]{1,39}$/.test(entry['amount'])) throw new Error('This offer could not be read.');
+    return { asset: entry['asset'], amount: entry['amount'] };
+  };
+  if (typeof value['id'] !== 'string' || typeof value['maker'] !== 'string' || typeof value['expiryHeight'] !== 'number' || typeof value['makerNonce'] !== 'string') throw new Error('This offer could not be read.');
+  return {
+    id: value['id'], maker: value['maker'], give: side(value['give']), want: side(value['want']), expiryHeight: value['expiryHeight'], makerNonce: value['makerNonce'],
+    signers: Array.isArray(value['signers']) ? value['signers'] as number[] : [], carriedKey: value['carriedKey'] === true,
+  };
+}
+
+const named = (names: Readonly<Record<string, AssetRef>>, id: string): AssetRef => names[id] ?? (id === ROOT_ASSET_ID ? ROOT_REF : { id, symbol: 'unknown asset', decimals: 0 });
+const sideRows = (label: string, side: { asset: string; amount: string }, names: Readonly<Record<string, AssetRef>>): ReviewRow[] => {
+  const asset = named(names, side.asset);
+  return [{ label, value: `${exactAmount(BigInt(side.amount), asset.decimals)} ${asset.symbol}`, note: `${amountNote(side.amount)} · asset id ${side.asset}` }];
+};
+
+/** The taker's side of a swap: this account takes the maker's offer file. */
+export function swapTakerRequest(platform: WalletPlatform, offerFile: string, offer: OfferSummary, names: Readonly<Record<string, AssetRef>>, memo: string): DraftRequest {
+  return build(platform, 'id_draft_swap', { offerFile }, memo, 'swap', (op) => {
+    const shown = (op['offer'] ?? {}) as Operation;
+    const give = (shown['give'] ?? {}) as Operation; const want = (shown['want'] ?? {}) as Operation;
+    need(shown['id'] === offer.id && shown['maker'] === offer.maker && give['asset'] === offer.give.asset && give['amount'] === offer.give.amount
+      && want['asset'] === offer.want.asset && want['amount'] === offer.want.amount && shown['expiryHeight'] === offer.expiryHeight && shown['makerNonce'] === offer.makerNonce);
+    return {
+      title: 'Swap', rootDebit: offer.want.asset === ROOT_ASSET_ID ? BigInt(offer.want.amount) : 0n,
+      rows: [{ label: 'Maker', value: offer.maker, mono: true },
+        ...sideRows('You get', offer.give, names), ...sideRows('You pay', offer.want, names),
+        { label: 'Offer id', value: offer.id, mono: true }, { label: 'Offer open until block', value: String(offer.expiryHeight) },
+        { label: 'What it means', value: 'Both sides move in one step: you pay and get the other asset, or nothing happens. The network fee is paid by you, in ROOT.' }],
+    };
+  }, async (link, key) => {
+    await platform.command('id_check_offer_expiry', { link, key, expiryHeight: offer.expiryHeight });
+  });
+}
+
+// ---- keys --------------------------------------------------------------------------------------------
+
+export type KeyHolder = { readonly name: string; readonly address: string };
+
+export function secondKeyRequest(platform: WalletPlatform, secondHandle: number, holder: KeyHolder, memo: string): DraftRequest {
+  return build(platform, 'id_draft_second_key_register', { secondKey: secondHandle }, memo, 'second-key-register', (op) => {
+    need(typeof op['keyId'] === 'string' && isId(op['keyId'] as string));
+    return {
+      title: 'Add a second key', rootDebit: 0n,
+      rows: [{ label: 'Second key from', value: holder.name, note: holder.address }, { label: 'Second key id', value: op['keyId'] as string, mono: true },
+        { label: 'What it means', value: 'From the next block on, every transaction of this account needs BOTH keys. If you lose either key, you can no longer send from this account and the funds stay in it. Keep both wallets and their recovery words.' }],
+    };
+  });
+}
+
+export function keyRotateRequest(platform: WalletPlatform, target: 'account' | 'second', newHandle: number, holder: KeyHolder, memo: string): DraftRequest {
+  return build(platform, 'id_draft_key_rotate', { target, newKey: newHandle }, memo, 'key-rotate', (op) => {
+    need(op['target'] === target && typeof op['newKeyId'] === 'string' && isId(op['newKeyId'] as string));
+    return {
+      title: target === 'account' ? 'Replace the account key' : 'Replace the second key', rootDebit: 0n,
+      rows: [{ label: 'New key from', value: holder.name, note: holder.address }, { label: 'New key id', value: op['newKeyId'] as string, mono: true },
+        { label: 'What it means', value: 'The old key stops working for this account at once; only the new key signs from the next block on. If you lose the new key, you can no longer send from this account. Keep its wallet and recovery words.' }],
+    };
+  });
+}
+
+export function multisigRequest(platform: WalletPlatform, threshold: number, members: readonly (KeyHolder & { readonly publicKey: string })[], memo: string): DraftRequest {
+  if (members.length < 2 || members.length > 5) throw new Error('A multisig account has 2 to 5 members.');
+  if (!Number.isInteger(threshold) || threshold < 1 || threshold > members.length) throw new Error('The number of signatures needed is from 1 to the number of members.');
+  if (new Set(members.map(member => member.publicKey)).size !== members.length) throw new Error('Each member must be a different key.');
+  return build(platform, 'id_draft_multisig_register', { threshold, members: JSON.stringify(members.map(member => member.publicKey)) }, memo, 'multisig-register', (op) => {
+    const ids = Array.isArray(op['members']) ? op['members'] as unknown[] : [];
+    need(op['threshold'] === threshold && op['memberCount'] === members.length && ids.length === members.length && ids.every(id => typeof id === 'string' && isId(id)));
+    return {
+      title: `Make this account ${threshold} of ${members.length}`, rootDebit: 0n,
+      rows: [{ label: 'Signatures needed', value: `${threshold} of ${members.length}` },
+        ...members.map((member, index) => ({ label: `Member ${index + 1}`, value: member.name, note: `${member.address} · key id ${ids[index] as string}` })),
+        { label: 'What it means', value: `From the next block on, this account is signed by ${threshold} of these ${members.length} keys together. If fewer than ${threshold} of the keys are kept, the funds in this account can never be moved. Keep every member wallet and its recovery words.` }],
+    };
+  });
+}

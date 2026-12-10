@@ -147,7 +147,7 @@ export async function releaseValidatorKeys(platform: WalletPlatform, keys: numbe
 
 /** What a registration builds: the draft with the two keys' proofs, checked against what the form and the keys said. */
 export async function draftRegistration(platform: WalletPlatform, link: PqLink, key: number, keys: ValidatorKeys, name: string | null, sender: string, pin: TrustedChain) {
-  const { draft, preview } = await readDraft<TransactionPreview>(platform, "id_draft_validator_register", { link: link.link, key, keys: keys.keys, name });
+  const { draft, preview } = await readDraft<TransactionPreview>(platform, "id_draft_validator_register_files", { link: link.link, key, keys: keys.keys, name });
   const problem = previewChainProblem(preview, pin, link);
   const operation = preview.operation as RegisterOperation | null;
   const wrong = problem

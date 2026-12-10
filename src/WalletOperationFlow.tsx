@@ -9,7 +9,7 @@ import { MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
 import { walletCopy as copy } from "./shared/wallet-ops/copy";
 import { permissionRows, type OperationForm } from "./shared/wallet-ops/pqOperations";
 import { stateText } from "./shared/wallet-ops/pqSend";
-import { memoTooLong, type Review, type TransferSession } from "./shared/wallet-ops/transferSession";
+import { memoTooLong, type DraftRequest, type Review, type TransferSession } from "./shared/wallet-ops/transferSession";
 import { safeText } from "./walletData";
 import type { WalletOperations } from "./walletOperations";
 import "./wallet-flows.css";
@@ -31,7 +31,14 @@ export type OperationScreenProps = {
   onChanged: () => void;
 };
 
-type FlowProps = OperationScreenProps & { title: string; form: OperationForm; ready: boolean; children: ReactNode };
+/**
+ * A transaction of this app's own (the asset group, the locks, the swaps, the key and the validator operations): the
+ * page builds the request from what was typed (`make` throws the sentence that names the wrong field), and `key` is
+ * the one text of everything typed, so that a preview is signed only for the form it was made from.
+ */
+export type RequestForm = { readonly kind: "request"; readonly key: string; readonly make: () => DraftRequest };
+
+type FlowProps = OperationScreenProps & { title: string; form: OperationForm | RequestForm; ready: boolean; children: ReactNode };
 
 export function WalletOperationFlow(props: FlowProps) {
   const { operations, onChanged } = props;
@@ -128,7 +135,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
         }
         setLegacyPasswordNeeded(false);
       }
-      if (!signal.aborted) await session.prepareOperation(form);
+      if (!signal.aborted) await (form.kind === "request" ? session.prepareRequest(form.key, form.make()) : session.prepareOperation(form));
     } catch (error) {
       if (!signal.aborted && mounted.current) setMessage(pqErrorText(error, "The wallet could not prepare this operation."));
     } finally {
@@ -143,7 +150,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
       operations.requireIdentity();
       askNow("keep");
       if (view.kept) void session.resend();
-      else void session.confirmOperation(form);
+      else void (form.kind === "request" ? session.confirmRequest(form.key) : session.confirmOperation(form));
     } catch (error) {
       askNow("stay");
       setMessage(pqErrorText(error, "The network could not be confirmed."));
