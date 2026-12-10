@@ -274,6 +274,27 @@ impl Live<'_> {
         }
     }
 
+    /// One of the plugin's own checks that build nothing (`id_check_*`): it answers nothing when the
+    /// value is fine and refuses with `BuildRefused` when it is not, as the page calls it before a draft.
+    fn check(&self, label: &str, command: &str, key: &Value, mut args: Value, fine: bool) {
+        args["link"] = self.link["link"].clone();
+        args["key"] = key.clone();
+        let answer = self.w.call(command, args);
+        assert_eq!(
+            answer.is_ok(),
+            fine,
+            "{label}: {command} answered {answer:?}"
+        );
+        println!(
+            "LIVE check {label}: {}",
+            if fine { "fine" } else { "refused" }
+        );
+        self.log.borrow_mut().push(format!(
+            "CHECK({}) {label}",
+            if fine { "fine" } else { "refused" }
+        ));
+    }
+
     fn new_account(&self) -> Account {
         let phrase = self.w.ok("wallet_phrase_new", json!({}));
         let sealed = self.w.ok(
@@ -473,6 +494,20 @@ fn live_every_transaction_type_is_accepted_by_devnet() {
     let secret = live.w.ok("id_htlc_secret_new", json!({}));
     let hash = live.w.ok("id_htlc_hash_lock", json!({ "secret": secret }));
     let expiry = live.tip() + 14;
+    live.check(
+        "an expiry far enough ahead",
+        "id_check_htlc_expiry",
+        &x.key,
+        json!({ "expiryHeight": expiry }),
+        true,
+    );
+    live.check(
+        "an expiry that is already past",
+        "id_check_htlc_expiry",
+        &x.key,
+        json!({ "expiryHeight": 1 }),
+        false,
+    );
     let draft = live.draft("id_draft_htlc_lock", &x.key, json!({ "asset": asset, "recipient": y.address, "amount": "10000", "hashLock": hash, "expiryHeight": expiry, "memo": null }));
     let refund_id = draft["escrowIds"][0]
         .as_str()
@@ -486,6 +521,19 @@ fn live_every_transaction_type_is_accepted_by_devnet() {
         json!({ "asset": asset, "lockId": refund_id, "memo": null }),
     );
 
+    live.refused(
+        "a hash lock claim of a lock id that does not exist",
+        "id_draft_htlc_claim",
+        &y.key,
+        json!({ "asset": asset, "lockId": "17".repeat(32), "secret": secret, "memo": null }),
+    );
+    live.refused(
+        "an accept of the authority by the account that holds it",
+        "id_draft_authority_accept",
+        &y.key,
+        json!({ "asset": asset, "memo": null }),
+    );
+
     // ---- a time lock: make, see it for the recipient, claim it once its time has come -----------------------
     let now_slot = (std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -496,6 +544,29 @@ fn live_every_transaction_type_is_accepted_by_devnet() {
     // The network takes an unlock slot only after the end of the current round (53 slots here).
     let unlock = (now_slot / 53 + 1) * 53 + 6 + if now_slot % 53 > 44 { 53 } else { 0 };
     let entries = json!([{ "address": y.address, "amount": "20000", "unlockSlot": unlock }]);
+    live.check(
+        "an entry of 200 GLD",
+        "id_check_time_lock_minimum",
+        &x.key,
+        json!({ "decimals": 2, "entries": entries.to_string() }),
+        true,
+    );
+    let small = json!([{ "address": y.address, "amount": "50", "unlockSlot": unlock }]);
+    live.check(
+        "an entry of half a GLD",
+        "id_check_time_lock_minimum",
+        &x.key,
+        json!({ "decimals": 2, "entries": small.to_string() }),
+        false,
+    );
+    // An unlock slot inside the current round is taken by the plugin and refused by the node: the page checks it first.
+    let inside = json!([{ "address": y.address, "amount": "20000", "unlockSlot": now_slot + 8 }]);
+    live.refused(
+        "a time lock that opens inside the current round",
+        "id_draft_time_lock_transfer",
+        &x.key,
+        json!({ "asset": asset, "entries": inside.to_string(), "memo": null }),
+    );
     let draft = live.draft(
         "id_draft_time_lock_transfer",
         &x.key,
@@ -583,6 +654,20 @@ fn live_every_transaction_type_is_accepted_by_devnet() {
         "id_offer_sign",
         json!({ "draft": offer["draft"], "carryKey": false }),
     );
+    live.check(
+        "an offer that is still open",
+        "id_check_offer_expiry",
+        &y.key,
+        json!({ "expiryHeight": live.tip() + 60 }),
+        true,
+    );
+    live.check(
+        "an offer that has expired",
+        "id_check_offer_expiry",
+        &y.key,
+        json!({ "expiryHeight": 1 }),
+        false,
+    );
     let read = w.ok(
         "id_offer_read",
         json!({ "link": live.link["link"], "offerFile": signed_offer["offer"] }),
@@ -604,6 +689,96 @@ fn live_every_transaction_type_is_accepted_by_devnet() {
     assert_eq!(live.units(&x.address, &asset), gld_x - 10_000);
     assert_eq!(live.units(&y.address, &asset), gld_y + 10_000);
     assert_eq!(live.units(&x.address, &root), root_x + 3 * ROOT);
+
+    // ---- an account that holds little, and locks left open for the history ------------------------------------------
+    // P has 100 ROOT and 10 units of GLD: a burn, an exit, a lock of 11 units or of 200 ROOT is more than it holds. The
+    // page refuses those before signing; it is the node that refuses them after (`insufficient_balance`).
+    let p = live.new_account();
+    let outputs = json!([{ "address": p.address, "amount": (100 * ROOT).to_string() }]);
+    let draft = live.draft(
+        "id_draft_transfer",
+        &funder,
+        json!({ "outputs": outputs.to_string(), "memo": null }),
+    );
+    live.send("fund-poor-account", &draft, "transfer");
+    let outputs = json!([{ "address": p.address, "amount": "10" }]);
+    let draft = live.draft(
+        "id_draft_asset_transfer",
+        &x.key,
+        json!({ "asset": asset, "outputs": outputs.to_string(), "memo": null }),
+    );
+    live.send("give-poor-account-gld", &draft, "transfer");
+    live.refused(
+        "a burn of more GLD than the account holds",
+        "id_draft_burn_asset",
+        &p.key,
+        json!({ "asset": asset, "amount": "11", "memo": null }),
+    );
+    live.refused(
+        "an exit of more GLD than the account holds",
+        "id_draft_asset_exit",
+        &p.key,
+        json!({ "asset": asset, "amount": "11", "memo": "bridge:elsewhere:0xabc" }),
+    );
+    let far = ((std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs()
+        - epoch_unix)
+        / block_time
+        / 53
+        + 40)
+        * 53;
+    let too_much = json!([{ "address": y.address, "amount": "11", "unlockSlot": far }]);
+    live.refused(
+        "a time lock of more GLD than the account holds",
+        "id_draft_time_lock_transfer",
+        &p.key,
+        json!({ "asset": asset, "entries": too_much.to_string(), "memo": null }),
+    );
+    let too_much =
+        json!([{ "address": y.address, "amount": (200 * ROOT).to_string(), "unlockSlot": far }]);
+    live.refused(
+        "a time lock of more ROOT than the account holds",
+        "id_draft_time_lock_transfer",
+        &p.key,
+        json!({ "asset": root, "entries": too_much.to_string(), "memo": null }),
+    );
+    let secret = live.w.ok("id_htlc_secret_new", json!({}));
+    let hash = live.w.ok("id_htlc_hash_lock", json!({ "secret": secret }));
+    live.refused(
+        "a hash lock of more GLD than the account holds",
+        "id_draft_htlc_lock",
+        &p.key,
+        json!({ "asset": asset, "recipient": y.address, "amount": "11", "hashLock": hash, "expiryHeight": live.tip() + 5000, "memo": null }),
+    );
+    // Locks for Y that stay open to the end of the run: the history of Y shows them as received.
+    let open = json!([{ "address": y.address, "amount": "300", "unlockSlot": far }]);
+    let draft = live.draft(
+        "id_draft_time_lock_transfer",
+        &x.key,
+        json!({ "asset": asset, "entries": open.to_string(), "memo": null }),
+    );
+    live.send("time-lock-left-open", &draft, "time-lock-transfer");
+    let draft = live.draft(
+        "id_draft_htlc_lock",
+        &x.key,
+        json!({ "asset": asset, "recipient": y.address, "amount": "400", "hashLock": hash, "expiryHeight": live.tip() + 5000, "memo": null }),
+    );
+    live.send("htlc-lock-left-open", &draft, "htlc-lock");
+    // Y gives the authority of GLD up for good (Y holds it since the offer above): nothing can change the document after.
+    let draft = live.draft(
+        "id_draft_authority_renounce",
+        &y.key,
+        json!({ "asset": asset, "memo": null }),
+    );
+    live.send("authority-renounce", &draft, "authority-renounce");
+    live.refused(
+        "a metadata update after the authority was given up",
+        "id_draft_asset_metadata_update",
+        &y.key,
+        json!({ "asset": asset, "metadata": metadata.to_string(), "memo": null }),
+    );
 
     // ---- keys: a second key, a replaced key, a multisig, and sends signed by each ---------------------------------
     // Z gets a second key (S): both keys are needed from then on.
@@ -738,6 +913,7 @@ fn live_every_transaction_type_is_accepted_by_devnet() {
         x.address, y.address, z.address, m.address, v.address, fixture_address
     );
     println!("LIVE ASSET {asset}");
+    println!("LIVE POOR {} holds 100 ROOT and 10 units of GLD", p.address);
     println!("LIVE SUMMARY {} steps", live.log.borrow().len());
     for line in live.log.borrow().iter() {
         println!("LIVE LOG {line}");

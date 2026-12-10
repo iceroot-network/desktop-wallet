@@ -12,7 +12,6 @@ import type { WalletPlatform } from './shared/wallet-ops/platform';
 import { unlockText } from './activityDetail';
 import { readAssetInfo, readLock } from './chainReads';
 import type { AssetRelease } from './chainReads';
-import { ChainError } from './shared/wallet-ops/heartwood';
 import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
 import { PreSignRefusal } from './requestGuards';
 import type { GuardedRequest, Spend } from './requestGuards';
@@ -35,13 +34,20 @@ export function positiveUnits(text: string, asset: AssetRef, what = 'the amount'
   return units;
 }
 
+/** Whether a read failed because the node says the lock does not exist (matched by shape: the shared reader and the app's own reader each have a `ChainError`). */
+function lockNotFound(reason: unknown): boolean {
+  if (typeof reason !== 'object' || reason === null) return false;
+  const { code, details } = reason as { code?: unknown; details?: Record<string, unknown> };
+  return code === 'refused' && details?.['status'] === 404 && details['nodeCode'] === 'lock_not_found';
+}
+
 const NO_OPEN_LOCK = 'This lock is not open any more: it was claimed or taken back, or it never existed.';
 
 /** Throws a `PreSignRefusal` when the lock `id` is not an open lock of `kind` (a time lock is claimed one way, a hash lock another). */
 async function requireOpenLock(reader: HeartwoodReader, id: string, kind: 'time-lock' | 'htlc'): Promise<void> {
   let lock;
   try { lock = await readLock(reader, id); } catch (reason) {
-    if (reason instanceof ChainError && reason.code === 'refused' && reason.details['status'] === 404 && reason.details['nodeCode'] === 'lock_not_found') throw new PreSignRefusal(NO_OPEN_LOCK);
+    if (lockNotFound(reason)) throw new PreSignRefusal(NO_OPEN_LOCK);
     throw reason;
   }
   if (lock.state !== 'open') throw new PreSignRefusal(NO_OPEN_LOCK);

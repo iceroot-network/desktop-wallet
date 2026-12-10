@@ -192,7 +192,7 @@ test("the open locks sent to an account are traced to the transactions that open
   const created = new Map([[LOCK, LOCK], [second, LOCK], [third, third]]);
   const locks = [LOCK, second, third].map(id => ({ lock_id: id, kind: id === third ? "htlc" : "time-lock", role: "recipient", currency: { symbol: "TNY", decimals: 0, metadata: { asset_id: TNY.id } }, amount: "5", sender: FIRST, recipient: OWN, claimable_now: false }));
   const search = vi.fn((body: Record<string, unknown>) => {
-    const id = body["transaction_identifier"] as string;
+    const id = (body["transaction_identifier"] as { hash: string }).hash;
     const item = id === third
       ? txItem("HTLC_LOCK", { asset_id: TNY.id, recipient: OWN, amount: "5", hash_lock: "bb".repeat(32), expiry_height: 900 })
       : txItem("TIME_LOCK_TRANSFER", { asset_id: TNY.id, entries: [{ recipient: OWN, amount: "5", unlock_slot: 5_000 }, { recipient: OWN, amount: "5", unlock_slot: 5_000 }] });

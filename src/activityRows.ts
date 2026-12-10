@@ -49,7 +49,7 @@ export async function incomingLockRowsFrom(reader: HeartwoodReader, address: str
     const created = (await readLock(reader, lock.id)).createdBy;
     if (created === null || seen.has(created)) continue;
     seen.add(created);
-    const answer = await ask(reader, "indexer", "/search/transactions", { transaction_identifier: created, limit: 1 });
+    const answer = await ask(reader, "indexer", "/search/transactions", { transaction_identifier: { hash: created }, limit: 1 });
     const item = Array.isArray(answer["transactions"]) ? answer["transactions"][0] : undefined;
     const row = item === undefined ? null : describeTransaction(item, address, release);
     if (row) rows.push(row);
