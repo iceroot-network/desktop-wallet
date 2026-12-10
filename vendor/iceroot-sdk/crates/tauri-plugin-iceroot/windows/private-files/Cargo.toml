@@ -1,0 +1,36 @@
+[package]
+name = "iceroot-private-files"
+description = "Files and a folder only the current Windows user can reach: created with an explicit, protected access list, never overwritten, checked again through the open handle"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+
+# Windows only: the crate is empty elsewhere. The plugin takes it as a target-specific dependency.
+[target.'cfg(windows)'.dependencies]
+# The Win32 calls, as the declarations the standard library's own dependencies already use (the
+# version the wallet's lockfile holds). Only the features of the calls below.
+windows-sys = { version = "0.61", default-features = false, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }
+
+# Unsafe code is denied for the whole crate and allowed in exactly one file, `src/win32.rs`, which
+# holds every Win32 call: one unsafe operation per block, each with a SAFETY comment (clippy
+# enforces both, as in the node's memlock crate).
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"

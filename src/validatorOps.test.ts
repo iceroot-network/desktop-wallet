@@ -1,21 +1,21 @@
 import { describe, expect, test } from "vitest";
-import { keyFileText, keyFilesSupported, nextSteps, passphraseProblem, refusalSentence, registrationBlocker, REGISTRATION_SURCHARGE, rootText, sentence, validatorNameProblem, validatorRefusal } from "./validatorOps";
+import { keyFileText, keyFolderText, nextSteps, onWindows, passphraseProblem, refusalSentence, registrationBlocker, REGISTRATION_SURCHARGE, rootText, sentence, validatorNameProblem, validatorRefusal } from "./validatorOps";
 import { PqError } from "./shared/wallet-ops/errors";
 
-const base = { canSign: true, heldName: null, everValidator: false, takenNames: new Set<string>(), hasVote: false, balance: 1_000n * 10n ** 18n, keyFilesSupported: true };
+const base = { canSign: true, heldName: null, everValidator: false, takenNames: new Set<string>(), hasVote: false, balance: 1_000n * 10n ** 18n };
 
 describe("what stops a registration before anything is made", () => {
   test("nothing, for a wallet that can sign", () => expect(registrationBlocker(base)).toBeNull());
   test("a tracked wallet", () => expect(registrationBlocker({ ...base, canSign: false })?.code).toBe("watch-only"));
-  test("a computer that cannot write the key files, said before anything is typed", () => {
-    const blocker = registrationBlocker({ ...base, keyFilesSupported: false });
-    expect(blocker?.code).toBe("unsupported-platform");
-    expect(blocker?.text).toMatch(/Linux and macOS/);
+  test("a Windows computer is not stopped: the key files are written there too", () => {
+    expect(onWindows("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/140.0")).toBe(true);
+    expect(onWindows("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15")).toBe(false);
+    expect(onWindows("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15")).toBe(false);
+    expect(registrationBlocker(base)).toBeNull();
   });
-  test("Windows cannot, Linux and macOS can", () => {
-    expect(keyFilesSupported("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/140.0")).toBe(false);
-    expect(keyFilesSupported("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15")).toBe(true);
-    expect(keyFilesSupported("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15")).toBe(true);
+  test("the key folder is named in the words of the computer", () => {
+    expect(keyFolderText(false)).toBe("~/iceroot-validator-keys");
+    expect(keyFolderText(true)).toBe("%USERPROFILE%\\iceroot-validator-keys");
   });
   test("an account that is or was a validator", () => expect(registrationBlocker({ ...base, everValidator: true })?.code).toBe("already-validator"));
   test("an active vote", () => {
@@ -116,6 +116,23 @@ test("the commands name the files and the hosts", () => {
   expect(steps.forger.join("\n")).toContain("heartwood config forger --network testnet --address iceroot1abc --consensus-keystore alder-consensus.key");
   expect(steps.relay.join("\n")).toContain("heartwood config node-key --network testnet --keystore alder-node.key");
   expect(steps.forger.join("\n")).toContain("scp -p /h/iceroot-validator-keys/alder-consensus.key");
+});
+test("for files made on Windows the commands copy each file to its Linux host and set its mode there", () => {
+  const steps = nextSteps({ folder: "C:\\Users\\tymt\\iceroot-validator-keys", consensusFile: "C:\\Users\\tymt\\iceroot-validator-keys\\alder-consensus.key", nodeFile: "C:\\Users\\tymt\\iceroot-validator-keys\\alder-node.key", consensusKeyId: "a", nodeKeyId: "b" }, "iceroot1abc", "testnet");
+  expect(steps.forger).toEqual([
+    'ssh <user>@<forger-host> "mkdir -p -m 700 ~/.config/heartwood/testnet"',
+    'scp "C:\\Users\\tymt\\iceroot-validator-keys\\alder-consensus.key" <user>@<forger-host>:.config/heartwood/testnet/alder-consensus.key',
+    'ssh <user>@<forger-host> "chmod 600 ~/.config/heartwood/testnet/alder-consensus.key"',
+    "heartwood config forger --network testnet --address iceroot1abc --consensus-keystore alder-consensus.key   # on the forger host",
+  ]);
+  expect(steps.relay.join("\n")).toContain('scp "C:\\Users\\tymt\\iceroot-validator-keys\\alder-node.key" <user>@<relay-host>:.config/heartwood/testnet/alder-node.key');
+  expect(steps.relay.join("\n")).toContain("heartwood config node-key --network testnet --keystore alder-node.key   # on the relay host");
+  expect(steps.forger.join("\n")).not.toContain("scp -p");
+});
+test("files on Linux and macOS keep the mode with scp -p and need no chmod", () => {
+  const steps = nextSteps({ folder: "/h/k", consensusFile: "/h/k/a-consensus.key", nodeFile: "/h/k/a-node.key", consensusKeyId: "a", nodeKeyId: "b" }, "iceroot1abc", "testnet");
+  expect(steps.forger.join("\n")).toContain("scp -p /h/k/a-consensus.key <forger-host>:");
+  expect(steps.forger.join("\n")).not.toContain("chmod");
 });
 test("a network name with odd characters is not put into a command", () => {
   const steps = nextSteps({ folder: "/f", consensusFile: "/f/a-consensus.key", nodeFile: "/f/a-node.key", consensusKeyId: "a", nodeKeyId: "b" }, "x", "test; rm -rf ~");

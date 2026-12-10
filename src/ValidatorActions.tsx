@@ -6,7 +6,7 @@ import { subscribeLocks } from "./keys";
 import { useOnLock } from "./onLock";
 import { pqErrorText } from "./pqKeys";
 import { useOperationRead } from "./useOperationRead";
-import { keyFilesSupported, nextSteps, passphraseProblem, registrationBlocker, validatorNameProblem, type ResignKind } from "./validatorOps";
+import { keyFolderText, nextSteps, onWindows, passphraseProblem, registrationBlocker, validatorNameProblem, type ResignKind } from "./validatorOps";
 import { ValidatorSession, type ValidatorReview } from "./validatorSession";
 import { stateText } from "./shared/wallet-ops/pqSend";
 import { MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
@@ -53,7 +53,7 @@ export function ValidatorActions(props: ValidatorActionsProps) {
     if (error) return <><p role="alert">{error}</p><button className="button button-secondary" onClick={retry}>Try again</button></>;
     if (!value) return <p role="status">Reading from the network…</p>;
     if (!value.validator) {
-      const blocker = registrationBlocker({ canSign: props.canSign, heldName: value.name, everValidator: value.validator, takenNames: props.takenNames, hasVote: value.vote.length > 0, balance: props.balance, keyFilesSupported: keyFilesSupported() });
+      const blocker = registrationBlocker({ canSign: props.canSign, heldName: value.name, everValidator: value.validator, takenNames: props.takenNames, hasVote: value.vote.length > 0, balance: props.balance });
       return <>
         <p className="flow-note">A validator signs blocks for the network. Registering makes two new keys on this computer, saves them in two encrypted key files for your node, and costs 250 ROOT plus the network fee.</p>
         {blocker && <p className="flow-note" role="status" data-refusal={blocker.code}>{blocker.text}</p>}
@@ -185,6 +185,7 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
     catch { setCopied("Copying is not available."); }
   }
 
+  const windows = onWindows();
   const steps = view.files ? nextSteps(view.files, address, view.network ?? "") : null;
   return <Flow title={TITLES[action]} steps={STEPS} current={stage} outcome={stage === 2 ? "success" : undefined}
     onExit={busy ? undefined : onExit} exitLabel={stage === 2 ? "Close" : "Cancel"}
@@ -193,7 +194,7 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
       <fieldset className="flow-form transaction-fields" disabled={busy}>
         <p className="flow-intro">From {walletName}</p>
         {registering ? <>
-          <p className="flow-note">The wallet makes a consensus key and a node key from this computer's random source, and saves each in its own encrypted key file in <code>~/iceroot-validator-keys</code>. The files open only with the passphrase below. Keep them and the passphrase private: anyone who has both can act as your validator. Copy the consensus file to your forger host and the node file to your relay host.</p>
+          <p className="flow-note">The wallet makes a consensus key and a node key from this computer's random source, and saves each in its own encrypted key file in <code>{keyFolderText(windows)}</code>. The files open only with the passphrase below. Keep them and the passphrase private: anyone who has both can act as your validator. Copy the consensus file to your forger host and the node file to your relay host{windows ? ", which run on Linux" : ""}.</p>
           {heldName === null
             ? <label className="field"><span>Validator name</span><input value={name} onChange={event => setName(event.target.value)} maxLength={20} autoComplete="off" spellCheck={false} aria-invalid={nameBad !== null || undefined} /><small>Use 1 to 20 lowercase letters. The name is registered to this account.</small></label>
             : <p className="flow-note">This account already holds the name <strong>{safeText(heldName)}</strong>, which the validator will use.</p>}
@@ -221,8 +222,9 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
       <div role="status"><h3>{stateText(view.txState)}</h3><code>{view.sent.id}</code></div>
       {steps && view.files && <div className="validator-next-steps">
         <h4>Your key files</h4>
-        <p className="flow-note">Saved, opened again with your passphrase and checked before the registration was sent. Keep them private (mode 0600).</p>
+        <p className="flow-note">Saved, opened again with your passphrase and checked before the registration was sent. {windows ? "Only your Windows user can open them: nothing is inherited from the folder and no other account is listed." : "Keep them private (mode 0600)."}</p>
         <p><code>{view.files.consensusFile}</code><br /><code>{view.files.nodeFile}</code></p>
+        {windows && <p className="flow-note">The node runs on Linux, so copy each file to its Linux host. <code>scp</code> and <code>ssh</code> are in Windows' own OpenSSH client; run the <code>ssh</code> and <code>scp</code> lines here, in PowerShell or the command prompt, and the <code>heartwood</code> line on the host. The file's mode is set on the host, as the node refuses a key file that others can read.</p>}
         <h4>Next: the forger host</h4>
         <pre>{steps.forger.join("\n")}</pre>
         <h4>Next: the relay host</h4>
