@@ -210,3 +210,15 @@ test("the open locks sent to an account are traced to the transactions that open
   expect(search).toHaveBeenCalledTimes(2);
   expect((await incomingLockRowsFrom(reader, OWN, 1)).map(row => row.id)).toEqual([third]);
 });
+
+test("an offer that gives more than the maker holds is refused before it is drafted, and a read that fails refuses nothing", async () => {
+  const { refuseOfferShort } = await import("./requestGuards");
+  const reader = chain({ root: ROOT(5), tny: 10n });
+  expect(await refusal(refuseOfferShort(readOn(reader), OWN, TNY, 11n))).toBe("This account holds 10 TNY, which is less than the 11 TNY the offer gives. Nothing was signed.");
+  expect(await refusal(refuseOfferShort(readOn(reader), OWN, { id: "dd".repeat(32), symbol: "NEW", decimals: 0 }, 1n))).toMatch(/holds 0 NEW/);
+  expect(await refusal(refuseOfferShort(readOn(reader), OWN, { id: "0".repeat(64), symbol: "ROOT", decimals: 18 }, ROOT(6)))).toBe("This account holds 5 ROOT, which is less than the 6 ROOT the offer gives. Nothing was signed.");
+  // What it holds exactly, or more, passes; so does a read that fails (the node judges then).
+  await refuseOfferShort(readOn(reader), OWN, TNY, 10n);
+  await refuseOfferShort(readOn(reader), OWN, { id: "0".repeat(64), symbol: "ROOT", decimals: 18 }, ROOT(5));
+  await refuseOfferShort(async () => { throw new ChainError("unavailable", "The network is unavailable."); }, OWN, TNY, 99n);
+});

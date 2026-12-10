@@ -12,6 +12,7 @@ import type { PqLink, TrustedChain } from "./shared/wallet-ops/pqSend";
 import { parseOfferSummary, ROOT_ASSET_ID, ROOT_REF, swapTakerRequest, type AssetRef, type OfferSummary } from "./assetOps";
 import { readAccountRecord, readAssetInfo } from "./chainReads";
 import { pqCommand, pqErrorText } from "./pqKeys";
+import { refuseOfferShort } from "./requestGuards";
 import { AssetSelect, Facts, Field, Loading, Memo, Note, RequestFlow, Section, Unavailable, useHeldAssets, useRelease, type DataProps } from "./requestKit";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
 import { walletPlatform } from "./walletPlatform";
@@ -91,6 +92,8 @@ function MakeOffer(props: DataProps) {
       if (BigInt(giveUnits) === 0n || BigInt(wantUnits) === 0n) throw new Error("Both amounts must be more than zero.");
       if (!/^\d+$/.test(expiry.trim()) || Number(expiry) < 1) throw new Error("Enter the block the offer stays open until.");
       if (props.height !== undefined && BigInt(expiry.trim()) <= props.height) throw new Error("That block has passed already. Enter a block in the future.");
+      // An offer of more than the account holds is refused here, before anything is drafted.
+      await refuseOfferShort(query => operations.read(query), wallet.address, give, BigInt(giveUnits));
       const record = await operations.read(reader => readAccountRecord(reader, wallet.address));
       const terms = { give: { asset: give.id, amount: giveUnits }, want: { asset: want.id, amount: wantUnits }, expiryHeight: Number(expiry), makerNonce: record.nonce.toString() };
       await dispose();

@@ -85,3 +85,21 @@ export function guarded(request: GuardedRequest, read: Read, address: string): D
     },
   };
 }
+
+/**
+ * The maker's side of an offer: an account that holds less of the asset it gives than the offer says is refused before the
+ * offer is drafted or signed, as the taker's side is by `guarded`. A read that fails refuses nothing; the taker's swap is
+ * judged by the node in any case.
+ */
+export async function refuseOfferShort(read: Read, address: string, asset: Spend['asset'], amount: bigint): Promise<void> {
+  let have: bigint;
+  try {
+    have = await read(async reader => {
+      if (asset.id === ROOT_ID) return (await reader.account(address)).balance;
+      return (await reader.assetBalances(address)).find(item => item.id === asset.id)?.balance ?? 0n;
+    });
+  } catch {
+    return;
+  }
+  if (have < amount) throw new PreSignRefusal(`This account holds ${amountText(have, asset)}, which is less than the ${amountText(amount, asset)} the offer gives.`);
+}
