@@ -81,12 +81,29 @@ pub fn create_private_file_new(path: &Path) -> io::Result<File> {
     win32::create_file_new(&name, &descriptor)
 }
 
+/// `ERROR_SHARING_VIOLATION`: somebody else, a virus scanner or an indexer that has just seen the
+/// closed file, still has it open without allowing a rename.
+const SHARING_VIOLATION: i32 = 32;
+
+/// How many times a move that met a sharing violation is tried again, and how long to wait between.
+const MOVE_TRIES: u32 = 20;
+const MOVE_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// Moves the file `from` to `to`, which must not exist: no file is replaced (error kind
 /// `AlreadyExists`). The move is written through to the disk before the call returns. The file keeps
-/// its list.
+/// its list. A sharing violation (see above) is tried again for about a second, nothing else is.
 pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
     let (from, to) = (wide(from)?, wide(to)?);
-    win32::move_without_replace(&from, &to)
+    let mut tries = 1;
+    loop {
+        match win32::move_without_replace(&from, &to) {
+            Err(error) if error.raw_os_error() == Some(SHARING_VIOLATION) && tries < MOVE_TRIES => {
+                tries += 1;
+                std::thread::sleep(MOVE_WAIT);
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Opens `path` for reading without following a link (a link or any reparse point at `path` is an
