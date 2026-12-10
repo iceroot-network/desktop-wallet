@@ -122,7 +122,7 @@ export function WalletAssets(props: WalletPageProps & { heading?: string }) {
   return <section className="panel"><div className="panel-head"><h2>{props.heading ?? "Assets"}</h2><WalletSelect {...props} /></div><div className="asset-row"><strong>{props.net.token.symbol}</strong><span>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</span></div>
     <ZeroBalanceNote net={props.net} wallet={wallet} hidden={props.hideBalances === true} />
     <AccountFacts wallet={wallet} hidden={props.hideBalances === true} />
-    <p className="settings-copy">Creating assets is not in this version.</p></section>;
+    <p className="settings-copy">Native assets are made and managed from a wallet that can sign.</p></section>;
 }
 
 /** What the current API reports about an account besides its balance: nonces and how it is authenticated. */
