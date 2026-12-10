@@ -38,7 +38,12 @@ use tauri::{
     App, WebviewWindow,
 };
 
+/// `tauri://localhost` everywhere but on Windows, where the webview serves the pages from
+/// `http://tauri.localhost` (the navigation rule in `src/lib.rs`; the same as in `native_flow.rs`).
+#[cfg(unix)]
 const PAGE_ORIGIN: &str = "tauri://localhost";
+#[cfg(not(unix))]
+const PAGE_ORIGIN: &str = "http://tauri.localhost";
 const PASSWORD: &str = "a long test password 2026";
 const PASSPHRASE: &str = "correct horse battery staple";
 const PROFILE_ID: &str = "profile-1";

@@ -237,7 +237,7 @@ const windowsPath = (path: string) => /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path);
  * The commands the operator runs, for the keys' files, in the words of docs/operating.md of Heartwood Core
  * v0.1.0-testnet.2. The node runs on Linux, so a file made on a Windows computer is copied to its Linux host first: with
  * the `scp` and `ssh` of Windows' own OpenSSH client (they work in PowerShell and in the command prompt), and the file's
- * mode is set on the host, as the node refuses a key file that others can read and a copy from Windows does not carry
+ * mode is set on the host, as the node refuses a key file that others can read and a copy from Windows is not sure to carry
  * the mode `0600` that the one from Linux or macOS keeps with `scp -p`.
  */
 export function nextSteps(saved: SavedKeyFiles, address: string, network: string): { readonly forger: readonly string[]; readonly relay: readonly string[] } {
