@@ -306,7 +306,7 @@ describe("resignation", () => {
   });
 
   test("a preview that does another resignation than the one asked for is refused unsigned", async () => {
-    const { session, log } = open({ operation: { resign: "permanent" } });
+    const { session, log } = open({ operation: { kind: "permanent" } });
     await session.prepareResignation("temporary");
     expect(session.view.stage).toBe("details");
     expect(session.view.error).toContain("another resignation");

@@ -430,7 +430,7 @@
     "package-lock.json": "40a811dfd1cbbc52f8e36cfe0b6b66ef9a58558f41c6cf38e4ea758dc231b924",
     "src-tauri/Cargo.lock": "d474301794b549a3bfe489912727496d22c92d7dfb50631aac68e71e2c87a663",
     "src-tauri/tests/native_flow.rs": "75a557fa1b15ab66f90c46f1ac29d9a92587ec740ff37cfc141ea868479c4bee",
-    "src-tauri/tests/validator_register.rs": "5049af0e0a0becddad0c5857019292a4bae7cc331d09f40be6cd5ad3d4876277"
+    "src-tauri/tests/validator_register.rs": "e6002dd8813ea5fd9806a10833dd38fc56e9918397dac7050582239d26cfc048"
   },
   "rust": {
     "appSources": [

@@ -564,7 +564,7 @@ fn a_resignation_and_its_revocation_are_previewed_and_signed_with_no_key_files()
         let shown = preview(&draft);
         assert_eq!(shown["kind"], "validator-resign");
         assert_eq!(shown["sender"], json!(address));
-        assert_eq!(shown["operation"], json!({ "resign": kind }));
+        assert_eq!(shown["operation"], json!({ "kind": kind }));
         assert_eq!(shown["fee"], "0", "a resignation's fee floor is 0");
         let signed = w.ok("id_draft_sign", json!({ "draft": draft["draft"] }));
         assert_eq!(signed["id"], shown["id"]);
