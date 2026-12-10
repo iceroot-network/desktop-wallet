@@ -70,22 +70,24 @@ export type RegistrationFacts = {
   /** Whether the account has an active vote. */
   readonly hasVote: boolean;
   readonly balance: bigint | null;
-  /** Whether this computer can write the key files (`keyFilesSupported`). */
-  readonly keyFilesSupported: boolean;
 };
 
 /**
- * Whether the wallet can write validator key files on this computer: on Linux and macOS only in this version, as the
- * plugin uses the node's Unix file code (it answers `Unsupported` elsewhere). Asked before anything is typed, from the
- * webview's own description of the system.
+ * Whether this computer is a Windows one, from the webview's own description of the system. The key files are written
+ * on Linux, macOS and Windows alike (the plugin answers `Unsupported` on any other platform, and that answer is shown
+ * as it is); this only chooses the words: where the folder is, and how the files are copied to the Linux hosts.
  */
-export function keyFilesSupported(agent: string = typeof navigator === "undefined" ? "" : navigator.userAgent): boolean {
-  return !/windows/i.test(agent);
+export function onWindows(agent: string = typeof navigator === "undefined" ? "" : navigator.userAgent): boolean {
+  return /windows/i.test(agent);
 }
 
-export function registrationBlocker(facts: RegistrationFacts): { readonly code: "watch-only" | "unsupported-platform" | "already-validator" | "active-vote" | "balance"; readonly text: string } | null {
+/** The folder the key files go to, in the words of this computer: the home folder, in the name Windows and Unix give it. */
+export function keyFolderText(windows: boolean): string {
+  return windows ? "%USERPROFILE%\\iceroot-validator-keys" : "~/iceroot-validator-keys";
+}
+
+export function registrationBlocker(facts: RegistrationFacts): { readonly code: "watch-only" | "already-validator" | "active-vote" | "balance"; readonly text: string } | null {
   if (!facts.canSign) return { code: "watch-only", text: "This wallet is tracked only: its key is not on this computer, so it cannot sign. Open a wallet with its recovery phrase to register a validator." };
-  if (!facts.keyFilesSupported) return { code: "unsupported-platform", text: "Registering a validator makes encrypted key files, which this version of the wallet can do on Linux and macOS only. Register from the wallet on one of those; this account's resignation and revocation work here." };
   if (facts.everValidator) return { code: "already-validator", text: "This account is already a validator, or was one. An account registers as a validator once." };
   if (facts.hasVote) return { code: "active-vote", text: "This account has an active vote. A vote must be withdrawn before the account can register as a validator." };
   if (facts.balance !== null && facts.balance < REGISTRATION_SURCHARGE) return { code: "balance", text: `Registering costs ${rootText(REGISTRATION_SURCHARGE)} ROOT plus the network fee, and this account holds ${rootText(facts.balance)} ROOT.` };
@@ -228,12 +230,33 @@ export function refusalSentence(code: string, operation: "register" | ResignKind
   return `${words ?? `The network refused the transaction (${code}).`} Nothing was sent.`;
 }
 
-/** The commands the operator runs, for the keys' files, in the words of docs/operating.md of Heartwood Core v0.1.0-testnet.2. */
+/** Whether `path` is a Windows path (a drive letter or a network share), as the plugin answers on Windows. */
+const windowsPath = (path: string) => /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path);
+
+/**
+ * The commands the operator runs, for the keys' files, in the words of docs/operating.md of Heartwood Core
+ * v0.1.0-testnet.2. The node runs on Linux, so a file made on a Windows computer is copied to its Linux host first: with
+ * the `scp` and `ssh` of Windows' own OpenSSH client (they work in PowerShell and in the command prompt), and the file's
+ * mode is set on the host, as the node refuses a key file that others can read and a copy from Windows does not carry
+ * the mode `0600` that the one from Linux or macOS keeps with `scp -p`.
+ */
 export function nextSteps(saved: SavedKeyFiles, address: string, network: string): { readonly forger: readonly string[]; readonly relay: readonly string[] } {
   const net = /^[a-z0-9-]{1,32}$/.test(network) ? network : "<network>";
   const consensus = baseName(saved.consensusFile);
   const node = baseName(saved.nodeFile);
   const directory = `~/.config/heartwood/${net}`;
+  if (windowsPath(saved.consensusFile) || windowsPath(saved.nodeFile)) {
+    const copy = (file: string, name: string, host: string, last: string) => [
+      `ssh <user>@${host} "mkdir -p -m 700 ${directory}"`,
+      `scp "${file}" <user>@${host}:.config/heartwood/${net}/${name}`,
+      `ssh <user>@${host} "chmod 600 ${directory}/${name}"`,
+      last,
+    ];
+    return {
+      forger: copy(saved.consensusFile, consensus, "<forger-host>", `heartwood config forger --network ${net} --address ${address} --consensus-keystore ${consensus}   # on the forger host`),
+      relay: copy(saved.nodeFile, node, "<relay-host>", `heartwood config node-key --network ${net} --keystore ${node}   # on the relay host`),
+    };
+  }
   return {
     forger: [
       `mkdir -p -m 700 ${directory}   # on the forger host`,

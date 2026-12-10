@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, expect, test, vi } from "vitest";
 import { ValidatorActions, type ValidatorActionsProps } from "./ValidatorActions";
 import { ValidatorSession } from "./validatorSession";
-import { CONSENSUS_ID, FILES, FUNDED_ADDRESS, NODE_ID, NODE_ID_KEY, ROOT, notSent, pin, validatorPlatform } from "./test/validatorPlatform";
+import { CONSENSUS_ID, FILES, FUNDED_ADDRESS, NODE_ID, NODE_ID_KEY, ROOT, WINDOWS_FILES, notSent, pin, validatorPlatform } from "./test/validatorPlatform";
 
 afterEach(cleanup);
 
@@ -42,14 +42,25 @@ async function startRegistration(name = "alder") {
 
 // ---- refusals before anything is made --------------------------------------------------------------------
 
-test("on Windows the register button is not offered, and the reason is given before anything is typed", async () => {
-  const agent = vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0 Safari/537.36 Edg/140.0");
+const WINDOWS_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0 Safari/537.36 Edg/140.0";
+
+test("on Windows the register button is offered like anywhere else, and the folder is named in Windows' words", async () => {
+  const agent = vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(WINDOWS_AGENT);
   try {
-    const { log } = screenFor();
-    expect((await registerButton()).disabled).toBe(true);
-    expect(screen.getByText(/Linux and macOS only/).getAttribute("data-refusal")).toBe("unsupported-platform");
-    expect(log).not.toContain("id_validator_keys_new");
+    screenFor();
+    expect((await registerButton()).disabled).toBe(false);
+    expect(screen.queryByText(/Linux and macOS/)).toBeNull();
+    expect(document.querySelector("[data-refusal]")).toBeNull();
+    fireEvent.click(await registerButton());
+    expect(screen.getByText("%USERPROFILE%\\iceroot-validator-keys")).toBeTruthy();
+    expect(screen.queryByText("~/iceroot-validator-keys")).toBeNull();
   } finally { agent.mockRestore(); }
+});
+
+test("on Linux and macOS the folder is named as ~/iceroot-validator-keys", async () => {
+  screenFor();
+  fireEvent.click(await registerButton());
+  expect(screen.getByText("~/iceroot-validator-keys")).toBeTruthy();
 });
 
 test("a tracked wallet cannot register and is told why", async () => {
@@ -139,6 +150,27 @@ test("confirming saves the files first, then signs, then sends, and shows where 
   expect(document.querySelector(".validator-next-steps")?.textContent).toContain("heartwood config forger --network testnet");
   expect(document.querySelector(".validator-next-steps")?.textContent).toContain("heartwood config node-key --network testnet --keystore alder-node.key");
   expect(document.querySelector(".validator-next-steps")?.textContent).not.toContain("<network>");
+});
+
+test("on Windows the files are saved, and the next steps copy each file to its Linux host with scp and set its mode there", async () => {
+  const agent = vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(WINDOWS_AGENT);
+  try {
+    const { log } = screenFor({ platform: { network: "testnet", overrides: {
+      id_validator_keys_new: () => ({ keys: 5, consensusKeyId: CONSENSUS_ID, nodeKeyId: NODE_ID_KEY, nodeId: NODE_ID, ...WINDOWS_FILES }),
+      id_validator_keys_save: () => ({ ...WINDOWS_FILES, consensusKeyId: CONSENSUS_ID, nodeKeyId: NODE_ID_KEY }),
+    } } });
+    await startRegistration();
+    fireEvent.click(await screen.findByRole("button", { name: "Save the key files, sign and send" }));
+    await screen.findByText(/Your key files/);
+    expect(log.indexOf("id_validator_keys_save")).toBeLessThan(log.indexOf("id_draft_sign"));
+    const steps = document.querySelector(".validator-next-steps")?.textContent ?? "";
+    expect(steps).toContain("The node runs on Linux");
+    expect(steps).toContain('scp "C:\\Users\\tymt\\iceroot-validator-keys\\alder-consensus.key" <user>@<forger-host>:.config/heartwood/testnet/alder-consensus.key');
+    expect(steps).toContain('scp "C:\\Users\\tymt\\iceroot-validator-keys\\alder-node.key" <user>@<relay-host>:.config/heartwood/testnet/alder-node.key');
+    expect(steps).toContain("chmod 600 ~/.config/heartwood/testnet/alder-node.key");
+    expect(steps).toContain("heartwood config forger --network testnet");
+    expect(steps).not.toContain("mode 0600");
+  } finally { agent.mockRestore(); }
 });
 
 test("files that cannot be saved or checked stop the registration, say so, and send nothing", async () => {
