@@ -203,9 +203,9 @@ test("the draft is made from base units the SDK parsed, in the order of the form
   mount();
   fireEvent.click(screen.getByRole("button", { name: "Multiple recipients" }));
   fireEvent.change(screen.getByLabelText("Recipient 1"), { target: { value: FIRST } });
-  fireEvent.change(screen.getByLabelText("Amount 1"), { target: { value: "0.000000000000000001" } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 1"), { target: { value: "0.000000000000000001" } });
   fireEvent.change(screen.getByLabelText("Recipient 2"), { target: { value: SECOND } });
-  fireEvent.change(screen.getByLabelText("Amount 2"), { target: { value: "340282366920938463463.374607431768211455" } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 2"), { target: { value: "340282366920938463463.374607431768211455" } });
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   const facts = within(await findReview());
   // One base unit and the largest amount the chain holds, each through the SDK's parser.
@@ -255,15 +255,15 @@ test("a bad address or amount names its row and nothing is asked of the node", a
   mount();
   fireEvent.click(screen.getByRole("button", { name: "Multiple recipients" }));
   fireEvent.change(screen.getByLabelText("Recipient 1"), { target: { value: FIRST } });
-  fireEvent.change(screen.getByLabelText("Amount 1"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 1"), { target: { value: "1" } });
   fireEvent.change(screen.getByLabelText("Recipient 2"), { target: { value: SECOND } });
-  fireEvent.change(screen.getByLabelText("Amount 2"), { target: { value: "1e3" } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 2"), { target: { value: "1e3" } });
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   expect((await screen.findByRole("alert")).textContent).toContain("amount of recipient 2");
-  fireEvent.change(screen.getByLabelText("Amount 2"), { target: { value: "0" } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 2"), { target: { value: "0" } });
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("recipient 2 must be more than zero"));
-  fireEvent.change(screen.getByLabelText("Amount 2"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 2"), { target: { value: "1" } });
   fireEvent.change(screen.getByLabelText("Recipient 2"), { target: { value: `${SECOND.slice(0, -1)}q` } });
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Recipient 2: This is not an address of the connected network"));
