@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import {
   ROOT_REF, assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, htlcClaimRequest, htlcLockRequest, htlcRefundRequest,
-  keyRotateRequest, metadataProblem, offerExpiryProblem, multisigRequest, parseOfferSummary, positiveUnits, secondKeyRequest, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest,
+  CLAIM_MAX, keyRotateRequest, metadataProblem, offerExpiryProblem, multisigRequest, parseOfferSummary, positiveUnits, secondKeyRequest, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest,
   type AssetRef,
 } from "./assetOps";
 import { ChainError, type HeartwoodReader } from "./shared/wallet-ops/heartwood";
@@ -134,6 +134,14 @@ test("time locks count their slots from the epoch and refuse a past or empty ent
   const { platform } = plugin({ kind: "time-lock-transfer", operation: { asset: GLD.id, entries: wire } }, { escrowIds: [LOCK] });
   const shown = await review(timeLockTransferRequest(platform, GLD, [{ recipient: FIRST, amount: "1", unlockSlot: 99 }], "", release, okAddress));
   expect(shown.title).toMatch(/Lock/);
+});
+
+test("a claim takes up to 256 locks and refuses 257 before anything is drafted", () => {
+  const { platform, asked } = plugin({});
+  const ids = (count: number) => Array.from({ length: count }, (_, index) => index.toString(16).padStart(64, "0"));
+  expect(() => timeLockClaimRequest(platform, GLD, ids(CLAIM_MAX), "")).not.toThrow();
+  expect(() => timeLockClaimRequest(platform, GLD, ids(CLAIM_MAX + 1), "")).toThrow(/at most 256 locks/);
+  expect(asked).toEqual([]);
 });
 
 test("claims name each lock once, by a 64 digit id", () => {

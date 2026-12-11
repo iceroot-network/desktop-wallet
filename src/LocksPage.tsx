@@ -4,7 +4,7 @@
 // to be copied, and is never saved or logged.
 
 import { useState } from "react";
-import { htlcClaimRequest, htlcLockRequest, htlcRefundRequest, ROOT_ASSET_ID, shownAsset, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
+import { CLAIM_MAX, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, ROOT_ASSET_ID, shownAsset, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
 import { unlockText } from "./activityDetail";
 import { readAccountLocks, readLock, slotAt, type AccountLock, type AssetRelease } from "./chainReads";
 import { pqCommand, pqErrorText } from "./pqKeys";
@@ -76,8 +76,9 @@ function LocksHome({ onView, ...props }: DataProps & { onView: (view: View) => v
         </div>
         <label className="operation-choice"><input type="checkbox" aria-label={`Claim ${lockLine(lock)} from lock ${lock.id.slice(0, 8)}`} checked={chosen.includes(lock.id)} onChange={event => setChosen(before => event.target.checked ? [...before, lock.id] : before.filter(id => id !== lock.id))} /><span>Claim</span></label>
       </li>)}</ul>}
-      {timeLocks.length > 0 && <button className="button button-primary" disabled={picked.length === 0 || !oneAsset} onClick={() => onView({ kind: "claim", locks: picked })}>Claim the chosen locks</button>}
+      {timeLocks.length > 0 && <button className="button button-primary" disabled={picked.length === 0 || !oneAsset || picked.length > CLAIM_MAX} onClick={() => onView({ kind: "claim", locks: picked })}>Claim the chosen locks</button>}
       {picked.length > 0 && !oneAsset && <Note>Claim the locks of one asset at a time.</Note>}
+      {picked.length > CLAIM_MAX && <Note>One claim takes at most {CLAIM_MAX} locks: you chose {picked.length}. Untick some and claim the rest in another step.</Note>}
     </Section>
     <Section title="Hash locks for you">
       {incoming.data && hashLocks.length === 0 && <p>No hash lock is waiting for you.</p>}

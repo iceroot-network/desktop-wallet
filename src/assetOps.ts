@@ -312,8 +312,12 @@ export function timeLockTransferRequest(platform: WalletPlatform, asset: AssetRe
   }, { spends: [{ asset, amount: sum }] });
 }
 
+/** The most locks one claim can name (the protocol's limit of 256 ids). */
+export const CLAIM_MAX = 256;
+
 export function timeLockClaimRequest(platform: WalletPlatform, asset: AssetRef, ids: readonly string[], memo: string): GuardedRequest {
   if (ids.length < 1) throw new Error('Choose at least one lock to claim.');
+  if (ids.length > CLAIM_MAX) throw new Error(`One claim takes at most ${CLAIM_MAX} locks. Choose fewer and claim the rest in another step.`);
   if (!ids.every(isId) || new Set(ids).size !== ids.length) throw new Error('A lock id is 64 digits, 0 to 9 and a to f, and is named once.');
   return build(platform, 'id_draft_time_lock_claim', { asset: asset.id, ids: JSON.stringify(ids) }, memo, 'time-lock-claim', (op) => {
     const shown = Array.isArray(op['ids']) ? op['ids'] as unknown[] : [];
