@@ -1,0 +1,414 @@
+// @vitest-environment jsdom
+import { createElement } from "react";
+import { afterEach, beforeAll, expect, test, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import axe from "axe-core";
+import type { Network, ValidatorInfo } from "./chainTypes";
+import { ValidatorDashboard } from "./ValidatorDashboard";
+import { ChainError } from "./shared/wallet-ops/heartwood";
+import recorded from "./test/validator-answers.json";
+import { recordedAddresses, recordedNetwork } from "./test/replay";
+import {
+  ReadQueue, readFinalizedHeight, readMissedSlots, readReliability, readRewardTiers, readRounds, readSeat, readSharing, readTerms, readValidatorRecord, readVoters,
+  type ValidatorReads,
+} from "./validatorReads";
+import { loadWalletData, type WalletData, type WalletView } from "./walletData";
+import type { WalletReference } from "./storage";
+
+let net: Network;
+let ref: WalletReference;
+let data: WalletData;
+let first: ValidatorInfo;
+beforeAll(async () => {
+  ({ net } = await recordedNetwork());
+  const [, address] = recordedAddresses();
+  ref = { id: "wallet", name: "Main", kind: "watch", address, createdAt: "2026-01-01" };
+  data = await loadWalletData(net, [ref]);
+  [first] = data.validators;
+});
+afterEach(cleanup);
+
+const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
+type Json = Record<string, unknown>;
+const TIP = Date.UTC(2026, 11, 11, 12);
+const REGISTERED = Date.UTC(2026, 11, 10, 6);
+let nextKey = 0;
+
+/** The wallet's account as a validator named like the recorded one, under the wallet's own address. */
+function asValidator(): WalletData {
+  const withName: WalletData = { ...data, wallets: data.wallets.map((view): WalletView => ({ ...view, info: { ...view.info, validatorName: first.name } })) };
+  return { ...withName, validators: data.validators.map(each => each.name === first.name ? { ...each, address: data.wallets[0]!.info.address } : each) };
+}
+
+/** Thirty blocks an indexer holds for the validator, newest first, a block every 424 seconds back from the tip. */
+const BLOCKS = Array.from({ length: 30 }, (_, index) => ({ height: 600 - index * 7, timeMs: TIP - index * 424_000 }));
+
+/** Reads that answer from the recordings, each replaceable. */
+function reads(overrides: Partial<ValidatorReads> = {}): ValidatorReads {
+  const stamp = { height: 600, timeMs: TIP };
+  const base: ValidatorReads = {
+    queue: new ReadQueue(async () => {}),
+    record: async () => readValidatorRecord(clone(recorded.seated.record) as Json),
+    seat: async () => readSeat(clone(recorded.seated.seat) as Json),
+    rewardTiers: async () => readRewardTiers(clone(recorded.configuration) as Json),
+    finalizedHeight: async () => readFinalizedHeight(clone(recorded.status) as Json),
+    blockTime: async height => (height === 1 ? REGISTERED : TIP - 60_000),
+    rewardBlocks: async (_address, query) => {
+      const inside = BLOCKS.filter(block => block.timeMs >= (query.minTimeMs ?? 0) && block.timeMs <= (query.maxTimeMs ?? Infinity));
+      return {
+        blocks: inside.slice(query.offset, query.offset + query.limit).map(block => ({ height: block.height, timeMs: block.timeMs, round: 3, reward: 1_800_000_000_000_000_000n, fees: 5_000_000_000_000_000n, received: 1_625_000_000_000_000_000n })),
+        total: inside.length, stamp,
+      };
+    },
+    reliability: async () => readReliability(clone(recorded.seated.reliability) as Json),
+    missedSlots: async () => readMissedSlots(clone(recorded.seated.missed) as Json),
+    rounds: async () => readRounds(clone(recorded.seated.rounds) as Json),
+    voters: async () => readVoters(clone(recorded.seated.voters) as Json),
+    terms: async () => readTerms(clone(recorded.seated.terms) as Json),
+    sharing: async () => readSharing(clone(recorded.seated.sharing) as Json),
+  };
+  return { ...base, ...overrides };
+}
+
+function show(given: ValidatorReads | null, options: { data?: WalletData; hideBalances?: boolean; selected?: WalletReference | null; onProfile?: () => void } = {}) {
+  const view = options.data ?? asValidator();
+  const selected = options.selected === undefined ? ref : options.selected;
+  return render(createElement(ValidatorDashboard, { net, data: view, selectedWalletId: selected?.id ?? "", onSelectWallet: () => {}, hideBalances: options.hideBalances === true, selected, reads: given, cacheKey: `test:${nextKey += 1}`, onProfile: options.onProfile ?? (() => {}) }));
+}
+const open = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+const facts = () => Object.fromEntries([...document.querySelectorAll("dl.flow-facts > div")].map(row => [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent]));
+
+test("the page reads, then shows the validator's status, seat, rank, votes and the block it was read at", async () => {
+  show(reads());
+  expect(screen.getByRole("status").textContent).toBe("Reading the validator…");
+  await screen.findByRole("heading", { name: "Overview" });
+  await waitFor(() => expect(facts()["Seat"]).toBe("Holds a seat"));
+  expect(facts()).toMatchObject({ Status: "active", Rank: "1 among the seated validators", "Registered at height": "1", Software: "0.1.0" });
+  expect(facts()["Name"]).toBe(recorded.seated.record.validator.name);
+  expect(document.body.textContent).toMatch(/Read at block \d+ · 2026-12-11/);
+  // The production rate is read only in its own section.
+  expect(facts()["Production, last 30 days"]).toBe("Open Production to read it");
+  expect(document.querySelector('nav[aria-label="Validator sections"] button[aria-pressed="true"]')?.textContent).toBe("Overview");
+});
+
+test("a failed read says so with Retry, which reads again", async () => {
+  const record = vi.fn()
+    .mockRejectedValueOnce(new ChainError("unavailable", "The network is unavailable. Try again in a moment."))
+    .mockImplementation(async () => readValidatorRecord(clone(recorded.seated.record) as Json));
+  show(reads({ record }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("The network is unavailable");
+  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+  await screen.findByRole("heading", { name: "Overview" });
+  expect(record).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("an indexer that has not seen the validator is told plainly, with no Retry", async () => {
+  show(reads({ rewardBlocks: async () => { throw new ChainError("refused", "The node refused the request.", { status: 404, nodeCode: "validator_not_found" }); } }));
+  await screen.findByRole("heading", { name: "Overview" });
+  open("Rewards");
+  const note = await screen.findAllByText("The indexer has not seen this validator yet.");
+  expect(note.length).toBeGreaterThan(0);
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+});
+
+test("a busy indexer is named as busy", async () => {
+  const busy = new ChainError("refused", "The network is unavailable. Try again in a moment.", { status: 503, nodeCode: "unavailable" });
+  show(reads({ reliability: async () => { throw busy; } }));
+  await screen.findByRole("heading", { name: "Overview" });
+  open("Production");
+  const alert = await screen.findByText("The indexer is busy. Try again in a moment.");
+  expect(alert.closest("[role=alert]")).not.toBeNull();
+});
+
+test("a wallet whose account is no validator is told so, with a way to the Profile", () => {
+  const onProfile = vi.fn();
+  show(reads(), { data, onProfile });
+  expect(screen.getByText(/This wallet's account is not a validator\./)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Open Profile" }));
+  expect(onProfile).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("navigation", { name: "Validator sections" })).toBeNull();
+});
+
+test("no wallet, and a network that is no node's, are told", () => {
+  show(reads(), { selected: null });
+  expect(screen.getByText(/No wallet yet/)).toBeTruthy();
+  cleanup();
+  show(null);
+  expect(screen.getByText("Connect to the confirmed network to read this validator.")).toBeTruthy();
+});
+
+test("a resigned validator keeps the page with a banner that a seat is kept until it is replaced", async () => {
+  const resigned = clone(recorded.resigned.record) as Json;
+  ((resigned["validator"] as Json)["address"]) = data.wallets[0]!.info.address;
+  show(reads({ record: async () => readValidatorRecord(resigned), seat: async () => null }));
+  const banner = await screen.findByRole("note");
+  expect(banner.textContent).toContain("resigned for now");
+  expect(banner.textContent).toContain("keeps forging until another validator replaces it");
+  expect(banner.textContent).toContain("Revoke the resignation on the Profile page");
+  await waitFor(() => expect(facts()["Seat"]).toBe("Holds no seat"));
+  expect(facts()["Rank"]).toBe("No rank yet");
+  const permanent = clone(resigned) as Json;
+  (permanent["validator"] as Json)["status"] = "resigned_permanent";
+  cleanup();
+  show(reads({ record: async () => readValidatorRecord(permanent), seat: async () => null }));
+  expect((await screen.findByRole("note")).textContent).toContain("resigned for good");
+});
+
+test("a jailed validator is worded as the seat answer states it", async () => {
+  const jailed = { enforced: true, seated: false, seated_rank: null, eligible: false, jailed: { until_round: 40, withheld_until_round: 44, evidence_height: 9 }, pending_change: { election_height: 5, role: "leaving" } };
+  show(reads({ seat: async () => readSeat(jailed) }));
+  await waitFor(() => expect(facts()["Seat"]).toBe("Holds no seat. Jailed until round 40 (rewards withheld until round 44). Leaving the seat set"));
+});
+
+test("privacy mode hides every amount and the address and keeps heights, times and counts", async () => {
+  show(reads(), { hideBalances: true });
+  await waitFor(() => expect(facts()["Seat"]).toBe("Holds a seat"));
+  expect(facts()["Address"]).toBe("••••••••••••");
+  expect(facts()["Vote weight"]).toBe("••••");
+  expect(facts()["Voters"]).toBe("••••");
+  open("Rewards");
+  const table = await screen.findByRole("table", { name: /Blocks forged/ });
+  const row = within(table).getAllByRole("row")[1]!;
+  expect(within(row).getAllByRole("cell").map(cell => cell.textContent).slice(1)).toEqual(["3", "••••", "••••", "••••"]);
+  expect(within(row).getByRole("rowheader").textContent).toBe("600");
+  await screen.findByText(/^Counted \d+ UTC days/);
+  for (const total of document.querySelectorAll(".validator-totals dd")) expect(total.textContent).toBe("••••");
+  expect(document.body.textContent).not.toMatch(/1\.62/);
+});
+
+test("rewards: each block with its reward, fees and what was received, and the sums of the days, exact", async () => {
+  show(reads());
+  open("Rewards");
+  const table = await screen.findByRole("table", { name: /Blocks forged by this validator/ });
+  const rows = within(table).getAllByRole("row");
+  expect(rows).toHaveLength(26);
+  expect(within(rows[1]!).getAllByRole("cell").map(cell => cell.textContent)).toEqual(["2026-12-11 12:00:00 UTC", "3", "1.8 ROOT", "0.005 ROOT", "1.625 ROOT"]);
+  expect(screen.getAllByRole("columnheader").map(cell => cell.textContent)).toEqual(["Block", "Time", "Round", "Block reward", "Fees", "Received"]);
+  // Thirty blocks of 1.625 ROOT: 48.75 ROOT, all in today's UTC day (12:00 back 3.5 hours).
+  await screen.findByText(/^Counted 2 UTC days/);
+  const totals = Object.fromEntries([...document.querySelectorAll(".validator-totals > div")].map(box => [box.querySelector("dt")?.textContent, box.querySelector("dd")?.textContent]));
+  expect(totals).toEqual({ "Today (UTC)": "48.75 ROOT", "Last 7 days": "48.75 ROOT", "Last 30 days": "48.75 ROOT", "Since registration": "48.75 ROOT" });
+  expect(document.body.textContent).toContain("Received is what reached this account after donations. A jailed validator's block reward is withheld; only fees are paid.");
+  expect(screen.getByText(/^Counted from 2026-12-10 to block 600\./)).toBeTruthy();
+});
+
+test("rewards: paging goes to the next 25 blocks and the focus returns to the heading", async () => {
+  const rewardBlocks = vi.fn(reads().rewardBlocks);
+  show(reads({ rewardBlocks }));
+  open("Rewards");
+  await screen.findByRole("table", { name: /Blocks forged/ });
+  expect(screen.getByText("Page 1 of 2")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Newer" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Older" }));
+  await screen.findByText("Page 2 of 2");
+  await waitFor(() => expect(within(screen.getByRole("table", { name: /Blocks forged/ })).getAllByRole("row")).toHaveLength(6));
+  expect(rewardBlocks).toHaveBeenCalledWith(expect.anything(), { offset: 25, limit: 25 });
+  expect(document.activeElement?.textContent).toBe("Rewards");
+  expect((screen.getByRole("button", { name: "Older" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("rewards: a network that pays no block reward yet says an empty list is normal", async () => {
+  show(reads({ rewardTiers: async () => [0n, 0n], rewardBlocks: async () => ({ blocks: [], total: 0, stamp: { height: 600, timeMs: TIP } }) }));
+  open("Rewards");
+  expect((await screen.findByRole("note")).textContent).toContain("Block rewards are not active yet on this network");
+  await screen.findByText("No blocks yet. A validator forges blocks once it holds a seat.");
+  await waitFor(() => expect(document.querySelector(".validator-totals dd")?.textContent).toBe("0 ROOT"));
+});
+
+test("rewards: a failure while counting is shown with Retry, and the totals say so far while days are missing", async () => {
+  let failures = 1;
+  const rewardBlocks = vi.fn(async (...args: Parameters<ValidatorReads["rewardBlocks"]>) => {
+    const [, query] = args;
+    if (query.limit === 1 && failures > 0) { failures -= 1; throw new ChainError("unavailable", "The network is unavailable. Try again in a moment."); }
+    return reads().rewardBlocks(...args);
+  });
+  show(reads({ rewardBlocks }));
+  open("Rewards");
+  const alert = await screen.findByText(/The totals could not be counted|The network is unavailable/);
+  fireEvent.click(within(alert.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Retry" }));
+  await screen.findByText(/^Counted 2 UTC days/);
+});
+
+test("rewards: since registration counts further back on request, 60 days at a time", async () => {
+  const long = { ...reads(), blockTime: async (height: number) => (height === 1 ? TIP - 100 * 86_400_000 : TIP - 60_000) } as ValidatorReads;
+  show(long);
+  open("Rewards");
+  await screen.findByText(/^Counted 30 UTC days/);
+  const since = () => [...document.querySelectorAll(".validator-totals > div")].find(box => box.querySelector("dt")?.textContent === "Since registration")?.querySelector("dd")?.textContent;
+  expect(since()).toBe("48.75 ROOT so far");
+  fireEvent.click(screen.getByRole("button", { name: "Count more" }));
+  await screen.findByText(/^Counted 90 UTC days/);
+  expect(since()).toBe("48.75 ROOT so far");
+  fireEvent.click(screen.getByRole("button", { name: "Count more" }));
+  await screen.findByText(/^Counted 101 UTC days/);
+  await waitFor(() => expect(since()).toBe("48.75 ROOT"));
+  expect(screen.queryByRole("button", { name: "Count more" })).toBeNull();
+});
+
+test("production: forged and missed slots per window with the reason when there is no figure, and the missed slots", async () => {
+  const missed = { block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP, total_count: 1, missed_slots: [{ slot: 7, time_ms: TIP - 5000, time_seconds: 56, validator: { name: "x", address: "tice1x" }, next_block_identifier: { index: 599, hash: "c".repeat(64) } }] };
+  const full = { block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP, as_of_seconds: 5, windows: [
+    { days: 30, produced: 6000, missed: 3, seated_seconds: 1_905_000, ppm: 999_500 }, { days: 90, produced: 6000, missed: 3, seated_seconds: 1_905_000, ppm: 999_500 }, { days: 365, produced: 10, missed: 0, seated_seconds: 100, reason: "insufficient_history" }] };
+  show(reads({ reliability: async () => readReliability(full), missedSlots: async () => readMissedSlots(missed) }));
+  open("Production");
+  const table = await screen.findByRole("table", { name: "Blocks forged and slots missed" });
+  const rows = within(table).getAllByRole("row").slice(1).map(row => [...row.querySelectorAll("th, td")].map(cell => cell.textContent));
+  expect(rows[0]).toEqual(["30 days", "6000", "3", "22 days 1 hour", "99.95% of assigned slots forged"]);
+  expect(rows[2]).toEqual(["365 days", "10", "0", "less than an hour", "Shown after 7 days on a seat."]);
+  const slots = await screen.findByRole("table", { name: "Missed slots, newest first" });
+  expect(within(slots).getAllByRole("row")[1]!.textContent).toContain("7");
+  // The Overview now shows the 30-day figure.
+  open("Overview");
+  await waitFor(() => expect(facts()["Production, last 30 days"]).toBe("99.95% of assigned slots forged"));
+});
+
+test("production: no missed slot is said in words", async () => {
+  show(reads());
+  open("Production");
+  await screen.findByText("No missed slots.");
+});
+
+test("rank over the rounds: a chart with a text alternative and a table with every round", async () => {
+  const rounds = { block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP, total_count: 3, rounds: [
+    { round: 12, snapshot_time_ms: TIP, rank: 3, seated: true, vote_weight: "5000000000000000000", voters: 2 },
+    { round: 11, snapshot_time_ms: TIP - 424_000, rank: 1, seated: true, vote_weight: "0", voters: 0 },
+    { round: 10, snapshot_time_ms: TIP - 848_000, rank: 60, seated: false, vote_weight: "0", voters: 0 }] };
+  show(reads({ rounds: async () => readRounds(rounds) }));
+  open("Rank and seat");
+  const chart = await screen.findByRole("img", { name: /Rank over 3 rounds, round 10 to round 12: from rank 60 to rank 3\. Rank 1 is at the top\./ });
+  expect(chart.querySelectorAll("circle")).toHaveLength(3);
+  const table = screen.getByRole("table", { name: /Rank and seat in each round/ });
+  const rows = within(table).getAllByRole("row").slice(1).map(row => [...row.querySelectorAll("th, td")].map(cell => cell.textContent));
+  expect(rows[0]).toEqual(["12", "2026-12-11 12:00:00 UTC", "3", "Yes", "5 ROOT", "2"]);
+  expect(rows[2]![3]).toBe("No");
+  // Filled dots are the seated rounds.
+  expect([...chart.querySelectorAll("circle")].map(circle => circle.getAttribute("fill"))).toEqual(["none", "currentColor", "currentColor"]);
+});
+
+test("rank over the rounds: earlier rounds are read on request and added below", async () => {
+  const page = (rounds: number[], total: number) => readRounds({ block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP, total_count: total, rounds: rounds.map(round => ({ round, snapshot_time_ms: TIP - round * 1000, rank: 1, seated: true, vote_weight: "0", voters: 0 })) });
+  const rounds = vi.fn(async (_address: string, offset: number) => offset === 0 ? page([60, 59], 4) : page([58, 57], 4));
+  show(reads({ rounds }));
+  open("Rank and seat");
+  await screen.findByRole("table", { name: /Rank and seat in each round/ });
+  fireEvent.click(screen.getByRole("button", { name: "Show earlier rounds" }));
+  await waitFor(() => expect(within(screen.getByRole("table", { name: /Rank and seat/ })).getAllByRole("row")).toHaveLength(5));
+  expect(rounds).toHaveBeenLastCalledWith(expect.anything(), 2, 50);
+  expect(screen.queryByRole("button", { name: "Show earlier rounds" })).toBeNull();
+});
+
+test("voters: the count, the weights and a voter that does not count, in words", async () => {
+  const voters = { block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP, total_count: 2, voters: [
+    { address: "tice1voterone0000000000000000000000000000000000000000000000000", balance: "1", basis_points: 235, weight: "47937182203125000000", counts: true },
+    { address: "tice1votertwo0000000000000000000000000000000000000000000000000", balance: "9", basis_points: 500, weight: "0", counts: false }] };
+  show(reads({ voters: async () => readVoters(voters) }));
+  open("Voters");
+  await screen.findByText("2 accounts vote for this validator.");
+  const table = screen.getByRole("table", { name: "Voters, heaviest first" });
+  const rows = within(table).getAllByRole("row").slice(1).map(row => [...row.querySelectorAll("th, td")].map(cell => cell.textContent));
+  expect(rows[0]).toEqual(["tice1voterone0000000000000000000000000000000000000000000000000", "47.937182203125 ROOT", "2.35%", "Yes"]);
+  expect(rows[1]![3]).toBe("No: this account's balance is above the weight limit");
+  cleanup();
+  show(reads({ voters: async () => readVoters(voters) }), { hideBalances: true });
+  open("Voters");
+  await screen.findByText("2 accounts vote for this validator.");
+  expect(document.body.textContent).not.toContain("47.937");
+  expect(document.body.textContent).not.toContain("2.35%");
+});
+
+test("voters: none yet is said in words", async () => {
+  show(reads({ voters: async () => readVoters({ block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP, total_count: 0, voters: [] }) }));
+  open("Voters");
+  await screen.findByText("No account votes for this validator yet.");
+});
+
+test("sharing: no terms declared points to the Profile, and says nothing is measured", async () => {
+  const onProfile = vi.fn();
+  show(reads(), { onProfile });
+  open("Sharing");
+  await screen.findByText(/No sharing terms declared\./);
+  fireEvent.click(screen.getByRole("button", { name: "Open Profile to declare the reward share" }));
+  expect(onProfile).toHaveBeenCalledOnce();
+  await screen.findByText("Nothing measured yet. An interval is measured once it has ended.");
+});
+
+test("sharing: a declared term that is not in force yet is listed as declared", async () => {
+  show(reads({ terms: async () => readTerms(clone(recorded.standby.terms) as Json) }));
+  open("Sharing");
+  await screen.findByText("The declared terms are not in force yet.");
+  const table = screen.getByRole("table", { name: "Declared terms, oldest first" });
+  expect(within(table).getAllByRole("row")).toHaveLength(2);
+  expect(screen.queryByText(/No sharing terms declared/)).toBeNull();
+});
+
+test("sharing: terms in force, intervals, and a shortfall in words with an icon, never by colour alone", async () => {
+  const term = { block_identifier: { index: 12500, hash: "6".repeat(64) }, timestamp: 1, transaction_identifier: { hash: "7".repeat(64) }, share_basis_points: 2000, interval_days: 1, payout_address: "tice1yqsjygeyy5nzw2pf9g4jctfw9ucrzv3nxs6nvdec8yark0pa8clsftulu6", effective_from_ms: 1_767_484_800_000, effective_from_seconds: 259_200 };
+  const sharing = { block_identifier: { index: 600, hash: "1".repeat(64) }, timestamp: TIP, total_count: 2, intervals: [
+    { start_seconds: 1, end_seconds: 2, start_ms: Date.UTC(2026, 11, 9), end_ms: Date.UTC(2026, 11, 10), state: "closed", terms: { share_basis_points: 2000, interval_days: 1, payout_address: term.payout_address },
+      pool: "5320000000000000000", owed: "1064000000000000000", expected: "1064000000000000000", credited: "339400000000000000", shortfall: "724600000000000000", paid_total: "0", ratio_ppm: 318_984, shows_shortfall: true, snapshots: 4 },
+    { start_seconds: 1, end_seconds: 2, start_ms: Date.UTC(2026, 11, 10), end_ms: Date.UTC(2026, 11, 11), state: "settling", terms: { share_basis_points: 2000, interval_days: 1, payout_address: term.payout_address },
+      pool: "100", owed: "20", expected: "20", credited: "0", shortfall: "20", paid_total: "0", ratio_ppm: 0, snapshots: 1 }],
+    summary: { closed_intervals: 1, intervals_with_shortfall: 1, expected: "1064000000000000000", credited: "339400000000000000", shortfall: "724600000000000000", ratio_ppm: 318_984 } };
+  show(reads({ terms: async () => readTerms({ block_identifier: { index: 600, hash: "1".repeat(64) }, timestamp: TIP, in_force: term, terms: [term], total_count: 1 }), sharing: async () => readSharing(sharing) }));
+  open("Sharing");
+  await screen.findByText("20% shared with voters");
+  expect(facts()).toMatchObject({ "Payout interval": "Daily", "Declared at height": "12500" });
+  await screen.findByText(/Measured payout ratio, last 30 days:/);
+  expect(document.body.textContent).toContain("31.89%");
+  expect(document.body.textContent).toContain("1 of 1 closed intervals show a shortfall.");
+  const table = screen.getByRole("table", { name: "Sharing intervals, newest first" });
+  const rows = within(table).getAllByRole("row").slice(1).map(row => [...row.querySelectorAll("th, td")].map(cell => cell.textContent));
+  expect(rows[0]).toEqual(["2026-12-09 to 2026-12-09", "Closed", "5.32 ROOT", "1.064 ROOT", "1.064 ROOT", "0.3394 ROOT", "0.7246 ROOT", "31.89%"]);
+  expect(rows[1]![1]).toBe("Settling");
+  const flag = document.querySelector(".validator-flags li")!;
+  expect(flag.textContent).toContain("Voters were paid 0.7246 ROOT less than the declared share");
+  expect(flag.querySelector("svg")).not.toBeNull();
+  expect(document.querySelectorAll(".validator-flags li")).toHaveLength(1);
+  expect(document.body.textContent).toContain("does not rank or judge");
+});
+
+test("the section buttons are toggles and only the section shown reads", async () => {
+  const reliability = vi.fn(reads().reliability);
+  const sharing = vi.fn(reads().sharing);
+  show(reads({ reliability, sharing }));
+  await screen.findByRole("heading", { name: "Overview" });
+  expect(reliability).not.toHaveBeenCalled();
+  expect(sharing).not.toHaveBeenCalled();
+  const buttons = within(screen.getByRole("navigation", { name: "Validator sections" })).getAllByRole("button");
+  expect(buttons.map(button => button.textContent)).toEqual(["Overview", "Rewards", "Production", "Rank and seat", "Voters", "Sharing"]);
+  open("Sharing");
+  await screen.findByRole("heading", { name: "Sharing" });
+  expect(sharing).toHaveBeenCalledTimes(1);
+  expect(reliability).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Sharing" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("button", { name: "Overview" }).getAttribute("aria-pressed")).toBe("false");
+});
+
+/** The accessibility violations axe finds on the page now (colour contrast is held by designContrast.test.ts; jsdom has no layout). */
+async function violations(): Promise<string[]> {
+  const result = await axe.run(document.body, { rules: { "color-contrast": { enabled: false }, region: { enabled: false } } });
+  return result.violations.map(item => `${item.id} (${item.impact}): ${item.nodes.map(node => node.target.join(" ")).join("; ")}`);
+}
+
+test("every section has no accessibility violations, with data, empty, failed and in privacy mode", async () => {
+  const sections: [string, RegExp][] = [["Rewards", /Blocks forged/], ["Production", /Blocks forged and slots missed/], ["Rank and seat", /Rank and seat in each round/], ["Voters", /Voters, heaviest first/], ["Sharing", /Declared terms|No sharing terms/]];
+  for (const hide of [false, true]) {
+    show(reads({ terms: async () => readTerms(clone(recorded.standby.terms) as Json) }), { hideBalances: hide });
+    await screen.findByRole("heading", { name: "Overview" });
+    await waitFor(() => expect(facts()["Seat"]).toBe("Holds a seat"));
+    expect(await violations()).toEqual([]);
+    for (const [name, wanted] of sections) {
+      open(name);
+      await screen.findByRole("heading", { name: name === "Rank and seat" ? "Rank and seat over rounds" : name, level: 3 });
+      await waitFor(() => expect(document.body.textContent).toMatch(wanted));
+      await waitFor(() => expect(document.querySelector(".validator-body [role=status]")).toBeNull());
+      expect(await violations(), name).toEqual([]);
+    }
+    cleanup();
+  }
+  show(reads({ record: async () => { throw new ChainError("unavailable", "The network is unavailable. Try again in a moment."); } }));
+  await screen.findByRole("alert");
+  expect(await violations()).toEqual([]);
+});
