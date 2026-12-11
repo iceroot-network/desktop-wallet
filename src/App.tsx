@@ -60,7 +60,7 @@ import { NetworkFlow } from "./NetworkFlow";
 import { networkNoun, notLiveNote } from "./networkText";
 import { APP_VERSION } from "./appVersion";
 import { canOpenPages } from "./openPage";
-import { checkForUpdate, openDownloadsPage, type UpdateStatus } from "./updateCheck";
+import { checkForUpdate, openDownloadsReporting, type UpdateStatus } from "./updateCheck";
 import { ConnectionNotes } from "./NetworkPicker";
 import { heartwoodOf } from "./heartwoodNetwork";
 import type { PickedNetwork } from "./networks";
@@ -264,6 +264,7 @@ export default function App() {
   const [navHint, setNavHint] = useState<{ label: string; top: number; left: number } | null>(null);
   const [creationNotice, setCreationNotice] = useState("");
   const [updateAvailable, setUpdateAvailable] = useState<string | null>(null);
+  const [downloadsFailure, setDownloadsFailure] = useState("");
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const navHintTarget = useRef<HTMLElement | null>(null);
   const latestUnlocked = useRef<UnlockedProfileData | null>(unlocked);
@@ -1079,7 +1080,7 @@ export default function App() {
       </header>
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
       <main className="content" data-page={page}><div key={page} className="page-frame">
-        {updateAvailable && !updateDismissed && <div className="update-banner" role="status"><span><strong>IceRoot Wallet v{updateAvailable} is available.</strong></span><div className="update-banner-actions"><button type="button" className="button button-primary" onClick={() => { void openDownloadsPage(); }}>Download update ↗</button><button type="button" className="button button-ghost" onClick={() => setUpdateDismissed(true)}>Dismiss</button></div></div>}
+        {updateAvailable && !updateDismissed && <div className="update-banner" role="status"><span><strong>IceRoot Wallet v{updateAvailable} is available.</strong></span><div className="update-banner-actions"><button type="button" className="button button-primary" onClick={() => { setDownloadsFailure(""); void openDownloadsReporting(setDownloadsFailure); }}>Download update ↗</button><button type="button" className="button button-ghost" onClick={() => setUpdateDismissed(true)}>Dismiss</button></div>{downloadsFailure && <p className="update-banner-failure" role="alert">{downloadsFailure}</p>}</div>}
         {!hidePageHeading && <div className="page-heading"><div><h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1><p>{page === "burn" ? `Permanently remove ${ticker} from your wallet.` : titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile.network} name={chainName} onChoose={() => setAction({ kind: "network" })} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}{page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}</div>}
         <ConnectionNotes setting={activeProfile.network} name={chainName ?? undefined} />
         <VoteWarningBanner warnings={shownWarnings} />
@@ -1451,6 +1452,7 @@ function Settings({
 }) {
   const [profileDraft, setProfileDraft] = useState(state.profileName ?? "");
   const [updateCheck, setUpdateCheck] = useState<"idle" | "checking" | UpdateStatus>("idle");
+  const [downloadsFailure, setDownloadsFailure] = useState("");
   const offered = usePhraseOffer(profileId, state.profiles);
   const lockId = useId();
   const localDataHeading = useRef<HTMLHeadingElement>(null);
@@ -1486,7 +1488,7 @@ function Settings({
       </div>
       <div className="settings-guide"><strong>Connection states</strong><p className="settings-copy">What each connection status in the top bar means.</p><ConnectionStatesGuide /></div></section>
     <section className="panel settings-panel"><div className="panel-head"><h2 ref={localDataHeading} tabIndex={-1}>Local data</h2></div><p className="settings-copy">Profile metadata and wallet recovery phrases are encrypted on this device under your profile password. Exporting metadata requires your profile password and saves an unencrypted JSON copy of this profile’s wallet references and contacts (no keystores or recovery phrases).</p><div className="data-actions"><button className="button button-secondary" onClick={onExport}><Download size={16} /> Export metadata</button><button className="button button-secondary" onClick={onClearSettings}><RotateCcw size={16} /> Clear settings</button><button className="button button-ghost danger-text" disabled={!state.profiles.length} onClick={onDeleteAll}><Trash2 size={16} /> Delete all wallets</button><button className="button button-ghost danger-text" onClick={onReset}><Trash2 size={16} /> Clear all data</button></div></section>
-    <section className="panel settings-panel" aria-labelledby="settings-about"><div className="panel-head"><h2 id="settings-about">About</h2></div><div className="setting-row"><strong>IceRoot Wallet</strong><span className="settings-version">Version {APP_VERSION}</span></div><div className="data-actions"><button type="button" className="button button-secondary" disabled={updateCheck === "checking"} onClick={() => { void runUpdateCheck(); }}>{updateCheck === "checking" ? "Checking…" : "Check for updates"}</button>{canOpenPages() && <button type="button" className="button button-ghost" onClick={() => { void openDownloadsPage(); }}>Downloads ↗</button>}</div>{updateCheck !== "idle" && updateCheck !== "checking" && <p className="settings-copy" role="status">{updateCheck.state === "current" ? `You're up to date (v${APP_VERSION}).` : updateCheck.state === "available" ? <>Update available: v{updateCheck.version}. <button type="button" className="text-link" onClick={() => { void openDownloadsPage(); }}>Download update ↗</button></> : "Could not check for updates right now."}</p>}</section>
+    <section className="panel settings-panel" aria-labelledby="settings-about"><div className="panel-head"><h2 id="settings-about">About</h2></div><div className="setting-row"><strong>IceRoot Wallet</strong><span className="settings-version">Version {APP_VERSION}</span></div><div className="data-actions"><button type="button" className="button button-secondary" disabled={updateCheck === "checking"} onClick={() => { void runUpdateCheck(); }}>{updateCheck === "checking" ? "Checking…" : "Check for updates"}</button>{canOpenPages() && <button type="button" className="button button-ghost" onClick={() => { setDownloadsFailure(""); void openDownloadsReporting(setDownloadsFailure); }}>Downloads ↗</button>}</div>{downloadsFailure && <p className="settings-copy" role="alert">{downloadsFailure}</p>}{updateCheck !== "idle" && updateCheck !== "checking" && <p className="settings-copy" role="status">{updateCheck.state === "current" ? `You're up to date (v${APP_VERSION}).` : updateCheck.state === "available" ? <>Update available: v{updateCheck.version}. <button type="button" className="text-link" onClick={() => { setDownloadsFailure(""); void openDownloadsReporting(setDownloadsFailure); }}>Download update ↗</button></> : "Could not check for updates right now."}</p>}</section>
     <SettingsWallets {...wallets} wallets={state.profiles} offered={offered} />
   </div>;
 }

@@ -41,3 +41,14 @@ export async function checkForUpdate(current: string = APP_VERSION): Promise<Upd
 export function openDownloadsPage(): Promise<OpenResult> {
   return openPublicPage("downloads");
 }
+
+/** The official downloads address, shown when the system browser cannot be opened so it can be copied. */
+export const DOWNLOADS_URL = "https://iceroot.com/downloads";
+/** What the holder is told when the downloads page could not be opened. */
+export const DOWNLOADS_NOT_OPENED = `Your browser could not be opened. Download the wallet at ${DOWNLOADS_URL}.`;
+
+/** Opens the downloads page, and tells `report` (with the address to copy) when the system browser could not be opened. */
+export async function openDownloadsReporting(report: (message: string) => void): Promise<void> {
+  const result = await openDownloadsPage();
+  if (!result.opened) report(DOWNLOADS_NOT_OPENED);
+}
