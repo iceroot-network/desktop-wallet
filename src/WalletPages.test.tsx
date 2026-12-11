@@ -282,3 +282,33 @@ test("selecting another account clears the rows of the previous one at once and 
   release();
   await vi.waitFor(() => expect(screen.queryByRole("status")).toBeNull());
 });
+
+test("the portfolio scope menu hands the focus back to its button on Escape and on a choice, but not on a press elsewhere", async () => {
+  const [first, second] = recordedAddresses();
+  const { net } = await recordedNetwork();
+  const refs: WalletReference[] = [
+    { id: "held", name: "Main", kind: "phrase", address: first, index: 0, createdAt: "2026-01-01" },
+    { id: "watched", name: "Watched", kind: "watch", address: second, createdAt: "2026-01-01" },
+  ];
+  const data = await loadWalletData(net, refs);
+  render(<WalletOverview net={net} data={data} selectedWalletId="held" onSelectWallet={() => {}} heldIds={new Set(["held"])} onSend={() => {}} onReceive={() => {}} onActivity={() => {}} onGovernance={() => {}} />);
+  const button = () => screen.getByRole("button", { name: /^Showing .*, choose a wallet$/ });
+  fireEvent.click(button());
+  const option = screen.getByRole("button", { name: /^Watched/ });
+  option.focus();
+  fireEvent.keyDown(option, { key: "Escape" });
+  expect(screen.queryByRole("button", { name: /^Watched/ })).toBeNull();
+  expect(document.activeElement).toBe(button());
+  fireEvent.click(button());
+  const choice = screen.getByRole("button", { name: /^Watched/ });
+  choice.focus();
+  fireEvent.click(choice);
+  expect(document.activeElement).toBe(button());
+  // A press outside closes the menu and leaves the focus where the holder put it.
+  fireEvent.click(button());
+  const elsewhere = screen.getByRole("button", { name: "Receive" });
+  elsewhere.focus();
+  fireEvent.pointerDown(elsewhere);
+  expect(screen.queryByRole("group", { name: "Wallets" })).toBeNull();
+  expect(document.activeElement).toBe(elsewhere);
+});
