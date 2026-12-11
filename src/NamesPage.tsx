@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { walletCopy as copy } from "./shared/wallet-ops/copy";
-import { useNameForm, type NameAction } from "./shared/wallet-ops/forms";
+import { nameExpiryProblem, useNameForm, type NameAction } from "./shared/wallet-ops/forms";
 import { nameProblem } from "./shared/wallet-ops/pqOperations";
 import { useOperationRead } from "./useOperationRead";
 import { WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
@@ -45,7 +45,7 @@ function NameFlow(props: OperationScreenProps & { kind: NameAction; held: string
   const { kind, held, height } = props;
   const name = useNameForm(kind, held);
   const existingExpiry = name.form.kind === "name-authorization" ? name.form.expiry : 0;
-  const expiryProblem = name.expiry !== "" && (!Number.isInteger(existingExpiry) || existingExpiry <= Number(height ?? 0n) + 1 || existingExpiry > 0xffff_ffff);
+  const expiryProblem = name.expiry !== "" && nameExpiryProblem(existingExpiry, height);
   const badName = kind === "name-register" && nameProblem(name.name.trim()) !== null;
 
   return <WalletOperationFlow {...props} title={actions[kind]} form={name.form} ready={name.ready && !badName && !expiryProblem}>

@@ -48,15 +48,15 @@ afterEach(() => { vi.useRealTimers(); });
 
 test("an entry kept by a host's own send screen makes a new session start unknown", () => {
   expect(session().view.unknown).toBe(false);
-  holdUnresolved(ADDRESS, ID);
-  expect(unresolvedSend(ADDRESS)).toBe(ID);
+  holdUnresolved(ADDRESS, ID, pin);
+  expect(unresolvedSend(ADDRESS, pin)).toBe(ID);
   expect(session().view.unknown).toBe(true);
 });
 
 test("a send with no answer stays unsettled after the session closes: the next session starts unknown", async () => {
   const one = await sendWithNoAnswer();
   await one.close();
-  expect(unresolvedSend(ADDRESS)).toBe(ID);
+  expect(unresolvedSend(ADDRESS, pin)).toBe(ID);
   expect(session().view.unknown).toBe(true);
 });
 
@@ -64,35 +64,35 @@ test("dropping the kept transaction settles nothing", async () => {
   const one = await sendWithNoAnswer();
   await one.cancelSend();
   expect(one.view.unknown).toBe(true);
-  expect(unresolvedSend(ADDRESS)).toBe(ID);
+  expect(unresolvedSend(ADDRESS, pin)).toBe(ID);
 });
 
 test("an admitted send settles it", async () => {
-  holdUnresolved(ADDRESS, "e".repeat(64));
+  holdUnresolved(ADDRESS, "e".repeat(64), pin);
   const one = session();
   await one.prepare(entries, "");
   await one.confirm(entries, "");
   expect(one.view.stage).toBe("sent");
-  expect(unresolvedSend(ADDRESS)).toBeUndefined();
+  expect(unresolvedSend(ADDRESS, pin)).toBeUndefined();
   await one.close();
 });
 
 test("settling with an id settles only that send, not a newer one", () => {
-  holdUnresolved(ADDRESS, ID);
-  settleUnresolved(ADDRESS, "e".repeat(64));
-  expect(unresolvedSend(ADDRESS)).toBe(ID);
-  settleUnresolved(ADDRESS, ID);
-  expect(unresolvedSend(ADDRESS)).toBeUndefined();
-  holdUnresolved(ADDRESS, ID);
-  settleUnresolved(ADDRESS);
-  expect(unresolvedSend(ADDRESS)).toBeUndefined();
+  holdUnresolved(ADDRESS, ID, pin);
+  settleUnresolved(ADDRESS, "e".repeat(64), pin);
+  expect(unresolvedSend(ADDRESS, pin)).toBe(ID);
+  settleUnresolved(ADDRESS, ID, pin);
+  expect(unresolvedSend(ADDRESS, pin)).toBeUndefined();
+  holdUnresolved(ADDRESS, ID, pin);
+  settleUnresolved(ADDRESS, undefined, pin);
+  expect(unresolvedSend(ADDRESS, pin)).toBeUndefined();
 });
 
 test("the app's own reset forgets every entry", () => {
-  holdUnresolved(ADDRESS, ID);
+  holdUnresolved(ADDRESS, ID, pin);
   holdUnresolved(RECIPIENT, "e".repeat(64));
   forgetUnresolved();
-  expect(unresolvedSend(ADDRESS)).toBeUndefined();
+  expect(unresolvedSend(ADDRESS, pin)).toBeUndefined();
   expect(unresolvedSend(RECIPIENT)).toBeUndefined();
 });
 
@@ -143,4 +143,21 @@ test("checking again does nothing while the watch runs, and closing the session 
   await vi.advanceTimersByTimeAsync(40 * 60_000);
   expect(history.mock.calls.length).toBe(reads);
   expect(one.view.watchStopped).toBe(false);
+});
+
+test("an unanswered send is kept for its own network: the same address on another chain neither inherits it nor clears it", async () => {
+  const other = { chainId: "17668", genesisHash: "7d".repeat(32) };
+  const one = await sendWithNoAnswer();
+  expect(unresolvedSend(ADDRESS, pin)).toBe(ID);
+  expect(unresolvedSend(ADDRESS, other)).toBeUndefined();
+  await one.close();
+  // The same address on the other network starts clean, and what is settled there leaves this warning alone.
+  const there = (): TransferSession => new TransferSession({ platform: { command: async () => null as never, lockSettled: vi.fn(async () => {}) }, pin: other, profileId: "profile", wallet: { address: ADDRESS }, keyHandle: () => 2, addressCheck: () => null, reader: null });
+  expect(there().view.unknown).toBe(false);
+  holdUnresolved(ADDRESS, "9".repeat(64), other);
+  expect(there().view.unknown).toBe(true);
+  settleUnresolved(ADDRESS, undefined, other);
+  expect(unresolvedSend(ADDRESS, pin)).toBe(ID);
+  expect(unresolvedSend(ADDRESS, other)).toBeUndefined();
+  expect(session().view.unknown).toBe(true);
 });

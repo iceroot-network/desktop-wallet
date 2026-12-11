@@ -65,6 +65,8 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
   /** The key that signs this account's next transaction (a rotated, second-key or multisig account is signed by the account signer, not the wallet's own key). */
   signer?: () => Promise<number | undefined>; onAssets?: () => void; onChanged: () => Promise<void>; onActivity?: () => void; onExit: () => void;
 }) {
+  // The chain this screen sends on: an unanswered send is kept for it, so that the same address on another network neither raises nor clears the warning.
+  const chain = trustedChain(setting);
   // What was typed before the page went away and came back (sendForm.ts); never a password or a preview.
   const [restored] = useState(() => savedSendForm(profileId, selected?.id ?? ""));
   const [mode, setMode] = useState<"single" | "multiple">(restored?.mode ?? "single");
@@ -82,12 +84,12 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   // A send of this address that may have reached the node and is not settled (transferSession.ts) is said at once.
-  const [error, setError] = useState(() => selected && unresolvedSend(selected.address) !== undefined ? MAY_HAVE_BEEN_RECEIVED : "");
+  const [error, setError] = useState(() => selected && unresolvedSend(selected.address, chain) !== undefined ? MAY_HAVE_BEEN_RECEIVED : "");
   // A send that failed with its signed transaction kept: it may be sent again, or dropped.
   const [kept, setKept] = useState(false);
   // Whether the failed send may nevertheless have reached the node (no answer): the screen then never says that nothing was sent.
   // It outlives this page: an earlier try of this address that got no answer is unsettled in a new session too.
-  const [unknown, setUnknown] = useState(() => selected ? unresolvedSend(selected.address) !== undefined : false);
+  const [unknown, setUnknown] = useState(() => selected ? unresolvedSend(selected.address, chain) !== undefined : false);
   const [copied, setCopied] = useState("");
   // Shown only if this wallet still uses a pre-migration per-wallet password.
   const [legacyPasswordNeeded, setLegacyPasswordNeeded] = useState(false);
@@ -197,7 +199,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
     // Nothing is built through a connection whose chain identity a failed read left unchecked.
     if (!identityChecked(net)) return;
     // An earlier try of this address that got no answer is looked up first: nothing new is drafted before the chain is asked.
-    const earlier = unresolvedSend(selected.address);
+    const earlier = unresolvedSend(selected.address, chain);
     const reader = heartwoodOf(net)?.reader;
     if (earlier !== undefined && reader) {
       let state: TxState;
@@ -206,7 +208,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       if (!mounted.current) return;
       if (state.kind !== "waiting") {
         // The chain answered for that transaction: it is settled, and this press drafts nothing.
-        settleUnresolved(selected.address, earlier); setUnknown(false);
+        settleUnresolved(selected.address, earlier, chain); setUnknown(false);
         setError(sentenceFor("NotSent", { refusal: "already_confirmed" }, "send")!);
         return;
       }
@@ -305,7 +307,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
     try {
       await submitSigned(handle);
       signed.current = null;
-      settleUnresolved(selected!.address);
+      settleUnresolved(selected!.address, undefined, chain);
       setReview(null); setKept(false); setUnknown(false);
       setSent({ id, address: selected!.address, total: from.shown.total });
       setTxState({ kind: "waiting" });
@@ -314,7 +316,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       if (sendWasAdmitted(reason)) {
         // The node already holds this very transaction (in its waiting list or in a block): it was admitted.
         await releaseSigned(handle); signed.current = null;
-        settleUnresolved(selected!.address);
+        settleUnresolved(selected!.address, undefined, chain);
         setReview(null); setKept(false); setUnknown(false);
         setSent({ id, address: selected!.address, total: from.shown.total });
         setTxState({ kind: "waiting" });
@@ -325,7 +327,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         await dropReview(null);
         // A refusal of the nonce can be the answer to an earlier try that was admitted: the uncertainty stays.
         const maybeSent = unknown || sendOutcomeUnknown(reason);
-        if (maybeSent) holdUnresolved(selected!.address, id);
+        if (maybeSent) holdUnresolved(selected!.address, id, chain);
         setUnknown(maybeSent);
         setError(keepUncertainty(pqErrorText(reason, "The network did not take the transaction.", symbol), maybeSent));
       } else {
@@ -333,7 +335,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         // not come may follow an admission, so the screen then says to look at the activity.
         // A later failed try never erases that an earlier one got no answer: the uncertainty stays until it is settled.
         const stillUnknown = unknown || sendOutcomeUnknown(reason);
-        if (stillUnknown) holdUnresolved(selected!.address, id);
+        if (stillUnknown) holdUnresolved(selected!.address, id, chain);
         setKept(true); setUnknown(stillUnknown);
         setError(keepUncertainty(pqErrorText(reason, "The transaction could not be sent.", symbol), unknown));
       }
