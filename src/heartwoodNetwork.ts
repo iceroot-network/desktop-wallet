@@ -151,8 +151,15 @@ function txRecord(entry: HistoryEntry): TxRecord {
     typeName: entry.type,
     finalized: entry.finalized,
     ...(entry.asset ? { asset: entry.asset } : {}),
+    ...(entry.credit ? { credit: entry.credit } : {}),
   };
   return record as unknown as TxRecord;
+}
+
+/** What a block paid the account (a block-level record: the producer's payout and the donations), or null for a transaction. */
+export function recordCredit(record: TxRecord): { readonly reward: bigint; readonly donation: bigint } | null {
+  const value = (record as unknown as { credit?: { readonly reward: bigint; readonly donation: bigint } }).credit;
+  return value ?? null;
 }
 
 /** The custom native asset carried by a non-ROOT transfer record, or null for ROOT. */
@@ -184,8 +191,8 @@ function validatorInfo(entry: ValidatorEntry): ValidatorInfo {
   return info as unknown as ValidatorInfo;
 }
 
-function page<T>(items: readonly T[], pageNumber: number, limit: number, total: number, next: number | null): Page<T> {
-  return { items, page: pageNumber, pageCount: Math.max(1, Math.ceil(total / limit)), total: BigInt(total), totalIsEstimate: false, hasNext: next !== null };
+function page<T>(items: readonly T[], pageNumber: number, limit: number, total: number, next: number | null, skipped = 0): Page<T> {
+  return { items, page: pageNumber, pageCount: Math.max(1, Math.ceil(total / limit)), total: BigInt(total), totalIsEstimate: false, hasNext: next !== null, ...(skipped > 0 ? { skipped } : {}) };
 }
 
 /** The members of `Network` that the pages read, over `state`. */
@@ -223,7 +230,7 @@ function buildNetwork(state: HeartwoodState, setting: HeartwoodSetting): Network
         const limit = Math.min(options.limit ?? 25, 100);
         const number = Math.max(1, options.page ?? 1);
         const result = await reader.history(String(address), (number - 1) * limit, limit);
-        return page(result.entries.map(txRecord), number, limit, result.total, result.nextOffset);
+        return page(result.entries.map(txRecord), number, limit, result.total, result.nextOffset, result.skipped);
       },
     },
     validators: {

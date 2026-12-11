@@ -28,6 +28,8 @@ export interface Page<T> {
   readonly totalIsEstimate: boolean;
   /** Whether a next page exists. */
   readonly hasNext: boolean;
+  /** How many records of the page were left out because their shape is not known (a history page); absent when none was. */
+  readonly skipped?: number;
 }
 
 /** Which page of a listing to read, and how many items it holds. */

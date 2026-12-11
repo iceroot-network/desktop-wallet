@@ -255,9 +255,24 @@ export type HistoryEntry = {
   readonly payments: readonly { readonly address: string; readonly amount: bigint }[];
   /** Non-ROOT native asset metadata when this transfer moved a custom asset. */
   readonly asset?: { readonly id: string; readonly symbol: string; readonly decimals: number };
+  /**
+   * Set on a block-level record, the credits the chain itself pays at the end of a block (`metadata.kind` is `block`): the
+   * producer's payout (`reward`: its share of the block reward and the block's fees) and the donations. Such a record has
+   * no sender, no type and no fee: `type` is `BLOCK_REWARD` or `BLOCK_DONATION`, `sender` is empty, `fee` is 0, `id` and
+   * `blockId` are the block's, and the amounts are only the credits of the account the history was read for.
+   */
+  readonly credit?: { readonly reward: bigint; readonly donation: bigint };
 };
 
-export type HistoryPage = { readonly entries: readonly HistoryEntry[]; readonly total: number; readonly nextOffset: number | null };
+/** The `type` of a block-level history entry: the producer's payout, or (an account that was paid no payout) a donation. */
+export const BLOCK_REWARD = "BLOCK_REWARD";
+export const BLOCK_DONATION = "BLOCK_DONATION";
+
+/**
+ * A page of history. `skipped` counts the records of the page whose shape this reader does not know (kept out of
+ * `entries`): one record it cannot read never makes the page fail.
+ */
+export type HistoryPage = { readonly entries: readonly HistoryEntry[]; readonly total: number; readonly nextOffset: number | null; readonly skipped: number };
 
 /** A block as the indexer's search lists it. */
 export type BlockSummary = {
@@ -422,7 +437,8 @@ export class HeartwoodReader {
   /** A page of the transactions that touch `address`, newest first (`/search/transactions` of the indexer). */
   async history(address: string, offset = 0, limit = 25): Promise<HistoryPage> {
     const answer = await this.#ask(this.#indexer(), "/search/transactions", { address, offset, limit });
-    return { entries: this.#transactions(answer, address), total: count(answer["total_count"], "total_count"), nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null };
+    const { entries, skipped } = readHistory(answer, address);
+    return { entries, total: count(answer["total_count"], "total_count"), nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null, skipped };
   }
 
   /**
@@ -432,52 +448,7 @@ export class HeartwoodReader {
    */
   async lookup(address: string, id: string): Promise<readonly HistoryEntry[]> {
     const answer = await this.#ask(this.#indexer(), "/search/transactions", { transaction_identifier: { hash: id }, limit: 1 });
-    return this.#transactions(answer, address);
-  }
-
-  /** The history entries of a search answer, read for `address`. */
-  #transactions(answer: Json, address: string): HistoryEntry[] {
-    return list(answer["transactions"], "transactions").map((item): HistoryEntry => {
-      const found = rec(item, "transactions[]");
-      const block = blockIdentifier(found["block_identifier"], "block_identifier");
-      const transaction = rec(found["transaction"], "transaction");
-      const id = hash(rec(transaction["transaction_identifier"], "transaction_identifier")["hash"], "hash");
-      const meta = rec(transaction["metadata"], "metadata");
-      const sender = text(meta["sender"], "sender");
-      const operations = list(transaction["operations"], "operations").map(operation => rec(operation, "operations[]"));
-      const body = isRecord(meta["body"]) ? meta["body"] : {};
-      const outputs = Array.isArray(body["outputs"]) ? body["outputs"] : [];
-      const typeName = text(meta["type_name"], "type_name");
-      const payments = typeName === "TRANSFER"
-        ? outputs.map(output => ({ address: text(rec(output, "outputs[]")["recipient"], "recipient"), amount: units(rec(output, "outputs[]")["amount"], "amount") }))
-        : [];
-      let asset: HistoryEntry["asset"] | undefined;
-      if (typeName === "TRANSFER") {
-        const assetOp = operations.find(operation => operation["type"] !== "FEE" && isRecord(operation["amount"]) && isRecord(operation["amount"]["currency"]) && !isRoot(operation["amount"]["currency"]));
-        const currency = assetOp && isRecord(assetOp["amount"]) && isRecord(assetOp["amount"]["currency"]) ? assetOp["amount"]["currency"] : null;
-        const bodyAssetId = typeof body["asset_id"] === "string" ? body["asset_id"] : typeof body["asset"] === "string" ? body["asset"] : null;
-        if (currency) {
-          const curMeta = isRecord(currency["metadata"]) ? currency["metadata"] : null;
-          const id = (typeof curMeta?.["asset_id"] === "string" ? curMeta["asset_id"] : bodyAssetId) ?? "";
-          const symbol = typeof currency["symbol"] === "string" && currency["symbol"] !== "" ? currency["symbol"] : "ASSET";
-          const decimals = typeof currency["decimals"] === "number" && Number.isSafeInteger(currency["decimals"]) && currency["decimals"] >= 0 ? currency["decimals"] : 0;
-          if (id || symbol !== ROOT_TOKEN.symbol) asset = { id, symbol, decimals };
-        } else if (bodyAssetId && !/^0+$/.test(bodyAssetId)) {
-          asset = { id: bodyAssetId, symbol: "ASSET", decimals: 0 };
-        }
-      }
-      const received = operations.some(operation => isRecord(operation["account"]) && operation["account"]["address"] === address && operation["type"] !== "FEE" && isRecord(operation["amount"]) && typeof operation["amount"]["value"] === "string" && !operation["amount"]["value"].startsWith("-") && operation["amount"]["value"] !== "0");
-      const direction: HistoryEntry["direction"] = sender === address
-        ? (payments.length > 0 && payments.every(payment => payment.address === address) ? "to-self" : "sent")
-        : received ? "received" : "other";
-      return {
-        id, height: block.height, blockId: block.hash, type: typeName, sender,
-        nonce: units(meta["nonce"], "nonce"), fee: units(meta["fee"], "fee"), memo: typeof meta["memo"] === "string" ? meta["memo"] : "",
-        confirmations: typeof meta["confirmations"] === "number" ? count(meta["confirmations"], "confirmations") : null,
-        finalized: optionalBool(meta["finalized"] ?? found["finalized"], "finalized"), direction, payments,
-        ...(asset ? { asset } : {}),
-      };
-    });
+    return readHistory(answer, address).entries;
   }
 
   /** A page of the newest blocks (`/search/blocks` of the indexer). */
@@ -516,6 +487,98 @@ export class HeartwoodReader {
     });
     return { validators, total: count(answer["total_count"], "total_count"), nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null };
   }
+}
+
+/**
+ * The history entries of a `/search/transactions` answer, read for `address`, and how many records were left out. A
+ * record whose shape this reader does not know is skipped and counted, never a reason to refuse the page: the indexer
+ * lists block-level records (a block's reward and donations) next to transactions, and a record of a kind that comes
+ * later must not hide the rest of the account's history. A list that is not a list is still refused.
+ */
+export function readHistory(answer: Json, address: string): { entries: HistoryEntry[]; skipped: number } {
+  const entries: HistoryEntry[] = [];
+  let skipped = 0;
+  for (const item of list(answer["transactions"], "transactions")) {
+    try {
+      entries.push(readHistoryEntry(item, address));
+    } catch (reason) {
+      if (!(reason instanceof ChainError) || reason.code !== "bad-answer") throw reason;
+      skipped += 1;
+    }
+  }
+  return { entries, skipped };
+}
+
+/** One record of a history answer for `address`: a transaction, or the credits a block paid (`metadata.kind` `block`). */
+export function readHistoryEntry(item: unknown, address: string): HistoryEntry {
+  const found = rec(item, "transactions[]");
+  const block = blockIdentifier(found["block_identifier"], "block_identifier");
+  const transaction = rec(found["transaction"], "transaction");
+  if (rec(transaction["metadata"], "metadata")["kind"] === "block") return readBlockCredit(found, transaction, block, address);
+  return readTransaction(found, transaction, block, address);
+}
+
+/** The credits a block paid `address`: the producer's payout (`REWARD`) and donations (`DONATION`). The record names no sender and no fee. */
+function readBlockCredit(found: Json, transaction: Json, block: { height: number; hash: string }, address: string): HistoryEntry {
+  const id = hash(rec(transaction["transaction_identifier"], "transaction_identifier")["hash"], "hash");
+  let reward = 0n;
+  let donation = 0n;
+  let credited = false;
+  for (const item of list(transaction["operations"], "operations")) {
+    const operation = rec(item, "operations[]");
+    const kind = text(operation["type"], "type");
+    const account = rec(operation["account"], "account");
+    if (text(account["address"], "address") !== address || (kind !== "REWARD" && kind !== "DONATION")) continue;
+    const amount = units(rec(operation["amount"], "amount")["value"], "amount.value");
+    credited = true;
+    if (kind === "REWARD") reward += amount;
+    else donation += amount;
+  }
+  // A block-level record with nothing for this account is not a part of its history.
+  if (!credited) bad("block credit");
+  return {
+    id, height: block.height, blockId: id, type: reward > 0n || donation === 0n ? BLOCK_REWARD : BLOCK_DONATION, sender: "", nonce: 0n, fee: 0n, memo: "",
+    confirmations: null, finalized: optionalBool(found["finalized"], "finalized"), direction: "received", payments: [], credit: { reward, donation },
+  };
+}
+
+function readTransaction(found: Json, transaction: Json, block: { height: number; hash: string }, address: string): HistoryEntry {
+  const id = hash(rec(transaction["transaction_identifier"], "transaction_identifier")["hash"], "hash");
+  const meta = rec(transaction["metadata"], "metadata");
+  const sender = text(meta["sender"], "sender");
+  const operations = list(transaction["operations"], "operations").map(operation => rec(operation, "operations[]"));
+  const body = isRecord(meta["body"]) ? meta["body"] : {};
+  const outputs = Array.isArray(body["outputs"]) ? body["outputs"] : [];
+  const typeName = text(meta["type_name"], "type_name");
+  const payments = typeName === "TRANSFER"
+    ? outputs.map(output => ({ address: text(rec(output, "outputs[]")["recipient"], "recipient"), amount: units(rec(output, "outputs[]")["amount"], "amount") }))
+    : [];
+  let asset: HistoryEntry["asset"] | undefined;
+  if (typeName === "TRANSFER") {
+    const assetOp = operations.find(operation => operation["type"] !== "FEE" && isRecord(operation["amount"]) && isRecord(operation["amount"]["currency"]) && !isRoot(operation["amount"]["currency"]));
+    const currency = assetOp && isRecord(assetOp["amount"]) && isRecord(assetOp["amount"]["currency"]) ? assetOp["amount"]["currency"] : null;
+    const bodyAssetId = typeof body["asset_id"] === "string" ? body["asset_id"] : typeof body["asset"] === "string" ? body["asset"] : null;
+    if (currency) {
+      const curMeta = isRecord(currency["metadata"]) ? currency["metadata"] : null;
+      const id = (typeof curMeta?.["asset_id"] === "string" ? curMeta["asset_id"] : bodyAssetId) ?? "";
+      const symbol = typeof currency["symbol"] === "string" && currency["symbol"] !== "" ? currency["symbol"] : "ASSET";
+      const decimals = typeof currency["decimals"] === "number" && Number.isSafeInteger(currency["decimals"]) && currency["decimals"] >= 0 ? currency["decimals"] : 0;
+      if (id || symbol !== ROOT_TOKEN.symbol) asset = { id, symbol, decimals };
+    } else if (bodyAssetId && !/^0+$/.test(bodyAssetId)) {
+      asset = { id: bodyAssetId, symbol: "ASSET", decimals: 0 };
+    }
+  }
+  const received = operations.some(operation => isRecord(operation["account"]) && operation["account"]["address"] === address && operation["type"] !== "FEE" && isRecord(operation["amount"]) && typeof operation["amount"]["value"] === "string" && !operation["amount"]["value"].startsWith("-") && operation["amount"]["value"] !== "0");
+  const direction: HistoryEntry["direction"] = sender === address
+    ? (payments.length > 0 && payments.every(payment => payment.address === address) ? "to-self" : "sent")
+    : received ? "received" : "other";
+  return {
+    id, height: block.height, blockId: block.hash, type: typeName, sender,
+    nonce: units(meta["nonce"], "nonce"), fee: units(meta["fee"], "fee"), memo: typeof meta["memo"] === "string" ? meta["memo"] : "",
+    confirmations: typeof meta["confirmations"] === "number" ? count(meta["confirmations"], "confirmations") : null,
+    finalized: optionalBool(meta["finalized"] ?? found["finalized"], "finalized"), direction, payments,
+    ...(asset ? { asset } : {}),
+  };
 }
 
 /** Reads a `/network/status` answer. */

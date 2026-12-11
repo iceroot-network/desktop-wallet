@@ -3,7 +3,7 @@ import type { CalendarMode } from "./calendar";
 import type { Network, TxRecord, ValidatorInfo } from "./chainTypes";
 import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
-import { accountDetails, heartwoodOf, recordAsset, recordFinality } from "./heartwoodNetwork";
+import { accountDetails, heartwoodOf, recordAsset, recordCredit, recordFinality } from "./heartwoodNetwork";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { QrCode } from "./QrCode";
@@ -13,6 +13,7 @@ import { activityRowsOf, incomingLockRows } from "./activityRows";
 import { typeLabel, type ActivityRow } from "./activityDetail";
 import { formatAmount, historyOf, safeText, type WalletData, type WalletView } from "./walletData";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
+import { entriesNotShown } from "./shared/wallet-ops/copy";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
 import "./wallet-pages.css";
 
@@ -194,6 +195,8 @@ function summaryOf(record: TxRecord, own: string | undefined, net: Network, conc
   const customAsset = recordAsset(record);
   const amount = (units: bigint) => <strong className="tx-amount">{concealed ? hidden : customAsset ? `${exactAmount(units, customAsset.decimals)} ${safeText(customAsset.symbol)}` : formatAmount(net, units)}</strong>;
   const { details } = record;
+  const credit = recordCredit(record);
+  if (credit) parts.push({ key: "amount", element: amount(credit.reward > 0n ? credit.reward : credit.donation) });
   if (details.kind === "burn") parts.push({ key: "amount", element: amount(BigInt(details.amount)) });
   if (details.kind !== "transfer" || details.recipients.length === 0) return parts;
   const direction = record.direction ?? "other";
@@ -219,6 +222,8 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
   const [page, setPage] = useState(1);
   const [records, setRecords] = useState<readonly TxRecord[] | null>(null);
   const [hasNext, setHasNext] = useState(false);
+  // How many records of the page were left out because their shape is not known.
+  const [skipped, setSkipped] = useState(0);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   // Every kind of transaction in words (activityRows.ts); the list reads without it.
@@ -240,7 +245,7 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
   useEffect(() => {
     let cancelled = false; setError("");
     if (wallet) void historyOf(props.net, wallet.ref.address, page).then(
-      result => { if (!cancelled) { setRecords(result.records); setHasNext(result.hasNext); } },
+      result => { if (!cancelled) { setRecords(result.records); setHasNext(result.hasNext); setSkipped(result.skipped); } },
       reason => { if (!cancelled) { setRecords(null); setError(errorText(reason, "The history could not be read")); } });
     return () => { cancelled = true; };
   }, [props.net, wallet?.ref.address, props.data.height, page, retry]);
@@ -248,13 +253,17 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
   return <section className="panel"><div className="panel-head"><h2>{props.compact ? "Recent activity" : "Activity"}</h2><WalletSelect {...props} /></div>
     {error && <p role="alert">{error} <button className="text-link" onClick={() => setRetry(retry + 1)}>Retry</button></p>}
     {!error && !records && wallet && <p role="status">Reading the history…</p>}
-    {records?.length === 0 && <p>No transactions {page === 1 ? "yet" : "on this page"}.</p>}
+    {records?.length === 0 && skipped === 0 && <p>No transactions {page === 1 ? "yet" : "on this page"}.</p>}
     {shown?.map(record => <details className="tx-detail" key={record.id}>
-      <summary>{words.get(record.id) && record.details.kind !== "transfer" ? safeText(typeLabel(words.get(record.id)!.type)) : recordKind(record)} · {DIRECTION[record.direction ?? "other"]}{summaryOf(record, wallet?.ref.address, props.net, props.hideBalances === true).map(part => <Fragment key={part.key}> · {part.element}</Fragment>)} · {record.block ? `confirmed in block ${record.block.height} · ${recordFinality(record) === null ? notFinalText(props.net) : recordFinality(record) ? "Final." : "Not final yet."}` : "pending"}</summary>
+      <summary>{words.get(record.id) && record.details.kind !== "transfer" ? safeText(typeLabel(words.get(record.id)!.type)) : recordKind(record)} · {DIRECTION[record.direction ?? "other"]}{summaryOf(record, wallet?.ref.address, props.net, props.hideBalances === true).map(part => <Fragment key={part.key}> · {part.element}</Fragment>)} · {record.block ? `confirmed in block ${record.block.height}${recordCredit(record) ? "" : ` · ${recordFinality(record) === null ? notFinalText(props.net) : recordFinality(record) ? "Final." : "Not final yet."}`}` : "pending"}</summary>
       <dl className="tx-facts">
-        <div><dt>Transaction</dt><dd><code>{safeText(record.id)}</code></dd></div>
-        <div><dt>Sender</dt><dd><code>{safeText(record.sender)}</code></dd></div>
-        <div><dt>Fee</dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, record.fee)}</dd></div>
+        {recordCredit(record)
+          ? <div><dt>Block id</dt><dd><code>{safeText(record.id)}</code></dd></div>
+          : <>
+            <div><dt>Transaction</dt><dd><code>{safeText(record.id)}</code></dd></div>
+            <div><dt>Sender</dt><dd><code>{safeText(record.sender)}</code></dd></div>
+            <div><dt>Fee</dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, record.fee)}</dd></div>
+          </>}
         {record.memo && <div><dt>Memo</dt><dd>{safeText(record.memo)}</dd></div>}
         {!props.hideBalances && words.get(record.id) && record.details.kind !== "transfer" && <div><dt>What it did</dt><dd>{safeText(words.get(record.id)!.headline)}</dd></div>}
         {!props.hideBalances && words.get(record.id) && record.details.kind !== "transfer" && words.get(record.id)!.lines.map((line, index) => <div key={`word-${index}`}><dt>{safeText(line.label)}</dt><dd>{line.mono ? <code>{safeText(line.value)}</code> : safeText(line.value)}</dd></div>)}
@@ -262,6 +271,7 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
         {record.details.kind === "vote" && <div><dt>Vote</dt><dd>{record.details.entries.length ? `${record.details.entries.length} validators` : "Withdrawn"}</dd></div>}
       </dl>
     </details>)}
+    {skipped > 0 && <p role="status">{entriesNotShown(skipped)}</p>}
     {!props.hideBalances && incoming.length > 0 && <>
       <h3>Locks sent to you, not claimed yet</h3>
       {incoming.map(row => <details className="tx-detail" key={`lock-${row.id}`}>
