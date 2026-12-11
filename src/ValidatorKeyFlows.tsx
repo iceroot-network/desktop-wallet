@@ -7,6 +7,15 @@ import { shareDeclareRequest, validatorUpdateRequest, type ValidatorSlot } from 
 import { pqKeyFor } from "./pqKeys";
 import { Confirm, Field, Memo, Note, RequestFlow, type DataProps } from "./requestKit";
 
+/**
+ * Changing a validator key from the wallet is OFF for now. The flow below takes the new key from another unlocked wallet
+ * and submits it, but exports no matching Heartwood key file for the node, and `heartwood key new` makes a different key:
+ * the relay (node key) or the forger (consensus key) could be left without the key the chain expects. The code stays
+ * for the day the wallet can also write the node's key file; until then the page offers nothing for it.
+ */
+export const VALIDATOR_KEY_CHANGE_AVAILABLE = false;
+export const VALIDATOR_KEY_CHANGE_OFF_TEXT = "Changing a validator key from the wallet is not available yet. Your validator keeps its current keys.";
+
 export function ValidatorUpdateFlow(props: DataProps) {
   const self = props.operations.wallet();
   const open = props.operations.peers().filter(item => item.open && item.wallet.id !== self.id).map(item => item.wallet);
