@@ -5,7 +5,7 @@
 
 import { useState } from "react";
 import { X } from "lucide-react";
-import { assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, metadataProblem, type AssetRef, type AuthorityAction } from "./assetOps";
+import { assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, type AssetRef, type AuthorityAction } from "./assetOps";
 import { readAssetInfo, readCreatedAssets, type AssetInfo } from "./chainReads";
 import { Facts, Field, Loading, Memo, RequestFlow, Section, useChain, type DataProps, type HeldAsset } from "./requestKit";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
@@ -64,7 +64,7 @@ export function CreateAsset(props: DataProps) {
       <Field label={`Amount for recipient ${index + 1}`} value={row.amount} onChange={amount => setRows(before => before.map((item, at) => at === index ? { ...item, amount } : item))} maxLength={60} inputMode="decimal" />
       <button type="button" className="button button-secondary" onClick={() => setRows(before => before.filter((_, at) => at !== index))}><X size={16} /> Remove recipient {index + 1}</button>
     </fieldset>)}
-    {rows.length < 64 && <button type="button" className="button button-secondary" onClick={() => setRows(before => [...before, { recipient: "", amount: "" }])}>Add recipient</button>}
+    {rows.length < DISTRIBUTION_MAX && <button type="button" className="button button-secondary" onClick={() => setRows(before => [...before, { recipient: "", amount: "" }])}>Add recipient</button>}
     <p className="flow-note">What you do not give away stays with you.</p>
     <h3>Document (optional)</h3>
     <Field label="Document address" value={form.metadataUri} onChange={metadataUri => set({ metadataUri })} placeholder="https://example.org/asset.json" />

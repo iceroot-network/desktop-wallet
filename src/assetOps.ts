@@ -131,12 +131,18 @@ export type AssetSpecForm = {
   readonly distribution: readonly { readonly recipient: string; readonly amount: string }[];
 };
 
+/** The longest address of a document the protocol takes, in bytes. */
+export const METADATA_URI_MAX = 256;
+/** The most initial recipients an asset can be created with (the protocol's distribution list). */
+export const DISTRIBUTION_MAX = 256;
+
 /** Why `uri`/`hash` cannot be a metadata pointer, or null; both empty is "no pointer". */
 export function metadataProblem(uri: string, hash: string): string | null {
   const u = uri.trim(); const h = hash.trim();
   if (u === '' && h === '') return null;
   if (u === '' || h === '') return 'Enter both the web address of the document and its content hash, or neither.';
-  if (!/^[a-z][a-z0-9+.-]*:\/\/\S+$/i.test(u) || new TextEncoder().encode(u).length > 200) return 'Enter the address of the document, such as https://example.org/asset.json.';
+  // The protocol's rule: https:// or ipfs:// followed by something, printable ASCII without spaces, at most 256 bytes.
+  if (!/^(https|ipfs):\/\/[\x21-\x7e]+$/.test(u) || u.length > METADATA_URI_MAX) return `The address of the document starts with https:// or ipfs://, uses only visible ASCII characters without spaces, and is at most ${METADATA_URI_MAX} characters, such as https://example.org/asset.json.`;
   if (!isId(h.toLowerCase())) return 'The content hash is 64 digits, 0 to 9 and a to f.';
   return null;
 }
@@ -159,6 +165,8 @@ export function assetCreateRequest(platform: WalletPlatform, form: AssetSpecForm
     if (why) throw new Error(`Recipient ${index + 1}: ${why}`);
     return { address, amount: positiveUnits(row.amount, asset, `the amount of recipient ${index + 1}`) };
   });
+  if (distribution.length > DISTRIBUTION_MAX) throw new Error(`An asset can start with at most ${DISTRIBUTION_MAX} recipients.`);
+  if (new Set(distribution.map(entry => lower(entry.address))).size !== distribution.length) throw new Error('Each recipient can appear once. Add their amounts together.');
   const given = distribution.reduce((total, row) => total + BigInt(row.amount), 0n);
   if (given > BigInt(supply)) throw new Error('The amounts given to others are more than the supply.');
   const remainder = BigInt(supply) - given;
@@ -167,7 +175,11 @@ export function assetCreateRequest(platform: WalletPlatform, form: AssetSpecForm
   return build(platform, 'id_draft_asset_create', { spec: JSON.stringify(spec) }, memo, 'asset-create', (op, _preview, extras) => {
     const shown = Array.isArray(op['distribution']) ? op['distribution'] as Operation[] : [];
     need(op['name'] === name && op['symbol'] === symbol && op['decimals'] === decimals && op['supply'] === supply);
-    need(shown.length === distribution.length && shown.every((entry, index) => entry['address'] === lower(distribution[index]!.address) && entry['amount'] === distribution[index]!.amount));
+    // The draft lists the distribution sorted by the recipients' address bytes, whatever order they were typed in:
+    // the same address-to-amount pairs must come back, and the review shows them in the order the transaction holds them.
+    const pair = (address: unknown, amount: unknown) => `${String(address)}:${String(amount)}`;
+    const wanted = distribution.map(entry => pair(lower(entry.address), entry.amount)).sort();
+    need(shown.length === distribution.length && shown.map(entry => pair(entry['address'], entry['amount'])).sort().every((entry, index) => entry === wanted[index]));
     need(op['creatorRemainder'] === remainder.toString());
     const pointer = op['metadata'] as Operation | null;
     need(metadata === null ? pointer === null : pointer !== null && pointer['uri'] === metadata.uri && pointer['contentHash'] === metadata.contentHash);
@@ -178,7 +190,7 @@ export function assetCreateRequest(platform: WalletPlatform, form: AssetSpecForm
       { label: 'Decimals', value: String(decimals) },
       { label: 'Whole supply', value: `${exactAmount(BigInt(supply), decimals)} ${symbol}`, note: amountNote(supply) },
       { label: 'You keep', value: `${exactAmount(remainder, decimals)} ${symbol}`, note: amountNote(remainder) },
-      ...distribution.map((entry, index) => ({ label: distribution.length === 1 ? 'Given to' : `Given to (${index + 1})`, value: entry.address, mono: true, note: `${exactAmount(BigInt(entry.amount), decimals)} ${symbol} · ${amountNote(entry.amount)}` })),
+      ...shown.map((entry, index) => ({ label: shown.length === 1 ? 'Given to' : `Given to (${index + 1})`, value: String(entry['address']), mono: true, note: `${exactAmount(BigInt(String(entry['amount'])), decimals)} ${symbol} · ${amountNote(String(entry['amount']))}` })),
       { label: 'Document', value: metadata ? metadata.uri : 'None', ...(metadata ? { note: `Content hash ${metadata.contentHash}` } : {}) },
       { label: 'Authority', value: 'This account holds the asset authority', note: 'It can change the document and hand the authority on. It cannot mint more of the asset.' },
     ];
