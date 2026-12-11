@@ -278,3 +278,14 @@ test("an offer can only be open past the next block: a past block, the tip and t
   // Without a known tip only the form of the number is checked.
   expect(offerExpiryProblem("3", undefined)).toBeNull();
 });
+
+test("the opening time of a lock follows the chosen display calendar and always says UTC", async () => {
+  const { unlockText } = await import("./activityDetail");
+  const release = { epochUnix: 0, blockTime: 10 };
+  // 2026-12-11 15:00 UTC; in IFC that day is Dec-09 (day 345 of the year; December starts on day 337).
+  const slot = Date.UTC(2026, 11, 11, 15, 0) / 1000 / 10;
+  expect(unlockText(slot, release, "iso")).toBe("2026-12-11 15:00 UTC");
+  expect(unlockText(slot, release, "ifc")).toBe("2026-Dec-09 15:00 UTC");
+  expect(unlockText(slot, undefined, "ifc")).toBe(`slot ${slot}`);
+  expect(unlockText("x", release, "ifc")).toBe("?");
+});

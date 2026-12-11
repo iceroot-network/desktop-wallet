@@ -7,6 +7,7 @@ import { ask, slotTime } from './chainReads';
 import type { AssetRelease } from './chainReads';
 import { exactAmount } from './shared/wallet-ops/pqOperations';
 import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
+import { formatCalendarDate, readCalendarMode, type CalendarMode } from './calendar';
 
 type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -78,11 +79,15 @@ function operationsOf(transaction: Json, ticker: string): Op[] {
   });
 }
 
-/** The slot of a time lock as a UTC date and time, when the network's clock is known; otherwise the slot number. */
-export function unlockText(slot: unknown, release: Pick<AssetRelease, 'epochUnix' | 'blockTime'> | undefined): string {
+/**
+ * The slot of a time lock as a UTC date and time in the display calendar the holder chose (ISO, or IFC as Settings
+ * offers it), when the network's clock is known; otherwise the slot number. The time is always UTC, and says so.
+ */
+export function unlockText(slot: unknown, release: Pick<AssetRelease, 'epochUnix' | 'blockTime'> | undefined, calendar: CalendarMode = readCalendarMode()): string {
   if (typeof slot !== 'number' || !Number.isSafeInteger(slot)) return '?';
   if (!release) return `slot ${slot}`;
-  return `${new Date(slotTime(slot, release) * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  const opens = new Date(slotTime(slot, release) * 1000);
+  return `${formatCalendarDate(opens, calendar)} ${opens.toISOString().slice(11, 16)} UTC`;
 }
 
 /**

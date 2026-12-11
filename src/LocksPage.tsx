@@ -126,7 +126,7 @@ function TimeLockFlow(props: DataProps) {
   const change = (index: number, next: Partial<(typeof rows)[number]>) => setRows(before => before.map((row, at) => at === index ? { ...row, ...next } : row));
   return <RequestFlow {...props} title="Lock until a time" form={{ assetId, rows, memo }} ready={!!release && rows.every(row => row.recipient.trim() !== "" && row.amount.trim() !== "" && row.when !== "")}
     make={() => timeLockTransferRequest(props.operations.platform, asset, rows.map(row => ({ recipient: row.recipient, amount: row.amount, unlockSlot: slotOf(row.when) })), memo, release ?? undefined, props.operations.addressCheck)}>
-    <Note>The units leave your balance now and are held by the network. The recipient can claim each entry from the time you choose; you cannot take it back. Choose a time at least about ten minutes ahead: the network accepts only a time after the end of its current round. The fee is paid in {props.operations.ticker}.</Note>
+    <Note>The units leave your balance now and are held by the network. The recipient can claim each entry from the time you choose; you cannot take it back. Choose a time a few minutes ahead: the network accepts only a time after the end of its current round, and the form tells you the earliest time when yours is too soon. The fee is paid in {props.operations.ticker}.</Note>
     {(error || releaseError) && <Loading error={error || releaseError} />}
     <AssetSelect assets={assets} value={asset.id} onChange={setAssetId} />
     <Facts label="The asset" rows={[{ label: "Asset id", value: asset.id, mono: true }]} />
