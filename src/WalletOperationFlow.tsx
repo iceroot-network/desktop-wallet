@@ -91,6 +91,16 @@ export function WalletOperationFlow(props: FlowProps) {
   return active && <OperationPane key={active.id} {...props} {...active} locked={locked} lockedWarning={lockedWarning} />;
 }
 
+/** What the receipt says was done with an amount, from the label the review gave it: a burn, an exit and a lock are not a transfer. */
+function doneWord(label: string): string {
+  switch (label) {
+    case "BURN AMOUNT": return "burned";
+    case "EXIT AMOUNT": return "taken out of this network";
+    case "LOCKED AMOUNT": return "locked";
+    default: return "sent";
+  }
+}
+
 function OperationPane({ operations, walletName, title, form, ready, children, onExit, onActivity, session, signal, locked, lockedWarning, balance, sentSummary }: FlowProps & {
   session: TransferSession; signal: AbortSignal; locked: boolean; lockedWarning: string;
 }) {
@@ -103,7 +113,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
   const starting = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const sentAmount = useRef<{ readonly value: string; readonly symbol: string } | undefined>(undefined);
+  const sentAmount = useRef<{ readonly value: string; readonly symbol: string; readonly label: string } | undefined>(undefined);
   const busy = view.busy || opening;
   const stage = steps.findIndex(step => step.id === view.stage);
   const askNow = useOnLock(stage === 2 || view.kept || (stage === 1 && view.busy) ? "keep" : "stay");
@@ -111,7 +121,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
   const { sent, permission: signedPermission } = view;
   if (view.review?.kind === "transaction") {
     const amount = view.review.details.amount;
-    sentAmount.current = amount && !amount.native ? { value: amount.value, symbol: amount.symbol } : undefined;
+    sentAmount.current = amount && !amount.native ? { value: amount.value, symbol: amount.symbol, label: amount.label } : undefined;
   } else if (view.stage === "details") {
     sentAmount.current = undefined;
   }
@@ -189,7 +199,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
         : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
     </fieldset>}
     {sent && <div className="flow-result">
-      <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code><p>{sentAmount.current ? `${sentAmount.current.value} ${safeText(sentAmount.current.symbol)} sent. Network fee: ${sent.total} ${sent.ticker}.` : sentSummary ? sentSummary(sent.total) : copy.totalPaid(sent.total, sent.ticker)}</p>
+      <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code><p>{sentAmount.current ? `${sentAmount.current.value} ${safeText(sentAmount.current.symbol)} ${doneWord(sentAmount.current.label)}. Network fee: ${sent.total} ${sent.ticker}.` : sentSummary ? sentSummary(sent.total) : copy.totalPaid(sent.total, sent.ticker)}</p>
         {view.watchStopped && <WatchStopped onAgain={() => session.checkAgain()} />}
         {sent.after && sent.after.length > 0 && <dl className="flow-facts" aria-label="What the transaction made">{sent.after.map(row => <div key={row.label}><dt>{safeText(row.label)}</dt><dd>{row.mono ? <code>{safeText(row.value)}</code> : safeText(row.value)}{row.note && <small>{safeText(row.note)}</small>}</dd></div>)}</dl>}</div>
       <div className="flow-actions">
