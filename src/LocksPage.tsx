@@ -3,10 +3,11 @@
 // goes through the wallet's own review and signing. A new secret exists only in this page's memory: it is shown once,
 // to be copied, and is never saved or logged.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { errorText } from "./network";
 import { CLAIM_MAX, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, ROOT_ASSET_ID, shownAsset, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
 import { unlockText } from "./activityDetail";
-import { readAccountLocks, readLock, slotAt, type AccountLock, type AssetRelease } from "./chainReads";
+import { readAccountLocksFrom, readLock, slotAt, type AccountLock, type AssetRelease } from "./chainReads";
 import { pqCommand, pqErrorText } from "./pqKeys";
 import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RequestFlow, Section, Unavailable, useChain, useHeldAssets, useRelease, type DataProps } from "./requestKit";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
@@ -43,12 +44,50 @@ export function LocksPage(props: DataProps) {
   }
 }
 
+/**
+ * The locks of one role. The node lists a hundred at a time and the first read takes three pages: what is beyond them is
+ * reached with "Show more", and the screen says how many are shown of how many there are, so a lock outside the page
+ * is never silently missing.
+ */
+function useLockList(props: DataProps, deps: readonly unknown[], role: "sender" | "recipient", failure: string) {
+  const address = props.operations.wallet().address;
+  const { ticker } = props.operations;
+  const first = useChain(props.operations, deps, reader => readAccountLocksFrom(reader, address, { role }), failure);
+  const [more, setMore] = useState<{ locks: AccountLock[]; next: number | null; total: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  // A new first read (another height, a refresh, another account) starts the list again.
+  useEffect(() => { setMore(null); setProblem(""); }, [first.data]);
+  const locks = first.data ? [...first.data.locks, ...(more?.locks ?? [])] : null;
+  const next = more ? more.next : first.data?.next ?? null;
+  const total = more ? more.total : first.data?.total ?? 0;
+  const showMore = async () => {
+    if (next === null || busy) return;
+    setBusy(true); setProblem("");
+    try {
+      const page = await props.operations.read(reader => readAccountLocksFrom(reader, address, { role }, next));
+      setMore(before => ({ locks: [...(before?.locks ?? []), ...page.locks], next: page.next, total: page.total }));
+    } catch (reason) { setProblem(errorText(reason, failure)); } finally { setBusy(false); }
+  };
+  return { data: locks?.map(lock => shownLock(lock, ticker)) ?? null, error: first.error, next, total, busy, problem, showMore };
+}
+
+/** What is shown of how many, and the way to the rest: only when the node has more than the page on screen. */
+function MoreLocks({ list }: { list: ReturnType<typeof useLockList> }) {
+  if (list.next === null || !list.data) return null;
+  return <>
+    <p className="flow-note" role="status">Showing {list.data.length} of {list.total}.</p>
+    <button className="button button-secondary" disabled={list.busy} onClick={() => { void list.showMore(); }}>{list.busy ? "Reading…" : "Show more locks"}</button>
+    {list.problem && <p className="flow-error" role="alert">{list.problem}</p>}
+  </>;
+}
+
 function LocksHome({ onView, ...props }: DataProps & { onView: (view: View) => void }) {
   const address = props.operations.wallet().address;
   const { ticker } = props.operations;
   const deps = [address, props.height, props.revision, ticker];
-  const incoming = useChain(props.operations, deps, reader => readAccountLocks(reader, address, { role: "recipient" }).then(locks => locks.map(lock => shownLock(lock, ticker))), "The locks you can claim could not be read.");
-  const outgoing = useChain(props.operations, deps, reader => readAccountLocks(reader, address, { role: "sender" }).then(locks => locks.map(lock => shownLock(lock, ticker))), "The locks you made could not be read.");
+  const incoming = useLockList(props, deps, "recipient", "The locks you can claim could not be read.");
+  const outgoing = useLockList(props, deps, "sender", "The locks you made could not be read.");
   const { release } = useRelease(props.operations);
   const [chosen, setChosen] = useState<readonly string[]>([]);
   const timeLocks = (incoming.data ?? []).filter(lock => lock.kind === "time-lock");
@@ -86,6 +125,7 @@ function LocksHome({ onView, ...props }: DataProps & { onView: (view: View) => v
         <div><strong>{lockLine(lock)}</strong><code>Asset {lock.asset.id}</code><code>Lock {lock.id}</code><small>From {lock.sender}</small></div>
         <button className="button button-secondary" aria-label={`Claim hash lock ${lock.id.slice(0, 8)}`} onClick={() => onView({ kind: "htlc-claim", lock })}>Claim</button>
       </li>)}</ul>}
+      <MoreLocks list={incoming} />
     </Section>
     <Section title="Locks you made">
       {!outgoing.data && <Loading error={outgoing.error} />}
@@ -100,6 +140,7 @@ function LocksHome({ onView, ...props }: DataProps & { onView: (view: View) => v
         </div>
         {lock.kind === "htlc" && <button className="button button-secondary" aria-label={`Take back hash lock ${lock.id.slice(0, 8)}`} onClick={() => onView({ kind: "htlc-refund", lock })}>Take back</button>}
       </li>)}</ul>}
+      <MoreLocks list={outgoing} />
     </Section>
   </div>;
 }

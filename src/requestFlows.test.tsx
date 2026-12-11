@@ -154,6 +154,34 @@ test("a time lock that is not open yet is refused before it is reviewed, and one
   expect((await screen.findByRole("button", { name: "Review transaction" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
+test("locks beyond the first 300 are reached with Show more, and the screen says how many are shown of how many", async () => {
+  const hex = (index: number) => index.toString(16).padStart(4, "0").repeat(16);
+  const rows = Array.from({ length: 305 }, (_, index) => wireLock({ lock_id: hex(index), kind: "time-lock", role: "recipient", claimable_now: true }));
+  const asked: number[] = [];
+  const made = account({});
+  const reader = lockReader([]);
+  const base = reader.post;
+  reader.post = async (target: string, route: string, body: Record<string, unknown>) => {
+    if (route !== "/account/locks") return base(target, route, body);
+    if (body["role"] !== "recipient") return { locks: [], total_count: 0 };
+    const offset = body["offset"] as number, limit = body["limit"] as number;
+    asked.push(offset);
+    const page = rows.slice(offset, offset + limit);
+    return { locks: page, total_count: rows.length, ...(offset + limit < rows.length ? { next_offset: offset + limit } : {}) };
+  };
+  vi.spyOn(made.props.operations, "read").mockImplementation((async (query: (reader: never) => Promise<unknown>) => query(reader as never)) as never);
+  render(<LocksPage {...made.props} />);
+  expect(await screen.findByText("Showing 300 of 305.")).toBeTruthy();
+  expect(asked).toEqual([0, 100, 200]);
+  expect(screen.queryByLabelText(`Claim 5 GOLD from lock ${hex(304).slice(0, 8)}`)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Show more locks" }));
+  expect(await screen.findByLabelText(`Claim 5 GOLD from lock ${hex(304).slice(0, 8)}`)).toBeTruthy();
+  expect(asked).toEqual([0, 100, 200, 300]);
+  // All of them are on screen: no note, no button.
+  expect(screen.queryByText(/Showing \d+ of/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Show more locks" })).toBeNull();
+});
+
 test("a hash lock is taken back only once its expiry is final", async () => {
   lockPage([wireLock({ kind: "htlc", role: "sender" })], { expiry_height: 90, expiry_final: false });
   fireEvent.click(await screen.findByRole("button", { name: `Take back hash lock ${LOCK.slice(0, 8)}` }));
