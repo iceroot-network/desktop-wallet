@@ -14,13 +14,13 @@ import { MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
 import { safeText } from "./walletData";
 import type { ValidatorStatus } from "./chainTypes";
 import type { AccountOperations, ValidatorWalletOperations } from "./walletOperations";
-import { ShareDeclareFlow, ValidatorUpdateFlow } from "./ValidatorKeyFlows";
+import { ShareDeclareFlow, ValidatorUpdateFlow, VALIDATOR_KEY_CHANGE_AVAILABLE, VALIDATOR_KEY_CHANGE_OFF_TEXT } from "./ValidatorKeyFlows";
 import "./wallet-flows.css";
 import "./wallet-operations.css";
 
 export type ValidatorActionsProps = {
   operations: ValidatorWalletOperations;
-  /** The wallet's full operations: with them a validator can also change a key and declare how it shares its rewards (desktop only). */
+  /** The wallet's full operations: with them a validator can also declare how it shares its rewards (desktop only). */
   account?: AccountOperations;
   walletName: string;
   address: string;
@@ -56,7 +56,7 @@ export function ValidatorActions(props: ValidatorActionsProps) {
   const closeOwn = () => { setOwn(null); retry(); props.onChanged(); };
   if (own && props.account) {
     const data = { operations: props.account, walletName: props.walletName, height: props.height, onExit: closeOwn, onActivity: props.onActivity, onChanged: props.onChanged };
-    return own === "update" ? <ValidatorUpdateFlow {...data} /> : <ShareDeclareFlow {...data} />;
+    return own === "update" && VALIDATOR_KEY_CHANGE_AVAILABLE ? <ValidatorUpdateFlow {...data} /> : <ShareDeclareFlow {...data} />;
   }
   if (action) return <ValidatorFlow {...props} action={action} heldName={value?.name ?? null} onExit={close} />;
   const body = () => {
@@ -85,9 +85,11 @@ export function ValidatorActions(props: ValidatorActionsProps) {
         {(status === "resigned-temporary" || status === undefined) && <button className="button button-primary" onClick={() => setAction("revoke")}>{TITLES.revoke}</button>}
       </div>
       {props.account && status !== "resigned-permanent" && <>
-        <p className="flow-note">Change one of the validator's keys, or declare how much of its rewards the voters receive.</p>
+        {VALIDATOR_KEY_CHANGE_AVAILABLE
+          ? <p className="flow-note">Change one of the validator's keys, or declare how much of its rewards the voters receive.</p>
+          : <><p className="flow-note" data-refusal="key-change-off">{VALIDATOR_KEY_CHANGE_OFF_TEXT}</p><p className="flow-note">Declare how much of the validator's rewards the voters receive.</p></>}
         <div className="flow-actions">
-          <button className="button button-secondary" onClick={() => setOwn("update")}>Change a validator key</button>
+          {VALIDATOR_KEY_CHANGE_AVAILABLE && <button className="button button-secondary" onClick={() => setOwn("update")}>Change a validator key</button>}
           <button className="button button-secondary" onClick={() => setOwn("share")}>Declare the reward share</button>
         </div>
       </>}
