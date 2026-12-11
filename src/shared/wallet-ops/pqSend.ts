@@ -17,6 +17,7 @@ import { PqError } from "./errors.ts";
 import type { WalletPlatform } from "./platform.ts";
 import { ROOT_TOKEN } from "./heartwood.ts";
 import { refusalIsAdmission, refusalIsFresh } from "./pqSentences.ts";
+import { NATIVE_SYMBOL } from "./ticker.ts";
 
 /** A link to the profile's relay, held natively: the chain it serves and the pin it was held to. */
 export type PqLink = {
@@ -95,10 +96,10 @@ export type Output = { readonly address: string; readonly amount: string };
  * network (`addressCheck` returns the reason or null), the amount parses and is more than zero. Nothing
  * is asked of the node.
  */
-export async function transferOutputs(platform: WalletPlatform, entries: readonly TransferEntry[], addressCheck: (text: string) => string | null): Promise<Output[]> {
+export async function transferOutputs(platform: WalletPlatform, entries: readonly TransferEntry[], addressCheck: (text: string) => string | null, ticker: string = NATIVE_SYMBOL): Promise<Output[]> {
   return paymentOutputs(entries, addressCheck, async (text, row) => {
     try { return (await parseAmount(platform, text)).baseUnits; }
-    catch { throw new PqError("InvalidAmount", `Enter the amount of ${row} in ROOT, as digits with at most 18 decimal places, for example 1.5.`); }
+    catch { throw new PqError("InvalidAmount", `Enter the amount of ${row} in ${ticker}, as digits with at most 18 decimal places, for example 1.5.`); }
   });
 }
 
@@ -132,10 +133,10 @@ export function formKey(entries: readonly TransferEntry[], memo: string): string
  * the page's own check of what the native side wrote; the plugin separately checks that the signed bytes read
  * back as the preview.
  */
-export function previewProblem(preview: TransferPreview, outputs: readonly Output[], memo: string, sender: string, trusted: TrustedChain | null, link?: { readonly chainId: string; readonly genesisHash: string }): string | null {
+export function previewProblem(preview: TransferPreview, outputs: readonly Output[], memo: string, sender: string, trusted: TrustedChain | null, link?: { readonly chainId: string; readonly genesisHash: string }, ticker: string = NATIVE_SYMBOL): string | null {
   if (preview.kind !== "transfer") return "The preview is not a transfer.";
   if (preview.sender !== sender) return "The preview is from another account than this wallet's.";
-  if (preview.operation?.asset !== undefined) return "The preview transfers another asset than ROOT.";
+  if (preview.operation?.asset !== undefined) return `The preview transfers another asset than ${ticker}.`;
   if (!sameOutputs(preview.operation?.outputs, outputs)) return "The preview pays other recipients or amounts than the form.";
   if (preview.memo !== memo.trim()) return "The preview carries another memo than the form.";
   return previewChainProblem(preview, trusted, link);

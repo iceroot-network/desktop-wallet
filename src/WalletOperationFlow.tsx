@@ -9,6 +9,7 @@ import { MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
 import { walletCopy as copy } from "./shared/wallet-ops/copy";
 import { exactAmount, permissionRows, type OperationForm } from "./shared/wallet-ops/pqOperations";
 import { stateText } from "./shared/wallet-ops/pqSend";
+import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { WatchStopped } from "./WatchStopped";
 import { memoTooLong, type DraftRequest, type Review, type TransferSession } from "./shared/wallet-ops/transferSession";
 import { safeText } from "./walletData";
@@ -41,9 +42,9 @@ export type RequestForm = { readonly kind: "request"; readonly key: string; read
 
 type FlowProps = OperationScreenProps & {
   title: string; form: OperationForm | RequestForm; ready: boolean; children: ReactNode;
-  /** The wallet's ROOT balance in base units, when the page read it: the review then states the balance after the fee and the debit. */
+  /** The wallet's balance of the network's coin in base units, when the page read it: the review then states the balance after the fee and the debit. */
   balance?: bigint | null;
-  /** What the result says in place of "N ROOT left the account" (a flow that moves no ROOT, a lock, a swap). */
+  /** What the result says in place of "N <coin> left the account" (a flow that moves no ROOT, a lock, a swap). */
   sentSummary?: (total: string) => string;
 };
 
@@ -110,7 +111,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
   const { sent, permission: signedPermission } = view;
   if (view.review?.kind === "transaction") {
     const amount = view.review.details.amount;
-    sentAmount.current = amount && amount.symbol !== "ROOT" ? { value: amount.value, symbol: amount.symbol } : undefined;
+    sentAmount.current = amount && !amount.native ? { value: amount.value, symbol: amount.symbol } : undefined;
   } else if (view.stage === "details") {
     sentAmount.current = undefined;
   }
@@ -188,7 +189,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
         : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
     </fieldset>}
     {sent && <div className="flow-result">
-      <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code><p>{sentAmount.current ? `${sentAmount.current.value} ${safeText(sentAmount.current.symbol)} sent. Network fee: ${sent.total} ROOT.` : sentSummary ? sentSummary(sent.total) : copy.totalPaid(sent.total)}</p>
+      <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code><p>{sentAmount.current ? `${sentAmount.current.value} ${safeText(sentAmount.current.symbol)} sent. Network fee: ${sent.total} ${sent.ticker}.` : sentSummary ? sentSummary(sent.total) : copy.totalPaid(sent.total, sent.ticker)}</p>
         {view.watchStopped && <WatchStopped onAgain={() => session.checkAgain()} />}
         {sent.after && sent.after.length > 0 && <dl className="flow-facts" aria-label="What the transaction made">{sent.after.map(row => <div key={row.label}><dt>{safeText(row.label)}</dt><dd>{row.mono ? <code>{safeText(row.value)}</code> : safeText(row.value)}{row.note && <small>{safeText(row.note)}</small>}</dd></div>)}</dl>}</div>
       <div className="flow-actions">
@@ -227,7 +228,8 @@ function OperationReview({ review, balance }: { review: Review; balance: bigint 
   const transaction = review.kind === "transaction" ? review : null;
   const amount = transaction?.details.amount;
   const rows = (review.kind === "permission" ? permissionRows(review.preview) : review.details.rows).map(row => shownRow(row, amount));
-  const isNonRootAsset = Boolean(amount && amount.symbol !== "ROOT");
+  const ticker = nativeTicker(review.preview);
+  const isNonRootAsset = Boolean(amount && !amount.native);
   return <div className="transfer-review">
     {amount && <div className="transfer-total"><span className="eyebrow">{amount.label}</span><strong>{amount.value} {safeText(amount.symbol)}</strong></div>}
     <p className="flow-intro">{copy.reviewIntro}</p>
@@ -240,10 +242,10 @@ function OperationReview({ review, balance }: { review: Review; balance: bigint 
       {rows.map(row => <div key={row.label}><dt>{safeText(row.label)}</dt><dd>{row.mono ? <code>{safeText(row.value)}</code> : safeText(row.value)}{row.note && <small>{safeText(row.note)}</small>}</dd></div>)}
       {transaction && <>
         <div><dt>Memo</dt><dd>{safeText(transaction.preview.memo) || "No memo"}</dd></div>
-        <div><dt>Fee</dt><dd>{transaction.shown.fee} ROOT</dd></div>
+        <div><dt>Fee</dt><dd>{transaction.shown.fee} {ticker}</dd></div>
         <div><dt>Nonce</dt><dd>{transaction.preview.nonce}</dd></div>
-        <div><dt>{isNonRootAsset ? "Total ROOT leaving the account" : "Total leaving the account"}</dt><dd>{transaction.shown.total} ROOT</dd></div>
-        {balance !== null && balance >= transaction.details.rootDebit + BigInt(transaction.preview.fee) && <div><dt>ROOT balance after</dt><dd>{exactAmount(balance - transaction.details.rootDebit - BigInt(transaction.preview.fee), 18)} ROOT</dd></div>}
+        <div><dt>{isNonRootAsset ? `Total ${ticker} leaving the account` : "Total leaving the account"}</dt><dd>{transaction.shown.total} {ticker}</dd></div>
+        {balance !== null && balance >= transaction.details.rootDebit + BigInt(transaction.preview.fee) && <div><dt>{ticker} balance after</dt><dd>{exactAmount(balance - transaction.details.rootDebit - BigInt(transaction.preview.fee), 18)} {ticker}</dd></div>}
       </>}
       <div><dt>Network</dt><dd>{safeText(review.preview.network)} · chain {review.preview.chainId}</dd></div>
     </dl>

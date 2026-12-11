@@ -4,7 +4,7 @@
 // to be copied, and is never saved or logged.
 
 import { useState } from "react";
-import { htlcClaimRequest, htlcLockRequest, htlcRefundRequest, ROOT_ASSET_ID, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
+import { htlcClaimRequest, htlcLockRequest, htlcRefundRequest, ROOT_ASSET_ID, shownAsset, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
 import { unlockText } from "./activityDetail";
 import { readAccountLocks, readLock, slotAt, type AccountLock, type AssetRelease } from "./chainReads";
 import { pqCommand, pqErrorText } from "./pqKeys";
@@ -21,6 +21,8 @@ type View =
   | { kind: "htlc-refund"; lock: AccountLock };
 
 const refOf = (lock: AccountLock): AssetRef => ({ id: lock.asset.id, symbol: lock.asset.symbol, decimals: lock.asset.decimals });
+/** A lock as the holder reads it: a lock of the native asset is written with the network's ticker (by the asset's id, never its symbol). */
+const shownLock = (lock: AccountLock, ticker: string): AccountLock => ({ ...lock, asset: shownAsset(lock.asset, ticker) });
 const lockLine = (lock: AccountLock) => `${exactAmount(lock.amount, lock.asset.decimals)} ${safe(lock.asset.symbol)}`;
 
 export function LocksPage(props: DataProps) {
@@ -42,9 +44,10 @@ export function LocksPage(props: DataProps) {
 
 function LocksHome({ onView, ...props }: DataProps & { onView: (view: View) => void }) {
   const address = props.operations.wallet().address;
-  const deps = [address, props.height, props.revision];
-  const incoming = useChain(props.operations, deps, reader => readAccountLocks(reader, address, { role: "recipient" }), "The locks you can claim could not be read.");
-  const outgoing = useChain(props.operations, deps, reader => readAccountLocks(reader, address, { role: "sender" }), "The locks you made could not be read.");
+  const { ticker } = props.operations;
+  const deps = [address, props.height, props.revision, ticker];
+  const incoming = useChain(props.operations, deps, reader => readAccountLocks(reader, address, { role: "recipient" }).then(locks => locks.map(lock => shownLock(lock, ticker))), "The locks you can claim could not be read.");
+  const outgoing = useChain(props.operations, deps, reader => readAccountLocks(reader, address, { role: "sender" }).then(locks => locks.map(lock => shownLock(lock, ticker))), "The locks you made could not be read.");
   const { release } = useRelease(props.operations);
   const [chosen, setChosen] = useState<readonly string[]>([]);
   const timeLocks = (incoming.data ?? []).filter(lock => lock.kind === "time-lock");
@@ -123,7 +126,7 @@ function TimeLockFlow(props: DataProps) {
   const change = (index: number, next: Partial<(typeof rows)[number]>) => setRows(before => before.map((row, at) => at === index ? { ...row, ...next } : row));
   return <RequestFlow {...props} title="Lock until a time" form={{ assetId, rows, memo }} ready={!!release && rows.every(row => row.recipient.trim() !== "" && row.amount.trim() !== "" && row.when !== "")}
     make={() => timeLockTransferRequest(props.operations.platform, asset, rows.map(row => ({ recipient: row.recipient, amount: row.amount, unlockSlot: slotOf(row.when) })), memo, release ?? undefined, props.operations.addressCheck)}>
-    <Note>The units leave your balance now and are held by the network. The recipient can claim each entry from the time you choose; you cannot take it back. Choose a time at least about ten minutes ahead: the network accepts only a time after the end of its current round. The fee is paid in ROOT.</Note>
+    <Note>The units leave your balance now and are held by the network. The recipient can claim each entry from the time you choose; you cannot take it back. Choose a time at least about ten minutes ahead: the network accepts only a time after the end of its current round. The fee is paid in {props.operations.ticker}.</Note>
     {(error || releaseError) && <Loading error={error || releaseError} />}
     <AssetSelect assets={assets} value={asset.id} onChange={setAssetId} />
     <Facts label="The asset" rows={[{ label: "Asset id", value: asset.id, mono: true }]} />
@@ -184,7 +187,7 @@ function HtlcLockFlow(props: DataProps) {
   const ready = recipient.trim() !== "" && amount.trim() !== "" && expiryHeight > 0 && /^[0-9a-fA-F]{64}$/.test(hash.trim()) && (mode === "paste" || saved);
   return <RequestFlow {...props} title="Lock with a hash" form={{ assetId, recipient, amount, expiry, hash, memo }} ready={ready}
     make={() => htlcLockRequest(props.operations.platform, asset, recipient, amount, hash, expiryHeight, memo, props.operations.addressCheck)}>
-    <Note>The recipient can claim before the expiry block by showing the secret that makes the hash. After the expiry is final you can take the units back. The fee is paid in ROOT.</Note>
+    <Note>The recipient can claim before the expiry block by showing the secret that makes the hash. After the expiry is final you can take the units back. The fee is paid in {props.operations.ticker}.</Note>
     {error && <Loading error={error} />}
     <AssetSelect assets={assets} value={asset.id} onChange={setAssetId} />
     <Facts label="The asset" rows={[{ label: "Asset id", value: asset.id, mono: true }]} />

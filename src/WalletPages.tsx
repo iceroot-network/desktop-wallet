@@ -13,6 +13,7 @@ import { activityRowsOf, incomingLockRows } from "./activityRows";
 import { typeLabel, type ActivityRow } from "./activityDetail";
 import { formatAmount, historyOf, safeText, type WalletData, type WalletView } from "./walletData";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
+import { nativeTicker } from "./shared/wallet-ops/ticker";
 import "./wallet-pages.css";
 
 /** What every page of a connected profile reads: the network, the wallet data and the selection. */
@@ -88,7 +89,7 @@ export function WalletOverview(props: WalletPageProps & { onSend: () => void; on
   const pick = (next: WalletScope) => { setScope(next); const id = scopedWalletId(next); if (id) props.onSelectWallet(id); };
   return <div className="dashboard-view">
     <Unreadable data={props.data} />
-    <section className="portfolio-hero"><div className="portfolio-copy">{wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={pick} />}<span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span><h2><PortfolioAmount amount={amount} symbol={props.net.token.symbol} /></h2><span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Tracked addresses are not counted." : ""}</span>{props.data.wallets.length > 0 && <div className="portfolio-actions"><button className="button button-primary" onClick={props.onSend}>Send</button><button className="button button-secondary" onClick={props.onReceive}>Receive</button></div>}</div><IceLandscape /></section>
+    <section className="portfolio-hero"><div className="portfolio-copy">{wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={pick} />}<span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span><h2><PortfolioAmount amount={amount} symbol={nativeTicker(props.net)} /></h2><span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Tracked addresses are not counted." : ""}</span>{props.data.wallets.length > 0 && <div className="portfolio-actions"><button className="button button-primary" onClick={props.onSend}>Send</button><button className="button button-secondary" onClick={props.onReceive}>Receive</button></div>}</div><IceLandscape /></section>
     <div className="overview-summary"><button onClick={props.onActivity}>View activity</button><button onClick={props.onGovernance}>Validators and your vote</button></div>
     <WalletAssets {...props} />
     <NetworkStatusPanel net={props.net} height={props.data.height} calendar={props.calendar} />
@@ -114,12 +115,12 @@ export function ZeroBalanceNote({ net, wallet, hidden: concealed = false, url = 
   if (!wallet || concealed || wallet.balance !== 0n || !isTestNetwork(net.chain.name)) return null;
   // Inside the app the address can be opened in the system browser by the page's name; the address stays on the line, to copy, whatever happens.
   const open = async () => { setFailed(false); setFailed(!(await openPublicPage("test-root")).opened); };
-  return <p className="settings-copy zero-balance-note" role="note">This wallet holds no test {net.token.symbol} yet.{url !== null && <> How to get some is explained at <code>{url}</code>.{canOpenPages() && <> <button type="button" className="zero-balance-open" onClick={() => { void open(); }}>Open in browser</button></>}{failed && <> Your browser could not be opened. Copy the address instead.</>}</>}</p>;
+  return <p className="settings-copy zero-balance-note" role="note">This wallet holds no test {nativeTicker(net)} yet.{url !== null && <> How to get some is explained at <code>{url}</code>.{canOpenPages() && <> <button type="button" className="zero-balance-open" onClick={() => { void open(); }}>Open in browser</button></>}{failed && <> Your browser could not be opened. Copy the address instead.</>}</>}</p>;
 }
 
 export function WalletAssets(props: WalletPageProps & { heading?: string }) {
   const wallet = walletFor(props);
-  return <section className="panel"><div className="panel-head"><h2>{props.heading ?? "Assets"}</h2><WalletSelect {...props} /></div><div className="asset-row"><strong>{props.net.token.symbol}</strong><span>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</span></div>
+  return <section className="panel"><div className="panel-head"><h2>{props.heading ?? "Assets"}</h2><WalletSelect {...props} /></div><div className="asset-row"><strong>{nativeTicker(props.net)}</strong><span>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</span></div>
     <ZeroBalanceNote net={props.net} wallet={wallet} hidden={props.hideBalances === true} />
     <AccountFacts wallet={wallet} hidden={props.hideBalances === true} />
     <p className="settings-copy">Native assets are made and managed from a wallet that can sign.</p></section>;
@@ -146,7 +147,7 @@ export function WalletReceive(props: WalletPageProps) {
   // A note about a copied address never outlives the address it was about.
   useEffect(() => setMessage(""), [wallet?.ref.id]);
   const networkName = safeText(heartwoodOf(props.net)?.config.name ?? props.net.chain.name ?? "this network");
-  return <section className="panel receive-card"><WalletSelect {...props} selectedWalletId={wallet?.ref.id ?? ""} /><h2>Receive</h2><p>Use this address on {networkName} to receive {props.net.token.symbol} and IceRoot native assets.</p>{isTracked && <p className="settings-copy" role="note">View-only tracked address. You do not hold the recovery phrase for this wallet on this device.</p>}{wallet
+  return <section className="panel receive-card"><WalletSelect {...props} selectedWalletId={wallet?.ref.id ?? ""} /><h2>Receive</h2><p>Use this address on {networkName} to receive {nativeTicker(props.net)} and IceRoot native assets.</p>{isTracked && <p className="settings-copy" role="note">View-only tracked address. You do not hold the recovery phrase for this wallet on this device.</p>}{wallet
     ? <div className="receive-body">
       <div className="receive-details">
         <span className="receive-label">Network</span>

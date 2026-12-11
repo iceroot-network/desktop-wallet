@@ -9,3 +9,7 @@ Copy the entire folder into the other app, keeping its paths and contents unchan
 ```sh
 find . -type f ! -path './MANIFEST.sha256' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > MANIFEST.sha256
 ```
+
+## The name of the coin
+
+The chain, the node API and the SDK call the network's own coin `ROOT` on every network, and the wallets keep reading that word from them (the API's symbol is how the wallet checks that a node uses the coin it knows). On the test network (chain id 17668, network name `testnet`) the wallets show the coin as `tROOT`; mainnet and devnet show `ROOT`. `ticker.ts` decides it: `nativeTicker(chain)` reads the chain id the app is connected to (the configuration's name and the Testnet choice only while no chain id is known) and never a symbol string. Every amount, fee, label and sentence the holder reads goes through it. Only the native asset (id `000…0`) is written with the ticker: an asset a holder made keeps the name it was made with.

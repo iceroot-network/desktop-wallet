@@ -8,6 +8,7 @@ import type { NetworkSetting } from "./network";
 import { openLegacyVaultKey, openVaultKey, pqKeyFor } from "./pqKeys";
 import { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import { trustedChain } from "./shared/wallet-ops/pqSend";
+import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { TransferSession } from "./shared/wallet-ops/transferSession";
 import type { WalletReference } from "./storage";
 import { ValidatorSession } from "./validatorSession";
@@ -79,6 +80,8 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
   };
 
   return {
+    /** What the network's coin is shown as: "tROOT" on the test network, "ROOT" elsewhere. Decided by the chain, never by the symbol the node reports. */
+    ticker: nativeTicker(net, setting),
     isUnlocked,
     unlock,
     unlockPeer,
@@ -132,7 +135,7 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
 }
 
 type Operations = ReturnType<typeof walletOperations>;
-type Basic = "isUnlocked" | "unlock" | "requireIdentity" | "burnMinimum" | "identity" | "votingOptions" | "assetBalances" | "session";
+type Basic = "ticker" | "isUnlocked" | "unlock" | "requireIdentity" | "burnMinimum" | "identity" | "votingOptions" | "assetBalances" | "session";
 
 /** What the operation screens of a transfer, a burn, a name and a vote use. */
 export type WalletOperations = Pick<Operations, Basic>;

@@ -18,7 +18,12 @@ import type { GuardedRequest, Spend } from './requestGuards';
 
 export const ROOT_ASSET_ID = '0'.repeat(64);
 export type AssetRef = { readonly id: string; readonly symbol: string; readonly decimals: number };
+/** The network's own asset as the API names it (symbol "ROOT"). For anything the holder reads, use `rootRef(ticker)`. */
 export const ROOT_REF: AssetRef = { id: ROOT_ASSET_ID, symbol: 'ROOT', decimals: 18 };
+/** The network's own asset with the symbol the wallet shows for it (`nativeTicker`): "tROOT" on the test network. */
+export const rootRef = (ticker: string): AssetRef => ({ ...ROOT_REF, symbol: ticker });
+/** An asset as the holder reads it: the native asset (by its id, never by its symbol) is shown with the ticker; any other asset keeps the name it was made with. */
+export const shownAsset = <T extends AssetRef>(asset: T, ticker: string): T => (asset.id === ROOT_ASSET_ID && asset.symbol !== ticker ? { ...asset, symbol: ticker } : asset);
 
 type Operation = Record<string, unknown>;
 const mismatch = () => new Error('The preview shows different transaction details. Nothing was signed.');
@@ -86,7 +91,7 @@ function build(
 /** A burn of a native asset: the units leave the supply for good. (A burn of ROOT is the wallet's own Burn screen.) */
 export function burnAssetRequest(platform: WalletPlatform, asset: AssetRef, amountText: string, memo: string): GuardedRequest {
   const amount = positiveUnits(amountText, asset, 'the amount to burn');
-  if (asset.id === ROOT_ASSET_ID) throw new Error('Burn ROOT from the Burn screen of the wallet.');
+  if (asset.id === ROOT_ASSET_ID) throw new Error(`Burn ${asset.symbol} from the Burn screen of the wallet.`);
   return build(platform, 'id_draft_burn_asset', { asset: asset.id, amount }, memo, 'burn', (op) => {
     need(op['asset'] === asset.id && op['amount'] === amount);
     const value = exactAmount(BigInt(amount), asset.decimals);
@@ -99,7 +104,7 @@ export function burnAssetRequest(platform: WalletPlatform, asset: AssetRef, amou
 
 /** An exit of a native asset from this network. The memo is the destination and is required. ROOT never exits. */
 export function assetExitRequest(platform: WalletPlatform, asset: AssetRef, amountText: string, destination: string): GuardedRequest {
-  if (asset.id === ROOT_ASSET_ID) throw new Error('ROOT cannot leave this network.');
+  if (asset.id === ROOT_ASSET_ID) throw new Error(`${asset.symbol} cannot leave this network.`);
   const memo = destination.trim();
   if (memo === '') throw new Error('Enter where the asset goes. The destination is written as the memo, and an exit without one would lose the units.');
   const amount = positiveUnits(amountText, asset, 'the amount to take out');
@@ -280,7 +285,7 @@ export function timeLockTransferRequest(platform: WalletPlatform, asset: AssetRe
     need(ids.length === wire.length && ids.every(isId));
     return {
       title: `Lock ${asset.symbol} until a time`, rootDebit: root ? sum : 0n,
-      amount: { label: 'LOCKED AMOUNT', value: exactAmount(sum, asset.decimals), symbol: asset.symbol },
+      amount: { label: 'LOCKED AMOUNT', value: exactAmount(sum, asset.decimals), symbol: asset.symbol, ...(root ? { native: true as const } : {}) },
       rows: [...assetRows(asset), ...wire.map((entry, index) => ({
         label: wire.length === 1 ? 'To' : `To (${index + 1})`, value: entry.address, mono: true,
         note: `${exactAmount(BigInt(entry.amount), asset.decimals)} ${asset.symbol} · ${amountNote(entry.amount)} · opens ${unlockText(entry.unlockSlot, release)} (slot ${entry.unlockSlot})`,
@@ -323,7 +328,7 @@ export function htlcLockRequest(platform: WalletPlatform, asset: AssetRef, recip
     need(isId(id));
     const value = exactAmount(BigInt(amount), asset.decimals);
     return {
-      title: `Lock ${asset.symbol} with a hash`, rootDebit: root ? BigInt(amount) : 0n, amount: { label: 'LOCKED AMOUNT', value, symbol: asset.symbol },
+      title: `Lock ${asset.symbol} with a hash`, rootDebit: root ? BigInt(amount) : 0n, amount: { label: 'LOCKED AMOUNT', value, symbol: asset.symbol, ...(root ? { native: true as const } : {}) },
       rows: [...assetRows(asset), { label: 'Recipient', value: to, mono: true, note: `${value} ${asset.symbol} · ${amountNote(amount)}` },
         { label: 'Hash lock', value: hash, mono: true }, { label: 'Expires at block', value: String(expiryHeight) },
         { label: 'What it means', value: `The recipient claims with the secret that makes this hash, before block ${expiryHeight}. After that, once the expiry is final, you can take the units back.` }],
@@ -390,14 +395,14 @@ export function parseOfferSummary(text: string): OfferSummary {
   };
 }
 
-const named = (names: Readonly<Record<string, AssetRef>>, id: string): AssetRef => names[id] ?? (id === ROOT_ASSET_ID ? ROOT_REF : { id, symbol: 'unknown asset', decimals: 0 });
-const sideRows = (label: string, side: { asset: string; amount: string }, names: Readonly<Record<string, AssetRef>>): ReviewRow[] => {
-  const asset = named(names, side.asset);
+const named = (names: Readonly<Record<string, AssetRef>>, id: string, ticker: string = ROOT_REF.symbol): AssetRef => (names[id] ? shownAsset(names[id]!, ticker) : id === ROOT_ASSET_ID ? rootRef(ticker) : { id, symbol: 'unknown asset', decimals: 0 });
+const sideRows = (label: string, side: { asset: string; amount: string }, names: Readonly<Record<string, AssetRef>>, ticker: string): ReviewRow[] => {
+  const asset = named(names, side.asset, ticker);
   return [{ label, value: `${exactAmount(BigInt(side.amount), asset.decimals)} ${asset.symbol}`, note: `${amountNote(side.amount)} · asset id ${side.asset}` }];
 };
 
-/** The taker's side of a swap: this account takes the maker's offer file. */
-export function swapTakerRequest(platform: WalletPlatform, offerFile: string, offer: OfferSummary, names: Readonly<Record<string, AssetRef>>, memo: string): GuardedRequest {
+/** The taker's side of a swap: this account takes the maker's offer file. `ticker` is what the network's own coin is shown as. */
+export function swapTakerRequest(platform: WalletPlatform, offerFile: string, offer: OfferSummary, names: Readonly<Record<string, AssetRef>>, memo: string, ticker: string = ROOT_REF.symbol): GuardedRequest {
   return build(platform, 'id_draft_swap', { offerFile }, memo, 'swap', (op) => {
     const shown = (op['offer'] ?? {}) as Operation;
     const give = (shown['give'] ?? {}) as Operation; const want = (shown['want'] ?? {}) as Operation;
@@ -406,13 +411,13 @@ export function swapTakerRequest(platform: WalletPlatform, offerFile: string, of
     return {
       title: 'Swap', rootDebit: offer.want.asset === ROOT_ASSET_ID ? BigInt(offer.want.amount) : 0n,
       rows: [{ label: 'Maker', value: offer.maker, mono: true },
-        ...sideRows('You get', offer.give, names), ...sideRows('You pay', offer.want, names),
+        ...sideRows('You get', offer.give, names, ticker), ...sideRows('You pay', offer.want, names, ticker),
         { label: 'Offer id', value: offer.id, mono: true }, { label: 'Offer open until block', value: String(offer.expiryHeight) },
-        { label: 'What it means', value: 'Both sides move in one step: you pay and get the other asset, or nothing happens. The network fee is paid by you, in ROOT.' }],
+        { label: 'What it means', value: `Both sides move in one step: you pay and get the other asset, or nothing happens. The network fee is paid by you, in ${ticker}.` }],
     };
   }, async (link, key) => {
     await platform.command('id_check_offer_expiry', { link, key, expiryHeight: offer.expiryHeight });
-  }, { spends: [{ asset: named(names, offer.want.asset), amount: BigInt(offer.want.amount) }] });
+  }, { spends: [{ asset: named(names, offer.want.asset, ticker), amount: BigInt(offer.want.amount) }] });
 }
 
 // ---- keys --------------------------------------------------------------------------------------------

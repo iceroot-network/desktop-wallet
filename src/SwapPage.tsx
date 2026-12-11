@@ -9,7 +9,7 @@ import { subscribeLocks } from "./keys";
 import { assetUnits, exactAmount } from "./shared/wallet-ops/pqOperations";
 import { closeLink, openLink, previewChainProblem, readDraft, releaseDraft } from "./shared/wallet-ops/pqSend";
 import type { PqLink, TrustedChain } from "./shared/wallet-ops/pqSend";
-import { parseOfferSummary, ROOT_ASSET_ID, ROOT_REF, swapTakerRequest, type AssetRef, type OfferSummary } from "./assetOps";
+import { parseOfferSummary, ROOT_ASSET_ID, rootRef, swapTakerRequest, type AssetRef, type OfferSummary } from "./assetOps";
 import { readAccountRecord, readAssetInfo } from "./chainReads";
 import { pqCommand, pqErrorText } from "./pqKeys";
 import { refuseOfferShort } from "./requestGuards";
@@ -86,7 +86,7 @@ function MakeOffer(props: DataProps) {
       if (pin === null) throw new Error("This network's chain is not confirmed yet. Confirm the network first.");
       if (!isId(wantId)) throw new Error("Choose the asset you want, or enter its id (64 digits, 0 to 9 and a to f).");
       if (wantId === give.id) throw new Error("Give and want must be two different assets.");
-      const want: AssetRef = wantId === ROOT_ASSET_ID ? ROOT_REF : assets.find(item => item.id === wantId) ?? await operations.read(reader => readAssetInfo(reader, wantId));
+      const want: AssetRef = wantId === ROOT_ASSET_ID ? rootRef(operations.ticker) : assets.find(item => item.id === wantId) ?? await operations.read(reader => readAssetInfo(reader, wantId));
       const giveUnits = assetUnits(giveAmount.trim(), give.decimals);
       const wantUnits = assetUnits(wantAmount.trim(), want.decimals);
       if (BigInt(giveUnits) === 0n || BigInt(wantUnits) === 0n) throw new Error("Both amounts must be more than zero.");
@@ -209,7 +209,7 @@ function TakeOffer(props: DataProps) {
       const link = await openLink(walletPlatform, props.operations.profileId);
       let offer: OfferSummary;
       try { offer = parseOfferSummary(await pqCommand<string>("id_offer_read", { link: link.link, offerFile: file })); } finally { await closeLink(walletPlatform, link.link); }
-      const names: Record<string, AssetRef> = { [ROOT_ASSET_ID]: ROOT_REF };
+      const names: Record<string, AssetRef> = { [ROOT_ASSET_ID]: rootRef(props.operations.ticker) };
       for (const id of [offer.give.asset, offer.want.asset]) if (!names[id]) names[id] = await props.operations.read(reader => readAssetInfo(reader, id));
       setTaken({ file, offer, names });
     } catch (reason) { setProblem(pqErrorText(reason, "This offer could not be read.")); } finally { setBusy(false); }
@@ -233,7 +233,7 @@ function TakeReview({ taken, ...props }: DataProps & { taken: Taken }) {
   const mine = offer.maker === props.operations.wallet().address;
   const line = (side: { asset: string; amount: string }) => { const asset = names[side.asset]!; return `${exactAmount(BigInt(side.amount), asset.decimals)} ${safe(asset.symbol)}`; };
   return <RequestFlow {...props} title="Take the offer" form={{ id: offer.id, memo }} ready={open && !mine}
-    make={() => swapTakerRequest(props.operations.platform, taken.file, offer, names, memo)}>
+    make={() => swapTakerRequest(props.operations.platform, taken.file, offer, names, memo, props.operations.ticker)}>
     <Facts label="The offer" rows={[
       { label: "Maker", value: offer.maker, mono: true },
       { label: "You get", value: line(offer.give), note: `Asset id ${offer.give.asset}` },

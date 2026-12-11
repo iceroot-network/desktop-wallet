@@ -51,13 +51,13 @@ export function typeLabel(type: string): string {
 }
 
 type Currency = { readonly id: string; readonly symbol: string; readonly decimals: number };
-function currencyOf(value: unknown): Currency | null {
+function currencyOf(value: unknown, ticker: string): Currency | null {
   const currency = asRecord(value);
   const id = asRecord(currency['metadata'])['asset_id'];
   if (typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id)) return null;
   const decimals = currency['decimals'];
   return typeof decimals === 'number' && Number.isInteger(decimals) && decimals >= 0 && decimals <= 18
-    ? { id, symbol: asText(currency['symbol'], '?'), decimals } : null;
+    ? { id, symbol: id === ROOT_ASSET ? ticker : asText(currency['symbol'], '?'), decimals } : null;
 }
 
 const unitsOf = (value: unknown): bigint | null => (typeof value === 'string' && /^-?(0|[1-9][0-9]{0,40})$/.test(value) ? BigInt(value) : null);
@@ -66,13 +66,13 @@ const shortId = (value: string): string => (value.length > 24 ? `${value.slice(0
 const keyShort = (value: unknown): string => (typeof value === 'string' && value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : asText(value, '?'));
 
 type Op = { readonly type: string; readonly address: string; readonly amount: bigint | null; readonly currency: Currency | null; readonly metadata: Json };
-function operationsOf(transaction: Json): Op[] {
+function operationsOf(transaction: Json, ticker: string): Op[] {
   return asList(transaction['operations']).map((raw): Op => {
     const op = asRecord(raw);
     const amount = asRecord(op['amount']);
     return {
       type: asText(op['type']), address: asText(asRecord(op['account'])['address']), amount: unitsOf(amount['value']),
-      currency: currencyOf(amount['currency']), metadata: asRecord(op['metadata']),
+      currency: currencyOf(amount['currency'], ticker), metadata: asRecord(op['metadata']),
     };
   });
 }
@@ -84,8 +84,11 @@ export function unlockText(slot: unknown, release: Pick<AssetRelease, 'epochUnix
   return `${new Date(slotTime(slot, release) * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 }
 
-/** Reads one transaction of the indexer's answer for the viewer at `viewer`. Returns null for an entry that is not one. */
-export function describeTransaction(item: unknown, viewer: string, release?: Pick<AssetRelease, 'epochUnix' | 'blockTime'>): ActivityRow | null {
+/**
+ * Reads one transaction of the indexer's answer for the viewer at `viewer`. Returns null for an entry that is not one.
+ * `ticker` is what the network's own coin is written as: the native asset (by its id) is shown with it, whatever symbol the indexer states.
+ */
+export function describeTransaction(item: unknown, viewer: string, release?: Pick<AssetRelease, 'epochUnix' | 'blockTime'>, ticker: string = 'ROOT'): ActivityRow | null {
   const found = asRecord(item);
   const block = asRecord(found['block_identifier']);
   const transaction = asRecord(found['transaction']);
@@ -95,7 +98,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
   if (!/^[0-9a-f]{64}$/.test(id) || type === '' || typeof block['index'] !== 'number') return null;
   const sender = asText(meta['sender']);
   const body = asRecord(meta['body']);
-  const ops = operationsOf(transaction).filter(op => op.type !== 'FEE');
+  const ops = operationsOf(transaction, ticker).filter(op => op.type !== 'FEE');
   const feeText = asText(meta['fee'], '0');
   const fee = /^[0-9]{1,40}$/.test(feeText) ? BigInt(feeText) : 0n;
   const finalized = typeof meta['finalized'] === 'boolean' ? meta['finalized'] : typeof found['finalized'] === 'boolean' ? found['finalized'] : null;
@@ -105,7 +108,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
   const asset = (idText: unknown): string => {
     const value = asText(idText);
     const seen = ops.find(op => op.currency?.id === value)?.currency;
-    return value === ROOT_ASSET ? 'ROOT' : seen ? `${seen.symbol} · ${shortId(value)}` : shortId(value);
+    return value === ROOT_ASSET ? ticker : seen ? `${seen.symbol} · ${shortId(value)}` : shortId(value);
   };
   const credited = ops.filter(op => op.amount !== null && op.amount > 0n);
   const debited = ops.filter(op => op.amount !== null && op.amount < 0n);
@@ -117,7 +120,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
   switch (type) {
     case 'TRANSFER': {
       const outputs = asList(body['outputs']);
-      const currency = ops.find(op => op.currency)?.currency ?? (asText(body['asset_id']) === ROOT_ASSET || body['asset_id'] === undefined ? { id: ROOT_ASSET, symbol: 'ROOT', decimals: 18 } : null);
+      const currency = ops.find(op => op.currency)?.currency ?? (asText(body['asset_id']) === ROOT_ASSET || body['asset_id'] === undefined ? { id: ROOT_ASSET, symbol: ticker, decimals: 18 } : null);
       const total = outputs.reduce<bigint>((all, output) => all + (unitsOf(asRecord(output)['amount']) ?? 0n), 0n);
       const toSelf = mine && outputs.length > 0 && outputs.every(output => asRecord(output)['recipient'] === viewer);
       direction = toSelf ? 'to-self' : mine ? 'sent' : mineIn.length > 0 ? 'received' : 'other';
@@ -134,7 +137,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
     }
     case 'BURN': {
       const amount = unitsOf(body['amount']);
-      const currency = ops.find(op => op.currency)?.currency ?? { id: ROOT_ASSET, symbol: 'ROOT', decimals: 18 };
+      const currency = ops.find(op => op.currency)?.currency ?? { id: ROOT_ASSET, symbol: ticker, decimals: 18 };
       headline = `Burned · ${amount === null ? '?' : show(amount, currency)}`;
       if (currency.id !== ROOT_ASSET) line('Asset', `${currency.symbol} · ${currency.id}`, true);
       break;
@@ -236,7 +239,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
       const want = asText(body['want_asset']);
       const giveAmount = unitsOf(body['give_amount']);
       const wantAmount = unitsOf(body['want_amount']);
-      const named = (assetId: string) => ops.find(op => op.currency?.id === assetId)?.currency ?? (assetId === ROOT_ASSET ? { id: ROOT_ASSET, symbol: 'ROOT', decimals: 18 } : null);
+      const named = (assetId: string) => ops.find(op => op.currency?.id === assetId)?.currency ?? (assetId === ROOT_ASSET ? { id: ROOT_ASSET, symbol: ticker, decimals: 18 } : null);
       const maker = asText(body['maker']);
       const taker = sender;
       // The maker gives `give` and gets `want`; the taker is the sender of the transaction.
@@ -278,9 +281,9 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
 }
 
 /** A page of the account's history, newest first, with every kind of transaction in words. */
-export async function readActivity(reader: HeartwoodReader, address: string, offset: number, limit: number, release?: Pick<AssetRelease, 'epochUnix' | 'blockTime'>): Promise<ActivityPage> {
+export async function readActivity(reader: HeartwoodReader, address: string, offset: number, limit: number, release?: Pick<AssetRelease, 'epochUnix' | 'blockTime'>, ticker: string = 'ROOT'): Promise<ActivityPage> {
   const answer = await ask(reader, 'indexer', '/search/transactions', { address, offset, limit });
-  const rows = asList(answer['transactions']).flatMap(item => { const row = describeTransaction(item, address, release); return row ? [row] : []; });
+  const rows = asList(answer['transactions']).flatMap(item => { const row = describeTransaction(item, address, release, ticker); return row ? [row] : []; });
   const total = typeof answer['total_count'] === 'number' ? answer['total_count'] : rows.length;
   const next = typeof answer['next_offset'] === 'number' ? answer['next_offset'] : null;
   return { rows, total, nextOffset: next };

@@ -14,6 +14,7 @@ import type { WalletPlatform } from "./shared/wallet-ops/platform";
 import { readDraft, previewChainProblem } from "./shared/wallet-ops/pqSend";
 import type { PqLink, TransactionPreview, TrustedChain } from "./shared/wallet-ops/pqSend";
 import { nameProblem } from "./shared/wallet-ops/pqOperations";
+import { NATIVE_SYMBOL } from "./shared/wallet-ops/ticker";
 
 /** What the plugin answers when it has made the two keys (nothing is on disk yet). */
 export type ValidatorKeys = {
@@ -86,11 +87,12 @@ export function keyFolderText(windows: boolean): string {
   return windows ? "%USERPROFILE%\\iceroot-validator-keys" : "~/iceroot-validator-keys";
 }
 
-export function registrationBlocker(facts: RegistrationFacts): { readonly code: "watch-only" | "already-validator" | "active-vote" | "balance"; readonly text: string } | null {
+/** `ticker` is what the network's coin is shown as (`nativeTicker`). */
+export function registrationBlocker(facts: RegistrationFacts, ticker: string = NATIVE_SYMBOL): { readonly code: "watch-only" | "already-validator" | "active-vote" | "balance"; readonly text: string } | null {
   if (!facts.canSign) return { code: "watch-only", text: "This wallet is tracked only: its key is not on this computer, so it cannot sign. Open a wallet with its recovery phrase to register a validator." };
   if (facts.everValidator) return { code: "already-validator", text: "This account is already a validator, or was one. An account registers as a validator once." };
   if (facts.hasVote) return { code: "active-vote", text: "This account has an active vote. A vote must be withdrawn before the account can register as a validator." };
-  if (facts.balance !== null && facts.balance < REGISTRATION_SURCHARGE) return { code: "balance", text: `Registering costs ${rootText(REGISTRATION_SURCHARGE)} ROOT plus the network fee, and this account holds ${rootText(facts.balance)} ROOT.` };
+  if (facts.balance !== null && facts.balance < REGISTRATION_SURCHARGE) return { code: "balance", text: `Registering costs ${rootText(REGISTRATION_SURCHARGE)} ${ticker} plus the network fee, and this account holds ${rootText(facts.balance)} ${ticker}.` };
   return null;
 }
 
@@ -224,10 +226,11 @@ export function validatorRefusal(reason: unknown): string | undefined {
 }
 
 /** The sentence for a refusal code of a validator operation, with the plain "Nothing was sent." that goes with it. */
-export function refusalSentence(code: string, operation: "register" | ResignKind = "register"): string {
+export function refusalSentence(code: string, operation: "register" | ResignKind = "register", ticker: string = NATIVE_SYMBOL): string {
   const known = Object.hasOwn(REFUSALS, code) ? REFUSALS[code] : undefined;
   const words = typeof known === "function" ? known(whatIs(operation)) : known;
-  return `${words ?? `The network refused the transaction (${code}).`} Nothing was sent.`;
+  // The table's own sentences name the coin as the chain does ("ROOT"); they are shown with the network's ticker.
+  return `${words === undefined ? `The network refused the transaction (${code}).` : words.replace(/\bROOT\b/g, ticker)} Nothing was sent.`;
 }
 
 /** Whether `path` is a Windows path (a drive letter or a network share), as the plugin answers on Windows. */

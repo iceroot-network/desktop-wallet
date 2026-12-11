@@ -13,7 +13,7 @@ function screenFor(options: { identity?: object; platform?: Parameters<typeof va
   const made = validatorPlatform(options.platform);
   const balance = options.balance ?? 1_000n * ROOT;
   const operations = {
-    isUnlocked: () => true, unlock: vi.fn(), requireIdentity: vi.fn(), burnMinimum: () => null, assetBalances: vi.fn(), votingOptions: vi.fn(),
+    ticker: "ROOT", isUnlocked: () => true, unlock: vi.fn(), requireIdentity: vi.fn(), burnMinimum: () => null, assetBalances: vi.fn(), votingOptions: vi.fn(),
     session: vi.fn(), balance: async () => balance,
     identity: vi.fn(async () => ({ ...none, ...options.identity })),
     validatorSession: (onSent: () => void) => new ValidatorSession({

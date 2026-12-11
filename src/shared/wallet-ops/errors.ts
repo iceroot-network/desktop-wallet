@@ -1,4 +1,5 @@
-import { sentenceFor, type Details, type Phase } from "./pqSentences.ts";
+import { namesNativeCoin, sentenceFor, type Details, type Phase } from "./pqSentences.ts";
+import { NATIVE_SYMBOL } from "./ticker.ts";
 
 /** A refusal of a command: the SDK's stable code and its message, which never holds a secret. */
 export class PqError extends Error {
@@ -38,9 +39,13 @@ export function refusal(reason: unknown, phase: Phase): PqError {
   return new PqError("Unavailable", "The wallet could not do that.");
 }
 
-/** The words for a `PqError` or any error, never a secret. */
-export function pqErrorText(error: unknown, fallback: string): string {
+/**
+ * The words for a `PqError` or any error, never a secret. `ticker` is what the connected network's coin is shown as
+ * (`nativeTicker`): a sentence of the wallet's own table that names the coin is written with it.
+ */
+export function pqErrorText(error: unknown, fallback: string, ticker: string = NATIVE_SYMBOL): string {
   // A bridge refusal is already a `PqError` with a fixed sentence; any other error is this app's own.
-  return error instanceof Error && error.message !== "" ? error.message : fallback;
+  const message = error instanceof Error && error.message !== "" ? error.message : fallback;
+  return ticker !== NATIVE_SYMBOL && error instanceof PqError && namesNativeCoin(error.code, error.details) ? message.replace(/\bROOT\b/g, ticker) : message;
 }
 
