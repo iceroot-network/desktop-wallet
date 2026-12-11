@@ -6,9 +6,11 @@
 // its history is read (walletData.ts, `historyOf`) and each confirmed transfer not seen before is
 // matched against the rule. A wallet's first read only records what is already there, so nothing
 // from before the profile connected or the rule was set is reported. One page holds 25 records:
-// when more of a wallet's transfers arrive between two reads, the older ones are not reported. A
-// read that finds no new record after the balance or nonce moved is made once more, at the next
-// wallet read, for a history that lags the account by a block; then the new state is kept.
+// when more of a wallet's transfers arrive between two reads, the next pages are read, back to the
+// newest transfer already seen (at most `MAX_PAGES` pages). A read that finds no new record after
+// the balance or nonce moved is made once more, at the next wallet read, and then again after
+// `CATCH_UP_MS`, whatever the balance and nonce do, for an indexer that lags the account by
+// more than a block; then the new state is kept.
 //
 // History is read only while the connection's chain identity is checked (lifecycle.ts,
 // `identityChecked`), and an answer or a failed read is used only once a check covers every
@@ -43,7 +45,12 @@ export type Alert = {
 export type AlertTarget = { readonly id: string; readonly address: string; readonly rule: AlertRule };
 export type AlertText = { readonly title: string; readonly body: string };
 /** An alert as the page and the toast show it: its words, and its words in privacy mode. */
-export type ShownAlert = { readonly key: string; readonly walletId: string; readonly text: AlertText; readonly hidden: AlertText };
+export type ShownAlert = { readonly key: string; readonly walletId: string; readonly text: AlertText; readonly hidden: AlertText; /** The chain the alert was raised on, so the list keeps each alert with its own network after a switch. */ readonly network: string };
+
+/** The chain of `net` in words: its name, else the start of its network hash. */
+export function chainLabel(net: Network): string {
+  return net.chain.name ?? `chain ${net.chain.nethash.slice(0, 10)}`;
+}
 
 /** The in-app list keeps this many alerts, the newest first. */
 export const MAX_SHOWN_ALERTS = 100;
@@ -112,7 +119,7 @@ export function alertText(alert: Alert, options: { readonly net: Network; readon
 
 /** An alert with both of its texts, so turning privacy mode on later masks it in the list. */
 export function shownAlert(alert: Alert, options: { readonly net: Network; readonly walletName: string; readonly nameOf: (address: string) => string | null }): ShownAlert {
-  return { key: alert.key, walletId: alert.walletId, text: alertText(alert, { ...options, privacy: false }), hidden: alertText(alert, { ...options, privacy: true }) };
+  return { key: alert.key, walletId: alert.walletId, text: alertText(alert, { ...options, privacy: false }), hidden: alertText(alert, { ...options, privacy: true }), network: chainLabel(options.net) };
 }
 
 /** The toast for alerts that arrived together. */
@@ -169,6 +176,12 @@ export function ruleFrom(net: Network, direction: AlertRule["direction"], minimu
 
 /** Keeps no more transaction ids per wallet than this. */
 const SEEN_LIMIT = 1_000;
+/** The most history pages one read of a wallet follows back to the newest transfer already seen. */
+export const MAX_PAGES = 8;
+/** The waits, from the read that found nothing new, of the reads made again for an indexer that lags: independent of the wallet's balance and nonce. */
+export const CATCH_UP_MS: readonly number[] = [10_000, 30_000, 90_000];
+/** A page of a wallet's history, newest first, as `historyOf` reads it. */
+export type HistoryPage = { readonly records: readonly TxRecord[]; readonly hasNext: boolean };
 
 /** Whether the connection's chain identity is checked now, and a wait until a check covers every failure so far (lifecycle.ts). */
 export type IdentityGate = { readonly checked: () => boolean; readonly settled: () => Promise<void> };
@@ -191,7 +204,7 @@ const REFUSED = Symbol("refused");
  * once none has. A failed read waits for the identity check as an answer does. A wallet that is no
  * longer a target stops counting at once, and a read of it under way is dropped.
  */
-export function createAlertReader(read: (address: string) => Promise<readonly TxRecord[]>, gate: IdentityGate, handlers: { readonly onAlerts: (alerts: readonly Alert[]) => void; readonly onError: (failure: ReadFailure | null) => void }): AlertReader {
+export function createAlertReader(read: (address: string, page: number) => Promise<HistoryPage>, gate: IdentityGate, handlers: { readonly onAlerts: (alerts: readonly Alert[]) => void; readonly onError: (failure: ReadFailure | null) => void }): AlertReader {
   type Followed = {
     /** The target as the newest update gave it: its rule applies to what the next answer finds. */
     target: AlertTarget;
@@ -203,6 +216,8 @@ export function createAlertReader(read: (address: string) => Promise<readonly Tx
     /** The failure of this wallet's newest read, numbered in the order failures happened. */
     failure: { readonly message: string; readonly order: number } | null;
     readonly reads: ReturnType<typeof newestOnly>;
+    /** The wait that reads the history again for a lagging indexer. */
+    timer: ReturnType<typeof setTimeout> | null;
   };
   const followed = new Map<string, Followed>();
   let stopped = false;
@@ -216,48 +231,75 @@ export function createAlertReader(read: (address: string) => Promise<readonly Tx
     reported = failure;
     handlers.onError(failure);
   };
-  const stop = () => { stopped = true; for (const entry of followed.values()) entry.reads.stop(); followed.clear(); };
+  const unschedule = (entry: Followed) => { if (entry.timer !== null) { clearTimeout(entry.timer); entry.timer = null; } };
+  const stop = () => { stopped = true; for (const entry of followed.values()) { entry.reads.stop(); unschedule(entry); } followed.clear(); };
+  /**
+   * Reads the newest history of a followed wallet, page after page back to a transfer already seen, and alerts on
+   * each confirmed transfer not seen before. `late` is the number of waits of `CATCH_UP_MS` that came before this
+   * read, which is made for a lagging indexer and leaves the wallet's state as it is.
+   */
+  function scan(entry: Followed, state: string, late: number) {
+    void entry.reads.run(async () => {
+      const outcome = await readBack(entry).then(records => ({ records }), (error: unknown) => ({ error }));
+      try { await gate.settled(); } catch { throw REFUSED; }
+      if ("error" in outcome) throw outcome.error;
+      return outcome.records;
+    }, records => {
+      // Oldest first, so the seen set drops the oldest ids when it is full.
+      const confirmed = records.filter(record => record.block !== undefined).reverse();
+      const before = entry.seen;
+      const fresh = before ? confirmed.filter(record => !before.has(record.id)) : [];
+      const seen = before ?? new Set<string>();
+      for (const record of confirmed) { seen.delete(record.id); seen.add(record.id); }
+      for (const id of seen) { if (seen.size <= SEEN_LIMIT) break; seen.delete(id); }
+      entry.seen = seen;
+      entry.failure = null;
+      const settledEmpty = fresh.length === 0 && (late > 0 || (before !== null && entry.retried === state));
+      if (late === 0) {
+        if (!before || fresh.length > 0 || entry.retried === state) { entry.state = state; entry.retried = null; }
+        else entry.retried = state;
+      }
+      report();
+      const alerts = fresh.flatMap(record => transferAlert(record, entry.target) ?? []);
+      if (alerts.length) handlers.onAlerts(alerts);
+      // Nothing new after the state moved and was read twice: the indexer may still lag, so read again later.
+      if (settledEmpty && late < CATCH_UP_MS.length) {
+        entry.timer = setTimeout(() => { entry.timer = null; if (!stopped && followed.get(entry.target.address) === entry) scan(entry, state, late + 1); }, CATCH_UP_MS[late]);
+      }
+    }, error => {
+      if (error === REFUSED) { stop(); return; }
+      entry.failure = { message: errorText(error, "The history could not be read"), order: ++failures };
+      report();
+    });
+  }
+  /** The newest pages of a wallet's history, until one holds a transfer already seen, or `MAX_PAGES`. */
+  async function readBack(entry: Followed): Promise<readonly TxRecord[]> {
+    const records: TxRecord[] = [];
+    for (let page = 1; page <= MAX_PAGES; page += 1) {
+      const got = await read(entry.target.address, page);
+      records.push(...got.records);
+      if (!got.hasNext || !entry.seen || got.records.some(record => entry.seen!.has(record.id))) break;
+    }
+    return records;
+  }
   return {
     update(data, targets) {
       if (stopped) return;
       // A wallet whose rule was turned off or removed stops counting, checked or not.
       const wanted = new Map(targets.map(target => [target.address, target]));
-      for (const [address, entry] of followed) if (!wanted.has(address)) { entry.reads.stop(); followed.delete(address); }
+      for (const [address, entry] of followed) if (!wanted.has(address)) { entry.reads.stop(); unschedule(entry); followed.delete(address); }
       report();
       if (!gate.checked()) return;
       for (const view of data.wallets) {
         const target = wanted.get(view.ref.address);
         if (!target) continue;
         const state = `${view.balance}:${view.info.nonce}`;
-        const entry = followed.get(target.address) ?? { target, state: null, retried: null, seen: null, failure: null, reads: newestOnly() };
+        const entry = followed.get(target.address) ?? { target, state: null, retried: null, seen: null, failure: null, reads: newestOnly(), timer: null };
         entry.target = target;
         followed.set(target.address, entry);
         if (entry.seen && entry.state === state) continue;
-        void entry.reads.run(async () => {
-          const outcome = await read(target.address).then(records => ({ records }), (error: unknown) => ({ error }));
-          try { await gate.settled(); } catch { throw REFUSED; }
-          if ("error" in outcome) throw outcome.error;
-          return outcome.records;
-        }, records => {
-          // Oldest first, so the seen set drops the oldest ids when it is full.
-          const confirmed = records.filter(record => record.block !== undefined).reverse();
-          const before = entry.seen;
-          const fresh = before ? confirmed.filter(record => !before.has(record.id)) : [];
-          const seen = before ?? new Set<string>();
-          for (const record of confirmed) { seen.delete(record.id); seen.add(record.id); }
-          for (const id of seen) { if (seen.size <= SEEN_LIMIT) break; seen.delete(id); }
-          entry.seen = seen;
-          entry.failure = null;
-          if (!before || fresh.length > 0 || entry.retried === state) { entry.state = state; entry.retried = null; }
-          else entry.retried = state;
-          report();
-          const alerts = fresh.flatMap(record => transferAlert(record, entry.target) ?? []);
-          if (alerts.length) handlers.onAlerts(alerts);
-        }, error => {
-          if (error === REFUSED) { stop(); return; }
-          entry.failure = { message: errorText(error, "The history could not be read"), order: ++failures };
-          report();
-        });
+        unschedule(entry);
+        scan(entry, state, 0);
       }
     },
     stop,

@@ -592,7 +592,7 @@ export default function App() {
     setAlertFailure(null);
     if (!net) return;
     const profileId = activeProfileId;
-    const reader = createAlertReader(address => historyOf(net, address).then(page => page.records),
+    const reader = createAlertReader((address, page) => historyOf(net, address, page),
       { checked: () => identityChecked(net), settled: () => identitySettled(net) }, {
         onAlerts: fresh => {
           const profile = latestUnlocked.current?.profile;

@@ -16,3 +16,4 @@
 .alert-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 0; border: 0; }
 .alert-range legend { padding: 0; margin-bottom: 9px; font-size: 12px; font-weight: 600; }
 .alert-list li { display: grid; gap: 4px; }
+.alert-list .alert-network { color: var(--muted, inherit); font-size: 12px; }

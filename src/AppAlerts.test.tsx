@@ -164,7 +164,7 @@ type Handlers = { readonly onAlerts: (alerts: readonly Alert[]) => void; readonl
 /** The newest reader the app created: its history read, its identity gate, its handlers and itself. */
 function newestReader() {
   expect(readers.create).toHaveBeenCalled();
-  const [read, gate, handlers] = readers.create.mock.calls.at(-1) as [(address: string) => Promise<readonly unknown[]>, IdentityGate, Handlers];
+  const [read, gate, handlers] = readers.create.mock.calls.at(-1) as [(address: string, page: number) => Promise<{ readonly records: readonly unknown[] }>, IdentityGate, Handlers];
   return { read, gate, handlers, reader: readers.create.mock.results.at(-1)!.value as { update: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> } };
 }
 const SENDER = "dSenderOfTheTransferWithNoSavedName";
@@ -175,7 +175,9 @@ function incoming(n: number): Alert {
 }
 const words = (n: number) => `${n} ROOT from ${SENDER} to Watched ${recordedAddresses()[0]}`;
 const toast = () => document.querySelector(".toast")?.textContent;
-const entries = () => Array.from(document.querySelectorAll(".alert-list li"), item => item.textContent);
+/** The words of each listed alert, without the network label that follows them. */
+const entries = () => Array.from(document.querySelectorAll(".alert-list li"), item => Array.from(item.children).filter(child => !child.classList.contains("alert-network")).map(child => child.textContent).join(""));
+const networks = () => Array.from(document.querySelectorAll(".alert-list .alert-network"), item => item.textContent);
 
 test("new alerts show in the list, newest first, and in the toast; the list keeps the newest 100 and empties on a profile switch", async () => {
   loadProfile([{ ...tracked(), alerts: RULE }]);
@@ -183,6 +185,8 @@ test("new alerts show in the list, newest first, and in the toast; the list keep
   act(() => newestReader().handlers.onAlerts([incoming(1)]));
   expect(toast()).toBe(`Received: ${words(1)}`);
   expect(entries()).toEqual([`Received${words(1)}`]);
+  // The alert names the chain it was raised on, so the list stays readable across a network switch.
+  expect(networks()).toEqual([expect.stringMatching(/\S/)]);
   act(() => newestReader().handlers.onAlerts([incoming(2), incoming(3)]));
   expect(toast()).toBe("2 new alerts. See Notifications.");
   expect(entries()).toEqual([`Received${words(3)}`, `Received${words(2)}`, `Received${words(1)}`]);
@@ -303,7 +307,7 @@ test("the reader reads history through the connection, is gated on its identity 
   await openNotifications();
   const first = newestReader();
   await vi.waitFor(() => expect(first.reader.update).toHaveBeenCalledWith(expect.objectContaining({ wallets: [expect.objectContaining({ ref: expect.objectContaining({ id: "wallet" }) })] }), [{ id: "wallet", address, rule: RULE }]));
-  expect(await first.read(recordedHistories()[0])).toHaveLength(2);
+  expect((await first.read(recordedHistories()[0], 1)).records).toHaveLength(2);
   vi.mocked(identityChecked).mockClear();
   vi.mocked(identitySettled).mockClear();
   expect(first.gate.checked()).toBe(true);

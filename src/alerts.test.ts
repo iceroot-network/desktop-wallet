@@ -1,8 +1,8 @@
-import { beforeAll, expect, test } from "vitest";
+import { beforeAll, expect, test, vi } from "vitest";
 import type { Network, TxRecord } from "./chainTypes";
 import { Amount } from "./amount";
 import { NodeUnavailable } from "./test/chainErrors";
-import { alertTargets, alertText, alertToast, boundText, createAlertReader, parseBound, readErrorText, ruleFrom, ruleSummary, savedName, shownAlert, transferAlert, type Alert, type AlertTarget, type IdentityGate, type ReadFailure } from "./alerts";
+import { CATCH_UP_MS, alertTargets, chainLabel, alertText, alertToast, boundText, createAlertReader, parseBound, readErrorText, ruleFrom, ruleSummary, savedName, shownAlert, transferAlert, type Alert, type AlertTarget, type HistoryPage, type IdentityGate, type ReadFailure } from "./alerts";
 import type { AlertRule, Contact, WalletReference } from "./storage";
 import { formatAmount, historyOf, loadWalletData, type WalletData } from "./walletData";
 import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
@@ -140,11 +140,21 @@ test("in privacy mode an alert holds no amount and no address, and never the mem
 test("a shown alert keeps both texts, and the toast says one or counts several", () => {
   const rule = target(MAIN, { direction: "both", minUnits: "0" });
   const one = shownAlert(transferAlert(sent, rule)!, { net, walletName: "Main", nameOf: names });
-  expect(one).toEqual({ key: `${sent.id}:w1`, walletId: "w1", text: { title: "Sent", body: `1.75 ROOT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}` }, hidden: { title: "Sent", body: "Main. Open IceRoot for the details." } });
+  expect(one).toEqual({ key: `${sent.id}:w1`, walletId: "w1", text: { title: "Sent", body: `1.75 ROOT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}` }, hidden: { title: "Sent", body: "Main. Open IceRoot for the details." }, network: chainLabel(net) });
+  expect(chainLabel(net)).toMatch(/\S/);
   expect(alertToast([one], false)).toBe(`Sent: 1.75 ROOT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}`);
   expect(alertToast([one], true)).toBe("Sent: Main. Open IceRoot for the details.");
   const two = shownAlert(transferAlert(funding, rule)!, { net, walletName: "Main", nameOf: names });
   expect(alertToast([one, two], false)).toBe("2 new alerts. See Notifications.");
+});
+
+test("alerts of two chains that share the ticker carry their own chain's label", () => {
+  const rule = target(MAIN, { direction: "both", minUnits: "0" });
+  const other = { ...net, chain: { ...net.chain, name: "Other sandbox", nethash: "ee".repeat(32) } } as Network;
+  const here = shownAlert(transferAlert(funding, rule)!, { net: { ...net, chain: { ...net.chain, name: "Devnet" } } as Network, walletName: "Main", nameOf: names });
+  const there = shownAlert(transferAlert(funding, rule)!, { net: other, walletName: "Main", nameOf: names });
+  expect([here.network, there.network]).toEqual(["Devnet", "Other sandbox"]);
+  expect(chainLabel({ ...net, chain: { nethash: "ee".repeat(32) } } as Network)).toBe(`chain ${"ee".repeat(5)}`);
 });
 
 test("a rule in one line, with its amounts hidden in privacy mode and only its direction offline", () => {
@@ -194,12 +204,15 @@ function fakeHistory() {
   const failing = new Map<string, unknown>();
   const calls: string[] = [];
   const waiting: (() => void)[] = [];
-  const state = { held: false };
-  const read = async (address: string): Promise<readonly TxRecord[]> => {
+  const state = { held: false, pageSize: 10_000 };
+  const read = async (address: string, page = 1): Promise<HistoryPage> => {
     calls.push(address);
     if (state.held) await new Promise<void>(resolve => waiting.push(resolve));
     if (failing.has(address)) throw failing.get(address);
-    return pages.get(address) ?? [];
+    const all = pages.get(address) ?? [];
+    const from = (page - 1) * state.pageSize;
+    const to = Math.min(all.length, from + state.pageSize);
+    return { records: all.slice(from, to), hasNext: to < all.length };
   };
   return { read, pages, failing, state, count: (address: string) => calls.filter(called => called === address).length, release: () => { state.held = false; for (const resume of waiting.splice(0)) resume(); } };
 }
@@ -270,6 +283,56 @@ test("a moved wallet whose history shows nothing new is read once more at the ne
   expect(history.count(MAIN)).toBe(5);
   expect(alerts).toHaveLength(1);
   expect(alerts[0].map(alert => alert.key)).toEqual([`${"ab".repeat(32)}:w1`]);
+});
+
+test("more transfers than one page holds between two reads all alert, each once, and the pages stop at the newest one seen", async () => {
+  const { reader: alerting, history, alerts } = reader();
+  history.state.pageSize = 25;
+  history.pages.set(MAIN, [sent, funding]);
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(1);
+  // 30 incoming transfers arrive, newest first, ahead of the two already seen.
+  const burst = Array.from({ length: 30 }, (_, index): TxRecord => ({ ...funding, id: index.toString(16).padStart(2, "0").repeat(32) }));
+  history.pages.set(MAIN, [...burst, sent, funding]);
+  alerting.update(moved(1n), [MAIN_TARGET()]);
+  await flush();
+  // Page 1 holds 25 new records, page 2 the last five and the two seen: no page 3.
+  expect(history.count(MAIN) - 1).toBe(2);
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0]).toHaveLength(30);
+  expect(new Set(alerts[0].map(alert => alert.key)).size).toBe(30);
+  alerting.update(moved(1n), [MAIN_TARGET()]);
+  await flush();
+  expect(alerts).toHaveLength(1);
+});
+
+test("an indexer that lags by several reads still alerts, whatever the balance and nonce do meanwhile", async () => {
+  vi.useFakeTimers();
+  try {
+    const { reader: alerting, history, alerts } = reader();
+    history.pages.set(MAIN, [sent, funding]);
+    alerting.update(read, [MAIN_TARGET()]);
+    await vi.advanceTimersByTimeAsync(0);
+    // The balance moved; the history shows nothing new at the read and at the one made once more.
+    alerting.update(moved(1n), [MAIN_TARGET()]);
+    await vi.advanceTimersByTimeAsync(0);
+    alerting.update(moved(1n), [MAIN_TARGET()]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(alerts).toEqual([]);
+    const reads = history.count(MAIN);
+    // No further wallet read comes (the balance and nonce are settled), and the history catches up later.
+    history.pages.set(MAIN, [arrived(), sent, funding]);
+    await vi.advanceTimersByTimeAsync(CATCH_UP_MS[0] + 1);
+    expect(history.count(MAIN)).toBe(reads + 1);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].map(alert => alert.key)).toEqual([`${"ab".repeat(32)}:w1`]);
+    // Found: the waits end, and the same transfer never alerts twice.
+    await vi.advanceTimersByTimeAsync(CATCH_UP_MS[1] + CATCH_UP_MS[2]);
+    expect(history.count(MAIN)).toBe(reads + 1);
+    expect(alerts).toHaveLength(1);
+    alerting.stop();
+  } finally { vi.useRealTimers(); }
 });
 
 test("a wallet whose rule is removed is no longer read, and a read under way is dropped", async () => {
