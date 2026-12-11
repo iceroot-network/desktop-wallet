@@ -1,0 +1,25 @@
+.validator-panel .panel-body { padding: 0; }
+.validator-body { padding: 8px 25px 25px; }
+.validator-section > h3 { margin: 18px 0 8px; font-size: 16px; font-weight: 500; letter-spacing: -.02em; }
+.validator-section > h4 { margin: 22px 0 8px; font-size: 14px; font-weight: 500; }
+.validator-section > h3:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.validator-banner { padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-low); color: var(--text); }
+.validator-stamp { margin-top: 14px; }
+.validator-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 14px 0; }
+.validator-totals > div { padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-low); }
+.validator-totals dt { color: var(--muted); font-size: 12px; }
+.validator-totals dd { margin: 6px 0 0; font: 500 15px/1.4 var(--mono); overflow-wrap: anywhere; }
+.validator-table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 13px; }
+.validator-table caption { caption-side: top; padding: 0 0 8px; color: var(--muted); font-size: 12px; text-align: left; }
+.validator-table th, .validator-table td { padding: 10px 10px 10px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere; font-weight: 400; }
+.validator-table thead th { color: var(--muted); font-size: 12px; font-weight: 500; }
+.validator-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.validator-table code { font-size: 11px; }
+.validator-chart { display: block; width: 100%; max-width: 640px; height: auto; margin: 10px 0; color: var(--accent); }
+.validator-flags { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 6px; font-size: 13px; }
+.validator-flags li { display: flex; align-items: flex-start; gap: 8px; }
+.validator-flags svg { flex: none; margin-top: 2px; color: var(--red); }
+@media (max-width: 700px) {
+  .validator-body { padding: 8px 16px 20px; }
+  .validator-table { display: block; overflow-x: auto; }
+}
