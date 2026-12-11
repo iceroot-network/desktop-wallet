@@ -1,0 +1,503 @@
+{
+ "note": "Recorded from a local devnet of heartwood-core v0.1.0-testnet.3 (public fixture accounts, worthless). Made by scripts/validator-live.mjs.",
+ "addresses": {
+  "seated": "tice1q7zkwvwupwa7a7apnpmrrzj2auevlfwyhjnk6gfca987cm3zzw5q87auvz",
+  "standby": "tice1w487mfxsh8eame7mg0usv3j00xpucr0d7w0cgcxj2q0cgvkhp5dsk9vxz0",
+  "resigned": "tice1m5u0fck98czq57typmtx7xdhmujac7env24vthgagw8jqkhmjlqqphyq4f"
+ },
+ "configuration": {
+  "epoch_unix": 1796957051,
+  "token": {
+   "symbol": "ROOT",
+   "decimals": 18
+  },
+  "milestone": {
+   "reward.tiers": [
+    "1800000000000000000",
+    "1900000000000000000",
+    "2000000000000000000",
+    "2100000000000000000",
+    "2200000000000000000"
+   ],
+   "blockTime": 8,
+   "activeValidators": 53
+  }
+ },
+ "status": {
+  "current_block_identifier": {
+   "index": 567,
+   "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+  },
+  "current_block_timestamp": 1796961579000,
+  "genesis_block_identifier": {
+   "index": 1,
+   "hash": "beea3299cfd97aa7dc739fd5a5c0d0a7ec80f0bc9a044fde5647b15325d5d396"
+  },
+  "sync_status": {
+   "current_index": 567,
+   "target_index": 563,
+   "stage": "idle",
+   "synced": true
+  },
+  "metadata": {
+   "chain_id": 27668,
+   "protocol_version": 1,
+   "software_version": "0.1.0",
+   "round": 11,
+   "seats": 53,
+   "finalized_height": 495
+  }
+ },
+ "seated": {
+  "record": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "validator": {
+    "name": "validatoras",
+    "address": "tice1q7zkwvwupwa7a7apnpmrrzj2auevlfwyhjnk6gfca987cm3zzw5q87auvz",
+    "status": "active",
+    "registration_height": 1,
+    "keys": {
+     "consensus": {
+      "key_id": "c2734a25cd6f06b879f055faeb85d8cf9ede491e10893b51e7dcae47aebba6d4",
+      "since_height": 1
+     },
+     "node": {
+      "key_id": "a5c0125654b10d5be720b6fa9e7405dbeffbf0373e2f97c0a69bc8a2bdf9e95a",
+      "since_height": 1
+     }
+    },
+    "ranking": {
+     "round": 11,
+     "rank": 1,
+     "seated": true,
+     "vote_weight": "0",
+     "voters": 0
+    },
+    "attestation": {
+     "round": 11,
+     "software_version": "0.1.0"
+    }
+   }
+  },
+  "seat": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "enforced": true,
+   "seated": true,
+   "seated_rank": 1,
+   "ranking_rank": 1,
+   "eligible": true,
+   "jailed": null,
+   "pending_change": null
+  },
+  "voters": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "total_count": 1,
+   "voters": [
+    {
+     "address": "tice18j43m67kvwgh8kz5l6tdvtevy2snstwuwusedq0er0h7k2g4my2s3qy3re",
+     "balance": "2039880093750000000000",
+     "basis_points": 235,
+     "weight": "47937182203125000000",
+     "counts": true
+    }
+   ]
+  },
+  "blocks": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "blocks": [
+    {
+     "block_identifier": {
+      "index": 544,
+      "hash": "61afe0981e1bed228879e179b52fba03c39913d48ce8b6e6e9a9d8c0e4987185"
+     },
+     "timestamp": 1796961395000,
+     "producer": "tice1q7zkwvwupwa7a7apnpmrrzj2auevlfwyhjnk6gfca987cm3zzw5q87auvz",
+     "round": 11,
+     "number_of_transactions": 0,
+     "payload_length": 0,
+     "total_fee": "0",
+     "reward": "1800000000000000000",
+     "forger_payout": "1620000000000000000"
+    },
+    {
+     "block_identifier": {
+      "index": 510,
+      "hash": "08e21b5d8b137f9ea94c5189d66066e398c33abe957908ad15f1716e0a72a5aa"
+     },
+     "timestamp": 1796961123000,
+     "producer": "tice1q7zkwvwupwa7a7apnpmrrzj2auevlfwyhjnk6gfca987cm3zzw5q87auvz",
+     "round": 10,
+     "number_of_transactions": 0,
+     "payload_length": 0,
+     "total_fee": "0",
+     "reward": "1800000000000000000",
+     "forger_payout": "1620000000000000000"
+    },
+    {
+     "block_identifier": {
+      "index": 437,
+      "hash": "d14b5fd76b83b1240d4c6560241de7467505732b08187c277e7df13f4added00"
+     },
+     "timestamp": 1796960539000,
+     "producer": "tice1q7zkwvwupwa7a7apnpmrrzj2auevlfwyhjnk6gfca987cm3zzw5q87auvz",
+     "round": 9,
+     "number_of_transactions": 0,
+     "payload_length": 0,
+     "total_fee": "0",
+     "reward": "1800000000000000000",
+     "forger_payout": "1620000000000000000"
+    }
+   ],
+   "total_count": 11,
+   "next_offset": 3
+  },
+  "reliability": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "as_of_seconds": 4528,
+   "windows": [
+    {
+     "days": 30,
+     "produced": 11,
+     "missed": 0,
+     "seated_seconds": 4528,
+     "reason": "insufficient_history"
+    },
+    {
+     "days": 90,
+     "produced": 11,
+     "missed": 0,
+     "seated_seconds": 4528,
+     "reason": "insufficient_history"
+    },
+    {
+     "days": 365,
+     "produced": 11,
+     "missed": 0,
+     "seated_seconds": 4528,
+     "reason": "insufficient_history"
+    }
+   ]
+  },
+  "missed": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "missed_slots": [],
+   "total_count": 0
+  },
+  "rounds": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "rounds": [
+    {
+     "round": 11,
+     "snapshot_block_identifier": {
+      "index": 530,
+      "hash": "7edbd882f26d75eb7019cb03d2bbe28e40bca5c9e1132f4b6758e00330bfd994"
+     },
+     "snapshot_time_ms": 1796961283000,
+     "snapshot_time_seconds": 4232,
+     "rank": 1,
+     "seated": true,
+     "vote_weight": "0",
+     "voters": 0,
+     "ranking_rank": 1,
+     "consensus_key_id": "c2734a25cd6f06b879f055faeb85d8cf9ede491e10893b51e7dcae47aebba6d4"
+    },
+    {
+     "round": 10,
+     "snapshot_block_identifier": {
+      "index": 477,
+      "hash": "4dac0b85610823ed1894bf01cda8d5619ca36e281c5e48d2561ad195e76e3d9a"
+     },
+     "snapshot_time_ms": 1796960859000,
+     "snapshot_time_seconds": 3808,
+     "rank": 1,
+     "seated": true,
+     "vote_weight": "0",
+     "voters": 0,
+     "ranking_rank": 1,
+     "consensus_key_id": "c2734a25cd6f06b879f055faeb85d8cf9ede491e10893b51e7dcae47aebba6d4"
+    },
+    {
+     "round": 9,
+     "snapshot_block_identifier": {
+      "index": 424,
+      "hash": "58818ae3e81264875a53e18f32d5fc361f9b0544417518c73c854ba2379bbe86"
+     },
+     "snapshot_time_ms": 1796960435000,
+     "snapshot_time_seconds": 3384,
+     "rank": 1,
+     "seated": true,
+     "vote_weight": "0",
+     "voters": 0,
+     "ranking_rank": 1,
+     "consensus_key_id": "c2734a25cd6f06b879f055faeb85d8cf9ede491e10893b51e7dcae47aebba6d4"
+    }
+   ],
+   "total_count": 11,
+   "next_offset": 3
+  },
+  "terms": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "terms": [],
+   "total_count": 0
+  },
+  "sharing": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "intervals": [],
+   "summary": {
+    "closed_intervals": 0,
+    "intervals_with_shortfall": 0,
+    "expected": "0",
+    "credited": "0",
+    "shortfall": "0",
+    "ratio_ppm": 1000000
+   },
+   "total_count": 0
+  }
+ },
+ "standby": {
+  "record": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "validator": {
+    "name": "wburlqmnjbs",
+    "address": "tice1w487mfxsh8eame7mg0usv3j00xpucr0d7w0cgcxj2q0cgvkhp5dsk9vxz0",
+    "status": "active",
+    "registration_height": 537,
+    "keys": {
+     "consensus": {
+      "key_id": "38b62fdc9f15d48458ba27b0f21a69d4bfff638ab6d2f68a8abb95ab7eb34305",
+      "since_height": 537
+     },
+     "node": {
+      "key_id": "326378d443111fc90b50edac5a4e2f378756cf50b7de3d4c1658232665ad93a5",
+      "since_height": 538
+     },
+     "pending_consensus": {
+      "key_id": "5a895f2dd188c783577b10fc3dcc7f5734625cf46159356895181acf318c0942",
+      "since_height": 538,
+      "active_from_round": 12
+     }
+    },
+    "terms": {
+     "share_basis_points": 3304,
+     "interval_days": 7,
+     "payout_address": "tice1p9pllnvv7yw7mx3ecrwalj2dvsl8xaegge0gkhl9j432jaedlm8qaudpdj",
+     "change_height": 538
+    },
+    "ranking": {
+     "round": 11,
+     "seated": false,
+     "vote_weight": "0",
+     "voters": 0
+    }
+   }
+  },
+  "seat": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "enforced": true,
+   "seated": false,
+   "seated_rank": null,
+   "ranking_rank": null,
+   "eligible": true,
+   "jailed": null,
+   "pending_change": null
+  },
+  "voters": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "total_count": 0,
+   "voters": []
+  },
+  "blocks": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "blocks": [],
+   "total_count": 0
+  },
+  "reliability": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "as_of_seconds": 4528,
+   "windows": [
+    {
+     "days": 30,
+     "produced": 0,
+     "missed": 0,
+     "seated_seconds": 0,
+     "reason": "insufficient_history"
+    },
+    {
+     "days": 90,
+     "produced": 0,
+     "missed": 0,
+     "seated_seconds": 0,
+     "reason": "insufficient_history"
+    },
+    {
+     "days": 365,
+     "produced": 0,
+     "missed": 0,
+     "seated_seconds": 0,
+     "reason": "insufficient_history"
+    }
+   ]
+  },
+  "missed": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "missed_slots": [],
+   "total_count": 0
+  },
+  "rounds": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "rounds": [],
+   "total_count": 0
+  },
+  "terms": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "terms": [
+    {
+     "share_basis_points": 3304,
+     "interval_days": 7,
+     "payout_address": "tice1p9pllnvv7yw7mx3ecrwalj2dvsl8xaegge0gkhl9j432jaedlm8qaudpdj",
+     "block_identifier": {
+      "index": 538,
+      "hash": "9f22b23b05eef04930b32a12fa809e61333c1046d6c5d9e435efe1f890d33d4e"
+     },
+     "timestamp": 1796961347000,
+     "transaction_identifier": {
+      "hash": "c7afc3da7f2b274227bfd1554a944ae54c5bc9a927219a09e0653103eba9a6de"
+     },
+     "effective_from_ms": 1797561851000,
+     "effective_from_seconds": 604800
+    }
+   ],
+   "total_count": 1
+  },
+  "sharing": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "intervals": [],
+   "summary": {
+    "closed_intervals": 0,
+    "intervals_with_shortfall": 0,
+    "expected": "0",
+    "credited": "0",
+    "shortfall": "0",
+    "ratio_ppm": 1000000
+   },
+   "total_count": 0
+  }
+ },
+ "resigned": {
+  "record": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "validator": {
+    "name": "bteyxcuipfo",
+    "address": "tice1m5u0fck98czq57typmtx7xdhmujac7env24vthgagw8jqkhmjlqqphyq4f",
+    "status": "resigned_temporary",
+    "registration_height": 537,
+    "keys": {
+     "consensus": {
+      "key_id": "69333bac8d9f608264e25168d95a77b845833bd17955b2f49b87fa50282d74bb",
+      "since_height": 537
+     },
+     "node": {
+      "key_id": "4666861a276d04ce345fdea366dbec7ce39cb66a7e2e77724e160bac12d672d2",
+      "since_height": 537
+     }
+    },
+    "ranking": {
+     "round": 11,
+     "seated": false,
+     "vote_weight": "0",
+     "voters": 0
+    }
+   }
+  },
+  "seat": {
+   "block_identifier": {
+    "index": 567,
+    "hash": "b3cab53d77a151a0d5d186c7bbc6b1031eab008607d09b25653711ee2ecf1b50"
+   },
+   "timestamp": 1796961579000,
+   "enforced": true,
+   "seated": false,
+   "seated_rank": null,
+   "ranking_rank": null,
+   "eligible": false,
+   "jailed": null,
+   "pending_change": null
+  }
+ }
+}

@@ -4,7 +4,7 @@ import { afterEach, beforeAll, expect, test } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import type { Network, ValidatorInfo, ValidatorStatus } from "./chainTypes";
 import { ValidatorProfile } from "./ValidatorProfile";
-import { formatAmount, loadWalletData, uptime, type WalletData, type WalletView } from "./walletData";
+import { formatAmount, loadWalletData, type WalletData, type WalletView } from "./walletData";
 import type { WalletReference } from "./storage";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
 import { loadSheet, reachable } from "./test/stylesheets";
@@ -58,20 +58,18 @@ test("the account's own validator, as the network lists it under the account's a
   const status: ValidatorStatus = "active";
   show(asValidator({ status }));
   expect(screen.getByRole("heading", { name: "This wallet's validator", level: 2 })).toBeTruthy();
-  const production = uptime(recorded);
   expect(facts()).toEqual([
     ["Name", recorded.name],
     ["Address", address],
     ["Status", "active"],
     ["Rank", recorded.rank === undefined ? "No rank" : String(recorded.rank)],
     ["Vote weight", formatAmount(net, recorded.voteWeight)],
-    ["Lifetime block production", `${production === null ? "No slots yet" : `${production}% of slots produced`} · ${recorded.production.produced} blocks`],
   ]);
   // The whole address, in a code element.
   expect(document.querySelector("dl.flow-facts code")?.textContent).toBe(address);
 });
 
-test("each status in words, the rank or its absence, and both production forms", () => {
+test("each status in words and the rank or its absence", () => {
   const words: [ValidatorStatus, string][] = [["active", "active"], ["standby", "on standby"], ["resigned-temporary", "resigned for now"], ["resigned-permanent", "resigned for good"]];
   for (const [status, word] of words) {
     show(asValidator({ status }));
@@ -84,11 +82,19 @@ test("each status in words, the rank or its absence, and both production forms",
   show(asValidator({ rank: undefined }));
   expect(facts()[3]).toEqual(["Rank", "No rank"]);
   cleanup();
-  show(asValidator({ production: { ...recorded.production, produced: 98n, missed: 2n } }));
-  expect(facts()[5]).toEqual(["Lifetime block production", "98% of slots produced · 98 blocks"]);
-  cleanup();
+});
+
+test("the page shows no production figure of its own: the profile has no lifetime counters, the Validator page has the real ones", () => {
   show(asValidator({ production: { ...recorded.production, produced: 0n, missed: 0n } }));
-  expect(facts()[5]).toEqual(["Lifetime block production", "No slots yet · 0 blocks"]);
+  expect(document.body.textContent).not.toContain("Lifetime block production");
+  expect(document.body.textContent).not.toContain("No slots yet");
+  expect(document.body.textContent).not.toContain("0 blocks");
+  expect(screen.queryByRole("button", { name: "Open the Validator page" })).toBeNull();
+  cleanup();
+  let opened = 0;
+  render(createElement(ValidatorProfile, { net, data: asValidator(), selectedWalletId: ref.id, onSelectWallet: () => {}, hideBalances: false, selected: ref, onOpenDashboard: () => { opened += 1; } }));
+  screen.getByRole("button", { name: "Open the Validator page" }).click();
+  expect(opened).toBe(1);
 });
 
 test("privacy mode hides the address and the vote weight", () => {

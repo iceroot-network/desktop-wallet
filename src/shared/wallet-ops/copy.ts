@@ -6,6 +6,9 @@ export const memoLimitText = `A memo holds at most ${TRANSFER_LIMITS.maxMemoByte
 const hidden = (code: number) => code < 0x20 || (code >= 0x7f && code <= 0x9f) || (code >= 0x200b && code <= 0x200f) || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
 export const safe = (text: string) => Array.from(text, char => hidden(char.codePointAt(0) ?? 0) ? '\ufffd' : char).join('');
 
+/** The note under a history list that left records out because this wallet does not know their shape (the rest of the list is shown). */
+export const entriesNotShown = (count: number) => `${count} ${count === 1 ? 'entry' : 'entries'} could not be shown.`;
+
 export const walletCopy = {
   send: 'Send',
   sendRoot: (ticker: string) => `Send ${ticker}`,

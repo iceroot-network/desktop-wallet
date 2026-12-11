@@ -219,8 +219,24 @@ export type HistoryEntry = {
   readonly paymentCurrency: Pick<Asset, 'symbol' | 'decimals'> | null;
   /** Whether the payments are of the network's own coin (then `paymentCurrency.symbol` is the API's "ROOT", and a screen writes the ticker instead). */
   readonly paymentNative?: boolean;
+  /**
+   * Set on a block-level record, the credits the chain itself pays at the end of a block (`metadata.kind` is `block`): the
+   * producer's payout (`reward`: its share of the block reward and the block's fees) and the donations. Such a record has
+   * no sender, no type and no fee: `type` is `BLOCK_REWARD` or `BLOCK_DONATION`, `sender` is empty, `fee` is 0, `id` is the
+   * block's id, and the amounts are only the credits of the account the history was read for, in base units.
+   */
+  readonly credit?: BlockCredit;
 };
-export type HistoryPage = { readonly entries: readonly HistoryEntry[]; readonly total: number; readonly nextOffset: number | null };
+/** What a block paid one account (`HistoryEntry.credit`). */
+export type BlockCredit = { readonly reward: bigint; readonly donation: bigint };
+/** The `type` of a block-level history entry: the producer's payout, or (an account that was paid no payout) a donation. */
+export const BLOCK_REWARD = 'BLOCK_REWARD';
+export const BLOCK_DONATION = 'BLOCK_DONATION';
+/**
+ * A page of history. `skipped` counts the records of the page this reader does not know the shape of (kept out of
+ * `entries`): one record it cannot read never makes the page fail.
+ */
+export type HistoryPage = { readonly entries: readonly HistoryEntry[]; readonly total: number; readonly nextOffset: number | null; readonly skipped: number };
 
 /** A block as the indexer's search lists it. */
 export type BlockSummary = {
@@ -411,7 +427,8 @@ export class HeartwoodReader {
   /** A page of the transactions that touch `address`, newest first (`/search/transactions` of the indexer). */
   async history(address: string, offset = 0, limit = 25): Promise<HistoryPage> {
     const answer = await this.#ask(this.#indexer(), '/search/transactions', { address, offset, limit });
-    return { entries: this.#transactions(answer, address), total: count(answer['total_count'], 'total_count'), nextOffset: nextOffset(answer) };
+    const { entries, skipped } = readHistory(answer, address);
+    return { entries, total: count(answer['total_count'], 'total_count'), nextOffset: nextOffset(answer), skipped };
   }
 
   /**
@@ -421,47 +438,7 @@ export class HeartwoodReader {
    */
   async lookup(address: string, id: string): Promise<readonly HistoryEntry[]> {
     const answer = await this.#ask(this.#indexer(), '/search/transactions', { transaction_identifier: { hash: id }, limit: 1 });
-    return this.#transactions(answer, address);
-  }
-
-  /** The history entries of a search answer, read for `address`. */
-  #transactions(answer: Json, address: string): HistoryEntry[] {
-    return list(answer['transactions'], 'transactions').map((item): HistoryEntry => {
-      const found = rec(item, 'transactions[]');
-      const block = blockIdentifier(found['block_identifier'], 'block_identifier');
-      const transaction = rec(found['transaction'], 'transaction');
-      const id = hash(rec(transaction['transaction_identifier'], 'transaction_identifier')['hash'], 'hash');
-      const meta = rec(transaction['metadata'], 'metadata');
-      const sender = text(meta['sender'], 'sender');
-      const type = text(meta['type_name'], 'type_name');
-      const operations = list(transaction['operations'], 'operations').map(operation => rec(operation, 'operations[]'));
-      const body = isRecord(meta['body']) ? meta['body'] : {};
-      const outputs = Array.isArray(body['outputs']) ? body['outputs'] : [];
-      const payments = type === 'TRANSFER'
-        ? outputs.map(output => ({ address: text(rec(output, 'outputs[]')['recipient'], 'recipient'), amount: units(rec(output, 'outputs[]')['amount'], 'amount') }))
-        : [];
-      const assetId = body['asset_id'];
-      let paymentCurrency: HistoryEntry['paymentCurrency'] = ROOT_TOKEN;
-      const paymentNative = !(type === 'TRANSFER' && assetId != null && assetId !== ROOT_ASSET);
-      if (!paymentNative) {
-        const transfer = operations.find(operation => operation['type'] === 'TRANSFER' && isRecord(operation['amount'])
-          && currencyAssetId(operation['amount']['currency']) === assetId);
-        paymentCurrency = transfer && isRecord(transfer['amount']) ? readAsset(transfer['amount']['currency']) : null;
-      }
-      const received = operations.some(operation => {
-        const account = operation['account'];
-        const amount = operation['amount'];
-        return isRecord(account) && account['address'] === address && operation['type'] !== 'FEE'
-          && isRecord(amount) && typeof amount['value'] === 'string' && !amount['value'].startsWith('-') && amount['value'] !== '0';
-      });
-      const direction: HistoryEntry['direction'] = sender === address
-        ? (payments.length > 0 && payments.every(payment => payment.address === address) ? 'to-self' : 'sent')
-        : received ? 'received' : 'other';
-      return {
-        id, height: block.height, type, sender, fee: units(meta['fee'], 'fee'), memo: typeof meta['memo'] === 'string' ? meta['memo'] : '',
-        finalized: optionalBool(meta['finalized'] ?? found['finalized'], 'finalized'), direction, payments, paymentCurrency, paymentNative,
-      };
-    });
+    return readHistory(answer, address).entries;
   }
 
   /** A page of the newest blocks (`/search/blocks` of the indexer). */
@@ -477,6 +454,94 @@ export class HeartwoodReader {
     });
     return { blocks, total: count(answer['total_count'], 'total_count'), nextOffset: nextOffset(answer) };
   }
+}
+
+/**
+ * The history entries of a `/search/transactions` answer, read for `address`, and how many records were left out. A
+ * record whose shape this reader does not know is skipped and counted, never a reason to refuse the page: the indexer
+ * lists block-level records (a block's reward and donations) next to transactions, and a record of a kind that comes
+ * later must not hide the rest of the account's history. A list that is not a list is still refused.
+ */
+export function readHistory(answer: Json, address: string): { entries: HistoryEntry[]; skipped: number } {
+  const entries: HistoryEntry[] = [];
+  let skipped = 0;
+  for (const item of list(answer['transactions'], 'transactions')) {
+    try {
+      entries.push(readHistoryEntry(item, address));
+    } catch (reason) {
+      if (!(reason instanceof ChainError) || reason.code !== 'bad-answer') throw reason;
+      skipped += 1;
+    }
+  }
+  return { entries, skipped };
+}
+
+/** One record of a history answer for `address`: a transaction, or the credits a block paid (`metadata.kind` `block`). */
+export function readHistoryEntry(item: unknown, address: string): HistoryEntry {
+  const found = rec(item, 'transactions[]');
+  const transaction = rec(found['transaction'], 'transaction');
+  return rec(transaction['metadata'], 'metadata')['kind'] === 'block' ? readBlockCredit(found, transaction, address) : readTransaction(found, transaction, address);
+}
+
+/** The credits a block paid `address`: the producer's payout (`REWARD`) and donations (`DONATION`). The record names no sender and no fee. */
+function readBlockCredit(found: Json, transaction: Json, address: string): HistoryEntry {
+  const block = blockIdentifier(found['block_identifier'], 'block_identifier');
+  const id = hash(rec(transaction['transaction_identifier'], 'transaction_identifier')['hash'], 'hash');
+  let reward = 0n;
+  let donation = 0n;
+  let credited = false;
+  for (const item of list(transaction['operations'], 'operations')) {
+    const operation = rec(item, 'operations[]');
+    const kind = text(operation['type'], 'type');
+    const account = rec(operation['account'], 'account');
+    if (text(account['address'], 'address') !== address || (kind !== 'REWARD' && kind !== 'DONATION')) continue;
+    const amount = units(rec(operation['amount'], 'amount')['value'], 'amount.value');
+    credited = true;
+    if (kind === 'REWARD') reward += amount;
+    else donation += amount;
+  }
+  // A block-level record with nothing for this account is not a part of its history.
+  if (!credited) bad('block credit');
+  return {
+    id, height: block.height, type: reward > 0n || donation === 0n ? BLOCK_REWARD : BLOCK_DONATION, sender: '', fee: 0n, memo: '',
+    finalized: optionalBool(found['finalized'], 'finalized'), direction: 'received', payments: [], paymentCurrency: ROOT_TOKEN, paymentNative: true,
+    credit: { reward, donation },
+  };
+}
+
+function readTransaction(found: Json, transaction: Json, address: string): HistoryEntry {
+  const block = blockIdentifier(found['block_identifier'], 'block_identifier');
+  const id = hash(rec(transaction['transaction_identifier'], 'transaction_identifier')['hash'], 'hash');
+  const meta = rec(transaction['metadata'], 'metadata');
+  const sender = text(meta['sender'], 'sender');
+  const type = text(meta['type_name'], 'type_name');
+  const operations = list(transaction['operations'], 'operations').map(operation => rec(operation, 'operations[]'));
+  const body = isRecord(meta['body']) ? meta['body'] : {};
+  const outputs = Array.isArray(body['outputs']) ? body['outputs'] : [];
+  const payments = type === 'TRANSFER'
+    ? outputs.map(output => ({ address: text(rec(output, 'outputs[]')['recipient'], 'recipient'), amount: units(rec(output, 'outputs[]')['amount'], 'amount') }))
+    : [];
+  const assetId = body['asset_id'];
+  let paymentCurrency: HistoryEntry['paymentCurrency'] = ROOT_TOKEN;
+  const paymentNative = !(type === 'TRANSFER' && assetId != null && assetId !== ROOT_ASSET);
+  if (!paymentNative) {
+    const transfer = operations.find(operation => operation['type'] === 'TRANSFER' && isRecord(operation['amount'])
+      && currencyAssetId(operation['amount']['currency']) === assetId);
+    paymentCurrency = transfer && isRecord(transfer['amount']) ? readAsset(transfer['amount']['currency']) : null;
+  }
+  const received = operations.some(operation => {
+    const account = operation['account'];
+    const amount = operation['amount'];
+    return isRecord(account) && account['address'] === address && operation['type'] !== 'FEE'
+      && isRecord(amount) && typeof amount['value'] === 'string' && !amount['value'].startsWith('-') && amount['value'] !== '0';
+  });
+  const direction: HistoryEntry['direction'] = sender === address
+    ? (payments.length > 0 && payments.every(payment => payment.address === address) ? 'to-self' : 'sent')
+    : received ? 'received' : 'other';
+  return {
+    id, height: block.height, type, sender, fee: units(meta['fee'], 'fee'), memo: typeof meta['memo'] === 'string' ? meta['memo'] : '',
+    finalized: optionalBool(meta['finalized'] ?? found['finalized'], 'finalized'), direction, payments, paymentCurrency, paymentNative,
+  };
 }
 
 /** Reads a `/network/status` answer. */
