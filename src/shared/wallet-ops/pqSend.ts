@@ -268,7 +268,8 @@ export async function transactionState(reader: StateReader, address: string, id:
     const page = await reader.history(address, offset, HISTORY_PAGE_SIZE);
     const found = page.entries.find(entry => entry.id === id);
     if (found) return stateOf(found);
-    if (page.nextOffset === null || page.nextOffset <= offset || page.entries.length === 0) break;
+    // A page of records this reader skipped has no entries, and the transaction can still be on the next page.
+    if (page.nextOffset === null || page.nextOffset <= offset) break;
     offset = page.nextOffset;
   }
   return { kind: "waiting" };

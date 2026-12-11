@@ -40,6 +40,7 @@ const LABELS: Readonly<Record<string, string>> = {
   HTLC_CLAIM: 'Hash lock claimed', HTLC_REFUND: 'Hash lock refunded', SWAP: 'Swap', SECOND_KEY_REGISTER: 'Second key registered',
   KEY_ROTATE: 'Key replaced', MULTISIG_REGISTER: 'Multisig registered', VALIDATOR_REGISTER: 'Validator registered', VALIDATOR_RESIGN: 'Validator resigned',
   VALIDATOR_UPDATE: 'Validator key changed', SHARE_DECLARE: 'Reward share declared', EVIDENCE: 'Finality evidence',
+  BLOCK_REWARD: 'Block reward', BLOCK_DONATION: 'Block donation',
 };
 
 /** The words for an operation's name; an unknown name is written out in plain letters. */
@@ -85,6 +86,34 @@ export function unlockText(slot: unknown, release: Pick<AssetRelease, 'epochUnix
 }
 
 /**
+ * The credits a block paid the viewer, from a block-level record (`metadata.kind` `block`): the producer's payout (its share of
+ * the block reward and the block's fees, `REWARD`) and the donations (`DONATION`). The record has no sender, no type and no fee;
+ * its id is the block's. Returns null when the record is not one of those or pays the viewer nothing.
+ */
+function describeBlockCredit(found: Json, transaction: Json, viewer: string, ticker: string): ActivityRow | null {
+  const block = asRecord(found['block_identifier']);
+  const id = asText(asRecord(transaction['transaction_identifier'])['hash']);
+  if (!/^[0-9a-f]{64}$/.test(id) || typeof block['index'] !== 'number') return null;
+  const mine = operationsOf(transaction, ticker).filter(op => op.address === viewer && op.amount !== null && op.amount > 0n);
+  const reward = mine.filter(op => op.type === 'REWARD');
+  const donation = mine.filter(op => op.type === 'DONATION');
+  const first = reward[0] ?? donation[0];
+  if (!first) return null;
+  const currency = first.currency ?? { id: ROOT_ASSET, symbol: ticker, decimals: 18 };
+  const total = (entries: readonly Op[]) => entries.reduce((all, op) => all + (op.amount ?? 0n), 0n);
+  const type = reward.length > 0 ? 'BLOCK_REWARD' : 'BLOCK_DONATION';
+  const lines: ActivityLine[] = [{ label: 'Block', value: String(block['index']) }];
+  lines.push({ label: 'Paid by', value: reward.length > 0 ? 'the network, at the end of the block: your share of the block reward and the fees of its transactions' : 'the network, at the end of the block' });
+  if (reward.length > 0 && donation.length > 0) lines.push({ label: 'Donation', value: show(total(donation), currency) });
+  const finalized = typeof found['finalized'] === 'boolean' ? found['finalized'] : null;
+  const timestamp = typeof found['timestamp'] === 'number' ? found['timestamp'] : undefined;
+  return {
+    id, height: block['index'], type, sender: '', fee: 0n, memo: '', finalized, headline: `${typeLabel(type)} · ${show(reward.length > 0 ? total(reward) : total(donation), currency)}`,
+    direction: 'received', lines, ...(timestamp !== undefined ? { timestampMs: timestamp } : {}),
+  };
+}
+
+/**
  * Reads one transaction of the indexer's answer for the viewer at `viewer`. Returns null for an entry that is not one.
  * `ticker` is what the network's own coin is written as: the native asset (by its id) is shown with it, whatever symbol the indexer states.
  */
@@ -94,6 +123,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
   const transaction = asRecord(found['transaction']);
   const id = asText(asRecord(transaction['transaction_identifier'])['hash']);
   const meta = asRecord(transaction['metadata']);
+  if (meta['kind'] === 'block') return describeBlockCredit(found, transaction, viewer, ticker);
   const type = asText(meta['type_name']);
   if (!/^[0-9a-f]{64}$/.test(id) || type === '' || typeof block['index'] !== 'number') return null;
   const sender = asText(meta['sender']);

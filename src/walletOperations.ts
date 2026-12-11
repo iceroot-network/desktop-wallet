@@ -118,7 +118,12 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
       keyHandle: () => identityChecked(net) && wallet.kind === "phrase" ? pqKeyFor(wallet.id)?.handle : undefined,
       pin,
       balance: () => read(current => current.account(wallet.address)).then(state => state.balance),
-      reader: { history: (address, offset, limit) => read(current => current.history(address, offset, limit)) },
+      // `lookup` asks the indexer for the sent transaction by its id: one request, whatever else the account has (block rewards,
+      // many newer transactions). The history is the fallback of the state read when the lookup fails or does not hold the id.
+      reader: {
+        history: (address, offset, limit) => read(current => current.history(address, offset, limit)),
+        lookup: (address, id) => read(current => current.lookup(address, id)),
+      },
       onSent,
     }),
     session: (onSent: () => void) => new TransferSession({
@@ -128,7 +133,12 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
       keyHandle: signingKey,
       addressCheck: text => addressProblem(net, text),
       pin,
-      reader: { history: (address, offset, limit) => read(current => current.history(address, offset, limit)) },
+      // `lookup` asks the indexer for the sent transaction by its id: one request, whatever else the account has (block rewards,
+      // many newer transactions). The history is the fallback of the state read when the lookup fails or does not hold the id.
+      reader: {
+        history: (address, offset, limit) => read(current => current.history(address, offset, limit)),
+        lookup: (address, id) => read(current => current.lookup(address, id)),
+      },
       onSent,
     }),
   };
