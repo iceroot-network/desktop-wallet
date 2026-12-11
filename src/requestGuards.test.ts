@@ -153,14 +153,27 @@ test("the authority is accepted only by the account it was offered to, and chang
 test("a time lock that opens inside the current round is refused with the minutes to wait", () => {
   const release = { epochUnix: 1_000_000, blockTime: 8, roundSlots: 53 };
   const now = (1_000_000 + 8 * 1_000) * 1000;
-  // The slot of now is 1000: a whole round and one more slot ahead is the soonest.
-  expect(soonestUnlock(release, now)).toEqual({ slot: 1_054, minutes: 8 });
+  // The slot of now is 1000, in the round of slots 954 to 1006: the first slot of the next round, 1007, is the soonest,
+  // as the node judges it (the last slot of the clock's round, the unlock slot after it).
+  expect(soonestUnlock(release, now)).toEqual({ slot: 1_007, minutes: 1 });
   expect(soonestUnlock({ epochUnix: 1_000_000, blockTime: 8 }, now)).toBeNull();
   const make = (unlockSlot: number) => () => timeLockTransferRequest(plugin({}).platform, TNY, [{ recipient: FIRST, amount: "1", unlockSlot }], "", release, okAddress, now);
-  expect(make(1_008)).toThrow("The time to open the lock is too soon. The network opens a lock only after the end of its current round: choose a time at least 8 minutes from now.");
-  expect(make(1_053)).toThrow(/too soon/);
+  expect(make(1_001)).toThrow("The time to open the lock is too soon. The network opens a lock only after the end of its current round: choose a time at least 1 minute from now.");
+  expect(make(1_006)).toThrow(/too soon/);
+  expect(make(1_007)).not.toThrow();
   expect(make(1_054)).not.toThrow();
-  expect(() => timeLockTransferRequest(plugin({}).platform, TNY, [{ recipient: FIRST, amount: "1", unlockSlot: 1_054 }, { recipient: FIRST, amount: "1", unlockSlot: 1_020 }], "", release, okAddress, now)).toThrow(/time of recipient 2 to open/);
+  expect(() => timeLockTransferRequest(plugin({}).platform, TNY, [{ recipient: FIRST, amount: "1", unlockSlot: 1_054 }, { recipient: FIRST, amount: "1", unlockSlot: 1_004 }], "", release, okAddress, now)).toThrow(/time of recipient 2 to open/);
+});
+
+test("the soonest unlock follows the node's round across a whole round of clock slots, never later than the next round's first slot", () => {
+  const release = { epochUnix: 1_000_000, blockTime: 8, roundSlots: 53 };
+  for (let slot = 954; slot < 954 + 106; slot += 1) {
+    const soonest = soonestUnlock(release, (1_000_000 + 8 * slot) * 1000)!;
+    const nextRound = (Math.floor(slot / 53) + 1) * 53;
+    expect(soonest.slot, `clock slot ${slot}`).toBe(nextRound);
+    expect(soonest.slot).toBeGreaterThan(slot);
+    expect(soonest.slot - slot).toBeLessThanOrEqual(53);
+  }
 });
 
 // ---- the history of the recipient of a lock ----------------------------------------------------------------

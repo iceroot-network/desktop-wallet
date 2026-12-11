@@ -262,14 +262,17 @@ export function authorityRequest(platform: WalletPlatform, action: AuthorityActi
 // ---- time locks ----------------------------------------------------------------------------------------
 
 /**
- * The first unlock slot the network can take now, and how many minutes ahead that is: a time lock opens only after the end
- * of the current round, a round being `roundSlots` slots, so a whole round past the slot of `now` is always after it.
- * Null where the network states no round.
+ * The first unlock slot the network can take now, and how many minutes ahead that is. The node judges a time-locked
+ * transfer at the last slot of the round the clock is in (never below the slot after the tip's), and takes an unlock
+ * slot only after that: the first slot of the next round, a round being `roundSlots` slots counted from the epoch.
+ * That is at most one round ahead, not a whole round and a slot as an earlier version of this wallet assumed, so a
+ * lock the node would take was refused as too soon. Null where the network states no round.
  */
 export function soonestUnlock(release: (Pick<AssetRelease, 'epochUnix' | 'blockTime'> & Partial<Pick<AssetRelease, 'roundSlots'>>) | undefined, now: number): { readonly slot: number; readonly minutes: number } | null {
   if (!release || !release.roundSlots) return null;
-  const slot = Math.ceil((now / 1000 - release.epochUnix) / release.blockTime) + release.roundSlots + 1;
-  return { slot, minutes: Math.ceil((release.epochUnix + slot * release.blockTime - now / 1000) / 60) };
+  const clockSlot = Math.floor((now / 1000 - release.epochUnix) / release.blockTime);
+  const slot = (Math.floor(clockSlot / release.roundSlots) + 1) * release.roundSlots;
+  return { slot, minutes: Math.max(1, Math.ceil((release.epochUnix + slot * release.blockTime - now / 1000) / 60)) };
 }
 
 export type LockEntryForm = { readonly recipient: string; readonly amount: string; readonly unlockSlot: number };
@@ -283,7 +286,7 @@ export function timeLockTransferRequest(platform: WalletPlatform, asset: AssetRe
     if (problem) throw new Error(entries.length === 1 ? problem : `Recipient ${index + 1}: ${problem}`);
     if (!Number.isSafeInteger(entry.unlockSlot) || entry.unlockSlot < 1) throw new Error('Choose a date and time in the future.');
     const soonest = soonestUnlock(release, now);
-    if (soonest !== null && entry.unlockSlot < soonest.slot) throw new Error(`${entries.length === 1 ? 'The time' : `The time of recipient ${index + 1}`} to open the lock is too soon. The network opens a lock only after the end of its current round: choose a time at least ${soonest.minutes} minutes from now.`);
+    if (soonest !== null && entry.unlockSlot < soonest.slot) throw new Error(`${entries.length === 1 ? 'The time' : `The time of recipient ${index + 1}`} to open the lock is too soon. The network opens a lock only after the end of its current round: choose a time at least ${soonest.minutes} ${soonest.minutes === 1 ? 'minute' : 'minutes'} from now.`);
     return { address, amount: positiveUnits(entry.amount, asset, entries.length === 1 ? 'the amount' : `the amount of recipient ${index + 1}`), unlockSlot: entry.unlockSlot };
   });
   const json = JSON.stringify(wire);
