@@ -4,10 +4,12 @@
 // validator and for a donation recipient (public data only: addresses, hashes, heights, amounts).
 import { afterEach, expect, test } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { BLOCK_DONATION, BLOCK_REWARD, ChainError, HeartwoodReader, readHistory } from "./heartwood";
+import { BLOCK_DONATION, BLOCK_FEE_SHARE, BLOCK_PAYOUT, BLOCK_REWARD, ChainError, HeartwoodReader, readHistory } from "./heartwood";
 import { recordCredit } from "./heartwoodNetwork";
 import { WalletActivity } from "./WalletPages";
 import { historyOf, loadWalletData } from "./walletData";
+import { describeTransaction } from "./activityDetail";
+import { paidBlockHeights, readPayoutSources, sourceOfReward } from "./blockPayout";
 import type { WalletReference } from "./storage";
 import { entriesNotShown } from "./shared/wallet-ops/copy";
 import { transactionState } from "./shared/wallet-ops/pqSend";
@@ -26,6 +28,22 @@ const target = { relay: RELAY_BASE, indexer: INDEXER_BASE };
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const kind = (item: { transaction: { metadata: unknown } }) => (item.transaction.metadata as { kind: string }).kind;
 
+type Listed = { block_identifier: { index: number }; transaction: { metadata: unknown; operations: Array<{ type: string; amount: { value: string } }> } };
+/** The indexer's block search for the validator: each height of the page's block records with the reward `reward(height)` says. */
+function blockSearch(history: { transactions: readonly Listed[] }, reward: (height: number) => string) {
+  return (call: { body: Record<string, unknown> }) => {
+    const wanted = (call.body as { min_block?: number; max_block?: number });
+    return {
+      block_identifier: { index: 1, hash: "00".repeat(32) }, timestamp: 0, total_count: 0,
+      blocks: history.transactions.filter(item => kind(item) === "block" && item.block_identifier.index >= wanted.min_block! && item.block_identifier.index <= wanted.max_block!)
+        .map(item => ({ block_identifier: { index: item.block_identifier.index, hash: "00".repeat(32) }, timestamp: 0, producer: VALIDATOR, round: 1, number_of_transactions: 0, payload_length: 0, total_fee: "0", reward: reward(item.block_identifier.index), forger_payout: "0" })),
+    };
+  };
+}
+const REWARDING = (): string => "1800000000000000000";
+/** A block-level record of the page, every operation made to credit 0. */
+function zeroed(item: Listed): Listed { const copy = clone(item); for (const op of copy.transaction.operations) op.amount.value = "0"; return copy; }
+
 test("the recorded page of a validator really holds block-level records without sender, type and fee", () => {
   const blocks = validator.transactions.filter(item => kind(item) === "block");
   expect(blocks.length).toBeGreaterThanOrEqual(10);
@@ -34,7 +52,7 @@ test("the recorded page of a validator really holds block-level records without 
 });
 
 test("the history of a validator reads block credits as entries and loses no transaction", async () => {
-  const reader = new HeartwoodReader(target, replay({ "/search/transactions": clone(validator) }).post);
+  const reader = new HeartwoodReader(target, replay({ "/search/transactions": clone(validator), "/search/blocks": blockSearch(validator, REWARDING) }).post);
   await reader.configuration();
   const page = await reader.history(VALIDATOR, 0, 25);
   expect(page.skipped).toBe(0);
@@ -71,7 +89,7 @@ test("a record of an unknown shape is skipped and counted, in the page and in th
 });
 
 test("looking up a block id reads the block credits for the account", async () => {
-  const reader = new HeartwoodReader(target, replay({ "/search/transactions": clone(byBlockId) }).post);
+  const reader = new HeartwoodReader(target, replay({ "/search/transactions": clone(byBlockId), "/search/blocks": blockSearch(byBlockId as never, REWARDING) }).post);
   await reader.configuration();
   const id = byBlockId.transactions[0]!.transaction.transaction_identifier.hash;
   const [entry] = await reader.lookup(VALIDATOR, id);
@@ -108,12 +126,12 @@ test("the Activity page of a validator shows the block rewards, hides their fee 
   const answer = clone(validator) as typeof validator;
   answer.transactions = answer.transactions.slice(0, 6);
   (answer.transactions[2]!.transaction.metadata as { kind: string }).kind = "epoch";
-  const { net } = await recordedNetwork({ overrides: { "/search/transactions": answer } });
+  const { net } = await recordedNetwork({ overrides: { "/search/transactions": answer, "/search/blocks": blockSearch(answer, REWARDING) } });
   const wallet: WalletReference = { id: "wallet", name: "Validator", kind: "watch", address: VALIDATOR, createdAt: "2026-01-01" };
   const page = await historyOf(net, VALIDATOR);
   expect(page.skipped).toBe(1);
   expect(page.records).toHaveLength(5);
-  expect(recordCredit(page.records[0]!)).toEqual({ reward: 1_620_000_000_000_000_000n, donation: 0n });
+  expect(recordCredit(page.records[0]!)).toEqual({ reward: 1_620_000_000_000_000_000n, donation: 0n, source: "block_reward" });
   expect(recordCredit(page.records[1]!)).toBeNull();
   const data = await loadWalletData(net, [wallet]);
   const { container } = render(<WalletActivity net={net} data={data} selectedWalletId="wallet" onSelectWallet={() => {}} />);
@@ -127,4 +145,88 @@ test("the Activity page of a validator shows the block rewards, hides their fee 
   expect(within(rows[0] as HTMLElement).getByText("Block id")).toBeTruthy();
   expect(rows[1]!.querySelector("summary")!.textContent).toMatch(/transfer · Received/i);
   expect(screen.getByText("1 entry could not be shown.")).toBeTruthy();
+});
+
+// ---- block-level records that pay nothing, and what a payout is called ----------------------------------------------------
+
+const page6 = () => { const answer = clone(validator) as typeof validator; answer.transactions = answer.transactions.slice(0, 6); return answer; };
+
+test("a block-level record that credits the account 0 is no entry, and is not counted as one that could not be read", async () => {
+  const answer = page6();
+  answer.transactions[0] = zeroed(answer.transactions[0] as never) as never;
+  answer.transactions[2] = zeroed(answer.transactions[2] as never) as never;
+  const reader = new HeartwoodReader(target, replay({ "/search/transactions": answer, "/search/blocks": blockSearch(answer, REWARDING) }).post);
+  await reader.configuration();
+  const read = await reader.history(VALIDATOR, 0, 25);
+  expect(read.skipped).toBe(0);
+  expect(read.entries.map(entry => entry.height)).toEqual([108497, 108427, 108399, 108338]);
+  expect(readHistory(clone(answer), VALIDATOR)).toMatchObject({ skipped: 0 });
+  expect(describeTransaction(answer.transactions[0], VALIDATOR)).toBeNull();
+  // A block that pays another account something but this one 0 has no line in this account's history either.
+  const other = clone(page6().transactions[0]!) as Listed;
+  for (const op of other.transaction.operations) if (op.type === "REWARD") op.amount.value = "0";
+  expect(readHistory({ transactions: [other] }, VALIDATOR)).toEqual({ entries: [], skipped: 0 });
+});
+
+test("a payout is a fee share while the block's reward is 0, a block reward when it is above 0, and a block payout when the header was not read", async () => {
+  const answer = page6();
+  const reward = (height: number) => height === 108517 ? "0" : height === 108461 ? "1800000000000000000" : "not a number";
+  const searches: Array<Record<string, unknown>> = [];
+  const search = blockSearch(answer, reward);
+  const reader = new HeartwoodReader(target, replay({ "/search/transactions": answer, "/search/blocks": (call: { body: Record<string, unknown> }) => { searches.push(call.body); return search(call); } }).post);
+  await reader.configuration();
+  const read = await reader.history(VALIDATOR, 0, 25);
+  const byHeight = new Map(read.entries.map(entry => [entry.height, entry]));
+  expect(byHeight.get(108517)).toMatchObject({ type: BLOCK_FEE_SHARE, credit: { source: "fee_share" } });
+  expect(byHeight.get(108461)).toMatchObject({ type: BLOCK_REWARD, credit: { source: "block_reward" } });
+  expect(byHeight.get(108399)).toMatchObject({ type: BLOCK_PAYOUT, credit: { source: "unknown" } });
+  // One read for the page, by producer (not a heavy read), over the heights of the page's payouts.
+  expect(searches).toHaveLength(1);
+  expect(searches[0]).toMatchObject({ validator_identifier: { address: VALIDATOR }, min_block: 108338, max_block: 108517, offset: 0, limit: 100 });
+});
+
+test("a page whose block headers cannot be read is the same page, with plain block payouts", async () => {
+  const answer = page6();
+  const reader = new HeartwoodReader(target, replay({ "/search/transactions": answer, "/search/blocks": new ChainError("unavailable", "busy") }).post);
+  await reader.configuration();
+  const read = await reader.history(VALIDATOR, 0, 25);
+  expect(read.skipped).toBe(0);
+  expect(read.entries).toHaveLength(6);
+  expect(read.entries.filter(entry => entry.credit).every(entry => entry.type === BLOCK_PAYOUT && entry.credit!.source === "unknown")).toBe(true);
+  expect(read.entries.filter(entry => entry.credit).length).toBe(4);
+});
+
+test("the header's reward is read as a fee share, a block reward or unknown, and only the payouts above 0 are looked up", async () => {
+  expect(sourceOfReward("0")).toBe("fee_share");
+  expect(sourceOfReward("1")).toBe("block_reward");
+  for (const bad of [undefined, null, 5, "", "-1", "01", "1.5"]) expect(sourceOfReward(bad)).toBe("unknown");
+  const answer = page6();
+  expect(paidBlockHeights(answer.transactions, VALIDATOR).sort()).toEqual([108338, 108399, 108461, 108517]);
+  expect(paidBlockHeights(answer.transactions, RECIPIENT)).toEqual([]);
+  expect(paidBlockHeights([zeroed(answer.transactions[0] as never)], VALIDATOR)).toEqual([]);
+  let asked = 0;
+  expect((await readPayoutSources(async () => { asked += 1; return {}; }, VALIDATOR, [])).size).toBe(0);
+  expect(asked).toBe(0);
+  // A block of another producer in the answer does not name a payout.
+  const other = await readPayoutSources(async () => ({ blocks: [{ block_identifier: { index: 7 }, producer: RECIPIENT, reward: "0" }] }), VALIDATOR, [7]);
+  expect(other.get(7)).toBe("unknown");
+});
+
+test("the Activity page lists no zero block row, no note about it, and words each payout as a fee share or a block reward", async () => {
+  const answer = page6();
+  answer.transactions[2] = zeroed(answer.transactions[2] as never) as never;
+  const reward = (height: number) => height === 108517 ? "0" : "1800000000000000000";
+  const { net } = await recordedNetwork({ overrides: { "/search/transactions": answer, "/search/blocks": blockSearch(answer, reward) } });
+  const wallet: WalletReference = { id: "wallet", name: "Validator", kind: "watch", address: VALIDATOR, createdAt: "2026-01-01" };
+  const data = await loadWalletData(net, [wallet]);
+  const { container } = render(<WalletActivity net={net} data={data} selectedWalletId="wallet" onSelectWallet={() => {}} />);
+  await screen.findAllByText(/confirmed in block \d+/);
+  const rows = Array.from(container.querySelectorAll("details"));
+  expect(rows.map(row => row.querySelector("summary")!.textContent!.replace(/ · confirmed.*$/, "").replace(/ · from .*$/, ""))).toEqual([
+    "Fee share · Received · 1.62 ROOT", "transfer · Received · 4 ROOT", "transfer · Received · 3 ROOT", "Block reward · Received · 1.62 ROOT", "Block reward · Received · 1.62 ROOT",
+  ]);
+  expect(screen.queryByText(/could not be shown/)).toBeNull();
+  fireEvent.click(within(rows[0]!).getByText(/confirmed in block/));
+  expect(within(rows[0]!).getByText(/your share of the fees of its transactions/)).toBeTruthy();
+  expect(within(rows[0]!).getByText("Fee share · 1.62 ROOT")).toBeTruthy();
 });

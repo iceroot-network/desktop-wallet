@@ -16,6 +16,7 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { NodeBase } from "./networks";
+import { readPayoutSources, type PayoutSource } from "./blockPayout";
 
 /** The largest answer read, as in `node_request`: 8 MiB. */
 export const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
@@ -258,15 +259,27 @@ export type HistoryEntry = {
   /**
    * Set on a block-level record, the credits the chain itself pays at the end of a block (`metadata.kind` is `block`): the
    * producer's payout (`reward`: its share of the block reward and the block's fees) and the donations. Such a record has
-   * no sender, no type and no fee: `type` is `BLOCK_REWARD` or `BLOCK_DONATION`, `sender` is empty, `fee` is 0, `id` and
-   * `blockId` are the block's, and the amounts are only the credits of the account the history was read for.
+   * no sender, no type and no fee: `type` is `BLOCK_FEE_SHARE`, `BLOCK_REWARD`, `BLOCK_PAYOUT` or `BLOCK_DONATION`, `sender`
+   * is empty, `fee` is 0, `id` and `blockId` are the block's, and the amounts are only the credits of the account the history
+   * was read for. A record that credits the account nothing is not an entry. `source` is where a payout above 0 came from, by
+   * the block's header: a fee share, a block reward, or unknown when the header was not read.
    */
-  readonly credit?: { readonly reward: bigint; readonly donation: bigint };
+  readonly credit?: { readonly reward: bigint; readonly donation: bigint; readonly source?: PayoutSource };
 };
 
-/** The `type` of a block-level history entry: the producer's payout, or (an account that was paid no payout) a donation. */
+/**
+ * The `type` of a block-level history entry: the producer's payout (a fee share when the block's reward is 0, a block reward when
+ * it is above 0, a block payout when the header was not read), or, for an account paid no payout, a donation.
+ */
 export const BLOCK_REWARD = "BLOCK_REWARD";
+export const BLOCK_FEE_SHARE = "BLOCK_FEE_SHARE";
+export const BLOCK_PAYOUT = "BLOCK_PAYOUT";
 export const BLOCK_DONATION = "BLOCK_DONATION";
+
+/** The `type` of a payout above 0 that came from `source`. */
+export function payoutType(source: PayoutSource): string {
+  return source === "fee_share" ? BLOCK_FEE_SHARE : source === "block_reward" ? BLOCK_REWARD : BLOCK_PAYOUT;
+}
 
 /**
  * A page of history. `skipped` counts the records of the page whose shape this reader does not know (kept out of
@@ -437,8 +450,22 @@ export class HeartwoodReader {
   /** A page of the transactions that touch `address`, newest first (`/search/transactions` of the indexer). */
   async history(address: string, offset = 0, limit = 25): Promise<HistoryPage> {
     const answer = await this.#ask(this.#indexer(), "/search/transactions", { address, offset, limit });
-    const { entries, skipped } = readHistory(answer, address);
+    const read = readHistory(answer, address);
+    const entries = await this.#withPayoutSources(read.entries, address);
+    const skipped = read.skipped;
     return { entries, total: count(answer["total_count"], "total_count"), nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null, skipped };
+  }
+
+  /** The payouts of a page, named by where they came from (blockPayout.ts); the page is the same when the block headers cannot be read. */
+  async #withPayoutSources(entries: HistoryEntry[], address: string): Promise<HistoryEntry[]> {
+    const paid = entries.filter(entry => entry.credit !== undefined && entry.credit.reward > 0n);
+    if (paid.length === 0) return entries;
+    const sources = await readPayoutSources(body => this.#ask(this.#indexer(), "/search/blocks", body), address, paid.map(entry => entry.height));
+    return entries.map(entry => {
+      if (entry.credit === undefined || entry.credit.reward === 0n) return entry;
+      const source = sources.get(entry.height) ?? "unknown";
+      return { ...entry, type: payoutType(source), credit: { ...entry.credit, source } };
+    });
   }
 
   /**
@@ -448,7 +475,7 @@ export class HeartwoodReader {
    */
   async lookup(address: string, id: string): Promise<readonly HistoryEntry[]> {
     const answer = await this.#ask(this.#indexer(), "/search/transactions", { transaction_identifier: { hash: id }, limit: 1 });
-    return readHistory(answer, address).entries;
+    return this.#withPayoutSources(readHistory(answer, address).entries, address);
   }
 
   /** A page of the newest blocks (`/search/blocks` of the indexer). */
@@ -500,7 +527,8 @@ export function readHistory(answer: Json, address: string): { entries: HistoryEn
   let skipped = 0;
   for (const item of list(answer["transactions"], "transactions")) {
     try {
-      entries.push(readHistoryEntry(item, address));
+      const entry = readHistoryEntry(item, address);
+      if (entry !== null) entries.push(entry);
     } catch (reason) {
       if (!(reason instanceof ChainError) || reason.code !== "bad-answer") throw reason;
       skipped += 1;
@@ -509,8 +537,12 @@ export function readHistory(answer: Json, address: string): { entries: HistoryEn
   return { entries, skipped };
 }
 
-/** One record of a history answer for `address`: a transaction, or the credits a block paid (`metadata.kind` `block`). */
-export function readHistoryEntry(item: unknown, address: string): HistoryEntry {
+/**
+ * One record of a history answer for `address`: a transaction, or the credits a block paid (`metadata.kind` `block`). Null for
+ * a block-level record that credits the account nothing (a block of reward 0 and no fees): it is not a line of its history,
+ * and not a record this reader failed to read.
+ */
+export function readHistoryEntry(item: unknown, address: string): HistoryEntry | null {
   const found = rec(item, "transactions[]");
   const block = blockIdentifier(found["block_identifier"], "block_identifier");
   const transaction = rec(found["transaction"], "transaction");
@@ -519,7 +551,7 @@ export function readHistoryEntry(item: unknown, address: string): HistoryEntry {
 }
 
 /** The credits a block paid `address`: the producer's payout (`REWARD`) and donations (`DONATION`). The record names no sender and no fee. */
-function readBlockCredit(found: Json, transaction: Json, block: { height: number; hash: string }, address: string): HistoryEntry {
+function readBlockCredit(found: Json, transaction: Json, block: { height: number; hash: string }, address: string): HistoryEntry | null {
   const id = hash(rec(transaction["transaction_identifier"], "transaction_identifier")["hash"], "hash");
   let reward = 0n;
   let donation = 0n;
@@ -536,8 +568,10 @@ function readBlockCredit(found: Json, transaction: Json, block: { height: number
   }
   // A block-level record with nothing for this account is not a part of its history.
   if (!credited) bad("block credit");
+  // One that pays it 0 in every operation is not one either, and is left out without a count.
+  if (reward === 0n && donation === 0n) return null;
   return {
-    id, height: block.height, blockId: id, type: reward > 0n || donation === 0n ? BLOCK_REWARD : BLOCK_DONATION, sender: "", nonce: 0n, fee: 0n, memo: "",
+    id, height: block.height, blockId: id, type: reward > 0n ? BLOCK_PAYOUT : BLOCK_DONATION, sender: "", nonce: 0n, fee: 0n, memo: "",
     confirmations: null, finalized: optionalBool(found["finalized"], "finalized"), direction: "received", payments: [], credit: { reward, donation },
   };
 }
