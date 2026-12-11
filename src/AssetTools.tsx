@@ -84,6 +84,7 @@ export function MyAssets({ onOpen, onExit, ...props }: DataProps & { onOpen: (id
     <Field label="Asset id" value={id} onChange={setId} mono maxLength={64} />
     <button className="button button-secondary" disabled={!ASSET_ID.test(typed)} onClick={() => onOpen(typed)}>Open</button>
     <h3>Made by this wallet</h3>
+    <p className="flow-note">This is the history of what this wallet made, including assets whose authority it has since handed on. An asset whose authority was handed or offered to this wallet is not listed: open it by its id above.</p>
     {!data && <Loading error={error} />}
     {data?.length === 0 && <p>This wallet has not made an asset.</p>}
     {data && data.length > 0 && <ul className="operation-assets">{data.map(asset => <li key={asset.id}>

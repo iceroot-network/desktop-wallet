@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import { BurnAsset, CreateAsset, ExitAsset } from "./AssetTools";
+import { BurnAsset, CreateAsset, ExitAsset, MyAssets } from "./AssetTools";
 import { AccountKeysPage } from "./AccountKeysPage";
 import { LocksPage } from "./LocksPage";
 import { ShareDeclareFlow, ValidatorUpdateFlow } from "./ValidatorKeyFlows";
@@ -199,4 +199,12 @@ test("a validator key change and the reward share are desktop pages with their o
   render(<ValidatorUpdateFlow {...none.props} />);
   expect(screen.getByText("No other wallet is unlocked. Unlock it under Account keys first.")).toBeTruthy();
   expect((screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("the list of assets a wallet made says it is a history, and that an authority handed to it is opened by id", () => {
+  const { props } = account({});
+  render(<MyAssets {...props} onOpen={() => undefined} />);
+  expect(screen.getByRole("heading", { name: "Made by this wallet" })).toBeTruthy();
+  expect(screen.getByText(/history of what this wallet made, including assets whose authority it has since handed on/)).toBeTruthy();
+  expect(screen.getByText(/An asset whose authority was handed or offered to this wallet is not listed: open it by its id above/)).toBeTruthy();
 });
