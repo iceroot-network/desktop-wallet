@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { ownValidator } from "./validator";
-import { STATUS_WORDS, formatAmount, productionText, safeText } from "./walletData";
+import { STATUS_WORDS, formatAmount, safeText } from "./walletData";
 import { WalletSelect, type WalletPageProps } from "./WalletPages";
 import { ValidatorActions, type ValidatorActionsProps } from "./ValidatorActions";
 import type { WalletReference } from "./storage";
@@ -17,7 +17,7 @@ import "./wallet-flows.css";
 /** What the page needs to offer the validator operations: the wallet's operations and where to go after. Without it the page only reads. */
 export type ValidatorOperationProps = Pick<ValidatorActionsProps, "operations" | "canSign" | "onVote" | "onActivity" | "onChanged" | "account">;
 
-export function ValidatorProfile(props: WalletPageProps & { selected: WalletReference | null; actions?: ValidatorOperationProps }) {
+export function ValidatorProfile(props: WalletPageProps & { selected: WalletReference | null; actions?: ValidatorOperationProps; onOpenDashboard?: () => void }) {
   const { net, data, selected } = props;
   const view = data.wallets.find(wallet => wallet.ref.id === selected?.id);
   const own = view ? ownValidator(view.info, data.validators) : undefined;
@@ -32,7 +32,7 @@ export function ValidatorProfile(props: WalletPageProps & { selected: WalletRefe
     <div><dt>Status</dt><dd>{STATUS_WORDS[own.status]}</dd></div>
     <div><dt>Rank</dt><dd>{own.rank === undefined ? "No rank" : String(own.rank)}</dd></div>
     <div><dt>Vote weight</dt><dd>{props.hideBalances ? "••••" : formatAmount(net, own.voteWeight)}</dd></div>
-    <div><dt>Lifetime block production</dt><dd>{productionText(own)}</dd></div>
+    {props.onOpenDashboard && <div><dt>Blocks, rewards and production</dt><dd><button type="button" className="text-link" onClick={props.onOpenDashboard}>Open the Validator page</button></dd></div>}
   </dl>;
   const { actions } = props;
   return <div><section className="panel">

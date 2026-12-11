@@ -4,7 +4,7 @@ import type { FormEvent } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, Bell, Check,
   ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download, FileKey, Flame,
-  Globe2, IdCard, KeyRound, Layers3, LayoutDashboard, Lock, Megaphone, Menu, Network as NetworkIcon,
+  Gauge, Globe2, IdCard, KeyRound, Layers3, LayoutDashboard, Lock, Megaphone, Menu, Network as NetworkIcon,
   PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Search, Server, Settings2, ShieldCheck, Tag, Trash2,
   Users, Vote, Wallet2, WalletMinimal, X
 } from "lucide-react";
@@ -44,6 +44,8 @@ import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./W
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { WalletGovernance } from "./GovernancePage";
 import { ValidatorProfile } from "./ValidatorProfile";
+import { ValidatorDashboard } from "./ValidatorDashboard";
+import { ownValidator } from "./validator";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, isNodeFailure, type NetworkSetting } from "./network";
 import { lockAll } from "./keys";
 import { lockSettled, pqErrorText } from "./pqKeys";
@@ -120,7 +122,7 @@ function summaryFromProfile(profile: UserProfile): ProfileSummary {
 /** A flow opened from a wallet's row in Settings, for that row's own wallet. */
 type RowFlow = { kind: "renameWallet" | "deleteWallet" | "showPhrase"; wallet: WalletReference };
 
-type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "burn" | "locks" | "swap" | "keys" | "names" | "receive" | "contacts" | "governance" | "vote" | "settings" | "connection" | "notifications" | "validatorProfile";
+type Page = "overview" | "wallets" | "assets" | "activity" | "send" | "burn" | "locks" | "swap" | "keys" | "names" | "receive" | "contacts" | "governance" | "vote" | "settings" | "connection" | "notifications" | "validatorProfile" | "validatorDashboard";
 
 /** Why the inactivity lock ended a wallet creation, after `minutes` without input. */
 function creationStopped(minutes: LockMinutes): string {
@@ -131,7 +133,7 @@ const LOCK_NOTICE = "Profile locked after inactivity";
 
 // An item without a page is a planned feature: it has a disabled look and no action, and appears
 // only in dev mode unless it is `standard`, which shows it for every profile.
-type NavItem = { label: string; icon: LucideIcon; page?: Page; standard?: true; description?: string };
+type NavItem = { label: string; icon: LucideIcon; page?: Page; standard?: true; description?: string; /** Shown only when the selected wallet's account is a registered validator. */ when?: "validator" };
 const navSections: { label: string; named?: true; items: NavItem[] }[] = [
   { label: "Wallet", items: [
     { page: "overview", label: "Overview", icon: LayoutDashboard },
@@ -154,6 +156,7 @@ const navSections: { label: string; named?: true; items: NavItem[] }[] = [
     { page: "vote", label: "Vote", icon: Vote }
   ] },
   { label: "My validator", named: true, items: [
+    { page: "validatorDashboard", label: "Validator", icon: Gauge, when: "validator" },
     { label: "Proposal", icon: Megaphone, standard: true, description: "Validator proposals are made in the validator portal." },
     { page: "validatorProfile", label: "Profile", icon: IdCard, standard: true }
   ] },
@@ -188,7 +191,8 @@ const titles: Record<Page, { title: string; sub: string }> = {
   settings: { title: "Settings", sub: "Preferences, privacy, security, local data, and wallets." },
   connection: { title: "Connection", sub: "How this wallet reaches the IceRoot network." },
   notifications: { title: "Notifications", sub: "Alerts for transfers of your wallets and the wallets you track." },
-  validatorProfile: { title: "Profile", sub: "What the network holds about this wallet's validator." }
+  validatorProfile: { title: "Profile", sub: "What the network holds about this wallet's validator." },
+  validatorDashboard: { title: "Validator", sub: "How this wallet's validator is doing: rewards, blocks, rank, voters and sharing." }
 };
 
 function uid(): string { return crypto.randomUUID(); }
@@ -336,6 +340,11 @@ export default function App() {
   const state = viewFor(activeProfile, profileIndex.theme);
   const selected = state.profiles.find(profile => profile.id === state.selectedWalletId) ?? state.profiles[0] ?? null;
   const signingWallets = state.profiles.filter(profile => profile.kind === "phrase");
+  // The Validator page is for a wallet whose account is a registered validator; the data of the connected network says so, with no read of its own.
+  const selectedView = data?.wallets.find(wallet => wallet.ref.id === selected?.id);
+  const isValidator = data !== null && selectedView !== undefined && ownValidator(selectedView.info, data.validators) !== undefined;
+  // Another wallet was chosen while the page was open: the Profile page stays for everyone. Nothing moves while the data is not read.
+  useEffect(() => { if (page === "validatorDashboard" && data !== null && !isValidator) setPage("validatorProfile"); }, [page, data, isValidator]);
   const deletionOffer = usePhraseOffer(activeProfile?.id ?? "", action?.kind === "deleteWallet" ? [action.wallet] : []);
   const checkedNet = identityPending ? null : net;
   const pinned = activeProfile?.network.nethash;
@@ -1001,7 +1010,7 @@ export default function App() {
     {networkMenu && <NetworkOptions current={activeProfile.network} name={chainName} onChoose={() => setAction({ kind: "network" })} onClose={() => setNetworkMenu(false)} />}
     <nav aria-label="Main navigation" onScroll={followNavHint}>
       {navSections.map(section => {
-        const items = section.items.filter(item => item.page || item.standard || devMode);
+        const items = section.items.filter(item => (item.page || item.standard || devMode) && (item.when !== "validator" || isValidator));
         return items.length > 0 && <div key={section.label} className="nav-section" role="group" aria-label={section.label}>
           <span className="nav-label" aria-hidden="true">{section.label}</span>
           {items.map(item => <NavButton key={item.label} item={item} hintText={section.named ? `${section.label}: ${item.label}` : item.label} active={page === item.page} onClick={() => item.page && navigate(item.page)} {...hint} />)}
@@ -1116,8 +1125,9 @@ export default function App() {
             : operationProps
               ? <VotePage key={selected.id} {...operationProps} signingPrompt={selected.kind !== "phrase" ? renderSigningPrompt("vote") : undefined} />
               : <p>Connect to the confirmed network to read the vote.</p>)}
-          {page === "validatorProfile" && walletProps && <ValidatorProfile {...walletProps} selected={selected}
+          {page === "validatorProfile" && walletProps && <ValidatorProfile {...walletProps} selected={selected} onOpenDashboard={() => navigate("validatorDashboard")}
             actions={operationProps ? { operations: operationProps.operations, account: operationProps.operations, canSign: operationProps.canSign, onVote: () => navigate("vote"), onActivity: operationProps.onActivity, onChanged: operationProps.onChanged } : undefined} />}
+          {page === "validatorDashboard" && walletProps && <ValidatorDashboard {...walletProps} selected={selected} onProfile={() => navigate("validatorProfile")} />}
           {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={listedAlerts} error={alertError} privacy={state.hideBalances}
             kindLabel={wallet => KIND_LABEL[wallet.kind]} onTrack={() => setAction({ kind: "track" })} onSave={(id, alerts) => applyWalletChange({ kind: "setAlerts", id, alerts })} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} calendar={calendar} />}

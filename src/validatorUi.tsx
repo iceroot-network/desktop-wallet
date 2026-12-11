@@ -1,0 +1,97 @@
+// What the sections of the Validator page share: the read hook, the status lines and the formatters. Every read goes
+// through one queue (validatorReads.ts), so a section that is not open reads nothing.
+
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { Network } from "./chainTypes";
+import { formatCalendarTime, type CalendarMode } from "./calendar";
+import { errorText } from "./network";
+import { blocksBehind } from "./validatorFigures";
+import { isBusy, isNotFound, type ReadQueue, type Stamp } from "./validatorReads";
+import { formatAmount } from "./walletData";
+
+export type ReadState<T> =
+  | { readonly status: "loading" }
+  | { readonly status: "ready"; readonly data: T }
+  | { readonly status: "error"; readonly message: string; readonly notFound: boolean; readonly busy: boolean };
+
+/** The words of a failed read. A busy indexer is named as such; an unknown validator says so. */
+export function failure(error: unknown, what: string): { message: string; notFound: boolean; busy: boolean } {
+  if (isNotFound(error)) return { message: "The indexer has not seen this validator yet.", notFound: true, busy: false };
+  if (isBusy(error)) return { message: "The indexer is busy. Try again in a moment.", notFound: false, busy: true };
+  // The shared reader's own error class is another class than the desktop's: read it by its fields.
+  if (typeof error === "object" && error !== null && (error as { name?: unknown }).name === "ChainError" && (error as { code?: unknown }).code === "bad-answer") return { message: `${what}: the node's answer was not in the form this wallet reads.`, notFound: false, busy: false };
+  return { message: errorText(error, what), notFound: false, busy: false };
+}
+
+/**
+ * Reads `load` when the section is `enabled`, again when `identity` changes or Retry is pressed, and again when `refresh`
+ * changes unless a read is still running (the old answer stays on screen meanwhile). A read that is no longer wanted
+ * is stopped before it starts, so it never takes a place in the queue.
+ */
+export function useRead<T>(load: (stopped: () => boolean) => Promise<T>, identity: string, refresh: unknown, what: string, enabled = true): { state: ReadState<T>; retry: () => void } {
+  const [state, setState] = useState<ReadState<T>>({ status: "loading" });
+  const [attempt, setAttempt] = useState(0);
+  const running = useRef(false);
+  const token = useRef({ cancelled: false });
+  const last = useRef<{ identity: string; attempt: number } | null>(null);
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  // Leaving the page stops the read in flight.
+  useEffect(() => () => { token.current.cancelled = true; running.current = false; last.current = null; }, []);
+  useEffect(() => {
+    if (!enabled) return;
+    const forced = last.current === null || last.current.identity !== identity || last.current.attempt !== attempt;
+    if (!forced && running.current) return;
+    token.current.cancelled = true;
+    const mine = { cancelled: false };
+    token.current = mine;
+    last.current = { identity, attempt };
+    if (forced) setState({ status: "loading" });
+    running.current = true;
+    loadRef.current(() => mine.cancelled).then(
+      data => { if (!mine.cancelled) { running.current = false; setState({ status: "ready", data }); } },
+      error => { if (!mine.cancelled) { running.current = false; setState({ status: "error", ...failure(error, what) }); } },
+    );
+    // `what` is a constant of the call site.
+  }, [enabled, identity, attempt, refresh]);
+  return { state, retry: () => setAttempt(value => value + 1) };
+}
+
+/** Whether the queue is waiting to repeat a busy read. */
+export function useQueueBusy(queue: ReadQueue): boolean {
+  return useSyncExternalStore(listener => queue.subscribe(listener), () => queue.busy);
+}
+
+/** The line a section shows while it reads or after it failed; null when the data is there. */
+export function ReadStatus({ state, retry, reading, busyNow }: { state: ReadState<unknown>; retry: () => void; reading: string; busyNow?: boolean }): ReactNode {
+  if (state.status === "loading") return <p role="status" className="flow-note">{busyNow ? "The indexer is busy. Trying again." : reading}</p>;
+  if (state.status === "error") return <p role="alert" className={state.notFound ? "flow-note" : "flow-error"}>{state.message} {!state.notFound && <button type="button" className="text-link" onClick={retry}>Retry</button>}</p>;
+  return null;
+}
+
+/** "Read at block N", and when the indexer is more than two blocks behind the app, how far. */
+export function ReadAt({ stamp, appHeight, calendar }: { stamp: Stamp; appHeight: bigint; calendar?: CalendarMode }): ReactNode {
+  const behind = blocksBehind(stamp.height, appHeight);
+  return <p className="flow-note validator-stamp">Read at block {stamp.height} · {formatCalendarTime(stamp.timeMs, calendar)}{behind !== null && <> · The indexer is {String(behind)} blocks behind.</>}</p>;
+}
+
+export const HIDDEN = "••••";
+
+/** An amount of the network's coin, or dots in privacy mode. */
+export function money(net: Network, units: bigint, privacy: boolean): string {
+  return privacy ? HIDDEN : formatAmount(net, units);
+}
+
+/** Seconds as whole days and hours: 90000 is "1 day 1 hour". */
+export function durationText(seconds: number): string {
+  const days = Math.floor(seconds / 86_400);
+  const hours = Math.floor((seconds % 86_400) / 3_600);
+  const part = (value: number, unit: string) => `${value} ${unit}${value === 1 ? "" : "s"}`;
+  if (days === 0 && hours === 0) return seconds === 0 ? "0 hours" : "less than an hour";
+  return [days > 0 ? part(days, "day") : "", hours > 0 ? part(hours, "hour") : ""].filter(Boolean).join(" ");
+}
+
+/** A short form of a long address: its first and last characters. The whole address is the text of the full cell. */
+export function shortAddress(address: string): string {
+  return address.length > 20 ? `${address.slice(0, 10)}…${address.slice(-6)}` : address;
+}
