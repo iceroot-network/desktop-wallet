@@ -20,6 +20,7 @@ import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from './pqSentences.ts';
 import type { WalletPlatform } from './platform.ts';
 import { requestOperation, requestPermission, signNamePermission, transferRows } from './pqOperations.ts';
 import type { OperationForm, OperationReview, PermissionPreview, ReviewRow } from './pqOperations.ts';
+import { nativeTicker } from './ticker.ts';
 
 /**
  * A transaction of a host's own (the asset group, the locks, swaps and key operations): the host builds the draft with
@@ -45,7 +46,8 @@ type PermissionReview = { readonly kind: 'permission'; readonly draft: number; r
 export type Review = (TransactionReview | PermissionReview) & { readonly form: string };
 type DraftContext = { readonly key: number; readonly pin: TrustedChain; readonly link: PqLink };
 
-export type Sent = { readonly id: string; readonly address: string; readonly total: string; readonly after?: readonly ReviewRow[] };
+/** A sent transaction: `total` is the amount that left the account, written in `ticker` (the network's coin as the wallet shows it). */
+export type Sent = { readonly id: string; readonly address: string; readonly total: string; readonly ticker: string; readonly after?: readonly ReviewRow[] };
 
 export type SessionView = {
   readonly stage: 'details' | 'review' | 'sent';
@@ -115,6 +117,8 @@ export class TransferSession {
   }
 
   get view(): SessionView { return this.#view; }
+  /** What the coin of the chain the holder pinned is shown as (`nativeTicker`). */
+  get #ticker(): string { return nativeTicker(this.#deps.pin); }
   subscribe = (listener: () => void): (() => void) => { this.#listeners.add(listener); return () => { this.#listeners.delete(listener); }; };
   #set(change: Partial<SessionView>): void {
     this.#view = { ...this.#view, ...change };
@@ -162,7 +166,7 @@ export class TransferSession {
         this.#set({ stage: 'review', review: { ...review, form } });
         draft = null;
       } catch (reason) {
-        if (!this.#closed) this.#set({ error: pqErrorText(reason, 'The transaction could not be prepared.') });
+        if (!this.#closed) this.#set({ error: pqErrorText(reason, 'The transaction could not be prepared.', this.#ticker) });
       } finally {
         if (draft !== null) await releaseDraft(this.#deps.platform, draft);
       }
@@ -184,10 +188,10 @@ export class TransferSession {
 
   prepare(entries: readonly TransferEntry[], memo: string): Promise<void> {
     return this.#prepare(formKey(entries, memo), memo, async ({ link, key, pin }, hold) => {
-      const outputs = await transferOutputs(this.#deps.platform, entries, this.#deps.addressCheck);
+      const outputs = await transferOutputs(this.#deps.platform, entries, this.#deps.addressCheck, this.#ticker);
       const made = await draftTransfer(this.#deps.platform, link.link, key, outputs, memo);
       hold(made.draft);
-      const problem = previewProblem(made.preview, outputs, memo, this.#deps.wallet.address, pin, link);
+      const problem = previewProblem(made.preview, outputs, memo, this.#deps.wallet.address, pin, link, this.#ticker);
       if (problem) throw new Error(`${problem} Nothing was signed.`);
       const lines = made.preview.operation.outputs;
       const sum = lines.reduce((total, line) => total + BigInt(line.amount), 0n);
@@ -195,8 +199,8 @@ export class TransferSession {
         Promise.all(lines.map(line => formatBaseUnits(this.#deps.platform, line.amount))), formatBaseUnits(this.#deps.platform, sum.toString()),
       ]);
       return this.#transaction(made.draft, made.preview, {
-        title: 'Transfer of ROOT', rootDebit: sum, rows: transferRows(lines, payments, 'ROOT'),
-        amount: { label: 'TRANSFER AMOUNT', value: paid, symbol: 'ROOT' },
+        title: `Transfer of ${this.#ticker}`, rootDebit: sum, rows: transferRows(lines, payments, this.#ticker),
+        amount: { label: 'TRANSFER AMOUNT', value: paid, symbol: this.#ticker, native: true },
       }, paid);
     });
   }
@@ -211,13 +215,13 @@ export class TransferSession {
         request.check(made.preview, pin, link);
         return { kind: 'permission', ...made };
       }
-      const request = await requestOperation(this.#deps.platform, form, wallet.address, addressCheck);
+      const request = await requestOperation(this.#deps.platform, form, wallet.address, addressCheck, this.#ticker);
       const { draft, preview } = await request.build(link.link, key);
       hold(draft);
       const details = request.check(preview, pin, link);
       if (form.kind === 'burn') {
         const burned = await formatBaseUnits(this.#deps.platform, details.rootDebit.toString());
-        return this.#transaction(draft, preview, { ...details, amount: { label: 'BURN AMOUNT', value: burned, symbol: 'ROOT' } }, burned);
+        return this.#transaction(draft, preview, { ...details, amount: { label: 'BURN AMOUNT', value: burned, symbol: this.#ticker, native: true } }, burned);
       }
       return this.#transaction(draft, preview, details);
     });
@@ -274,7 +278,7 @@ export class TransferSession {
           if (!this.#closed) this.#set({ stage: 'sent', review: null, permission });
         } catch (reason) {
           await this.#dropReview(review);
-          this.#set({ error: pqErrorText(reason, 'The name permission could not be signed.') });
+          this.#set({ error: pqErrorText(reason, 'The name permission could not be signed.', this.#ticker) });
         }
         return;
       }
@@ -289,7 +293,7 @@ export class TransferSession {
       } catch (reason) {
         if (this.#signed !== null) { const held = this.#signed; this.#signed = null; await releaseSigned(this.#deps.platform, held); }
         await this.#dropReview(review);
-        this.#set({ error: pqErrorText(reason, 'The transaction could not be signed.') });
+        this.#set({ error: pqErrorText(reason, 'The transaction could not be signed.', this.#ticker) });
         return;
       }
       await this.#send(id, review);
@@ -302,7 +306,7 @@ export class TransferSession {
     this.#set({ status: 'Sending to the network…' });
     const done = () => {
       UNRESOLVED.delete(this.#deps.wallet.address);
-      this.#set({ review: null, kept: false, unknown: false, stage: 'sent', sent: { id, address: this.#deps.wallet.address, total: from.shown.total, ...(from.details.after ? { after: from.details.after } : {}) }, txState: { kind: 'waiting' }, watchStopped: false });
+      this.#set({ review: null, kept: false, unknown: false, stage: 'sent', sent: { id, address: this.#deps.wallet.address, total: from.shown.total, ticker: nativeTicker(from.preview), ...(from.details.after ? { after: from.details.after } : {}) }, txState: { kind: 'waiting' }, watchStopped: false });
       this.#deps.onSent?.();
       this.#watch();
     };
@@ -325,13 +329,13 @@ export class TransferSession {
         await this.#dropReview(null);
         // A refusal of the nonce can be the answer to an earlier try that was admitted: the uncertainty stays,
         // for this review, the next one and a new session after a lock.
-        this.#set({ unknown: maybe, error: keepUncertainty(pqErrorText(reason, 'The network did not take the transaction.'), maybe) });
+        this.#set({ unknown: maybe, error: keepUncertainty(pqErrorText(reason, 'The network did not take the transaction.', this.#ticker), maybe) });
       } else {
         // The signed transaction is kept: sending the same one again cannot apply it twice. A later failed try
         // never erases that an earlier one got no answer: the uncertainty stays until it is settled.
         const earlier = this.#view.unknown;
         if (earlier || sendOutcomeUnknown(reason)) UNRESOLVED.set(this.#deps.wallet.address, id);
-        this.#set({ kept: true, unknown: earlier || sendOutcomeUnknown(reason), error: keepUncertainty(pqErrorText(reason, 'The transaction could not be sent.'), earlier) });
+        this.#set({ kept: true, unknown: earlier || sendOutcomeUnknown(reason), error: keepUncertainty(pqErrorText(reason, 'The transaction could not be sent.', this.#ticker), earlier) });
       }
     }
   }

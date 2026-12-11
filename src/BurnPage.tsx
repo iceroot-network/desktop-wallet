@@ -11,25 +11,26 @@ const ROOT_DECIMALS = 18;
  * Why `amount` cannot be burned yet, or null: not an amount, not above zero, or under the network's smallest burn
  * (`minimum`, in base units, null when the network does not state one). An empty field has no problem to show yet.
  */
-export function burnProblem(amount: string, minimum: bigint | null): string | null {
+export function burnProblem(amount: string, minimum: bigint | null, ticker: string = "ROOT"): string | null {
   const typed = amount.trim();
   if (typed === "") return null;
   let units: bigint;
   try { units = BigInt(assetUnits(typed, ROOT_DECIMALS)); }
-  catch (reason) { return reason instanceof Error ? reason.message : "Enter an amount in ROOT."; }
+  catch (reason) { return reason instanceof Error ? reason.message : `Enter an amount in ${ticker}.`; }
   if (units === 0n) return "The amount to burn must be more than zero.";
-  if (minimum !== null && units < minimum) return `The network's smallest burn is ${exactAmount(minimum, ROOT_DECIMALS)} ROOT. Enter that or more.`;
+  if (minimum !== null && units < minimum) return `The network's smallest burn is ${exactAmount(minimum, ROOT_DECIMALS)} ${ticker}. Enter that or more.`;
   return null;
 }
 
 export function BurnPage(props: OperationScreenProps) {
   const { form, ready, setAmount, setMemo } = useBurnForm();
   const minimum = props.operations.burnMinimum();
-  const problem = burnProblem(form.amount, minimum);
-  return <WalletOperationFlow {...props} title={copy.burnRoot} form={form} ready={ready && problem === null && !memoTooLong(form.memo)}>
-    <p className="flow-note">{copy.burnHelp}</p>
-    <label className="field"><span>{copy.amountIn("ROOT")}</span><input value={form.amount} onChange={event => setAmount(event.target.value)} inputMode="decimal" autoComplete="off" aria-invalid={problem !== null || undefined} aria-describedby="burn-minimum" /></label>
-    <p id="burn-minimum" className={problem ? "flow-error" : "flow-note"} role={problem ? "alert" : undefined}>{problem ?? (minimum === null ? "" : `The network's smallest burn is ${exactAmount(minimum, ROOT_DECIMALS)} ROOT.`)}</p>
+  const { ticker } = props.operations;
+  const problem = burnProblem(form.amount, minimum, ticker);
+  return <WalletOperationFlow {...props} title={copy.burnRoot(ticker)} form={form} ready={ready && problem === null && !memoTooLong(form.memo)}>
+    <p className="flow-note">{copy.burnHelp(ticker)}</p>
+    <label className="field"><span>{copy.amountIn(ticker)}</span><input value={form.amount} onChange={event => setAmount(event.target.value)} inputMode="decimal" autoComplete="off" aria-invalid={problem !== null || undefined} aria-describedby="burn-minimum" /></label>
+    <p id="burn-minimum" className={problem ? "flow-error" : "flow-note"} role={problem ? "alert" : undefined}>{problem ?? (minimum === null ? "" : `The network's smallest burn is ${exactAmount(minimum, ROOT_DECIMALS)} ${ticker}.`)}</p>
     <OperationMemo memo={form.memo} onChange={setMemo} />
   </WalletOperationFlow>;
 }

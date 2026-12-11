@@ -4,7 +4,7 @@ import type { Network } from "./chainTypes";
 import { Flow } from "./Flow";
 import { afterPaint } from "./afterPaint";
 import { lockCount, subscribeLocks } from "./keys";
-import { ROOT_TOKEN } from "./heartwood";
+import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { heartwoodOf } from "./heartwoodNetwork";
 import { identityChecked } from "./lifecycle";
 import type { NetworkSetting } from "./network";
@@ -97,8 +97,8 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
   const mounted = useRef(false);
   const link = useRef<PqLink | null>(null);
   const signed = useRef<number | null>(null);
-  // ROOT as the SDK defines it: the node's own word for its token never decides how an amount is written.
-  const symbol = ROOT_TOKEN.symbol;
+  // The network's coin as the wallet writes it ("tROOT" on the test network): decided by the chain, never by the node's own word for its token.
+  const symbol = nativeTicker(net, setting);
   const walletId = selected?.id ?? "";
   const [, relock] = useState(0);
   const reviewNow = useRef<Review | null>(null);
@@ -202,7 +202,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
     if (earlier !== undefined && reader) {
       let state: TxState;
       try { state = await transactionState(reader, selected.address, earlier); }
-      catch (reason) { if (mounted.current) setError(keepUncertainty(pqErrorText(reason, "The transfer could not be prepared."), true)); return; }
+      catch (reason) { if (mounted.current) setError(keepUncertainty(pqErrorText(reason, "The transfer could not be prepared.", symbol), true)); return; }
       if (!mounted.current) return;
       if (state.kind !== "waiting") {
         // The chain answered for that transaction: it is settled, and this press drafts nothing.
@@ -212,7 +212,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       }
     }
     try {
-      const outputs = await transferOutputs(entries, text => addressProblem(net, text));
+      const outputs = await transferOutputs(entries, text => addressProblem(net, text), symbol);
       if (memoTooLong) throw new Error(`A memo holds at most ${TRANSFER_LIMITS.maxMemoBytes} bytes. Some characters use more than one byte.`);
       const pin = trustedChain(setting);
       if (pin === null) throw new Error("This network's chain is not confirmed yet. Confirm the network first.");
@@ -252,9 +252,9 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       const form = formKey(entries, memo);
       const signing = signer ? await signer() : undefined;
       const made = await draftTransfer(link.current.link, signing ?? key.handle, outputs, memo);
-      const problem = previewProblem(made.preview, outputs, memo, selected.address, pin, link.current);
+      const problem = previewProblem(made.preview, outputs, memo, selected.address, pin, link.current, symbol);
       if (problem) { await releaseDraft(made.draft); throw new Error(`${problem} Nothing was signed.`); }
-      // The sums are added as whole numbers of base units and written in ROOT by the SDK.
+      // The sums are added as whole numbers of base units and written by the SDK.
       const sum = made.preview.operation.outputs.reduce((total, line) => total + BigInt(line.amount), 0n);
       const [payments, paid, fee, floor, leaving] = await Promise.all([
         Promise.all(made.preview.operation.outputs.map(line => formatBaseUnits(line.amount))),
@@ -264,7 +264,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       setReview({ draft: made.draft, preview: made.preview, outputs, form, memo: memo.trim(), shown: { payments, sum: paid, fee, floor, total: leaving } });
       if (unknownNow.current) setError(MAY_HAVE_BEEN_RECEIVED);
     } catch (reason) {
-      setError(keepUncertainty(pqErrorText(reason, "The transfer could not be prepared."), unknownNow.current));
+      setError(keepUncertainty(pqErrorText(reason, "The transfer could not be prepared.", symbol), unknownNow.current));
     }
   });
 
@@ -276,7 +276,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       setError("The details changed after the preview. Nothing was signed: review the transfer again.");
       return;
     }
-    const problem = previewProblem(review.preview, review.outputs, review.memo, selected.address, trustedChain(setting), link.current);
+    const problem = previewProblem(review.preview, review.outputs, review.memo, selected.address, trustedChain(setting), link.current, symbol);
     if (problem) { await dropReview(review); setError(`${problem} Nothing was signed.`); return; }
     askNow("keep");
     let id: string;
@@ -291,7 +291,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       askNow("stay");
       if (signed.current !== null) { await releaseSigned(signed.current); signed.current = null; }
       await dropReview(review);
-      setError(pqErrorText(reason, "The transaction could not be signed."));
+      setError(pqErrorText(reason, "The transaction could not be signed.", symbol));
       return;
     }
     await sendSigned(id, review);
@@ -327,7 +327,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         const maybeSent = unknown || sendOutcomeUnknown(reason);
         if (maybeSent) holdUnresolved(selected!.address, id);
         setUnknown(maybeSent);
-        setError(keepUncertainty(pqErrorText(reason, "The network did not take the transaction."), maybeSent));
+        setError(keepUncertainty(pqErrorText(reason, "The network did not take the transaction.", symbol), maybeSent));
       } else {
         // The signed transaction is kept: sending the same one again cannot apply it twice. An answer that did
         // not come may follow an admission, so the screen then says to look at the activity.
@@ -335,7 +335,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         const stillUnknown = unknown || sendOutcomeUnknown(reason);
         if (stillUnknown) holdUnresolved(selected!.address, id);
         setKept(true); setUnknown(stillUnknown);
-        setError(keepUncertainty(pqErrorText(reason, "The transaction could not be sent."), unknown));
+        setError(keepUncertainty(pqErrorText(reason, "The transaction could not be sent.", symbol), unknown));
       }
     }
   }

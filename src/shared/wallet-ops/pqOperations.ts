@@ -1,4 +1,5 @@
 import { PqError } from './errors.ts';
+import { NATIVE_SYMBOL } from './ticker.ts';
 import type { WalletPlatform } from './platform.ts';
 import {
   parseAmount, paymentOutputs, previewChainProblem, readDraft, sameOutputs,
@@ -22,7 +23,8 @@ export type ReviewRow = { readonly label: string; readonly value: string; readon
 export type OperationReview = {
   readonly title: string;
   readonly rows: readonly ReviewRow[];
-  readonly amount?: { readonly label: string; readonly value: string; readonly symbol: string };
+  /** `native`: the amount is of the network's own coin (its `symbol` is then the ticker), not of an asset made on it. */
+  readonly amount?: { readonly label: string; readonly value: string; readonly symbol: string; readonly native?: true };
   readonly rootDebit: bigint;
   /** Rows to show once the transaction is sent (the id a new asset got, the ids of the locks it opened). */
   readonly after?: readonly ReviewRow[];
@@ -94,7 +96,7 @@ function prepared<T>(command: string, args: Record<string, unknown>, check: (pre
   return { command, args, check: (preview: unknown) => check(preview as T) };
 }
 
-async function buildRequest(platform: WalletPlatform, form: Exclude<OperationForm, { kind: 'name-authorization' }>, sender: string, addressCheck: (text: string) => string | null) {
+async function buildRequest(platform: WalletPlatform, form: Exclude<OperationForm, { kind: 'name-authorization' }>, sender: string, addressCheck: (text: string) => string | null, ticker: string) {
   const memo = 'memo' in form ? form.memo.trim() : '';
   const matches = (condition: boolean, message: string) => {
     if (!condition) throw new Error(`${message} Nothing was signed.`);
@@ -105,7 +107,7 @@ async function buildRequest(platform: WalletPlatform, form: Exclude<OperationFor
       if (amount === '0') throw new Error('The amount to burn must be more than zero.');
       return prepared<{ amount: string }>('id_draft_burn', { amount, memo }, body => {
         matches(body?.amount === amount, 'The preview burns a different amount.');
-        return { title: 'Burn ROOT', rootDebit: BigInt(body.amount), rows: [{ label: 'Burned', value: `${body.amount} base units` }] };
+        return { title: `Burn ${ticker}`, rootDebit: BigInt(body.amount), rows: [{ label: 'Burned', value: `${body.amount} base units` }] };
       });
     }
     case 'vote': {
@@ -162,8 +164,9 @@ export function transferRows(outputs: readonly Output[], amounts: readonly strin
   }));
 }
 
-export async function requestOperation(platform: WalletPlatform, form: Exclude<OperationForm, { kind: 'name-authorization' }>, sender: string, addressCheck: (text: string) => string | null) {
-  const request = await buildRequest(platform, form, sender, addressCheck);
+/** `ticker` is what the network's own coin is shown as (`nativeTicker`). */
+export async function requestOperation(platform: WalletPlatform, form: Exclude<OperationForm, { kind: 'name-authorization' }>, sender: string, addressCheck: (text: string) => string | null, ticker: string = NATIVE_SYMBOL) {
+  const request = await buildRequest(platform, form, sender, addressCheck, ticker);
   return {
     build: (link: number, key: number) => readDraft<TransactionPreview>(platform, request.command, { ...request.args, link, key, memo: request.args.memo || null }),
     check: (preview: TransactionPreview, pin: TrustedChain, link: PqLink): OperationReview => {

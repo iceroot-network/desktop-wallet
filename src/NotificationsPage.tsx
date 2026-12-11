@@ -9,6 +9,7 @@ import type { Network } from "./chainTypes";
 import { boundText, ruleFrom, ruleSummary, type ShownAlert } from "./alerts";
 import { errorText } from "./network";
 import type { AlertRule, WalletReference } from "./storage";
+import { nativeTicker } from "./shared/wallet-ops/ticker";
 import "./notifications.css";
 
 /** An address in privacy mode, as the wallet band, Contacts and Accounts show it. */
@@ -36,7 +37,7 @@ export function AlertSettings({ net, rule, labelledBy, onSave, onRemove, onCance
     event.preventDefault(); if (busy) return; setError("");
     let next: AlertRule;
     try { next = ruleFrom(net, direction, minimum, maximum); }
-    catch (reason) { setError(errorText(reason, `Enter an amount in ${net.token.symbol}`)); return; }
+    catch (reason) { setError(errorText(reason, `Enter an amount in ${nativeTicker(net)}`)); return; }
     setBusy(true);
     try { await onSave(next); }
     catch (reason) { setError(errorText(reason, "Your changes could not be saved")); }
@@ -51,7 +52,7 @@ export function AlertSettings({ net, rule, labelledBy, onSave, onRemove, onCance
   const choices = [["incoming", "Incoming"], ["outgoing", "Outgoing"], ["both", "Both"]] as const;
   return <form className="alert-settings" onSubmit={save} aria-labelledby={labelledBy ?? `${id}-heading`}>
     {!labelledBy && <h3 id={`${id}-heading`}>Notification settings</h3>}
-    <fieldset className="alert-range"><legend>Amount in {net.token.symbol}</legend>
+    <fieldset className="alert-range"><legend>Amount in {nativeTicker(net)}</legend>
       <label className="field"><span>Minimum</span><input inputMode="decimal" maxLength={40} value={minimum} disabled={busy} onChange={event => setMinimum(event.target.value)} /></label>
       <label className="field"><span>Maximum</span><input inputMode="decimal" maxLength={40} value={maximum} disabled={busy} onChange={event => setMaximum(event.target.value)} /></label>
     </fieldset>

@@ -13,6 +13,7 @@
 // A review that is abandoned leaves nothing on disk. A registration is never sent before its files exist and open.
 
 import { PqError, pqErrorText } from "./shared/wallet-ops/errors";
+import { nativeTicker } from "./shared/wallet-ops/ticker";
 import {
   formatBaseUnits, openLink, closeLink, releaseDraft, releaseSigned, sendNeedsNewDraft, sendOutcomeUnknown,
   sendWasAdmitted, signDraft, submitSigned, transactionState,
@@ -36,10 +37,12 @@ export type ValidatorReview = {
   readonly draft: number;
   readonly preview: TransactionPreview;
   readonly rows: readonly ValidatorReviewRow[];
-  /** ROOT leaving the account: the fee (it holds the registration surcharge), shown in ROOT. */
+  /** The coin leaving the account: the fee (it holds the registration surcharge), shown in `ticker`. */
   readonly fee: string;
-  /** The balance after the fee, in ROOT. */
+  /** The balance after the fee, in `ticker`. */
   readonly balanceAfter: string;
+  /** What the network's coin is shown as (`nativeTicker`): "tROOT" on the test network. */
+  readonly ticker: string;
 };
 
 export type ValidatorView = {
@@ -103,6 +106,7 @@ export class ValidatorSession {
   constructor(deps: ValidatorDeps) { this.#deps = deps; }
 
   get view(): ValidatorView { return this.#view; }
+  get #ticker(): string { return nativeTicker(this.#deps.pin); }
   subscribe = (listener: () => void): (() => void) => { this.#listeners.add(listener); return () => { this.#listeners.delete(listener); }; };
   #set(change: Partial<ValidatorView>): void {
     this.#view = { ...this.#view, ...change };
@@ -169,15 +173,15 @@ export class ValidatorSession {
     const fee = BigInt(preview.fee);
     if (operation === "register" && fee < REGISTRATION_SURCHARGE) {
       await releaseDraft(this.#deps.platform, draft);
-      throw new Error("The fee of this registration is below its 250 ROOT surcharge, so it cannot be right. Nothing was signed.");
+      throw new Error(`The fee of this registration is below its 250 ${this.#ticker} surcharge, so it cannot be right. Nothing was signed.`);
     }
     if (fee > balance) {
       await releaseDraft(this.#deps.platform, draft);
       const [need, have] = await Promise.all([formatBaseUnits(this.#deps.platform, fee.toString()), formatBaseUnits(this.#deps.platform, balance.toString())]);
-      throw new PqError("InsufficientRoot", `This needs ${need} ROOT for the fee, and the account holds ${have} ROOT. Nothing was sent.`);
+      throw new PqError("InsufficientRoot", `This needs ${need} ${this.#ticker} for the fee, and the account holds ${have} ${this.#ticker}. Nothing was sent.`);
     }
     const [shownFee, after] = await Promise.all([formatBaseUnits(this.#deps.platform, fee.toString()), formatBaseUnits(this.#deps.platform, (balance - fee).toString())]);
-    return { fee: shownFee, balanceAfter: after };
+    return { fee: shownFee, balanceAfter: after, ticker: this.#ticker };
   }
 
   /** Makes (or reuses) the keys, builds the registration and shows its review. Nothing is written to disk yet. */
@@ -205,7 +209,7 @@ export class ValidatorSession {
           { label: "Consensus key id", value: keys.consensusKeyId, mono: true, note: "The forger host signs blocks with this key." },
           { label: "Node key id", value: keys.nodeKeyId, mono: true, note: "The relay host proves itself to other nodes with this key." },
           { label: "Node id", value: keys.nodeId, mono: true },
-          { label: "Registration surcharge", value: "250 ROOT", note: "Included in the fee below." },
+          { label: "Registration surcharge", value: `250 ${this.#ticker}`, note: "Included in the fee below." },
           { label: "Key files", value: files ? `${files.consensusFile}\n${files.nodeFile}` : `${keys.consensusFile}\n${keys.nodeFile}`, mono: true, note: files ? "Saved and checked." : "Written and checked when you confirm, before anything is signed." },
         ];
         if (this.#closed) return;
@@ -251,8 +255,8 @@ export class ValidatorSession {
 
   #words(reason: unknown, fallback: string, operation: "register" | ResignKind): string {
     const code = validatorRefusal(reason);
-    if (code) { this.#set({ refusal: code }); return refusalSentence(code, operation); }
-    return keyFileText(reason) ?? pqErrorText(reason, fallback);
+    if (code) { this.#set({ refusal: code }); return refusalSentence(code, operation, this.#ticker); }
+    return keyFileText(reason) ?? pqErrorText(reason, fallback, this.#ticker);
   }
 
   /** Leaves the review for the details: the draft is dropped. Held keys not yet saved are wiped; saved ones stay for the next review. */
@@ -287,7 +291,7 @@ export class ValidatorSession {
             await this.#dropReview(review);
             this.#keys = null;
             await releaseValidatorKeys(this.#deps.platform, keys.keys);
-            this.#set({ error: `${sentence(keyFileText(reason) ?? pqErrorText(reason, "The key files could not be saved."))} Nothing was signed or sent.` });
+            this.#set({ error: `${sentence(keyFileText(reason) ?? pqErrorText(reason, "The key files could not be saved.", this.#ticker))} Nothing was signed or sent.` });
             return;
           }
         }
@@ -336,11 +340,11 @@ export class ValidatorSession {
         await releaseSigned(this.#deps.platform, handle);
         const maybe = this.#view.unknown || sendOutcomeUnknown(reason);
         await this.#dropReview(null);
-        const sentence = refusal ? refusalSentence(refusal, from.operation) : pqErrorText(reason, "The network did not take the transaction.");
+        const sentence = refusal ? refusalSentence(refusal, from.operation, this.#ticker) : pqErrorText(reason, "The network did not take the transaction.", this.#ticker);
         this.#set({ unknown: maybe, refusal: refusal ?? null, error: keepUncertainty(sentence, maybe) });
       } else {
         const earlier = this.#view.unknown;
-        this.#set({ kept: true, unknown: earlier || sendOutcomeUnknown(reason), error: keepUncertainty(pqErrorText(reason, "The transaction could not be sent."), earlier) });
+        this.#set({ kept: true, unknown: earlier || sendOutcomeUnknown(reason), error: keepUncertainty(pqErrorText(reason, "The transaction could not be sent.", this.#ticker), earlier) });
       }
     }
   }

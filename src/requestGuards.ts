@@ -6,6 +6,7 @@
 
 import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
 import { exactAmount } from './shared/wallet-ops/pqOperations';
+import { nativeTicker } from './shared/wallet-ops/ticker';
 import type { DraftRequest } from './shared/wallet-ops/transferSession';
 
 const ROOT_ID = '0'.repeat(64);
@@ -75,7 +76,7 @@ export function guarded(request: GuardedRequest, read: Read, address: string): D
       if (rootBalance !== null) {
         const fee = BigInt(preview.fee);
         if (rootBalance < review.rootDebit + fee) {
-          const root = { id: ROOT_ID, symbol: 'ROOT', decimals: 18 };
+          const root = { id: ROOT_ID, symbol: nativeTicker(preview), decimals: 18 };
           throw new PreSignRefusal(review.rootDebit === 0n
             ? `This account holds ${amountText(rootBalance, root)}, which does not cover the network fee of ${amountText(fee, root)}.`
             : `This account holds ${amountText(rootBalance, root)}, which does not cover ${amountText(review.rootDebit, root)} and the network fee of ${amountText(fee, root)}.`);

@@ -105,6 +105,14 @@ export function refusalIsFresh(code: unknown): boolean {
   return typeof code === "string" && REFUSALS[code]?.fresh === true;
 }
 
+/** The node's refusals whose sentence names the native coin: the wallet writes it with the ticker of the connected network. */
+const COIN_REFUSALS = new Set(["insufficient_balance", "burn_below_minimum", "root_cannot_exit"]);
+
+/** Whether the wallet's own sentence for this refusal names the native coin (it says "ROOT" and is shown with the network's ticker). */
+export function namesNativeCoin(code: string, details: Details): boolean {
+  return code === "InsufficientRoot" || (code === "NotSent" && typeof details["refusal"] === "string" && COIN_REFUSALS.has(details["refusal"]));
+}
+
 const text = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined);
 
 /** The words for a refusal of a send step, or undefined when this table has none for `code`. */

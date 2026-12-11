@@ -34,7 +34,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { MIN_PASSWORD_CHARS, registerOpenCheck, subscribeLocks } from "./keys";
 import { PqError } from "./shared/wallet-ops/errors";
-import { sentenceFor, type Details, type Phase } from "./pqSentences";
+import { namesNativeCoin, sentenceFor, type Details, type Phase } from "./pqSentences";
+import { NATIVE_SYMBOL } from "./shared/wallet-ops/ticker";
 import { PIN_NOT_CHANGED } from "./storage";
 
 /** The keystore format's cap on a password, in bytes of UTF-8 (`MAX_PASSWORD_BYTES` of the keystore crate). */
@@ -85,10 +86,11 @@ export function toPqError(reason: unknown, phase: Phase = "read"): PqError {
 }
 const refusal = toPqError;
 
-/** The words for a `PqError` or any error, never a secret. */
-export function pqErrorText(error: unknown, fallback: string): string {
+/** The words for a `PqError` or any error, never a secret. `ticker` is what the network's coin is shown as (`nativeTicker`). */
+export function pqErrorText(error: unknown, fallback: string, ticker: string = NATIVE_SYMBOL): string {
   // A bridge refusal is already a `PqError` with a fixed sentence; any other error is this app's own.
-  return error instanceof Error && error.message !== "" ? error.message : fallback;
+  const message = error instanceof Error && error.message !== "" ? error.message : fallback;
+  return ticker !== NATIVE_SYMBOL && error instanceof PqError && namesNativeCoin(error.code, error.details) ? message.replace(/\bROOT\b/g, ticker) : message;
 }
 
 /** One command of the plugin. `phase` words a node's silence: reading before anything is signed, or sending. */

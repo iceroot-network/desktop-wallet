@@ -217,6 +217,8 @@ export type HistoryEntry = {
   /** The recipients of a transfer, with their amounts. */
   readonly payments: readonly { readonly address: string; readonly amount: bigint }[];
   readonly paymentCurrency: Pick<Asset, 'symbol' | 'decimals'> | null;
+  /** Whether the payments are of the network's own coin (then `paymentCurrency.symbol` is the API's "ROOT", and a screen writes the ticker instead). */
+  readonly paymentNative?: boolean;
 };
 export type HistoryPage = { readonly entries: readonly HistoryEntry[]; readonly total: number; readonly nextOffset: number | null };
 
@@ -440,7 +442,8 @@ export class HeartwoodReader {
         : [];
       const assetId = body['asset_id'];
       let paymentCurrency: HistoryEntry['paymentCurrency'] = ROOT_TOKEN;
-      if (type === 'TRANSFER' && assetId != null && assetId !== ROOT_ASSET) {
+      const paymentNative = !(type === 'TRANSFER' && assetId != null && assetId !== ROOT_ASSET);
+      if (!paymentNative) {
         const transfer = operations.find(operation => operation['type'] === 'TRANSFER' && isRecord(operation['amount'])
           && currencyAssetId(operation['amount']['currency']) === assetId);
         paymentCurrency = transfer && isRecord(transfer['amount']) ? readAsset(transfer['amount']['currency']) : null;
@@ -456,7 +459,7 @@ export class HeartwoodReader {
         : received ? 'received' : 'other';
       return {
         id, height: block.height, type, sender, fee: units(meta['fee'], 'fee'), memo: typeof meta['memo'] === 'string' ? meta['memo'] : '',
-        finalized: optionalBool(meta['finalized'] ?? found['finalized'], 'finalized'), direction, payments, paymentCurrency,
+        finalized: optionalBool(meta['finalized'] ?? found['finalized'], 'finalized'), direction, payments, paymentCurrency, paymentNative,
       };
     });
   }
