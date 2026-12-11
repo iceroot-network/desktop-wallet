@@ -55,3 +55,21 @@ test("says so when there are none", async () => {
   render(<OrphanKeystores theme="dark" onClose={() => {}} />);
   await screen.findByText("There are none.");
 });
+
+test("the confirmation takes the focus when it opens, Escape or Cancel closes it, and the focus returns to Start over", () => {
+  render(<LocalDataRecovery theme="dark" error="Unsupported wallet metadata version." />);
+  const open = screen.getByRole("button", { name: "Start over" });
+  open.focus();
+  fireEvent.click(open);
+  // Focus moves into the confirmation, onto its title, instead of the page body.
+  const dialog = screen.getByRole("alertdialog");
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  expect(document.activeElement).toBe(screen.getByText("Start over?").closest("p"));
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Start over" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start over" }));
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Start over" }));
+  expect(native.startOver).not.toHaveBeenCalled();
+});

@@ -62,6 +62,9 @@ export function CreateWalletFlow({
   const [sealed, setSealed] = useState<{ id: string; address: string; publicKey: string } | null>(null);
   const sealedRef = useRef<{ id: string; address: string; publicKey: string } | null>(null);
   const finishedRef = useRef(false);
+  // True while `onFinish` waits for the profile save: a save that is under way may still commit, so the sealed
+  // keystore is not removed on close then; the save's own outcome decides (see `saveWallet`).
+  const finishingRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [phraseAttempt, setPhraseAttempt] = useState(0);
@@ -78,7 +81,7 @@ export function CreateWalletFlow({
     mounted.current = true;
     return () => {
       mounted.current = false;
-      if (sealedRef.current && !finishedRef.current) {
+      if (sealedRef.current && !finishedRef.current && !finishingRef.current) {
         void removeKeystore(profileId, sealedRef.current.id).catch(() => undefined);
       }
     };
@@ -225,16 +228,23 @@ export function CreateWalletFlow({
       sealedRef.current = result;
       setSealed(result); setPhrase(""); setTyped(""); setHandle(null); setChallenge(null); setPlacements({}); setAnnouncement("");
     }
+    finishingRef.current = true;
     try {
       await onFinish({ id: result.id, name: name.trim(), kind: "phrase", address: result.address, publicKey: result.publicKey, index: 0, createdAt: new Date().toISOString() });
       finishedRef.current = true;
     } catch (reason) {
-      if (!mounted.current) return;
+      if (!mounted.current) {
+        // The flow closed (the profile locked) while saving and the save did not go through: the sealed file is not referenced.
+        if (!finishedRef.current) void removeKeystore(profileId, result.id).catch(() => undefined);
+        return;
+      }
       if (reason instanceof Error && /already/i.test(reason.message)) {
         sealedRef.current = null;
         setSealed(null);
       }
       setError(errorText(reason, "Could not save the wallet")); setBusy(false);
+    } finally {
+      finishingRef.current = false;
     }
   }
 

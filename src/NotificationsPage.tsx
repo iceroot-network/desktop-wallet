@@ -105,6 +105,6 @@ export function NotificationsPage(props: { net: Network | null; wallets: readonl
           onRemove={wallet.alerts ? async () => { await props.onSave(wallet.id, null); close(wallet.id); } : undefined} onCancel={() => close(wallet.id)} />}
       </li>)}</ul></section>}
     {anyRule && <section className="panel" aria-labelledby={`${id}-recent`}><div className="panel-head"><h2 id={`${id}-recent`}>Alerts while this profile is open</h2></div>
-      {props.alerts.length === 0 ? <p className="notifications-none">New alerts appear here.</p> : <ol className="alert-list" aria-labelledby={`${id}-recent`}>{props.alerts.map(alert => { const text = props.privacy ? alert.hidden : alert.text; return <li key={alert.key}><strong>{text.title}</strong><span>{text.body}</span></li>; })}</ol>}</section>}
+      {props.alerts.length === 0 ? <p className="notifications-none">New alerts appear here.</p> : <ol className="alert-list" aria-labelledby={`${id}-recent`}>{props.alerts.map(alert => { const text = props.privacy ? alert.hidden : alert.text; return <li key={alert.key}><strong>{text.title}</strong><span>{text.body}</span><small className="alert-network">{alert.network}</small></li>; })}</ol>}</section>}
   </div>;
 }

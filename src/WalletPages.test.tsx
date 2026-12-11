@@ -225,3 +225,90 @@ test("privacy mode leaves the amount out of a collapsed row", async () => {
   expect(amounts.length).toBeGreaterThan(0);
   for (const amount of amounts) expect(amount).toBe("••••");
 });
+
+test("an expanded custom asset transfer shows each recipient's amount in that asset, with its ID, and the fee in the network coin", async () => {
+  const [address, other] = recordedAddresses();
+  const { net } = await recordedNetwork();
+  const forAccount = net.history.forAccount.bind(net.history);
+  const assetId = "cd".repeat(32);
+  vi.spyOn(net.history, "forAccount").mockImplementation(async (...args) => {
+    const page = await forAccount(...args);
+    const [first, ...rest] = page.items;
+    const asset = { id: assetId, symbol: "SWP", decimals: 2 };
+    const custom = { ...first, asset, sender: address, direction: "sent" as const, fee: 9_875_000_000_000n, details: { kind: "transfer" as const, recipients: [{ address: other, amount: 5_000n }, { address, amount: 25n }] } };
+    return { ...page, items: [custom, ...rest] };
+  });
+  const wallet: WalletReference = { id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" };
+  const data = await loadWalletData(net, [wallet]);
+  const { container } = render(<WalletActivity net={net} data={data} selectedWalletId="wallet" onSelectWallet={() => {}} />);
+  await screen.findAllByText(/confirmed in block \d+/);
+  const transaction = container.querySelectorAll("details")[0];
+  const rows = [...transaction.querySelectorAll("dl > div")].map(div => [div.querySelector("dt")!.textContent, div.querySelector("dd")!.textContent] as const);
+  const amountsOf = (label: string) => rows.filter(([name]) => name === label).map(([, value]) => value);
+  expect(amountsOf(other)).toEqual(["50 SWP"]);
+  // The sender's own address also names the "Sender" row: only the recipient row is an amount.
+  expect(amountsOf(address)).toContain("0.25 SWP");
+  expect(amountsOf("Asset")).toEqual([assetId]);
+  // The network fee stays in the network coin.
+  expect(amountsOf("Fee")).toEqual([formatAmount(net, 9_875_000_000_000n)]);
+  expect(transaction.querySelector("summary")?.textContent).toContain("50.25 SWP");
+});
+
+test("selecting another account clears the rows of the previous one at once and never recomputes them with the new address", async () => {
+  const [first, second] = recordedAddresses();
+  const { net } = await recordedNetwork();
+  const forAccount = net.history.forAccount.bind(net.history);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let hold = false;
+  vi.spyOn(net.history, "forAccount").mockImplementation(async (account, ...rest) => {
+    const page = await forAccount(account, ...rest);
+    if (hold && account === second) await gate;
+    return page;
+  });
+  const refs: WalletReference[] = [
+    { id: "a", name: "First", kind: "watch", address: first, createdAt: "2026-01-01" },
+    { id: "b", name: "Second", kind: "watch", address: second, createdAt: "2026-01-01" },
+  ];
+  const data = await loadWalletData(net, refs);
+  const view = render(<WalletActivity net={net} data={data} selectedWalletId="a" onSelectWallet={() => {}} />);
+  await screen.findAllByText(/confirmed in block \d+/);
+  // The first account has rows (it is in the recorded history); the second's read is pending when it is selected.
+  expect(document.querySelectorAll("details").length).toBeGreaterThan(0);
+  hold = true;
+  view.rerender(<WalletActivity net={net} data={data} selectedWalletId="b" onSelectWallet={() => {}} />);
+  expect(document.querySelectorAll("details")).toHaveLength(0);
+  expect(screen.getByRole("status").textContent).toBe("Reading the history…");
+  release();
+  await vi.waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+});
+
+test("the portfolio scope menu hands the focus back to its button on Escape and on a choice, but not on a press elsewhere", async () => {
+  const [first, second] = recordedAddresses();
+  const { net } = await recordedNetwork();
+  const refs: WalletReference[] = [
+    { id: "held", name: "Main", kind: "phrase", address: first, index: 0, createdAt: "2026-01-01" },
+    { id: "watched", name: "Watched", kind: "watch", address: second, createdAt: "2026-01-01" },
+  ];
+  const data = await loadWalletData(net, refs);
+  render(<WalletOverview net={net} data={data} selectedWalletId="held" onSelectWallet={() => {}} heldIds={new Set(["held"])} onSend={() => {}} onReceive={() => {}} onActivity={() => {}} onGovernance={() => {}} />);
+  const button = () => screen.getByRole("button", { name: /^Showing .*, choose a wallet$/ });
+  fireEvent.click(button());
+  const option = screen.getByRole("button", { name: /^Watched/ });
+  option.focus();
+  fireEvent.keyDown(option, { key: "Escape" });
+  expect(screen.queryByRole("button", { name: /^Watched/ })).toBeNull();
+  expect(document.activeElement).toBe(button());
+  fireEvent.click(button());
+  const choice = screen.getByRole("button", { name: /^Watched/ });
+  choice.focus();
+  fireEvent.click(choice);
+  expect(document.activeElement).toBe(button());
+  // A press outside closes the menu and leaves the focus where the holder put it.
+  fireEvent.click(button());
+  const elsewhere = screen.getByRole("button", { name: "Receive" });
+  elsewhere.focus();
+  fireEvent.pointerDown(elsewhere);
+  expect(screen.queryByRole("group", { name: "Wallets" })).toBeNull();
+  expect(document.activeElement).toBe(elsewhere);
+});

@@ -47,16 +47,31 @@ export const withdrawVote = { kind: 'vote', entries: [] } satisfies OperationFor
 
 export type NameAction = 'name-register' | 'name-claim' | 'name-authorization';
 
-export function useNameForm(kind: NameAction, held: string) {
+/** The last block a name permission can name: the protocol holds an expiry in 32 bits. */
+export const NAME_EXPIRY_MAX = 0xffff_ffff;
+
+/**
+ * Whether `expiry` cannot be the expiry of a name permission when the chain is at `height`: a claim is refused at or
+ * above the expiry, and the earliest block a claim can be in is the one after the next, so an expiry up to height + 1
+ * is already over. Without a height only the range is checked.
+ */
+export function nameExpiryProblem(expiry: number, height: bigint | number | null | undefined): boolean {
+  return !Number.isInteger(expiry) || expiry <= Number(height ?? 0) + 1 || expiry > NAME_EXPIRY_MAX;
+}
+
+export function useNameForm(kind: NameAction, held: string, height?: bigint | number | null) {
   const [name, setName] = useState('');
   const [authorization, setAuthorization] = useState('');
   const [claimant, setClaimant] = useState('');
   const [expiry, setExpiry] = useState('');
+  const expiryNumber = /^\d+$/.test(expiry) ? Number(expiry) : 0;
   const form: OperationForm = kind === 'name-register' ? { kind, name }
     : kind === 'name-claim' ? { kind, authorization }
-    : { kind, name: held, claimant, expiry: /^\d+$/.test(expiry) ? Number(expiry) : 0 };
+    : { kind, name: held, claimant, expiry: expiryNumber };
+  // A permission that is over by the next block can never be used: it is not offered for review.
+  const expiryInvalid = kind === 'name-authorization' && expiry.trim() !== '' && nameExpiryProblem(expiryNumber, height);
   const ready = kind === 'name-register' ? name.trim() !== ''
     : kind === 'name-claim' ? authorization.trim() !== ''
-    : claimant.trim() !== '' && expiry.trim() !== '';
-  return { form, ready, name, setName, authorization, setAuthorization, claimant, setClaimant, expiry, setExpiry };
+    : claimant.trim() !== '' && expiry.trim() !== '' && !expiryInvalid;
+  return { form, ready, expiryInvalid, name, setName, authorization, setAuthorization, claimant, setClaimant, expiry, setExpiry };
 }

@@ -1844,6 +1844,39 @@ test("a new profile's first wallet creation that the lock stops names the period
   } finally { window.localStorage.clear(); vi.useRealTimers(); }
 });
 
+test("an auto-lock while the new wallet's save is still answering keeps its sealed file, and the late success does not open the profile again", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    await chooseOneMinuteAfterOpening();
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Overview" }));
+    await reachNameAndSave(await startCreate());
+    // The save that names the wallet commits, and its answer is held.
+    let answer!: () => void;
+    const held = new Promise<void>(resolve => { answer = resolve; });
+    const commit = testVault.mocks.save.getMockImplementation()!;
+    testVault.mocks.save.mockImplementation(async (profile: UserProfile) => {
+      const saved = await commit(profile);
+      if (profile.wallets.length > 0) await held;
+      return saved;
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Create wallet/ }));
+    await vi.waitFor(() => expect(savedWallets()).toHaveLength(1), { timeout: 10_000 });
+    const walletId = savedWallets()[0].id;
+
+    await vi.advanceTimersByTimeAsync(lockMs(1) + 1000);
+    expect(await screen.findByRole("button", { name: "Unlock profile" })).toBeTruthy();
+    answer();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    // Still locked: the late answer brings back neither the profile nor its pages, and the sealed file stays.
+    expect(screen.getByRole("button", { name: "Unlock profile" })).toBeTruthy();
+    expect(screen.queryByText("Wallet created")).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Main navigation" })).toBeNull();
+    expect(stores.remove).not.toHaveBeenCalledWith("empty", walletId);
+    expect(testVault.currentProfile("empty")?.wallets.map(wallet => wallet.id)).toEqual([walletId]);
+  } finally { window.localStorage.clear(); vi.useRealTimers(); }
+});
+
 const REVEAL = "Show recovery phrase";
 const HIDDEN = "Hidden because this window lost focus or was hidden, printing started, or the profile locked. Enter your profile password to show the words again.";
 

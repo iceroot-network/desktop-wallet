@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import {
   ROOT_REF, assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, htlcClaimRequest, htlcLockRequest, htlcRefundRequest,
-  keyRotateRequest, metadataProblem, multisigRequest, parseOfferSummary, positiveUnits, secondKeyRequest, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest,
+  CLAIM_MAX, keyRotateRequest, metadataProblem, offerExpiryProblem, multisigRequest, parseOfferSummary, positiveUnits, secondKeyRequest, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest,
   type AssetRef,
 } from "./assetOps";
 import { ChainError, type HeartwoodReader } from "./shared/wallet-ops/heartwood";
@@ -73,6 +73,36 @@ test("an asset is made from what was typed and refused when the preview differs"
   expect(() => assetCreateRequest(platform, { ...form, symbol: "" } as never, "", okAddress)).toThrow();
 });
 
+test("two recipients entered in either order review the same pairs, in the order the transaction holds them, and a changed amount still refuses", async () => {
+  const SECOND = "tice1t570a4fs7epum2rqszxp76xtpuza7s6xsv433rgyt787mg7qw5aspxxkr5";
+  const form = (recipients: { recipient: string; amount: string }[]) => ({ name: "Silver", symbol: "SLV", decimals: "2", supply: "1000", metadataUri: "", metadataHash: "", distribution: recipients });
+  // The SDK sorts the distribution by the recipients' address bytes: FIRST before SECOND here, however they were typed.
+  const operation = (second: string) => ({ name: "Silver", symbol: "SLV", decimals: 2, supply: "100000", metadata: null, distribution: [{ address: FIRST, amount: "1000" }, { address: SECOND, amount: second }], creatorRemainder: String(100000 - 1000 - Number(second)) });
+  for (const typed of [[{ recipient: FIRST, amount: "10" }, { recipient: SECOND, amount: "20" }], [{ recipient: SECOND, amount: "20" }, { recipient: FIRST, amount: "10" }]]) {
+    const { platform } = plugin({ kind: "asset-create", operation: operation("2000") }, { createdAsset: "cc".repeat(32) });
+    const shown = await review(assetCreateRequest(platform, form(typed) as never, "", okAddress));
+    const given = shown.rows.filter(row => row.label.startsWith("Given to"));
+    expect(given.map(row => row.value)).toEqual([FIRST, SECOND]);
+    expect(given.map(row => row.note?.split(" ")[0])).toEqual(["10", "20"]);
+    expect(shown.rows.find(row => row.label === "You keep")?.value).toBe("970 SLV");
+  }
+  // A recipient or an amount that is not what was typed still refuses.
+  const swapped = plugin({ kind: "asset-create", operation: operation("2500") }, { createdAsset: "cc".repeat(32) });
+  await expect(review(assetCreateRequest(swapped.platform, form([{ recipient: SECOND, amount: "20" }, { recipient: FIRST, amount: "10" }]) as never, "", okAddress))).rejects.toThrow();
+  // The same recipient twice cannot be in a distribution list.
+  expect(() => assetCreateRequest(plugin({}).platform, form([{ recipient: FIRST, amount: "1" }, { recipient: ` ${FIRST} `, amount: "2" }]) as never, "", okAddress)).toThrow(/once/);
+});
+
+test("a document address is https or ipfs, visible ASCII, and up to 256 bytes, as the protocol takes it", () => {
+  const hash = "ab".repeat(32);
+  const long = (length: number) => `https://example.org/${"a".repeat(length - "https://example.org/".length)}`;
+  expect(metadataProblem(long(200), hash)).toBeNull();
+  expect(metadataProblem(long(256), hash)).toBeNull();
+  expect(metadataProblem(long(257), hash)).toMatch(/at most 256/);
+  expect(metadataProblem("ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi", hash)).toBeNull();
+  for (const bad of ["ftp://example.org/a", "http://example.org/a", "javascript://x", "https://", "https://exa mple.org", "https://example.org/é"]) expect(metadataProblem(bad, hash), bad).toMatch(/https:\/\/ or ipfs:\/\//);
+});
+
 test("the document of an asset needs both an address and a hash or neither", () => {
   expect(metadataProblem("", "")).toBeNull();
   expect(metadataProblem("https://example.org/a.json", "ab".repeat(32))).toBeNull();
@@ -104,6 +134,14 @@ test("time locks count their slots from the epoch and refuse a past or empty ent
   const { platform } = plugin({ kind: "time-lock-transfer", operation: { asset: GLD.id, entries: wire } }, { escrowIds: [LOCK] });
   const shown = await review(timeLockTransferRequest(platform, GLD, [{ recipient: FIRST, amount: "1", unlockSlot: 99 }], "", release, okAddress));
   expect(shown.title).toMatch(/Lock/);
+});
+
+test("a claim takes up to 256 locks and refuses 257 before anything is drafted", () => {
+  const { platform, asked } = plugin({});
+  const ids = (count: number) => Array.from({ length: count }, (_, index) => index.toString(16).padStart(64, "0"));
+  expect(() => timeLockClaimRequest(platform, GLD, ids(CLAIM_MAX), "")).not.toThrow();
+  expect(() => timeLockClaimRequest(platform, GLD, ids(CLAIM_MAX + 1), "")).toThrow(/at most 256 locks/);
+  expect(asked).toEqual([]);
 });
 
 test("claims name each lock once, by a 64 digit id", () => {
@@ -236,4 +274,26 @@ test("a transaction that is not understood is still listed with its type and nev
   const row = describeTransaction(item("SOMETHING_NEW", {}), OWN);
   expect(row).not.toBeNull();
   expect(row!.headline).toContain("Something New");
+});
+
+test("an offer can only be open past the next block: a past block, the tip and tip + 1 are refused, tip + 2 is not", () => {
+  const tip = 120n;
+  for (const expiry of ["5", "120", "121"]) expect(offerExpiryProblem(expiry, tip), expiry).toMatch(/block 122 or later/);
+  expect(offerExpiryProblem("122", tip)).toBeNull();
+  expect(offerExpiryProblem("9999", tip)).toBeNull();
+  expect(offerExpiryProblem("0", tip)).toMatch(/Enter the block/);
+  expect(offerExpiryProblem("12x", tip)).toMatch(/Enter the block/);
+  // Without a known tip only the form of the number is checked.
+  expect(offerExpiryProblem("3", undefined)).toBeNull();
+});
+
+test("the opening time of a lock follows the chosen display calendar and always says UTC", async () => {
+  const { unlockText } = await import("./activityDetail");
+  const release = { epochUnix: 0, blockTime: 10 };
+  // 2026-12-11 15:00 UTC; in IFC that day is Dec-09 (day 345 of the year; December starts on day 337).
+  const slot = Date.UTC(2026, 11, 11, 15, 0) / 1000 / 10;
+  expect(unlockText(slot, release, "iso")).toBe("2026-12-11 15:00 UTC");
+  expect(unlockText(slot, release, "ifc")).toBe("2026-Dec-09 15:00 UTC");
+  expect(unlockText(slot, undefined, "ifc")).toBe(`slot ${slot}`);
+  expect(unlockText("x", release, "ifc")).toBe("?");
 });

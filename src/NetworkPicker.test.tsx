@@ -176,3 +176,28 @@ test("Continue without a connection hands the unread choice on, only when the ca
   await screen.findByRole("alert");
   expect(screen.queryByRole("button", { name: "Continue without a connection" })).toBeNull();
 });
+
+test("the network choices work as one radio group: arrow keys move the choice and its focus, skipping Mainnet, and only the chosen one is a tab stop", () => {
+  render(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} post={replay().post} />);
+  const radios = () => within(screen.getByRole("radiogroup", { name: "Select network" })).getAllByRole("radio");
+  const checked = () => radios().find(radio => radio.getAttribute("aria-checked") === "true")!;
+  const names = () => radios().map(radio => radio.querySelector("strong")!.textContent);
+  expect(names()).toContain("Mainnet");
+  expect(checked().querySelector("strong")!.textContent).toBe("Custom");
+  expect(radios().filter(radio => radio.tabIndex === 0)).toEqual([checked()]);
+  checked().focus();
+  const visit: string[] = [];
+  for (let step = 0; step < 4; step += 1) {
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    visit.push(checked().querySelector("strong")!.textContent!);
+    expect(document.activeElement).toBe(checked());
+    expect(radios().filter(radio => radio.tabIndex === 0)).toEqual([checked()]);
+  }
+  // It wraps around and never lands on the unavailable Mainnet.
+  expect(visit).not.toContain("Mainnet");
+  expect(new Set(visit).size).toBe(3);
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
+  const back = checked().querySelector("strong")!.textContent;
+  expect(back).not.toBe("Mainnet");
+  expect(document.activeElement).toBe(checked());
+});
