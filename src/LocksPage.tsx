@@ -10,6 +10,7 @@ import { readAccountLocks, readLock, slotAt, type AccountLock, type AssetRelease
 import { pqCommand, pqErrorText } from "./pqKeys";
 import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RequestFlow, Section, Unavailable, useChain, useHeldAssets, useRelease, type DataProps } from "./requestKit";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
+import { localTimeMs, toLocalInput } from "./localTime";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
 
 type View =
@@ -107,7 +108,6 @@ function OpenTime({ id, release, ...props }: DataProps & { id: string; release: 
   return data?.unlockSlot != null ? <small>Opens {unlockText(data.unlockSlot, release ?? undefined)}</small> : null;
 }
 
-const toLocalInput = (ms: number) => new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 
 function TimeLockFlow(props: DataProps) {
   const { assets, error } = useHeldAssets(props);
@@ -118,8 +118,7 @@ function TimeLockFlow(props: DataProps) {
   const asset = assets.find(item => item.id === assetId) ?? assets[0]!;
   const slotOf = (when: string): number => {
     if (!release) throw new Error("The network clock has not been read yet. Try again in a moment.");
-    const ms = new Date(when).getTime();
-    if (!Number.isFinite(ms)) throw new Error("Choose a date and time.");
+    const ms = localTimeMs(when);
     if (ms <= Date.now()) throw new Error("Choose a date and time in the future.");
     return slotAt(ms / 1000, release);
   };
