@@ -269,7 +269,7 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
     {!error && !records && wallet && <p role="status">Reading the history…</p>}
     {records?.length === 0 && skipped === 0 && <p>No transactions {page === 1 ? "yet" : "on this page"}.</p>}
     {shown?.map(record => <details className="tx-detail" key={record.id}>
-      <summary>{words.get(record.id) && record.details.kind !== "transfer" ? safeText(typeLabel(words.get(record.id)!.type)) : recordKind(record)} · {DIRECTION[record.direction ?? "other"]}{summaryOf(record, wallet?.ref.address, props.net, props.hideBalances === true).map(part => <Fragment key={part.key}> · {part.element}</Fragment>)} · {record.block ? `confirmed in block ${record.block.height}${recordCredit(record) ? "" : ` · ${recordFinality(record) === null ? notFinalText(props.net) : recordFinality(record) ? "Final." : "Not final yet."}`}` : "pending"}</summary>
+      <summary>{recordCredit(record) ? safeText(typeLabel((record as unknown as { typeName: string }).typeName)) : words.get(record.id) && record.details.kind !== "transfer" ? safeText(typeLabel(words.get(record.id)!.type)) : recordKind(record)} · {DIRECTION[record.direction ?? "other"]}{summaryOf(record, wallet?.ref.address, props.net, props.hideBalances === true).map(part => <Fragment key={part.key}> · {part.element}</Fragment>)} · {record.block ? `confirmed in block ${record.block.height}${recordCredit(record) ? "" : ` · ${recordFinality(record) === null ? notFinalText(props.net) : recordFinality(record) ? "Final." : "Not final yet."}`}` : "pending"}</summary>
       <dl className="tx-facts">
         {recordCredit(record)
           ? <div><dt>Block id</dt><dd><code>{safeText(record.id)}</code></dd></div>

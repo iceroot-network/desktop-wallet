@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import type { FormEvent } from "react";
+import type { FormEvent, KeyboardEvent } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, Bell, Check,
-  ChevronDown, ChevronRight, CircleHelp, CodeXml, Copy, Download, FileKey, Flame,
+  ChevronDown, ChevronRight, ChevronUp, CircleHelp, CodeXml, Copy, Download, FileKey, Flame,
   Gauge, Globe2, IdCard, KeyRound, Layers3, LayoutDashboard, Lock, Megaphone, Menu, Network as NetworkIcon,
   PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Search, Server, Settings2, ShieldCheck, Tag, Trash2,
   Users, Vote, Wallet2, WalletMinimal, X
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { nextNavItem, scrollItemIntoNav, useNavMore } from "./navScroll";
 import { AssetIllustration, IceLandscape } from "./Illustrations";
 import { emptyProfileIndex, isPinDeclined, networkDisplayLabel } from "./storage";
 import type { Contact, ProfileIndex, ProfileSummary, UnlockedProfileData, UserProfile, WalletReference } from "./storage";
@@ -248,6 +249,8 @@ export default function App() {
   const [rowFocus, setRowFocus] = useState<string | null>(null);
   const lastAction = useRef(action);
   const pageHeading = useRef<HTMLHeadingElement>(null);
+  const [navList, setNavList] = useState<HTMLElement | null>(null);
+  const contentArea = useRef<HTMLElement>(null);
   const [localDataFocus, setLocalDataFocus] = useState(false);
   const [toast, setToast] = useState<string | { readonly alerts: readonly ShownAlert[]; readonly hidden: boolean }>("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -349,6 +352,13 @@ export default function App() {
   const isValidator = data !== null && selectedView !== undefined && ownValidator(selectedView.info, data.validators) !== undefined;
   // Another wallet was chosen while the page was open: the Profile page stays for everyone. Nothing moves while the data is not read.
   useEffect(() => { if (page === "validatorDashboard" && data !== null && !isValidator) setPage("validatorProfile"); }, [page, data, isValidator]);
+  const { more: navMore, onScroll: readNavMore } = useNavMore(navList, [devMode, isValidator, sidebarLabels, compactWindow, sidebarOpen]);
+  // The page opens at its top, and the sidebar scrolls the open page's item into view.
+  useEffect(() => { if (contentArea.current) contentArea.current.scrollTop = 0; }, [page]);
+  useEffect(() => {
+    const item = navList?.querySelector<HTMLElement>(".nav-link.active");
+    if (navList && item) scrollItemIntoNav(navList, item);
+  }, [navList, page, devMode, isValidator, sidebarLabels, compactWindow, sidebarOpen]);
   const deletionOffer = usePhraseOffer(activeProfile?.id ?? "", action?.kind === "deleteWallet" ? [action.wallet] : []);
   const checkedNet = identityPending ? null : net;
   const pinned = activeProfile?.network.nethash;
@@ -1027,6 +1037,14 @@ export default function App() {
     setNavHint(current => current && { ...current, top: rect.top + rect.height / 2, left: rect.right + 13 });
   }
   const hint = { onHint: showNavHint, onHintEnd: () => setNavHint(null) };
+  /** The arrow keys, Home and End move between the items of the list, which scrolls to the one reached (Tab does the same). */
+  function moveInNav(event: KeyboardEvent<HTMLElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const target = nextNavItem(Array.from(event.currentTarget.querySelectorAll<HTMLElement>("button.nav-link")), document.activeElement, event.key);
+    if (!target) return;
+    event.preventDefault();
+    target.focus();
+  }
   const pageSection = navSections.find(section => section.named && section.items.some(item => item.page === page));
   const sidebar = <aside id="wallet-navigation" className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}${labelsShown ? " is-expanded" : ""}`} inert={persisting || deleting || (compactWindow && !sidebarOpen)} aria-hidden={compactWindow && !sidebarOpen ? true : undefined}>
     <div className="sidebar-top"><Brand compact={!labelsShown} /><button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button></div>
@@ -1034,15 +1052,19 @@ export default function App() {
       <span className="network-avatar"><Globe2 size={18} /></span><span><strong>IceRoot</strong><small>{networkLabel}</small></span><ChevronDown size={15} />
     </button>
     {networkMenu && <NetworkOptions current={activeProfile.network} name={chainName} onChoose={() => setAction({ kind: "network" })} onClose={() => setNetworkMenu(false)} />}
-    <nav aria-label="Main navigation" onScroll={followNavHint}>
-      {navSections.map(section => {
-        const items = section.items.filter(item => (item.page || item.standard || devMode) && (item.when !== "validator" || isValidator));
-        return items.length > 0 && <div key={section.label} className="nav-section" role="group" aria-label={section.label}>
-          <span className="nav-label" aria-hidden="true">{section.label}</span>
-          {items.map(item => <NavButton key={item.label} item={item} hintText={section.named ? `${section.label}: ${item.label}` : item.label} active={page === item.page} onClick={() => item.page && navigate(item.page)} {...hint} />)}
-        </div>;
-      })}
-    </nav>
+    <div className="sidebar-nav" data-more-above={navMore.above || undefined} data-more-below={navMore.below || undefined}>
+      <nav ref={setNavList} aria-label="Main navigation" onScroll={event => { followNavHint(event); readNavMore(); }} onKeyDown={moveInNav}>
+        {navSections.map(section => {
+          const items = section.items.filter(item => (item.page || item.standard || devMode) && (item.when !== "validator" || isValidator));
+          return items.length > 0 && <div key={section.label} className="nav-section" role="group" aria-label={section.label}>
+            <span className="nav-label" aria-hidden="true">{section.label}</span>
+            {items.map(item => <NavButton key={item.label} item={item} hintText={section.named ? `${section.label}: ${item.label}` : item.label} active={page === item.page} onClick={() => item.page && navigate(item.page)} {...hint} />)}
+          </div>;
+        })}
+      </nav>
+      <span className="nav-fade nav-fade-top" aria-hidden="true"><ChevronUp size={14} /></span>
+      <span className="nav-fade nav-fade-bottom" aria-hidden="true"><ChevronDown size={14} /></span>
+    </div>
     <div className="sidebar-bottom">
       <NavButton item={notificationsItem} active={page === "notifications"} onClick={() => navigate("notifications")} {...hint} />
       <NavButton item={{ page: "settings", label: "Settings", icon: Settings2 }} active={page === "settings"} onClick={() => navigate("settings")} {...hint} />
@@ -1079,7 +1101,7 @@ export default function App() {
         </div>
       </header>
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
-      <main className="content" data-page={page}><div key={page} className="page-frame">
+      <main ref={contentArea} className="content" data-page={page}><div key={page} className="page-frame">
         {updateAvailable && !updateDismissed && <div className="update-banner" role="status"><span><strong>IceRoot Wallet v{updateAvailable} is available.</strong></span><div className="update-banner-actions"><button type="button" className="button button-primary" onClick={() => { setDownloadsFailure(""); void openDownloadsReporting(setDownloadsFailure); }}>Download update ↗</button><button type="button" className="button button-ghost" onClick={() => setUpdateDismissed(true)}>Dismiss</button></div>{downloadsFailure && <p className="update-banner-failure" role="alert">{downloadsFailure}</p>}</div>}
         {!hidePageHeading && <div className="page-heading"><div><h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1><p>{page === "burn" ? `Permanently remove ${ticker} from your wallet.` : titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile.network} name={chainName} onChoose={() => setAction({ kind: "network" })} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}{page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}</div>}
         <ConnectionNotes setting={activeProfile.network} name={chainName ?? undefined} />
