@@ -407,6 +407,18 @@ export function parseOfferSummary(text: string): OfferSummary {
   };
 }
 
+/**
+ * Why an offer cannot be open until block `expiry` when the chain is at `tip`, or null. The expiry is the first
+ * block that no longer includes the offer, and the earliest block a taker's transaction can be in is tip + 1, so an
+ * expiry up to tip + 1 can never be taken.
+ */
+export function offerExpiryProblem(expiry: string, tip: bigint | undefined): string | null {
+  const text = expiry.trim();
+  if (!/^\d+$/.test(text) || BigInt(text) < 1n) return 'Enter the block the offer stays open until.';
+  if (tip !== undefined && BigInt(text) <= tip + 1n) return `The offer must stay open past the next block. Enter block ${(tip + 2n).toString()} or later; the offer ends at the first block you enter.`;
+  return null;
+}
+
 const named = (names: Readonly<Record<string, AssetRef>>, id: string, ticker: string = ROOT_REF.symbol): AssetRef => (names[id] ? shownAsset(names[id]!, ticker) : id === ROOT_ASSET_ID ? rootRef(ticker) : { id, symbol: 'unknown asset', decimals: 0 });
 const sideRows = (label: string, side: { asset: string; amount: string }, names: Readonly<Record<string, AssetRef>>, ticker: string): ReviewRow[] => {
   const asset = named(names, side.asset, ticker);

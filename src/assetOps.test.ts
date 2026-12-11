@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import {
   ROOT_REF, assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, htlcClaimRequest, htlcLockRequest, htlcRefundRequest,
-  keyRotateRequest, metadataProblem, multisigRequest, parseOfferSummary, positiveUnits, secondKeyRequest, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest,
+  keyRotateRequest, metadataProblem, offerExpiryProblem, multisigRequest, parseOfferSummary, positiveUnits, secondKeyRequest, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest,
   type AssetRef,
 } from "./assetOps";
 import { ChainError, type HeartwoodReader } from "./shared/wallet-ops/heartwood";
@@ -266,4 +266,15 @@ test("a transaction that is not understood is still listed with its type and nev
   const row = describeTransaction(item("SOMETHING_NEW", {}), OWN);
   expect(row).not.toBeNull();
   expect(row!.headline).toContain("Something New");
+});
+
+test("an offer can only be open past the next block: a past block, the tip and tip + 1 are refused, tip + 2 is not", () => {
+  const tip = 120n;
+  for (const expiry of ["5", "120", "121"]) expect(offerExpiryProblem(expiry, tip), expiry).toMatch(/block 122 or later/);
+  expect(offerExpiryProblem("122", tip)).toBeNull();
+  expect(offerExpiryProblem("9999", tip)).toBeNull();
+  expect(offerExpiryProblem("0", tip)).toMatch(/Enter the block/);
+  expect(offerExpiryProblem("12x", tip)).toMatch(/Enter the block/);
+  // Without a known tip only the form of the number is checked.
+  expect(offerExpiryProblem("3", undefined)).toBeNull();
 });
