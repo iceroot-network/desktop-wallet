@@ -270,6 +270,9 @@ export default function App() {
   latestUnlocked.current = unlocked;
   const pageNow = useRef<Page>(page);
   pageNow.current = page;
+  // Counts the times the open profile session ended or began (lock, switch, reset, unlock, create): a save that
+  // finishes after the count moved on belongs to a session that is gone and must not bring its profile back.
+  const sessionEpoch = useRef(0);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const lastPersistedProfile = useRef<UserProfile | null>(null);
   const persistingCount = useRef(0);
@@ -377,15 +380,27 @@ export default function App() {
   /**
    * Saves a profile update through the encrypted vault after every queued save settles.
    */
-  async function persistProfile(updater: (latest: UserProfile) => UserProfile) {
+  async function persistProfile(updater: (latest: UserProfile) => UserProfile): Promise<boolean> {
     persistingCount.current += 1;
     setPersisting(true);
+    let applied = false;
     try {
       const saving = saveQueue.current.catch(() => {}).then(async () => {
         const current = latestUnlocked.current;
         if (!current) throw new Error("This profile is locked.");
+        const epoch = sessionEpoch.current;
         const nextProfile = updater(current.profile);
         const saved = await saveUnlockedProfile(nextProfile);
+        if (sessionEpoch.current !== epoch) {
+          // The profile locked (or another session began) while the save was under way. It was committed, so the
+          // list entry follows it; the session's view stays as the lock left it.
+          setProfileIndex(idx => ({
+            ...idx,
+            profiles: idx.profiles.map(entry => entry.id === saved.profile.id ? summaryFromProfile(saved.profile) : entry),
+          }));
+          return;
+        }
+        applied = true;
         lastPersistedProfile.current = saved.profile;
         latestUnlocked.current = saved;
         setUnlocked(saved);
@@ -397,6 +412,7 @@ export default function App() {
       });
       saveQueue.current = saving;
       await saving;
+      return applied;
     } finally {
       persistingCount.current -= 1;
       if (persistingCount.current === 0) setPersisting(false);
@@ -550,6 +566,7 @@ export default function App() {
       void lockProfileVault().finally(() => confirmLockNow.current());
       lastPersistedProfile.current = null;
       latestUnlocked.current = null;
+      sessionEpoch.current += 1;
       setUnlocked(null);
       setNet(null);
       setData(null);
@@ -686,6 +703,7 @@ export default function App() {
       const empty = await resetAllProfiles({ profileId: activeProfile.id, password: change.password, confirmReset: true });
       lastPersistedProfile.current = null;
       latestUnlocked.current = null;
+      sessionEpoch.current += 1;
       setProfileIndex(empty);
       setUnlocked(null);
       setLockedProfileId(null);
@@ -732,7 +750,7 @@ export default function App() {
       const outcome = await deleteWallets(walletIds, {
         releaseKeys: () => lockAll(),
         removeKeystore: id => removeKeystore(profileId, id),
-        saveWithout: id => persistProfile(latest => profileWithout(latest, id)),
+        saveWithout: async id => { await persistProfile(latest => profileWithout(latest, id)); },
         removeLeftovers: all ? async () => {
           if (listsNoWallet(listing(), profileId)) await removeProfileKeystores(profileId);
         } : undefined,
@@ -774,6 +792,7 @@ export default function App() {
     const created = await createProfileVault(profile, password);
     lastPersistedProfile.current = created.profile;
     latestUnlocked.current = created;
+    sessionEpoch.current += 1;
     setProfileIndex(idx => ({ ...idx, profiles: [...idx.profiles, summaryFromProfile(created.profile)] }));
     setUnlocked(created);
     setCreatingProfile(false);
@@ -798,12 +817,14 @@ export default function App() {
       await removeKeystore(profileId, wallet.id).catch(() => undefined);
       throw new Error("This address is already a wallet of this profile.");
     }
-    await persistProfile(latest => {
+    const applied = await persistProfile(latest => {
       if (latest.wallets.some(item => item.address === wallet.address)) {
         throw new Error("This address is already a wallet of this profile.");
       }
       return { ...latest, wallets: [...latest.wallets, wallet], selectedWalletId: wallet.id };
     });
+    // A lock that came while the save was under way left the sealed wallet saved in the profile; the locked screen stays.
+    if (!applied) return;
     setWalletSetup(null);
     navigate("overview");
     setToast("Wallet created");
@@ -825,6 +846,7 @@ export default function App() {
     confirmLock();
     lastPersistedProfile.current = null;
     latestUnlocked.current = null;
+    sessionEpoch.current += 1;
     setUnlocked(null);
     setNet(null);
     setData(null);
@@ -847,6 +869,7 @@ export default function App() {
     confirmLock();
     lastPersistedProfile.current = null;
     latestUnlocked.current = null;
+    sessionEpoch.current += 1;
     setUnlocked(null);
     setLockedProfileId(null);
     setLockNotice("");
@@ -865,6 +888,7 @@ export default function App() {
     const opened = await unlockProfileVault(profileId, password);
     lastPersistedProfile.current = opened.profile;
     latestUnlocked.current = opened;
+    sessionEpoch.current += 1;
     setUnlocked(opened);
     setLockedProfileId(null);
     setLockNotice("");
@@ -887,6 +911,7 @@ export default function App() {
   function handleMigrationComplete(opened: UnlockedProfileData) {
     lastPersistedProfile.current = opened.profile;
     latestUnlocked.current = opened;
+    sessionEpoch.current += 1;
     setProfileIndex(idx => ({
       ...idx,
       profiles: idx.profiles.map(entry => entry.id === opened.profile.id ? summaryFromProfile(opened.profile) : entry),
