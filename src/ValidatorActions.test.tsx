@@ -241,3 +241,24 @@ test("the node's refusal of an early revoke is worded", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
   expect((await screen.findByRole("alert")).textContent).toMatch(/106 blocks.*Nothing was sent/);
 });
+
+// ---- the key change is off for now -------------------------------------------------------------------------
+
+const accountOperations = {} as unknown as NonNullable<ValidatorActionsProps["account"]>;
+
+test("changing a validator key is not offered; the plain sentence stands in its place, and register, resign and revoke remain", async () => {
+  screenFor({ identity: asValidator, props: { status: "active", account: accountOperations } });
+  await screen.findByRole("button", { name: "Resign as a validator for now" });
+  expect(screen.queryByRole("button", { name: /Change a validator key/ })).toBeNull();
+  expect(screen.getByText("Changing a validator key from the wallet is not available yet. Your validator keeps its current keys.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Resign as a validator for good" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Declare the reward share" })).toBeTruthy();
+  cleanup();
+  screenFor({ identity: asValidator, props: { status: "resigned-temporary", account: accountOperations } });
+  expect((await screen.findByRole("button", { name: "Revoke the resignation" }))).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Change a validator key/ })).toBeNull();
+  cleanup();
+  screenFor({ identity: none, props: { account: accountOperations } });
+  expect((await registerButton()).disabled).toBe(false);
+  expect(screen.queryByRole("button", { name: /Change a validator key/ })).toBeNull();
+});

@@ -474,7 +474,9 @@ export function validatorUpdateRequest(platform: WalletPlatform, slot: Validator
       title: `Change the ${slot} key of your validator`, rootDebit: 0n,
       rows: [{ label: 'Key to change', value: slot === 'consensus' ? 'Consensus key (signs blocks)' : 'Node key (names the node to its peers)' },
         { label: 'New key from', value: holder.name, note: holder.address }, { label: 'New key id', value: op['keyId'] as string, mono: true },
-        { label: 'What it means', value: 'The validator uses the new key for this role from the next block on. Your node must run with the matching key file, or this validator stops signing. Keep the wallet that holds the new key and its recovery words.' }],
+        { label: 'What it means', value: slot === 'consensus'
+          ? 'The new consensus key does not sign at the next block: it takes over at a round boundary, some blocks after this one is included. Your forger must run with the matching key file by then, or this validator stops signing. Keep the wallet that holds the new key and its recovery words.'
+          : 'The new node key names your node to its peers once this transaction is included. Your relay must run with the matching key file, or it cannot connect. Keep the wallet that holds the new key and its recovery words.' }],
     };
   });
 }
