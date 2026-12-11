@@ -844,7 +844,7 @@ test("registering a validator from the app shows the node's commands with the ch
     balance: async () => 1_000n * 10n ** 18n, reader: null, onSent,
   });
   const operations = {
-    isUnlocked: () => true, unlock: vi.fn(), requireIdentity: vi.fn(), burnMinimum: () => null, assetBalances: vi.fn(), votingOptions: vi.fn(), session: vi.fn(),
+    ticker: "ROOT", isUnlocked: () => true, unlock: vi.fn(), requireIdentity: vi.fn(), burnMinimum: () => null, assetBalances: vi.fn(), votingOptions: vi.fn(), session: vi.fn(),
     identity: async () => ({ name: null, vote: [], validator: false, nonce: 0n }), balance: async () => 1_000n * 10n ** 18n, validatorSession: session,
   };
   operationsOf.fake = () => operations;

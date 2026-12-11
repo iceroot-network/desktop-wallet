@@ -15,8 +15,9 @@
 
 import { PqError } from "./errors.ts";
 import type { WalletPlatform } from "./platform.ts";
-import { ROOT_TOKEN, type HeartwoodReader } from "./heartwood.ts";
+import { ROOT_TOKEN } from "./heartwood.ts";
 import { refusalIsAdmission, refusalIsFresh } from "./pqSentences.ts";
+import { NATIVE_SYMBOL } from "./ticker.ts";
 
 /** A link to the profile's relay, held natively: the chain it serves and the pin it was held to. */
 export type PqLink = {
@@ -95,10 +96,10 @@ export type Output = { readonly address: string; readonly amount: string };
  * network (`addressCheck` returns the reason or null), the amount parses and is more than zero. Nothing
  * is asked of the node.
  */
-export async function transferOutputs(platform: WalletPlatform, entries: readonly TransferEntry[], addressCheck: (text: string) => string | null): Promise<Output[]> {
+export async function transferOutputs(platform: WalletPlatform, entries: readonly TransferEntry[], addressCheck: (text: string) => string | null, ticker: string = NATIVE_SYMBOL): Promise<Output[]> {
   return paymentOutputs(entries, addressCheck, async (text, row) => {
     try { return (await parseAmount(platform, text)).baseUnits; }
-    catch { throw new PqError("InvalidAmount", `Enter the amount of ${row} in ROOT, as digits with at most 18 decimal places, for example 1.5.`); }
+    catch { throw new PqError("InvalidAmount", `Enter the amount of ${row} in ${ticker}, as digits with at most 18 decimal places, for example 1.5.`); }
   });
 }
 
@@ -132,10 +133,10 @@ export function formKey(entries: readonly TransferEntry[], memo: string): string
  * the page's own check of what the native side wrote; the plugin separately checks that the signed bytes read
  * back as the preview.
  */
-export function previewProblem(preview: TransferPreview, outputs: readonly Output[], memo: string, sender: string, trusted: TrustedChain | null, link?: { readonly chainId: string; readonly genesisHash: string }): string | null {
+export function previewProblem(preview: TransferPreview, outputs: readonly Output[], memo: string, sender: string, trusted: TrustedChain | null, link?: { readonly chainId: string; readonly genesisHash: string }, ticker: string = NATIVE_SYMBOL): string | null {
   if (preview.kind !== "transfer") return "The preview is not a transfer.";
   if (preview.sender !== sender) return "The preview is from another account than this wallet's.";
-  if (preview.operation?.asset !== undefined) return "The preview transfers another asset than ROOT.";
+  if (preview.operation?.asset !== undefined) return `The preview transfers another asset than ${ticker}.`;
   if (!sameOutputs(preview.operation?.outputs, outputs)) return "The preview pays other recipients or amounts than the form.";
   if (preview.memo !== memo.trim()) return "The preview carries another memo than the form.";
   return previewChainProblem(preview, trusted, link);
@@ -229,14 +230,48 @@ export type TxState =
   | { readonly kind: "final"; readonly height: number }
   | { readonly kind: "no-finality"; readonly height: number };
 
-/** Reads once where transaction `id` of `address` stands: not found, in a block, or final. */
-export async function transactionState(reader: Pick<HeartwoodReader, "history">, address: string, id: string): Promise<TxState> {
-  const page = await reader.history(address, 0, 25);
-  const found = page.entries.find(entry => entry.id === id);
-  if (!found) return { kind: "waiting" };
+/** The part of a history entry that says where a transaction stands. */
+type StateEntry = { readonly id: string; readonly height: number; readonly finalized: boolean | null };
+/** What a state read needs of the reader: the history of an address, and, when the reader has it, a lookup by transaction id. */
+export type StateReader = {
+  readonly history: (address: string, offset?: number, limit?: number) => Promise<{ readonly entries: readonly StateEntry[]; readonly nextOffset: number | null }>;
+  readonly lookup?: (address: string, id: string) => Promise<readonly StateEntry[]>;
+};
+
+const HISTORY_PAGE_SIZE = 25;
+const MAX_HISTORY_PAGES = 4;
+
+const stateOf = (found: StateEntry): TxState => {
   if (found.finalized === true) return { kind: "final", height: found.height };
   if (found.finalized === false) return { kind: "included", height: found.height };
   return { kind: "no-finality", height: found.height };
+};
+
+/**
+ * Reads once where transaction `id` of `address` stands: not found, in a block, or final. The indexer is asked for the
+ * id itself, so an account with many newer transactions is no problem. A reader without that lookup, an indexer that
+ * does not answer it, or an answer that does not hold the id falls back to reading up to 4 history pages (100 entries).
+ */
+export async function transactionState(reader: StateReader, address: string, id: string): Promise<TxState> {
+  if (typeof reader.lookup === "function") {
+    let entries: readonly StateEntry[] | null = null;
+    try { entries = await reader.lookup(address, id); } catch { /* an indexer without the lookup: read the history */ }
+    if (entries !== null) {
+      const found = entries.find(entry => entry.id === id);
+      if (found) return stateOf(found);
+      // An answer with no entry at all says the chain does not hold it yet; other entries mean the filter was ignored.
+      if (entries.length === 0) return { kind: "waiting" };
+    }
+  }
+  let offset: number | null = 0;
+  for (let pageIndex = 0; pageIndex < MAX_HISTORY_PAGES && offset !== null; pageIndex += 1) {
+    const page = await reader.history(address, offset, HISTORY_PAGE_SIZE);
+    const found = page.entries.find(entry => entry.id === id);
+    if (found) return stateOf(found);
+    if (page.nextOffset === null || page.nextOffset <= offset || page.entries.length === 0) break;
+    offset = page.nextOffset;
+  }
+  return { kind: "waiting" };
 }
 
 /** The sentence for where a sent transaction stands. An inclusion in a block is never called final. */

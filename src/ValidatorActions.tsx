@@ -9,6 +9,7 @@ import { useOperationRead } from "./useOperationRead";
 import { keyFolderText, nextSteps, onWindows, passphraseProblem, registrationBlocker, validatorNameProblem, type ResignKind } from "./validatorOps";
 import { ValidatorSession, type ValidatorReview } from "./validatorSession";
 import { stateText } from "./shared/wallet-ops/pqSend";
+import { WatchStopped } from "./WatchStopped";
 import { MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
 import { safeText } from "./walletData";
 import type { ValidatorStatus } from "./chainTypes";
@@ -62,9 +63,9 @@ export function ValidatorActions(props: ValidatorActionsProps) {
     if (error) return <><p role="alert">{error}</p><button className="button button-secondary" onClick={retry}>Try again</button></>;
     if (!value) return <p role="status">Reading from the network…</p>;
     if (!value.validator) {
-      const blocker = registrationBlocker({ canSign: props.canSign, heldName: value.name, everValidator: value.validator, takenNames: props.takenNames, hasVote: value.vote.length > 0, balance: props.balance });
+      const blocker = registrationBlocker({ canSign: props.canSign, heldName: value.name, everValidator: value.validator, takenNames: props.takenNames, hasVote: value.vote.length > 0, balance: props.balance }, props.operations.ticker);
       return <>
-        <p className="flow-note">A validator signs blocks for the network. Registering makes two new keys on this computer, saves them in two encrypted key files for your node, and costs 250 ROOT plus the network fee.</p>
+        <p className="flow-note">A validator signs blocks for the network. Registering makes two new keys on this computer, saves them in two encrypted key files for your node, and costs 250 {props.operations.ticker} plus the network fee.</p>
         {blocker && <p className="flow-note" role="status" data-refusal={blocker.code}>{blocker.text}</p>}
         <div className="flow-actions">
           {blocker?.code === "active-vote" && <button className="button button-secondary" onClick={props.onVote}>Withdraw the vote first</button>}
@@ -235,7 +236,7 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
         : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>Edit details</button><button className="button button-primary" onClick={confirm}>{registering ? "Save the key files, sign and send" : "Sign and send"}</button></div>}
     </fieldset>}
     {view.sent && <div className="flow-result">
-      <div role="status"><h3>{stateText(view.txState)}</h3><code>{view.sent.id}</code></div>
+      <div role="status"><h3>{stateText(view.txState)}</h3><code>{view.sent.id}</code>{view.watchStopped && <WatchStopped onAgain={() => session.checkAgain()} />}</div>
       {steps && view.files && <div className="validator-next-steps">
         <h4>Your key files</h4>
         <p className="flow-note">Saved, opened again with your passphrase and checked before the registration was sent. {windows ? "Only your Windows user can open them: nothing is inherited from the folder and no other account is listed." : "Keep them private (mode 0600)."}</p>
@@ -269,8 +270,8 @@ function Review({ review, address }: { review: ValidatorReview; address: string 
       <div><dt>Transaction id</dt><dd><code>{review.preview.id}</code></dd></div>
       <div><dt>From</dt><dd><code>{safeText(address)}</code></dd></div>
       {review.rows.map(row => <div key={row.label}><dt>{row.label}</dt><dd>{row.value.split("\n").map(line => row.mono ? <code key={line}>{safeText(line)}<br /></code> : <span key={line}>{safeText(line)}</span>)}{row.note && <small>{row.note}</small>}</dd></div>)}
-      <div><dt>Fee</dt><dd>{review.fee} ROOT{review.operation === "register" && <small>Includes the 250 ROOT registration surcharge.</small>}</dd></div>
-      <div><dt>Balance after</dt><dd>{review.balanceAfter} ROOT</dd></div>
+      <div><dt>Fee</dt><dd>{review.fee} {review.ticker}{review.operation === "register" && <small>Includes the 250 {review.ticker} registration surcharge.</small>}</dd></div>
+      <div><dt>Balance after</dt><dd>{review.balanceAfter} {review.ticker}</dd></div>
       <div><dt>Nonce</dt><dd>{review.preview.nonce}</dd></div>
       <div><dt>Network</dt><dd>{safeText(review.preview.network)} · chain {review.preview.chainId}</dd></div>
     </dl>

@@ -5,7 +5,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { errorText } from "./network";
-import { ROOT_REF, type AssetRef } from "./assetOps";
+import { ROOT_REF, rootRef, shownAsset, type AssetRef } from "./assetOps";
 import { readRelease, type AssetRelease } from "./chainReads";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
@@ -42,10 +42,11 @@ export function useRelease(operations: AccountOperations): { release: AssetRelea
 
 export type HeldAsset = AssetRef & { readonly balance: bigint | null };
 
-/** ROOT and every native asset this account holds, for a picker. */
+/** The network's own coin (written with its ticker) and every native asset this account holds, for a picker. */
 export function useHeldAssets(props: Pick<DataProps, "operations" | "height" | "revision">): { assets: readonly HeldAsset[]; error: string } {
   const { data, error } = useChain(props.operations, [props.height, props.revision], reader => reader.assetBalances(props.operations.wallet().address), copy.assetsError);
-  return { assets: [{ ...ROOT_REF, balance: null }, ...(data ?? []).map(item => ({ id: item.id, symbol: item.symbol, decimals: item.decimals, balance: item.balance }))], error };
+  const { ticker } = props.operations;
+  return { assets: [{ ...rootRef(ticker), balance: null }, ...(data ?? []).map(item => ({ ...shownAsset({ id: item.id, symbol: item.symbol, decimals: item.decimals }, ticker), balance: item.balance }))], error };
 }
 
 /**

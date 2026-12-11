@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { PqError } from "./pqKeys";
 import { formKey, isSettled, previewProblem, sendNeedsNewDraft, sendOutcomeUnknown, sendWasAdmitted, stateText, TRANSFER_LIMITS, transactionState, trustedChain, type Output, type TransferPreview } from "./pqSend";
 import { refusalIsAdmission, refusalIsFresh, sentenceFor } from "./pqSentences";
@@ -155,4 +155,41 @@ test("transactionState pages up to 4 history pages (100 entries) when a transact
   const bounded = vi.fn(async (_address: string, offset: number) => ({ entries: filler("cc"), total: 200, nextOffset: offset + 25 }));
   expect(await transactionState({ history: bounded } as never, OWN, id)).toEqual({ kind: "waiting" });
   expect(bounded).toHaveBeenCalledTimes(4);
+});
+
+describe("transactionState asks the indexer for the id itself", () => {
+  const id = "ab".repeat(32);
+  const other = (n: number) => ({ id: String(n).padStart(64, "0"), height: 90, finalized: true });
+  const noHistory = () => vi.fn(async () => { throw new Error("history must not be read"); });
+
+  test("an account with more than 100 newer transactions still finds it, in one request", async () => {
+    const lookup = vi.fn(async () => [{ id, height: 7, finalized: false }]);
+    const history = noHistory();
+    expect(await transactionState({ history, lookup } as never, OWN, id)).toEqual({ kind: "included", height: 7 });
+    expect(lookup).toHaveBeenCalledWith(OWN, id);
+    expect(history).not.toHaveBeenCalled();
+    expect(await transactionState({ history, lookup: async () => [{ id, height: 7, finalized: true }] } as never, OWN, id)).toEqual({ kind: "final", height: 7 });
+    expect(await transactionState({ history, lookup: async () => [{ id, height: 7, finalized: null }] } as never, OWN, id)).toEqual({ kind: "no-finality", height: 7 });
+  });
+
+  test("an answer with no entry says the transaction is still waiting, without reading the history", async () => {
+    const history = noHistory();
+    expect(await transactionState({ history, lookup: async () => [] } as never, OWN, id)).toEqual({ kind: "waiting" });
+    expect(history).not.toHaveBeenCalled();
+  });
+
+  test("an indexer that fails the lookup, or ignores the filter, is read through the history", async () => {
+    const history = vi.fn(async () => ({ entries: [{ id, height: 4, finalized: true }], total: 1, nextOffset: null }));
+    const failing = vi.fn(async () => { throw new Error("not_supported"); });
+    expect(await transactionState({ history, lookup: failing } as never, OWN, id)).toEqual({ kind: "final", height: 4 });
+    expect(history).toHaveBeenCalledTimes(1);
+    const ignoring = vi.fn(async () => [other(1), other(2)]);
+    expect(await transactionState({ history, lookup: ignoring } as never, OWN, id)).toEqual({ kind: "final", height: 4 });
+    expect(history).toHaveBeenCalledTimes(2);
+  });
+
+  test("when both reads fail the error reaches the caller, who tries again at the next turn", async () => {
+    const failing = async () => { throw new Error("offline"); };
+    await expect(transactionState({ history: failing, lookup: failing } as never, OWN, id)).rejects.toThrow("offline");
+  });
 });

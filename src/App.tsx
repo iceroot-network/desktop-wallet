@@ -90,6 +90,7 @@ import { useDismiss } from "./useDismiss";
 import { Flow } from "./Flow";
 import { afterPaint } from "./afterPaint";
 
+import { nativeTicker } from "./shared/wallet-ops/ticker";
 type Profile = WalletReference;
 type WalletView = {
   theme: "light" | "dark"; profileName: string; avatarId: string | null; backgroundId: string; backgroundMotion: boolean; network: NetworkSetting;
@@ -175,7 +176,7 @@ const titles: Record<Page, { title: string; sub: string }> = {
   assets: { title: "Assets", sub: "Every asset. Its whole story." },
   activity: { title: "Activity", sub: "Your transactions, in order." },
   send: { title: "Send", sub: "Prepare a transfer and review every detail." },
-  burn: { title: "Burn", sub: "Permanently remove ROOT from your wallet." },
+  burn: { title: "Burn", sub: "Permanently remove coins from your wallet." },
   locks: { title: "Locks", sub: "Hold units for someone until a time, or until a secret is shown." },
   swap: { title: "Swap", sub: "Trade one asset for another in one step." },
   keys: { title: "Account keys", sub: "How this account is signed: a second key, a new key, or a multisig." },
@@ -356,6 +357,8 @@ export default function App() {
   const [connectionStore] = useState(() => createConnection());
   const connection = useSyncExternalStore(connectionStore.subscribe, connectionStore.getSnapshot);
   const chainName = net ? heartwoodOf(net)?.config.name ?? null : null;
+  /** What the network's coin is shown as: "tROOT" on the test network (decided by its chain id), "ROOT" elsewhere. */
+  const ticker = nativeTicker(net, state.network);
   const networkLabel = labelFor(activeProfile?.network ?? null, chainName);
 
   async function flushPendingSaves() {
@@ -1043,7 +1046,7 @@ export default function App() {
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
       <main className="content" data-page={page}><div key={page} className="page-frame">
         {updateAvailable && !updateDismissed && <div className="update-banner" role="status"><span><strong>IceRoot Wallet v{updateAvailable} is available.</strong></span><div className="update-banner-actions"><button type="button" className="button button-primary" onClick={() => { void openDownloadsPage(); }}>Download update ↗</button><button type="button" className="button button-ghost" onClick={() => setUpdateDismissed(true)}>Dismiss</button></div></div>}
-        {!hidePageHeading && <div className="page-heading"><div><h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1><p>{titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile.network} name={chainName} onChoose={() => setAction({ kind: "network" })} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}{page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}</div>}
+        {!hidePageHeading && <div className="page-heading"><div><h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1><p>{page === "burn" ? `Permanently remove ${ticker} from your wallet.` : titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile.network} name={chainName} onChoose={() => setAction({ kind: "network" })} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}{page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}</div>}
         <ConnectionNotes setting={activeProfile.network} name={chainName ?? undefined} />
         <VoteWarningBanner warnings={shownWarnings} />
         {networkError && <IdentityBanner name={networkNoun(networkLabel)} error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => { setPinNote(""); setConfirmingIdentity(true); }} onKeep={() => setConfirmingIdentity(false)}
@@ -1077,7 +1080,7 @@ export default function App() {
             ? <EmptyWalletCard name={state.profileName} copy={assetsCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
             : walletProps
               ? operationProps
-                ? <AssetPage key={selected?.id} {...operationProps} account={operationProps.operations} privateMode={state.hideBalances}><WalletAssets {...walletProps} heading={walletProps.net.token.symbol} /></AssetPage>
+                ? <AssetPage key={selected?.id} {...operationProps} account={operationProps.operations} privateMode={state.hideBalances}><WalletAssets {...walletProps} heading={nativeTicker(walletProps.net)} /></AssetPage>
                 : <WalletAssets {...walletProps} />
               : <Assets />)}
           {page === "activity" && (withoutWallets
@@ -1089,10 +1092,10 @@ export default function App() {
               ? <PqSendFlow key={selected.id} profileId={activeProfile.id} selected={selected} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={data?.wallets.find(wallet => wallet.ref.id === selected.id)?.balance} height={data?.height} operations={operationProps?.operations} signer={operationProps ? () => operationProps.operations.signingKey() : undefined} onAssets={() => navigate("assets")} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("overview")} />
               : <SendOffline selected={selected} onSetup={openSetup} />)}
           {page === "burn" && (!selected || selected.kind !== "phrase"
-            ? renderSigningPrompt("burn ROOT")
+            ? renderSigningPrompt(`burn ${ticker}`)
             : operationProps
               ? <BurnPage key={selected.id} {...operationProps} onExit={() => navigate("overview")} />
-              : <p>Connect to the confirmed network to burn ROOT.</p>)}
+              : <p>Connect to the confirmed network to burn {ticker}.</p>)}
           {(page === "locks" || page === "swap" || page === "keys") && (!selected || selected.kind !== "phrase"
             ? renderSigningPrompt(page === "locks" ? "lock units" : page === "swap" ? "swap assets" : "change how this account is signed")
             : operationProps

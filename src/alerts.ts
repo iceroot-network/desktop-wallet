@@ -29,6 +29,7 @@ import type { AlertRule, Contact, WalletReference } from "./storage";
 import { recordAsset } from "./heartwoodNetwork";
 import { formatAmount, safeText, type WalletData } from "./walletData";
 
+import { nativeTicker } from "./shared/wallet-ops/ticker";
 export type Alert = {
   /** The transaction id and the wallet id: one alert per transfer and wallet. */
   readonly key: string;
@@ -129,7 +130,7 @@ export function ruleSummary(net: Network | null, rule: AlertRule | undefined, pr
   const direction = COPY.direction[rule.direction];
   if (!net) return direction;
   const amount = (units: string) => privacy ? HIDDEN_AMOUNT : Amount.format(BigInt(units), net.token.decimals, { grouping: true });
-  const symbol = net.token.symbol;
+  const symbol = nativeTicker(net);
   if (rule.minUnits !== undefined && rule.maxUnits !== undefined) return `${direction} · ${amount(rule.minUnits)} to ${amount(rule.maxUnits)} ${symbol}`;
   if (rule.minUnits !== undefined) return `${direction} · at least ${amount(rule.minUnits)} ${symbol}`;
   // A stored rule holds at least one bound (storage.ts, `validAlertRule`).

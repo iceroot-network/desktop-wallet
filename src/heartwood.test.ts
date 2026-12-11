@@ -77,6 +77,20 @@ test("reads a page of history with the direction of each transaction for the acc
   expect(transfer?.id).toMatch(/^[0-9a-f]{64}$/);
 });
 
+test("looks a transaction up by its id in one request, read for the account", async () => {
+  const { post, calls } = replay();
+  const reader = new HeartwoodReader(target, post);
+  await reader.configuration();
+  const wanted = RECORDED.history.transactions[0]!.transaction.transaction_identifier.hash;
+  const entries = await reader.lookup(FUNDED_ADDRESS, wanted);
+  expect(calls.at(-1)).toMatchObject({ base: INDEXER_BASE, route: "/search/transactions", body: { transaction_identifier: { hash: wanted }, limit: 1 } });
+  expect(calls.at(-1)?.body).not.toHaveProperty("offset");
+  expect(entries[0]).toMatchObject({ id: wanted, sender: FUNDED_ADDRESS, direction: "sent" });
+  const none = new HeartwoodReader(target, replay({ "/search/transactions": { ...RECORDED.history, transactions: [], total_count: 0 } }).post);
+  await none.configuration();
+  expect(await none.lookup(FUNDED_ADDRESS, "ab".repeat(32))).toEqual([]);
+});
+
 test("a transaction another account sent to the address reads as received, and a self-payment as to-self", async () => {
   const recorded = RECORDED.history.transactions[0]!;
   const recipient = recorded.transaction.operations.find(operation => operation.type === "TRANSFER" && operation.account.address !== FUNDED_ADDRESS)!.account.address;

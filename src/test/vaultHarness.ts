@@ -243,7 +243,7 @@ export function createVaultHarness() {
     asModule,
     currentTheme: () => theme,
     currentProfile: (id: string) => vaults.get(id)?.profile,
-    isUnlocked: () => unlockedId !== null,
+    ticker: "ROOT", isUnlocked: () => unlockedId !== null,
     setUnlocked: (id: string | null) => { unlockedId = id; },
     lastSavedProfile: () => mocks.save.mock.calls.at(-1)?.[0],
   };

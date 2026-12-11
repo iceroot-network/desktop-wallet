@@ -16,6 +16,7 @@ import { Amount } from "./amount";
 import type { AccountInfo, Network, TxRecord, ValidatorInfo, ValidatorStatus } from "./chainTypes";
 import { BadResponse } from "./iceRootErrors";
 
+import { nativeTicker } from "./shared/wallet-ops/ticker";
 /** A wallet of the profile to read, as storage.ts keeps it. */
 export type WalletRef = { readonly id: string; readonly name: string; readonly address: string };
 
@@ -98,9 +99,9 @@ export async function historyOf(net: Network, address: string, page = 1): Promis
   return { records: listing.items, hasNext: listing.hasNext };
 }
 
-/** An amount of the network's token with its symbol, such as "1,250.5 dRT". */
+/** An amount of the network's coin with its ticker, such as "1,250.5 ROOT" ("tROOT" on the test network). */
 export function formatAmount(net: Network, units: bigint): string {
-  return `${Amount.format(units, net.token.decimals, { grouping: true })} ${net.token.symbol}`;
+  return `${Amount.format(units, net.token.decimals, { grouping: true })} ${nativeTicker(net)}`;
 }
 
 /**

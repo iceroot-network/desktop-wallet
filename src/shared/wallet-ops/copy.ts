@@ -8,10 +8,10 @@ export const safe = (text: string) => Array.from(text, char => hidden(char.codeP
 
 export const walletCopy = {
   send: 'Send',
-  sendRoot: 'Send ROOT',
+  sendRoot: (ticker: string) => `Send ${ticker}`,
   burn: 'Burn',
-  burnRoot: 'Burn ROOT',
-  burnHelp: 'Burning permanently removes ROOT from your account.',
+  burnRoot: (ticker: string) => `Burn ${ticker}`,
+  burnHelp: (ticker: string) => `Burning permanently removes ${ticker} from your account.`,
   vote: 'Vote',
   voteTitle: 'Vote for validators',
   voteHelp: 'Your vote is split as evenly as possible among the selected validators.',
@@ -71,7 +71,7 @@ export const walletCopy = {
   copyUnavailable: 'Copying is not available.',
   copiedId: 'Transaction id copied',
   copiedPermission: 'Permission copied',
-  totalPaid: (total: string) => `${total} ROOT left the account, fee included.`,
+  totalPaid: (total: string, ticker: string) => `${total} ${ticker} left the account, fee included.`,
   permissionSigned: 'Permission signed',
   sharePermission: 'Share this permission with the new holder. They can paste it under Names → Claim a name.',
   signedPermission: 'Signed name permission',
