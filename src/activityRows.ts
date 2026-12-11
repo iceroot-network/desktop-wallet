@@ -5,6 +5,7 @@
 import { describeTransaction, type ActivityRow } from "./activityDetail";
 import { ask, readAccountLocks, readLock, readRelease, type AssetRelease } from "./chainReads";
 import type { Network } from "./chainTypes";
+import { paidBlockHeights, readPayoutSources } from "./blockPayout";
 import { heartwoodOf } from "./heartwoodNetwork";
 import { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
@@ -18,9 +19,10 @@ export async function activityRowsOf(net: Network, address: string, page: number
   const ticker = nativeTicker(net);
   const answer = await ask(reader, "indexer", "/search/transactions", { address, offset: (Math.max(1, page) - 1) * limit, limit });
   const items = Array.isArray(answer["transactions"]) ? answer["transactions"] : [];
+  const payouts = await readPayoutSources(body => ask(reader, "indexer", "/search/blocks", body), address, paidBlockHeights(items, address));
   const rows = new Map<string, ActivityRow>();
   for (const item of items) {
-    const row = describeTransaction(item, address, release, ticker);
+    const row = describeTransaction(item, address, release, ticker, payouts);
     if (row) rows.set(row.id, row);
   }
   return rows;

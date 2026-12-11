@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LockKeyhole } from "lucide-react";
 import Brand from "./Brand";
 import { listOrphanKeystores, startOver, type OrphanKeystore } from "./keystores";
@@ -49,6 +49,15 @@ export function LocalDataRecovery({ theme, error }: { theme: Theme; error: strin
   const [stage, setStage] = useState<"error" | "confirm" | "busy" | "done" | "keystores">("error");
   const [aside, setAside] = useState("");
   const [failure, setFailure] = useState("");
+  const confirmTitle = useRef<HTMLParagraphElement>(null);
+  const startOverButton = useRef<HTMLButtonElement>(null);
+  // Where the focus goes: into the confirmation when it opens, and back to the button that opened it when it is cancelled.
+  const previous = useRef(stage);
+  useEffect(() => {
+    if (stage === "confirm" && previous.current === "error") confirmTitle.current?.focus();
+    if (stage === "error" && previous.current === "confirm") startOverButton.current?.focus();
+    previous.current = stage;
+  }, [stage]);
   async function start() {
     setStage("busy"); setFailure("");
     try { setAside(await startOver()); setStage("done"); }
@@ -65,15 +74,15 @@ export function LocalDataRecovery({ theme, error }: { theme: Theme; error: strin
       <h1>Wallet data could not be opened.</h1>
       <p>{error}</p>
       <p>Your existing local file has been left untouched. The wallet is locked until the read error is resolved.</p>
-      {stage !== "error" && <div role="alertdialog" aria-labelledby="start-over-title">
-        <p id="start-over-title"><strong>Start over?</strong></p>
+      {stage !== "error" && <div role="alertdialog" aria-labelledby="start-over-title" onKeyDown={event => { if (event.key === "Escape" && stage === "confirm") setStage("error"); }}>
+        <p id="start-over-title" ref={confirmTitle} tabIndex={-1}><strong>Start over?</strong></p>
         <p>The old wallet data file is renamed, not deleted, and the wallet opens empty. Your keystores stay as they are. Wallets and contacts in the old file will not show until you add them again; a wallet that has a keystore can show its recovery phrase from the list of unused keystores.</p>
         {failure && <p role="alert">{failure}</p>}
         <p><button className="button button-danger" disabled={stage === "busy"} onClick={start}>{stage === "busy" ? "Setting it aside…" : "Set the file aside and start over"}</button> <button className="button button-ghost" disabled={stage === "busy"} onClick={() => setStage("error")}>Cancel</button></p>
       </div>}
       {stage === "error" && <p>
         <button className="button button-primary" onClick={() => window.location.reload()}>Try again</button>{" "}
-        <button className="button button-ghost" onClick={() => setStage("confirm")}>Start over</button>{" "}
+        <button className="button button-ghost" ref={startOverButton} onClick={() => setStage("confirm")}>Start over</button>{" "}
         <button className="button button-ghost" onClick={() => setStage("keystores")}>Show unused keystores</button>
       </p>}
     </>}

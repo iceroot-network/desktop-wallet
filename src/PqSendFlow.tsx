@@ -65,6 +65,8 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
   /** The key that signs this account's next transaction (a rotated, second-key or multisig account is signed by the account signer, not the wallet's own key). */
   signer?: () => Promise<number | undefined>; onAssets?: () => void; onChanged: () => Promise<void>; onActivity?: () => void; onExit: () => void;
 }) {
+  // The chain this screen sends on: an unanswered send is kept for it, so that the same address on another network neither raises nor clears the warning.
+  const chain = trustedChain(setting);
   // What was typed before the page went away and came back (sendForm.ts); never a password or a preview.
   const [restored] = useState(() => savedSendForm(profileId, selected?.id ?? ""));
   const [mode, setMode] = useState<"single" | "multiple">(restored?.mode ?? "single");
@@ -82,12 +84,12 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   // A send of this address that may have reached the node and is not settled (transferSession.ts) is said at once.
-  const [error, setError] = useState(() => selected && unresolvedSend(selected.address) !== undefined ? MAY_HAVE_BEEN_RECEIVED : "");
+  const [error, setError] = useState(() => selected && unresolvedSend(selected.address, chain) !== undefined ? MAY_HAVE_BEEN_RECEIVED : "");
   // A send that failed with its signed transaction kept: it may be sent again, or dropped.
   const [kept, setKept] = useState(false);
   // Whether the failed send may nevertheless have reached the node (no answer): the screen then never says that nothing was sent.
   // It outlives this page: an earlier try of this address that got no answer is unsettled in a new session too.
-  const [unknown, setUnknown] = useState(() => selected ? unresolvedSend(selected.address) !== undefined : false);
+  const [unknown, setUnknown] = useState(() => selected ? unresolvedSend(selected.address, chain) !== undefined : false);
   const [copied, setCopied] = useState("");
   // Shown only if this wallet still uses a pre-migration per-wallet password.
   const [legacyPasswordNeeded, setLegacyPasswordNeeded] = useState(false);
@@ -197,7 +199,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
     // Nothing is built through a connection whose chain identity a failed read left unchecked.
     if (!identityChecked(net)) return;
     // An earlier try of this address that got no answer is looked up first: nothing new is drafted before the chain is asked.
-    const earlier = unresolvedSend(selected.address);
+    const earlier = unresolvedSend(selected.address, chain);
     const reader = heartwoodOf(net)?.reader;
     if (earlier !== undefined && reader) {
       let state: TxState;
@@ -206,7 +208,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       if (!mounted.current) return;
       if (state.kind !== "waiting") {
         // The chain answered for that transaction: it is settled, and this press drafts nothing.
-        settleUnresolved(selected.address, earlier); setUnknown(false);
+        settleUnresolved(selected.address, earlier, chain); setUnknown(false);
         setError(sentenceFor("NotSent", { refusal: "already_confirmed" }, "send")!);
         return;
       }
@@ -305,7 +307,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
     try {
       await submitSigned(handle);
       signed.current = null;
-      settleUnresolved(selected!.address);
+      settleUnresolved(selected!.address, undefined, chain);
       setReview(null); setKept(false); setUnknown(false);
       setSent({ id, address: selected!.address, total: from.shown.total });
       setTxState({ kind: "waiting" });
@@ -314,7 +316,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
       if (sendWasAdmitted(reason)) {
         // The node already holds this very transaction (in its waiting list or in a block): it was admitted.
         await releaseSigned(handle); signed.current = null;
-        settleUnresolved(selected!.address);
+        settleUnresolved(selected!.address, undefined, chain);
         setReview(null); setKept(false); setUnknown(false);
         setSent({ id, address: selected!.address, total: from.shown.total });
         setTxState({ kind: "waiting" });
@@ -325,7 +327,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         await dropReview(null);
         // A refusal of the nonce can be the answer to an earlier try that was admitted: the uncertainty stays.
         const maybeSent = unknown || sendOutcomeUnknown(reason);
-        if (maybeSent) holdUnresolved(selected!.address, id);
+        if (maybeSent) holdUnresolved(selected!.address, id, chain);
         setUnknown(maybeSent);
         setError(keepUncertainty(pqErrorText(reason, "The network did not take the transaction.", symbol), maybeSent));
       } else {
@@ -333,7 +335,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
         // not come may follow an admission, so the screen then says to look at the activity.
         // A later failed try never erases that an earlier one got no answer: the uncertainty stays until it is settled.
         const stillUnknown = unknown || sendOutcomeUnknown(reason);
-        if (stillUnknown) holdUnresolved(selected!.address, id);
+        if (stillUnknown) holdUnresolved(selected!.address, id, chain);
         setKept(true); setUnknown(stillUnknown);
         setError(keepUncertainty(pqErrorText(reason, "The transaction could not be sent.", symbol), unknown));
       }
@@ -368,7 +370,7 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
             {showContacts && <div className="contact-picker">{contacts.length ? contacts.map(contact => <button type="button" key={contact.id} onClick={() => { setSingle(current => ({ ...current, recipient: contact.address })); setShowContacts(false); }}><span className="mini-avatar">{contact.name.slice(0, 2).toUpperCase()}</span><span>{contact.name}<small>{privateMode ? "••••••••" : contact.address}</small></span></button>) : <p>No contacts saved yet.</p>}</div>}
           </div>
           <label className="field"><span>Amount</span><div className="amount-input"><input aria-label={`Amount in ${symbol}`} inputMode="decimal" maxLength={60} value={single.amount} onChange={event => setSingle(current => ({ ...current, amount: event.target.value }))} placeholder="0.00" /><span>{symbol}</span></div></label>
-        </> : <div className="flow-recipients">{rows.map((row, index) => <div className="flow-recipient" key={row.id}><div className="flow-recipient-heading"><span>Recipient {index + 1}</span><button type="button" className="icon-button" disabled={rows.length === 1} aria-label={`Remove recipient ${index + 1}`} onClick={() => setRows(current => current.filter(item => item.id !== row.id))}><X size={16} /></button></div><label className="field"><span>Address</span><input className="mono-input" aria-label={`Recipient ${index + 1}`} maxLength={200} value={row.recipient} onChange={event => updateRow(row.id, "recipient", event.target.value)} placeholder="Enter an address" autoComplete="off" spellCheck={false} /></label><label className="field"><span>Amount · {symbol}</span><input inputMode="decimal" aria-label={`Amount ${index + 1}`} maxLength={60} value={row.amount} onChange={event => updateRow(row.id, "amount", event.target.value)} placeholder="0.00" /></label></div>)}<button type="button" className="text-link" disabled={rows.length >= TRANSFER_LIMITS.maxRecipients} onClick={() => setRows(current => current.length < TRANSFER_LIMITS.maxRecipients ? [...current, entry()] : current)}><Plus size={15} /> Add recipient</button></div>}
+        </> : <div className="flow-recipients">{rows.map((row, index) => <div className="flow-recipient" key={row.id}><div className="flow-recipient-heading"><span>Recipient {index + 1}</span><button type="button" className="icon-button" disabled={rows.length === 1} aria-label={`Remove recipient ${index + 1}`} onClick={() => setRows(current => current.filter(item => item.id !== row.id))}><X size={16} /></button></div><label className="field"><span>Address</span><input className="mono-input" aria-label={`Recipient ${index + 1}`} maxLength={200} value={row.recipient} onChange={event => updateRow(row.id, "recipient", event.target.value)} placeholder="Enter an address" autoComplete="off" spellCheck={false} /></label><label className="field"><span>Amount · {symbol}</span><input inputMode="decimal" aria-label={`Amount in ${symbol} for recipient ${index + 1}`} maxLength={60} value={row.amount} onChange={event => updateRow(row.id, "amount", event.target.value)} placeholder="0.00" /></label></div>)}<button type="button" className="text-link" disabled={rows.length >= TRANSFER_LIMITS.maxRecipients} onClick={() => setRows(current => current.length < TRANSFER_LIMITS.maxRecipients ? [...current, entry()] : current)}><Plus size={15} /> Add recipient</button></div>}
         <label className="field"><span>Memo <em>optional</em></span><textarea rows={2} value={memo} onChange={event => setMemo(event.target.value)} placeholder="A note for this transfer" /><small>{bytes(memo.trim())} of {TRANSFER_LIMITS.maxMemoBytes} bytes</small></label>
         {memoTooLong && <p className="flow-error" role="alert">A memo holds at most {TRANSFER_LIMITS.maxMemoBytes} bytes. Some characters use more than one byte.</p>}
         {lockedNotice && locked && <p className="flow-note" role="status">Your details are kept. Click Review transaction to continue.</p>}

@@ -14,13 +14,16 @@ export function scopedWalletId(scope: WalletScope): string | null {
 export function WalletScopePicker({ wallets, scope, onScope }: { wallets: readonly ScopeWallet[]; scope: WalletScope; onScope: (scope: WalletScope) => void }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const close = useCallback(() => setOpen(false), []);
   useDismiss(open, close, root);
   const chosen = wallets.find(wallet => wallet.id === scopedWalletId(scope)) ?? null;
   const label = chosen ? chosen.name : "All wallets";
-  const choose = (next: WalletScope) => { onScope(next); setOpen(false); };
-  return <div className="scope-picker" ref={root}>
-    <button type="button" className="scope-picker-button" aria-expanded={open} aria-label={`Showing ${label}, choose a wallet`} onClick={() => setOpen(!open)}>
+  // Closing from inside the menu (a choice, or Escape) hands the focus back to the button; a press outside leaves it where the holder put it.
+  const closeToTrigger = () => { setOpen(false); trigger.current?.focus(); };
+  const choose = (next: WalletScope) => { onScope(next); closeToTrigger(); };
+  return <div className="scope-picker" ref={root} onKeyDown={event => { if (event.key === "Escape" && open) closeToTrigger(); }}>
+    <button type="button" ref={trigger} className="scope-picker-button" aria-expanded={open} aria-label={`Showing ${label}, choose a wallet`} onClick={() => setOpen(!open)}>
       {chosen ? <WalletMinimal size={15} /> : <Layers size={15} />}<span>{label}</span><ChevronDown size={14} />
     </button>
     {open && <div className="scope-options" role="group" aria-label="Wallets">

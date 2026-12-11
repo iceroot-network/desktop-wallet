@@ -207,12 +207,17 @@ export type AccountLock = {
   readonly claimableNow: boolean;
 };
 
-/** The open locks of an account, by role and kind (the first 300). A lock the account holds in both roles is listed once for each. */
-export async function readAccountLocks(reader: HeartwoodReader, address: string, filter: { role?: LockRole; kind?: LockKind } = {}): Promise<AccountLock[]> {
+/** Some of the open locks of an account, from `offset` on: up to three pages of a hundred. `next` is where the rest starts (null when there is no more), `total` how many the node counts. */
+export type AccountLocks = { readonly locks: AccountLock[]; readonly next: number | null; readonly total: number };
+
+export async function readAccountLocksFrom(reader: HeartwoodReader, address: string, filter: { role?: LockRole; kind?: LockKind } = {}, from = 0): Promise<AccountLocks> {
   const found: AccountLock[] = [];
-  let offset = 0;
+  let offset = from;
+  let next: number | null = null;
+  let total = from;
   for (let page = 0; page < 3; page += 1) {
     const answer = await ask(reader, 'relay', '/account/locks', { account_identifier: { address }, ...filter, offset, limit: 100 });
+    const before = found.length;
     for (const entry of list(answer['locks'], 'locks')) {
       const item = rec(entry, 'locks[]');
       const kind = text(item['kind'], 'kind');
@@ -223,11 +228,18 @@ export async function readAccountLocks(reader: HeartwoodReader, address: string,
         sender: text(item['sender'], 'sender'), recipient: text(item['recipient'], 'recipient'), claimableNow: item['claimable_now'] === true,
       });
     }
-    const next = answer['next_offset'];
-    if (typeof next !== 'number' || next <= offset) break;
-    offset = next;
+    total = typeof answer['total_count'] === 'number' && Number.isSafeInteger(answer['total_count']) ? Math.max(answer['total_count'], from + found.length) : from + found.length;
+    const following = answer['next_offset'];
+    if (typeof following !== 'number' || following <= offset || found.length === before) { next = null; break; }
+    offset = following;
+    next = following;
   }
-  return found;
+  return { locks: found, next, total };
+}
+
+/** The open locks of an account, by role and kind (the first 300). A lock the account holds in both roles is listed once for each. */
+export async function readAccountLocks(reader: HeartwoodReader, address: string, filter: { role?: LockRole; kind?: LockKind } = {}): Promise<AccountLock[]> {
+  return (await readAccountLocksFrom(reader, address, filter)).locks;
 }
 
 export type LockDetail = {

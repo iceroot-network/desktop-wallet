@@ -26,15 +26,20 @@ export function NetworkStatusPanel({ net, height, calendar = "iso" }: { net: Net
   const [status, setStatus] = useState<RelayStatus | null>(null);
   const [indexer, setIndexer] = useState<IndexerStatus | null>(null);
   const [blocks, setBlocks] = useState<readonly BlockSummary[] | null>(null);
-  const [error, setError] = useState("");
+  // Each section is read and kept on its own: a failed read leaves the last good data of the others (and of its own
+  // section) on screen, and says which section could not be refreshed.
+  const [failed, setFailed] = useState<{ readonly relay: string; readonly indexer: string; readonly blocks: string }>({ relay: "", indexer: "", blocks: "" });
   useEffect(() => {
     if (!state) return;
     let cancelled = false;
-    setError("");
-    Promise.all([state.reader.status(), state.reader.indexerStatus(), state.reader.blocks(0, 8)]).then(
-      ([relay, seen, page]) => { if (!cancelled) { setStatus(relay); setIndexer(seen); setBlocks(page.blocks); } },
-      reason => { if (!cancelled) { setBlocks(null); setError(errorText(reason, "The network could not be read")); } },
-    );
+    const why = (outcome: PromiseSettledResult<unknown>) => outcome.status === "rejected" ? errorText(outcome.reason, "The network could not be read") : "";
+    Promise.allSettled([state.reader.status(), state.reader.indexerStatus(), state.reader.blocks(0, 8)]).then(([relay, seen, page]) => {
+      if (cancelled) return;
+      if (relay.status === "fulfilled") setStatus(relay.value);
+      if (seen.status === "fulfilled") setIndexer(seen.value);
+      if (page.status === "fulfilled") setBlocks(page.value.blocks);
+      setFailed({ relay: why(relay), indexer: why(seen), blocks: why(page) });
+    });
     return () => { cancelled = true; };
   }, [state, height]);
   if (!state) return null;
@@ -44,13 +49,13 @@ export function NetworkStatusPanel({ net, height, calendar = "iso" }: { net: Net
     <dl className="tx-facts">
       <div><dt>Name</dt><dd>{state.config.name}</dd></div>
       <div><dt>Chain id</dt><dd>{state.config.chainId}</dd></div>
-      <div><dt>Height</dt><dd>{(status?.height ?? state.status.height).toLocaleString("en")}</dd></div>
+      <div><dt>Height</dt><dd>{(status?.height ?? state.status.height).toLocaleString("en")}{failed.relay && " (last read; it could not be refreshed)"}</dd></div>
       <div><dt>Finality</dt><dd>{finalizedHeight === null ? "Not enforced on this network" : `Final up to block ${finalizedHeight.toLocaleString("en")}`}</dd></div>
-      <div><dt>Indexer</dt><dd>{indexer ? `${indexer.state.replace("_", " ")}, at block ${indexer.indexedHeight.toLocaleString("en")}${indexer.relayTipHeight !== null && indexer.relayTipHeight > indexer.indexedHeight ? `, ${indexer.relayTipHeight - indexer.indexedHeight} behind` : ""}` : "Reading…"}</dd></div>
+      <div><dt>Indexer</dt><dd>{indexer ? `${failed.indexer ? "Last read: " : ""}${indexer.state.replace("_", " ")}, at block ${indexer.indexedHeight.toLocaleString("en")}${indexer.relayTipHeight !== null && indexer.relayTipHeight > indexer.indexedHeight ? `, ${indexer.relayTipHeight - indexer.indexedHeight} behind` : ""}` : failed.indexer ? "Could not be read" : "Reading…"}</dd></div>
     </dl>
-    {error && <p role="alert">{error}</p>}
+    {[failed.relay, failed.indexer, failed.blocks].filter((message, at, all) => message !== "" && all.indexOf(message) === at).map(message => <p role="alert" key={message}>{message}</p>)}
     {blocks && <>
-      <h3>Latest blocks</h3>
+      <h3>Latest blocks{failed.blocks && " (last read)"}</h3>
       <ul className="block-list">
         {blocks.map(block => <li key={block.hash}>
           <strong>Block {block.height.toLocaleString("en")}</strong>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ArrowRight } from "lucide-react";
 import { errorText, isNodeFailure } from "./network";
 import { nodePost, type Post } from "./heartwood";
@@ -47,6 +47,7 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, onOffline, pos
   post?: Post;
 }) {
   const choices = networkChoices(PRESET_ENDPOINTS);
+  const radios = useRef(new Map<string, HTMLButtonElement>());
   const [choice, setChoice] = useState<"testnet" | "devnet" | "custom">(() => {
     if (initial?.kind === "testnet" && PRESET_ENDPOINTS.testnet) return "testnet";
     if (initial && isDevnetSetting(initial)) return "devnet";
@@ -86,6 +87,11 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, onOffline, pos
       setError(errorText(reason, "Could not read the node"));
     } finally { setBusy(false); }
   }
+  function choose(id: string) {
+    if (id !== "testnet" && id !== "devnet" && id !== "custom") return;
+    if (id === "custom" && choice !== "custom") setIndexerText("");
+    setChoice(id); setSeen(null); setUnread(null); setError("");
+  }
   async function confirm() {
     const target = seen;
     if (!target || busy) return;
@@ -97,8 +103,19 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, onOffline, pos
   const indexerShown = seen ? indexerOf(seen.picked) : null;
 
   return <div className="network-picker">
-    <div className="network-picker-choices" role="radiogroup" aria-label="Select network">
-      {choices.map(option => <button key={option.id} type="button" role="radio" aria-checked={option.id === choice} disabled={busy || !option.available} onClick={() => { if (option.id !== "mainnet") { if (option.id === "custom" && choice !== "custom") setIndexerText(""); setChoice(option.id); setSeen(null); setUnread(null); setError(""); } }}>
+    <div className="network-picker-choices" role="radiogroup" aria-label="Select network" onKeyDown={event => {
+      // Arrow keys move the choice, as in any radio group; an unavailable choice (Mainnet) is skipped.
+      const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+      if (step === 0 || busy) return;
+      const open = choices.filter(option => option.available && option.id !== "mainnet");
+      const at = open.findIndex(option => option.id === choice);
+      const next = open[(at + step + open.length) % open.length];
+      if (!next) return;
+      event.preventDefault();
+      choose(next.id);
+      radios.current.get(next.id)?.focus();
+    }}>
+      {choices.map(option => <button key={option.id} ref={element => { if (element) radios.current.set(option.id, element); else radios.current.delete(option.id); }} type="button" role="radio" aria-checked={option.id === choice} tabIndex={option.id === choice ? 0 : -1} disabled={busy || !option.available} onClick={() => choose(option.id)}>
         <strong>{option.name}</strong><small>{option.detail}</small>
       </button>)}
     </div>

@@ -9,7 +9,7 @@ import { subscribeLocks } from "./keys";
 import { assetUnits, exactAmount } from "./shared/wallet-ops/pqOperations";
 import { closeLink, openLink, previewChainProblem, readDraft, releaseDraft } from "./shared/wallet-ops/pqSend";
 import type { PqLink, TrustedChain } from "./shared/wallet-ops/pqSend";
-import { parseOfferSummary, ROOT_ASSET_ID, rootRef, swapTakerRequest, type AssetRef, type OfferSummary } from "./assetOps";
+import { offerExpiryProblem, parseOfferSummary, ROOT_ASSET_ID, rootRef, swapTakerRequest, type AssetRef, type OfferSummary } from "./assetOps";
 import { readAccountRecord, readAssetInfo } from "./chainReads";
 import { pqCommand, pqErrorText } from "./pqKeys";
 import { refuseOfferShort } from "./requestGuards";
@@ -90,8 +90,8 @@ function MakeOffer(props: DataProps) {
       const giveUnits = assetUnits(giveAmount.trim(), give.decimals);
       const wantUnits = assetUnits(wantAmount.trim(), want.decimals);
       if (BigInt(giveUnits) === 0n || BigInt(wantUnits) === 0n) throw new Error("Both amounts must be more than zero.");
-      if (!/^\d+$/.test(expiry.trim()) || Number(expiry) < 1) throw new Error("Enter the block the offer stays open until.");
-      if (props.height !== undefined && BigInt(expiry.trim()) <= props.height) throw new Error("That block has passed already. Enter a block in the future.");
+      const expiryProblem = offerExpiryProblem(expiry, props.height);
+      if (expiryProblem) throw new Error(expiryProblem);
       // An offer of more than the account holds is refused here, before anything is drafted.
       await refuseOfferShort(query => operations.read(query), wallet.address, give, BigInt(giveUnits));
       const record = await operations.read(reader => readAccountRecord(reader, wallet.address));

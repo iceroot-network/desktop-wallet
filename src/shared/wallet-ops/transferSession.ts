@@ -47,7 +47,8 @@ export type Review = (TransactionReview | PermissionReview) & { readonly form: s
 type DraftContext = { readonly key: number; readonly pin: TrustedChain; readonly link: PqLink };
 
 /** A sent transaction: `total` is the amount that left the account, written in `ticker` (the network's coin as the wallet shows it). */
-export type Sent = { readonly id: string; readonly address: string; readonly total: string; readonly ticker: string; readonly after?: readonly ReviewRow[] };
+/** What a sent transaction shows: `total` is every native coin that leaves the account (what is locked or paid in, and the fee), `fee` only the network fee. */
+export type Sent = { readonly id: string; readonly address: string; readonly total: string; readonly fee: string; readonly ticker: string; readonly after?: readonly ReviewRow[] };
 
 export type SessionView = {
   readonly stage: 'details' | 'review' | 'sent';
@@ -85,18 +86,22 @@ export type SessionDeps = {
 };
 
 /**
- * Sends that may have reached the node and are not settled, by the address that sent them. It outlives a session
- * (a lock, a new review): a try that got no answer is never forgotten until a send of that wallet is admitted.
+ * Sends that may have reached the node and are not settled, by the chain and the address that sent them. It outlives a
+ * session (a lock, a new review): a try that got no answer is never forgotten until a send of that wallet is admitted
+ * on that chain. The chain is part of the key: the same address on another network is another account, and what
+ * happens there neither raises nor clears this warning.
  */
 const UNRESOLVED = new Map<string, string>();
-/** The id of an unsettled send of `address`, or undefined. */
-export const unresolvedSend = (address: string): string | undefined => UNRESOLVED.get(address);
+/** The key of a wallet on a chain: the chain the holder pinned (its id and genesis hash), or none when none is pinned. */
+const keyOf = (address: string, chain: TrustedChain | null | undefined): string => `${chain ? `${chain.chainId}/${chain.genesisHash}` : ''}|${address}`;
+/** The id of an unsettled send of `address` on `chain`, or undefined. */
+export const unresolvedSend = (address: string, chain?: TrustedChain | null): string | undefined => UNRESOLVED.get(keyOf(address, chain));
 /** Forgets the unsettled sends (the app's own reset: a wallet is removed or the app starts over). */
 export const forgetUnresolved = (): void => UNRESOLVED.clear();
-/** Keeps that a send of `address` may have reached the node (a host's own send screen). */
-export const holdUnresolved = (address: string, id: string): void => { UNRESOLVED.set(address, id); };
+/** Keeps that a send of `address` on `chain` may have reached the node (a host's own send screen). */
+export const holdUnresolved = (address: string, id: string, chain?: TrustedChain | null): void => { UNRESOLVED.set(keyOf(address, chain), id); };
 /** Forgets it: a send of `address` was admitted, or the chain shows that transaction. With `id`, only if it is still the one kept. */
-export const settleUnresolved = (address: string, id?: string): void => { if (id === undefined || UNRESOLVED.get(address) === id) UNRESOLVED.delete(address); };
+export const settleUnresolved = (address: string, id?: string, chain?: TrustedChain | null): void => { const key = keyOf(address, chain); if (id === undefined || UNRESOLVED.get(key) === id) UNRESOLVED.delete(key); };
 
 export const memoTooLong = (memo: string) => bytes(memo.trim()) > TRANSFER_LIMITS.maxMemoBytes;
 
@@ -113,7 +118,7 @@ export class TransferSession {
   constructor(deps: SessionDeps) {
     this.#deps = deps;
     // An earlier try that may have reached the node is still unsettled in a new session.
-    if (UNRESOLVED.has(deps.wallet.address)) this.#view = { ...this.#view, unknown: true };
+    if (UNRESOLVED.has(keyOf(deps.wallet.address, deps.pin))) this.#view = { ...this.#view, unknown: true };
   }
 
   get view(): SessionView { return this.#view; }
@@ -305,8 +310,8 @@ export class TransferSession {
     if (handle === null || !this.#link) return;
     this.#set({ status: 'Sending to the network…' });
     const done = () => {
-      UNRESOLVED.delete(this.#deps.wallet.address);
-      this.#set({ review: null, kept: false, unknown: false, stage: 'sent', sent: { id, address: this.#deps.wallet.address, total: from.shown.total, ticker: nativeTicker(from.preview), ...(from.details.after ? { after: from.details.after } : {}) }, txState: { kind: 'waiting' }, watchStopped: false });
+      UNRESOLVED.delete(keyOf(this.#deps.wallet.address, this.#deps.pin));
+      this.#set({ review: null, kept: false, unknown: false, stage: 'sent', sent: { id, address: this.#deps.wallet.address, total: from.shown.total, fee: from.shown.fee, ticker: nativeTicker(from.preview), ...(from.details.after ? { after: from.details.after } : {}) }, txState: { kind: 'waiting' }, watchStopped: false });
       this.#deps.onSent?.();
       this.#watch();
     };
@@ -325,7 +330,7 @@ export class TransferSession {
         await releaseSigned(this.#deps.platform, handle);
         const earlier = this.#view.unknown;
         const maybe = earlier || sendOutcomeUnknown(reason);
-        if (maybe) UNRESOLVED.set(this.#deps.wallet.address, id);
+        if (maybe) UNRESOLVED.set(keyOf(this.#deps.wallet.address, this.#deps.pin), id);
         await this.#dropReview(null);
         // A refusal of the nonce can be the answer to an earlier try that was admitted: the uncertainty stays,
         // for this review, the next one and a new session after a lock.
@@ -334,7 +339,7 @@ export class TransferSession {
         // The signed transaction is kept: sending the same one again cannot apply it twice. A later failed try
         // never erases that an earlier one got no answer: the uncertainty stays until it is settled.
         const earlier = this.#view.unknown;
-        if (earlier || sendOutcomeUnknown(reason)) UNRESOLVED.set(this.#deps.wallet.address, id);
+        if (earlier || sendOutcomeUnknown(reason)) UNRESOLVED.set(keyOf(this.#deps.wallet.address, this.#deps.pin), id);
         this.#set({ kept: true, unknown: earlier || sendOutcomeUnknown(reason), error: keepUncertainty(pqErrorText(reason, 'The transaction could not be sent.', this.#ticker), earlier) });
       }
     }

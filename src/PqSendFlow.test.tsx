@@ -31,6 +31,8 @@ const FIRST = "tice1a6tx5cs3yja4fnf2tya27kkkrn65f0yy6a3gjq9rxve2y2uvyzzs4j38de";
 const SECOND = "tice1pv9suq2xgq25f8cwpp9h7x88h8kc8jrxqskrwsffmqlq8v73ndgs5h5jwh";
 const PASSWORD = "correct horse battery";
 const SETTING: NetworkSetting = { kind: "custom", relay: "http://127.0.0.1:27669/api", chainId: "27668", nethash: "ab".repeat(32) };
+// The chain an unanswered send is kept for (the pinned chain of SETTING).
+const CHAIN = { chainId: "27668", genesisHash: "ab".repeat(32) };
 const FLOOR = "40375000000000000";
 // A node that calls its token something else: the screen writes ROOT, as the SDK defines it.
 const net = { token: { symbol: "dRT", decimals: 3 } } as unknown as Network;
@@ -203,9 +205,9 @@ test("the draft is made from base units the SDK parsed, in the order of the form
   mount();
   fireEvent.click(screen.getByRole("button", { name: "Multiple recipients" }));
   fireEvent.change(screen.getByLabelText("Recipient 1"), { target: { value: FIRST } });
-  fireEvent.change(screen.getByLabelText("Amount 1"), { target: { value: "0.000000000000000001" } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 1"), { target: { value: "0.000000000000000001" } });
   fireEvent.change(screen.getByLabelText("Recipient 2"), { target: { value: SECOND } });
-  fireEvent.change(screen.getByLabelText("Amount 2"), { target: { value: "340282366920938463463.374607431768211455" } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 2"), { target: { value: "340282366920938463463.374607431768211455" } });
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   const facts = within(await findReview());
   // One base unit and the largest amount the chain holds, each through the SDK's parser.
@@ -255,15 +257,15 @@ test("a bad address or amount names its row and nothing is asked of the node", a
   mount();
   fireEvent.click(screen.getByRole("button", { name: "Multiple recipients" }));
   fireEvent.change(screen.getByLabelText("Recipient 1"), { target: { value: FIRST } });
-  fireEvent.change(screen.getByLabelText("Amount 1"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 1"), { target: { value: "1" } });
   fireEvent.change(screen.getByLabelText("Recipient 2"), { target: { value: SECOND } });
-  fireEvent.change(screen.getByLabelText("Amount 2"), { target: { value: "1e3" } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 2"), { target: { value: "1e3" } });
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   expect((await screen.findByRole("alert")).textContent).toContain("amount of recipient 2");
-  fireEvent.change(screen.getByLabelText("Amount 2"), { target: { value: "0" } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 2"), { target: { value: "0" } });
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("recipient 2 must be more than zero"));
-  fireEvent.change(screen.getByLabelText("Amount 2"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 2"), { target: { value: "1" } });
   fireEvent.change(screen.getByLabelText("Recipient 2"), { target: { value: `${SECOND.slice(0, -1)}q` } });
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Recipient 2: This is not an address of the connected network"));
@@ -622,7 +624,7 @@ async function timeoutThenDoNotSend() {
 
 test("an answer that never came outlives the page: a new Send says so and looks the transaction up before anything new is drafted", async () => {
   const { view, id } = await timeoutThenDoNotSend();
-  expect(unresolvedSend(OWN)).toBe(id);
+  expect(unresolvedSend(OWN, CHAIN)).toBe(id);
   view.unmount();
   mount();
   // The restored form, with the warning, on the details.
@@ -638,7 +640,7 @@ test("an answer that never came outlives the page: a new Send says so and looks 
   // Not found: the review is made, and it keeps the warning.
   expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
   expect(document.body.textContent).not.toMatch(/Nothing was sent/);
-  expect(unresolvedSend(OWN)).toBe(id);
+  expect(unresolvedSend(OWN, CHAIN)).toBe(id);
 });
 
 test("when the chain shows the earlier transaction it is settled: that press drafts nothing, the next one drafts as usual", async () => {
@@ -651,7 +653,7 @@ test("when the chain shows the earlier transaction it is settled: that press dra
   await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(ALREADY_IN_BLOCK));
   expect(drafted()).toBe(0);
   expect(screen.queryByLabelText("What you sign")).toBeNull();
-  expect(unresolvedSend(OWN)).toBeUndefined();
+  expect(unresolvedSend(OWN, CHAIN)).toBeUndefined();
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   await findReview();
   expect(drafted()).toBe(1);
@@ -659,7 +661,7 @@ test("when the chain shows the earlier transaction it is settled: that press dra
 });
 
 test("a failed lookup drafts nothing and keeps the earlier send unsettled", async () => {
-  holdUnresolved(OWN, EARLIER);
+  holdUnresolved(OWN, EARLIER, CHAIN);
   mount();
   chain.history.mockRejectedValueOnce(new Error("The indexer is offline."));
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
@@ -668,25 +670,25 @@ test("a failed lookup drafts nothing and keeps the earlier send unsettled", asyn
   expect(screen.getByRole("alert").textContent).toContain(MAY_HAVE_BEEN_RECEIVED);
   expect(drafted()).toBe(0);
   expect(screen.queryByLabelText("What you sign")).toBeNull();
-  expect(unresolvedSend(OWN)).toBe(EARLIER);
+  expect(unresolvedSend(OWN, CHAIN)).toBe(EARLIER);
 });
 
 test("Do not send and Edit details settle nothing: the earlier send stays unsettled and the next review keeps the warning", async () => {
   const { id } = await timeoutThenDoNotSend();
-  expect(unresolvedSend(OWN)).toBe(id);
+  expect(unresolvedSend(OWN, CHAIN)).toBe(id);
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   await findReview();
   fireEvent.click(screen.getByRole("button", { name: "Edit details" }));
   await waitFor(() => expect(screen.queryByLabelText("What you sign")).toBeNull());
-  expect(unresolvedSend(OWN)).toBe(id);
+  expect(unresolvedSend(OWN, CHAIN)).toBe(id);
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   await findReview();
   expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
-  expect(unresolvedSend(OWN)).toBe(id);
+  expect(unresolvedSend(OWN, CHAIN)).toBe(id);
 });
 
 test("a review dropped before signing settles nothing", async () => {
-  holdUnresolved(OWN, EARLIER);
+  holdUnresolved(OWN, EARLIER, CHAIN);
   const view = mount();
   fill(FIRST, "1");
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
@@ -696,13 +698,13 @@ test("a review dropped before signing settles nothing", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
   await waitFor(() => expect(screen.queryByLabelText("What you sign")).toBeNull());
   expect(named("id_draft_sign")).toHaveLength(0);
-  expect(unresolvedSend(OWN)).toBe(EARLIER);
+  expect(unresolvedSend(OWN, CHAIN)).toBe(EARLIER);
 });
 
 test("an admitted send settles the earlier one, also when the node already holds it, and a new Send shows no warning", async () => {
   for (const submit of [undefined, () => refuse("NotSent", { reason: "already_in_pool", refusal: "already_in_pool" })]) {
     cleanup(); clearSendForm();
-    holdUnresolved(OWN, EARLIER);
+    holdUnresolved(OWN, EARLIER, CHAIN);
     behavior.submit = submit ? [submit] : [];
     mount();
     fill(FIRST, "1");
@@ -710,7 +712,7 @@ test("an admitted send settles the earlier one, also when the node already holds
     await findReview();
     fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
     await screen.findByText(/Sent to the network/);
-    expect(unresolvedSend(OWN)).toBeUndefined();
+    expect(unresolvedSend(OWN, CHAIN)).toBeUndefined();
     cleanup();
     mount();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -718,7 +720,7 @@ test("an admitted send settles the earlier one, also when the node already holds
 });
 
 test("a refused nonce after an answer that never came keeps the send unsettled", async () => {
-  holdUnresolved(OWN, EARLIER);
+  holdUnresolved(OWN, EARLIER, CHAIN);
   behavior.submit = [() => refuse("NotSent", { reason: "bad_nonce", refusal: "bad_nonce" })];
   mount();
   fill(FIRST, "1");
@@ -726,12 +728,12 @@ test("a refused nonce after an answer that never came keeps the send unsettled",
   await findReview();
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(MAY_HAVE_BEEN_RECEIVED));
-  expect(unresolvedSend(OWN)).toBeDefined();
+  expect(unresolvedSend(OWN, CHAIN)).toBeDefined();
   expect(document.body.textContent).not.toMatch(/Nothing was sent/);
 });
 
 test("the unsettled send belongs to the address: another wallet entry or profile with that address starts unknown, another address does not", async () => {
-  holdUnresolved(OWN, EARLIER);
+  holdUnresolved(OWN, EARLIER, CHAIN);
   render(<PqSendFlow profileId="other-profile" selected={{ ...WALLET, id: "other-wallet" }} contacts={[]} privateMode={false} net={net} setting={SETTING} onChanged={onChanged} onExit={() => {}} />);
   expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
   cleanup();
@@ -742,7 +744,7 @@ test("the unsettled send belongs to the address: another wallet entry or profile
 test("a lock settles nothing: the send stays unsettled for the next session", async () => {
   const { id } = await timeoutThenDoNotSend();
   await act(async () => { lockAll(); });
-  expect(unresolvedSend(OWN)).toBe(id);
+  expect(unresolvedSend(OWN, CHAIN)).toBe(id);
   cleanup();
   mount();
   expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
@@ -763,7 +765,7 @@ test("a send of another operation flow that got no answer shows on Send too", as
   const id = review?.kind === "transaction" ? review.preview.id : undefined;
   expect(id).toMatch(/^[0-9a-f]{64}$/);
   await session.close();
-  expect(unresolvedSend(OWN)).toBe(id);
+  expect(unresolvedSend(OWN, CHAIN)).toBe(id);
   mount();
   expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
 });

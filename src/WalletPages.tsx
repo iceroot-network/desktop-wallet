@@ -193,7 +193,7 @@ export function shortAddress(address: string): string {
 function summaryOf(record: TxRecord, own: string | undefined, net: Network, concealed: boolean): { key: string; element: ReactNode }[] {
   const parts: { key: string; element: ReactNode }[] = [];
   const customAsset = recordAsset(record);
-  const amount = (units: bigint) => <strong className="tx-amount">{concealed ? hidden : customAsset ? `${exactAmount(units, customAsset.decimals)} ${safeText(customAsset.symbol)}` : formatAmount(net, units)}</strong>;
+  const amount = (units: bigint) => <strong className="tx-amount">{concealed ? hidden : customAsset ? transferredAmount(net, record, units) : formatAmount(net, units)}</strong>;
   const { details } = record;
   const credit = recordCredit(record);
   if (credit) parts.push({ key: "amount", element: amount(credit.reward > 0n ? credit.reward : credit.donation) });
@@ -211,6 +211,12 @@ function summaryOf(record: TxRecord, own: string | undefined, net: Network, conc
   return parts;
 }
 
+/** An amount a transfer moved: in the transferred asset and its precision, or in the network coin for a plain transfer. */
+function transferredAmount(net: Network, record: TxRecord, units: bigint): string {
+  const asset = recordAsset(record);
+  return asset ? `${exactAmount(units, asset.decimals)} ${safeText(asset.symbol)}` : formatAmount(net, units);
+}
+
 const DIRECTION: Record<string, string> = { sent: "Sent", received: "Received", "to-self": "To yourself", other: "Other" };
 
 /**
@@ -220,11 +226,16 @@ const DIRECTION: Record<string, string> = { sent: "Sent", received: "Received", 
 export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
   const wallet = walletFor(props);
   const [page, setPage] = useState(1);
-  const [records, setRecords] = useState<readonly TxRecord[] | null>(null);
-  const [hasNext, setHasNext] = useState(false);
+  // The page read last, with the account, network and page it was read for: rows of another account are never shown
+  // (nor computed with this one's address) while the read of the selected account is pending.
+  const [loaded, setLoaded] = useState<{ address: string; nethash: string; page: number; records: readonly TxRecord[]; hasNext: boolean; skipped: number } | null>(null);
+  const [failure, setFailure] = useState<{ address: string; message: string } | null>(null);
+  const forThis = loaded !== null && loaded.address === wallet?.ref.address && loaded.nethash === props.net.chain.nethash && loaded.page === page ? loaded : null;
+  const records = forThis?.records ?? null;
+  const hasNext = forThis?.hasNext ?? false;
   // How many records of the page were left out because their shape is not known.
-  const [skipped, setSkipped] = useState(0);
-  const [error, setError] = useState("");
+  const skipped = forThis?.skipped ?? 0;
+  const error = failure !== null && failure.address === wallet?.ref.address ? failure.message : "";
   const [retry, setRetry] = useState(0);
   // Every kind of transaction in words (activityRows.ts); the list reads without it.
   const [words, setWords] = useState<ReadonlyMap<string, ActivityRow>>(() => new Map());
@@ -243,10 +254,13 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
     return () => { cancelled = true; };
   }, [props.net, wallet?.ref.address, props.data.height, page, retry]);
   useEffect(() => {
-    let cancelled = false; setError("");
-    if (wallet) void historyOf(props.net, wallet.ref.address, page).then(
-      result => { if (!cancelled) { setRecords(result.records); setHasNext(result.hasNext); setSkipped(result.skipped); } },
-      reason => { if (!cancelled) { setRecords(null); setError(errorText(reason, "The history could not be read")); } });
+    let cancelled = false; setFailure(null);
+    if (wallet) {
+      const address = wallet.ref.address, nethash = props.net.chain.nethash;
+      void historyOf(props.net, address, page).then(
+        result => { if (!cancelled) { setLoaded({ address, nethash, page, records: result.records, hasNext: result.hasNext, skipped: result.skipped }); } },
+        reason => { if (!cancelled) { setLoaded(null); setFailure({ address, message: errorText(reason, "The history could not be read") }); } });
+    }
     return () => { cancelled = true; };
   }, [props.net, wallet?.ref.address, props.data.height, page, retry]);
   const shown = props.compact ? records?.slice(0, 5) : records;
@@ -255,7 +269,7 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
     {!error && !records && wallet && <p role="status">Reading the history…</p>}
     {records?.length === 0 && skipped === 0 && <p>No transactions {page === 1 ? "yet" : "on this page"}.</p>}
     {shown?.map(record => <details className="tx-detail" key={record.id}>
-      <summary>{words.get(record.id) && record.details.kind !== "transfer" ? safeText(typeLabel(words.get(record.id)!.type)) : recordKind(record)} · {DIRECTION[record.direction ?? "other"]}{summaryOf(record, wallet?.ref.address, props.net, props.hideBalances === true).map(part => <Fragment key={part.key}> · {part.element}</Fragment>)} · {record.block ? `confirmed in block ${record.block.height}${recordCredit(record) ? "" : ` · ${recordFinality(record) === null ? notFinalText(props.net) : recordFinality(record) ? "Final." : "Not final yet."}`}` : "pending"}</summary>
+      <summary>{recordCredit(record) ? safeText(typeLabel((record as unknown as { typeName: string }).typeName)) : words.get(record.id) && record.details.kind !== "transfer" ? safeText(typeLabel(words.get(record.id)!.type)) : recordKind(record)} · {DIRECTION[record.direction ?? "other"]}{summaryOf(record, wallet?.ref.address, props.net, props.hideBalances === true).map(part => <Fragment key={part.key}> · {part.element}</Fragment>)} · {record.block ? `confirmed in block ${record.block.height}${recordCredit(record) ? "" : ` · ${recordFinality(record) === null ? notFinalText(props.net) : recordFinality(record) ? "Final." : "Not final yet."}`}` : "pending"}</summary>
       <dl className="tx-facts">
         {recordCredit(record)
           ? <div><dt>Block id</dt><dd><code>{safeText(record.id)}</code></dd></div>
@@ -267,7 +281,8 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
         {record.memo && <div><dt>Memo</dt><dd>{safeText(record.memo)}</dd></div>}
         {!props.hideBalances && words.get(record.id) && record.details.kind !== "transfer" && <div><dt>What it did</dt><dd>{safeText(words.get(record.id)!.headline)}</dd></div>}
         {!props.hideBalances && words.get(record.id) && record.details.kind !== "transfer" && words.get(record.id)!.lines.map((line, index) => <div key={`word-${index}`}><dt>{safeText(line.label)}</dt><dd>{line.mono ? <code>{safeText(line.value)}</code> : safeText(line.value)}</dd></div>)}
-        {record.details.kind === "transfer" && record.details.recipients.map((recipient, index) => <div key={index}><dt><code>{safeText(recipient.address)}</code></dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, recipient.amount)}</dd></div>)}
+        {record.details.kind === "transfer" && record.details.recipients.map((recipient, index) => <div key={index}><dt><code>{safeText(recipient.address)}</code></dt><dd>{props.hideBalances ? hidden : transferredAmount(props.net, record, BigInt(recipient.amount))}</dd></div>)}
+        {record.details.kind === "transfer" && recordAsset(record) && <div><dt>Asset</dt><dd><code>{safeText(recordAsset(record)!.id)}</code></dd></div>}
         {record.details.kind === "vote" && <div><dt>Vote</dt><dd>{record.details.entries.length ? `${record.details.entries.length} validators` : "Withdrawn"}</dd></div>}
       </dl>
     </details>)}

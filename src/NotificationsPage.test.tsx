@@ -190,11 +190,13 @@ test("closing a row's settings gives focus back to the row's button, unless focu
 });
 
 test("the list shows each alert's words, and its hidden words in privacy mode", () => {
-  const alert: ShownAlert = { key: "t:w1", walletId: "w1", text: { title: "Received", body: `100 ROOT from ${TRACKED} to Main ${MAIN}` }, hidden: { title: "Received", body: "Main. Open IceRoot for the details." } };
+  const alert: ShownAlert = { key: "t:w1", walletId: "w1", text: { title: "Received", body: `100 ROOT from ${TRACKED} to Main ${MAIN}` }, hidden: { title: "Received", body: "Main. Open IceRoot for the details." }, network: "Devnet" };
   page({ alerts: [alert] });
   const list = within(screen.getByRole("list", { name: "Alerts while this profile is open" }));
   expect(list.getByText("Received")).toBeTruthy();
   expect(list.getByText(alert.text.body)).toBeTruthy();
+  // Each alert names the network it was raised on, so alerts kept across a network switch are told apart.
+  expect(list.getByText("Devnet")).toBeTruthy();
   cleanup();
   page({ alerts: [alert], privacy: true });
   const hidden = within(screen.getByRole("list", { name: "Alerts while this profile is open" }));
@@ -211,7 +213,7 @@ test("a read error shows as one alert line with its text alone", () => {
 });
 
 test("addresses and alert text wrap and are never cut short", () => {
-  const alert: ShownAlert = { key: "t:w1", walletId: "w1", text: { title: "Received", body: `100 ROOT from ${TRACKED} to Main ${MAIN}` }, hidden: { title: "Received", body: "Main. Open IceRoot for the details." } };
+  const alert: ShownAlert = { key: "t:w1", walletId: "w1", text: { title: "Received", body: `100 ROOT from ${TRACKED} to Main ${MAIN}` }, hidden: { title: "Received", body: "Main. Open IceRoot for the details." }, network: "Devnet" };
   page({ alerts: [alert] });
   const sheet = loadSheet("notifications.css");
   const summary = within(row("Main")).getByText("Incoming · 1 to 500 ROOT");

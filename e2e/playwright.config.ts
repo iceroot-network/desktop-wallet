@@ -21,7 +21,8 @@ export default defineConfig({
     viewport: { width: 1440, height: 1000 },
     reducedMotion: "reduce",
     trace: "retain-on-failure",
-    launchOptions: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE } : {},
+    // Scrollbars stay drawn (the headless default hides them): the layout run checks and photographs the sidebar's own.
+    launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"], ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE } : {}) },
   },
   webServer: {
     command: `npx vite preview --host 127.0.0.1 --port ${port} --strictPort`,

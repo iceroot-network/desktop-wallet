@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import { BurnAsset, CreateAsset, ExitAsset } from "./AssetTools";
+import { BurnAsset, CreateAsset, ExitAsset, MyAssets } from "./AssetTools";
 import { AccountKeysPage } from "./AccountKeysPage";
 import { LocksPage } from "./LocksPage";
 import { ShareDeclareFlow, ValidatorUpdateFlow } from "./ValidatorKeyFlows";
@@ -49,7 +49,8 @@ test("burning an asset is reviewed with its fee and the ROOT balance after, then
   expect(review.getByText("ROOT balance after").nextElementSibling?.textContent).toBe("4.999999999999999 ROOT");
   expect(command).toHaveBeenCalledWith("id_draft_burn_asset", { link: 3, key: 2, asset: GOLD.id, amount: "50", memo: null });
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
-  expect(await screen.findByText(/ROOT left the account|0.5 GOLD sent|ROOT fee paid/)).toBeTruthy();
+  // The receipt says a burn was a burn, not a transfer.
+  expect(await screen.findByText("0.5 GOLD burned. Network fee: 0.000000000000001 ROOT.")).toBeTruthy();
 });
 
 test("a burn of more than the account holds is refused on the details, before any draft or signature", async () => {
@@ -94,6 +95,8 @@ test("an exit needs its destination before it can be reviewed, and writes it as 
   await screen.findByRole("button", { name: "Sign and send" });
   expect(command).toHaveBeenCalledWith("id_draft_asset_exit", { link: 3, key: 2, asset: GOLD.id, amount: "100", memo: "elsewhere:addr" });
   expect(within(screen.getByLabelText("What you sign")).getByText("Destination (the memo)")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  expect(await screen.findByText("1 GOLD taken out of this network. Network fee: 0.000000000000001 ROOT.")).toBeTruthy();
 });
 
 test("making an asset asks for a name, a symbol and a supply, and names the document problem", async () => {
@@ -151,6 +154,34 @@ test("a time lock that is not open yet is refused before it is reviewed, and one
   expect((await screen.findByRole("button", { name: "Review transaction" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
+test("locks beyond the first 300 are reached with Show more, and the screen says how many are shown of how many", async () => {
+  const hex = (index: number) => index.toString(16).padStart(4, "0").repeat(16);
+  const rows = Array.from({ length: 305 }, (_, index) => wireLock({ lock_id: hex(index), kind: "time-lock", role: "recipient", claimable_now: true }));
+  const asked: number[] = [];
+  const made = account({});
+  const reader = lockReader([]);
+  const base = reader.post;
+  reader.post = async (target: string, route: string, body: Record<string, unknown>) => {
+    if (route !== "/account/locks") return base(target, route, body);
+    if (body["role"] !== "recipient") return { locks: [], total_count: 0 };
+    const offset = body["offset"] as number, limit = body["limit"] as number;
+    asked.push(offset);
+    const page = rows.slice(offset, offset + limit);
+    return { locks: page, total_count: rows.length, ...(offset + limit < rows.length ? { next_offset: offset + limit } : {}) };
+  };
+  vi.spyOn(made.props.operations, "read").mockImplementation((async (query: (reader: never) => Promise<unknown>) => query(reader as never)) as never);
+  render(<LocksPage {...made.props} />);
+  expect(await screen.findByText("Showing 300 of 305.")).toBeTruthy();
+  expect(asked).toEqual([0, 100, 200]);
+  expect(screen.queryByLabelText(`Claim 5 GOLD from lock ${hex(304).slice(0, 8)}`)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Show more locks" }));
+  expect(await screen.findByLabelText(`Claim 5 GOLD from lock ${hex(304).slice(0, 8)}`)).toBeTruthy();
+  expect(asked).toEqual([0, 100, 200, 300]);
+  // All of them are on screen: no note, no button.
+  expect(screen.queryByText(/Showing \d+ of/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Show more locks" })).toBeNull();
+});
+
 test("a hash lock is taken back only once its expiry is final", async () => {
   lockPage([wireLock({ kind: "htlc", role: "sender" })], { expiry_height: 90, expiry_final: false });
   fireEvent.click(await screen.findByRole("button", { name: `Take back hash lock ${LOCK.slice(0, 8)}` }));
@@ -196,4 +227,12 @@ test("a validator key change and the reward share are desktop pages with their o
   render(<ValidatorUpdateFlow {...none.props} />);
   expect(screen.getByText("No other wallet is unlocked. Unlock it under Account keys first.")).toBeTruthy();
   expect((screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("the list of assets a wallet made says it is a history, and that an authority handed to it is opened by id", () => {
+  const { props } = account({});
+  render(<MyAssets {...props} onOpen={() => undefined} />);
+  expect(screen.getByRole("heading", { name: "Made by this wallet" })).toBeTruthy();
+  expect(screen.getByText(/history of what this wallet made, including assets whose authority it has since handed on/)).toBeTruthy();
+  expect(screen.getByText(/An asset whose authority was handed or offered to this wallet is not listed: open it by its id above/)).toBeTruthy();
 });

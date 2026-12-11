@@ -7,6 +7,8 @@ import { ask, slotTime } from './chainReads';
 import type { AssetRelease } from './chainReads';
 import { exactAmount } from './shared/wallet-ops/pqOperations';
 import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
+import { formatCalendarDate, readCalendarMode, type CalendarMode } from './calendar';
+import { paidBlockHeights, readPayoutSources, type PayoutSource } from './blockPayout';
 
 type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -40,7 +42,7 @@ const LABELS: Readonly<Record<string, string>> = {
   HTLC_CLAIM: 'Hash lock claimed', HTLC_REFUND: 'Hash lock refunded', SWAP: 'Swap', SECOND_KEY_REGISTER: 'Second key registered',
   KEY_ROTATE: 'Key replaced', MULTISIG_REGISTER: 'Multisig registered', VALIDATOR_REGISTER: 'Validator registered', VALIDATOR_RESIGN: 'Validator resigned',
   VALIDATOR_UPDATE: 'Validator key changed', SHARE_DECLARE: 'Reward share declared', EVIDENCE: 'Finality evidence',
-  BLOCK_REWARD: 'Block reward', BLOCK_DONATION: 'Block donation',
+  BLOCK_REWARD: 'Block reward', BLOCK_FEE_SHARE: 'Fee share', BLOCK_PAYOUT: 'Block payout', BLOCK_DONATION: 'Block donation',
 };
 
 /** The words for an operation's name; an unknown name is written out in plain letters. */
@@ -78,19 +80,25 @@ function operationsOf(transaction: Json, ticker: string): Op[] {
   });
 }
 
-/** The slot of a time lock as a UTC date and time, when the network's clock is known; otherwise the slot number. */
-export function unlockText(slot: unknown, release: Pick<AssetRelease, 'epochUnix' | 'blockTime'> | undefined): string {
+/**
+ * The slot of a time lock as a UTC date and time in the display calendar the holder chose (ISO, or IFC as Settings
+ * offers it), when the network's clock is known; otherwise the slot number. The time is always UTC, and says so.
+ */
+export function unlockText(slot: unknown, release: Pick<AssetRelease, 'epochUnix' | 'blockTime'> | undefined, calendar: CalendarMode = readCalendarMode()): string {
   if (typeof slot !== 'number' || !Number.isSafeInteger(slot)) return '?';
   if (!release) return `slot ${slot}`;
-  return `${new Date(slotTime(slot, release) * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  const opens = new Date(slotTime(slot, release) * 1000);
+  return `${formatCalendarDate(opens, calendar)} ${opens.toISOString().slice(11, 16)} UTC`;
 }
 
 /**
  * The credits a block paid the viewer, from a block-level record (`metadata.kind` `block`): the producer's payout (its share of
  * the block reward and the block's fees, `REWARD`) and the donations (`DONATION`). The record has no sender, no type and no fee;
- * its id is the block's. Returns null when the record is not one of those or pays the viewer nothing.
+ * its id is the block's. Returns null when the record is not one of those or pays the viewer nothing (a block of reward 0 and no
+ * fees credits every account 0: it is not a line of the history). A payout is a fee share when the block's reward is 0 and a block
+ * reward when it is above 0 (`payouts`, by block height, from the block's header: blockPayout.ts); with no header it is a block payout.
  */
-function describeBlockCredit(found: Json, transaction: Json, viewer: string, ticker: string): ActivityRow | null {
+function describeBlockCredit(found: Json, transaction: Json, viewer: string, ticker: string, payouts: ReadonlyMap<number, PayoutSource>): ActivityRow | null {
   const block = asRecord(found['block_identifier']);
   const id = asText(asRecord(transaction['transaction_identifier'])['hash']);
   if (!/^[0-9a-f]{64}$/.test(id) || typeof block['index'] !== 'number') return null;
@@ -101,9 +109,11 @@ function describeBlockCredit(found: Json, transaction: Json, viewer: string, tic
   if (!first) return null;
   const currency = first.currency ?? { id: ROOT_ASSET, symbol: ticker, decimals: 18 };
   const total = (entries: readonly Op[]) => entries.reduce((all, op) => all + (op.amount ?? 0n), 0n);
-  const type = reward.length > 0 ? 'BLOCK_REWARD' : 'BLOCK_DONATION';
+  const source = payouts.get(block['index']) ?? 'unknown';
+  const type = reward.length === 0 ? 'BLOCK_DONATION' : source === 'fee_share' ? 'BLOCK_FEE_SHARE' : source === 'block_reward' ? 'BLOCK_REWARD' : 'BLOCK_PAYOUT';
   const lines: ActivityLine[] = [{ label: 'Block', value: String(block['index']) }];
-  lines.push({ label: 'Paid by', value: reward.length > 0 ? 'the network, at the end of the block: your share of the block reward and the fees of its transactions' : 'the network, at the end of the block' });
+  const paidFor = source === 'fee_share' ? 'your share of the fees of its transactions' : source === 'block_reward' ? 'your share of the block reward' : 'your share of the block reward and the fees of its transactions';
+  lines.push({ label: 'Paid by', value: reward.length > 0 ? `the network, at the end of the block: ${paidFor}` : 'the network, at the end of the block' });
   if (reward.length > 0 && donation.length > 0) lines.push({ label: 'Donation', value: show(total(donation), currency) });
   const finalized = typeof found['finalized'] === 'boolean' ? found['finalized'] : null;
   const timestamp = typeof found['timestamp'] === 'number' ? found['timestamp'] : undefined;
@@ -117,13 +127,13 @@ function describeBlockCredit(found: Json, transaction: Json, viewer: string, tic
  * Reads one transaction of the indexer's answer for the viewer at `viewer`. Returns null for an entry that is not one.
  * `ticker` is what the network's own coin is written as: the native asset (by its id) is shown with it, whatever symbol the indexer states.
  */
-export function describeTransaction(item: unknown, viewer: string, release?: Pick<AssetRelease, 'epochUnix' | 'blockTime'>, ticker: string = 'ROOT'): ActivityRow | null {
+export function describeTransaction(item: unknown, viewer: string, release?: Pick<AssetRelease, 'epochUnix' | 'blockTime'>, ticker: string = 'ROOT', payouts: ReadonlyMap<number, PayoutSource> = new Map()): ActivityRow | null {
   const found = asRecord(item);
   const block = asRecord(found['block_identifier']);
   const transaction = asRecord(found['transaction']);
   const id = asText(asRecord(transaction['transaction_identifier'])['hash']);
   const meta = asRecord(transaction['metadata']);
-  if (meta['kind'] === 'block') return describeBlockCredit(found, transaction, viewer, ticker);
+  if (meta['kind'] === 'block') return describeBlockCredit(found, transaction, viewer, ticker, payouts);
   const type = asText(meta['type_name']);
   if (!/^[0-9a-f]{64}$/.test(id) || type === '' || typeof block['index'] !== 'number') return null;
   const sender = asText(meta['sender']);
@@ -313,7 +323,9 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
 /** A page of the account's history, newest first, with every kind of transaction in words. */
 export async function readActivity(reader: HeartwoodReader, address: string, offset: number, limit: number, release?: Pick<AssetRelease, 'epochUnix' | 'blockTime'>, ticker: string = 'ROOT'): Promise<ActivityPage> {
   const answer = await ask(reader, 'indexer', '/search/transactions', { address, offset, limit });
-  const rows = asList(answer['transactions']).flatMap(item => { const row = describeTransaction(item, address, release, ticker); return row ? [row] : []; });
+  const items = asList(answer['transactions']);
+  const payouts = await readPayoutSources(body => ask(reader, 'indexer', '/search/blocks', body), address, paidBlockHeights(items, address));
+  const rows = items.flatMap(item => { const row = describeTransaction(item, address, release, ticker, payouts); return row ? [row] : []; });
   const total = typeof answer['total_count'] === 'number' ? answer['total_count'] : rows.length;
   const next = typeof answer['next_offset'] === 'number' ? answer['next_offset'] : null;
   return { rows, total, nextOffset: next };
