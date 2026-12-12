@@ -17,11 +17,18 @@ img{border:1px solid #223144;border-radius:12px;max-width:100%;max-height:calc(1
 <body>
 <header><strong>Ice<span>Root</span> Wallet</strong><small>Offline design review · Sample data</small><i></i>
 <select id="screen" aria-label="Page"></select>
-<select id="size" aria-label="Window size"><option value="1440x900">1440 × 900</option><option value="1280x800">1280 × 800</option></select></header>
+<select id="size" aria-label="Window size"><option value="1440x900">1440 × 900</option><option value="1280x800">1280 × 800</option><option value="1920x1080">1920 × 1080</option></select></header>
 <figure><img id="shot" alt=""></figure>
 <footer><button id="prev">← Previous</button><span id="count" aria-live="polite"></span><button id="next">Next →</button></footer>
 <script>
-const pages = {vote:"Voting", "vote-edit":"Edit vote", validators:"Validator directory",overview:"Overview",activity:"Activity",assets:"Assets",wallets:"Wallets",send:"Send",receive:"Receive",names:"Names",contacts:"Contacts",notifications:"Notifications",settings:"Settings",avatars:"Avatars",appearance:"Backgrounds",daybreak:"Daybreak · Overview","daybreak-vote":"Daybreak · Voting"};
+const pages = {
+  "wallet-detail":"Wallet · Activity", "wallet-voting":"Wallet · Voting", "allocation":"Vote allocation",
+  "vote-min":"Voting · Minimum", "contact-list":"Contacts · List", contacts:"Contacts · Grid",
+  keys:"Account keys", settings:"Settings", "local-data":"Settings · Local data", appearance:"Backgrounds", avatars:"Avatars",
+  vote:"Voting", "vote-edit":"Edit vote", validators:"Validator directory", overview:"Overview",
+  activity:"Activity", assets:"Assets", wallets:"Wallets", send:"Send", receive:"Receive", names:"Names",
+  notifications:"Notifications", daybreak:"Daybreak · Overview", "daybreak-vote":"Daybreak · Voting"
+};
 const $=id=>document.getElementById(id), picker=$('screen'), image=$('shot');
 for(const [id,title] of Object.entries(pages))picker.add(new Option(title,id));
 if(Object.keys(pages).includes(location.hash.slice(1)))picker.value=location.hash.slice(1);

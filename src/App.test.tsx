@@ -1067,15 +1067,18 @@ test("the overview's Validators and your vote opens Validators", async () => {
 });
 
 
-test("Settings explains the connection states in its Security panel", async () => {
+test("Settings explains the connection states in its Network panel", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   await unlockFromChooser("Test profile");
   fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
-  const security = within(await screen.findByRole("region", { name: "Security" }));
-  expect(security.getByText("Connection states")).toBeTruthy();
-  expect(security.getByText("What each connection status in the top bar means.")).toBeTruthy();
-  for (const label of ["Live", "Offline"]) expect(security.getByText(label)).toBeTruthy();
+  const network = within(await screen.findByRole("region", { name: "Network" }));
+  const guide = network.getByText("Connection states").closest("details")!;
+  expect(guide.open).toBe(false);
+  fireEvent.click(guide.querySelector("summary")!);
+  expect(guide.open).toBe(true);
+  expect(network.getByText("What each connection status in the top bar means.")).toBeTruthy();
+  for (const label of ["Live", "Offline"]) expect(network.getByText(label)).toBeTruthy();
 });
 
 const LOCK_KEY = "iceroot.wallet.preview.lock-minutes";

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
 import { Amount } from "./amount";
 import { walletCopy as copy } from "./shared/wallet-ops/copy";
@@ -6,7 +6,7 @@ import { useVoteForm, withdrawVote } from "./shared/wallet-ops/forms";
 import type { VoteRules, VoteEntry } from "./shared/wallet-ops/pqOperations";
 import { useOperationRead } from "./useOperationRead";
 import { WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
-import { WalletSelect, type WalletPageProps } from "./WalletPages";
+import { VoteEntries, WalletSelect, type WalletPageProps } from "./WalletPages";
 import { ValidatorTable } from "./ValidatorTable";
 import { formatAmount, safeText } from "./walletData";
 import "./wallet-operations.css";
@@ -38,21 +38,12 @@ export function VotePage(props: VotePageProps) {
   return <VoteFlow key={revision} {...props} options={value} allowed={allowed} editing={action === "vote"} onAction={setAction} onExit={close} />;
 }
 
-function VoteEntries({ entries, validators }: { entries: readonly VoteEntry[]; validators: Options["validators"] }) {
-  const addresses = new Map(validators.map(row => [row.name, row.address]));
-  return entries.length ? <ul className="vote-current">{entries.map(({ validator, basisPoints }) => {
-    const address = addresses.get(validator);
-    return <li key={validator}><strong>{safeText(validator)}</strong><span>{basisPoints / 100}%</span>
-      {address && <code>{safeText(address)}</code>}</li>;
-  })}</ul> : <p>This wallet does not vote.</p>;
-}
-
 /** Why Review is not available yet, in words that name the number still missing, or null when the choice is acceptable. */
 export function voteGuidance(selected: number, rules: VoteRules, problem: string | null): string | null {
-  if (problem === null && selected > 0) return null;
   if (selected < rules.minEntries) {
     const missing = rules.minEntries - selected;
-    return `Review opens once you choose at least ${rules.minEntries} validators: ${missing} more needed.`;
+    const noun = rules.minEntries === 1 ? "validator" : "validators";
+    return `Select ${missing} more.\nMinimum ${rules.minEntries} ${noun} needed.`;
   }
   if (selected > rules.maxEntries) return `Review needs at most ${rules.maxEntries} validators: remove ${selected - rules.maxEntries}.`;
   return problem;
@@ -76,6 +67,7 @@ function VoteFlow(props: VotePageProps & {
   const current = identity.vote.filter(entry => eligible.has(entry.validator));
   const names = editing ? vote.names : current.map(entry => entry.validator);
   const ready = editing && vote.problem === null && vote.names.length > 0;
+  const guidanceId = useId();
   const guidance = editing ? voteGuidance(names.length, rules, vote.problem) : null;
   function change(next: string[]) {
     onAction("vote");
@@ -87,7 +79,12 @@ function VoteFlow(props: VotePageProps & {
   const actions = editing ? <>
     <button type="button" onClick={onExit}>{copy.cancel}</button>
     <button type="button" disabled={!vote.names.length} onClick={() => change([])}>Clear choice</button>
-    <button type="submit" className="button button-primary" disabled={!ready}>{copy.reviewTransaction} <ArrowRight size={16} /></button>
+    <div className="vt-review">
+      <span className="vt-review-hint" role="status" id={guidanceId}>{guidance}</span>
+      <button type="submit" className="button button-primary" disabled={!ready} aria-describedby={guidance ? guidanceId : undefined}>
+        {copy.reviewTransaction} <ArrowRight size={16} />
+      </button>
+    </div>
   </> : <>
     {identity.vote.length > 0 && <button type="button" onClick={() => onAction("withdraw")}>{copy.withdraw}</button>}
     <button type="button" className="button button-primary" onClick={() => change([])}>{copy.voteTitle} <ArrowRight size={16} /></button>
@@ -111,7 +108,7 @@ function VoteFlow(props: VotePageProps & {
     {!validators.length && <p>{copy.noValidators}</p>}
     <ValidatorTable directory={wallet?.data.validators ?? []} candidates={validators}
       net={wallet?.net} current={identity.vote} hideBalances={wallet?.hideBalances}
-      choice={{ names, maximum: rules.maxEntries, guidance, change: allowed ? change : undefined }}
+      choice={{ names, maximum: rules.maxEntries, change: allowed ? change : undefined }}
       actions={allowed && actions} />
     <div className="vt-context">
       <p>From <strong>{safeText(props.walletName)}</strong> · Choose {rules.minEntries}–{rules.maxEntries} validators. {copy.voteHelp}</p>

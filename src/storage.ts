@@ -14,6 +14,8 @@
 // Each keeps the same kind of references and the pinned identity, and a key only in the SDK's
 // keystore format once it adopts it (keystore.md).
 
+import { validBackgroundId } from "./scenery";
+export { validBackgroundId };
 import type { NetworkSetting } from "./network";
 import { validNodeBase } from "./networks";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -155,10 +157,6 @@ function validId(value: unknown): value is string {
 
 export function validAvatarId(value: unknown): value is string {
   return typeof value === "string" && /^avatar-(0[1-9]|1[0-9]|2[0-4])$/.test(value);
-}
-
-export function validBackgroundId(value: unknown): value is string {
-  return typeof value === "string" && ["roots", "alpine", "daybreak", "glacier", "contours", "stars", "crystal", "plain", "aurora", "icefall", "frost", "tides", "orbit", "halo"].includes(value);
 }
 
 function validText(value: unknown, maxChars: number, allowEmpty = false, multiline = false): value is string {

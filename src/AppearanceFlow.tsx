@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, ArrowRight, Check } from "lucide-react";
+import { resolveBackground } from "./scenery";
 import { Flow } from "./Flow";
 import { Avatar, AvatarPicker, avatarName } from "./Avatar";
 import { BackgroundMotionToggle, BackgroundPicker, backgroundName } from "./Background";
@@ -11,7 +12,7 @@ export function AppearanceFlow({ name, avatarId, backgroundId, backgroundMotion 
 }) {
   const [step, setStep] = useState(0);
   const [avatar, setAvatar] = useState(avatarId ?? null);
-  const [background, setBackground] = useState(backgroundId ?? "roots");
+  const [background, setBackground] = useState<string>(() => resolveBackground(backgroundId).id);
   const [motion, setMotion] = useState(backgroundMotion);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

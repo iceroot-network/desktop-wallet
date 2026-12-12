@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef } from "react";
-import { ArrowDownLeft, ArrowUpRight, Check, FileKey, ScanEye, Tag, Trash2 } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Check, FileKey, ScanEye, Tag, Trash2, Wallet2 } from "lucide-react";
 import { indexOf, phraseGroups } from "./accounts";
 import { DescribedButton } from "./DescribedButton";
 import type { WalletReference } from "./storage";
@@ -192,7 +192,7 @@ export function SettingsWallets({ wallets, ...props }: SettingsWalletsProps) {
   if (!wallets.length) return null;
   const actions: LineActions = { ...props, headings, onChoose: id => { chosen.current = id; onChoose(id); } };
   return <section className="panel settings-panel settings-wallets" aria-labelledby={headingId}>
-    <div className="panel-head"><h2 id={headingId} ref={sectionHeading} tabIndex={-1}>Wallets</h2></div>
+    <div className="panel-head"><h2 id={headingId} ref={sectionHeading} tabIndex={-1}><Wallet2 aria-hidden="true" size={19} /> Wallets</h2></div>
     <p className="settings-copy">Send, Burn, Names and Voting sign from the wallet in use when it comes from a recovery phrase. A tracked address is view-only and can still show Receive, balances, activity and read-only network data.</p>
     <ul role="list" className="settings-wallets-list">
       {settingsLines(wallets).map(line => <li key={line.wallet.id}>

@@ -1,0 +1,160 @@
+/* Keep standard controls aligned, but let the connection guide grow on its own. */
+.app-shell .settings-grid {
+  --settings-pad: clamp(20px, 1.75vw, 24px);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+}
+.settings-grid:has(.settings-states[open]) .settings-security { align-self: start; }
+.settings-grid .settings-profile, .settings-grid .settings-security,
+.settings-grid .settings-display, .settings-grid .settings-network { justify-content: space-between; }
+.settings-grid .settings-panel {
+  padding: var(--settings-pad);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.settings-grid .settings-panel .panel-head { flex-wrap: wrap; gap: 10px; padding: 0; }
+.settings-grid .panel-head h2 { display: flex; align-items: center; gap: 10px; line-height: 1.3; }
+.settings-grid .panel-head h2 svg { color: var(--accent); }
+.settings-grid .panel-head .text-link { gap: 7px; font-weight: 600; }
+.settings-grid .settings-panel .settings-copy,
+.settings-grid .setting-label small,
+.settings-grid .profile-appearance-row small,
+.settings-grid .background-motion-control small,
+.settings-grid .settings-version span {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.settings-grid .setting-row strong,
+.settings-grid .setting-label strong,
+.settings-grid .profile-appearance-row strong,
+.settings-grid .background-motion-control > div > span,
+.settings-grid .settings-version strong,
+.settings-grid .settings-data-groups h3 {
+  margin: 0;
+  font: 600 14px/1.4 var(--ir-font-sans);
+}
+.settings-grid .profile-edit { padding: 0; gap: 10px; }
+.settings-grid .profile-edit .field { gap: 7px; }
+.settings-grid .profile-edit .field > span { font-size: 14px; }
+.settings-grid .profile-edit input { height: 38px; font-size: 14px; }
+.settings-grid .data-actions { margin: 0; gap: 10px; }
+.settings-grid .settings-panel:not(.settings-wallets) .button {
+  min-height: 38px;
+  padding: 8px 13px;
+  font-size: 13px;
+  line-height: 1.35;
+  white-space: normal;
+  border-radius: var(--ir-radius-control);
+}
+.settings-grid .button svg { flex: none; }
+.settings-grid .profile-appearance-row {
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding: 20px 0 0;
+}
+.settings-grid .profile-appearance-row > .profile-avatar { width: 52px; height: 52px; border-radius: 50%; }
+.settings-grid .profile-appearance-row small { margin-top: 3px; }
+.settings-grid .setting-row,
+.settings-grid .background-motion-control {
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  min-height: 0;
+  border: 0;
+}
+.settings-grid .setting-label { gap: 3px; }
+.settings-grid .settings-display,
+.settings-grid .settings-network { gap: 0; }
+.settings-grid .settings-display .panel-head,
+.settings-grid .settings-network .panel-head { margin-bottom: 6px; }
+.settings-grid .settings-display .setting-row,
+.settings-grid .settings-display .background-motion-control { padding-block: 10px; }
+.settings-grid .settings-display .setting-row + *,
+.settings-grid .settings-network .setting-row + * { border-top: 1px solid var(--line); }
+.settings-grid .settings-display > :last-child { padding-bottom: 0; }
+.settings-grid .segmented { flex: none; width: 166px; padding: 3px; gap: 3px; }
+.settings-grid .segmented button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 5px 6px;
+  line-height: 18px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.settings-grid .segmented button.selected { color: var(--accent); background: var(--nav-active); }
+.settings-grid .setting-row select { min-width: 120px; padding: 8px 10px; font-size: 14px; }
+.settings-grid .settings-security .settings-copy { margin-top: -6px; }
+.settings-grid .settings-network .setting-row { padding: 14px 0; }
+.settings-grid .settings-badge {
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.settings-grid .settings-network code { font: 500 12px/1.5 var(--mono); overflow-wrap: anywhere; text-align: right; }
+.settings-states summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 14px;
+  list-style: none;
+  cursor: pointer;
+}
+.settings-states summary::-webkit-details-marker { display: none; }
+.settings-states summary > svg { flex: none; color: var(--muted); }
+.settings-states summary:hover strong, .settings-states summary:hover > svg { color: var(--accent); }
+.settings-states[open] summary > svg { transform: rotate(180deg); }
+.settings-states .connection-guide {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 206px), 1fr));
+  gap: 15px;
+  padding: 16px 0 0;
+}
+.settings-states .connection-guide li { align-items: start; min-height: 0; padding: 0; border: none; gap: 10px; }
+.settings-states .connection-mark { width: 30px; height: 30px; }
+.settings-states .connection-guide strong { font-weight: 600; }
+.settings-grid .settings-local,
+.settings-grid .settings-about { grid-column: 1 / -1; }
+.settings-grid .settings-data-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--settings-pad); }
+.settings-data-groups > div { display: flex; flex-direction: column; gap: 6px; }
+.settings-grid .settings-data-groups .data-actions { margin-top: auto; padding-top: 10px; }
+.settings-grid .settings-delete { border-left: 1px solid var(--line); padding-left: var(--settings-pad); }
+.settings-grid .settings-delete .danger-text {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red), transparent 65%);
+  background: transparent;
+}
+.settings-grid .settings-delete .danger-text:hover:not(:disabled) { color: var(--red); border-color: var(--red); background: var(--red-soft); }
+.settings-grid .settings-about { flex-flow: row wrap; align-items: center; gap: 15px 24px; }
+.settings-grid .settings-version { color: var(--text); display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 12px; }
+.settings-grid .settings-about .data-actions { margin-left: auto; }
+.settings-grid .settings-about .settings-copy { flex-basis: 100%; }
+.settings-grid .settings-wallets-list { padding: 0; }
+.settings-grid .settings-wallets .settings-wallets-actions .button { font-size: 13px; }
+.settings-grid .settings-wallets .settings-copy { max-width: 100ch; }
+@media (max-width: 1100px) {
+  .app-shell .settings-grid,
+  .settings-grid .settings-data-groups { grid-template-columns: minmax(0, 1fr); }
+  .settings-grid .settings-delete { border: 0; border-top: 1px solid var(--line); padding: var(--settings-pad) 0 0; }
+}
+@media (max-width: 750px) {
+  .app-shell .settings-grid { --settings-pad: 16px; }
+  .settings-grid .settings-about .data-actions { margin-left: 0; }
+}
+@media (max-width: 450px) {
+  .settings-grid .settings-panel .profile-appearance-row { flex-wrap: wrap; }
+  .settings-grid .profile-appearance-row .button { flex-basis: 100%; }
+  .settings-grid .setting-row { flex-wrap: wrap; }
+  .settings-grid .segmented { width: 142px; }
+  .settings-grid .settings-panel .data-actions > .button { flex: 1 1 100%; }
+}

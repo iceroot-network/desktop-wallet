@@ -56,26 +56,35 @@ test("the picker finds validators by name or address, counts the choice and says
   render(<VotePage {...props} canSign />);
   fireEvent.click(await screen.findByRole("button", { name: "Vote for validators" }));
   expect(screen.getByText("0 selected of 2")).toBeTruthy();
-  expect(screen.getByText("Review opens once you choose at least 2 validators: 2 more needed.")).toBeTruthy();
+  const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+  const guidance = screen.getByText("Select 2 more. Minimum 2 validators needed.");
+  expect(guidance.getAttribute("role")).toBe("status");
+  expect(review.previousElementSibling).toBe(guidance);
+  expect(review.getAttribute("aria-describedby")).toBe(guidance.id);
+  expect(review.disabled).toBe(true);
   fireEvent.change(screen.getByLabelText("Find a validator"), { target: { value: "BAL" } });
   expect(screen.queryByRole("checkbox", { name: /^alder/ })).toBeNull();
   fireEvent.click(screen.getByRole("checkbox", { name: /^balsam/ }));
   expect(screen.getByText("1 selected of 2 · 1 shown")).toBeTruthy();
-  expect(screen.getByText("Review opens once you choose at least 2 validators: 1 more needed.")).toBeTruthy();
+  expect(screen.getByText("Select 1 more. Minimum 2 validators needed.")).toBe(guidance);
   // The choice survives the filter, and the address finds a validator too.
   fireEvent.change(screen.getByLabelText("Find a validator"), { target: { value: "address of alder" } });
   fireEvent.click(screen.getByRole("checkbox", { name: /^alder/ }));
-  expect(screen.queryByText(/Review opens once/)).toBeNull();
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" }).disabled).toBe(false);
+  expect(guidance.textContent).toBe("");
+  expect(review.hasAttribute("aria-describedby")).toBe(false);
+  expect(review.disabled).toBe(false);
   fireEvent.change(screen.getByLabelText("Find a validator"), { target: { value: "zzz" } });
   expect(screen.getByText(/No validator matches/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Clear choice" }));
   expect(screen.getByText(/^0 selected of 2/)).toBeTruthy();
+  expect(screen.getByText("Select 2 more. Minimum 2 validators needed.")).toBe(guidance);
+  expect(review.disabled).toBe(true);
 });
 
 test("voteGuidance names the number missing or in excess", () => {
   const rules = { minEntries: 20, maxEntries: 25, maxBasisPointsPerValidator: 500 };
-  expect(voteGuidance(3, rules, "x")).toBe("Review opens once you choose at least 20 validators: 17 more needed.");
+  expect(voteGuidance(18, rules, "x")).toBe("Select 2 more.\nMinimum 20 validators needed.");
+  expect(voteGuidance(0, { ...rules, minEntries: 1 }, "x")).toBe("Select 1 more.\nMinimum 1 validator needed.");
   expect(voteGuidance(27, rules, "x")).toBe("Review needs at most 25 validators: remove 2.");
   expect(voteGuidance(20, rules, null)).toBeNull();
   expect(voteGuidance(20, rules, "Each validator can receive at most 5% of your vote. Choose more validators.")).toBe("Each validator can receive at most 5% of your vote. Choose more validators.");

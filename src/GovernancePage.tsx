@@ -20,7 +20,8 @@ export function WalletGovernance(props: WalletPageProps & { selected: WalletRefe
       actions={selected?.kind === "phrase" && view && !view.info.validatorName && onVote &&
         <button type="button" className="button button-primary" onClick={onVote}>Go to voting <ArrowRight size={16} /></button>} />
     <section className="panel vt-current">
-      <div className="panel-head"><h2>This wallet's vote</h2><WalletSelect {...props} /></div>
+      <div className="panel-head"><h2>This wallet's vote</h2>
+        {view && <span className="wt-badge">{view.info.vote.length} {view.info.vote.length === 1 ? "validator" : "validators"}</span>}<WalletSelect {...props} /></div>
       <div className="panel-body">
         {selected ? <CurrentVote view={view} validators={data.validators} /> : <p>No wallet yet, so there is no vote to show. Create or import a wallet to vote.</p>}
       </div>

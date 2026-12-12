@@ -38,6 +38,19 @@ async function activity() {
   return { props, view, amounts, small: formatAmount(net, 2n * coin), large: formatAmount(net, 7n * coin) };
 }
 
+test("the embedded activity toolbar filters pending entries without repeating the wallet balance", async () => {
+  const { props, view, amounts, small, large } = await activity();
+  view.rerender(<WalletActivity {...props} embedded />);
+  expect(screen.queryByText("Available balance")).toBeNull();
+  expect(screen.getByRole("button", { name: "All activity 2" })).toBeTruthy();
+  click("1 pending");
+  expect(amounts()).toEqual([large]);
+  click("1 pending");
+  expect(amounts()).toEqual([small, large]);
+  click("Older");
+  expect(await screen.findByRole("button", { name: "0 pending" })).toBeTruthy();
+});
+
 test("Activity combines direction, memo, address and status filters and pages through the node's history", async () => {
   const { amounts, small, large } = await activity();
   click("Sent");

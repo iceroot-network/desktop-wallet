@@ -255,7 +255,7 @@ export function Onboarding({
   const [step, setStep] = useState(0);
   const [profileName, setProfileName] = useState("");
   const [avatarId, setAvatarId] = useState("avatar-01");
-  const [backgroundId, setBackgroundId] = useState("roots");
+  const [backgroundId, setBackgroundId] = useState("alpine");
   const [backgroundMotion, setBackgroundMotion] = useState(false);
   const [network, setNetwork] = useState<NetworkSetting | null>(null);
   // Whether the network was kept without reading its node: the profile then has no pin yet.

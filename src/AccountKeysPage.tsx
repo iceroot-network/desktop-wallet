@@ -4,10 +4,12 @@
 // wallet's own review and signing. The plugin makes the keys' proofs and the signer; this page never sees a key.
 
 import { useState } from "react";
+import { ChevronRight, KeyRound, KeySquare, RefreshCw, ShieldCheck, ShieldAlert, Users, WalletMinimal, type LucideIcon } from "lucide-react";
+import "./account-keys.css";
 import { keyRotateRequest, multisigRequest, secondKeyRequest } from "./assetOps";
 import { readAccountRecord, type AccountRecord, type AuthState } from "./chainReads";
 import { pqErrorText, pqKeyFor } from "./pqKeys";
-import { Confirm, Facts, Loading, Memo, Note, RequestFlow, Section, useChain, type DataProps } from "./requestKit";
+import { Confirm, Facts, Loading, Memo, Note, RequestFlow, useChain, type DataProps } from "./requestKit";
 import type { WalletReference } from "./storage";
 
 export const stateWords = (record: Pick<AccountRecord, "authentication">): string => {
@@ -67,41 +69,68 @@ function KeysHome({ onView, ...props }: DataProps & { onView: (view: View) => vo
     } catch (reason) { setSigning(pqErrorText(reason, "The keys held do not sign this account. Unlock the wallets that hold them.")); } finally { setBusy(false); }
   }
 
-  return <div className="operation-asset-panels">
-    <Section title="Account keys" aside={<span>{props.walletName}</span>}>
-      {!data && <Loading error={error} />}
-      {data && <>
-        <Facts label="How this account is signed" rows={[
-          { label: "Account", value: wallet.address, mono: true },
-          { label: "Signed by", value: stateWords(data) },
-          ...(data.authentication.keyId ? [{ label: "Key id", value: data.authentication.keyId, mono: true }] : []),
-          ...(data.authentication.secondKeyId ? [{ label: "Second key id", value: data.authentication.secondKeyId, mono: true }] : []),
-          ...data.authentication.members.map(member => ({ label: `Member ${member.member + 1}`, value: member.keyId, mono: true })),
-        ]} />
-        {state !== "none" && state !== undefined && <>
-          <Note>Sending from this account needs the keys named above. If they are not all in this wallet, unlock the other wallets that hold them, then use the keys.</Note>
-          <div className="flow-actions"><button className="button button-secondary" disabled={busy || !anyOpen} onClick={() => void useKeys()}>Sign with the keys held</button></div>
-          {signing && <p role="status">{signing}</p>}
+  return <div className="key-workspace">
+    <div className="key-overview">
+      <section className="panel">
+        <div className="panel-head">
+          <h2><KeyRound size={19} aria-hidden="true" />Signing details</h2>
+          <span className="key-wallet">{props.walletName}</span>
+        </div>
+        {!data && <Loading error={error} />}
+        {data && <>
+          <Facts label="How this account is signed" rows={[
+            { label: "Signed by", value: stateWords(data) },
+            { label: "Account", value: wallet.address, mono: true },
+            ...(data.authentication.keyId ? [{ label: "Key ID", value: data.authentication.keyId, mono: true }] : []),
+            ...(data.authentication.secondKeyId ? [{ label: "Second key ID", value: data.authentication.secondKeyId, mono: true }] : []),
+            ...data.authentication.members.map(member => ({ label: `Member ${member.member + 1}`, value: member.keyId, mono: true })),
+          ]} />
+          {state !== "none" && state !== undefined && <>
+            <div className="key-use">
+              <p id="key-use-help">Unlock the wallets that hold the required keys before signing. The keys stay available until the wallet locks.</p>
+              <button className="button button-secondary" disabled={busy || !anyOpen} aria-describedby="key-use-help"
+                onClick={() => void useKeys()}>Sign with the keys held</button>
+            </div>
+            {signing && <p role="status">{signing}</p>}
+          </>}
         </>}
-      </>}
-    </Section>
-    <Section title="Other wallets of this profile">
-      {others.length === 0 && <p>This is the only wallet that can sign. A second key, a new key or a multisig member is another wallet: add one under Wallets first.</p>}
-      {others.length > 0 && <ul className="operation-assets">{others.map(({ wallet: item, open }) => <li key={item.id}>
-        <div><strong>{item.name}</strong><code>{item.address}</code>{notes[item.id] && <small role="alert">{notes[item.id]}</small>}</div>
-        {open ? <span>Unlocked</span> : <button className="button button-secondary" disabled={busy} aria-label={`Unlock ${item.name}`} onClick={() => void unlock(item)}>Unlock</button>}
-      </li>)}</ul>}
-    </Section>
-    {data && <Section title="Change who signs">
-      <Note>These change who can move the funds of this account. Read what each one means in its review. Keep every key's wallet and recovery words: with too few keys, the funds can never be moved.</Note>
-      <div className="flow-actions">
-        {(state === "none" || state === "key") && <button className="button button-secondary" onClick={() => onView({ kind: "second" })}>Add a second key</button>}
-        {state !== "multisig" && <button className="button button-secondary" onClick={() => onView({ kind: "rotate", target: "account" })}>Replace the account key</button>}
-        {state === "key_and_second" && <button className="button button-secondary" onClick={() => onView({ kind: "rotate", target: "second" })}>Replace the second key</button>}
-        <button className="button button-secondary" onClick={() => onView({ kind: "multisig" })}>{state === "multisig" ? "Register the members again" : "Make this account multisig"}</button>
+      </section>
+      <section className="panel">
+        <div className="panel-head"><h2><WalletMinimal size={19} aria-hidden="true" />Other signing wallets</h2>
+          <span className="key-wallet">{others.length}</span>
+        </div>
+        {others.length === 0 && <p>Only this wallet can sign. To use a second key, replace a key or set up multisig, add another signing wallet under Wallets.</p>}
+        {others.length > 0 && <ul className="operation-assets">{others.map(({ wallet: item, open }) => <li key={item.id}>
+          <div><strong>{item.name}</strong><code>{item.address}</code>{notes[item.id] && <small role="alert">{notes[item.id]}</small>}</div>
+          {open ? <span>Unlocked</span> : <button className="button button-secondary" disabled={busy} aria-label={`Unlock ${item.name}`} onClick={() => void unlock(item)}>Unlock</button>}
+        </li>)}</ul>}
+      </section>
+    </div>
+    {data && <section className="panel key-changes">
+      <div className="panel-head"><h2><ShieldCheck size={19} aria-hidden="true" />Change who signs</h2></div>
+      <div className="key-methods">
+        {(state === "none" || state === "key") && <KeyAction icon={KeySquare} label="Add a second key"
+          hint="Require both keys for every transaction." onClick={() => onView({ kind: "second" })} />}
+        {state !== "multisig" && <KeyAction icon={RefreshCw} label="Replace the account key"
+          hint="Use another wallet’s key for this account." onClick={() => onView({ kind: "rotate", target: "account" })} />}
+        {state === "key_and_second" && <KeyAction icon={RefreshCw} label="Replace the second key"
+          hint="Keep the account key and change the other key." onClick={() => onView({ kind: "rotate", target: "second" })} />}
+        <KeyAction icon={Users} label={state === "multisig" ? "Register the members again" : "Make this account multisig"}
+          hint="Choose the members and how many must sign." onClick={() => onView({ kind: "multisig" })} />
       </div>
-    </Section>}
+      <div className="key-caution"><ShieldAlert size={18} aria-hidden="true" />
+        <p>These changes control who can move your funds. Review each change and keep the recovery words for every signing wallet. Losing too many keys can permanently lock your funds.</p>
+      </div>
+    </section>}
   </div>;
+}
+
+function KeyAction({ icon: Icon, label, hint, onClick }: { icon: LucideIcon; label: string; hint: string; onClick: () => void }) {
+  return <button type="button" aria-label={label} onClick={onClick}>
+    <Icon size={18} aria-hidden="true" />
+    <span><strong>{label}</strong><small>{hint}</small></span>
+    <ChevronRight size={17} aria-hidden="true" />
+  </button>;
 }
 
 /** The other wallets whose key is open, to choose one. */

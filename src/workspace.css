@@ -170,15 +170,21 @@
 
 
 /* Backdrops live below the UI. Only the chosen scene paints behind the header. */
-.wallet-backdrop-alpine,.background-choice-preview-alpine {--scenery:url("/scenery/alpine.webp")}
-.wallet-backdrop-daybreak,.background-choice-preview-daybreak {--scenery:url("/scenery/daybreak.webp")}
+.wallet-backdrop-alpine,.background-choice-preview-alpine,.wallet-backdrop-alpine ~ .app-main {--scenery:url("/scenery/alpine.webp")}
+.wallet-backdrop-daybreak,.background-choice-preview-daybreak,.wallet-backdrop-daybreak ~ .app-main {--scenery:url("/scenery/daybreak.webp")}
+.wallet-backdrop-borealis,.background-choice-preview-borealis,.wallet-backdrop-borealis ~ .app-main {--scenery:url("/scenery/borealis.webp")}
+.wallet-backdrop-cedar,.background-choice-preview-cedar,.wallet-backdrop-cedar ~ .app-main {--scenery:url("/scenery/cedar.webp")}
+.wallet-backdrop-fjord,.background-choice-preview-fjord,.wallet-backdrop-fjord ~ .app-main {--scenery:url("/scenery/fjord.webp")}
+.wallet-backdrop-ember,.background-choice-preview-ember,.wallet-backdrop-ember ~ .app-main {--scenery:url("/scenery/ember.webp")}
+.wallet-backdrop-tide,.background-choice-preview-tide,.wallet-backdrop-tide ~ .app-main {--scenery:url("/scenery/tide.webp")}
+.wallet-backdrop-larch,.background-choice-preview-larch,.wallet-backdrop-larch ~ .app-main {--scenery:url("/scenery/larch.webp")}
 .scenic-thumbnail {display:block;width:100%;height:100%;background:var(--scenery) 76% 42% / cover}
 .app-shell > .wallet-backdrop {
   top:var(--top-height);
   background:var(--ground);
   color:var(--accent);
 }
-.wallet-backdrop-alpine,.wallet-backdrop-daybreak {background:var(--ground)}
+.wallet-backdrop {background:var(--ground)}
 .scenic-panorama {
   position:absolute;
   inset:0 0 auto auto;
@@ -186,7 +192,7 @@
   height:clamp(185px,17.3vw,300px);
   background-image:var(--scenery);
   background-size:cover;
-  background-position:right 14%;
+  background-position:right 38%;
   --fade-x:linear-gradient(to right,transparent 6%,#0002 34%,#000d 74%,black);
   --fade-y:linear-gradient(to bottom,#000e 15%,#000b 43%,transparent 98%);
   -webkit-mask-image:var(--fade-x),var(--fade-y);
@@ -194,7 +200,10 @@
   mask-image:var(--fade-x),var(--fade-y);
   mask-composite:intersect;
 }
+.wallet-backdrop-alpine .scenic-panorama {background-position:right 14%}
 .wallet-backdrop-daybreak .scenic-panorama {background-position:80% 25%;opacity:.74}
+.wallet-backdrop-borealis .scenic-panorama {background-position:75% 25%}
+.wallet-backdrop-fjord .scenic-panorama {opacity:.72}
 [data-theme="light"] .scenic-panorama {opacity:.53}
 [data-theme="light"] .wallet-backdrop-daybreak .scenic-panorama {opacity:.84}
 .profile-flow-screen .scenic-panorama {height:clamp(260px,35vh,475px);background-position:75% center}
@@ -263,20 +272,9 @@
   .app-shell .sidebar.is-expanded .network-select {height:40px}
   .app-shell .sidebar.is-expanded .network-select small {display:block;margin:0;font-size:11px}
 }
-.app-shell .settings-grid {align-items:stretch;grid-template-columns:repeat(2,minmax(0,1fr))}
-.settings-grid .settings-panel .panel-head {padding:19px 23px}
-.settings-grid .settings-panel {padding-bottom:18px}
-.settings-grid .settings-copy {margin-bottom:0;line-height:1.55}
-.settings-grid .setting-row {min-height:48px;padding-block:9px}
-.settings-grid .setting-row:last-child {padding-bottom:0}
-.settings-grid .profile-appearance-row {padding-bottom:14px}
-.settings-grid .field > span {font-size:13px;color:var(--muted)}
-@media (max-width:1100px) {.app-shell .settings-grid {grid-template-columns:minmax(0,1fr)}}
 
 /* The portfolio owns the landscape on Overview, instead of repeating it in the header. */
 .app-shell:has(.content .portfolio-hero) .scenic-panorama {display:none}
-.wallet-backdrop-alpine ~ .app-main {--portfolio-scenery:url("/scenery/alpine.webp")}
-.wallet-backdrop-daybreak ~ .app-main {--portfolio-scenery:url("/scenery/daybreak.webp")}
 .app-shell .portfolio-hero > .ice-landscape {display:none}
 .app-shell .portfolio-hero {
   background:var(--surface);
@@ -285,7 +283,7 @@
 }
 .app-shell .portfolio-hero::before {
   content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
-  background:var(--portfolio-scenery,linear-gradient(125deg,var(--surface),var(--nav-active))) 80% center / cover;
+  background:var(--scenery,none) 80% center / cover;
   -webkit-mask-image:linear-gradient(100deg,transparent 18%,#0001 36%,#000b 68%,#000);
   mask-image:linear-gradient(100deg,transparent 18%,#0001 36%,#000b 68%,#000);
 }
@@ -293,6 +291,3 @@
 .app-shell .portfolio-hero .portfolio-copy {background:transparent}
 .app-shell .portfolio-copy .connection-note {color:var(--nav-label)}
 .app-shell .sidebar .nav-link.is-planned {opacity:.6}
-@media (min-width:1101px) {
-  .app-shell .settings-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
-}

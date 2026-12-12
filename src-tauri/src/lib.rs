@@ -258,6 +258,12 @@ fn validate_background_id(id: &str) -> bool {
         "roots"
             | "alpine"
             | "daybreak"
+            | "borealis"
+            | "cedar"
+            | "fjord"
+            | "ember"
+            | "tide"
+            | "larch"
             | "glacier"
             | "contours"
             | "stars"
@@ -5147,7 +5153,8 @@ mod tests {
         for index in 1..=24 {
             for background in [
                 "roots", "glacier", "contours", "stars", "crystal", "plain", "aurora", "icefall",
-                "frost", "tides", "orbit", "halo", "alpine", "daybreak",
+                "frost", "tides", "orbit", "halo", "alpine", "daybreak", "borealis",
+                "cedar", "fjord", "ember", "tide", "larch",
             ] {
                 let mut profile = user_profile("p1");
                 profile.avatar_id = Some(format!("avatar-{index:02}"));

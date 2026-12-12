@@ -107,8 +107,8 @@ try {
     await page.mouse.move(0,0);
     await page.waitForTimeout(250);
   }
-  const sizes = [[1440,900],[1280,800]];
-  async function capture(name) {
+  const sizes = [[1920,1080],[1440,900],[1280,800]];
+  async function capture(name, anchor) {
     await page.mouse.move(0,0);
     await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
     for (const [width, height] of sizes) {
@@ -120,6 +120,7 @@ try {
         await Promise.allSettled([...document.images].map(i => i.decode()));
         await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
       });
+      if (anchor) await page.locator(anchor).first().evaluate(el => el.scrollIntoView({block:"start",behavior:"instant"}));
       const overflow = await page.evaluate(() => [...document.querySelectorAll("main,main table,main section.panel")].filter(el => el.scrollWidth-el.clientWidth > 2).map(el => el.tagName+" "+el.className));
       if (overflow.length) console.warn("Check overflow", name, width, overflow);
       await page.screenshot({ path: join(out, width+"x"+height+"-"+name+".png"), animations:"disabled" });
@@ -145,7 +146,7 @@ try {
   await page.getByLabel("Profile name").fill("Alex Morgan");
   await click("Continue");
   await page.locator(".avatar-choice").filter({hasText:"Frost"}).click();
-  await page.locator(".background-choice").filter({hasText:"Alpine"}).click();
+  await page.locator(".background-choice").filter({hasText:interactive ? "Borealis" : "Alpine"}).click();
   await click("Continue");
   await page.getByRole("radio", { name: /^Custom/ }).click();
   await page.getByRole("textbox", { name: /^Node address/ }).fill("127.0.0.1:27669");
@@ -213,8 +214,8 @@ try {
   } else {
     const requested = process.argv.slice(2).filter(s=>!s.startsWith("--")).map(s=>s.toLowerCase());
     const daybreak = !requested.length || requested.includes("daybreak");
-    for (const title of ["Overview","Vote","Validators","Assets","Activity","Send","Wallets","Receive","Names","Contacts","Notifications","Settings"]) {
-      const name = title.toLowerCase();
+    for (const title of ["Overview","Vote","Validators","Assets","Activity","Send","Wallets","Receive","Names","Contacts","Notifications","Account keys","Settings"]) {
+      const name = title === "Account keys" ? "keys" : title.toLowerCase();
       if (requested.length && !requested.includes(name) && !(name==="vote" && requested.includes("vote-edit"))
           && !(name==="settings" && (requested.includes("appearance") || daybreak))) continue;
       if (!(await sidebar(title).isVisible())) { console.warn("Skipped",title); continue; }
@@ -225,12 +226,36 @@ try {
         await page.waitForTimeout(240);
       }
       await capture(name);
-      if (title === "Vote" && !watch && requested.includes("vote-edit")) {
+      if (title === "Vote" && !watch && (!requested.length || requested.includes("vote-edit") || requested.includes("vote"))) {
         await page.getByRole("checkbox", { name: /^aurora / }).check();
         await page.getByRole("button", { name: "Clear choice" }).waitFor();
         await page.waitForTimeout(200);
         await capture("vote-edit");
         await page.locator(".vt-page").getByRole("button", {name:"Cancel", exact:true}).click();
+      }
+      if (title === "Vote" && !watch) {
+        for (const name of [/^northstar /, /^glacier /]) await page.getByRole("checkbox", { name }).uncheck();
+        await page.getByText("Select 2 more. Minimum 20 validators needed.", {exact:true}).waitFor();
+        await capture("vote-min");
+        await page.locator(".vt-page").getByRole("button", {name:"Cancel", exact:true}).click();
+      }
+      if (title === "Validators") {
+        await capture("allocation", "section.vt-current");
+      }
+      if (title === "Wallets") {
+        await page.locator("button.wallet-card").first().click();
+        await page.waitForTimeout(300);
+        await capture("wallet-detail");
+        await page.locator(".wallet-tabs button").nth(1).click();
+        await capture("wallet-voting");
+      }
+      if (title === "Contacts") {
+        await click("List view");
+        await capture("contact-list");
+      }
+      if (title==="Settings") {
+        await capture("local-data", ".settings-data-groups");
+        await page.locator("main.content").evaluate(el=>el.scrollTop=0);
       }
       if (title==="Settings" && (daybreak || requested.includes("appearance"))) {
         await click("Customize");

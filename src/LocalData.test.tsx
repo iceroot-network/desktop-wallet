@@ -50,6 +50,7 @@ function storeEveryPreference() {
   window.localStorage.setItem(DEVICE_SETTINGS.devMode, "1");
   window.localStorage.setItem(DEVICE_SETTINGS.lockMinutes, "1");
   window.localStorage.setItem(DEVICE_SETTINGS.calendar, "ifc");
+  window.localStorage.setItem(DEVICE_SETTINGS.contactLayout, "list");
 }
 
 /**
@@ -82,7 +83,7 @@ test("Clear settings names each device preference and the value it returns to, a
   fireEvent.click(localData().getByRole("button", { name: "Clear settings" }));
   expect(await screen.findByRole("heading", { name: "Reset settings on this device?" })).toBeTruthy();
   expect(screen.getByText("Each setting below goes back to its default for every profile on this device.")).toBeTruthy();
-  expect(facts()).toEqual([["Show labels", "Off"], ["Dev mode", "Off"], ["Lock profile after", "5 minutes"], ["Calendar", "ISO"]]);
+  expect(facts()).toEqual([["Show labels", "Off"], ["Dev mode", "Off"], ["Lock profile after", "5 minutes"], ["Calendar", "ISO"], ["Contacts layout", "Grid"]]);
   expect(screen.getByText("Profiles, wallets, contacts, keystores and each profile's network and preferences stay as they are. Permissions you gave in your system settings, such as notifications, do not change.")).toBeTruthy();
 
   fireEvent.click(screen.getAllByRole("button", { name: "Cancel" }).find(button => button.closest(".flow-actions"))!);

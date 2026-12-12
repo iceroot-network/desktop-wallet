@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Activity, ArrowDown, ArrowDownLeft, ArrowRight, ArrowUp, ArrowUpRight, ArrowUpDown, ChevronLeft, ChevronRight, ChevronsUpDown, Coins, Flame, ListFilter, Search, Server, Vote, WalletMinimal } from "lucide-react";
 import { formatCalendarTime, gregorianToIfc, parseTimestamp, type CalendarMode } from "./calendar";
-import type { Network, TxRecord, ValidatorInfo } from "./chainTypes";
+import type { Network, TxRecord, ValidatorInfo, VoteEntry } from "./chainTypes";
+import { ValidatorBadge } from "./ValidatorBadge";
 import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
 import { accountDetails, heartwoodOf, recordAsset, recordCredit, recordFinality } from "./heartwoodNetwork";
@@ -66,13 +67,26 @@ export function WalletPanel<F>({ heading, walletId, body, ...props }: WalletPage
  */
 export function CurrentVote({ view, validators }: { view: WalletView | undefined; validators: readonly ValidatorInfo[] }) {
   if (!view) return <p>Select a wallet that can be read on this network.</p>;
-  const addresses = new Map(validators.map(validator => [validator.name, validator.address]));
-  return view.info.vote.length
-    ? <ul className="vote-current">{view.info.vote.map(entry => {
-      const address = addresses.get(entry.validator);
-      return <li key={entry.validator}><strong>{safeText(entry.validator)}</strong><span>{formatShare(entry.basisPoints)}</span>{address !== undefined && <code>{safeText(address)}</code>}</li>;
-    })}</ul>
-    : <p>This wallet does not vote.</p>;
+  return <VoteEntries entries={view.info.vote} validators={validators} />;
+}
+
+export function VoteEntries({ entries, validators }: {
+  entries: readonly VoteEntry[];
+  validators: readonly Pick<ValidatorInfo, "name" | "address">[];
+}) {
+  if (!entries.length) return <p>This wallet does not vote.</p>;
+  const addresses = new Map(validators.map(row => [row.name, row.address]));
+  return <ul className="vote-current" aria-label="Vote allocation">
+    {entries.map(({ validator, basisPoints }) => {
+      const address = addresses.get(validator);
+      return <li key={validator}>
+        <ValidatorBadge address={address ?? validator} />
+        <strong>{safeText(validator)}</strong>
+        <span>{formatShare(basisPoints)}</span>
+        {address !== undefined && <code>{safeText(address)}</code>}
+      </li>;
+    })}
+  </ul>;
 }
 
 /** Wallets the network cannot read, with the reason: never shown with a balance. */
@@ -306,7 +320,7 @@ const DIRECTION: Record<string, string> = { sent: "Sent", received: "Received", 
  * A wallet's history, a page at a time, read again on each new block. Everything a record holds
  * comes from the node, so its text (memo, addresses) is shown through `safeText`.
  */
-export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
+export function WalletActivity(props: WalletPageProps & { compact?: boolean; embedded?: boolean }) {
   const address = walletFor(props)?.ref.address;
   return <section className={props.compact ? "wt-history wt-compact panel" : "wt-history"}>
     <div className={props.compact ? "panel-head" : "wt-activity-heading"}>
@@ -317,7 +331,7 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
   </section>;
 }
 
-function ActivityRows(props: WalletPageProps & { address: string | undefined; compact?: boolean }) {
+function ActivityRows(props: WalletPageProps & { address: string | undefined; compact?: boolean; embedded?: boolean }) {
   const { address } = props;
   const [page, setPage] = useState(1);
   const [loaded, setLoaded] = useState<{ page: number; records: readonly TxRecord[]; hasNext: boolean; skipped: number } | null>(null);
@@ -378,7 +392,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
         onClick={() => setSort({ key, desc: order.key === key ? !order.desc : key === "amount" })} />;
   const clear = () => { setQuery(""); setDirection("all"); setStatus(""); };
   return <>
-    {!props.compact && <dl className="wt-stats">
+    {!props.compact && !props.embedded && <dl className="wt-stats">
       <div><dt>Available balance</dt><dd>{props.hideBalances ? hidden : wallet
         ? <PortfolioAmount amount={formatAmount(props.net, wallet.balance)} symbol={nativeTicker(props.net)} /> : "—"}</dd></div>
       <div><dt>Transactions on page</dt><dd>{records?.length ?? "—"}</dd></div>
@@ -388,8 +402,12 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
       {!props.compact && <div className="wt-toolbar">
         <div className="wt-tabs" role="group" aria-label="Direction on this page">
           {["all", "sent", "received"].map(value => <button type="button" key={value} aria-pressed={value === direction}
-            onClick={() => setDirection(value)}>{value === "all" ? <>All activity{records && <span>{records.length}</span>}</> : DIRECTION[value]}</button>)}
+            onClick={() => setDirection(value)}>{value === "all" ? <>All activity {records && <span>{records.length}</span>}</> : DIRECTION[value]}</button>)}
         </div>
+        {props.embedded && records && <button type="button" className="wt-pending" aria-pressed={status === "pending"}
+          title="Pending transactions on this page" onClick={() => { setDirection("all"); setStatus(status === "pending" ? "" : "pending"); }}>
+          {records.filter(record => !record.block).length} pending
+        </button>}
         <TableSearch label="Search this page" value={query} onChange={setQuery} />
         <button type="button" className="wt-outline" aria-expanded={filterOpen} onClick={() => setFilterOpen(!filterOpen)}>
           <ListFilter size={16} />{status ? status === "confirmed" ? "Confirmed" : "Pending" : "Filters"}

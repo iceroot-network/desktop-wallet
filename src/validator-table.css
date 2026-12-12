@@ -121,11 +121,14 @@ span.vt-production { display: inline-flex; align-items: center; justify-content:
 .vt-footer nav > span { margin-right: 13px; }
 .vt-footer nav button { justify-content: center; min-width: 30px; height: 30px; border-radius: 8px; }
 .vt-footer nav button[aria-current="page"] { font-weight: 700; color: var(--accent); background: var(--accent-soft); }
-.vt-actions { flex-wrap: wrap; gap: 18px; }
+.vt-actions { flex-wrap: wrap; justify-content: flex-end; gap: 10px 18px; margin-left: auto; }
 .vt-actions .button { min-height: 38px; font-size: 14px; gap: 12px; padding: 9px 17px; }
+.vt-review { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 14px; }
+.vt-review-hint { max-width: 15em; font-size: 12px; line-height: 1.45; white-space: pre-line; text-align: right; }
+.vt-review-hint:empty { position: absolute; }
+.vt-review-hint::first-line { color: var(--accent); font-size: 14px; font-weight: 650; }
 .vt-guidance, .vt-context { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 13px; color: var(--muted); }
 .vt-guidance { padding: 0 var(--vt-pad) 12px; }
-.vt-guidance [role="status"] { color: var(--text); }
 .vt-context { margin-top: 24px; }
 .vt-context p { margin: 0; }
 .vt-current { margin-top: 18px; }
@@ -145,6 +148,12 @@ span.vt-production { display: inline-flex; align-items: center; justify-content:
 
 @container (max-width: 920px) {
   .vt-tools { flex-wrap: wrap; }
+  .vt-actions, .vt-footer nav { font-size: 13px; }
+  .vt-footer nav { gap: 2px; }
+  .vt-footer nav button { min-width: 27px; }
+  .vt-footer nav > span { margin-right: 6px; }
+  .vt-actions, .vt-review { gap: 9px; }
+  .vt-review .button { padding-inline: 10px; gap: 7px; }
   .vt-tabs { width: 100%; }
   .vt-search-tools { padding-bottom: 10px; }
   .vt-search { flex: 1; }
@@ -162,8 +171,6 @@ span.vt-production { display: inline-flex; align-items: center; justify-content:
   .vt-card .vt-status { width: 19%; }
   .validator-metrics div { padding-inline: 14px; }
   .validator-metrics dt { font-size: 13px; }
-  .vt-footer nav { font-size: 13px; }
-  .vt-actions { margin-left: auto; gap: 10px; }
 }
 @container (max-width: 630px) {
   .vt-card .vt-weight { display: none; }

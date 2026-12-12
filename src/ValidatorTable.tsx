@@ -1,3 +1,4 @@
+import { ValidatorBadge } from "./ValidatorBadge";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ChevronsUpDown, Copy, ListFilter, Rows3, Rows4, Search } from "lucide-react";
 import { Amount } from "./amount";
@@ -16,7 +17,6 @@ type Choice = {
   names: readonly string[];
   change?: (names: string[]) => void;
   maximum: number;
-  guidance?: string | null;
 };
 type Props = {
   directory: readonly ValidatorInfo[];
@@ -47,21 +47,6 @@ function pages(page: number, count: number) {
   if (page === 1) numbers.splice(4, 0, 3);
   if (page === count) numbers.splice(1, 0, count - 2);
   return [...new Set(numbers)].filter(n => n >= 1 && n <= count);
-}
-
-/** Geometric address markers. Shape, orientation and colour are independent of rank. */
-function identicon(address: string) {
-  let seed = 2166136261;
-  for (const letter of address) seed = Math.imul(seed ^ letter.charCodeAt(0), 16777619) >>> 0;
-  const sides = 3 + ((seed >>> 16) % 4);
-  const shape = (seed >>> 8) % 3;
-  return <i className={`vt-badge vt-tone-${(seed >>> 10) % 7}`} aria-hidden="true">
-    <svg viewBox="-15 -15 30 30" fill="currentColor" width="100%" height="100%">
-      {Array.from({ length: sides }, (_, i) => <path key={i} transform={`rotate(${i * 360 / sides + (seed % 2) * 30})`}
-        d={["M0 -12 4 -5 0 -2 -4 -5Z", "M0 -12 5 -8 1 -1 -4 -5Z", "M0 -12 3 -4 0 0 -3 -4Z"][shape]} />)}
-      {seed % 3 === 0 && <circle r="2.2" />}
-    </svg>
-  </i>;
 }
 
 function PercentBar({ percent, title }: { percent: number; title: string }) {
@@ -250,7 +235,7 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
           <td className="vt-rank">{info?.rank ?? "—"}</td>
           <th scope="row" className="vt-name"><button type="button" aria-label={`Details for ${safeText(name)}`}
             onClick={event => { opener.current = event.currentTarget; setCopyMessage(""); setDetail(row); }}>
-            {identicon(address)}<strong>{safeText(name)}</strong><ChevronRight className="vt-chevron" size={16} aria-hidden="true" />
+            <ValidatorBadge address={address} /><strong>{safeText(name)}</strong><ChevronRight className="vt-chevron" size={16} aria-hidden="true" />
           </button></th>
           <td className="vt-status"><span data-status={info?.status}>{info ? STATUS_WORDS[info.status] : "—"}</span></td>
           <td className="vt-weight" title={displayWeight(info)}>{hideBalances ? "••••" : info && net
@@ -273,9 +258,8 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
       </nav>
       {actions && <div className="vt-actions">{actions}</div>}
     </div>
-    {choice && <div className={`vt-guidance${choice.guidance || needle || filter !== "all" || onlySelected ? "" : " vt-sr"}`} aria-live="polite">
+    {choice && <div className={`vt-guidance${needle || filter !== "all" || onlySelected ? "" : " vt-sr"}`} aria-live="polite">
       <span>{selected.size} selected of {rows.length}{(needle || filter !== "all" || onlySelected) && ` · ${filtered.length} shown`}</span>
-      {choice.guidance && <span role="status">{choice.guidance}</span>}
     </div>}
     {active && <InfoDialog title={safeText(active.name)} className="vt-details" closeLabel="Close"
       theme={opener.current?.closest<HTMLElement>("[data-theme]")?.dataset.theme}
