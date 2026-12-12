@@ -181,7 +181,7 @@ test("a wallet whose account is no validator is told so, with a way to the Profi
   const onProfile = vi.fn();
   show(reads(), { data, onProfile });
   expect(screen.getByText(/This wallet's account is not a validator\./)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Open Profile" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open validator profile" }));
   expect(onProfile).toHaveBeenCalledOnce();
   expect(screen.queryByRole("navigation", { name: "Validator sections" })).toBeNull();
 });
@@ -201,7 +201,7 @@ test("a resigned validator keeps the page with a banner that a seat is kept unti
   const banner = await screen.findByRole("note");
   expect(banner.textContent).toContain("resigned for now");
   expect(banner.textContent).toContain("keeps forging until another validator replaces it");
-  expect(banner.textContent).toContain("Revoke the resignation on the Profile page");
+  expect(banner.textContent).toContain("Revoke the resignation on the Validator profile page");
   await waitFor(() => expect(facts()).toMatchObject({ Status: "resigned for now", Seat: "Holds a seat", Rank: "1 among the seated validators" }));
   const permanent = clone(resigned) as Json;
   (permanent["validator"] as Json)["status"] = "resigned_permanent";
@@ -385,7 +385,7 @@ test("sharing: no terms declared points to the Profile, and says nothing is meas
   show(reads(), { onProfile });
   open("Sharing");
   await screen.findByText(/No sharing terms declared\./);
-  fireEvent.click(screen.getByRole("button", { name: "Open Profile to declare the reward share" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open validator profile to declare the reward share" }));
   expect(onProfile).toHaveBeenCalledOnce();
   await screen.findByText("Nothing measured yet. An interval is measured once it has ended.");
 });

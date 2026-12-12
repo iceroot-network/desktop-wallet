@@ -4,7 +4,7 @@ import type { WalletReference } from "./storage";
 import { ValidatorTable } from "./ValidatorTable";
 
 /** Read-only network directory. Registered and seated are different on this network. */
-export function WalletGovernance(props: WalletPageProps & { selected: WalletReference | null; onVote?: () => void }) {
+export function WalletGovernance(props: WalletPageProps & { selected: WalletReference | null; onVote?: () => void; directoryOnly?: boolean }) {
   const { net, data, selected, onVote } = props;
   const view = data.wallets.find(wallet => wallet.ref.id === selected?.id);
   const registered = data.validators.filter(validator => validator.status === "active").length;
@@ -19,12 +19,12 @@ export function WalletGovernance(props: WalletPageProps & { selected: WalletRefe
       hideBalances={props.hideBalances}
       actions={selected?.kind === "phrase" && view && !view.info.validatorName && onVote &&
         <button type="button" className="button button-primary" onClick={onVote}>Go to voting <ArrowRight size={16} /></button>} />
-    <section className="panel vt-current">
+    {!props.directoryOnly && <section className="panel vt-current">
       <div className="panel-head"><h2>This wallet's vote</h2>
         {view && <span className="wt-badge">{view.info.vote.length} {view.info.vote.length === 1 ? "validator" : "validators"}</span>}<WalletSelect {...props} /></div>
       <div className="panel-body">
         {selected ? <CurrentVote view={view} validators={data.validators} /> : <p>No wallet yet, so there is no vote to show. Create or import a wallet to vote.</p>}
       </div>
-    </section>
+    </section>}
   </div>;
 }

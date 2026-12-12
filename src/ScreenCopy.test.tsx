@@ -76,7 +76,9 @@ test("with no connection, opening Send shows a clear offline state instead of a 
   mocks.open.mockRejectedValue(new NodeUnavailable("no relay answered"));
   await openProfile();
   await screen.findByText("Network connection unavailable");
-  fireEvent.click(screen.getAllByRole("button", { name: /^Send$/ })[0]);
+  fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Main/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Send" }));
   expect(await screen.findByRole("heading", { name: "Send unavailable" })).toBeTruthy();
   expect(screen.getByText("Connect to the confirmed network to send a transfer.")).toBeTruthy();
 });
@@ -84,7 +86,9 @@ test("with no connection, opening Send shows a clear offline state instead of a 
 test("the assets page says that creating assets is not in this version", async () => {
   await openProfile();
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-  fireEvent.click(screen.getByRole("button", { name: "Assets" }));
+  fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Watched/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Assets" }));
   expect((await screen.findAllByText("Native assets are made and managed from a wallet that can sign.")).length).toBeGreaterThan(0);
 });
 
@@ -121,7 +125,9 @@ test("an empty wallet on the connected devnet shows the line on the assets page"
   testVault.seed({ theme: "dark", userProfiles: [{ ...base, wallets: [{ ...base.wallets[0], address: unseen }] }] });
   await openProfile();
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-  fireEvent.click(screen.getByRole("button", { name: "Assets" }));
+  fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Watched/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Assets" }));
   await screen.findAllByText("Native assets are made and managed from a wallet that can sign.");
   expect(screen.getAllByText(/This wallet holds no test ROOT yet\./).length).toBeGreaterThan(0);
 });

@@ -1,11 +1,11 @@
 // The app shell at the sizes of small laptops: the window does not scroll, the sidebar's list scrolls on its own with a
 // scrollbar and the fades that say more items follow, the page scrolls on its own, the page's item is brought into view,
-// the keyboard reaches every item, and the Profile page (where a validator is registered) and the Validator page are
-// reachable. The node's answers are the recordings the unit tests use (src/test), served from this file: no devnet is
-// needed, so this run needs no E2E_RELAY. Screenshots go to E2E_SHOTS (default test-results/layout).
+// the keyboard reaches every item, and validator tools open from the tracked wallet. The node answers come from
+// src/test recordings served by this file. No devnet or E2E_RELAY is needed. Screenshots go to E2E_SHOTS (default test-results/layout).
 import { expect, test, type Page } from "@playwright/test";
 import { mkdirSync, readFileSync } from "node:fs";
-import { checkNode, finishProfileAndTrack, startProfile } from "./devnet";
+import { bridgeSent, installBridge } from "./mockBridge";
+import { checkNode, completeProfilePassword, finishProfileAndTrack, openPage, openWalletAction, openWalletDetails, startProfile } from "./devnet";
 
 const recording = (name: string) => JSON.parse(readFileSync(new URL(`../src/test/${name}.json`, import.meta.url), "utf8"));
 const heartwood = recording("heartwood-answers");
@@ -15,7 +15,7 @@ const shots = process.env.E2E_SHOTS ?? "test-results/layout";
 mkdirSync(shots, { recursive: true });
 
 /** The recorded answers for the node's routes, with the account of `listed` a registered validator. */
-async function serveRecorded(page: Page) {
+async function serveRecorded(page: Page, vote: { validator: string; basis_points: number }[] = []) {
   const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type, accept", "access-control-allow-methods": "POST, OPTIONS" };
   const table: Record<string, (body: Record<string, any>) => unknown> = {
     "/network/list": () => heartwood.list,
@@ -24,7 +24,7 @@ async function serveRecorded(page: Page) {
     "/indexer/status": () => heartwood.indexerStatus,
     "/account/balance": () => heartwood.balance,
     "/account/details": body => body.account_identifier?.address === listed.address
-      ? { ...heartwood.details, address: listed.address, validator: { name: listed.name, status: "active" }, ever_validator: true } : heartwood.details,
+      ? { ...heartwood.details, address: listed.address, validator: { name: listed.name, status: "active" }, ever_validator: true } : { ...heartwood.details, vote },
     "/search/transactions": () => heartwood.history,
     "/search/blocks": () => heartwood.blocks,
     "/validator/list": () => heartwood.validators,
@@ -45,7 +45,19 @@ async function openWallet(page: Page) {
   await startProfile(page);
   await checkNode(page, "127.0.0.1:27669", "127.0.0.1:28670");
   await finishProfileAndTrack(page, listed.address);
-  await expect(page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "Validator", exact: true })).toBeVisible({ timeout: 30_000 });
+  await openPage(page, "Overview");
+  await expect(page.getByRole("button", { name: /^(Send|Receive|Vote|Start voting|Change Vote)$/ })).toHaveCount(0);
+  await expect.poll(() => menuItems(page)).toEqual(destinations);
+}
+
+const destinations = ["Overview", "Wallets", "Contacts", "Validators"];
+const menuItems = (page: Page) => page.locator("nav[aria-label='Main navigation'] button")
+  .evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label")));
+
+/** The shorter menu normally fits. Constrain just its viewport to exercise the overflow fallback. */
+async function limitMenu(page: Page) {
+  await page.locator(".sidebar-nav").evaluate(wrap => { wrap.style.maxHeight = "110px"; });
+  await expect.poll(async () => (await measure(page)).more.below).toBe(true);
 }
 
 /** Where the shell's scrollers stand. */
@@ -95,6 +107,7 @@ test.describe("the app shell on small windows", () => {
       await openWallet(page);
       const nav = page.getByRole("navigation", { name: "Main navigation" });
 
+      if (height === 600) await limitMenu(page);
       const start = await measure(page);
       expect(start.documentScrollable, "the window does not scroll").toBe(false);
       expect(start.sidebarBottom, "the sidebar ends inside the window").toBeLessThanOrEqual(height);
@@ -116,26 +129,31 @@ test.describe("the app shell on small windows", () => {
         expect(bottom.content.top, "the page did not move").toBe(start.content.top);
         expect(bottom.more.above, "the fade says items are above").toBe(true);
         expect(bottom.more.below, "the list is at its end").toBe(false);
-        expect(await itemShown(page, "Profile"), "Profile, the last item, is shown").toBe(true);
+        expect(await itemShown(page, "Validators"), "Validators, the last item, is shown").toBe(true);
         expect(await itemShown(page, "Overview"), "the first item is scrolled out above").toBe(false);
         await page.screenshot({ path: `${shots}/${name}-2-list-scrolled.png` });
       }
 
-      // The Profile page: where a validator registers (a tracked wallet cannot, and says so).
-      await nav.getByRole("button", { name: "Profile", exact: true }).click();
-      await expect(page.getByRole("heading", { name: /Profile/, level: 1 })).toBeVisible();
-      expect(await itemShown(page, "Profile")).toBe(true);
+      await nav.getByRole("button", { name: "Validators", exact: true }).click();
+      await expect(page.getByRole("heading", { name: "Validators", level: 1 })).toBeVisible();
+      expect(await itemShown(page, "Validators")).toBe(true);
 
-      // The Validator page, reached from the list, is brought into view and is the open item.
-      await nav.getByRole("button", { name: "Validator", exact: true }).click();
+      // Both validator tools belong to this tracked wallet, which has no signing actions.
+      const wallet = await openWalletDetails(page);
+      await expect(wallet.locator(".wallet-band-actions").getByRole("button", { name: "Receive" })).toBeVisible();
+      await expect(wallet.getByRole("button", { name: /^(Send|Vote|Start voting|Change Vote)$/ })).toHaveCount(0);
+      await wallet.getByRole("button", { name: "More wallet actions" }).click();
+      await expect(wallet.getByRole("button", { name: /^(Burn|Locks|Swap|Account keys)$/ })).toHaveCount(0);
+      await wallet.getByRole("button", { name: "Validator profile" }).click();
+      await expect(page.getByRole("heading", { name: "Validator profile", level: 1, exact: true })).toBeVisible();
+      await openWalletAction(page, "Validator dashboard");
       await expect(page.getByRole("heading", { name: "Validator", level: 1 })).toBeVisible();
-      expect(await itemShown(page, "Validator")).toBe(true);
       expect(await measure(page).then(state => state.documentScrollable)).toBe(false);
       await page.screenshot({ path: `${shots}/${name}-3-validator-page.png` });
 
       // The page scrolls on its own: the wheel over it moves it, not the list and not the window.
-      await nav.getByRole("button", { name: "Activity", exact: true }).click();
-      await expect(page.getByRole("heading", { name: "Activity", level: 1 })).toBeVisible();
+      const detail = await openWalletDetails(page);
+      await expect(detail.locator(".wt-history")).toBeVisible();
       await page.locator("main.content").evaluate(content => { const filler = document.createElement("div"); filler.style.height = "1600px"; filler.dataset.filler = "1"; content.appendChild(filler); });
       const before = await measure(page);
       await page.locator("main.content").hover({ position: { x: 300, y: 200 } });
@@ -149,17 +167,37 @@ test.describe("the app shell on small windows", () => {
     });
   }
 
+  for (const hasVote of [false, true]) {
+    const label = hasVote ? "Change Vote" : "Start voting";
+    test(`the signing wallet offers ${label} for the recorded vote state`, async ({ page }) => {
+      await installBridge(page, { address: heartwood.address, preview: { contacts: [] } });
+      await serveRecorded(page, hasVote ? [{ validator: listed.name, basis_points: 500 }] : []);
+      await startProfile(page);
+      await checkNode(page, "127.0.0.1:27669", "127.0.0.1:28670");
+      await completeProfilePassword(page);
+      await expect(page.getByRole("button", { name: /^(Send|Receive|Vote|Start voting|Change Vote)$/ })).toHaveCount(0);
+      const wallet = await openWalletDetails(page);
+      const actions = wallet.locator(".wallet-band-actions");
+      await expect(actions.getByRole("button", { name: label, exact: true })).toBeVisible();
+      await expect(actions.getByRole("button", { name: /^(Vote|Start voting|Change Vote)$/ })).toHaveCount(1);
+      await actions.getByRole("button", { name: label, exact: true }).click();
+      await expect(page.getByRole("heading", { name: "Vote", level: 1, exact: true })).toBeVisible();
+      expect(await bridgeSent(page)).toEqual([]);
+    });
+  }
+
   test("the keyboard reaches every item, and the list follows the focus", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 600 });
     await openWallet(page);
-    const names = await page.locator("nav[aria-label='Main navigation'] button").evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label")));
-    expect(names.length).toBeGreaterThan(14);
+    await limitMenu(page);
+    const names = await menuItems(page);
+    expect(names).toEqual(destinations);
     await page.locator("nav[aria-label='Main navigation'] button").first().focus();
     const reached: Array<string | null> = [];
     for (let step = 0; step < names.length; step++) {
       reached.push(await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? null));
       expect(await itemShown(page, reached[step]!), `${reached[step]} is in view when it has focus`).toBe(true);
-      await page.keyboard.press(step % 2 === 0 ? "ArrowDown" : "Tab");
+      if (step + 1 < names.length) await page.keyboard.press(step % 2 === 0 ? "ArrowDown" : "Tab");
     }
     expect(reached).toEqual(names);
     await page.keyboard.press("Home");
@@ -170,15 +208,60 @@ test.describe("the app shell on small windows", () => {
     await page.screenshot({ path: `${shots}/keyboard-end-of-list.png` });
   });
 
-  test("with the labels shown, short windows drop the captions and keep the list", async ({ page }) => {
+  test("the header label toggle stays before connection status when the menu scrolls", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await openWallet(page);
+    await limitMenu(page);
+    const header = page.locator(".topbar-left");
+    const show = header.getByRole("button", { name: "Show labels" });
+    const hide = header.getByRole("button", { name: "Hide labels" });
+    await expect(page.locator(".sidebar-bottom").getByRole("button", { name: /^(Show|Hide) labels$/ })).toHaveCount(0);
+    await expect(show).toBeInViewport({ ratio: 1 });
+    const start = (await show.boundingBox())!;
+    expect(start.x + start.width).toBeLessThanOrEqual((await header.locator(".connection-chip").boundingBox())!.x);
+    await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button").first().press("End");
+    await expect.poll(async () => (await measure(page)).nav.top).toBeGreaterThan(0);
+    expect(await show.boundingBox()).toEqual(start);
+    await show.press("Enter");
+    await expect(hide).toBeInViewport({ ratio: 1 });
+    await expect(page.locator(".sidebar.is-expanded")).toBeVisible();
+    await hide.press("Space");
+    await expect(show).toBeInViewport({ ratio: 1 });
+    await expect(page.locator(".sidebar.is-expanded")).toHaveCount(0);
+  });
+
+  test("the expanded menu keeps the four destinations and only dev mode adds Peers", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await openWallet(page);
     await page.getByRole("button", { name: "Show labels" }).click();
     await expect(page.locator(".sidebar.is-expanded")).toBeVisible();
     await expect(page.locator(".sidebar .nav-label").first()).toBeHidden();
+    expect(await menuItems(page)).toEqual(destinations);
     await page.screenshot({ path: `${shots}/labels-1280x720.png` });
     await page.setViewportSize({ width: 1280, height: 900 });
     await expect(page.locator(".sidebar .nav-label").first()).toBeVisible();
     await page.screenshot({ path: `${shots}/labels-1280x900.png` });
+    const dev = page.getByRole("switch", { name: "Dev mode" });
+    await dev.click();
+    await expect.poll(() => menuItems(page)).toEqual([...destinations, "Peers"]);
+    await dev.click();
+    await expect.poll(() => menuItems(page)).toEqual(destinations);
+  });
+
+  test("the narrow-window menu opens from the header and closes after navigation", async ({ page }) => {
+    await openWallet(page);
+    await page.setViewportSize({ width: 760, height: 600 });
+    const open = page.getByRole("button", { name: "Open menu" });
+    await expect(open).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByRole("button", { name: /^(Show|Hide) labels$/ })).toHaveCount(0);
+    const nav = page.getByRole("navigation", { name: "Main navigation" });
+    await expect(nav).toHaveCount(0);
+    await open.press("Enter");
+    await expect(open).toHaveAttribute("aria-expanded", "true");
+    await expect(nav).toBeInViewport({ ratio: 1 });
+    expect(await menuItems(page)).toEqual(destinations);
+    await openPage(page, "Contacts");
+    await expect(open).toHaveAttribute("aria-expanded", "false");
+    await expect(nav).toHaveCount(0);
   });
 });

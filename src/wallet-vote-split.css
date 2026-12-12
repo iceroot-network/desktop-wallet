@@ -1,0 +1,69 @@
+.wallet-vote { container-type: inline-size; }
+.vote-split {
+  display: grid;
+  grid-template-columns: clamp(184px, 24cqi, 255px) 1fr;
+  align-items: center;
+  gap: clamp(18px, 4cqi, 52px);
+  padding-block: 6px;
+}
+.split-chart { position: relative; }
+.split-chart svg { display: block; width: 100%; overflow: visible; }
+.split-total {
+  position: absolute;
+  inset: 18%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  pointer-events: none;
+}
+.split-total strong {
+  font-size: clamp(26px, 3.1cqi, 38px);
+  line-height: 1.12;
+  letter-spacing: -.04em;
+}
+.split-total span {
+  max-width: 100%;
+  color: var(--muted);
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.split-total small { margin-top: 6px; font-size: 13px; font-weight: 600; color: var(--accent); }
+.split-legend {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 0 22px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.split-legend li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 9px;
+  min-height: 36px;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.4;
+  border-bottom: 1px solid var(--line);
+}
+.split-legend i { width: 9px; height: 9px; border-radius: 3px; flex: none; }
+.split-legend span { overflow-wrap: anywhere; }
+.split-legend strong { margin-left: auto; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 600; }
+.split-legend .highlighted { background: var(--accent-soft); border-radius: 8px; }
+.split-legend .highlighted strong { color: var(--accent); }
+@container (min-width: 1000px) {
+  .split-legend { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container (max-width: 602px) {
+  .vote-split { grid-template-columns: 1fr; }
+  .split-chart { width: 172px; justify-self: center; }
+  .split-legend { grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); gap: 0 10px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .split-chart circle { transition: opacity .14s, stroke-width .14s; }
+}

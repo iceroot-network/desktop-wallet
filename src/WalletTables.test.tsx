@@ -38,6 +38,38 @@ async function activity() {
   return { props, view, amounts, small: formatAmount(net, 2n * coin), large: formatAmount(net, 7n * coin) };
 }
 
+test("both full and compact activity show distinct transfer arrows and retain their text labels", async () => {
+  const { props, view } = await activity();
+  for (const compact of [false, true]) {
+    view.rerender(<WalletActivity {...props} compact={compact} />);
+    const [incoming, outgoing] = view.container.querySelectorAll(".wt-kind");
+    expect(incoming.textContent).toContain("Received");
+    expect(incoming.querySelector('[data-tone="received"] .lucide-arrow-down-left')).toBeTruthy();
+    expect(outgoing.textContent).toContain("Sent");
+    expect(outgoing.querySelector('[data-tone="sent"] .lucide-arrow-up-right')).toBeTruthy();
+  }
+});
+
+test("outgoing votes and validator registrations keep their own icons across API and SDK records", async () => {
+  const { net } = await recordedNetwork();
+  const [address] = recordedHistories();
+  const data = await loadWalletData(net, [{ id: "me", name: "Watched", address }]);
+  const page = await net.history.forAccount(address);
+  const outgoing = { ...page.items[0], direction: "sent" as const, sender: address };
+  const items: (TxRecord & { typeName?: string })[] = [
+    { ...outgoing, id: "a".repeat(64), details: { kind: "other", typeGroup: 0, typeId: 0 }, typeName: "VALIDATOR_REGISTER" },
+    { ...outgoing, id: "b".repeat(64), details: { kind: "other", typeGroup: 0, typeId: 0 }, typeName: "VOTE" },
+    { ...outgoing, id: "c".repeat(64), details: { kind: "register-validator", name: "alder" } },
+    { ...outgoing, id: "d".repeat(64), details: { kind: "vote", entries: [] } },
+  ];
+  vi.spyOn(net.history, "forAccount").mockResolvedValue({ ...page, items });
+  const { container } = render(<WalletActivity net={net} data={data} selectedWalletId="me" onSelectWallet={vi.fn()} />);
+  await screen.findAllByText("Validator registered");
+  expect(container.querySelectorAll('[data-tone="validator"] .lucide-badge-check')).toHaveLength(2);
+  expect(container.querySelectorAll('[data-tone="vote"] .lucide-vote')).toHaveLength(2);
+  expect(container.querySelector('[data-tone="sent"]')).toBeNull();
+});
+
 test("the embedded activity toolbar filters pending entries without repeating the wallet balance", async () => {
   const { props, view, amounts, small, large } = await activity();
   view.rerender(<WalletActivity {...props} embedded />);

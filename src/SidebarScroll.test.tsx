@@ -90,7 +90,7 @@ test("the list says that items follow while it is at its top, and what is hidden
 test("the arrow keys, Home and End move the focus between the items of the list", async () => {
   await open(wallets);
   const buttons = within(list()).getAllByRole("button");
-  expect(buttons.length).toBeGreaterThan(10);
+  expect(buttons.map(button => button.getAttribute("aria-label"))).toEqual(["Overview", "Wallets", "Contacts", "Validators"]);
   buttons[0]!.focus();
   fireEvent.keyDown(buttons[0]!, { key: "ArrowDown" });
   expect(document.activeElement).toBe(buttons[1]);
@@ -111,12 +111,12 @@ test("a page opens at its top, and the open item is scrolled into view in the li
   await open(wallets);
   const content = document.querySelector("main.content") as HTMLElement;
   content.scrollTop = 240;
-  const item = within(list()).getByRole("button", { name: "Activity" });
+  const item = within(list()).getByRole("button", { name: "Contacts" });
   const rect = (top: number, height: number) => () => ({ top, bottom: top + height, height, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
   list().getBoundingClientRect = rect(100, 300);
   item.getBoundingClientRect = rect(520, 40);
   fireEvent.click(item);
-  await screen.findByRole("heading", { name: "Activity", level: 1 });
+  await screen.findByRole("heading", { name: "Contacts", level: 1 });
   expect(content.scrollTop).toBe(0);
   await waitFor(() => expect(list().scrollTop).toBeGreaterThan(0));
 });

@@ -52,6 +52,13 @@ const transactions = [480, -120, 1500, 35, -245, 190, -80, 1430, 520, -150, 710,
   tx.metadata.body.outputs = [{ recipient, amount: value }];
   tx.operations = tx.operations.slice(0,3);
   tx.operations.forEach((o,k) => { o.account.address = k === 2 ? recipient : sender; o.amount.value = ["-"+tx.metadata.fee,"-"+value,value][k]; });
+  if (i === 2 || i === 3) {
+    tx.metadata.sender = d.address;
+    tx.metadata.type_name = i === 2 ? "VOTE" : "VALIDATOR_REGISTER";
+    tx.metadata.body = i === 2 ? { votes: d.details.vote } : { name: "glacier" };
+    tx.operations = tx.operations.slice(0, 1);
+    tx.operations[0].account.address = d.address;
+  }
   t.finalized = true;
   return t;
 });
@@ -103,7 +110,17 @@ try {
   const click = name => button(name).click();
   async function navigate(name) {
     if (!headful) await page.setViewportSize({ width: 1440, height: 900 });
-    await sidebar(name).click();
+    if (await sidebar(name).isVisible()) {
+      await sidebar(name).click();
+    } else {
+      await sidebar("Wallets").click();
+      await page.locator("button.wallet-card").first().click();
+      const detail = page.locator(".wallet-detail-shell");
+      if (["Account keys","Names","Validator profile"].includes(name)) await click("More wallet actions");
+      if (name === "Vote") await detail.getByRole("button", {name:/^(Change Vote|Start voting)$/}).click();
+      else if (name === "Wallet voting") await detail.getByRole("button",{name:"Voting", exact:true}).click();
+      else if (name !== "Activity") await detail.getByRole("button",{name, exact:true}).click();
+    }
     await page.mouse.move(0,0);
     await page.waitForTimeout(250);
   }
@@ -124,6 +141,16 @@ try {
       const overflow = await page.evaluate(() => [...document.querySelectorAll("main,main table,main section.panel")].filter(el => el.scrollWidth-el.clientWidth > 2).map(el => el.tagName+" "+el.className));
       if (overflow.length) console.warn("Check overflow", name, width, overflow);
       await page.screenshot({ path: join(out, width+"x"+height+"-"+name+".png"), animations:"disabled" });
+    }
+    if (name === "avatars" || name === "appearance") {
+      const portraits = name === "avatars";
+      await page.setViewportSize({width:4868,height:2048});
+      const cards = page.locator(portraits ? ".avatar-choice-art" : ".background-choice-preview");
+      const max = await cards.evaluateAll(items=>Math.max(...items.map(el=>el.getBoundingClientRect().width)));
+      const panelWidth = await page.locator("main .page-frame").evaluate(el=>el.clientWidth);
+      if (max <= 0 || max > (portraits ? 109 : 311) || panelWidth > 1360) throw Error("Oversized "+name+": "+max+" / "+panelWidth);
+      console.log("4868×2048:", name, max, "px, panel", panelWidth, "px");
+      await page.setViewportSize({width:1440,height:900});
     }
     console.log("Captured", name);
   }
@@ -168,8 +195,8 @@ try {
   await navigate("Overview");
   await page.getByText(watch ? "Tracking Main wallet." : "Profile ready. Welcome to IceRoot.").waitFor({state:"hidden",timeout:9000});
   if (interactive) {
-    await navigate("Vote");
-    await page.getByRole("checkbox", { name: /^aurora / }).waitFor();
+    await navigate("Wallet voting");
+    await page.locator(".split-chart").waitFor();
     await page.evaluate(() => {
       // Prevent private material from being entered into the demonstration.
       const guard = () => {
@@ -198,8 +225,18 @@ try {
     await page.bringToFront();
     console.log("Offline preview ready");
     if (smoke) {
+      await page.locator(".split-legend li").first().hover();
+      await page.locator(".split-total").getByText("northstar").waitFor();
+      await click("Change Vote");
+      await page.getByRole("checkbox", {name:/^aurora /}).waitFor();
+      await click("Back to wallet");
+      await page.locator(".wallet-detail-shell").getByRole("heading", {name:"Main wallet"}).waitFor();
+      await click("Open profile menu");
+      await page.keyboard.press("Escape");
+      await page.locator(".wallet-popover").waitFor({state:"hidden"});
       await click("Use light theme");
-      await click("Edit avatar and background");
+      await navigate("Profile");
+      await click("Customize");
       await click("Choose background");
       await page.getByLabel("Daybreak", {exact:true}).check();
       await click("Save appearance");
@@ -214,18 +251,18 @@ try {
   } else {
     const requested = process.argv.slice(2).filter(s=>!s.startsWith("--")).map(s=>s.toLowerCase());
     const daybreak = !requested.length || requested.includes("daybreak");
-    for (const title of ["Overview","Vote","Validators","Assets","Activity","Send","Wallets","Receive","Names","Contacts","Notifications","Account keys","Settings"]) {
-      const name = title === "Account keys" ? "keys" : title.toLowerCase();
+    for (const title of ["Overview","Vote","Validators","Assets","Activity","Send","Wallets","Receive","Names","Contacts","Notifications","Account keys","Validator profile","Settings","Profile"]) {
+      if (watch && ["Vote","Send","Account keys"].includes(title)) continue;
+      const name = title === "Account keys" ? "keys" : title.toLowerCase().replace(" ","-");
       if (requested.length && !requested.includes(name) && !(name==="vote" && requested.includes("vote-edit"))
-          && !(name==="settings" && (requested.includes("appearance") || daybreak))) continue;
-      if (!(await sidebar(title).isVisible())) { console.warn("Skipped",title); continue; }
+          && !(name==="profile" && (requested.includes("appearance") || daybreak))) continue;
       await navigate(title);
       if (watch && title === "Overview") {
         await page.locator(".scope-picker-button").click();
         await page.locator(".scope-picker button").filter({hasText:"Main wallet"}).first().click();
         await page.waitForTimeout(240);
       }
-      await capture(name);
+      await capture(name, title === "Activity" ? ".wt-history" : undefined);
       if (title === "Vote" && !watch && (!requested.length || requested.includes("vote-edit") || requested.includes("vote"))) {
         await page.getByRole("checkbox", { name: /^aurora / }).check();
         await page.getByRole("button", { name: "Clear choice" }).waitFor();
@@ -239,15 +276,16 @@ try {
         await capture("vote-min");
         await page.locator(".vt-page").getByRole("button", {name:"Cancel", exact:true}).click();
       }
-      if (title === "Validators") {
-        await capture("allocation", "section.vt-current");
-      }
       if (title === "Wallets") {
         await page.locator("button.wallet-card").first().click();
         await page.waitForTimeout(300);
         await capture("wallet-detail");
+        await click("More wallet actions");
+        await capture("wallet-actions");
+        await click("More wallet actions");
         await page.locator(".wallet-tabs button").nth(1).click();
         await capture("wallet-voting");
+        await capture("allocation", ".wallet-vote");
       }
       if (title === "Contacts") {
         await click("List view");
@@ -257,7 +295,7 @@ try {
         await capture("local-data", ".settings-data-groups");
         await page.locator("main.content").evaluate(el=>el.scrollTop=0);
       }
-      if (title==="Settings" && (daybreak || requested.includes("appearance"))) {
+      if (title==="Profile" && (daybreak || requested.includes("appearance"))) {
         await click("Customize");
         await capture("avatars");
         await click("Choose background");
@@ -266,11 +304,13 @@ try {
           await page.locator(".background-choice").filter({hasText:"Daybreak"}).click();
           await click("Save appearance");
           await click("Done");
-          await click("Light");
+          await click("Use light theme");
           await navigate("Overview");
           await capture("daybreak");
-          await navigate("Vote");
-          await capture("daybreak-vote");
+          if (!watch) {
+            await navigate("Vote");
+            await capture("daybreak-vote");
+          }
         }
       }
     }

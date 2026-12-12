@@ -1,0 +1,141 @@
+/* Keep the selected wallet, its validator facts and the actions in one readable column. */
+.page-frame:has(> .validator-profile) { max-width: 1200px; margin-inline: auto; }
+.validator-profile {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+  container-type: inline-size;
+}
+.validator-profile-summary.panel, .validator-actions.panel {
+  display: grid;
+  gap: 16px;
+  padding: clamp(18px, 2vw, 26px);
+  font-size: 14px;
+  line-height: 1.55;
+}
+.validator-profile-summary .panel-head, .validator-actions .panel-head {
+  padding: 0;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.validator-profile-summary .panel-head h2, .validator-actions .panel-head h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  line-height: 1.35;
+}
+.validator-profile-summary .panel-head svg, .validator-actions .panel-head svg { color: var(--accent); flex: none; }
+.validator-profile-summary .panel-body, .validator-actions .operation-panel {
+  padding: 0;
+  gap: 16px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.validator-profile-summary .wallet-select select { max-width: 100%; }
+.validator-wallet-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.validator-profile .validator-profile-facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.4fr;
+  margin: 0;
+  column-gap: 20px;
+  border-color: var(--line);
+}
+.validator-profile-facts.flow-facts > div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  align-content: start;
+  justify-content: stretch;
+  padding: 15px 0;
+  border: none;
+}
+.validator-profile-facts .validator-profile-address { grid-column: span 2; }
+.validator-profile-facts dt { font-size: 13px; color: var(--muted); }
+.validator-profile-facts.flow-facts dd {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.4;
+  font-weight: 600;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.validator-profile-facts dd code {
+  color: var(--nav-label);
+  font: 400 13px/1.65 var(--mono);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.validator-profile-status { display: flex; align-items: center; gap: 8px; }
+.validator-profile-status::before { content: ""; flex: none; height: 7px; width: 7px; border-radius: 50%; background: currentColor; }
+.validator-profile-status[data-status="active"] { color: var(--green); }
+.validator-profile-status[data-status="standby"] { color: var(--accent); }
+.validator-profile-facts.flow-facts > .validator-profile-dashboard {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 15px 0 0;
+  border-top: 1px solid var(--line);
+}
+.validator-profile-dashboard .text-link { white-space: normal; text-align: start; }
+.validator-actions .operation-panel > p { max-width: 88ch; line-height: 1.6; overflow-wrap: anywhere; }
+.validator-actions .operation-panel > p[role="alert"] { color: var(--red); }
+.validator-actions .operation-panel > [data-refusal] {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: none;
+  width: 100%;
+  padding: 13px 15px;
+  color: var(--nav-label);
+  background: var(--surface-low);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.validator-actions [data-refusal] svg { flex: none; color: var(--accent); margin-top: 3px; }
+.validator-actions [data-refusal="balance"] svg, .validator-actions [data-refusal="active-vote"] svg { color: #e3a744; }
+.validator-actions .operation-panel > .flow-actions {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: none;
+  justify-content: flex-start;
+  gap: 10px;
+}
+.validator-actions .operation-panel .flow-actions > .button { margin: 0; min-height: 40px; white-space: normal; }
+.validator-actions .flow-actions > .button:disabled { opacity: .72; color: var(--muted); }
+.validator-actions .flow-actions > .validator-permanent { color: var(--red); }
+.validator-actions .operation-panel > .flow-actions + p { max-width: none; width: 100%; padding-top: 18px; border-top: 1px solid var(--line); }
+.validator-profile .validator-next-steps h4 { font-size: 16px; margin-top: 16px; }
+.validator-profile .validator-next-steps pre { font-size: 13px; }
+.validator-profile .validator-next-steps .text-link { white-space: normal; text-align: start; }
+@container (max-width: 800px) {
+  .validator-profile .validator-profile-facts { grid-template-columns: minmax(0, 1fr); }
+  .validator-profile-facts.flow-facts > div:not(.validator-profile-dashboard) {
+    grid-column: 1;
+    grid-template-columns: 98px minmax(0, 1fr);
+    align-items: baseline;
+    padding-block: 9px;
+  }
+}
+@container (max-width: 520px) {
+  .validator-profile-facts.flow-facts > div:not(.validator-profile-dashboard) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .validator-actions .flow-actions > .button { width: 100%; min-height: 44px; }
+}

@@ -34,9 +34,9 @@ const FIXTURE: WalletReference[] = [
 
 type ListProps = ComponentProps<typeof SettingsWallets>;
 
-/** The section's props: every callback a mock, no network read yet (`readIds` null) and Send available, then `props`. */
+/** The section's props: mock callbacks unless overridden by `props`. */
 function listProps(wallets: WalletReference[], selectedId: string | null, props: Partial<ListProps> = {}): ListProps {
-  return { wallets, selectedId, onChoose: vi.fn(), readIds: null, sendable: true, onReceive: vi.fn(), onSend: vi.fn(), onRename: vi.fn(), onRemove: vi.fn(), focusId: null, onFocusTaken: vi.fn(), offered: new Set(), onShowPhrase: vi.fn(), ...props };
+  return { wallets, selectedId, onChoose: vi.fn(), onOpen: vi.fn(), onRename: vi.fn(), onRemove: vi.fn(), focusId: null, onFocusTaken: vi.fn(), offered: new Set(), onShowPhrase: vi.fn(), ...props };
 }
 
 /** `section` inside the elements Settings places it in. */
@@ -44,7 +44,7 @@ const inSettings = (section: ReactNode) => <div className="app-shell"><main clas
 
 /** Renders the section with `selectedId` in use, and returns its callbacks' mocks unless `props` gives its own. */
 function renderList(wallets: WalletReference[] = FIXTURE, selectedId: string | null = "B0", props: Partial<ListProps> = {}) {
-  const callbacks = { onChoose: vi.fn<(id: string) => void>(), onReceive: vi.fn<(id: string) => void>(), onSend: vi.fn<(id: string) => void>(),
+  const callbacks = { onChoose: vi.fn<(id: string) => void>(), onOpen: vi.fn<(id: string) => void>(),
     onRename: vi.fn<(wallet: WalletReference) => void>(), onRemove: vi.fn<(wallet: WalletReference) => void>(), onShowPhrase: vi.fn<(wallet: WalletReference) => void>() };
   const view = render(inSettings(<SettingsWallets {...listProps(wallets, selectedId, { ...callbacks, ...props })} />));
   return { ...view, ...callbacks, section: screen.getByRole("region", { name: "Wallets" }) };
@@ -76,7 +76,7 @@ test("each line's kind tells its address index, the wallet itself at index 0", (
 test("the section lists every line as rendered: top lines as level-3 headings, nested ones as level 4 in lists of their own", () => {
   const { section } = renderList();
   expect(within(section).getByRole("heading", { level: 2, name: "Wallets" })).toBeTruthy();
-  expect(within(section).getByText("Send, Burn, Names and Voting sign from the wallet in use when it comes from a recovery phrase. A tracked address is view-only and can still show Receive, balances, activity and read-only network data.")).toBeTruthy();
+  expect(within(section).getByText("Choose Use or Track to set the default wallet. Open a wallet to view its activity, assets and available actions. Tracked wallets cannot sign transactions.")).toBeTruthy();
   const top = within(section).getAllByRole("heading", { level: 3 }).map(heading => heading.firstChild?.textContent);
   expect(top).toEqual(["G5", "B0", "A0", "I3", "O3", "T", "T2"]);
   expect(within(section).getAllByRole("heading", { level: 4 }).map(heading => heading.firstChild?.textContent)).toEqual(["G7", "A1", "A2"]);
@@ -165,110 +165,38 @@ test("once the chosen wallet is in use, focus moves to its heading; a refused ch
   expect(document.activeElement).toBe(screen.getByRole("heading", { level: 4, name: "A1, In use" }));
 });
 
-const RECEIVE_OTHER = "Makes it the wallet in use, then opens Receive for it.";
-const RECEIVE_IN_USE = "Opens Receive for this wallet.";
-const SEND_OTHER = "Makes it the wallet in use, then prepares a transfer from it. Nothing is sent before you confirm.";
-const SEND_IN_USE = "Prepares a transfer from this wallet. Nothing is sent before you confirm.";
-const PHRASE_LINES = ["G5", "G7", "B0", "A0", "A1", "A2", "I3", "O3"];
-
 /** The visible labels of a line's buttons and status, in order. */
 const labels = (name: string) => [...lineOf(name).querySelectorAll(".settings-wallets-actions > li")].map(item => item.querySelector("button")?.textContent ?? item.textContent);
 
-test("every recovery-phrase line offers Send and Receive after Use, and tracked lines offer Receive but never Send", () => {
-  const active = FIXTURE[3].id;
-  renderList(FIXTURE, active);
-  for (const name of PHRASE_LINES) expect(labels(name).slice(0, 3), name).toEqual([name === active ? "In use" : "Use", "Send", "Receive"]);
-  for (const name of ["T", "T2"]) {
-    expect(within(lineOf(name)).queryByRole("button", { name: /^Send/ }), name).toBeNull();
-    expect(within(lineOf(name)).getByRole("button", { name: `Receive, ${name}` }), name).toBeTruthy();
+test("each line opens its own wallet, including nested addresses, tracked wallets and the wallet in use", () => {
+  const { onOpen, onChoose } = renderList(FIXTURE, "B0");
+  for (const { id, name } of FIXTURE) {
+    const button = within(lineOf(name)).getByRole("button", { name: `Open wallet, ${name}` });
+    expect(button.textContent).toBe("Open wallet");
+    expect(button.hasAttribute("title")).toBe(false);
+    fireEvent.click(button);
+    expect(onOpen).toHaveBeenLastCalledWith(id);
   }
-  const receive = screen.getByRole("button", { name: "Receive, A0" });
-  const send = screen.getByRole("button", { name: "Send, A0" });
-  expect(receive.querySelector("svg")?.classList.contains("lucide-arrow-down-left")).toBe(true);
-  expect(send.querySelector("svg")?.classList.contains("lucide-arrow-up-right")).toBe(true);
-  expect(receive.hasAttribute("title") || send.hasAttribute("title")).toBe(false);
+  expect(onOpen).toHaveBeenCalledTimes(FIXTURE.length);
+  expect(onChoose).not.toHaveBeenCalled();
+  expect(screen.queryAllByRole("button", { name: /^(Send|Receive),/ })).toEqual([]);
 });
 
-test("Receive and Send act on their own line's wallet, nested ones included", () => {
-  const { onReceive, onSend } = renderList(FIXTURE, "B0");
-  fireEvent.click(screen.getByRole("button", { name: "Receive, A1" }));
-  fireEvent.click(screen.getByRole("button", { name: "Send, G7" }));
-  fireEvent.click(screen.getByRole("button", { name: "Send, B0" }));
-  expect(onReceive.mock.calls).toEqual([["A1"]]);
-  expect(onSend.mock.calls).toEqual([["G7"], ["B0"]]);
-});
-
-test("the descriptions of Receive and Send say whether the line becomes the one in use", () => {
+test("Open wallet explains when the current selection changes", () => {
   renderList(FIXTURE, "B0");
-  expect(screen.getByRole("button", { name: "Receive, B0", description: RECEIVE_IN_USE })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Send, B0", description: SEND_IN_USE })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Receive, A1", description: RECEIVE_OTHER })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Send, A1", description: SEND_OTHER })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Open wallet, B0", description: "Opens this wallet’s activity and actions." })).toBeTruthy();
+  for (const name of ["A1", "T"]) {
+    expect(screen.getByRole("button", { name: `Open wallet, ${name}`, description: "Selects this wallet and opens its activity and actions." })).toBeTruthy();
+  }
 });
 
-test("once read from the network, Receive shows only on the lines the last read returned", () => {
-  renderList(FIXTURE, "B0", { readIds: new Set(["A0", "A1", "T"]) });
-  expect(PHRASE_LINES.filter(name => within(lineOf(name)).queryByRole("button", { name: `Receive, ${name}` }))).toEqual(["A0", "A1"]);
-  expect(within(lineOf("T")).getByRole("button", { name: "Receive, T" })).toBeTruthy();
-  expect(within(lineOf("T2")).queryByRole("button", { name: /^Receive/ })).toBeNull();
-  cleanup();
-  renderList(FIXTURE, "B0", { readIds: new Set() });
-  expect(screen.queryAllByRole("button", { name: /^Receive,/ })).toEqual([]);
-  // Control: before any read, every line offers Receive.
-  cleanup();
-  renderList(FIXTURE, "B0", { readIds: null });
-  expect(screen.getAllByRole("button", { name: /^Receive,/ })).toHaveLength(FIXTURE.length);
-});
-
-test("Send shows only while a transfer can be prepared", () => {
-  renderList(FIXTURE, "B0", { sendable: false });
-  expect(screen.queryAllByRole("button", { name: /^Send,/ })).toEqual([]);
-  expect(screen.getAllByRole("button", { name: /^Receive,/ })).toHaveLength(FIXTURE.length);
-});
-
-/** Renders the section again with `props` changed, keeping every line mounted. */
-const relist = (rerender: (ui: ReactNode) => void, props: Partial<ListProps>) => rerender(inSettings(<SettingsWallets {...listProps(FIXTURE, "B0", props)} />));
-
-test("when a focused Send or Receive goes with a connection change, focus moves to its own line's heading", () => {
+test("Open wallet stays focused when a line’s available recovery phrase changes", () => {
   const { rerender } = renderList(FIXTURE, "B0");
-  screen.getByRole("button", { name: "Send, A1" }).focus();
-  relist(rerender, { sendable: false });
-  expect(screen.queryByRole("button", { name: "Send, A1" })).toBeNull();
-  expect(document.activeElement).toBe(screen.getByRole("heading", { level: 4, name: "A1" }));
-
-  relist(rerender, { sendable: false, readIds: null });
-  screen.getByRole("button", { name: "Receive, G5" }).focus();
-  relist(rerender, { sendable: false, readIds: new Set(["A0"]) });
-  expect(screen.queryByRole("button", { name: "Receive, G5" })).toBeNull();
-  expect(document.activeElement).toBe(screen.getByRole("heading", { level: 3, name: "G5" }));
-});
-
-test("focus stays where it is when Send or Receive goes while it holds no focus", () => {
-  const { rerender } = renderList(FIXTURE, "B0");
-  // A focused Send that stays keeps focus while the line renders again.
-  const send = screen.getByRole("button", { name: "Send, A1" });
-  send.focus();
-  relist(rerender, { readIds: new Set(["A1"]) });
-  expect(document.activeElement).toBe(send);
-  relist(rerender, {});
-  // Another button of the same line keeps focus.
-  const rename = screen.getByRole("button", { name: "Rename, A1" });
-  rename.focus();
-  relist(rerender, { sendable: false, readIds: new Set(["A0"]) });
-  expect(screen.queryByRole("button", { name: "Receive, A1" })).toBeNull();
-  expect(document.activeElement).toBe(rename);
-  // Focus outside the section stays there.
-  relist(rerender, {});
-  const outside = document.createElement("button");
-  document.body.append(outside);
-  outside.focus();
-  relist(rerender, { sendable: false, readIds: new Set(["A0"]) });
-  expect(document.activeElement).toBe(outside);
-  outside.remove();
-  // Nothing focused: no heading takes focus.
-  relist(rerender, {});
-  relist(rerender, { sendable: false, readIds: new Set(["A0"]) });
-  expect(document.activeElement).toBe(document.body);
+  const button = screen.getByRole("button", { name: "Open wallet, A0" });
+  button.focus();
+  rerender(inSettings(<SettingsWallets {...listProps(FIXTURE, "B0", { offered: new Set(["A0"]) })} />));
+  expect(screen.getByRole("button", { name: "Recovery phrase, A0" })).toBeTruthy();
+  expect(document.activeElement).toBe(button);
 });
 
 const RENAME = "Gives it another name in this profile. Nothing else changes.";
@@ -281,10 +209,10 @@ const DELETE = {
 test("Rename and Delete wallet close every line, Delete wallet last and in the danger style", () => {
   const active = FIXTURE[3].id;
   renderList(FIXTURE, active);
-  expect(labels("A0")).toEqual(["Use", "Send", "Receive", "Rename", "Delete wallet"]);
-  expect(labels("A1")).toEqual(["Use", "Send", "Receive", "Rename", "Delete wallet"]);
-  expect(labels(active)).toEqual(["In use", "Send", "Receive", "Rename", "Delete wallet"]);
-  expect(labels("T")).toEqual(["Track", "Receive", "Rename", "Delete wallet"]);
+  expect(labels("A0")).toEqual(["Use", "Open wallet", "Rename", "Delete wallet"]);
+  expect(labels("A1")).toEqual(["Use", "Open wallet", "Rename", "Delete wallet"]);
+  expect(labels(active)).toEqual(["In use", "Open wallet", "Rename", "Delete wallet"]);
+  expect(labels("T")).toEqual(["Track", "Open wallet", "Rename", "Delete wallet"]);
   const rename = screen.getByRole("button", { name: "Rename, A0" });
   const deletion = screen.getByRole("button", { name: "Delete wallet, A0" });
   expect(rename.querySelector("svg")?.classList.contains("lucide-tag")).toBe(true);
@@ -324,13 +252,13 @@ test("Rename and Delete wallet act on their own line's wallet, nested ones inclu
 
 const REVEAL_DESCRIPTION = "Asks for your profile password, then shows its words on this screen only. If this device cannot read its stored copy, it says so instead.";
 
-test("Recovery phrase shows only on the lines whose own wallet is offered, between Send and Rename, never inherited by nested lines", () => {
+test("Recovery phrase shows only on the lines whose own wallet is offered, between Open wallet and Rename, never inherited by nested lines", () => {
   const active = FIXTURE[3].id;
   const nestedGroup = FIXTURE[7].id;
   renderList(FIXTURE, active, { offered: new Set(["A0", nestedGroup, active]) });
-  expect(labels("A0")).toEqual(["Use", "Send", "Receive", "Recovery phrase", "Rename", "Delete wallet"]);
-  expect(labels(active)).toEqual(["In use", "Send", "Receive", "Recovery phrase", "Rename", "Delete wallet"]);
-  expect(labels(nestedGroup)).toEqual(["Use", "Send", "Receive", "Recovery phrase", "Rename", "Delete wallet"]);
+  expect(labels("A0")).toEqual(["Use", "Open wallet", "Recovery phrase", "Rename", "Delete wallet"]);
+  expect(labels(active)).toEqual(["In use", "Open wallet", "Recovery phrase", "Rename", "Delete wallet"]);
+  expect(labels(nestedGroup)).toEqual(["Use", "Open wallet", "Recovery phrase", "Rename", "Delete wallet"]);
   for (const name of ["A1", "A2", "G5", "I3", "O3"]) expect(within(lineOf(name)).queryByRole("button", { name: /^Recovery phrase/ }), name).toBeNull();
   const button = screen.getByRole("button", { name: "Recovery phrase, A0", description: REVEAL_DESCRIPTION });
   expect(button.querySelector("svg")?.classList.contains("lucide-file-key")).toBe(true);

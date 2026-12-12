@@ -74,7 +74,7 @@ test("Activity escapes a listed transaction id as safeText does", async () => {
 /** The amount the portfolio card shows. */
 const portfolioAmount = () => document.querySelector(".portfolio-copy h2")?.textContent;
 
-test("the overview excludes tracked addresses from the portfolio total, shows Send and Receive, and narrows to one wallet", async () => {
+test("the overview excludes tracked balances, previews only the scoped wallet and opens it explicitly", async () => {
   const [first, second] = recordedAddresses();
   const { net } = await recordedNetwork({ balances: { [second]: 5n * 10n ** 18n } });
   const refs: WalletReference[] = [
@@ -85,21 +85,60 @@ test("the overview excludes tracked addresses from the portfolio total, shows Se
   const [held, watched] = data.wallets;
   expect(watched.balance).toBe(5n * 10n ** 18n);
   const onSelectWallet = vi.fn();
-  render(<WalletOverview net={net} data={data} selectedWalletId="held" onSelectWallet={onSelectWallet} heldIds={new Set(["held"])} onSend={() => {}} onReceive={() => {}} onActivity={() => {}} onGovernance={() => {}} />);
+  const onWallets = vi.fn();
+  const onOpenWallet = vi.fn();
+  const onGovernance = vi.fn();
+  const history = vi.spyOn(net.history, "forAccount");
+  render(<WalletOverview net={net} data={data} selectedWalletId="held" onSelectWallet={onSelectWallet} heldIds={new Set(["held"])}
+    onWallets={onWallets} onOpenWallet={onOpenWallet} onGovernance={onGovernance} />);
 
-  // By default: the total counts only held wallets; tracked addresses are excluded and Send/Receive are offered.
   expect(screen.getByText("TOTAL PORTFOLIO")).toBeTruthy();
   expect(portfolioAmount()).toBe(formatAmount(net, held.balance));
   expect(screen.getByText(/Tracked addresses are not counted/)).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Receive" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /^(Send|Receive|View activity|Validators and your vote)$/ })).toBeNull();
+  expect(screen.getByRole("heading", { name: "Wallet balances" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: /^(Recent activity|Assets)$/ })).toBeNull();
+  expect(history).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "View wallets" }));
+  expect(onWallets).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "Browse validators" }));
+  expect(onGovernance).toHaveBeenCalledOnce();
 
   fireEvent.click(screen.getByRole("button", { name: "Showing All wallets, choose a wallet" }));
   fireEvent.click(screen.getByRole("button", { name: /^Watched/ }));
   expect(screen.getByText("WALLET BALANCE")).toBeTruthy();
   expect(portfolioAmount()).toBe(formatAmount(net, watched.balance));
-  expect(onSelectWallet).toHaveBeenCalledWith("watched");
+  expect(onSelectWallet).not.toHaveBeenCalled();
+  expect(onOpenWallet).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Showing Watched, choose a wallet" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Recent activity" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Assets" })).toBeTruthy();
+  expect(screen.queryByRole("combobox", { name: "Wallet" })).toBeNull();
+  await screen.findByText("No transactions yet.");
+  expect(history.mock.calls.map(([address]) => address)).toEqual([second]);
+  fireEvent.click(screen.getByRole("button", { name: "Open wallet" }));
+  expect(onOpenWallet).toHaveBeenCalledWith("watched");
+  fireEvent.click(screen.getByRole("button", { name: "Showing Watched, choose a wallet" }));
+  fireEvent.click(screen.getByRole("button", { name: /^All wallets/ }));
+  expect(screen.queryByRole("heading", { name: "Recent activity" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /^Open Main/ }));
+  expect(onOpenWallet).toHaveBeenLastCalledWith("held");
+  expect(onSelectWallet).not.toHaveBeenCalled();
+});
+
+test("a single-wallet preview identifies the account and protects balances when the selection is stale", async () => {
+  const [address] = recordedHistories();
+  const { net } = await recordedNetwork();
+  const data = await loadWalletData(net, [{ id: "held", name: "Main", address }]);
+  render(<WalletOverview net={net} data={data} selectedWalletId="removed" onSelectWallet={vi.fn()} hideBalances
+    onWallets={vi.fn()} onOpenWallet={vi.fn()} onGovernance={vi.fn()} />);
+  expect(portfolioAmount()).toBe("••••");
+  expect(screen.getByRole("button", { name: "View wallets" })).toBeTruthy();
+  expect(screen.getByText("Main")).toBeTruthy();
+  expect(screen.queryByText(shortAddress(address))).toBeNull();
+  expect(screen.queryByText(formatAmount(net, data.wallets[0].balance))).toBeNull();
+  expect(screen.getByRole("heading", { name: "Assets" })).toBeTruthy();
+  await screen.findAllByText(/confirmed in block \d+/);
 });
 
 /** The address as Receive shows it: one element whose text is the bare address, written in groups. */
@@ -302,7 +341,8 @@ test("the portfolio scope menu hands the focus back to its button on Escape and 
     { id: "watched", name: "Watched", kind: "watch", address: second, createdAt: "2026-01-01" },
   ];
   const data = await loadWalletData(net, refs);
-  render(<WalletOverview net={net} data={data} selectedWalletId="held" onSelectWallet={() => {}} heldIds={new Set(["held"])} onSend={() => {}} onReceive={() => {}} onActivity={() => {}} onGovernance={() => {}} />);
+  render(<WalletOverview net={net} data={data} selectedWalletId="held" onSelectWallet={() => {}} heldIds={new Set(["held"])}
+    onWallets={vi.fn()} onOpenWallet={vi.fn()} onGovernance={vi.fn()} />);
   const button = () => screen.getByRole("button", { name: /^Showing .*, choose a wallet$/ });
   fireEvent.click(button());
   const option = screen.getByRole("button", { name: /^Watched/ });
@@ -317,7 +357,7 @@ test("the portfolio scope menu hands the focus back to its button on Escape and 
   expect(document.activeElement).toBe(button());
   // A press outside closes the menu and leaves the focus where the holder put it.
   fireEvent.click(button());
-  const elsewhere = screen.getByRole("button", { name: "Receive" });
+  const elsewhere = screen.getByRole("button", { name: "Open wallet" });
   elsewhere.focus();
   fireEvent.pointerDown(elsewhere);
   expect(screen.queryByRole("group", { name: "Wallets" })).toBeNull();

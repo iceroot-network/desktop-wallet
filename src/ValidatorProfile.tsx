@@ -1,10 +1,12 @@
 import type { ReactNode } from "react";
+import { ArrowRight, Server } from "lucide-react";
 import { ownValidator } from "./validator";
 import { STATUS_WORDS, formatAmount, safeText } from "./walletData";
 import { WalletSelect, type WalletPageProps } from "./WalletPages";
 import { ValidatorActions, type ValidatorActionsProps } from "./ValidatorActions";
 import type { WalletReference } from "./storage";
 import "./wallet-flows.css";
+import "./validator-profile.css";
 
 /**
  * Profile: what the network holds about the selected wallet's validator, read-only. The validator
@@ -26,17 +28,17 @@ export function ValidatorProfile(props: WalletPageProps & { selected: WalletRefe
   else if (!view) body = <p className="flow-note">Select a wallet that can be read on this network.</p>;
   else if (view.info.validatorName === undefined) body = <p className="flow-note">This wallet's account is not a validator.</p>;
   else if (!own) body = <p className="flow-note">{`This account has the validator name ${safeText(view.info.validatorName)}, but the network's validator list does not show it under this account's address.`}</p>;
-  else body = <dl className="flow-facts">
+  else body = <dl className="flow-facts validator-profile-facts">
     <div><dt>Name</dt><dd>{safeText(own.name)}</dd></div>
-    <div><dt>Address</dt><dd><code>{props.hideBalances ? "••••••••••••" : safeText(own.address)}</code></dd></div>
-    <div><dt>Status</dt><dd>{STATUS_WORDS[own.status]}</dd></div>
+    <div className="validator-profile-address"><dt>Address</dt><dd><code>{props.hideBalances ? "••••••••••••" : safeText(own.address)}</code></dd></div>
+    <div><dt>Status</dt><dd className="validator-profile-status" data-status={own.status}>{STATUS_WORDS[own.status]}</dd></div>
     <div><dt>Rank</dt><dd>{own.rank === undefined ? "No rank" : String(own.rank)}</dd></div>
     <div><dt>Vote weight</dt><dd>{props.hideBalances ? "••••" : formatAmount(net, own.voteWeight)}</dd></div>
-    {props.onOpenDashboard && <div><dt>Blocks, rewards and production</dt><dd><button type="button" className="text-link" onClick={props.onOpenDashboard}>Open the Validator page</button></dd></div>}
+    {props.onOpenDashboard && <div className="validator-profile-dashboard"><dt>Blocks, rewards and production</dt><dd><button type="button" className="text-link" onClick={props.onOpenDashboard}>Open the Validator page <ArrowRight aria-hidden="true" size={15} /></button></dd></div>}
   </dl>;
   const { actions } = props;
-  return <div><section className="panel">
-    <div className="panel-head"><h2>This wallet's validator</h2><WalletSelect {...props} /></div>
+  return <div className="validator-profile"><section className="panel validator-profile-summary">
+    <div className="panel-head"><h2><Server aria-hidden="true" size={18} />This wallet's validator</h2><WalletSelect {...props} /></div>
     <div className="panel-body">{body}</div>
   </section>
   {actions && selected && view && <ValidatorActions key={selected.id} {...actions} walletName={selected.name} address={selected.address}

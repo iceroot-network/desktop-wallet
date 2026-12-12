@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
-import { Copy } from "lucide-react";
+import { CircleAlert, Copy, Info, ScanEye, SlidersHorizontal, WalletMinimal } from "lucide-react";
 import { afterPaint } from "./afterPaint";
 import { Flow } from "./Flow";
 import { subscribeLocks } from "./keys";
@@ -19,6 +19,7 @@ import type { AccountOperations, ValidatorWalletOperations } from "./walletOpera
 import { ShareDeclareFlow, ValidatorUpdateFlow, VALIDATOR_KEY_CHANGE_AVAILABLE, VALIDATOR_KEY_CHANGE_OFF_TEXT } from "./ValidatorKeyFlows";
 import "./wallet-flows.css";
 import "./wallet-operations.css";
+import "./validator-profile.css";
 
 export type ValidatorActionsProps = {
   operations: ValidatorWalletOperations;
@@ -68,38 +69,42 @@ export function ValidatorActions(props: ValidatorActionsProps) {
       const blocker = registrationBlocker({ canSign: props.canSign, heldName: value.name, everValidator: value.validator, takenNames: props.takenNames, hasVote: value.vote.length > 0, balance: props.balance }, props.operations.ticker);
       return <>
         <p className="flow-note">A validator signs blocks for the network. Registering makes two new keys on this computer, saves them in two encrypted key files for your node, and costs 250 {props.operations.ticker} plus the network fee.</p>
-        {blocker && <p className="flow-note" role="status" data-refusal={blocker.code}>{blocker.text}</p>}
+        {blocker && <p className="flow-note" role="status" data-refusal={blocker.code}>
+          {blocker.code === "watch-only" ? <ScanEye size={17} aria-hidden="true" /> : <CircleAlert size={17} aria-hidden="true" />}
+          {blocker.text}
+        </p>}
         <div className="flow-actions">
           {blocker?.code === "active-vote" && <button className="button button-secondary" onClick={props.onVote}>Withdraw the vote first</button>}
-          <button className="button button-primary" disabled={blocker !== null} onClick={() => setAction("register")}>{TITLES.register}</button>
+          <button className={blocker ? "button button-secondary" : "button button-primary"} disabled={blocker !== null} onClick={() => setAction("register")}>{TITLES.register}</button>
         </div>
       </>;
     }
-    if (!props.canSign) return <p className="flow-note" role="status" data-refusal="watch-only">This wallet is tracked only: its key is not on this computer, so it cannot sign.</p>;
+    if (!props.canSign) return <p className="flow-note" role="status" data-refusal="watch-only"><ScanEye size={17} aria-hidden="true" />This wallet is tracked only: its key is not on this computer, so it cannot sign.</p>;
     const status = props.status;
     return <>
-      <p className="flow-note">Resigning stops this validator from producing blocks. Each action shows what you sign before anything is sent.</p>
-      <div className="flow-actions">
-        {(status === "active" || status === "standby" || status === undefined) && <>
-          <button className="button button-secondary" onClick={() => setAction("temporary")}>{TITLES.temporary}</button>
-          <button className="button button-secondary" onClick={() => setAction("permanent")}>{TITLES.permanent}</button>
-        </>}
-        {(status === "resigned-temporary" || status === undefined) && <button className="button button-primary" onClick={() => setAction("revoke")}>{TITLES.revoke}</button>}
-      </div>
       {props.account && status !== "resigned-permanent" && <>
         {VALIDATOR_KEY_CHANGE_AVAILABLE
           ? <p className="flow-note">Change one of the validator's keys, or declare how much of its rewards the voters receive.</p>
-          : <><p className="flow-note" data-refusal="key-change-off">{VALIDATOR_KEY_CHANGE_OFF_TEXT}</p><p className="flow-note">Declare how much of the validator's rewards the voters receive.</p></>}
+          : <><p className="flow-note" data-refusal="key-change-off"><Info size={17} aria-hidden="true" />{VALIDATOR_KEY_CHANGE_OFF_TEXT}</p><p className="flow-note">Declare how much of the validator's rewards the voters receive.</p></>}
         <div className="flow-actions">
           {VALIDATOR_KEY_CHANGE_AVAILABLE && <button className="button button-secondary" onClick={() => setOwn("update")}>Change a validator key</button>}
           <button className="button button-secondary" onClick={() => setOwn("share")}>Declare the reward share</button>
         </div>
       </>}
+      <p className="flow-note">Resigning stops this validator from producing blocks. Each action shows what you sign before anything is sent.</p>
+      {status !== "resigned-permanent" && <div className="flow-actions">
+        {(status === "active" || status === "standby" || status === undefined) && <>
+          <button className="button button-secondary" onClick={() => setAction("temporary")}>{TITLES.temporary}</button>
+          <button className="button button-secondary validator-permanent" onClick={() => setAction("permanent")}>{TITLES.permanent}</button>
+        </>}
+        {(status === "resigned-temporary" || status === undefined) && <button className="button button-primary" onClick={() => setAction("revoke")}>{TITLES.revoke}</button>}
+      </div>}
       {status === "resigned-permanent" && <p className="flow-note" role="status">This validator resigned for good. Nothing more can be done with it.</p>}
     </>;
   };
   return <section className="panel validator-actions">
-    <div className="panel-head"><h2>Validator actions</h2><span>{props.walletName}</span></div>
+    <div className="panel-head"><h2><SlidersHorizontal size={18} aria-hidden="true" />Validator actions</h2>
+      <span className="validator-wallet-name"><WalletMinimal size={15} aria-hidden="true" />{props.walletName}</span></div>
     <div className="panel-body operation-panel">{body()}</div>
   </section>;
 }

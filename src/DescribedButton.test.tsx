@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Tag } from "lucide-react";
 import { DESCRIPTION_DELAY_MS, DescribedButton } from "./DescribedButton";
 import { SettingsWallets } from "./SettingsWallets";
@@ -239,7 +239,7 @@ const LINES: WalletReference[] = [
 /** Renders the Settings wallet list of `LINES` inside the elements Settings places it in, and returns its section. */
 function renderLines(): HTMLElement {
   render(<div className="app-shell"><div className="app-main"><div className="workspace-row"><main className="content" data-page="settings"><div className="page-frame"><div className="settings-grid">
-    <SettingsWallets wallets={LINES} selectedId="watched" onChoose={vi.fn()} readIds={null} sendable onReceive={vi.fn()} onSend={vi.fn()} onRename={vi.fn()} onRemove={vi.fn()}
+    <SettingsWallets wallets={LINES} selectedId="watched" onChoose={vi.fn()} onOpen={vi.fn()} onRename={vi.fn()} onRemove={vi.fn()}
       focusId={null} onFocusTaken={vi.fn()} offered={new Set(["main", "main-1"])} onShowPhrase={vi.fn()} />
   </div></div></main></div></div></div>);
   return screen.getByRole("region", { name: "Wallets" });
@@ -253,6 +253,9 @@ test("the description's own rules, in every kind of Settings line: hidden stays 
   const lines = [...section.querySelectorAll(".settings-wallets-line")];
   expect(lines.length).toBe(LINES.length);
   for (const line of lines) expect(line.querySelector("[role=tooltip]"), line.textContent ?? "").not.toBeNull();
+  const opens = within(section).getAllByRole("button", { name: /^Open wallet,/ });
+  expect(opens).toHaveLength(LINES.length);
+  for (const open of opens) expect(document.getElementById(open.getAttribute("aria-describedby")!)?.getAttribute("role")).toBe("tooltip");
   const tooltips = [...section.querySelectorAll<HTMLElement>("[role=tooltip]")];
   for (const tooltip of tooltips) expect(tooltip.closest(".settings-wallets-list > li .settings-wallets-line > .settings-wallets-actions > .settings-wallets-action")).not.toBeNull();
   expect(tooltips.some(tooltip => tooltip.closest(".settings-wallets-nested"))).toBe(true);

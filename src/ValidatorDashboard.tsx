@@ -29,7 +29,7 @@ export function readsFor(net: object): ValidatorReads | null {
 
 /** The status of the record in words, with what a resignation means for the seat. */
 function resignedNote(status: ValidatorRecord["status"]): string | null {
-  if (status === "resigned-temporary") return "This validator has resigned for now. A validator that holds a seat keeps it and keeps forging until another validator replaces it, so its rewards continue. Revoke the resignation on the Profile page.";
+  if (status === "resigned-temporary") return "This validator has resigned for now. A validator that holds a seat keeps it and keeps forging until another validator replaces it, so its rewards continue. Revoke the resignation on the Validator profile page.";
   if (status === "resigned-permanent") return "This validator has resigned for good. A validator that holds a seat keeps it and keeps forging until another validator replaces it, so its rewards continue until then.";
   return null;
 }
@@ -103,7 +103,7 @@ function Body(props: WalletPageProps & { address: string; reads: ValidatorReads;
 /**
  * Validator: how the selected wallet's validator is doing, read-only: its status and seat, the blocks it forged and
  * what they paid, its production, its rank over the rounds, its voters and what it shares with them. The page is for a
- * wallet whose account is a registered validator (`ownValidator`); the sidebar shows it for no other. A tracked wallet
+ * wallet whose account is a registered validator (`ownValidator`); only that wallet offers the dashboard. A tracked wallet
  * sees the same, as the page builds nothing and signs nothing (it imports nothing from session.ts). `reads` is the
  * reads of the connected network; a test gives its own.
  */
@@ -115,7 +115,7 @@ export function ValidatorDashboard(props: WalletPageProps & { selected: WalletRe
   let body;
   if (!selected) body = <p className="flow-note">No wallet yet, so there is no validator to show. Create, import or track a wallet first.</p>;
   else if (!view) body = <p className="flow-note">Select a wallet that can be read on this network.</p>;
-  else if (!own) body = <p className="flow-note">This wallet's account is not a validator. <button type="button" className="text-link" onClick={props.onProfile}>Open Profile</button></p>;
+  else if (!own) body = <p className="flow-note">This wallet's account is not a validator. <button type="button" className="text-link" onClick={props.onProfile}>Open validator profile</button></p>;
   else if (!reads) body = <p className="flow-note">Connect to the confirmed network to read this validator.</p>;
   else body = <Body key={`${net.chain.nethash}:${selected.id}:${own.address}`} {...props} address={own.address} reads={reads} cacheKey={props.cacheKey ?? `${heartwoodOf(net)?.config.genesisHash ?? "network"}:${own.address}`} />;
   return <div><section className="panel validator-panel">

@@ -101,6 +101,7 @@
   background:var(--nav-top);
 }
 .app-shell .topbar-actions {gap:8px;flex-shrink:0}
+.app-shell .sidebar-label-toggle {margin-left:-7px}
 .app-shell .topbar .icon-button {color:var(--nav-label)}
 .app-shell .topbar .icon-button:hover {color:var(--accent);background:var(--surface-hover)}
 .app-shell .breadcrumb {font-size:14px;color:var(--muted);gap:12px}
@@ -136,7 +137,7 @@
 .app-shell .button-ghost:hover:not(:disabled),.app-shell .flow-exit:hover {background:var(--surface-hover);color:var(--text)}
 .app-shell .text-link {font-size:13px}
 .app-shell .eyebrow {font-size:11px;font-family:var(--ir-font-sans);font-weight:700;letter-spacing:.08em}
-.app-shell .setting-row strong,.app-shell .settings-copy,.app-shell .profile-appearance-row small {font-size:14px}
+.app-shell .setting-row strong,.app-shell .settings-copy {font-size:14px}
 .app-shell .settings-grid {gap:16px}
 .app-shell .flow-panel.is-current {background:var(--surface);border-color:var(--accent-border)}
 .app-shell .flow-panel.is-upcoming {background:var(--surface-low)}
@@ -164,7 +165,7 @@
   .app-shell .page-heading h1,.app-shell .flow-topline h1 {font-size:27px}
 }
 @media (max-width:570px){
-  .app-shell .breadcrumb,.app-shell .account-pill > strong,.app-shell .top-help {display:none}
+  .app-shell .breadcrumb,.app-shell .account-pill > strong {display:none}
   .app-shell .topbar {gap:6px;padding:0 10px}
 }
 
@@ -291,3 +292,53 @@
 .app-shell .portfolio-hero .portfolio-copy {background:transparent}
 .app-shell .portfolio-copy .connection-note {color:var(--nav-label)}
 .app-shell .sidebar .nav-link.is-planned {opacity:.6}
+
+/* Keep the account in view for the entire operation, including its review. */
+.wallet-return {
+  display: flex; align-items: center; gap: 9px; min-width: 0;
+  background: transparent; border: 0; padding: 7px;
+  color: var(--text); border-radius: 8px; font-size: 14px;
+}
+.wallet-return svg { flex: none; color: var(--accent); }
+.wallet-return strong { max-width: 26ch; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.wallet-return code { font-size: 12px; color: var(--muted); }
+.wallet-return:hover { background: var(--accent-soft); }
+.page-frame:has(> .wallet-detail-shell) { max-width: 1640px; margin-inline: auto; }
+.page-frame:has(> .settings-grid) { max-width: 1400px; margin-inline: auto; }
+.wallet-detail-shell .wallet-detail-band { position: relative; container-type: inline-size; }
+.wallet-detail-band .wallet-back { min-height: 30px; }
+.wallet-detail-shell .wallet-band-actions { max-width: none; flex: none; }
+.wallet-detail-shell .wallet-band-actions > button { min-height: 39px; gap: 7px; font-weight: 600; }
+.wallet-detail-shell .wallet-band-actions > button[aria-expanded=true] { color: var(--accent); border-color: var(--accent-border); }
+.wallet-band-actions > button[aria-expanded=true] svg { transform: rotate(180deg); }
+.wallet-edit-actions { position: absolute; top: 15px; right: var(--detail-inset); display: flex; gap: 6px; }
+.wallet-detail-band .wallet-edit-actions button {
+  background: transparent; min-height: 34px; padding: 7px; border-color: transparent; color: var(--muted);
+}
+.wallet-detail-band .wallet-edit-actions button:hover { background: var(--accent-soft); color: var(--accent); }
+.wallet-detail-band .wallet-edit-actions button:last-child:hover { background: var(--red-soft); color: var(--red); }
+.wallet-actions:not([hidden]) {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 20px; padding-top: 17px;
+  border-top: 1px solid var(--line);
+}
+.wallet-actions button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 9px 13px; border-radius: 9px; font-size: 14px; font-weight: 500;
+  color: var(--text); background: var(--surface); border: 1px solid var(--border);
+}
+.wallet-actions button svg { color: var(--muted); }
+.wallet-actions button:hover:not(:disabled) { background: var(--surface-high); color: var(--accent); border-color: var(--accent-border); }
+.wallet-actions .wallet-burn, .wallet-actions .wallet-burn svg { color: var(--red); }
+.wallet-actions .wallet-burn:hover:not(:disabled) { color: var(--red); border-color: var(--red); background: var(--red-soft); }
+@container (max-width: 970px) {
+  .wallet-detail-shell .wallet-detail-band-main { flex-wrap: wrap; }
+  .wallet-detail-band-main > div:first-of-type { flex: 1; }
+  .wallet-detail-shell .wallet-band-actions { width: 100%; margin: 0; justify-content: flex-start; }
+}
+@media (max-width: 1020px) { .wallet-return code { display: none; } }
+@media (max-width: 540px) {
+  .wallet-return { padding-inline: 3px; gap: 4px; }
+  .wallet-detail-band-main .wallet-avatar.large { display: none; }
+  .wallet-detail-shell .wallet-band-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wallet-detail-shell .wallet-band-actions > button { justify-content: center; padding-inline: 4px; }
+}

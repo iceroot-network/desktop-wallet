@@ -223,7 +223,7 @@ test("the Activity page lists no zero block row, no note about it, and words eac
   await screen.findAllByText(/confirmed in block \d+/);
   const rows = Array.from(container.querySelectorAll("details"));
   expect(rows.map(row => row.querySelector("summary")!.textContent!.replace(/ · confirmed.*$/, "").replace(/ · from .*$/, ""))).toEqual([
-    "Fee share · Received · 1.62 ROOT", "transfer · Received · 4 ROOT", "transfer · Received · 3 ROOT", "Block reward · Received · 1.62 ROOT", "Block reward · Received · 1.62 ROOT",
+    "Fee share · Received · 1.62 ROOT", "Transfer · Received · 4 ROOT", "Transfer · Received · 3 ROOT", "Block reward · Received · 1.62 ROOT", "Block reward · Received · 1.62 ROOT",
   ]);
   expect(screen.queryByText(/could not be shown/)).toBeNull();
   fireEvent.click(within(rows[0]!).getByText(/confirmed in block/));

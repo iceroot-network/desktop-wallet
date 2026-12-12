@@ -197,7 +197,7 @@ test("new alerts show in the list, newest first, and in the toast; the list keep
   act(() => newestReader().handlers.onAlerts([{ ...incoming(200), walletId: "gone" }]));
   expect(entries()[0]).toBe(`Received${words(104)}`);
 
-  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
   fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
   await unlockFromChooser("Test profile");
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
@@ -315,7 +315,7 @@ test("the reader reads history through the connection, is gated on its identity 
   expect(vi.mocked(identityChecked).mock.calls.at(-1)?.[0]).toBe(net);
   expect(vi.mocked(identitySettled).mock.calls.at(-1)?.[0]).toBe(net);
 
-  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
   fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
   await screen.findByText("Test profile");
   expect(first.reader.stop).toHaveBeenCalled();

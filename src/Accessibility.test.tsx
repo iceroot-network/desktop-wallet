@@ -77,7 +77,11 @@ test("the connected overview, wallets, settings and network pages have none", as
   await unlockFromChooser("Test profile");
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   expect(await violations()).toEqual([]);
-  for (const name of ["Wallets", "Assets", "Settings"]) {
+  for (const name of ["Wallets", "Assets", "Profile", "Settings"]) {
+    if (name === "Assets") {
+      fireEvent.click(await screen.findByRole("button", { name: /^Watched/ }));
+      expect(await violations(), "Wallet detail").toEqual([]);
+    }
     fireEvent.click(screen.getAllByRole("button", { name })[0]!);
     await screen.findByRole("heading", { level: 1, name: new RegExp(name === "Settings" ? "Settings" : name) });
     expect(await violations(), name).toEqual([]);

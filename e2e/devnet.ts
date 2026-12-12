@@ -135,7 +135,28 @@ export async function finishProfileAndTrack(page: Page, address: string, passwor
   await expect(page.getByText("Tracking Funded.")).toBeVisible();
 }
 
-export async function openPage(page: Page, name: string) {
-  await page.getByRole("button", { name, exact: true }).first().click();
-  await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();
+/** The sidebar contains only destinations that do not require a specific wallet. */
+export async function openPage(page: Page, name: "Overview" | "Wallets" | "Contacts" | "Validators") {
+  const nav = page.getByRole("navigation", { name: "Main navigation" });
+  await nav.getByRole("button", { name, exact: true }).click();
+  await expect(page.getByRole("heading", { name, level: 1, exact: true })).toBeVisible();
+}
+
+/** Each test profile holds a single signing or tracked wallet. */
+export async function openWalletDetails(page: Page) {
+  await openPage(page, "Wallets");
+  await page.locator(".wallet-card").click();
+  const detail = page.locator(".wallet-detail-shell");
+  await expect(detail).toBeVisible();
+  return detail;
+}
+
+export async function openWalletAction(page: Page, name: "Send" | "Receive" | "Validator dashboard" | "Validator profile") {
+  const detail = await openWalletDetails(page);
+  if (name === "Send" || name === "Receive") {
+    await detail.locator(".wallet-band-actions").getByRole("button", { name, exact: true }).click();
+  } else {
+    await detail.getByRole("button", { name: "More wallet actions" }).click();
+    await detail.getByRole("button", { name, exact: true }).click({ timeout: 30_000 });
+  }
 }

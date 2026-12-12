@@ -4,7 +4,7 @@
 // side is proven by src-tauri/tests/native_flow.rs.
 // (scripts/e2e-devnet.sh does that) and E2E_RELAY plus a funded address like the read run.
 import { expect, test, type Page } from "@playwright/test";
-import { ask, checkNode, completeProfilePassword, devnetFromEnv, formatRoot, openPage, serveNode, startProfile, TEST_PROFILE_PASSWORD } from "./devnet";
+import { ask, checkNode, completeProfilePassword, devnetFromEnv, formatRoot, openWalletAction, openWalletDetails, serveNode, startProfile, TEST_PROFILE_PASSWORD } from "./devnet";
 import { bridgeCalls, bridgeKeystores, bridgePageStorage, bridgeSent, installBridge } from "./mockBridge";
 
 const net = devnetFromEnv();
@@ -86,17 +86,17 @@ test("create: a new wallet takes its address from the (mock) key, seals under th
 test("receive: the wallet's address is shown for the network, with the funded address's own history behind it", async ({ page }) => {
   await open(page);
   await createWallet(page);
-  await openPage(page, "Receive");
-  await expect(page.getByText(net.address)).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Receive", exact: true })).toBeVisible();
-  await openPage(page, "Activity");
-  await expect(page.getByText(/ · (Sent|Received|To self) · confirmed in block \d+/).first()).toBeVisible({ timeout: 30_000 });
+  await openWalletAction(page, "Receive");
+  await expect(page.locator(".receive-address")).toHaveText(net.address);
+  await expect(page.getByRole("heading", { name: "Receive", level: 1, exact: true })).toBeVisible();
+  const detail = await openWalletDetails(page);
+  await expect(detail.locator('.wt-entry summary[title^="confirmed in block"]').first()).toBeVisible({ timeout: 30_000 });
 });
 
 test("send: while unlocked, details go straight to preview, confirm and send without another password prompt", async ({ page, request }) => {
   await open(page);
   await createWallet(page);
-  await page.getByRole("button", { name: "Send", exact: true }).first().click();
+  await openWalletAction(page, "Send");
   await fillSend(page, RECIPIENT, "1.5", "e2e memo");
 
   // While the profile is unlocked, no wallet password field is needed to review and sign.
@@ -143,7 +143,7 @@ test("send: while unlocked, details go straight to preview, confirm and send wit
 test("send: a bad address, a bad amount and zero are refused before anything is built", async ({ page }) => {
   await open(page);
   await createWallet(page);
-  await page.getByRole("button", { name: "Send", exact: true }).first().click();
+  await openWalletAction(page, "Send");
   // The send form's own errors: scoped to its region, so the connection banner (also an alert) is never matched.
   const errors = page.getByRole("region", { name: "Send a transfer" }).getByRole("alert");
   await fillSend(page, "not-an-address", "1");
@@ -174,7 +174,7 @@ test("restore: after a reload the profile is locked, rejects wrong password, unl
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible({ timeout: 30_000 });
 
   // Once the profile is unlocked, sending opens the wallet's keystore automatically with no second password prompt.
-  await page.getByRole("button", { name: "Send", exact: true }).first().click();
+  await openWalletAction(page, "Send");
   await fillSend(page, RECIPIENT, "1");
   await page.getByRole("button", { name: "Review transaction" }).click();
   await expect(page.getByText("This is exactly what you sign:")).toBeVisible({ timeout: 30_000 });

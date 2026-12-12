@@ -3,7 +3,7 @@
 // chain id is refused; the banners show. Needs E2E_RELAY and a funded address (see
 // scripts/e2e-devnet.sh). Sending is covered by devnet-send.e2e.ts (a mock native side) and src-tauri/tests/native_flow.rs.
 import { expect, test } from "@playwright/test";
-import { ALIAS_HOST, ask, checkNode, completeProfilePassword, devnetFromEnv, expectsUnencryptedNote, finishProfileAndTrack, formatRoot, openPage, serveNode, startProfile, unlockProfile } from "./devnet";
+import { ALIAS_HOST, ask, checkNode, completeProfilePassword, devnetFromEnv, expectsUnencryptedNote, finishProfileAndTrack, formatRoot, openPage, openWalletDetails, serveNode, startProfile, unlockProfile } from "./devnet";
 import { installBridge } from "./mockBridge";
 
 const net = devnetFromEnv();
@@ -46,21 +46,22 @@ test("a followed funded account shows balance, history, newest blocks and valida
   const balance = await ask(request, net.relay, "/account/balance", { account_identifier: { address: net.address } });
   const units: string = balance.balances[0].value;
   expect(BigInt(units)).toBeGreaterThan(0n);
-  await expect(page.getByText(`${formatRoot(units)} ROOT`).first()).toBeVisible();
-  await expect(page.getByText(/^Block [\d,]+ · \d+ transactions? · by tice1/).first()).toBeVisible();
+  // A tracked address is outside the portfolio total. Select it explicitly.
+  await page.locator(".scope-picker-button").click();
+  await page.locator(".scope-picker").getByRole("button", { name: /Funded/ }).click();
+  await expect(page.locator(".portfolio-hero h2")).toHaveText(`${formatRoot(units)} ROOT`);
+  await expect(page.locator(".block-list li").first()).toContainText(/^Block [\d,]+ · \d+ transactions? · by tice1/);
   await expect(page.getByText("Known to the chain")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^(Send|Receive|Vote|Start voting|Change Vote)$/ })).toHaveCount(0);
 
-  // Assets: the account's facts.
-  await openPage(page, "Assets");
-  await expect(page.getByText(`${formatRoot(units)} ROOT`).first()).toBeVisible();
-  await expect(page.getByText("Authentication")).toBeVisible();
-
-  // Activity: as many rows as the indexer has for the address (first page), the funding among them.
-  await openPage(page, "Activity");
+  // Opening the wallet shows its own activity, including the indexed funding.
+  const detail = await openWalletDetails(page);
+  await expect(detail.getByRole("button", { name: "Activity", exact: true })).toHaveAttribute("aria-pressed", "true");
   const history = await ask(request, net.indexer, "/search/transactions", { address: net.address, offset: 0, limit: 25 });
-  const rows = page.getByText(/ · (Sent|Received|To self) · confirmed in block \d+/);
+  const rows = detail.locator(".wt-entry summary");
   await expect(rows).toHaveCount(Math.min(history.total_count, 25));
-  await expect(page.getByText(/Not final: this network has no finality\./).first()).toBeVisible();
+  await expect(rows.first()).toHaveAttribute("title", /^confirmed in block \d+/);
+  await expect(rows.filter({ hasText: "Not final: this network has no finality." }).first()).toBeVisible();
 
   // The block-1 genesis credit is the account's oldest record, so on a chain that has grown it is on the last page,
   // not the first. The indexer says how many pages there are and that its oldest record is in block 1; the page then
@@ -69,7 +70,7 @@ test("a followed funded account shows balance, history, newest blocks and valida
   expect(oldest.transactions[0].block_identifier.index, "the indexer's oldest record of the account is in block 1").toBe(1);
   const lastPage = Math.ceil(history.total_count / 25);
   test.setTimeout(60_000 + lastPage * 2_000);
-  const genesis = page.getByText(/genesis issue · Received · confirmed in block 1 /);
+  const genesis = rows.filter({ hasText: /genesis issue.*Received.*confirmed in block 1\b/i }).first();
   const older = page.getByRole("button", { name: "Older" });
   // The chain may add records while the pages are turned, which can add one page at the end: a few spare steps.
   for (let step = 1; step < lastPage + 3 && !(await genesis.isVisible()); step++) {
@@ -84,16 +85,25 @@ test("a followed funded account shows balance, history, newest blocks and valida
   await expect(genesis, `the genesis credit is not on the last page the walk reached (${lastPage} pages read at the start)`).toBeVisible();
   await expect(older).toBeDisabled();
 
-  // Validators: the directory has the node's count and shows addresses and status.
+  // The Assets tab opens the full asset view for this wallet.
+  await detail.getByRole("button", { name: "Assets", exact: true }).click();
+  await expect(page.locator(".wt-currency .asset-row")).toContainText(`${formatRoot(units)} ROOT`);
+  await expect(page.getByText("Authentication")).toBeVisible();
+
+  // Compare the entire directory count, then find one address across the paged rows.
   await openPage(page, "Validators");
   const validators = await ask(request, net.relay, "/validator/list", { offset: 0, limit: 100 });
   const entries: { address: string }[] = validators.validators;
   expect(entries.length).toBeGreaterThan(0);
-  await expect(page.getByText("Validator directory")).toBeVisible();
-  await expect(page.getByText(entries[0]!.address)).toBeVisible();
-  await expect(page.locator(".validator-row")).toHaveCount(entries.length);
-  await expect(page.locator(".panel-head", { hasText: "Validator directory" }).locator("span")).toHaveText(String(entries.length));
-  await expect(page.getByText(/^Vote weight [\d,.]+ ROOT$/).first()).toBeVisible();
+  const table = page.getByRole("table", { name: "Validator directory" });
+  await expect(table).toBeVisible();
+  await expect(page.locator(".vt-tabs button small").first()).toHaveText(String(validators.total_count ?? entries.length));
+  await page.getByRole("searchbox", { name: "Find a validator" }).fill(entries[0]!.address);
+  await expect(table.locator("tbody tr")).toHaveCount(1);
+  await expect(table.locator("td.vt-status")).not.toBeEmpty();
+  await table.getByRole("button", { name: /^Details for/ }).click();
+  await expect(page.locator(".vt-address code")).toHaveText(entries[0]!.address);
+  await expect(page.locator(".vt-details dl > div").filter({ hasText: /^Vote weight/ }).locator("dd")).toHaveText(/^[\d,.]+ ROOT$/);
 });
 
 test("a node that now answers for another chain id is refused, with a plain sentence", async ({ page }) => {

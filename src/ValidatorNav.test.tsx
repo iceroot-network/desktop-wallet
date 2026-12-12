@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { Network } from "./chainTypes";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { WatchEvent } from "./chainTypes";
 import App from "./App";
 import { openHeartwood } from "./heartwoodNetwork";
 import type { WalletReference } from "./storage";
@@ -9,8 +9,7 @@ import { FUNDED_ADDRESS, INDEXER_BASE, RECORDED, RELAY_BASE, replay } from "./te
 import recorded from "./test/validator-answers.json";
 import { testVault, unlockFromChooser } from "./test/vaultHarness";
 
-// The Validator page is in the sidebar for a wallet whose account is a registered validator and for no other, and it
-// stays only while the selected wallet is one. The network is the recorded one, with one account made a validator.
+// Only the registered validator wallet offers a dashboard. All network answers use the recording.
 const mocks = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("./network", async original => ({ ...await original<typeof import("./network")>(), openNetwork: mocks.open }));
 vi.mock("./profileVault", async original => {
@@ -43,14 +42,17 @@ function answers(extra: Parameters<typeof replay>[0] = {}): Parameters<typeof re
   };
 }
 
-async function open(list: WalletReference[], overrides: Parameters<typeof replay>[0] = answers()): Promise<Network> {
+async function open(list: WalletReference[], overrides: Parameters<typeof replay>[0] = answers()) {
   const { net } = await openHeartwood(network, replay(overrides).post);
+  let report: (event: WatchEvent) => void;
+  vi.spyOn(net, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash, chainId: "27668" });
   testVault.seed(state(list));
   render(<App />);
   await unlockFromChooser(/Test profile/);
   await screen.findByRole("heading", { name: "Overview" });
-  return net;
+  await screen.findByText(/^Read at block/, { selector: ".connection-note" });
+  return { net, nextBlock: () => act(() => report({ type: "block", block: { id: "ab".repeat(32), height: net.height + 1n } })) };
 }
 
 beforeEach(() => {
@@ -61,41 +63,77 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); testVault.reset(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
-const myValidator = () => within(screen.getByRole("group", { name: "My validator" }));
-const items = () => myValidator().getAllByRole("button").map(button => button.getAttribute("aria-label") ?? button.textContent);
+async function showActions(name: string) {
+  const heading = await screen.findByRole("heading", { name, level: 2 });
+  const wallet = within(heading.closest<HTMLElement>(".wallet-detail-shell")!);
+  const more = wallet.getByRole("button", { name: "More wallet actions" });
+  if (more.getAttribute("aria-expanded") !== "true") fireEvent.click(more);
+  return wallet;
+}
 
-test("the Validator page is in the sidebar for a wallet whose account is a validator, and opens", async () => {
+async function choose(name: string) {
+  const nav = within(screen.getByRole("navigation", { name: "Main navigation" }));
+  fireEvent.click(nav.getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText(name, { selector: ".wallet-card strong" })).closest("button")!);
+  return showActions(name);
+}
+
+test("only the registered wallet's actions open its validator dashboard", async () => {
   await open(wallets);
-  await waitFor(() => expect(myValidator().getByRole("button", { name: "Validator" })).toBeTruthy());
-  expect(items().map(item => item?.replace(/^My validator: /, ""))).toEqual(["Validator", "Proposal", "Profile"]);
-  fireEvent.click(myValidator().getByRole("button", { name: "Validator" }));
+  expect(screen.queryByRole("group", { name: "My validator" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Validator dashboard" })).toBeNull();
+  const detail = await choose("Validator wallet");
+  expect(detail.queryByRole("button", { name: /^(Proposal|Start voting|Change Vote)$/ })).toBeNull();
+  expect(detail.getByRole("button", { name: "Validator profile" })).toBeTruthy();
+  fireEvent.click(detail.getByRole("button", { name: "Validator dashboard" }));
   expect(await screen.findByRole("heading", { name: "Validator", level: 1 })).toBeTruthy();
-  expect([...document.querySelectorAll(".breadcrumb > span")].map(span => span.textContent).slice(-2)).toEqual(["My validator", "Validator"]);
+  expect(screen.getByRole("button", { name: "Back to wallet" }).textContent).toContain("Validator wallet");
+  expect(screen.queryByRole("combobox", { name: "Wallet" })).toBeNull();
   await waitFor(() => expect(document.body.textContent).toContain(listed.name));
   await screen.findByText("Holds a seat");
 });
 
 test("a wallet that is no validator has no Validator page", async () => {
   await open([wallets[1]!]);
-  await screen.findByText(/^Read at block/, { selector: ".connection-note" });
-  expect(items()).toEqual(["Proposal", "Profile"]);
+  const detail = await choose("Plain wallet");
+  expect(detail.queryByRole("button", { name: /^(Proposal|Start voting|Change Vote)$/ })).toBeNull();
+  expect(detail.getByRole("button", { name: "Validator profile" })).toBeTruthy();
+  expect(detail.queryByRole("button", { name: "Validator dashboard" })).toBeNull();
 });
 
-test("choosing a wallet that is no validator while the page is open takes the holder to the Profile page", async () => {
+test("switching wallets after leaving a dashboard removes access to the previous wallet's validator", async () => {
   await open(wallets);
-  await waitFor(() => expect(myValidator().getByRole("button", { name: "Validator" })).toBeTruthy());
-  fireEvent.click(myValidator().getByRole("button", { name: "Validator" }));
+  const detail = await choose("Validator wallet");
+  fireEvent.click(detail.getByRole("button", { name: "Validator dashboard" }));
   await screen.findByText("Holds a seat");
-  fireEvent.change(within(document.querySelector(".validator-panel") as HTMLElement).getByLabelText("Wallet"), { target: { value: "p" } });
-  expect(await screen.findByRole("heading", { name: "Profile", level: 1 })).toBeTruthy();
-  expect(screen.queryByRole("heading", { name: "Validator", level: 1 })).toBeNull();
-  await waitFor(() => expect(items().map(item => item?.replace(/^My validator: /, ""))).toEqual(["Proposal", "Profile"]));
+  fireEvent.click(screen.getByRole("button", { name: "Back to wallet" }));
+  const side = within(await screen.findByRole("complementary", { name: "Your wallets" }));
+  fireEvent.click(side.getByText("Plain wallet").closest("button")!);
+  const plain = await showActions("Plain wallet");
+  expect(plain.queryByRole("button", { name: "Validator dashboard" })).toBeNull();
+  fireEvent.click(plain.getByRole("button", { name: "Validator profile" }));
+  await screen.findByText("This wallet's account is not a validator.");
 });
 
-test("the Profile page offers the Validator page for a validator", async () => {
+test("the dashboard falls back to the profile if a fresh network read no longer reports this validator", async () => {
+  const { net, nextBlock } = await open(wallets);
+  const detail = await choose("Validator wallet");
+  fireEvent.click(detail.getByRole("button", { name: "Validator dashboard" }));
+  await screen.findByText("Holds a seat");
+  const get = net.accounts.get.bind(net.accounts);
+  vi.spyOn(net.accounts, "get").mockImplementation(async address => ({ ...await get(address), validatorName: undefined }));
+  nextBlock();
+  expect(await screen.findByRole("heading", { name: "Validator profile", level: 1 })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Validator", level: 1 })).toBeNull();
+  await screen.findByText("This wallet's account is not a validator.");
+});
+
+test("the wallet's validator profile is separate from the personal profile and opens the dashboard", async () => {
   await open(wallets);
-  await waitFor(() => expect(myValidator().getByRole("button", { name: "Profile" })).toBeTruthy());
-  fireEvent.click(myValidator().getByRole("button", { name: "Profile" }));
+  expect(screen.getByRole("button", { name: "Profile" })).toBeTruthy();
+  const detail = await choose("Validator wallet");
+  fireEvent.click(detail.getByRole("button", { name: "Validator profile" }));
+  await screen.findByRole("heading", { name: "Validator profile", level: 1 });
   fireEvent.click(await screen.findByRole("button", { name: "Open the Validator page" }));
   expect(await screen.findByRole("heading", { name: "Validator", level: 1 })).toBeTruthy();
 });

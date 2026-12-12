@@ -4,8 +4,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: stretch;
 }
-.settings-grid:has(.settings-states[open]) .settings-security { align-self: start; }
-.settings-grid .settings-profile, .settings-grid .settings-security,
+.settings-grid .settings-security,
 .settings-grid .settings-display, .settings-grid .settings-network { justify-content: space-between; }
 .settings-grid .settings-panel {
   padding: var(--settings-pad);
@@ -19,7 +18,6 @@
 .settings-grid .panel-head .text-link { gap: 7px; font-weight: 600; }
 .settings-grid .settings-panel .settings-copy,
 .settings-grid .setting-label small,
-.settings-grid .profile-appearance-row small,
 .settings-grid .background-motion-control small,
 .settings-grid .settings-version span {
   margin: 0;
@@ -30,17 +28,12 @@
 }
 .settings-grid .setting-row strong,
 .settings-grid .setting-label strong,
-.settings-grid .profile-appearance-row strong,
 .settings-grid .background-motion-control > div > span,
 .settings-grid .settings-version strong,
 .settings-grid .settings-data-groups h3 {
   margin: 0;
   font: 600 14px/1.4 var(--ir-font-sans);
 }
-.settings-grid .profile-edit { padding: 0; gap: 10px; }
-.settings-grid .profile-edit .field { gap: 7px; }
-.settings-grid .profile-edit .field > span { font-size: 14px; }
-.settings-grid .profile-edit input { height: 38px; font-size: 14px; }
 .settings-grid .data-actions { margin: 0; gap: 10px; }
 .settings-grid .settings-panel:not(.settings-wallets) .button {
   min-height: 38px;
@@ -51,13 +44,6 @@
   border-radius: var(--ir-radius-control);
 }
 .settings-grid .button svg { flex: none; }
-.settings-grid .profile-appearance-row {
-  gap: 12px;
-  border-top: 1px solid var(--line);
-  padding: 20px 0 0;
-}
-.settings-grid .profile-appearance-row > .profile-avatar { width: 52px; height: 52px; border-radius: 50%; }
-.settings-grid .profile-appearance-row small { margin-top: 3px; }
 .settings-grid .setting-row,
 .settings-grid .background-motion-control {
   gap: 12px;
@@ -152,9 +138,76 @@
   .settings-grid .settings-about .data-actions { margin-left: 0; }
 }
 @media (max-width: 450px) {
-  .settings-grid .settings-panel .profile-appearance-row { flex-wrap: wrap; }
-  .settings-grid .profile-appearance-row .button { flex-basis: 100%; }
   .settings-grid .setting-row { flex-wrap: wrap; }
   .settings-grid .segmented { width: 142px; }
   .settings-grid .settings-panel .data-actions > .button { flex: 1 1 100%; }
 }
+
+.settings-grid .settings-network { grid-column: 1 / -1; }
+@media (min-width: 1080px) {
+  .settings-grid .settings-network {
+    display: grid;
+    align-items: start;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: var(--settings-pad);
+  }
+  .settings-grid .settings-network .panel-head { grid-column: 1 / -1; margin-bottom: 16px; }
+  .settings-grid .settings-network .setting-row { padding: 0; align-items: flex-start; flex-direction: column; gap: 8px; }
+  .settings-grid .settings-network .setting-row + * {
+    padding-left: var(--settings-pad);
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
+  .settings-grid .settings-network code { text-align: left; }
+  .settings-grid .settings-states summary { padding: 0; }
+  .settings-grid .settings-network:has(.settings-states[open]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .settings-grid .settings-network .settings-states[open] {
+    grid-column: 1 / -1;
+    margin-top: 15px;
+    padding: 15px 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .settings-grid .settings-states .connection-guide { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+/* The selected scenery already fills the profile cover. */
+.app-shell:has(.personal-profile) .scenic-panorama { visibility: hidden; }
+.page-frame:has(> .personal-profile) { max-width: 840px; margin-inline: auto; }
+.app-shell .personal-profile {
+  --pad: clamp(18px, 3vw, 32px);
+  padding: 0 var(--pad) var(--pad);
+  overflow: hidden;
+}
+.profile-cover {
+  background: var(--scenery, linear-gradient(120deg, var(--accent-soft), var(--surface-high))) 78% 47% / cover;
+  height: clamp(110px, 20vh, 182px);
+  margin-inline: calc(-1 * var(--pad));
+}
+.personal-identity, .personal-appearance {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 18px;
+}
+.personal-identity .profile-avatar {
+  width: 88px;
+  height: 88px;
+  margin-top: -36px;
+  border: 4px solid var(--surface);
+  border-radius: 50%;
+  font-size: 24px;
+}
+.personal-identity h2 { margin: 8px 0 0; font-size: 22px; overflow-wrap: anywhere; }
+.personal-identity button { margin: 8px 0 0 auto; }
+.personal-profile .profile-edit { padding: 0; margin-block: 26px; gap: 12px; }
+.personal-profile .field { min-width: 0; }
+.personal-profile .profile-edit .field span, .personal-profile .profile-edit input { font-size: 14px; }
+.personal-profile .profile-edit input, .personal-profile .profile-edit button { height: 42px; min-height: 42px; }
+.personal-appearance {
+  justify-content: space-between;
+  padding-block: 22px;
+  border-top: 1px solid var(--line);
+}
+.personal-appearance h3, .personal-profile .background-motion-control > div > span { font-size: 15px; font-weight: 600; margin: 0; }
+.personal-appearance p { margin: 4px 0 0; font-size: 14px; color: var(--muted); }
+.personal-profile .background-motion-control { padding-top: 22px; }

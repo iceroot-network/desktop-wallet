@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { Activity, ArrowDown, ArrowDownLeft, ArrowRight, ArrowUp, ArrowUpRight, ArrowUpDown, ChevronLeft, ChevronRight, ChevronsUpDown, Coins, Flame, ListFilter, Search, Server, Vote, WalletMinimal } from "lucide-react";
+import { Activity, ArrowDown, ArrowDownLeft, ArrowRight, ArrowRightLeft, ArrowUp, ArrowUpDown, ArrowUpRight, AtSign,
+  BadgeCheck, ChevronLeft, ChevronRight, ChevronsUpDown, CircleMinus, Coins, Flame, HandCoins, KeyRound, Layers,
+  ListFilter, LockKeyhole, LockKeyholeOpen, Search, Server, ShieldCheck, Vote, WalletMinimal } from "lucide-react";
 import { formatCalendarTime, gregorianToIfc, parseTimestamp, type CalendarMode } from "./calendar";
 import type { Network, TxRecord, ValidatorInfo, VoteEntry } from "./chainTypes";
 import { ValidatorBadge } from "./ValidatorBadge";
@@ -22,13 +24,13 @@ import "./wallet-tables.css";
 
 /** What every page of a connected profile reads: the network, the wallet data and the selection. */
 /** `heldIds`: the wallets from a recovery phrase. The portfolio total counts only these; Receive also shows tracked addresses with a view-only note. */
-export type WalletPageProps = { net: Network; data: WalletData; selectedWalletId: string; onSelectWallet: (id: string) => void; hideBalances?: boolean; heldIds?: ReadonlySet<string>; calendar?: CalendarMode };
+export type WalletPageProps = { fixedWallet?: boolean; net: Network; data: WalletData; selectedWalletId: string; onSelectWallet: (id: string) => void; hideBalances?: boolean; heldIds?: ReadonlySet<string>; calendar?: CalendarMode };
 
 const walletFor = (props: WalletPageProps) => props.data.wallets.find(wallet => wallet.ref.id === props.selectedWalletId);
 const hidden = "••••";
 
 export function WalletSelect(props: WalletPageProps) {
-  if (props.data.wallets.length < 2) return null;
+  if (props.fixedWallet || props.data.wallets.length < 2) return null;
   return <label className="wallet-select">Wallet<select value={props.selectedWalletId} onChange={event => props.onSelectWallet(event.target.value)}>{props.data.wallets.map(wallet => <option key={wallet.ref.id} value={wallet.ref.id}>{wallet.ref.name}</option>)}</select></label>;
 }
 
@@ -95,37 +97,61 @@ function Unreadable({ data }: { data: WalletData }) {
   return <div className="error-banner" role="note"><div>{data.unreadable.map(({ ref, problem }) => <p key={ref.id}>{ref.name}: {problem}</p>)}</div></div>;
 }
 
-export function WalletOverview(props: WalletPageProps & { onSend: () => void; onReceive: () => void; onActivity: () => void; onGovernance: () => void }) {
+export function WalletOverview(props: WalletPageProps & {
+  onOpenWallet: (id: string) => void; onWallets: () => void; onGovernance: () => void;
+}) {
   const [scope, setScope] = useState<WalletScope>("all");
   const held = props.heldIds;
-  const wallets = props.data.wallets.map(wallet => ({ id: wallet.ref.id, name: wallet.ref.name, detail: held && !held.has(wallet.ref.id) ? "Tracked" : "Wallet" }));
+  const tracked = (id: string) => held !== undefined && !held.has(id);
+  const wallets = props.data.wallets.map(({ ref }) => ({ id: ref.id, name: ref.name, detail: tracked(ref.id) ? "Tracked" : "Wallet" }));
   const scoped = props.data.wallets.find(wallet => wallet.ref.id === scopedWalletId(scope));
-  const counted = props.data.wallets.filter(wallet => !held || held.has(wallet.ref.id));
+  const counted = props.data.wallets.filter(wallet => !tracked(wallet.ref.id));
   const total = counted.reduce((sum, wallet) => sum + wallet.balance, 0n);
   const amount = props.hideBalances ? hidden : scoped ? formatAmount(props.net, scoped.balance) : props.data.wallets.length ? formatAmount(props.net, total) : "No wallets yet";
-  const pick = (next: WalletScope) => { setScope(next); const id = scopedWalletId(next); if (id) props.onSelectWallet(id); };
+  // The scope only changes this summary. A previous sender must never determine whose history is shown.
+  const preview = scoped ?? (wallets.length === 1 ? props.data.wallets[0] : undefined);
+  const previewProps = preview && { ...props, selectedWalletId: preview.ref.id, fixedWallet: true };
   return <div className="dashboard-view wallet-dashboard">
     <Unreadable data={props.data} />
     <section className="portfolio-hero">
       <div className="portfolio-copy">
-        {wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={pick} />}
+        {wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={setScope} />}
         <span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span>
         <h2><PortfolioAmount amount={amount} symbol={nativeTicker(props.net)} /></h2>
         <span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Tracked addresses are not counted." : ""}</span>
-        {wallets.length > 0 && <div className="portfolio-actions">
-          <button className="button button-primary" onClick={props.onSend}><ArrowUpRight size={17} />Send</button>
-          <button className="button button-secondary" onClick={props.onReceive}><ArrowDownLeft size={17} />Receive</button>
-        </div>}
+        <div className="portfolio-actions">
+          <button type="button" className="button button-primary" onClick={() => scoped ? props.onOpenWallet(scoped.ref.id) : props.onWallets()}>
+            <WalletMinimal size={17} />{scoped ? "Open wallet" : "View wallets"}
+          </button>
+          <button type="button" className="button button-secondary" onClick={props.onGovernance}><Server size={17} />Browse validators</button>
+        </div>
       </div>
       <IceLandscape />
     </section>
-    <div className="overview-summary">
-      <button onClick={props.onActivity}><span className="wt-icon"><Activity /></span>View activity<ArrowRight size={17} /></button>
-      <button onClick={props.onGovernance}><span className="wt-icon"><Server /></span>Validators and your vote<ArrowRight size={17} /></button>
-    </div>
-    <WalletActivity {...props} compact />
+    {preview && previewProps ? <>
+      <div className="wt-preview-identity">
+        <span className="wt-icon"><WalletMinimal /></span><strong>{preview.ref.name}</strong>
+        {tracked(preview.ref.id) && <small>Tracked · View only</small>}
+        {!props.hideBalances && <code>{shortAddress(preview.ref.address)}</code>}
+      </div>
+      <WalletActivity {...previewProps} compact />
+    </> : wallets.length > 0 && <section className="panel wt-breakdown">
+      <div className="panel-head"><h2>Wallet balances</h2><span>{wallets.length} wallets</span></div>
+      {props.data.wallets.map(({ ref, balance }) => {
+        const kind = tracked(ref.id) ? "Tracked · View only" : "In portfolio";
+        const value = props.hideBalances ? hidden : formatAmount(props.net, balance);
+        const label = props.hideBalances ? `Open ${ref.name}, ${kind}` : `Open ${ref.name}, ${kind}, ${shortAddress(ref.address)}, ${value}`;
+        return <button type="button" key={ref.id} aria-label={label} onClick={() => props.onOpenWallet(ref.id)}>
+          <span className="wt-icon"><WalletMinimal /></span>
+          <span><strong>{ref.name}</strong>{!props.hideBalances && <code>{shortAddress(ref.address)}</code>}</span>
+          <small>{kind}</small>
+          <strong>{value}</strong>
+          <ChevronRight size={16} aria-hidden="true" />
+        </button>;
+      })}
+    </section>}
     <div className="wt-account-grid">
-      <WalletAssets {...props} />
+      {previewProps && <WalletAssets {...previewProps} />}
       <NetworkStatusPanel net={props.net} height={props.data.height} calendar={props.calendar} />
     </div>
   </div>;
@@ -183,7 +209,7 @@ function AccountFacts({ wallet, hidden: concealed }: { wallet: WalletView | unde
 
 export function WalletReceive(props: WalletPageProps) {
   const [message, setMessage] = useState("");
-  const wallet = walletFor(props) ?? props.data.wallets[0];
+  const wallet = walletFor(props) ?? (props.fixedWallet ? undefined : props.data.wallets[0]);
   const isTracked = wallet !== undefined && props.heldIds !== undefined && !props.heldIds.has(wallet.ref.id);
   // A note about a copied address never outlives the address it was about.
   useEffect(() => setMessage(""), [wallet?.ref.id]);
@@ -201,7 +227,7 @@ export function WalletReceive(props: WalletPageProps) {
       </div>
       {!props.hideBalances && <QrCode text={wallet.ref.address} label={`QR code of the address of ${wallet.ref.name}`} />}
     </div>
-    : <p>Add a wallet first.</p>}<p role="status">{message}</p></section>;
+    : <p>{props.fixedWallet ? "This wallet cannot receive on this network." : "Add a wallet first."}</p>}<p role="status">{message}</p></section>;
 }
 
 /**
@@ -214,10 +240,43 @@ function GroupedAddress({ address }: { address: string }) {
   return <code className="receive-address">{groups.map((group, index) => <span key={index}>{group}</span>)}</code>;
 }
 
-/** The kind of a record as the summary words it: the current API's operation name, else the SDK's kind. */
-function recordKind(record: TxRecord): string {
-  const named = (record as unknown as { typeName?: string }).typeName;
-  return named ? safeText(named.toLowerCase().replaceAll("_", " ")) : record.details.kind;
+/** SDK records have a typed kind. Heartwood supplies the operation name even before detailed history arrives. */
+function activityType(record: TxRecord, row?: ActivityRow) {
+  switch (record.details.kind) {
+    case "transfer": return "TRANSFER";
+    case "burn": return "BURN";
+    case "vote": return "VOTE";
+    case "register-validator": return "VALIDATOR_REGISTER";
+    case "resign-validator": return "VALIDATOR_RESIGN";
+    case "register-second-key": return "SECOND_KEY_REGISTER";
+    case "other": return ((record as TxRecord & { typeName?: string }).typeName ?? row?.type ?? "OTHER").toUpperCase();
+  }
+}
+
+/** Direction alone would turn a vote or validator registration into a red transfer arrow. */
+function activitySymbol(type: string, direction: TxRecord["direction"]) {
+  switch (type) {
+    case "TRANSFER":
+      if (direction === "sent") return { Icon: ArrowUpRight, tone: "sent" };
+      if (direction === "received") return { Icon: ArrowDownLeft, tone: "received" };
+      return { Icon: ArrowUpDown, tone: "neutral" };
+    case "VOTE": return { Icon: Vote, tone: "vote" };
+    case "VALIDATOR_REGISTER": return { Icon: BadgeCheck, tone: "validator" };
+    case "VALIDATOR_RESIGN": return { Icon: CircleMinus, tone: "exit" };
+    case "VALIDATOR_UPDATE": return { Icon: Server, tone: "validator" };
+    case "BURN": return { Icon: Flame, tone: "exit" };
+    case "SWAP": return { Icon: ArrowRightLeft, tone: "swap" };
+    case "BLOCK_DONATION": case "SHARE_DECLARE": return { Icon: HandCoins, tone: "reward" };
+    case "GENESIS_ISSUE": case "BLOCK_REWARD": case "BLOCK_FEE_SHARE": case "BLOCK_PAYOUT": return { Icon: Coins, tone: "reward" };
+    case "NAME_REGISTER": case "NAME_CLAIM": return { Icon: AtSign, tone: "name" };
+    case "TIME_LOCK_TRANSFER": case "HTLC_LOCK": return { Icon: LockKeyhole, tone: "security" };
+    case "TIME_LOCK_CLAIM": case "HTLC_CLAIM": case "HTLC_REFUND": return { Icon: LockKeyholeOpen, tone: "security" };
+    case "KEY_ROTATE": case "SECOND_KEY_REGISTER": case "MULTISIG_REGISTER": return { Icon: KeyRound, tone: "security" };
+    case "AUTHORITY_PROPOSE": case "AUTHORITY_ACCEPT": case "AUTHORITY_CANCEL": case "AUTHORITY_RENOUNCE":
+    case "EVIDENCE": return { Icon: ShieldCheck, tone: "security" };
+    case "ASSET_CREATE": case "ASSET_METADATA_UPDATE": case "ASSET_EXIT": return { Icon: Layers, tone: "asset" };
+    default: return { Icon: Activity, tone: "neutral" };
+  }
 }
 
 /** An address shortened for a collapsed row: its start and its end. The whole address is in the row's details. */
@@ -229,8 +288,8 @@ export function shortAddress(address: string): string {
 function activityItem(record: TxRecord, own: string | undefined, row: ActivityRow | undefined, net: Network) {
   const { details, direction = "other", block } = record;
   const credit = recordCredit(record);
-  const kind = credit ? safeText(typeLabel((record as unknown as { typeName: string }).typeName))
-    : row && details.kind !== "transfer" ? safeText(typeLabel(row.type)) : recordKind(record);
+  const type = activityType(record, row);
+  const kind = safeText(typeLabel(type));
   let units: bigint | undefined;
   let party: { text: string; address: string } | undefined;
   if (credit) units = credit.reward > 0n ? credit.reward : credit.donation;
@@ -251,9 +310,7 @@ function activityItem(record: TxRecord, own: string | undefined, row: ActivityRo
   const final = !block || credit ? "" : finality === null ? notFinalText(net) : finality ? "Final." : "Not final yet.";
   const status = block ? `confirmed in block ${block.height}${final ? ` · ${final}` : ""}` : "pending";
   const state = !block ? "Pending" : credit ? "Confirmed" : finality ? "Final" : "Not final";
-  const Icon = credit ? Coins : details.kind === "burn" ? Flame : details.kind === "vote" || kind.toLowerCase().includes("vote") ? Vote
-    : direction === "received" ? ArrowDownLeft : direction === "sent" ? ArrowUpRight : direction === "to-self" ? ArrowUpDown : Activity;
-  return { record, kind, direction, credit, party, units, time, state, status, Icon };
+  return { record, kind, direction, credit, party, units, time, state, status, ...activitySymbol(type, direction) };
 }
 
 const dayMonth = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
@@ -432,7 +489,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
           <span>{header("status", "Status")}</span>
           <span>{header("amount", "Amount")}</span>
         </div>
-        {shown.map(({ record, kind, time, direction: flow, units, party, state, status: description, credit, Icon }) =>
+        {shown.map(({ record, kind, time, direction: flow, units, party, state, status: description, credit, Icon, tone }) =>
           <div className="wt-entry" key={record.id}>
             <span className="wt-when">{time ? <time dateTime={time.toISOString()}>{shortDate(time, props.calendar)}</time> :
               record.block ? `Block ${record.block.height.toLocaleString("en")}` : "—"}</span>
@@ -442,7 +499,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
             <details className="tx-detail wt-entry-detail">
               <summary title={description}>
                 <span className="wt-kind">
-                  <span className="wt-icon"><Icon aria-hidden="true" /></span>
+                  <span className="wt-icon" data-tone={tone}><Icon aria-hidden="true" /></span>
                   <span className={record.details.kind === "transfer" ? "wt-sr" : ""}>{kind}</span>
                   <span className="wt-sr"> · </span>
                   <span className={record.details.kind !== "transfer" ? "wt-sr" : ""}>{DIRECTION[flow]}</span>

@@ -200,7 +200,7 @@ export function SharingSection(props: SectionProps & { onProfile: () => void }) 
   return <div className="validator-section">
     <h3>Sharing</h3>
     <ReadStatus state={terms.state} retry={terms.retry} reading="Reading the terms…" busyNow={busy} />
-    {declared && declared.timeline.length === 0 && <p className="flow-note">No sharing terms declared. <button type="button" className="text-link" onClick={props.onProfile}>Open Profile to declare the reward share</button></p>}
+    {declared && declared.timeline.length === 0 && <p className="flow-note">No sharing terms declared. <button type="button" className="text-link" onClick={props.onProfile}>Open validator profile to declare the reward share</button></p>}
     {declared && declared.inForce && <dl className="flow-facts">
       <div><dt>Shared with voters</dt><dd>{basisPointsText(declared.inForce.shareBasisPoints)} shared with voters</dd></div>
       <div><dt>Payout interval</dt><dd>{intervalWord(declared.inForce.intervalDays)}</dd></div>

@@ -148,7 +148,6 @@ h1, h2, h3, p { overflow-wrap: break-word; }
 .sidebar.is-expanded .dev-mode-switch { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; width: auto; height: 38px; padding: 0 8px 0 12px; }
 .sidebar.is-expanded .dev-mode-switch > .sidebar-utility-label { display: block; font-size: 13px; font-weight: 500; white-space: nowrap; }
 .sidebar.is-expanded .dev-mode-switch > .dev-switch-track { position: relative; display: block; flex: none; width: 24px; height: 14px; margin-left: auto; border: 1px solid #ffffff1f; border-radius: 999px; background: #0a1b26; }
-.sidebar.is-expanded .sidebar-utilities > .sidebar-utility:last-child:not(.dev-mode-switch) { flex: none; height: 38px; }
 .dev-switch-track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 8px; height: 8px; border-radius: 50%; background: #809eaf; transition: transform .18s ease, background .18s ease; }
 .dev-mode-switch.is-on .dev-switch-track { border-color: #8adff24d; background: #81d8ee26; }
 .dev-mode-switch.is-on .dev-switch-track::after { transform: translateX(10px); background: #8adff2; }
@@ -184,12 +183,6 @@ h1, h2, h3, p { overflow-wrap: break-word; }
 .account-pill > span { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: #264957; color: #b5e8f4; font-size: 10px; font-weight: 600; }
 .account-pill > strong { font-size: 12px; font-weight: 500; max-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wallet-popover { position: absolute; right: 4px; top: 42px; width: 270px; max-height: min(460px, calc(100dvh - 90px)); overflow-y: auto; background: var(--surface-high); border: 1px solid var(--border); padding: 9px; border-radius: 15px; box-shadow: 0 16px 50px #0005; }
-.popover-profile { display: flex; align-items: center; gap: 11px; padding: 10px 9px 16px; border-bottom: 1px solid var(--line); }
-.popover-profile > span:last-child { min-width: 0; }
-.popover-profile strong, .popover-profile small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.popover-profile strong { font-size: 14px; }
-.popover-profile small { margin-top: 3px; color: var(--muted); font-size: 11px; }
-.popover-title { padding: 14px 10px 8px; color: var(--faint); font: 500 9px/1 var(--mono); letter-spacing: .12em; }
 .wallet-popover button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 8px 10px; border: 0; border-radius: 9px; color: var(--text); background: transparent; text-align: left; font-size: 13px; }
 .wallet-popover button:hover { background: var(--surface-hover); }
 .wallet-popover button > svg:last-child { margin-left: auto; color: var(--accent); }

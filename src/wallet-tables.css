@@ -90,13 +90,24 @@
 .wt-when { grid-area: 1 / 1; align-self: start; display: flex; align-items: center; min-height: var(--row); pointer-events: none; overflow-wrap: anywhere; }
 .wt-kind { grid-area: 1 / 2; display: flex; gap: 10px; align-items: center; color: var(--text); font-weight: 600; }
 .wt-kind > span:not(.wt-icon, .wt-sr)::first-letter { text-transform: uppercase; }
+.wt-kind .wt-icon { background: color-mix(in srgb, currentColor 11%, transparent); }
+.wt-kind .wt-icon svg { stroke-width: 2.2; }
+.wt-kind [data-tone="sent"], .wt-entry-detail .tx-amount[data-flow="sent"] { color: var(--red); }
+.wt-kind [data-tone="received"], .wt-entry-detail .tx-amount[data-flow="received"] { color: var(--wt-positive); }
+.wt-kind [data-tone="vote"] { color: color-mix(in srgb, #9d5bf2 60%, var(--text)); }
+.wt-kind [data-tone="validator"] { color: color-mix(in srgb, #378cf6 62%, var(--text)); }
+.wt-kind [data-tone="exit"] { color: color-mix(in srgb, #ff761b 57%, var(--text)); }
+.wt-kind [data-tone="reward"] { color: color-mix(in srgb, #ecab09 52%, var(--text)); }
+.wt-kind [data-tone="swap"] { color: color-mix(in srgb, #00b8be 57%, var(--text)); }
+.wt-kind [data-tone="name"] { color: color-mix(in srgb, #ef529d 60%, var(--text)); }
+.wt-kind [data-tone="security"] { color: color-mix(in srgb, #8870fc 60%, var(--text)); }
+.wt-kind [data-tone="asset"] { color: color-mix(in srgb, #3eacef 56%, var(--text)); }
 .wt-entry-detail .tx-party { grid-area: 1 / 3; font: inherit; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wt-state { grid-area: 1 / 4; pointer-events: none; align-self: start; min-height: var(--row); display: inline-flex; align-items: center; gap: 7px; color: var(--wt-positive); font-size: 13px; }
 .wt-state[data-state="Pending"] { color: var(--muted); }
 .wt-state::before { content: ""; width: 7px; height: 7px; flex: none; border-radius: 50%; background: currentColor; }
 .wt-state small { display: block; font-size: 11px; color: var(--muted); }
 .wt-entry-detail .tx-amount { grid-area: 1 / 5; font-size: 14px; text-align: right; font-weight: 500; }
-.wt-entry-detail .tx-amount[data-flow="received"] { color: var(--wt-positive); }
 .wt-expand { grid-area: 1 / 6; justify-self: end; color: var(--muted); }
 .wt-entry-detail[open] .wt-expand { transform: rotate(90deg); color: var(--accent); }
 .wt-entry-detail .tx-facts { background: var(--surface-low); padding: 2px var(--wt-pad); }
@@ -120,12 +131,23 @@
 .wallet-dashboard .portfolio-copy { padding: 23px var(--wt-pad); width: max(62%, min(460px, 100%)); }
 .wallet-dashboard .portfolio-copy h2 { font: 600 clamp(28px, 4cqi, 40px)/1.12 var(--ir-font-sans, system-ui); letter-spacing: -.045em; margin: 7px 0; overflow-wrap: anywhere; }
 .wallet-dashboard .portfolio-copy .connection-note { font-size: 13px; }
-.wallet-dashboard .portfolio-actions { margin-top: 17px; }
+.wallet-dashboard .portfolio-actions { margin-top: 17px; flex-wrap: wrap; }
 .wallet-dashboard .portfolio-actions .button { font-size: 14px; padding-inline: 16px; }
-.wallet-dashboard .overview-summary { gap: 16px; }
-.wallet-dashboard .overview-summary > button { padding: 15px var(--wt-pad); gap: 12px; font-size: 15px; font-weight: 600; color: var(--text); background: var(--surface); border-color: var(--line); }
-.wallet-dashboard .overview-summary > button:hover { color: var(--accent); border-color: var(--accent-border); background: var(--surface-hover); }
-.wallet-dashboard .overview-summary > button > svg { margin-left: auto; }
+.wt-preview-identity { display: flex; align-items: center; gap: 8px 11px; flex-wrap: wrap; margin: 4px 0 -5px; }
+.wt-preview-identity strong, .wt-breakdown strong { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.wt-preview-identity code, .wt-breakdown code { font: 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.wt-preview-identity small, .wt-breakdown small, .wt-breakdown .panel-head > span { color: var(--muted); font-size: 13px; }
+.wt-breakdown .panel-head { padding: 17px var(--wt-pad); }
+.wt-breakdown > button {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(120px, .7fr) minmax(0, 1fr) auto;
+  align-items: center; gap: 4px 12px; width: 100%; padding: 14px var(--wt-pad);
+  border: 0; border-top: 1px solid var(--line); background: transparent; color: var(--text); text-align: left;
+}
+.wt-breakdown > button:hover { background: var(--surface-hover); }
+.wt-breakdown > button:focus-visible { outline-offset: -3px; }
+.wt-breakdown > button > span:nth-child(2) { display: grid; gap: 4px; min-width: 0; }
+.wt-breakdown > button > strong { text-align: right; }
+.wt-breakdown > button > svg { color: var(--muted); }
 .wt-account-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(405px, 100%), 1fr)); align-items: start; gap: 16px; }
 .wt-account-grid .panel > .tx-facts { margin-inline: var(--wt-pad); }
 .wt-account-grid .panel > h3, .wt-account-grid .panel > p { margin: 14px var(--wt-pad); font-size: 14px; }
@@ -183,7 +205,7 @@
   .wt-records { --columns: minmax(0, 1fr) minmax(0, 1.1fr) 0 minmax(0, .9fr) minmax(0, 1.25fr) 14px; --col-gap: 9px; }
   .wt-columns > :nth-child(3), .wt-entry-detail .tx-party { display: none; }
   .wt-entry, .wt-entry-detail .tx-amount { font-size: 13px; }
-  .wt-kind > .wt-icon { display: none; }
+  .wt-kind > .wt-icon { width: 23px; height: 23px; border-radius: 7px; }
   .wt-assets th, .wt-assets td { padding-inline: 9px; }
   .wt-asset-name .wt-icon { display: none; }
   .wt-assets tr > :first-child { width: 36%; }
@@ -198,7 +220,8 @@
   .wt-records { --columns: minmax(0, 1fr) minmax(0, .95fr) 15px; --row: 70px; }
   .wt-when { grid-area: 1 / 1; padding-top: 38px; align-items: flex-start; color: var(--muted); font-size: 12px; }
   .wt-entry-detail > summary { grid-template-rows: minmax(24px, auto) minmax(22px, auto); padding-block: 6px; }
-  .wt-kind { grid-area: 1 / 1; white-space: nowrap; display: block; text-overflow: ellipsis; overflow: hidden; }
+  .wt-kind { grid-area: 1 / 1; min-width: 0; }
+  .wt-kind > span:not(.wt-icon, .wt-sr) { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
   .wt-state { grid-area: 1 / 2; padding-top: 38px; align-items: flex-start; justify-self: end; font-size: 12px; }
   .wt-state::before { margin-top: 4px; }
   .wt-state[data-state="Not final"] { color: var(--muted); }
@@ -212,8 +235,11 @@
   .wt-assets tr > :nth-child(3) { width: 33%; }
   .wt-assets .wt-asset-actions .button { min-height: 36px; width: 100%; }
   .wt-assets .wt-asset-actions { flex-direction: column; }
-  .wallet-dashboard .overview-summary { grid-template-columns: 1fr; gap: 10px; }
-  .wallet-dashboard .overview-summary > button { padding: 12px 16px; }
+  .wt-breakdown > button { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
+  .wt-breakdown .wt-icon { display: none; }
+  .wt-breakdown small { grid-row: 2; }
+  .wt-breakdown > button > strong { grid-area: 1 / 2 / 3; }
+  .wt-breakdown > button > svg { grid-area: 1 / 3 / 3; }
 }
 
 /* The wallet header owns the balance. Its Activity tab keeps page actions close to the rows. */

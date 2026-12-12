@@ -2,9 +2,15 @@
 .profile-avatar > img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .profile-avatar.has-portrait { background: var(--surface-low); }
 .profile-avatar > span { display: grid; place-items: center; width: 100%; height: 100%; }
+/* Match the setup frame. Keep the title, network notes and all three steps aligned, even after Save. */
+.page-frame:has(> .flow :is(.avatar-picker, .background-picker, .appearance-result-avatar)) {
+  max-width: 1360px;
+  margin-inline: auto;
+}
+.profile-flow-content:has(> .profile-appearance-intro) { max-width: 954px; }
 .avatar-picker { min-width: 0; margin: 0; padding: 0; border: 0; container-type: inline-size; }
 .avatar-picker > legend { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.avatar-picker-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 15px 13px; }
+.avatar-picker-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 114px)); justify-content: center; gap: 15px 13px; }
 .avatar-choice { position: relative; display: flex; flex-direction: column; align-items: center; gap: 7px; min-width: 0; padding: 3px; cursor: pointer; border-radius: 15px; -webkit-tap-highlight-color: transparent; }
 .avatar-choice > input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; padding: 0; opacity: 0; cursor: pointer; }
 .avatar-choice-art { position: relative; display: block; width: 100%; aspect-ratio: 1; border: 1px solid var(--border); border-radius: 14px; background: var(--surface-low); transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease; }
@@ -13,8 +19,11 @@
 .avatar-choice.is-selected .avatar-choice-art { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), 0 0 0 1px var(--accent); }
 .avatar-choice > input:focus-visible + .avatar-choice-art { outline: 2px solid var(--accent); outline-offset: 4px; }
 .avatar-choice-check { position: absolute; right: -4px; bottom: -4px; display: grid; place-items: center; width: 19px; height: 19px; border-radius: 50%; border: 2px solid var(--surface-high); color: var(--button-ink); background: var(--accent); }
-.avatar-choice-name { color: var(--muted); font-size: 10px; font-weight: 400; line-height: 1.3; text-align: center; }
+.avatar-choice-name { color: var(--muted); font-size: 12px; font-weight: 500; line-height: 1.3; text-align: center; }
 .avatar-choice.is-selected .avatar-choice-name { color: var(--accent); font-weight: 500; }
+@container (min-width: 724px) {
+  .avatar-picker-grid { grid-template-columns: repeat(8, minmax(0, 114px)); }
+}
 @container (max-width: 440px) {
   .avatar-picker-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px 10px; }
   .avatar-choice-art { border-radius: 12px; }

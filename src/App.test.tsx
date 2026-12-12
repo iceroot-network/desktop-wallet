@@ -8,6 +8,7 @@ import { NodeUnavailable, WrongPasswordOrCorrupt } from "./test/chainErrors";
 import { nextPhrase } from "./test/phrases";
 import { keyOf } from "./test/addresses";
 import { KEYSTORE, KEYSTORE_PHRASE } from "./test/keystore";
+import { testOperationScreen } from "./test/operationScreen";
 import App, { DESCRIPTION_GAP_PX } from "./App";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
 import { DESCRIPTION_DELAY_MS } from "./DescribedButton";
@@ -131,10 +132,9 @@ test("opens a profile, pins the devnet identity and shows the balance the node r
   // First contact: the node's identity is kept with the profile.
   expect(testVault.mocks.save).toHaveBeenCalledWith(expect.objectContaining({ network: { ...PQ_NETWORK, nethash: net.chain.nethash } }));
 
-  // Sidebar items remain visible even with a tracked address so the holder can always discover them.
   const main = within(screen.getByRole("navigation", { name: "Main navigation" }));
-  expect(main.getByRole("button", { name: "Send" })).toBeTruthy();
-  expect(main.getByRole("button", { name: "Receive" })).toBeTruthy();
+  for (const name of ["Send", "Receive", "Vote", "Start voting", "Change Vote", "Activity"]) expect(main.queryByRole("button", { name })).toBeNull();
+  expect(main.getByRole("button", { name: "Wallets" })).toBeTruthy();
   expect(main.getByRole("button", { name: "Contacts" })).toBeTruthy();
 });
 
@@ -289,7 +289,7 @@ test("switching profile or closing the window stops the attempts", async () => {
     render(<App />);
     await unlockFromChooser("Test profile");
     await screen.findByText(NOT_CONNECTED);
-    fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
     fireEvent.click(within(document.querySelector(".wallet-popover") as HTMLElement).getByRole("button", { name: /Switch profile/ }));
     await screen.findByText("Test profile");
     await vi.advanceTimersByTimeAsync(60_000);
@@ -448,71 +448,74 @@ test("the connection chip opens the relay, the pinned identity, the height and t
   expect(fact("Last error")).toBe("None");
 });
 
-test("outside dev mode the sidebar groups its pages under Wallet, Operations, Governance and My validator", async () => {
+/** Open the chosen wallet through the same entry point available in the main navigation. */
+async function chooseFromWallets(name: string) {
+  const nav = within(await screen.findByRole("navigation", { name: "Main navigation" }));
+  fireEvent.click(nav.getByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findByText(name, { selector: ".wallet-card strong" })).closest("button")!);
+  const heading = await screen.findByRole("heading", { name, level: 2 });
+  return within(heading.closest<HTMLElement>(".wallet-detail-shell")!);
+}
+
+async function openWalletActions(name: string) {
+  const detail = await chooseFromWallets(name);
+  const more = detail.getByRole("button", { name: "More wallet actions" });
+  fireEvent.click(more);
+  expect(more.getAttribute("aria-expanded")).toBe("true");
+  return detail;
+}
+
+test("the main navigation stays limited to wallet entry points, contacts and the global directory before and after the network read", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   await unlockFromChooser("Test profile");
-  const nav = await screen.findByRole("navigation", { name: "Main navigation" });
-  const groups = () => within(nav).getAllByRole("group").map(group => group.getAttribute("aria-label"));
-  // Network holds only the planned Peers, so it shows in dev mode alone. A tracked address alone has
-  // nothing to register or resign: My validator holds Proposal and Profile only, before and after
-  // the read.
-  expect(groups()).toEqual(["Wallet", "Operations", "Governance", "My validator"]);
-  expect(groupItems("My validator")).toEqual(["Proposal", "Profile"]);
+  const nav = within(await screen.findByRole("navigation", { name: "Main navigation" }));
+  const check = () => {
+    expect(nav.getAllByRole("group").map(group => group.getAttribute("aria-label"))).toEqual(["Wallet", "Governance"]);
+    expect(nav.getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Overview", "Wallets", "Contacts", "Validators"]);
+    expect(groupItems("Governance")).toContain("Validators");
+  };
+  check();
   await screen.findByText(/^Read at block/, { selector: ".connection-note" });
-  expect(groups()).toEqual(["Wallet", "Operations", "Governance", "My validator"]);
-  expect(groupItems("My validator")).toEqual(["Proposal", "Profile"]);
+  check();
 });
 
-test("outside dev mode Proposal is shown disabled and Profile opens its page, each with its icon and its group's name in its hint", async () => {
+test("the tracked wallet has a read-only validator profile and Back returns to that same wallet", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   await unlockFromChooser("Test profile");
   await screen.findByText(/^Read at block/, { selector: ".connection-note" });
-  const group = within(screen.getByRole("group", { name: "My validator" }));
-  const hint = () => document.querySelector(".nav-hint")?.textContent;
-  const crumbs = () => [...document.querySelectorAll(".breadcrumb > span")].map(span => span.textContent);
-  for (const [name, icon] of [["Proposal", "svg.lucide-megaphone"], ["Profile", "svg.lucide-id-card"]]) {
-    const item = group.getByRole("button", { name });
-    expect([name, item.querySelector(icon) !== null]).toEqual([name, true]);
-    fireEvent.mouseEnter(item);
-    expect(hint()).toBe(`My validator: ${name}`);
-    fireEvent.mouseLeave(item);
-  }
-  const proposal = group.getByRole("button", { name: "Proposal" });
-  expect(proposal.getAttribute("aria-disabled")).toBe("true");
-  fireEvent.click(proposal);
-  expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
-  expect(crumbs()).toEqual(["Test profile", "Overview"]);
-
-  const profile = group.getByRole("button", { name: "Profile" });
-  expect(profile.getAttribute("aria-disabled")).toBeNull();
-  fireEvent.click(profile);
-  expect(await screen.findByRole("heading", { name: "Profile", level: 1 })).toBeTruthy();
-  expect(screen.getByText("What the network holds about this wallet's validator.")).toBeTruthy();
-  expect(crumbs()).toEqual(["Test profile", "My validator", "Profile"]);
-  // The tracked address of this profile is no validator.
+  const wallet = await openWalletActions("Watched");
+  expect(wallet.queryByRole("button", { name: "Proposal" })).toBeNull();
+  expect(wallet.queryByRole("button", { name: "Validator dashboard" })).toBeNull();
+  fireEvent.click(wallet.getByRole("button", { name: "Validator profile" }));
+  await screen.findByRole("heading", { name: "Validator profile", level: 1 });
+  expect(screen.getByText("Registration and validator status for this wallet.")).toBeTruthy();
   expect(screen.getByRole("heading", { name: "This wallet's validator", level: 2 })).toBeTruthy();
   expect(screen.getByText("This wallet's account is not a validator.")).toBeTruthy();
-  expect(group.getByRole("button", { name: "Proposal" }).getAttribute("aria-disabled")).toBe("true");
+  expect(screen.queryByRole("button", { name: "Register as a validator" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Back to wallet" }));
+  expect((await screen.findByRole("heading", { name: "Watched", level: 2 })).closest(".wallet-detail-shell")).toBeTruthy();
 });
 
-const PROPOSAL_DESCRIPTION = "Validator proposals are made in the validator portal.";
-/** The engine's own `Element.prototype.matches`, which each Proposal test starts from and leaves in place. */
+const PEERS_DESCRIPTION = "Peer management is not available yet.";
+/** The engine's own `Element.prototype.matches`, which each Peers test starts from and leaves in place. */
 const MATCHES = Element.prototype.matches;
 
 /**
- * Opens the default profile and returns its Proposal item, then runs the rest of the test on fake
+ * Opens the default profile and returns its Peers item, then runs the rest of the test on fake
  * timers, with `:focus-visible` matching as `focus` says: "keyboard" for keyboard focus, "mouse"
  * for the focus a click gives. `end` restores the engine's `matches` and real timers; every test
  * calls it in a `finally`, so no patched prototype outlives the test.
  */
-async function proposalItem(focus: "keyboard" | "mouse" = "keyboard") {
+async function peersItem(focus: "keyboard" | "mouse" = "keyboard") {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   await unlockFromChooser("Test profile");
   await screen.findByText(/^Read at block/, { selector: ".connection-note" });
-  const item = within(screen.getByRole("group", { name: "My validator" })).getByRole("button", { name: "Proposal" });
+  fireEvent.click(screen.getByRole("switch", { name: "Dev mode" }));
+  window.localStorage.removeItem("iceroot.wallet.preview.dev-mode");
+  const item = within(screen.getByRole("group", { name: "Network" })).getByRole("button", { name: "Peers" });
   expect(Element.prototype.matches).toBe(MATCHES);
   const matches = vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
     return selector === ":focus-visible" ? focus === "keyboard" : MATCHES.call(this, selector);
@@ -524,23 +527,23 @@ async function proposalItem(focus: "keyboard" | "mouse" = "keyboard") {
   return { item, advance, shown, end };
 }
 
-test("the disabled Proposal item is described in a box below it, 500 ms after a resting mouse pointer, without changing anything", async () => {
-  const proposal = await proposalItem();
+test("the disabled Peers item is described in a box below it, 500 ms after a resting mouse pointer, without changing anything", async () => {
+  const peers = await peersItem();
   try {
-    const { item, advance, shown } = proposal;
+    const { item, advance, shown } = peers;
     // The description is the item's accessible description at all times, and hidden until it shows.
     const tooltip = document.getElementById(item.getAttribute("aria-describedby") ?? "");
-    expect([tooltip?.getAttribute("role"), tooltip?.textContent, tooltip?.hidden]).toEqual(["tooltip", PROPOSAL_DESCRIPTION, true]);
+    expect([tooltip?.getAttribute("role"), tooltip?.textContent, tooltip?.hidden]).toEqual(["tooltip", PEERS_DESCRIPTION, true]);
     expect(DESCRIPTION_DELAY_MS).toBe(500);
 
     // A mouse fires both kinds of events: the hint follows the mouse events, the description the pointer events.
     fireEvent.mouseEnter(item);
     fireEvent.pointerEnter(item, { pointerType: "mouse" });
-    expect(document.querySelector(".nav-hint")?.textContent).toBe("My validator: Proposal");
+    expect(document.querySelector(".nav-hint")?.textContent).toBe("Peers");
     advance(DESCRIPTION_DELAY_MS - 1);
     expect(shown()).toBeNull();
     advance(1);
-    expect(shown()?.textContent).toBe(PROPOSAL_DESCRIPTION);
+    expect(shown()?.textContent).toBe(PEERS_DESCRIPTION);
     // Its own box, apart from the hint.
     expect(shown()?.closest(".nav-hint")).toBeNull();
     fireEvent.pointerLeave(item, { pointerType: "mouse" });
@@ -563,24 +566,24 @@ test("the disabled Proposal item is described in a box below it, 500 ms after a 
     expect(screen.getByRole("heading", { name: "Overview", level: 1 })).toBeTruthy();
     // No other item has a description.
     const described = [...document.querySelectorAll("#wallet-navigation button[aria-describedby]")].map(button => button.getAttribute("aria-label"));
-    expect(described).toEqual(["Proposal"]);
-  } finally { proposal.end(); }
+    expect(described).toEqual(["Peers"]);
+  } finally { peers.end(); }
 });
 
-test("keyboard focus on Proposal shows its description after 500 ms, the focus of a click does not", async () => {
-  const keyboard = await proposalItem("keyboard");
+test("keyboard focus on Peers shows its description after 500 ms, the focus of a click does not", async () => {
+  const keyboard = await peersItem("keyboard");
   try {
     const { item, advance, shown } = keyboard;
     fireEvent.focus(item);
     advance(DESCRIPTION_DELAY_MS - 1);
     expect(shown()).toBeNull();
     advance(1);
-    expect(shown()?.textContent).toBe(PROPOSAL_DESCRIPTION);
+    expect(shown()?.textContent).toBe(PEERS_DESCRIPTION);
     fireEvent.blur(item);
     expect(shown()).toBeNull();
   } finally { keyboard.end(); }
   cleanup();
-  const mouse = await proposalItem("mouse");
+  const mouse = await peersItem("mouse");
   try {
     const { item, advance, shown } = mouse;
     fireEvent.focus(item);
@@ -594,9 +597,9 @@ function boxAt(top: number, left: number, height = 46): DOMRect {
   return { x: left, y: top, top, left, width: 48, height, right: left + 48, bottom: top + height, toJSON: () => ({}) };
 }
 
-test("Proposal's description sits 8 px below the item, never shows once the pointer left early, stays on a blur while the pointer rests, and hides on a press outside", async () => {
-  const proposal = await proposalItem("keyboard");
-  const { item, advance, shown } = proposal;
+test("Peers’ description sits 8 px below the item, never shows once the pointer left early, stays on a blur while the pointer rests, and hides on a press outside", async () => {
+  const peers = await peersItem("keyboard");
+  const { item, advance, shown } = peers;
   const placed = vi.spyOn(item, "getBoundingClientRect").mockReturnValue(boxAt(200, 16));
   try {
     // Below the item, from its left edge.
@@ -629,12 +632,12 @@ test("Proposal's description sits 8 px below the item, never shows once the poin
     expect(shown()).not.toBeNull();
     fireEvent.pointerDown(document.body);
     expect(shown()).toBeNull();
-  } finally { placed.mockRestore(); proposal.end(); }
+  } finally { placed.mockRestore(); peers.end(); }
 });
 
-test("Proposal's description follows the focused item as the nav scrolls, and hides once the item leaves the nav, when no focus holds it, or on a resize", async () => {
-  const proposal = await proposalItem("keyboard");
-  const { item, advance, shown } = proposal;
+test("Peers’ description follows the focused item as the nav scrolls, and hides once the item leaves the nav, when no focus holds it, or on a resize", async () => {
+  const peers = await peersItem("keyboard");
+  const { item, advance, shown } = peers;
   const nav = screen.getByRole("navigation", { name: "Main navigation" });
   let top = 200;
   const placed = vi.spyOn(item, "getBoundingClientRect").mockImplementation(() => boxAt(top, 16));
@@ -674,13 +677,13 @@ test("Proposal's description follows the focused item as the nav scrolls, and hi
     expect(shown()).not.toBeNull();
     fireEvent(window, new Event("resize"));
     expect(shown()).toBeNull();
-  } finally { placed.mockRestore(); visible.mockRestore(); proposal.end(); }
+  } finally { placed.mockRestore(); visible.mockRestore(); peers.end(); }
 });
 
-test("Proposal's description can be hovered: it stays while the pointer moves between the item and the box, and hides once the pointer has left both, or on Escape", async () => {
-  const proposal = await proposalItem("keyboard");
+test("Peers’ description can be hovered: it stays while the pointer moves between the item and the box, and hides once the pointer has left both, or on Escape", async () => {
+  const peers = await peersItem("keyboard");
   try {
-    const { item, advance, shown } = proposal;
+    const { item, advance, shown } = peers;
     const box = document.getElementById(item.getAttribute("aria-describedby") ?? "")!;
     /** The pointer moves from `from` onto `to`. */
     const move = (from: Element, to: Element) => {
@@ -690,7 +693,7 @@ test("Proposal's description can be hovered: it stays while the pointer moves be
     fireEvent.pointerEnter(item, { pointerType: "mouse" });
     advance(DESCRIPTION_DELAY_MS);
     move(item, box);
-    expect(shown()?.textContent).toBe(PROPOSAL_DESCRIPTION);
+    expect(shown()?.textContent).toBe(PEERS_DESCRIPTION);
     move(box, item);
     expect(shown()).not.toBeNull();
     move(item, box);
@@ -722,20 +725,20 @@ test("Proposal's description can be hovered: it stays while the pointer moves be
     expect(shown()).not.toBeNull();
     move(box, document.body);
     expect(shown()).toBeNull();
-  } finally { proposal.end(); }
+  } finally { peers.end(); }
 });
 
-test("a press inside Proposal's description keeps it shown, while a press elsewhere and Escape hide it", async () => {
-  const proposal = await proposalItem("keyboard");
+test("a press inside Peers’ description keeps it shown, while a press elsewhere and Escape hide it", async () => {
+  const peers = await peersItem("keyboard");
   try {
-    const { item, advance, shown } = proposal;
+    const { item, advance, shown } = peers;
     const box = document.getElementById(item.getAttribute("aria-describedby") ?? "")!;
     fireEvent.pointerEnter(item, { pointerType: "mouse" });
     advance(DESCRIPTION_DELAY_MS);
     fireEvent.pointerOut(item, { pointerType: "mouse", relatedTarget: box });
     fireEvent.pointerOver(box, { pointerType: "mouse", relatedTarget: item });
     fireEvent.pointerDown(box);
-    expect(shown()?.textContent).toBe(PROPOSAL_DESCRIPTION);
+    expect(shown()?.textContent).toBe(PEERS_DESCRIPTION);
     fireEvent.pointerDown(document.body);
     expect(shown()).toBeNull();
 
@@ -746,7 +749,7 @@ test("a press inside Proposal's description keeps it shown, while a press elsewh
     expect(shown()).not.toBeNull();
     fireEvent.keyDown(document, { key: "Escape" });
     expect(shown()).toBeNull();
-  } finally { proposal.end(); }
+  } finally { peers.end(); }
 });
 
 /** The selectors of the list `list`, split at its commas outside brackets and parentheses. */
@@ -786,7 +789,7 @@ function declaredBefore(sheet: CSSStyleSheet, element: Element, property: string
   return values.filter(Boolean);
 }
 
-test("Proposal's description takes the pointer, and a strip above it covers the gap from the item", () => {
+test("Peers’ description takes the pointer, and a strip above it covers the gap from the item", () => {
   const sheet = loadSheet("styles.css");
   const box = document.createElement("span");
   box.className = "nav-description";
@@ -810,15 +813,17 @@ test("Proposal's description takes the pointer, and a strip above it covers the 
 });
 
 test("Profile shows the selected wallet's validator, and nothing while a failed read waits for its check", async () => {
-  const { net: live, node, report, fail, nav } = await heldProfileOnSwitchableNode();
+  const { net: live, node, report, fail } = await heldProfileOnSwitchableNode();
   const [validator] = (await loadWalletData(live, [])).validators;
   heldIsValidator(live, validator.name);
   report(blockEvent());
-  fireEvent.click(nav.getByRole("button", { name: "Profile" }));
-  await screen.findByRole("heading", { name: "Profile", level: 1 });
+  const detail = await openWalletActions("Main");
+  expect(await detail.findByRole("button", { name: "Validator dashboard" })).toBeTruthy();
+  fireEvent.click(detail.getByRole("button", { name: "Validator profile" }));
+  await screen.findByRole("heading", { name: "Validator profile", level: 1 });
   const [held] = recordedAddresses();
   expect(await screen.findByText(held, { selector: "dl.flow-facts code" })).toBeTruthy();
-  expect(screen.getByRole("combobox")).toBeTruthy();
+  expect(screen.queryByRole("combobox", { name: "Wallet" })).toBeNull();
 
   await fail();
   expect(document.querySelector("dl.flow-facts")).toBeNull();
@@ -855,7 +860,8 @@ test("registering a validator from the app shows the node's commands with the ch
   await screen.findByText(/^Read at block/, { selector: ".connection-note" });
   // The app's own label for this network is a capitalised display word: that is what used to reach the commands.
   expect(screen.getAllByRole("button", { name: /^(Devnet|Testnet|Custom network), choose network$/ }).length).toBeGreaterThan(0);
-  fireEvent.click(within(screen.getByRole("group", { name: "My validator" })).getByRole("button", { name: "Profile" }));
+  const detail = await openWalletActions("Main");
+  fireEvent.click(detail.getByRole("button", { name: "Validator profile" }));
   fireEvent.click(await screen.findByRole("button", { name: "Register as a validator" }));
   fireEvent.change(screen.getByLabelText(/^Validator name/), { target: { value: "alder" } });
   fireEvent.change(screen.getByLabelText(/^Key file passphrase/), { target: { value: "correct horse battery" } });
@@ -871,23 +877,20 @@ test("registering a validator from the app shows the node's commands with the ch
   expect(steps).not.toMatch(/Testnet|Devnet|Custom/);
 });
 
-test("a tracked address supports Receive with a view-only note and shows SigningWalletPrompt on Send instead of signing", async () => {
+test("Receive shows a view-only note from a tracked wallet, which exposes no signing actions", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   await unlockFromChooser("Test profile");
-  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-  await screen.findByText("TOTAL PORTFOLIO");
-  const nav = within(screen.getByRole("navigation", { name: "Main navigation" }));
-  expect(nav.queryByRole("button", { name: "Account link" })).toBeNull();
+  await screen.findByText(/^Read at block/, { selector: ".connection-note" });
 
-  // Receive works for tracked wallets with a clear view-only note.
-  fireEvent.click(nav.getByRole("button", { name: "Receive" }));
-  expect(await screen.findByRole("note")).toBeTruthy();
+  const detail = await openWalletActions("Watched");
+  for (const name of ["Send", "Burn", "Account keys", "Swap", "Vote", "Start voting", "Change Vote", "Locks"]) {
+    expect(detail.queryByRole("button", { name })).toBeNull();
+  }
+  expect(detail.getByRole("button", { name: "Names" })).toBeTruthy();
+  fireEvent.click(detail.getByRole("button", { name: "Receive" }));
+  await screen.findByRole("img", { name: "QR code of the address of Watched" });
   expect(screen.getByRole("note").textContent).toMatch(/View-only tracked address/);
-
-  // Send shows the clean inline SigningWalletPrompt instead of a blank screen or signing form.
-  fireEvent.click(nav.getByRole("button", { name: "Send" }));
-  expect(await screen.findByRole("heading", { name: "Watched is view-only" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Review transaction" })).toBeNull();
 });
 
@@ -900,28 +903,68 @@ test("offline, Overview and Activity make no claim about the wallet's history", 
   // A section without data is not shown.
   expect(screen.queryByText("Recent activity")).toBeNull();
   expect(screen.queryByText("A fresh start")).toBeNull();
-  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Activity" }));
-  await screen.findByText("Connect to read account history.");
-  for (const claim of ["Your story starts here.", "No activity yet"]) expect(screen.queryByText(claim)).toBeNull();
-  expect(screen.queryByRole("img", { name: "An empty transaction timeline" })).toBeNull();
-  expect(screen.getByRole("heading", { name: "History appears once the wallet connects." })).toBeTruthy();
-  expect(screen.getByRole("img", { name: "Transaction timeline illustration" })).toBeTruthy();
-  expect(screen.getByText("History not read yet")).toBeTruthy();
+  const detail = await chooseFromWallets("Watched");
+  expect(detail.getByRole("button", { name: "Activity" }).getAttribute("aria-pressed")).toBe("true");
+  await detail.findByText("Connect to read history.");
+  for (const claim of ["Your story starts here.", "No activity yet", "No transactions yet"]) expect(detail.queryByText(claim)).toBeNull();
+  expect(detail.queryByRole("img", { name: "An empty transaction timeline" })).toBeNull();
+  expect(detail.queryByRole("table")).toBeNull();
 });
 
-test("even in dev mode, a tracked address alone shows neither Accounts nor Voting", async () => {
+test("dev mode does not expose a signing action from the tracked wallet's validator tab", async () => {
   window.localStorage.setItem("iceroot.wallet.preview.dev-mode", "1");
   try {
     mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
     render(<App />);
     await unlockFromChooser("Test profile");
-    const nav = within(await screen.findByRole("navigation", { name: "Main navigation" }));
-    expect(nav.getByRole("button", { name: "Account keys" })).toBeTruthy();
-    expect(nav.queryByRole("button", { name: "Multisig" })).toBeNull();
     await screen.findByText(/^Read at block/, { selector: ".connection-note" });
-    for (const name of ["Accounts", "Voting", "Staking", "Registration", "Resignation"]) expect(nav.queryByRole("button", { name })).toBeNull();
-    expect(groupItems("My validator")).toEqual(["Proposal", "Profile"]);
+    const detail = await chooseFromWallets("Watched");
+    fireEvent.click(detail.getByRole("button", { name: "Validators" }));
+    expect(detail.getByRole("heading", { name: "This wallet's vote" })).toBeTruthy();
+    expect(detail.getByText("A tracked wallet cannot vote.")).toBeTruthy();
+    for (const name of ["Account keys", "Multisig", "Voting", "Vote", "Start voting", "Change Vote", "Register as a validator"]) {
+      expect(detail.queryByRole("button", { name })).toBeNull();
+    }
   } finally { window.localStorage.clear(); }
+});
+
+test.each([
+  { label: "Start voting", voted: false },
+  { label: "Change Vote", voted: true },
+])("a signer sees $label according to the chosen wallet's vote and can open the voting screen", async ({ label, voted }) => {
+  loadHeldProfile("tracked");
+  const [held] = recordedAddresses();
+  const entries = [{ validator: "alder", basisPoints: 5000 }, { validator: "balsam", basisPoints: 5000 }];
+  const get = net.accounts.get.bind(net.accounts);
+  // The initially selected tracked wallet has the opposite state.
+  vi.spyOn(net.accounts, "get").mockImplementation(async address => ({
+    ...await get(address), vote: (address === held) === voted ? entries : [],
+  }));
+  const { props, command } = testOperationScreen({});
+  props.operations.votingOptions.mockResolvedValue({
+    rules: { minEntries: 2, maxEntries: 3, maxBasisPointsPerValidator: 5000 },
+    validators: entries.map(({ validator }) => ({ name: validator, address: `address of ${validator}` })),
+    identity: { vote: voted ? entries : [], validator: false, nonce: 1n, name: null },
+  });
+  operationsOf.fake = () => props.operations;
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  await screen.findByText(/^Read at block/, { selector: ".connection-note" });
+  const detail = await chooseFromWallets("Main");
+  expect(detail.queryByRole("button", { name: voted ? "Start voting" : "Change Vote" })).toBeNull();
+  fireEvent.click(detail.getByRole("button", { name: "Voting" }));
+  if (voted) {
+    const allocation = within(detail.getByRole("list", { name: "Vote allocation" }));
+    for (const entry of entries) expect(allocation.getByText(entry.validator)).toBeTruthy();
+  } else {
+    expect(detail.getByText("This wallet does not vote.")).toBeTruthy();
+  }
+  fireEvent.click(detail.getByRole("button", { name: label }));
+  await screen.findByRole("heading", { name: "Vote", level: 1 });
+  expect(await screen.findByRole("checkbox", { name: /^alder/ })).toHaveProperty("checked", voted);
+  expect(testVault.lastSavedProfile()?.selectedWalletId).toBe("held");
+  expect(command.mock.calls.map(([name]) => name)).not.toContain("id_draft_sign");
 });
 
 test("the wallet band shows the full address, never a shortened one", async () => {
@@ -949,16 +992,26 @@ test("a contact card shows the contact's full address", async () => {
   expect(document.querySelector(".contact-card-main code")?.textContent).toBe(address);
 });
 
-test("the Wallet section lists the Account keys page, enabled, and no planned Multisig item", async () => {
+test("a signing wallet offers Account keys from its additional actions and returns to the same wallet", async () => {
   window.localStorage.setItem("iceroot.wallet.preview.dev-mode", "1");
   try {
     loadHeldProfile();
     mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
     render(<App />);
     await unlockFromChooser("Test profile");
-    const wallet = within(await screen.findByRole("group", { name: "Wallet" }));
-    expect(wallet.getByRole("button", { name: "Account keys" }).getAttribute("aria-disabled")).not.toBe("true");
+    await screen.findByText(/^Read at block/, { selector: ".connection-note" });
+    const wallet = await openWalletActions("Main");
+    for (const name of ["Burn", "Swap", "Locks", "Names", "Account keys"]) expect(wallet.getByRole("button", { name })).toHaveProperty("disabled", false);
+    const proposal = wallet.getByRole("button", { name: "Proposal" });
+    expect(proposal).toHaveProperty("disabled", true);
+    expect(proposal.title).toBe("Validator proposals are made in the validator portal.");
+    fireEvent.click(proposal);
+    expect(screen.getByRole("heading", { name: "Main", level: 2 })).toBeTruthy();
     expect(wallet.queryByRole("button", { name: "Multisig" })).toBeNull();
+    fireEvent.click(wallet.getByRole("button", { name: "Account keys" }));
+    await screen.findByRole("heading", { name: "Account keys", level: 1 });
+    fireEvent.click(screen.getByRole("button", { name: "Back to wallet" }));
+    expect((await screen.findByRole("heading", { name: "Main", level: 2 })).closest(".wallet-detail-shell")).toBeTruthy();
   } finally { window.localStorage.clear(); }
 });
 
@@ -976,8 +1029,10 @@ test("even in dev mode the sidebar has no Security section and no risk legend", 
     render(<App />);
     await unlockFromChooser("Test profile");
     const nav = await screen.findByRole("navigation", { name: "Main navigation" });
-    await within(nav).findByRole("group", { name: "My validator" });
-    expect(within(nav).getAllByRole("group").map(group => group.getAttribute("aria-label"))).toEqual(["Wallet", "Operations", "Governance", "My validator", "Network"]);
+    await within(nav).findByRole("group", { name: "Network" });
+    expect(within(nav).getAllByRole("group").map(group => group.getAttribute("aria-label"))).toEqual(["Wallet", "Governance", "Network"]);
+    expect(groupItems("Network")).toEqual(["Peers"]);
+    expect(within(nav).getByRole("button", { name: "Peers" }).getAttribute("aria-disabled")).toBe("true");
     expect(screen.queryByText(/risk legend/i)).toBeNull();
   } finally { window.localStorage.clear(); }
 });
@@ -1026,7 +1081,7 @@ async function heldProfileOnSwitchableNode(hold?: Promise<void>) {
     report({ type: "error", error: await live.refresh().catch((error: unknown) => error) });
     await screen.findByText(NOT_CONNECTED);
   };
-  return { ...switchable, report, fail, nav: within(screen.getByRole("navigation", { name: "Main navigation" })) };
+  return { ...switchable, report, fail };
 }
 
 
@@ -1054,15 +1109,17 @@ test("Validators lists the validators and offers no vote or validator action", a
   expect(document.querySelector(".breadcrumb")?.lastElementChild?.textContent).toBe("Validators");
   // No button names the page Governance any more; only the sidebar group keeps that word.
   expect(screen.queryByRole("button", { name: "Governance" })).toBeNull();
-  for (const name of [/^Choose a vote$/, /^Register as a validator$/, /^Resign for/, /^Revoke the resignation$/]) expect(screen.queryByRole("button", { name })).toBeNull();
+  for (const name of [/^Vote$/, /^Start voting$/, /^Change Vote$/, /^Go to voting$/i, /^Choose a vote$/, /^Register as a validator$/, /^Resign for/, /^Revoke the resignation$/]) expect(screen.queryByRole("button", { name })).toBeNull();
 });
 
 
-test("the overview's Validators and your vote opens Validators", async () => {
+test("the overview opens the read-only directory through Browse validators", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   await unlockFromChooser("Test profile");
-  fireEvent.click(await screen.findByRole("button", { name: "Validators and your vote" }));
+  const browse = await screen.findByRole("button", { name: "Browse validators" });
+  for (const name of ["Send", "Receive", "Vote", "Start voting", "Change Vote", "View activity"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  fireEvent.click(browse);
   await screen.findByRole("heading", { name: "Validators", level: 1 });
 });
 
@@ -1256,7 +1313,7 @@ test("the Lock profile button drops every held key and locks to the unlock scree
   await unlockFromChooser("Test profile");
   await screen.findByRole("button", { name: "Settings" });
   holdKey("held");
-  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
   fireEvent.click(screen.getByRole("button", { name: "Lock profile" }));
   await vi.waitFor(() => expect(anyOpen()).toBe(false));
   expect(await screen.findByRole("button", { name: "Unlock profile" })).toBeTruthy();
@@ -1270,7 +1327,7 @@ test("a lock the plugin did not confirm is said on the unlock screen, not only r
     render(<App />);
     await unlockFromChooser("Test profile");
     await screen.findByRole("button", { name: "Settings" });
-    fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
     fireEvent.click(screen.getByRole("button", { name: "Lock profile" }));
     expect(await screen.findByText("The wallet could not confirm that its keys were wiped. Close and reopen the app before signing.")).toBeTruthy();
   } finally { native.lockFails = false; }
@@ -1291,7 +1348,7 @@ async function leaveWithHeldKey(leave: () => Promise<() => void>) {
 /** Switch profile, from the profile's menu. */
 async function switchProfileStep() {
   return () => {
-    fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
     fireEvent.click(within(document.querySelector(".wallet-popover") as HTMLElement).getByRole("button", { name: /Switch profile/ }));
   };
 }
@@ -1408,14 +1465,13 @@ test("a profile without a wallet shows an un-blurred empty card on Overview with
   await screen.findByLabelText(/^Recovery phrase/, { selector: "textarea" });
 });
 
-test("Assets without a wallet shows a clean empty card, and tracking an address lifts it", async () => {
+test("a profile without a wallet can track an address from Overview and open its assets", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   testVault.seed(emptyState());
   render(<App />);
   await unlockFromChooser("Empty profile");
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Assets" }));
-  const offer = within(await screen.findByRole("region", { name: "Your assets will appear here" }));
+  const offer = within(await screen.findByRole("region", { name: "You haven't added a wallet yet" }));
   expect(offer.getByText("Hello, Empty profile.")).toBeTruthy();
   expect(document.querySelector(".no-wallet-behind")).toBeNull();
 
@@ -1425,20 +1481,26 @@ test("Assets without a wallet shows a clean empty card, and tracking an address 
   fireEvent.change(screen.getByLabelText(/^Address(?! index)/), { target: { value: address } });
   fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
   fireEvent.click(await screen.findByRole("button", { name: /Done/ }));
-  await vi.waitFor(() => expect(screen.queryByRole("region", { name: "Your assets will appear here" })).toBeNull());
+  await vi.waitFor(() => expect(screen.queryByRole("region", { name: "You haven't added a wallet yet" })).toBeNull());
+  const detail = await chooseFromWallets("Followed");
+  fireEvent.click(detail.getByRole("button", { name: "Assets" }));
+  await screen.findByRole("heading", { name: "Assets", level: 1 });
+  expect(screen.queryByRole("button", { name: "Create asset" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Back to wallet" }));
+  expect((await screen.findByRole("heading", { name: "Followed", level: 2 })).closest(".wallet-detail-shell")).toBeTruthy();
 });
 
-test("Activity without a wallet offers Create, Import, and Track without blurring or modal reminders", async () => {
+test("an empty profile offers wallet setup and has no transaction routes before a wallet is chosen", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   testVault.seed(emptyState());
   render(<App />);
   await unlockFromChooser("Empty profile");
-  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Activity" }));
-  const offer = within(await screen.findByRole("region", { name: "Your activity will appear here" }));
-  expect(offer.getByText("Hello, Empty profile.")).toBeTruthy();
-  expect(offer.getByRole("button", { name: "Create wallet" })).toBeTruthy();
-  expect(offer.getByRole("button", { name: "Import wallet" })).toBeTruthy();
-  expect(offer.getByRole("button", { name: "Track wallet" })).toBeTruthy();
+  const offer = within(await screen.findByRole("region", { name: "You haven't added a wallet yet" }));
+  for (const name of ["Create wallet", "Import wallet", "Track wallet"]) expect(offer.getByRole("button", { name })).toBeTruthy();
+  const nav = within(screen.getByRole("navigation", { name: "Main navigation" }));
+  fireEvent.click(nav.getByRole("button", { name: "Wallets" }));
+  await screen.findByRole("heading", { name: "Wallets", level: 1 });
+  for (const name of ["Activity", "Assets", "Send", "Receive", "Vote", "Start voting", "Change Vote", "Burn", "Names", "More wallet actions"]) expect(screen.queryByRole("button", { name })).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
@@ -1552,27 +1614,28 @@ test("a change saved while the identity pinned on first contact is still being s
   expect(later.filter(profile => profile.network.nethash !== net.chain.nethash)).toEqual([]);
 });
 
-test("the auto-save queued behind a newer save writes the newest state, never the older one its render saw", async () => {
+test("queued auto-saves write the most recent wallet selection when an earlier save is still pending", async () => {
+  loadSettingsProfile();
   mocks.open.mockReturnValue(new Promise(() => {}));
-  render(<App />);
-  await unlockFromChooser("Test profile");
-  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
-  fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
-  fireEvent.click(await screen.findByRole("button", { name: "Rename wallet" }));
-  fireEvent.change(await screen.findByLabelText(/^Wallet name/), { target: { value: "Renamed" } });
-  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
-  const choose = within(document.querySelector<HTMLElement>(".wallet-popover")!).getByText("Watched").closest("button")!;
-  const before = testVault.mocks.save.mock.calls.length;
-  act(() => {
-    fireEvent.click(screen.getByRole("button", { name: /Save name/ }));
-    fireEvent.click(choose);
-  });
-  await vi.waitFor(() => expect(testVault.mocks.save.mock.calls.length).toBeGreaterThanOrEqual(before + 1));
-  await new Promise(resolve => setTimeout(resolve, 0));
-  const names = testVault.mocks.save.mock.calls.slice(before).map(([profile]) => profile.wallets[0]!.name);
-  const renamed = names.indexOf("Renamed");
-  expect(renamed).toBeGreaterThanOrEqual(0);
-  expect(names.slice(renamed)).toEqual(names.slice(renamed).map(() => "Renamed"));
+  const wallets = await openSettings();
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const save = testVault.mocks.save.getMockImplementation()!;
+  testVault.mocks.save.mockImplementationOnce(async profile => { await waiting; return save(profile); });
+
+  fireEvent.click(wallets.getByRole("button", { name: "Use, Spare" }));
+  await vi.waitFor(() => expect(savedSelection("spare")).toBe(true));
+  // Each choice renders and queues an auto-save while the first one waits.
+  fireEvent.click(wallets.getByRole("button", { name: "Track, Watched" }));
+  expect(wallets.getByRole("heading", { name: "Watched, Tracking" })).toBeTruthy();
+  fireEvent.click(wallets.getByRole("button", { name: "Use, Main" }));
+  expect(wallets.getByRole("heading", { name: "Main, In use" })).toBeTruthy();
+  release();
+  await vi.waitFor(() => expect(testVault.lastSavedProfile()?.selectedWalletId).toBe("main"));
+  const saved = testVault.mocks.save.mock.calls.map(([profile]) => profile.selectedWalletId);
+  expect(saved[0]).toBe("spare");
+  expect(saved.length).toBeGreaterThan(1);
+  expect(saved.slice(1).every(id => id === "main")).toBe(true);
 });
 
 test("a wallet removal whose keystore is removed while the identity is pinned keeps that identity", async () => {
@@ -1645,7 +1708,8 @@ test("a keystore that cannot be removed leaves the wallet and its metadata in pl
   expect(testVault.mocks.save.mock.calls.some(([profile]) => profile.wallets.length === 0)).toBe(false);
   expect(screen.queryByText("Wallet deleted.")).toBeNull();
   fireEvent.click(screen.getAllByRole("button", { name: "Cancel" }).find(button => button.closest(".flow-actions"))!);
-  expect(await screen.findByText("Main wallet", { selector: ".wallet-card strong" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Main wallet", level: 2 })).toBeTruthy();
+  expect(document.querySelector(".wallet-band-address code")?.textContent).toBe(address);
 });
 
 test("a wallet whose keystore went but whose metadata could not be saved is said to open only with its phrase", async () => {
@@ -1834,7 +1898,7 @@ test("a new profile's first wallet creation that the lock stops names the period
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     await chooseOneMinuteAfterOpening();
-    fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
     fireEvent.click(within(document.querySelector(".wallet-popover") as HTMLElement).getByRole("button", { name: /Switch profile/ }));
     await createProfile("New profile");
     fireEvent.click(await screen.findByRole("button", { name: "Create wallet" }));
@@ -1913,9 +1977,8 @@ function loadKeystoreProfile(desktop = true) {
 async function openWalletPage(name = "Main") {
   render(<App />);
   await unlockFromChooser("Test profile");
-  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
-  fireEvent.click((await screen.findByText(name, { selector: ".wallet-card strong" })).closest("button")!);
-  await screen.findByRole("button", { name: "Delete this wallet" });
+  const wallet = await chooseFromWallets(name);
+  await wallet.findByRole("button", { name: "Delete this wallet" });
 }
 
 /** Every word of a recovery phrase on the page, in every pane, hidden ones included. */
@@ -1997,7 +2060,7 @@ test("Lock profile takes the words off the page before it returns, and locks to 
   const seen: number[] = [];
   const stop = subscribeLocks(() => seen.push(phraseWords().length));
   try {
-    fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
     fireEvent.click(screen.getByRole("button", { name: "Lock profile" }));
     await vi.waitFor(() => expect(seen.length).toBeGreaterThan(0));
   } finally { stop(); }
@@ -2027,7 +2090,7 @@ test("switching profile while the words show leaves none on the page", () => wit
   mocks.open.mockReturnValue(new Promise(() => {}));
   await openWalletPage();
   await revealMain();
-  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
   fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
   expect(await screen.findByText("Test profile")).toBeTruthy();
   expect(phraseWords()).toEqual([]);
@@ -2102,15 +2165,15 @@ test("a read that finds another chain, and the banner's Retry, hide the words an
   } finally { stop(); }
 }));
 
-test("Done returns to the wallet list, and a rename afterwards saves no word of the phrase", () => withFocus(async () => {
+test("Done returns to the same wallet, and a rename afterwards saves no word of the phrase", () => withFocus(async () => {
   loadKeystoreProfile();
   mocks.open.mockReturnValue(new Promise(() => {}));
   await openWalletPage();
   await revealMain();
   fireEvent.click(screen.getByRole("button", { name: "Done" }));
   expect(phraseWords()).toEqual([]);
-  expect(screen.getByRole("heading", { name: "Wallets", level: 1 })).toBeTruthy();
-  expect(screen.getByRole("heading", { name: "My wallets", level: 2 })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Main", level: 2 })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "My wallets" })).toBeTruthy();
 
   const words = keptWallet().phrase.split(" ");
   const savedWords = () => testVault.mocks.save.mock.calls.some(([profile]) => {
@@ -2118,7 +2181,7 @@ test("Done returns to the wallet list, and a rename afterwards saves no word of 
     return words.slice(0, -1).some((word, at) => text.includes(`${word} ${words[at + 1]}`));
   });
   const rename = async (name: string) => {
-    fireEvent.click((await screen.findByText(name === "Renamed" ? "Main" : "Renamed", { selector: ".wallet-card strong" })).closest("button")!);
+    await screen.findByRole("heading", { name: name === "Renamed" ? "Main" : "Renamed", level: 2 });
     fireEvent.click(await screen.findByRole("button", { name: "Rename wallet" }));
     fireEvent.change(await screen.findByLabelText(/^Wallet name/), { target: { value: name } });
     fireEvent.click(screen.getByRole("button", { name: /Save name/ }));
@@ -2168,14 +2231,37 @@ async function openSettings() {
 /** Whether a save has made `id` the profile's wallet in use. */
 const savedSelection = (id: string) => testVault.mocks.save.mock.calls.some(([profile]) => profile.selectedWalletId === id);
 
-/** The names of the account menu's wallets that carry its check mark. */
-function checkedInMenu(): string[] {
-  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
-  const menu = document.querySelector(".wallet-popover")!;
-  const checked = [...menu.querySelectorAll("button")].filter(button => button.querySelector("svg.lucide-check")).map(button => button.lastChild?.previousSibling?.textContent ?? "");
-  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
-  return checked;
-}
+test("Profile keeps name and appearance controls separate from Settings and the top bar has no wallet actions", async () => {
+  loadSettingsProfile();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  await openSettings();
+  expect(screen.queryByRole("button", { name: "Customize" })).toBeNull();
+  expect(screen.queryByRole("switch", { name: "Background motion" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Edit avatar and background" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Profile" }));
+  await screen.findByRole("heading", { level: 1, name: "Profile" });
+  expect(screen.queryByRole("region", { name: "Security" })).toBeNull();
+  const input = screen.getByRole<HTMLInputElement>("textbox", { name: "Name" });
+  expect(input.value).toBe("Test profile");
+  expect(screen.getByRole("button", { name: "Customize" })).toBeTruthy();
+  expect(screen.getByRole("switch", { name: "Background motion" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Switch profile" })).toBeTruthy();
+  const save = screen.getByRole("button", { name: "Save" });
+  expect(save).toHaveProperty("disabled", true);
+  fireEvent.change(input, { target: { value: "Personal" } });
+  fireEvent.click(save);
+  await vi.waitFor(() => expect(testVault.lastSavedProfile()?.name).toBe("Personal"));
+
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
+  const menu = within(document.querySelector<HTMLElement>(".wallet-popover")!);
+  for (const name of ["Main", "Spare", "Watched", "Add wallet"]) expect(menu.queryByText(name)).toBeNull();
+  expect(menu.getByRole("button", { name: "Switch profile" })).toBeTruthy();
+  expect(menu.getByRole("button", { name: "Lock profile" })).toBeTruthy();
+  fireEvent.click(menu.getByRole("button", { name: "View profile" }));
+  await screen.findByRole("heading", { level: 1, name: "Profile" });
+  expect(screen.getByDisplayValue("Personal")).toBeTruthy();
+});
 
 test("Settings lists the profile's wallets, and its subtitle names wallets", async () => {
   loadSettingsProfile([mainNested()]);
@@ -2187,7 +2273,7 @@ test("Settings lists the profile's wallets, and its subtitle names wallets", asy
   expect(wallets.getByRole("heading", { level: 3, name: "Main, In use" })).toBeTruthy();
 });
 
-test("Use on a wallet's line makes it the one in use, stays on Settings, and moves the menu's check mark and focus to its heading", async () => {
+test("Use on a wallet's line makes it the one in use, stays on Settings, and moves focus to its heading", async () => {
   loadSettingsProfile();
   mocks.open.mockReturnValue(new Promise(() => {}));
   const wallets = await openSettings();
@@ -2197,7 +2283,7 @@ test("Use on a wallet's line makes it the one in use, stays on Settings, and mov
   const heading = wallets.getByRole("heading", { level: 3, name: "Spare, In use" });
   expect(document.activeElement).toBe(heading);
   expect(wallets.getByRole("button", { name: "Use, Main" })).toBeTruthy();
-  expect(checkedInMenu()).toEqual(["Spare"]);
+  expect(testVault.lastSavedProfile()?.selectedWalletId).toBe("spare");
 });
 
 test("Track on a tracked address makes it the one shown, stays on Settings, says Tracking, and moves focus to its heading", async () => {
@@ -2212,7 +2298,7 @@ test("Track on a tracked address makes it the one shown, stays on Settings, says
   expect(document.activeElement).toBe(heading);
   expect(heading.closest(".settings-wallets-line")?.querySelector(".settings-wallets-status")?.textContent).toBe("Tracking");
   expect(wallets.queryByText("In use")).toBeNull();
-  expect(checkedInMenu()).toEqual(["Watched"]);
+  expect(testVault.lastSavedProfile()?.selectedWalletId).toBe("watched");
 });
 
 test("Use on a nested address makes that address the one in use, not its phrase's index-0 wallet", async () => {
@@ -2225,18 +2311,19 @@ test("Use on a nested address makes that address the one in use, not its phrase'
   expect(wallets.getByRole("button", { name: "Use, Main" })).toBeTruthy();
 });
 
-test("a wallet added from the account menu while Settings is open comes back in use", async () => {
+test("a wallet added from Wallets appears in Settings as the one in use", async () => {
   loadSettingsProfile();
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   await openSettings();
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
-  fireEvent.click(screen.getByRole("button", { name: /Add wallet/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add wallet" }));
   fireEvent.click(await screen.findByRole("button", { name: /^Track an address/ }));
   fireEvent.change(await screen.findByLabelText(/^Wallet name/), { target: { value: "Followed" } });
   fireEvent.change(screen.getByLabelText(/^Address(?! index)/), { target: { value: recordedAddresses()[1] } });
   fireEvent.click(screen.getByRole("button", { name: /Save address/ }));
   fireEvent.click(await screen.findByRole("button", { name: /Done/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   const wallets = within(await screen.findByRole("region", { name: "Wallets" }));
   expect(wallets.getByRole("heading", { level: 3, name: "Followed, Tracking" })).toBeTruthy();
   expect(wallets.getByRole("button", { name: "Use, Main" })).toBeTruthy();
@@ -2278,18 +2365,23 @@ test("the Wallets section shows no address or balance, in privacy mode or not", 
   }
 });
 
-test("while connected, a line whose address the network cannot read offers no Receive", async () => {
+test("Open wallet in Settings leads to the requested address and does not offer Receive for an unreadable one", async () => {
   const [recorded] = recordedAddresses();
   loadSettingsProfile([{ id: "odd", name: "Odd", kind: "phrase", address: recorded + recorded.slice(0, 12), index: 0, createdAt: "2026-01-01" }]);
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   const list = await openSettings();
-  // Control: a line the read returned offers it.
-  await list.findByRole("button", { name: "Receive, Spare" });
-  expect(list.getByRole("heading", { level: 3, name: "Odd" })).toBeTruthy();
-  expect(list.queryByRole("button", { name: "Receive, Odd" })).toBeNull();
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  expect(list.queryByRole("button", { name: /^(Receive|Send), / })).toBeNull();
+  expect(list.getByRole("button", { name: "Open wallet, Spare" })).toBeTruthy();
+  fireEvent.click(list.getByRole("button", { name: "Open wallet, Odd" }));
+  const detail = (await screen.findByRole("heading", { name: "Odd", level: 2 })).closest<HTMLElement>(".wallet-detail-shell")!;
+  expect(detail.querySelector(".wallet-band-address code")?.textContent).toBe(recorded + recorded.slice(0, 12));
+  expect(within(detail).getByText("Not an address of this network")).toBeTruthy();
+  expect(within(detail).queryByRole("button", { name: "Receive" })).toBeNull();
+  await vi.waitFor(() => expect(savedSelection("odd")).toBe(true));
 });
 
-test("while the identity pinned on first contact is being saved, Receive and Use on a line change nothing and open nothing", async () => {
+test("while the identity pinned on first contact is being saved, Open wallet and Use on a line change nothing and open nothing", async () => {
   loadSettingsProfile();
   let answer!: () => void;
   mocks.open.mockReturnValue(new Promise(resolve => { answer = () => resolve({ net, nethash: net.chain.nethash }); }));
@@ -2304,10 +2396,10 @@ test("while the identity pinned on first contact is being saved, Receive and Use
   const list = await openSettings();
   answer();
   await vi.waitFor(() => expect(finishPin).toBeDefined());
-  fireEvent.click(list.getByRole("button", { name: "Receive, Spare" }));
+  fireEvent.click(list.getByRole("button", { name: "Open wallet, Spare" }));
   fireEvent.click(list.getByRole("button", { name: "Use, Spare" }));
   expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeTruthy();
-  expect(screen.queryByText("Receive address unavailable")).toBeNull();
+  expect(document.querySelector(".wallet-detail-shell")).toBeNull();
   finishPin!();
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeTruthy();
@@ -2477,20 +2569,23 @@ test("focus does not return to a line after a flow that line did not open", asyn
   fireEvent.click(list.getByRole("button", { name: "Rename, Spare" }));
   list = await renameTo("Spare");
   await vi.waitFor(() => expect(document.activeElement).toBe(spare()));
+  fireEvent.click(screen.getByRole("button", { name: "Profile" }));
   fireEvent.click(screen.getByRole("button", { name: "Customize" }));
   await screen.findByRole("heading", { level: 1, name: "Profile appearance" });
   exitFlow();
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   list = within(await screen.findByRole("region", { name: "Wallets" }));
   await act(() => new Promise(resolve => setTimeout(resolve, 50)));
   expect(document.activeElement).not.toBe(spare());
 
-  // A line's flow replaced by Add wallet from the account menu, then that flow's exit.
+  // A line's flow replaced by Add wallet from Wallets, then that flow's exit.
   fireEvent.click(list.getByRole("button", { name: "Rename, Spare" }));
   await screen.findByLabelText(/^Wallet name/);
-  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
-  fireEvent.click(screen.getByRole("button", { name: /Add wallet/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add wallet" }));
   await screen.findByRole("button", { name: /^Track an address/ });
   exitFlow();
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   list = within(await screen.findByRole("region", { name: "Wallets" }));
   await act(() => new Promise(resolve => setTimeout(resolve, 50)));
   expect(document.activeElement).not.toBe(spare());
@@ -2610,7 +2705,7 @@ test("from Settings, Done takes the words off and returns focus to the line, and
   const seen: number[] = [];
   const stop = subscribeLocks(() => seen.push(phraseWords().length));
   try {
-    fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
     fireEvent.click(screen.getByRole("button", { name: "Lock profile" }));
     await vi.waitFor(() => expect(seen.length).toBeGreaterThan(0));
   } finally { stop(); }
@@ -2642,7 +2737,7 @@ test("from Settings, the inactivity lock closes the reveal, and switching profil
   await offersSettled();
   fireEvent.click(again.getByRole("button", { name: "Recovery phrase, Main" }));
   await enterRevealPassword();
-  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
   fireEvent.click(screen.getByRole("button", { name: /Switch profile/ }));
   expect(await screen.findByText("Test profile")).toBeTruthy();
   expect(phraseWords()).toEqual([]);
@@ -2786,7 +2881,7 @@ test("Settings Local data Export metadata requires the profile password and expo
   }
 });
 
-test("track-only selection shows SigningWalletPrompt with one-click signing switcher on Send and Burn, and empty profiles show it on Vote and Names", async () => {
+test("changing from a tracked wallet to a signing wallet exposes Send and Burn only for the chosen signer", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   const [trackedAddress, signingAddress] = recordedAddresses();
   testVault.seed({
@@ -2810,31 +2905,66 @@ test("track-only selection shows SigningWalletPrompt with one-click signing swit
   render(<App />);
   await unlockFromChooser("Mixed profile");
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
-  const nav = within(screen.getByRole("navigation", { name: "Main navigation" }));
+  const tracked = await openWalletActions("Treasury Watch");
+  for (const name of ["Send", "Burn", "Vote", "Start voting", "Change Vote", "Account keys", "Swap", "Locks"]) expect(tracked.queryByRole("button", { name })).toBeNull();
+  expect(tracked.getByRole("button", { name: "Names" })).toBeTruthy();
+  expect(tracked.getByRole("button", { name: "Receive" })).toBeTruthy();
+  expect(screen.queryByLabelText("Recipient address")).toBeNull();
+  fireEvent.click(tracked.getByRole("button", { name: "My wallets" }));
+  fireEvent.click((await screen.findByText("Main Signer", { selector: ".wallet-card strong" })).closest("button")!);
+  const signer = within((await screen.findByRole("heading", { name: "Main Signer", level: 2 })).closest<HTMLElement>(".wallet-detail-shell")!);
+  expect(document.querySelector(".wallet-band-address code")?.textContent).toBe(signingAddress);
+  await vi.waitFor(() => expect(savedSelection("sign-1")).toBe(true));
+  fireEvent.click(signer.getByRole("button", { name: "More wallet actions" }));
+  expect(signer.getByRole("button", { name: "Burn" })).toBeTruthy();
+  fireEvent.click(signer.getByRole("button", { name: "Send" }));
+  await screen.findByLabelText("Recipient address");
+  expect(testVault.lastSavedProfile()?.selectedWalletId).toBe("sign-1");
+  fireEvent.click(screen.getByRole("button", { name: "Back to wallet" }));
+  expect(await screen.findByRole("heading", { name: "Main Signer", level: 2 })).toBeTruthy();
+  expect(document.querySelector(".wallet-band-address code")?.textContent).toBe(signingAddress);
+});
 
-  // Burn shows SigningWalletPrompt with one-click switch to Main Signer
-  fireEvent.click(nav.getByRole("button", { name: "Burn" }));
-  const burnPrompt = within(await screen.findByRole("region", { name: "Signing wallet required to burn ROOT" }));
-  expect(burnPrompt.getByText("Treasury Watch is view-only")).toBeTruthy();
-  expect(burnPrompt.getByRole("button", { name: "Use Main Signer" })).toBeTruthy();
-
-  // Send shows SigningWalletPrompt and clicking Use Main Signer switches directly to the signing form
-  fireEvent.click(nav.getByRole("button", { name: "Send" }));
-  const sendPrompt = within(await screen.findByRole("region", { name: "Signing wallet required to send a transfer" }));
-  fireEvent.click(sendPrompt.getByRole("button", { name: "Use Main Signer" }));
-  await vi.waitFor(() => expect(screen.queryByRole("region", { name: "Signing wallet required to send a transfer" })).toBeNull());
-  expect(screen.getByLabelText("Recipient address")).toBeTruthy();
-
-  // An empty profile shows SigningWalletPrompt on Vote and Names too
-  cleanup();
-  testVault.seed(emptyState());
+test("the tracked wallet can read Names but must explicitly choose a signing wallet before registering a name", async () => {
+  loadHeldProfile("tracked");
+  const { props } = testOperationScreen({});
+  props.operations.identity.mockResolvedValue({ name: null, vote: [], validator: false, nonce: 0n });
+  operationsOf.fake = () => props.operations;
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
-  await unlockFromChooser("Empty profile");
-  const emptyNav = within(await screen.findByRole("navigation", { name: "Main navigation" }));
-  fireEvent.click(emptyNav.getByRole("button", { name: "Vote" }));
-  await screen.findByRole("region", { name: "Signing wallet required to vote" });
-  fireEvent.click(emptyNav.getByRole("button", { name: "Names" }));
-  await screen.findByRole("region", { name: "Signing wallet required to manage names" });
+  await unlockFromChooser("Test profile");
+  await screen.findByText(/^Read at block/, { selector: ".connection-note" });
+  const detail = await openWalletActions("Tracked");
+  fireEvent.click(detail.getByRole("button", { name: "Names" }));
+  const prompt = within(await screen.findByRole("region", { name: "Signing wallet required to manage names" }));
+  expect(prompt.getByText("Tracked is view-only")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Register a name" })).toBeNull();
+  expect(savedSelection("held")).toBe(false);
+  fireEvent.click(prompt.getByRole("button", { name: "Use Main" }));
+  await screen.findByRole("heading", { name: "Main", level: 2 });
+  await vi.waitFor(() => expect(savedSelection("held")).toBe(true));
+  fireEvent.click(screen.getByRole("button", { name: "More wallet actions" }));
+  fireEvent.click(screen.getByRole("button", { name: "Names" }));
+  await screen.findByRole("button", { name: "Register a name" });
+  expect(screen.queryByRole("region", { name: "Signing wallet required to manage names" })).toBeNull();
+});
+
+test("a scoped overview opens the displayed wallet even when a different wallet was previously selected", async () => {
+  loadHeldProfile();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  await screen.findByText(/^Read at block/, { selector: ".connection-note" });
+  fireEvent.click(screen.getByRole("button", { name: "Showing All wallets, choose a wallet" }));
+  const menu = within(await screen.findByRole("group", { name: "Wallets" }));
+  fireEvent.click(menu.getByRole("button", { name: /^Tracked/ }));
+  expect(screen.queryByRole("button", { name: "View wallets" })).toBeNull();
+  expect(savedSelection("tracked")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Open wallet" }));
+  const detail = (await screen.findByRole("heading", { name: "Tracked", level: 2 })).closest<HTMLElement>(".wallet-detail-shell")!;
+  expect(detail.querySelector(".wallet-band-address code")?.textContent).toBe(recordedAddresses()[1]);
+  expect(within(detail).queryByRole("button", { name: "Send" })).toBeNull();
+  await vi.waitFor(() => expect(savedSelection("tracked")).toBe(true));
 });
 
 test("a legacy v2 profile shows Upgrade needed on ProfileChooser and migrates into an encrypted v3 profile", async () => {
@@ -2870,7 +3000,7 @@ test("a legacy v2 profile shows Upgrade needed on ProfileChooser and migrates in
   expect(testVault.mocks.migrateBegin).toHaveBeenCalledWith("legacy-1", "upgraded-profile-pass-1");
 
   // Returning to chooser shows the profile upgraded with no Upgrade needed badge
-  fireEvent.click(screen.getByRole("button", { name: "Open profile and wallets" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
   fireEvent.click(within(document.querySelector(".wallet-popover") as HTMLElement).getByRole("button", { name: /Switch profile/ }));
   await screen.findByText("Old Profile");
   expect(screen.queryByText("Upgrade needed")).toBeNull();

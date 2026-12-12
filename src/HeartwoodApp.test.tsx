@@ -69,7 +69,7 @@ test("a profile on a custom node loads the balance of a funded address, the netw
   expect(panel.textContent).toContain("no finality");
   // The account facts and the history come from the node too.
   expect(document.body.textContent).toContain("Authentication");
-  await vi.waitFor(() => expect(document.body.textContent).toContain("transfer · Sent"));
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Transfer · Sent"));
 });
 
 test("a network that enforces finality shows its finalized height", async () => {
@@ -81,9 +81,13 @@ test("a network that enforces finality shows its finalized height", async () => 
 test("a wallet with a phrase is offered Send and Receive on a network of the current API, and no page of the removed classical signing", async () => {
   const held: WalletReference[] = [{ id: "w1", name: "Funded", kind: "phrase", address: FUNDED_ADDRESS, createdAt: "2026-01-01", index: 0 }];
   await open({}, state(held));
-  expect(screen.getAllByRole("button", { name: /^Send/ }).length).toBeGreaterThanOrEqual(2);
-  expect(screen.getAllByRole("button", { name: /^Receive/ }).length).toBeGreaterThanOrEqual(2);
-  for (const name of ["Voting", "Registration", "Resignation", "Accounts", "Account link"]) expect(screen.queryByRole("button", { name: new RegExp(`^${name}$`) }), name).toBeNull();
+  expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Receive" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Funded/ }));
+  expect(await screen.findByRole("button", { name: "Send" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Receive" })).toBeTruthy();
+  for (const name of ["Registration", "Resignation", "Accounts", "Account link"]) expect(screen.queryByRole("button", { name: new RegExp(`^${name}$`) }), name).toBeNull();
 });
 
 test("a profile without a wallet can create, import, or track a wallet cleanly on Overview", async () => {
