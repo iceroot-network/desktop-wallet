@@ -46,6 +46,20 @@ test("displays only non-sensitive chooser metadata, moves focus to the heading, 
   expect(screen.queryByText(/0 wallets|1 wallet|IR1/)).toBeNull();
 });
 
+test.each([null, "avatar-02"])("hiding a locked name removes initials and labels while keeping the chosen portrait (%s)", async avatarId => {
+  const profile = summary({ name: "Zelda Quinn", hideName: true, avatarId });
+  const onUnlock = vi.fn(async (_password: string) => {});
+  const { container } = render(<ProfileUnlockScreen theme="light" profile={profile} onUnlock={onUnlock} onSwitchProfile={vi.fn()} />);
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Hidden profile", level: 1 }));
+  expect(container.innerHTML).not.toContain(profile.name);
+  expect(container.textContent).not.toContain("ZQ");
+  expect(screen.queryByRole("img", { name: /initials/ })).toBeNull();
+  expect(!!container.querySelector(".profile-selected-avatar img")).toBe(!!avatarId);
+  fireEvent.change(screen.getByLabelText("Profile password"), { target: { value: "test-password" } });
+  fireEvent.click(screen.getByRole("button", { name: "Unlock profile" }));
+  await vi.waitFor(() => expect(onUnlock).toHaveBeenCalledWith("test-password"));
+});
+
 test("clears the uncontrolled password input on both failed and successful unlock attempts and surfaces backoff countdowns", async () => {
   const onUnlock = vi.fn<(password: string) => Promise<void>>()
     .mockRejectedValueOnce(new PqError("WrongPassword", "That password did not unlock this profile."))

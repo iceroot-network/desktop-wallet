@@ -21,6 +21,40 @@ function summary(overrides: Partial<ProfileSummary> = {}): ProfileSummary {
   };
 }
 
+test("hidden profile tiles use distinct neutral labels for the profile, avatar and management controls", () => {
+  const first = summary({ name: "Zelda Quinn", hideName: true, avatarId: null });
+  const visible = summary({ id: "visible", name: "Savings", hideName: false });
+  const second = summary({ id: "other", name: "River Xavier", hideName: true });
+  const onSelect = vi.fn();
+  const { container } = render(<ProfileChooser theme="light" profiles={[first, visible, second]} error={null}
+    onSelect={onSelect} onCreate={vi.fn()} onRename={vi.fn()} onRemove={vi.fn()} />);
+  for (const name of [first.name, second.name]) expect(container.innerHTML).not.toContain(name);
+  expect(container.textContent).not.toMatch(/ZQ|RX/);
+  expect(screen.queryByRole("img", { name: /initials/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "Rename Hidden profile 1" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Remove Hidden profile 2" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Rename Savings" })).toBeTruthy();
+  fireEvent.click(screen.getByText("Hidden profile 2"));
+  expect(onSelect).toHaveBeenCalledWith(second);
+  fireEvent.click(screen.getByRole("button", { name: "Rename Hidden profile 1" }));
+  expect(screen.getByLabelText<HTMLInputElement>("Profile name").value).toBe(first.name);
+});
+
+test("a hidden label cannot replace the actual name in an explicit removal confirmation", async () => {
+  const profile = summary({ hideName: true });
+  const onRemove = vi.fn();
+  render(<ProfileChooser theme="dark" profiles={[profile]} error={null} onSelect={vi.fn()} onCreate={vi.fn()} onRename={vi.fn()} onRemove={onRemove} />);
+  fireEvent.click(screen.getByRole("button", { name: "Remove Hidden profile" }));
+  fireEvent.click(screen.getByRole("button", { name: "Forgot password? Remove from device" }));
+  const field = screen.getByLabelText("Type Savings to confirm removal");
+  const submit = screen.getByRole<HTMLButtonElement>("button", { name: "Remove profile" });
+  fireEvent.change(field, { target: { value: "Hidden profile" } });
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(field, { target: { value: profile.name } });
+  fireEvent.click(submit);
+  await vi.waitFor(() => expect(onRemove).toHaveBeenCalledWith(profile.id, { forceConfirmName: profile.name }));
+});
+
 test("locked profile tiles show only non-sensitive metadata and require password or exact name fallback to remove", async () => {
   const onRemove = vi.fn(async () => {});
   render(<ProfileChooser theme="dark" profiles={[summary()]} error={null} onSelect={() => {}} onCreate={() => {}} onRename={async () => {}} onRemove={onRemove} />);

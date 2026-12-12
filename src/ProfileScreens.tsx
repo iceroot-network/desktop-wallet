@@ -8,7 +8,6 @@ import Brand from "./Brand";
 import { Avatar, AvatarPicker, avatarName } from "./Avatar";
 import { BackgroundMotionToggle, BackgroundPicker, WalletBackdrop, backgroundName } from "./Background";
 import { Flow } from "./Flow";
-import { IceLandscape } from "./Illustrations";
 import type { ProfileSummary } from "./storage";
 import { ConsentDocumentButton } from "./ConsentDocument";
 import { APP_VERSION } from "./appVersion";
@@ -30,7 +29,13 @@ export function ProfileFlowScreen({ theme, backgroundId, backgroundMotion = fals
 /** `banner`, when given, shows above the screen's content: an app-wide notice, such as an alert. */
 export function OnboardingFrame({ theme, banner, children }: { theme: "light" | "dark"; banner?: ReactNode; children: ReactNode }) {
   return <div className="onboarding-shell" data-theme={theme}>
-    <aside className="onboarding-aside"><div className="onboarding-brand"><Brand /></div><div className="onboarding-brand-card"><img src="/brand/iceroot-symbol.png" alt="IceRoot logo" /></div><IceLandscape /><div className="onboarding-art-copy"><span className="eyebrow">POST-QUANTUM ASSET CONTINUITY</span><p>Build on ice. Root when you’re ready.</p></div></aside>
+    <aside className="onboarding-aside">
+      <div className="onboarding-brand"><Brand /></div>
+      <div className="onboarding-art-copy">
+        <span className="eyebrow">POST-QUANTUM ASSET CONTINUITY</span>
+        <p>Build on ice. Root when you’re ready.</p>
+      </div>
+    </aside>
     <div className="onboarding-main"><div className="onboarding-top"><span>ICEROOT WALLET</span><span className="onboarding-version">v{APP_VERSION}</span></div><div className="onboarding-inner">{banner}{children}</div></div>
   </div>;
 }
@@ -42,6 +47,14 @@ const welcomePoints = [
 ];
 
 export type RemoveProfileAuth = { readonly password?: string; readonly forceConfirmName?: string };
+
+/** Keep the chosen portrait, but never derive initials or an accessible label from a hidden name. */
+export function LockedProfileAvatar({ profile, className }: { profile: ProfileSummary; className: string }) {
+  if (profile.hideName && !profile.avatarId) {
+    return <span className={`profile-avatar ${className}`} aria-hidden="true"><Lock size="45%" /></span>;
+  }
+  return <Avatar avatarId={profile.avatarId} name={profile.hideName ? "" : profile.name} className={className} />;
+}
 
 export function ProfileChooser({
   theme,
@@ -212,15 +225,18 @@ export function ProfileChooser({
     </ProfileFlowScreen>;
   }
 
+  const hidden = profiles.filter(profile => profile.hideName);
+  const label = (profile: ProfileSummary) => !profile.hideName ? profile.name
+    : hidden.length === 1 ? "Hidden profile" : `Hidden profile ${hidden.indexOf(profile) + 1}`;
   return <OnboardingFrame theme={theme} banner={banner}><section className="onboarding-card profile-chooser">
       <h1>{profiles.length ? "Welcome back" : "Welcome to IceRoot"}</h1>
       <p className="onboarding-lead">{profiles.length ? "Choose a profile to unlock and continue." : "Post-quantum from the first block. Finality that never rewinds. A lean ledger built to launch, preserve and move digital assets. Make yourself at home."}</p>
       {!profiles.length && <ul className="welcome-points">{welcomePoints.map(point => <li key={point.title}><span className="welcome-point-icon" aria-hidden="true"><point.icon size={17} /></span><span><strong>{point.title}</strong><small>{point.line}</small></span></li>)}</ul>}
       {profiles.length > 0 && <div className="profile-choices">{profiles.map(profile => <div className="profile-choice" key={profile.id}>
         <button className="profile-choice-open" onClick={() => onSelect(profile)}>
-          <Avatar avatarId={profile.avatarId} name={profile.name} className="profile-preview-avatar" />
+          <LockedProfileAvatar profile={profile} className="profile-preview-avatar" />
           <span>
-            <strong>{profile.name}</strong>
+            <strong>{label(profile)}</strong>
             <small className="profile-choice-meta">
               {profile.requiresMigration
                 ? <><span className="profile-upgrade-badge"><ShieldAlert size={12} aria-hidden="true" /> Upgrade needed</span> · {profile.networkLabel}</>
@@ -230,8 +246,8 @@ export function ProfileChooser({
           <ArrowRight size={17} />
         </button>
         <div className="profile-choice-actions">
-          {!profile.requiresMigration && <button className="icon-button" aria-label={`Rename ${profile.name}`} title="Rename profile" onClick={() => startAction("rename", profile)}><Settings2 size={16} /></button>}
-          <button className="icon-button" aria-label={`Remove ${profile.name}`} title="Remove profile" onClick={() => startAction("remove", profile)}><Trash2 size={16} /></button>
+          {!profile.requiresMigration && <button className="icon-button" aria-label={`Rename ${label(profile)}`} title="Rename profile" onClick={() => startAction("rename", profile)}><Settings2 size={16} /></button>}
+          <button className="icon-button" aria-label={`Remove ${label(profile)}`} title="Remove profile" onClick={() => startAction("remove", profile)}><Trash2 size={16} /></button>
         </div>
       </div>)}</div>}
       <button className="button button-primary onboarding-primary" onClick={onCreate}><Plus size={16} /> Create profile</button>

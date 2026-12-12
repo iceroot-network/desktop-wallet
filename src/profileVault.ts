@@ -98,6 +98,7 @@ function summaryOf(profile: UserProfile, requiresMigration: boolean): ProfileSum
   return {
     id: profile.id,
     name: profile.name,
+    ...(profile.hideName === undefined ? {} : { hideName: profile.hideName }),
     avatarId: profile.avatarId ?? null,
     backgroundId: profile.backgroundId ?? "roots",
     backgroundMotion: profile.backgroundMotion === true,

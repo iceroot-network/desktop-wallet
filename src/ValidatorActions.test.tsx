@@ -82,6 +82,19 @@ test("an account with too little ROOT cannot register and is told the amounts", 
   expect(screen.getByText(/costs 250 ROOT plus the network fee, and this account holds 100 ROOT/).getAttribute("data-refusal")).toBe("balance");
 });
 
+test("Hide balances keeps the insufficient funds warning without stating the wallet balance", async () => {
+  screenFor({ balance: 100n * ROOT, props: { hideBalances: true } });
+  expect((await registerButton()).disabled).toBe(true);
+  expect(screen.getByText(/insufficient funds/).getAttribute("data-refusal")).toBe("balance");
+  expect(screen.queryByText(/100 ROOT/)).toBeNull();
+});
+
+test("Hide balances masks the amount held when the account covers the surcharge but falls short of the full fee", async () => {
+  screenFor({ balance: 250n * ROOT, props: { hideBalances: true } });
+  await startRegistration();
+  expect((await screen.findByRole("alert")).textContent).toContain("250.00003125 ROOT for the fee, and the account holds •••• ROOT");
+});
+
 test("an active vote blocks registration and offers to withdraw it first", async () => {
   const { props } = screenFor({ identity: { vote: [{ validator: "maple", basisPoints: 10_000 }] } });
   expect((await registerButton()).disabled).toBe(true);
@@ -138,6 +151,15 @@ test("the review shows the name, both key ids, the fee with the surcharge and th
   // The typed passphrase is not kept in the form once the keys are made.
   fireEvent.click(screen.getByRole("button", { name: "Edit details" }));
   await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>(/^Key file passphrase/).value).toBe(""));
+});
+
+test("Hide balances omits the remaining balance and keeps the registration fee in the review", async () => {
+  const { log } = screenFor({ props: { hideBalances: true } });
+  await startRegistration();
+  const review = within(await screen.findByLabelText("What you sign"));
+  expect(review.queryByText("Balance after")).toBeNull();
+  expect(review.getByText("Fee").nextElementSibling?.textContent).toContain("250.00003125 ROOT");
+  expect(log).not.toContain("id_draft_sign");
 });
 
 test("confirming saves the files first, then signs, then sends, and shows where the files are and what to run", async () => {

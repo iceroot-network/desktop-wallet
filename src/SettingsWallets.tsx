@@ -1,3 +1,4 @@
+import { WalletIcon } from "./WalletIcon";
 import { useEffect, useId, useRef } from "react";
 import { ArrowRight, Check, FileKey, ScanEye, Tag, Trash2, Wallet2 } from "lucide-react";
 import { indexOf, phraseGroups } from "./accounts";
@@ -26,11 +27,6 @@ const DELETE_ADDRESS_DESCRIPTION = "Shows what is deleted and asks to confirm, t
 
 /** How each kind of wallet reference is labelled. */
 export const KIND_LABEL: Record<WalletReference["kind"], string> = { phrase: "Wallet", watch: "Tracked" };
-
-/** Up to two initials of `value`, from its first two words. */
-export function initials(value: string): string {
-  return value.trim().split(/\s+/).slice(0, 2).map(part => part[0]?.toUpperCase() ?? "").join("");
-}
 
 /** One line of the Settings wallet list: a wallet, the kind text under its name, and the lines nested under it. */
 export type SettingsLine = { readonly wallet: WalletReference; readonly kind: string; readonly nested: readonly SettingsLine[] };
@@ -94,7 +90,7 @@ type LineActions = Omit<SettingsWalletsProps, "wallets"> & {
 };
 
 /**
- * One wallet's line: its initials, hidden from screen readers; its full name as a heading, with the
+ * Each wallet row has a decorative badge and its full name as a heading, with the
  * in-use status read after the name; its kind; and its buttons. The line in use shows the status in
  * place of its first button: "Tracking" on a tracked address, "In use" on any other kind. A
  * recovery-phrase wallet not in use offers Use, and a tracked address Track. Every line opens its
@@ -109,7 +105,7 @@ function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4
   const status = tracked ? "Tracking" : "In use";
   const StatusIcon = tracked ? ScanEye : Check;
   return <div className="settings-wallets-line">
-    <span className="wallet-avatar" aria-hidden="true">{initials(wallet.name)}</span>
+    <span className="wallet-avatar" aria-hidden="true"><WalletIcon name={wallet.name} value={wallet.icon} /></span>
     <div className="settings-wallets-name">
       <Heading tabIndex={-1} ref={element => { if (element) actions.headings.set(wallet.id, element); else actions.headings.delete(wallet.id); }}>
         {wallet.name}{inUse && <span className="settings-wallets-hidden">{`, ${status}`}</span>}

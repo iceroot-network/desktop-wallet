@@ -9,9 +9,9 @@ import { createPortal } from "react-dom";
  * element of the body is inert; closing it, or its page going away, takes inert off only the
  * elements it made inert, so what was inert before it opened stays inert. Focus starts on its
  * title and returns to `returnFocus` when that button is still on the page and not inert. Escape,
- * like its one button, closes it wherever focus is.
+ * like the close button, dismisses the dialog unless a save is in progress.
  */
-export function InfoDialog({ title, closeLabel, className, theme, returnFocus, onClose, children }: { title: string; closeLabel: string; className: string; theme: string | undefined; returnFocus: RefObject<HTMLButtonElement | null>; onClose: () => void; children?: ReactNode }) {
+export function InfoDialog({ title, closeLabel, className, theme, returnFocus, onClose, children, primaryAction, busy }: { title: string; closeLabel: string; className: string; theme: string | undefined; returnFocus: RefObject<HTMLButtonElement | null>; onClose: () => void; children?: ReactNode; primaryAction?: ReactNode; busy?: boolean }) {
   const titleId = useId();
   const layer = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -26,16 +26,19 @@ export function InfoDialog({ title, closeLabel, className, theme, returnFocus, o
     };
   }, [returnFocus]);
   useEffect(() => {
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape" && !busy) onClose(); };
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
-  }, [onClose]);
+  }, [onClose, busy]);
   return createPortal(<div ref={layer} className="modal-backdrop" data-theme={theme}>
     <section className={`modal ${className}`} role="dialog" aria-modal="true" aria-labelledby={titleId}>
       <div className="modal-body">
         <div className="modal-heading"><h2 id={titleId} ref={heading} tabIndex={-1}>{title}</h2></div>
         {children}
-        <div className="modal-actions"><button type="button" className="button button-primary" onClick={onClose}>{closeLabel}</button></div>
+        <div className="modal-actions">
+          <button type="button" disabled={busy} className={primaryAction ? "button button-secondary" : "button button-primary"} onClick={onClose}>{closeLabel}</button>
+          {primaryAction}
+        </div>
       </div>
     </section>
   </div>, document.body);

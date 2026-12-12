@@ -243,8 +243,8 @@ test("in privacy mode the list and the toast hold no amount and no address, also
   expect(entries()).toEqual(["ReceivedWatched. Open IceRoot for the details."]);
   // A toast that arrived in privacy mode stays masked when privacy mode is turned off.
   fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-  fireEvent.click(await screen.findByRole("switch", { name: "Privacy mode" }));
-  await vi.waitFor(() => expect(screen.getByRole("switch", { name: "Privacy mode" }).getAttribute("aria-checked")).toBe("false"));
+  fireEvent.click(await screen.findByRole("switch", { name: "Hide balances" }));
+  await vi.waitFor(() => expect(screen.getByRole("switch", { name: "Hide balances" }).getAttribute("aria-checked")).toBe("false"));
   expect(toast()).toBe(hidden);
   cleanup();
   loadProfile([{ ...tracked(), alerts: RULE }]);
@@ -253,9 +253,9 @@ test("in privacy mode the list and the toast hold no amount and no address, also
   expect(entries()).toEqual([`Received${words(1)}`]);
   expect(toast()).toBe(`Received: ${words(1)}`);
   fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-  fireEvent.click(await screen.findByRole("switch", { name: "Privacy mode" }));
+  fireEvent.click(await screen.findByRole("switch", { name: "Hide balances" }));
   // The toast already showing is masked as soon as privacy mode is on.
-  await vi.waitFor(() => expect(screen.getByRole("switch", { name: "Privacy mode" }).getAttribute("aria-checked")).toBe("true"));
+  await vi.waitFor(() => expect(screen.getByRole("switch", { name: "Hide balances" }).getAttribute("aria-checked")).toBe("true"));
   expect(toast()).toBe(hidden);
   fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
   await screen.findByRole("heading", { name: "Notifications", level: 1 });

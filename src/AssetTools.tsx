@@ -21,7 +21,7 @@ export function BurnAsset({ asset, ...props }: DataProps & { asset: HeldAsset })
   const symbol = safe(asset.symbol);
   return <RequestFlow {...props} title={`Burn ${symbol}`} form={{ kind: "burn-asset", asset: asset.id, amount, memo }} ready={amount.trim() !== ""}
     make={() => burnAssetRequest(props.operations.platform, ref(asset), amount, memo)}>
-    <p className="flow-note">{copy.assetBalance(exactAmount(asset.balance ?? 0n, asset.decimals), symbol)}</p>
+    {!props.privateMode && <p className="flow-note">{copy.assetBalance(exactAmount(asset.balance ?? 0n, asset.decimals), symbol)}</p>}
     <p className="flow-note">Burning removes these units from the supply of {symbol} for good. The fee is paid in {props.operations.ticker}.</p>
     <Facts label="The asset" rows={[{ label: "Asset id", value: asset.id, mono: true }]} />
     <Field label={copy.amountIn(symbol)} value={amount} onChange={setAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />
@@ -35,7 +35,7 @@ export function ExitAsset({ asset, ...props }: DataProps & { asset: HeldAsset })
   const symbol = safe(asset.symbol);
   return <RequestFlow {...props} title={`Take ${symbol} out of this network`} form={{ kind: "exit", asset: asset.id, amount, destination }} ready={amount.trim() !== "" && destination.trim() !== ""}
     make={() => assetExitRequest(props.operations.platform, ref(asset), amount, destination)}>
-    <p className="flow-note">{copy.assetBalance(exactAmount(asset.balance ?? 0n, asset.decimals), symbol)}</p>
+    {!props.privateMode && <p className="flow-note">{copy.assetBalance(exactAmount(asset.balance ?? 0n, asset.decimals), symbol)}</p>}
     <p className="flow-note">The units are taken from your balance here. The network does not check where they go: the destination you write is only recorded. A wrong destination loses the units.</p>
     <Facts label="The asset" rows={[{ label: "Asset id", value: asset.id, mono: true }]} />
     <Field label={copy.amountIn(symbol)} value={amount} onChange={setAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />

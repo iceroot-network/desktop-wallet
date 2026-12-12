@@ -125,6 +125,26 @@
 .app-shell .account-pill > span {width:32px;height:32px;border-radius:50%;background:var(--nav-active);color:var(--accent)}
 .app-shell .wallet-popover {top:calc(var(--top-height) - 6px);right:var(--gutter);box-shadow:0 15px 50px #0212222b;background:var(--surface)}
 .app-shell .wallet-popover button {font-size:14px}
+.app-shell .wallet-popover button > svg {color:var(--muted)}
+.app-shell .wallet-popover .menu-privacy {
+  border-bottom:1px solid var(--line);
+  margin-bottom:5px;
+  padding-bottom:5px;
+}
+.app-shell .privacy-switch {
+  width:100%;
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  color:var(--text);
+  background:transparent;
+  text-align:start;
+}
+.app-shell .menu-privacy .privacy-switch {padding:9px 10px;margin:0;border:0}
+.app-shell .menu-privacy strong {font-weight:500;font-size:14px}
+.app-shell .privacy-switch:hover strong {color:var(--accent)}
+.app-shell .privacy-switch .toggle {display:block}
+.app-shell .profile-name-hidden {font-size:14px;margin-block:24px;color:var(--muted)}
 .app-shell .workspace-row {gap:0}
 .app-shell .content {
   padding:clamp(23px,3.25vh,42px) var(--gutter) 30px;
@@ -245,13 +265,23 @@
 .background-choice-check {background:var(--accent);color:var(--button-ink)}
 .profile-appearance-row .avatar {border-radius:50%}
 .onboarding-shell .onboarding-aside {
-  background:linear-gradient(180deg,#0714249c,transparent 42%,#07152522 58%,#071525 98%),url("/scenery/alpine.webp") 84% center/cover;
+  background:
+    linear-gradient(180deg,#06142666,transparent 24% 63%,#061424ec 100%),
+    url("/scenery/welcome.webp") 56% 16%/cover #0b1e29;
   border:1px solid #ffffff14;
   border-radius:22px;
 }
-.onboarding-aside::before,.onboarding-aside .ice-landscape {display:none}
-.onboarding-shell .onboarding-brand-card {width:104px;height:104px;top:24%}
+.onboarding-art-copy {right:28px;text-wrap:balance}
 .onboarding-shell .onboarding-art-copy .eyebrow {color:#add4eb;font-size:10px}
+@media (max-width:800px) {
+  .onboarding-shell .onboarding-aside {
+    background:
+      linear-gradient(90deg,#071525db,transparent 68%),
+      url("/scenery/welcome.webp") center 17%/cover #0b1e29;
+    border-radius:20px 20px 0 0;
+    border-bottom:0;
+  }
+}
 
 
 /* Keep notices legible without laying a bar across the scenery. */
@@ -351,7 +381,7 @@
 @media (max-width: 1020px) { .wallet-return code { display: none; } }
 @media (max-width: 540px) {
   .wallet-return { padding-inline: 3px; gap: 4px; }
-  .wallet-detail-band-main .wallet-avatar.large { display: none; }
+  .wallet-detail-band-main .wallet-avatar.large { width: 42px; height: 42px; font-size: 14px; }
   .wallet-detail-shell .wallet-band-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wallet-detail-shell .wallet-band-actions > button { justify-content: center; padding-inline: 4px; }
 }

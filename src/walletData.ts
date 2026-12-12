@@ -17,8 +17,18 @@ import type { AccountInfo, Network, Page, TxRecord, ValidatorInfo, ValidatorStat
 import { BadResponse } from "./iceRootErrors";
 
 import { nativeTicker } from "./shared/wallet-ops/ticker";
+
+/**
+ * Request guards and validator sessions return already formatted refusal messages.
+ * Mask only their held amount at render time so toggling privacy updates an open
+ * error too. Transaction amounts, fees and signing status must stay readable.
+ */
+export function operationMessage(text: string, hideBalances = false): string {
+  return hideBalances ? text.replace(/(account holds )\d[\d.,]*/g, "$1••••") : text;
+}
+
 /** A wallet of the profile to read, as storage.ts keeps it. */
-export type WalletRef = { readonly id: string; readonly name: string; readonly address: string };
+export type WalletRef = { readonly id: string; readonly name: string; readonly address: string; readonly icon?: string };
 
 /** One wallet as the pages show it. */
 export type WalletView = {

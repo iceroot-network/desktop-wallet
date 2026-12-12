@@ -151,6 +151,13 @@ struct WalletReference {
     id: String,
     name: String,
     kind: WalletKind,
+    /// A preset or two-character mark for a signing or tracked wallet. Omit for initials.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    icon: Option<String>,
     address: String,
     created_at: String,
     /// `Phrase` wallets: the address index within the phrase, at account 0.
@@ -191,6 +198,13 @@ struct Contact {
 struct UserProfile {
     id: String,
     name: String,
+    /// The Wallets greeting's mark, independent of the profile chooser's avatar.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    badge: Option<String>,
     #[serde(default)]
     avatar_id: Option<String>,
     #[serde(default = "default_background")]
@@ -201,6 +215,12 @@ struct UserProfile {
     network: NetworkSetting,
     currency: Currency,
     hide_balances: bool,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    hide_name: Option<bool>,
     selected_wallet_id: Option<String>,
     wallets: Vec<WalletReference>,
     contacts: Vec<Contact>,
@@ -235,6 +255,43 @@ fn validate_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// Wallet icons and profile badges share a closed set of presets and short ASCII marks.
+const BADGE_PRESETS: [&str; 24] = [
+    "mountain",
+    "snowflake",
+    "tree-pine",
+    "waves",
+    "flame",
+    "sun",
+    "moon",
+    "star",
+    "orbit",
+    "rocket",
+    "gem",
+    "crown",
+    "shield",
+    "key",
+    "lock",
+    "vault",
+    "wallet",
+    "coins",
+    "piggy-bank",
+    "landmark",
+    "briefcase",
+    "house",
+    "heart",
+    "zap",
+];
+
+fn validate_badge(value: &str) -> bool {
+    if value.len() == 2 {
+        return value
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit());
+    }
+    BADGE_PRESETS.contains(&value)
 }
 
 fn validate_avatar_id(id: &str) -> bool {
@@ -464,6 +521,10 @@ fn validate_references(
         if !validate_text(&wallet.name, 80, false, false)
             || !validate_text(&wallet.created_at, 64, false, false)
             || wallet
+                .icon
+                .as_deref()
+                .is_some_and(|icon| !validate_badge(icon))
+            || wallet
                 .alerts
                 .as_ref()
                 .is_some_and(|rule| !validate_alert_rule(rule))
@@ -533,6 +594,10 @@ fn validate_user_profile(profile: &UserProfile) -> Result<(), String> {
     }
     if !validate_text(&profile.name, 80, false, false)
         || !validate_text(&profile.created_at, 64, false, false)
+        || profile
+            .badge
+            .as_deref()
+            .is_some_and(|badge| !validate_badge(badge))
         || profile
             .avatar_id
             .as_deref()
@@ -716,6 +781,14 @@ trait PinConfirm {
     fn confirm(&self, changes: &[PinChange]) -> bool;
 }
 
+fn pin_profile_label(profile: &UserProfile) -> String {
+    if profile.hide_name == Some(true) {
+        "Hidden profile".into()
+    } else {
+        profile.name.clone()
+    }
+}
+
 fn pin_of(profile: &UserProfile) -> Pin {
     Pin {
         chain_id: profile.network.chain_id.clone(),
@@ -746,7 +819,7 @@ fn pin_changes(stored: &AppState, incoming: &AppState) -> Vec<PinChange> {
         if part_changed(&old.chain_id, &new.chain_id) || part_changed(&old.nethash, &new.nethash) {
             changes.push(PinChange {
                 profile_id: profile.id.clone(),
-                profile_name: profile.name.clone(),
+                profile_name: pin_profile_label(profile),
                 old_node: node_of(before),
                 new_node: node_of(profile),
                 old,
@@ -1880,6 +1953,12 @@ async fn node_request(
 struct ProfileIndexEntry {
     id: String,
     name: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    hide_name: Option<bool>,
     #[serde(default)]
     avatar_id: Option<String>,
     #[serde(default = "default_background")]
@@ -1919,6 +1998,8 @@ impl Default for AppIndexV3 {
 struct ProfileSummary {
     id: String,
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hide_name: Option<bool>,
     avatar_id: Option<String>,
     background_id: Option<String>,
     background_motion: bool,
@@ -2226,6 +2307,7 @@ fn index_entry_from_profile(profile: &UserProfile) -> ProfileIndexEntry {
     ProfileIndexEntry {
         id: profile.id.clone(),
         name: profile.name.clone(),
+        hide_name: profile.hide_name,
         avatar_id: profile.avatar_id.clone(),
         background_id: profile.background_id.clone(),
         background_motion: profile.background_motion,
@@ -2370,6 +2452,7 @@ fn index_response(index: &AppIndexV3) -> ProfileIndexResponse {
         .map(|entry| ProfileSummary {
             id: entry.id.clone(),
             name: entry.name.clone(),
+            hide_name: entry.hide_name,
             avatar_id: entry.avatar_id.clone(),
             background_id: entry.background_id.clone(),
             background_motion: entry.background_motion,
@@ -2382,6 +2465,7 @@ fn index_response(index: &AppIndexV3) -> ProfileIndexResponse {
         profiles.push(ProfileSummary {
             id: legacy.id.clone(),
             name: legacy.name.clone(),
+            hide_name: legacy.hide_name,
             avatar_id: legacy.avatar_id.clone(),
             background_id: legacy.background_id.clone(),
             background_motion: legacy.background_motion,
@@ -2898,7 +2982,7 @@ fn profile_save_in(
         if part_changed(&old.chain_id, &new.chain_id) || part_changed(&old.nethash, &new.nethash) {
             changes.push(PinChange {
                 profile_id: profile.id.clone(),
-                profile_name: profile.name.clone(),
+                profile_name: pin_profile_label(&profile),
                 old_node: Node {
                     relay: unlocked.saved_network.relay.clone(),
                     indexer: unlocked.saved_network.indexer.clone(),
@@ -4699,6 +4783,7 @@ mod tests {
             public_key: Some(format!("02{}", "ab".repeat(32))),
             first_address: None,
             selection: Some(r#"{"mode":"diversity","height":"80","entries":[]}"#.into()),
+            icon: None,
             alerts: None,
         }
     }
@@ -4707,6 +4792,7 @@ mod tests {
         UserProfile {
             id: id.into(),
             name: "Operator".into(),
+            badge: None,
             avatar_id: None,
             background_id: default_background(),
             background_motion: false,
@@ -4714,6 +4800,7 @@ mod tests {
             network: node_network(None),
             currency: Currency::Usd,
             hide_balances: false,
+            hide_name: None,
             selected_wallet_id: None,
             wallets: Vec::new(),
             contacts: Vec::new(),
@@ -5111,9 +5198,141 @@ mod tests {
         assert_eq!(profile.contacts[0].note, "Keep me");
         assert_eq!(fs::read_to_string(file.path()).unwrap(), old);
         let canonical = serde_json::to_value(state).expect("encode canonical state");
+        assert!(canonical["userProfiles"][0].get("badge").is_none());
+        assert!(canonical["userProfiles"][0].get("hideName").is_none());
+        assert!(canonical["userProfiles"][0]["wallets"][0]
+            .get("icon")
+            .is_none());
         assert!(canonical["userProfiles"][0]["avatarId"].is_null());
         assert_eq!(canonical["userProfiles"][0]["backgroundId"], "roots");
         assert_eq!(canonical["userProfiles"][0]["backgroundMotion"], false);
+    }
+
+    fn profile_with_wallets(id: &str) -> UserProfile {
+        let mut profile = user_profile(id);
+        profile.wallets.push(phrase_wallet("w1"));
+        profile.wallets.push(WalletReference {
+            name: "Tracked".into(),
+            kind: WalletKind::Watch,
+            address: "tice1tracked".into(),
+            index: None,
+            public_key: None,
+            selection: None,
+            ..phrase_wallet("w2")
+        });
+        profile
+    }
+
+    #[test]
+    fn profile_badges_and_wallet_icons_round_trip_for_both_wallet_kinds() {
+        for mark in BADGE_PRESETS.into_iter().chain(["AZ", "00", "A9", "8B"]) {
+            let mut profile = profile_with_wallets("p1");
+            profile.badge = Some(mark.into());
+            for wallet in &mut profile.wallets {
+                wallet.icon = Some(mark.into());
+            }
+            let state = AppState {
+                user_profiles: vec![profile],
+                ..AppState::default()
+            };
+            let loaded = decode_state(&serde_json::to_vec(&state).unwrap()).unwrap();
+            let profile = &loaded.user_profiles[0];
+            assert_eq!(profile.badge.as_deref(), Some(mark));
+            for wallet in &profile.wallets {
+                assert_eq!(wallet.icon.as_deref(), Some(mark));
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_marks_are_refused_on_profiles_and_both_wallet_kinds() {
+        let state = AppState {
+            user_profiles: vec![profile_with_wallets("p1")],
+            ..AppState::default()
+        };
+        let json = serde_json::to_value(&state).unwrap();
+        let invalid = serde_json::json!([
+            null,
+            12,
+            false,
+            {},
+            [],
+            "",
+            "A",
+            "ABC",
+            "ab",
+            "aB",
+            "X!",
+            "A ",
+            "A\n",
+            "é",
+            "Ａ1",
+            "SUN",
+            "Sun",
+            "piggy_bank",
+            "unknown",
+            "../sun"
+        ]);
+        for mark in invalid.as_array().unwrap() {
+            for (json_path, field) in [
+                ("/userProfiles/0", "badge"),
+                ("/userProfiles/0/wallets/0", "icon"),
+                ("/userProfiles/0/wallets/1", "icon"),
+            ] {
+                let mut bad = json.clone();
+                bad.pointer_mut(json_path).unwrap()[field] = mark.clone();
+                assert!(
+                    decode_state(&serde_json::to_vec(&bad).unwrap()).is_err(),
+                    "{json_path}/{field}: {mark}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hide_name_round_trips_independently_of_balances_in_profiles_and_chooser() {
+        for hidden in [None, Some(false), Some(true)] {
+            let mut profile = user_profile("p1");
+            profile.hide_name = hidden;
+            profile.hide_balances = hidden != Some(true);
+            let legacy = AppState {
+                user_profiles: vec![profile.clone()],
+                ..AppState::default()
+            };
+            let index = AppIndexV3 {
+                profiles: vec![index_entry_from_profile(&profile)],
+                ..AppIndexV3::default()
+            };
+            for (state, key) in [
+                (serde_json::to_value(legacy).unwrap(), "userProfiles"),
+                (serde_json::to_value(index).unwrap(), "profiles"),
+            ] {
+                let loaded = decode_index(&serde_json::to_vec(&state).unwrap()).unwrap();
+                if key == "userProfiles" {
+                    assert_eq!(
+                        loaded.legacy_profiles[0].hide_balances,
+                        profile.hide_balances
+                    );
+                }
+                let summary = serde_json::to_value(index_response(&loaded)).unwrap();
+                assert_eq!(summary["profiles"][0]["name"], profile.name);
+                for value in [&state[key][0], &summary["profiles"][0]] {
+                    assert_eq!(
+                        value.get("hideName").cloned(),
+                        hidden.map(serde_json::Value::Bool)
+                    );
+                }
+                for invalid in [
+                    serde_json::json!(null),
+                    serde_json::json!(1),
+                    serde_json::json!("true"),
+                ] {
+                    let mut bad = state.clone();
+                    bad[key][0]["hideName"] = invalid;
+                    assert!(decode_index(&serde_json::to_vec(&bad).unwrap()).is_err());
+                }
+            }
+        }
     }
 
     #[test]
@@ -5153,8 +5372,8 @@ mod tests {
         for index in 1..=24 {
             for background in [
                 "roots", "glacier", "contours", "stars", "crystal", "plain", "aurora", "icefall",
-                "frost", "tides", "orbit", "halo", "alpine", "daybreak", "borealis",
-                "cedar", "fjord", "ember", "tide", "larch",
+                "frost", "tides", "orbit", "halo", "alpine", "daybreak", "borealis", "cedar",
+                "fjord", "ember", "tide", "larch",
             ] {
                 let mut profile = user_profile("p1");
                 profile.avatar_id = Some(format!("avatar-{index:02}"));
@@ -6340,6 +6559,7 @@ mod tests {
         UserProfile {
             id: id.into(),
             name: name.into(),
+            badge: None,
             avatar_id: None,
             background_id: default_background(),
             background_motion: false,
@@ -6353,6 +6573,7 @@ mod tests {
             },
             currency: Currency::Usd,
             hide_balances: false,
+            hide_name: None,
             selected_wallet_id: None,
             wallets: Vec::new(),
             contacts: Vec::new(),
@@ -7004,8 +7225,13 @@ mod tests {
         let lock = PersistenceLock(Arc::new(Mutex::new(())));
         let vault = Arc::new(Mutex::new(VaultSession::default()));
 
-        let mut profile = user_profile("prof-1");
+        let mut profile = profile_with_wallets("prof-1");
         profile.name = "Alice".into();
+        profile.hide_name = Some(true);
+        profile.avatar_id = Some("avatar-03".into());
+        profile.badge = Some("A7".into());
+        profile.wallets[0].icon = Some("tree-pine".into());
+        profile.wallets[1].icon = Some("9B".into());
         profile.network = NetworkSetting {
             kind: "custom".into(),
             relay: "http://192.168.10.42:27669/api".into(),
@@ -7034,9 +7260,15 @@ mod tests {
         // Verify app-state.json contains ONLY non-sensitive chooser fields.
         let index_text = fs::read_to_string(data_dir.join(STATE_FILE_NAME)).unwrap();
         assert!(index_text.contains("\"Alice\""));
+        let chooser = index_response(&decode_index(index_text.as_bytes()).unwrap());
+        assert_eq!(chooser.profiles[0].name, "Alice");
+        assert_eq!(chooser.profiles[0].hide_name, Some(true));
         assert!(index_text.contains("\"Custom network\""));
         assert!(!index_text.contains("192.168.10.42"));
         assert!(!index_text.contains("Private Contact"));
+        assert!(!index_text.contains("\"badge\""));
+        assert!(!index_text.contains("\"icon\""));
+        assert!(index_text.contains("avatar-03"));
         assert!(!index_text.contains("tice1privatecontactaddress"));
         assert!(!index_text.contains("correct horse battery"));
 
@@ -7104,6 +7336,15 @@ mod tests {
             Instant::now(),
         )
         .unwrap();
+        assert_eq!(unlocked.profile.avatar_id.as_deref(), Some("avatar-03"));
+        assert_eq!(unlocked.profile.badge.as_deref(), Some("A7"));
+        assert_eq!(unlocked.profile.hide_name, Some(true));
+        assert!(!unlocked.profile.hide_balances);
+        assert_eq!(
+            unlocked.profile.wallets[0].icon.as_deref(),
+            Some("tree-pine")
+        );
+        assert_eq!(unlocked.profile.wallets[1].icon.as_deref(), Some("9B"));
         assert_eq!(unlocked.profile.contacts.len(), 1);
         assert_eq!(unlocked.profile.contacts[0].name, "Private Contact");
 
@@ -7292,6 +7533,41 @@ mod tests {
     }
 
     #[test]
+    fn hidden_names_stay_out_of_pin_dialogs_without_renaming_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let mut profile = user_profile("private-pin");
+        profile.hide_name = Some(true);
+        profile.network.nethash = Some("aa".repeat(32));
+        profile_create_in(
+            dir.path(),
+            &lock,
+            &vault,
+            profile.clone(),
+            secret_of("correct horse battery"),
+        )
+        .unwrap();
+        let mut changed = profile.clone();
+        changed.network.nethash = Some("bb".repeat(32));
+
+        let changes = pin_changes(
+            &pin_state_with(vec![profile.clone()]),
+            &pin_state_with(vec![changed.clone()]),
+        );
+        let text = dialog_text(&changes);
+        assert!(text.starts_with("Hidden profile ("));
+        assert!(!text.contains(&profile.name));
+        assert!(text.contains("aaaaaaaa...aaaaaaaa"));
+        assert!(text.contains("bbbbbbbb...bbbbbbbb"));
+
+        let accept = recording(true);
+        let saved = profile_save_in(dir.path(), &lock, &vault, changed, &accept).unwrap();
+        assert_eq!(dialog_text(&accept.shown.lock().unwrap()[0]), text);
+        assert_eq!(saved.profile.name, profile.name);
+    }
+
+    #[test]
     fn switching_a_pinned_devnet_profile_to_testnet_asks_once_as_a_switch_and_a_refusal_changes_nothing(
     ) {
         let dir = tempfile::tempdir().unwrap();
@@ -7446,6 +7722,7 @@ mod tests {
             public_key: Some(sealed.public_key.clone()),
             first_address: None,
             selection: None,
+            icon: None,
             alerts: None,
         });
 
@@ -7577,6 +7854,7 @@ mod tests {
             public_key: Some(sealed_a.public_key),
             first_address: None,
             selection: None,
+            icon: None,
             alerts: None,
         });
         legacy.wallets.push(WalletReference {
@@ -7589,6 +7867,7 @@ mod tests {
             public_key: Some(sealed_b.public_key),
             first_address: None,
             selection: None,
+            icon: None,
             alerts: None,
         });
 

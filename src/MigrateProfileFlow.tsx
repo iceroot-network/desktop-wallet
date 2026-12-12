@@ -156,7 +156,7 @@ export function MigrateProfileFlow({
       banner={banner}
     >
       <Flow
-        title={`Upgrade ${profile.name}`}
+        title={profile.hideName ? "Upgrade hidden profile" : `Upgrade ${profile.name}`}
         steps={steps}
         current={step}
         onExit={busy || walletBusyId !== null || step === 1 ? undefined : onCancel}

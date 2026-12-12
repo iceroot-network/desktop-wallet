@@ -42,6 +42,6 @@ export function ValidatorProfile(props: WalletPageProps & { selected: WalletRefe
     <div className="panel-body">{body}</div>
   </section>
   {actions && selected && view && <ValidatorActions key={selected.id} {...actions} walletName={selected.name} address={selected.address}
-    status={own?.status} takenNames={new Set(data.validators.map(validator => validator.name))} balance={view.balance} height={data.height} />}
+    status={own?.status} takenNames={new Set(data.validators.map(validator => validator.name))} balance={view.balance} hideBalances={props.hideBalances} height={data.height} />}
   </div>;
 }

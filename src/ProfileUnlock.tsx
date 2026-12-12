@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { ArrowLeft, Lock, Unlock } from "lucide-react";
-import { Avatar } from "./Avatar";
-import { OnboardingFrame } from "./ProfileScreens";
+import { LockedProfileAvatar, OnboardingFrame } from "./ProfileScreens";
 import { afterPaint } from "./afterPaint";
 import { pqErrorText } from "./pqKeys";
 import type { ProfileSummary } from "./storage";
@@ -66,9 +65,9 @@ export function ProfileUnlockScreen({
     <OnboardingFrame theme={theme} banner={banner}>
       <section className="onboarding-card profile-unlock" aria-busy={busy}>
         <div className="profile-unlock-identity">
-          <Avatar avatarId={profile.avatarId} name={profile.name} className="profile-selected-avatar" />
+          <LockedProfileAvatar profile={profile} className="profile-selected-avatar" />
           <div>
-            <h1 ref={heading} tabIndex={-1}>{profile.name}</h1>
+            <h1 ref={heading} tabIndex={-1}>{profile.hideName ? "Hidden profile" : profile.name}</h1>
             <p className="profile-unlock-network"><Lock size={14} aria-hidden="true" /> {profile.networkLabel}</p>
           </div>
         </div>

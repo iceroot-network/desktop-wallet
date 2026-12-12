@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { nextPhrase } from "./test/phrases";
-import { loadAppState, saveAppState, type AppState, type WalletReference } from "./storage";
+import { loadAppState, parseProfileIndex, parseUserProfile, saveAppState, type AppState, type WalletReference } from "./storage";
+import { walletIconIds } from "./walletIcons";
 import { defaultNetwork } from "./network";
 import { lockAll } from "./keys";
 
@@ -19,6 +20,66 @@ afterEach(() => { lockAll(); vi.unstubAllGlobals(); });
 function profileWith(wallets: WalletReference[]): AppState {
   return { version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Profile", network: { ...defaultNetwork, nethash: "ab".repeat(32) }, createdAt: "2026-01-01", currency: "USD", hideBalances: false, selectedWalletId: wallets[0]?.id ?? null, contacts: [], wallets }] };
 }
+
+test("wallet icons and the greeting badge round-trip independently of the profile avatar and balance privacy", async () => {
+  expect(new Set(walletIconIds).size).toBe(24);
+  const wallets = [...walletIconIds, "AM", "A1", "2B", "09"].map((icon, i): WalletReference => ({
+    id: `w${i}`, name: `Wallet ${i}`, kind: i % 2 ? "watch" : "phrase", address: `dAddress${i}`, createdAt: "2026-01-01", icon,
+  }));
+  const state = profileWith(wallets);
+  const profile = state.userProfiles[0];
+  profile.avatarId = "avatar-04";
+  profile.badge = "AM";
+  profile.hideName = true;
+  await saveAppState(state);
+  const [loaded] = (await loadAppState()).userProfiles;
+  expect(loaded.wallets).toStrictEqual(wallets);
+  expect(loaded).toMatchObject({ badge: "AM", avatarId: "avatar-04", hideName: true, hideBalances: false });
+  profile.badge = "piggy-bank";
+  profile.hideName = false;
+  profile.hideBalances = true;
+  await saveAppState(state);
+  expect((await loadAppState()).userProfiles[0]).toMatchObject({ badge: "piggy-bank", avatarId: "avatar-04", hideName: false, hideBalances: true });
+});
+
+test("legacy metadata keeps its missing fields and public summaries refuse wallet-only preferences", () => {
+  const wallet: WalletReference = { id: "w", name: "Watch", kind: "watch", address: "dAddress", createdAt: "2026-01-01" };
+  const legacy = parseUserProfile(profileWith([wallet]).userProfiles[0]);
+  expect(legacy).not.toHaveProperty("badge");
+  expect(legacy).not.toHaveProperty("hideName");
+  expect(legacy.wallets[0]).not.toHaveProperty("icon");
+  const summary = { id: legacy.id, name: legacy.name, createdAt: legacy.createdAt, networkLabel: "Testnet", requiresMigration: false };
+  const readSummary = (extra: Record<string, unknown>) =>
+    parseProfileIndex({ version: 3, theme: "dark", profiles: [{ ...summary, ...extra }] }).profiles[0];
+  expect(readSummary({})).not.toHaveProperty("hideName");
+  for (const hideName of [false, true]) expect(readSummary({ hideName })).toMatchObject({ name: legacy.name, hideName });
+  for (const extra of [{ badge: "AM" }, { icon: "gem" }, { hideName: null }, { hideName: undefined }, { hideName: "true" }, { hideName: 1 }]) {
+    expect(() => readSummary(extra)).toThrow("Invalid profile summary");
+  }
+});
+
+test("rejects malformed wallet icons, greeting badges and name privacy before any write", async () => {
+  const wallet: WalletReference = { id: "w", name: "Watch", kind: "watch", address: "dAddress", createdAt: "2026-01-01" };
+  const state = profileWith([wallet]);
+  const profile = state.userProfiles[0];
+  for (const bad of [null, undefined, 12, [], {}, "", "A", "ABC", "aM", "Ab", "Ａ1", "X ", "AM\n", "🚀", "avatar-02", "rocket.svg", "../vault"]) {
+    expect(() => parseUserProfile({ ...profile, badge: bad })).toThrow("Invalid user profile");
+    for (const kind of ["watch", "phrase"]) {
+      expect(() => parseUserProfile({ ...profile, wallets: [{ ...wallet, kind, icon: bad }] })).toThrow("Invalid wallet reference");
+    }
+  }
+  for (const hideName of [null, undefined, "true", 1, []]) {
+    expect(() => parseUserProfile({ ...profile, hideName })).toThrow("Invalid user profile");
+  }
+  wallet.icon = "rocket";
+  wallet.index = 0;
+  await expect(saveAppState(state)).rejects.toThrow("Invalid wallet reference");
+  expect(saved).toBeNull();
+  bridge.native = true;
+  profile.badge = "invalid";
+  await expect(saveAppState(state)).rejects.toThrow("Invalid user profile");
+  expect(bridge.invoke).not.toHaveBeenCalled();
+});
 
 test("writes addresses and indices while keys are open, never the phrase", async () => {
   const phrase = nextPhrase();

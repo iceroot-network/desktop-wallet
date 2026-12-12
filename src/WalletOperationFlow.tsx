@@ -12,7 +12,7 @@ import { stateText } from "./shared/wallet-ops/pqSend";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { WatchStopped } from "./WatchStopped";
 import { memoTooLong, type DraftRequest, type Review, type TransferSession } from "./shared/wallet-ops/transferSession";
-import { safeText } from "./walletData";
+import { operationMessage, safeText } from "./walletData";
 import type { WalletOperations } from "./walletOperations";
 import "./wallet-flows.css";
 
@@ -26,6 +26,7 @@ const steps = [
 ];
 
 export type OperationScreenProps = {
+  privateMode?: boolean;
   operations: WalletOperations;
   walletName: string;
   onExit: () => void;
@@ -103,7 +104,7 @@ function doneWord(label: string): string {
   }
 }
 
-function OperationPane({ operations, walletName, title, form, ready, children, onExit, onActivity, session, signal, locked, lockedWarning, balance, sentSummary, voteTable }: FlowProps & {
+function OperationPane({ operations, walletName, title, form, ready, children, onExit, onActivity, session, signal, locked, lockedWarning, balance, privateMode, sentSummary, voteTable }: FlowProps & {
   session: TransferSession; signal: AbortSignal; locked: boolean; lockedWarning: string;
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
@@ -193,7 +194,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
       </fieldset>
     </form>}
     {view.review && <fieldset className="flow-form transaction-fields" disabled={busy}>
-      <OperationReview review={view.review} balance={balance ?? null} />
+      <OperationReview review={view.review} balance={privateMode ? null : balance ?? null} />
       {voteTable?.reviewAddresses}
       {view.kept
         ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>{copy.doNotSend}</button><button className="button button-primary" onClick={confirm}>{copy.sendAgain}</button></div>
@@ -220,7 +221,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
     </div>}
     {copied && <p role="status">{copied}</p>}
     {busy && <p role="status">{view.status || "Opening the wallet…"}</p>}
-    {(message || view.error) && <p className="flow-error" role="alert">{message || view.error}</p>}
+    {(message || view.error) && <p className="flow-error" role="alert">{operationMessage(message || view.error, privateMode)}</p>}
   </>;
   if (voteTable && stage === 0) return contents;
   return <Flow title={title} steps={steps} current={stage} outcome={stage === 2 ? "success" : undefined}

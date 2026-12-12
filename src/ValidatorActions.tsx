@@ -13,7 +13,7 @@ import { WatchStopped } from "./WatchStopped";
 import { MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
 import { openPublicPage, type PublicPageName } from "./openPage";
 import { PUBLIC_PAGES } from "./publicPages";
-import { safeText } from "./walletData";
+import { operationMessage, safeText } from "./walletData";
 import type { ValidatorStatus } from "./chainTypes";
 import type { AccountOperations, ValidatorWalletOperations } from "./walletOperations";
 import { ShareDeclareFlow, ValidatorUpdateFlow, VALIDATOR_KEY_CHANGE_AVAILABLE, VALIDATOR_KEY_CHANGE_OFF_TEXT } from "./ValidatorKeyFlows";
@@ -33,6 +33,7 @@ export type ValidatorActionsProps = {
   /** The names of the validators the wallet has listed. */
   takenNames: ReadonlySet<string>;
   balance: bigint | null;
+  hideBalances?: boolean;
   height?: bigint;
   onVote: () => void;
   onActivity: () => void;
@@ -71,7 +72,7 @@ export function ValidatorActions(props: ValidatorActionsProps) {
         <p className="flow-note">A validator signs blocks for the network. Registering makes two new keys on this computer, saves them in two encrypted key files for your node, and costs 250 {props.operations.ticker} plus the network fee.</p>
         {blocker && <p className="flow-note" role="status" data-refusal={blocker.code}>
           {blocker.code === "watch-only" ? <ScanEye size={17} aria-hidden="true" /> : <CircleAlert size={17} aria-hidden="true" />}
-          {blocker.text}
+          {props.hideBalances && blocker.code === "balance" ? "This account has insufficient funds for registration." : blocker.text}
         </p>}
         <div className="flow-actions">
           {blocker?.code === "active-vote" && <button className="button button-secondary" onClick={props.onVote}>Withdraw the vote first</button>}
@@ -140,7 +141,7 @@ function ValidatorFlow(props: ValidatorActionsProps & { action: Action; heldName
   return active && <ValidatorPane key={active.id} {...props} {...active} locked={locked} />;
 }
 
-function ValidatorPane({ operations, walletName, address, action, heldName, onExit, onActivity, onVote, takenNames, session, signal, locked }: ValidatorActionsProps & {
+function ValidatorPane({ operations, walletName, address, action, heldName, onExit, onActivity, onVote, takenNames, session, signal, locked, hideBalances }: ValidatorActionsProps & {
   action: Action; heldName: string | null; onExit: () => void; session: ValidatorSession; signal: AbortSignal; locked: boolean;
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
@@ -243,7 +244,7 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
       </fieldset>
     </form>}
     {view.review && <fieldset className="flow-form transaction-fields" disabled={busy}>
-      <Review review={view.review} address={address} />
+      <Review review={view.review} address={address} hideBalances={hideBalances} />
       {view.kept
         ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>Do not send</button><button className="button button-primary" onClick={confirm}>Send again</button></div>
         : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>Edit details</button><button className="button button-primary" onClick={confirm}>{registering ? "Save the key files, sign and send" : "Sign and send"}</button></div>}
@@ -281,12 +282,12 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
     {copied && <p role="status">{copied}</p>}
     {busy && <p role="status">{view.status || "Opening the wallet…"}</p>}
     {view.refusal === "has_active_vote" && <div className="flow-actions"><button className="button button-secondary" onClick={onVote}>Withdraw the vote</button></div>}
-    {(message || view.error) && <p className="flow-error" role="alert">{message || view.error}</p>}
+    {(message || view.error) && <p className="flow-error" role="alert">{operationMessage(message || view.error, hideBalances)}</p>}
     {view.kept && view.unknown && <p className="flow-note" role="status">{MAY_HAVE_BEEN_RECEIVED}</p>}
   </Flow>;
 }
 
-function Review({ review, address }: { review: ValidatorReview; address: string }) {
+function Review({ review, address, hideBalances }: { review: ValidatorReview; address: string; hideBalances?: boolean }) {
   return <div className="transfer-review">
     <p className="flow-intro">This is exactly what you sign:</p>
     <dl className="flow-facts" aria-label="What you sign">
@@ -295,7 +296,7 @@ function Review({ review, address }: { review: ValidatorReview; address: string 
       <div><dt>From</dt><dd><code>{safeText(address)}</code></dd></div>
       {review.rows.map(row => <div key={row.label}><dt>{row.label}</dt><dd>{row.value.split("\n").map(line => row.mono ? <code key={line}>{safeText(line)}<br /></code> : <span key={line}>{safeText(line)}</span>)}{row.note && <small>{row.note}</small>}</dd></div>)}
       <div><dt>Fee</dt><dd>{review.fee} {review.ticker}{review.operation === "register" && <small>Includes the 250 {review.ticker} registration surcharge.</small>}</dd></div>
-      <div><dt>Balance after</dt><dd>{review.balanceAfter} {review.ticker}</dd></div>
+      {!hideBalances && <div><dt>Balance after</dt><dd>{review.balanceAfter} {review.ticker}</dd></div>}
       <div><dt>Nonce</dt><dd>{review.preview.nonce}</dd></div>
       <div><dt>Network</dt><dd>{safeText(review.preview.network)} · chain {review.preview.chainId}</dd></div>
     </dl>

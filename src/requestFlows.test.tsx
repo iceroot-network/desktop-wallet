@@ -36,6 +36,26 @@ function account(details: Record<string, unknown>, fake: Partial<Fake> = {}) {
   return { props, command: base.command };
 }
 
+test.each([["burn", BurnAsset], ["asset-exit", ExitAsset]] as const)("%s respects Hide balances while editing and reviewing", async (kind, Tool) => {
+  const memo = kind === "asset-exit" ? "elsewhere:addr" : "";
+  const { props } = account({ kind, operation: { asset: GOLD.id, amount: "50" }, memo });
+  const { rerender } = render(<Tool {...props} asset={GOLD} />);
+  expect(screen.getByText("Available: 12.05 GOLD.")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Amount in GOLD"), { target: { value: "0.5" } });
+  if (memo) fireEvent.change(screen.getByLabelText("Destination (required)"), { target: { value: memo } });
+  rerender(<Tool {...props} asset={GOLD} privateMode />);
+  expect(screen.queryByText(/12\.05/)).toBeNull();
+  expect(screen.getByDisplayValue("0.5")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  const review = within(screen.getByLabelText("What you sign"));
+  expect(review.getByText("Fee").nextElementSibling?.textContent).toBe("0.000000000000001 ROOT");
+  expect(review.queryByText("ROOT balance after")).toBeNull();
+  expect(review.queryByText("4.999999999999999 ROOT")).toBeNull();
+  rerender(<Tool {...props} asset={GOLD} privateMode={false} />);
+  expect(screen.getByText("ROOT balance after").nextElementSibling?.textContent).toBe("4.999999999999999 ROOT");
+});
+
 test("burning an asset is reviewed with its fee and the ROOT balance after, then sent", async () => {
   const { props, command } = account({ kind: "burn", operation: { asset: GOLD.id, amount: "50" } });
   render(<BurnAsset {...props} asset={GOLD} />);
@@ -55,10 +75,12 @@ test("burning an asset is reviewed with its fee and the ROOT balance after, then
 
 test("a burn of more than the account holds is refused on the details, before any draft or signature", async () => {
   const { props, command } = account({ kind: "burn", operation: { asset: GOLD.id, amount: "1300" } });
-  render(<BurnAsset {...props} asset={GOLD} />);
+  const { rerender } = render(<BurnAsset {...props} asset={GOLD} />);
   fireEvent.change(screen.getByLabelText("Amount in GOLD"), { target: { value: "13" } });
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   expect((await screen.findByRole("alert")).textContent).toBe("This account holds 12.05 GOLD, which is less than the 13 GOLD this needs. Nothing was signed.");
+  rerender(<BurnAsset {...props} asset={GOLD} privateMode />);
+  expect(screen.getByRole("alert").textContent).toBe("This account holds •••• GOLD, which is less than the 13 GOLD this needs. Nothing was signed.");
   expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
   expect(command).not.toHaveBeenCalledWith("id_draft_burn_asset", expect.anything());
   expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());

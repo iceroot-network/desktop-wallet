@@ -1,0 +1,116 @@
+/* Wallet badges use bundled line art and the same palette in every wallet view. */
+.symbol-ice { color: var(--accent); }
+.symbol-blue { color: #8eb5ff; }
+.symbol-mint { color: #61deba; }
+.symbol-coral { color: #ff977f; }
+.symbol-gold { color: #efc27c; }
+.symbol-lilac { color: #c2a3ff; }
+[data-theme="light"] .symbol-blue { color: #3068b2; }
+[data-theme="light"] .symbol-mint { color: #007659; }
+[data-theme="light"] .symbol-coral { color: #c04440; }
+[data-theme="light"] .symbol-gold { color: #985d0b; }
+[data-theme="light"] .symbol-lilac { color: #764ac1; }
+.wallet-card-item { position: relative; min-width: 0; }
+.wallet-card-item .wallet-card { width: 100%; padding-left: 95px; }
+.wallet-card-item .wallet-card:hover { transform: none; }
+.wallet-card-item .edit-wallet-icon {
+  position: absolute;
+  left: 24px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
+}
+.edit-wallet-icon { position: relative; padding: 0; }
+.edit-wallet-icon:hover:not(:disabled) { border-color: var(--accent); background: var(--nav-active); }
+.edit-icon-corner {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 19px;
+  height: 19px;
+  display: grid;
+  place-items: center;
+  background: var(--surface);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+  border-radius: 50%;
+}
+.edit-wallet-icon:hover .edit-icon-corner, .icon-editor-grid .edit-icon-corner {
+  background: var(--accent);
+  color: var(--button-ink);
+  border: 2px solid var(--surface);
+}
+.wallet-greeting h2 { overflow-wrap: anywhere; }
+.wallet-symbol { flex: none; }
+.icon-editor.modal { max-width: 476px; border-radius: 20px; }
+.icon-editor .modal-body { padding: clamp(18px, 4vw, 28px); }
+.icon-editor .modal-heading { margin-bottom: 19px; }
+.icon-editor .modal-heading h2 { font-size: 23px; font-weight: 650; letter-spacing: -.025em; }
+.icon-editor-preview {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.icon-editor-preview strong { font-size: 16px; overflow-wrap: anywhere; }
+.icon-editor-preview .text-link { margin-left: auto; flex: none; font-size: 13px; gap: 4px; }
+.icon-editor-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-block: 18px;
+}
+.icon-editor-label > span, .icon-editor-grid legend { font-size: 14px; font-weight: 600; }
+.icon-editor-label small { display: block; margin-top: 4px; font-size: 13px; font-weight: 400; color: var(--muted); }
+.icon-editor-label input {
+  width: 78px;
+  height: 44px;
+  padding: 5px;
+  background: var(--surface-low);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font: 600 18px var(--mono);
+  text-align: center;
+  letter-spacing: .09em;
+}
+.icon-editor-label input:focus { border-color: var(--accent); }
+.icon-editor-grid {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.icon-editor-grid legend { padding: 0; margin-bottom: 12px; }
+.icon-editor-grid button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  padding: 0;
+  height: clamp(40px, 6.6vh, 52px);
+  font-size: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-high);
+}
+.icon-editor-grid button:hover { border-color: var(--accent-border); background: var(--surface-hover); }
+.icon-editor-grid button[aria-pressed="true"] { border-color: var(--accent); background: var(--nav-active); }
+.icon-editor .modal-actions { margin-top: 22px; }
+.icon-editor .button { min-width: 88px; }
+.icon-editor [role="alert"] { color: var(--red); font-size: 14px; }
+@media (max-width: 480px) {
+  .icon-editor-grid { gap: 7px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .icon-editor-preview { flex-wrap: wrap; }
+  .wallet-greeting .wallet-greeting-actions { flex-basis: 100%; }
+}
+@media (max-width: 600px) {
+  .wallet-index-view .wallet-greeting { flex-wrap: wrap; }
+  .wallet-greeting > div:first-of-type { flex: 1; }
+  .wallet-greeting p { flex-wrap: wrap; }
+}

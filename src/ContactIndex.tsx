@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ArrowRight, Copy, LayoutGrid, List, Search, Settings2, Trash2, Users } from "lucide-react";
 import { readSetting, writeSetting } from "./deviceSettings";
-import { initials } from "./SettingsWallets";
+import { initials } from "./walletIcons";
 import type { Contact } from "./storage";
 import "./contacts.css";
 

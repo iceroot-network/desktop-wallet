@@ -967,6 +967,99 @@ test.each([
   expect(command.mock.calls.map(([name]) => name)).not.toContain("id_draft_sign");
 });
 
+/** Stay offline so only the holder's choices can write to the test vault. */
+async function openBadgeProfile() {
+  loadHeldProfile("tracked");
+  const profile = { ...testVault.currentProfile("profile")!, avatarId: "avatar-03", backgroundId: "alpine" };
+  testVault.seed({ userProfiles: [profile] });
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  fireEvent.click(await screen.findByRole("button", { name: "Wallets" }));
+  return profile;
+}
+
+async function badgeEditor(wallet?: string) {
+  const name = wallet ? `Edit wallet icon, ${wallet}` : "Edit profile badge";
+  fireEvent.click(await screen.findByRole("button", { name }));
+  const editor = within(await screen.findByRole("dialog", { name: wallet ? "Wallet icon" : "Profile badge" }));
+  const button = (name: string) => editor.getByRole("button", { name });
+  const label = editor.getByRole<HTMLInputElement>("textbox", { name: "Custom label" });
+  async function finish(action: "Save" | "Cancel") {
+    fireEvent.click(button(action));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  }
+  return { editor, button, label, finish };
+}
+
+test("the profile badge accepts a two-character label and keeps the avatar and individual wallet icons independent", async () => {
+  const original = await openBadgeProfile();
+  const profile = await badgeEditor();
+  const initials = profile.button("Use initials");
+  const presets = profile.editor.getAllByRole("button").filter(item => item.hasAttribute("aria-pressed") && item !== initials);
+  expect(presets).toHaveLength(24);
+  fireEvent.change(profile.label, { target: { value: "a" } });
+  expect(profile.button("Save")).toHaveProperty("disabled", true);
+  fireEvent.change(profile.label, { target: { value: "a7" } });
+  expect(profile.label.value).toBe("A7");
+  await profile.finish("Save");
+  expect(testVault.currentProfile("profile")).toEqual({ ...original, badge: "A7" });
+
+  // Edit a different wallet from the card without selecting it.
+  const wallet = await badgeEditor("Main");
+  fireEvent.click(wallet.button("Gem"));
+  expect(wallet.button("Gem").getAttribute("aria-pressed")).toBe("true");
+  await wallet.finish("Save");
+  expect(testVault.currentProfile("profile")).toEqual({
+    ...original, badge: "A7", wallets: [{ ...original.wallets[0], icon: "gem" }, original.wallets[1]],
+  });
+
+  // Remount and unlock so the view must read both independent choices back from storage.
+  cleanup();
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  fireEvent.click(await screen.findByRole("button", { name: "Wallets" }));
+  expect(await screen.findByText("A7")).toBeTruthy();
+  const restored = await badgeEditor("Main");
+  expect(restored.button("Gem").getAttribute("aria-pressed")).toBe("true");
+  await restored.finish("Cancel");
+});
+
+test("a wallet's detail editor saves its own label, cancels a preset and restores initials without changing the profile badge", async () => {
+  const original = await openBadgeProfile();
+  const profile = await badgeEditor();
+  fireEvent.click(profile.button("Mountain"));
+  await profile.finish("Save");
+  fireEvent.click((await screen.findByText("Tracked", { selector: ".wallet-card strong" })).closest("button")!);
+  await screen.findByRole("heading", { name: "Tracked", level: 2 });
+  const wallet = await badgeEditor("Tracked");
+  fireEvent.change(wallet.label, { target: { value: "w2" } });
+  await wallet.finish("Save");
+  expect(testVault.currentProfile("profile")).toEqual({
+    ...original, badge: "mountain", wallets: [original.wallets[0], { ...original.wallets[1], icon: "W2" }],
+  });
+
+  const saves = testVault.mocks.save.mock.calls.length;
+  const draft = await badgeEditor("Tracked");
+  fireEvent.click(draft.button("Snowflake"));
+  await draft.finish("Cancel");
+  expect(testVault.mocks.save).toHaveBeenCalledTimes(saves);
+  const reset = await badgeEditor("Tracked");
+  expect(reset.label.value).toBe("W2");
+  fireEvent.click(reset.button("Use initials"));
+  await reset.finish("Save");
+  expect(testVault.currentProfile("profile")!.wallets[1]).not.toHaveProperty("icon");
+  expect(testVault.currentProfile("profile")).toEqual({ ...original, badge: "mountain" });
+
+  fireEvent.click(screen.getByRole("button", { name: "My wallets" }));
+  const greeting = await badgeEditor();
+  expect(greeting.button("Mountain").getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(greeting.button("Use initials"));
+  await greeting.finish("Save");
+  expect(testVault.currentProfile("profile")).not.toHaveProperty("badge");
+  expect(testVault.currentProfile("profile")).toEqual(original);
+});
+
 test("the wallet band shows the full address, never a shortened one", async () => {
   // A saved reference may hold an address longer than this network's, kept from another network.
   const [recorded] = recordedAddresses();
@@ -2263,6 +2356,58 @@ test("Profile keeps name and appearance controls separate from Settings and the 
   expect(screen.getByDisplayValue("Personal")).toBeTruthy();
 });
 
+test("Hide name and Hide balances are independent profile preferences shared by the menu and Settings", async () => {
+  loadHeldProfile();
+  const profile = { ...testVault.currentProfile("profile")!, avatarId: "avatar-01", backgroundId: "alpine" };
+  testVault.seed({ userProfiles: [profile] });
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  const [address] = recordedAddresses();
+  const amount = formatAmount(net, (await net.accounts.get(address)).balances[0]!.amount);
+  render(<App />);
+  await unlockFromChooser(profile.name);
+  await screen.findByText(/^Read at block/, { selector: ".connection-note" });
+  const wallets = () => fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+  const menuSwitch = (name: string) => {
+    const trigger = screen.getByRole("button", { name: "Open profile menu" });
+    if (trigger.getAttribute("aria-expanded") !== "true") fireEvent.click(trigger);
+    return within(document.querySelector<HTMLElement>(".wallet-popover")!).getByRole("switch", { name });
+  };
+  const greeting = () => document.querySelector<HTMLElement>(".wallet-greeting")!;
+  wallets();
+  expect(greeting().textContent).toContain(profile.name);
+  expect(greeting().textContent).toContain("TP");
+  expect(greeting().textContent).toContain(amount);
+  expect(menuSwitch("Hide balances").getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(menuSwitch("Hide name"));
+  await vi.waitFor(() => expect(testVault.currentProfile("profile")).toMatchObject({
+    name: profile.name, avatarId: profile.avatarId, backgroundId: profile.backgroundId, hideName: true, hideBalances: false,
+  }));
+  expect(document.body.textContent).not.toContain(profile.name);
+  expect(greeting().textContent).not.toContain("TP");
+  expect(greeting().textContent).toContain(amount);
+  expect(within(greeting()).getByRole("button", { name: "Edit profile badge" })).toHaveProperty("disabled", true);
+  expect(screen.getByText("Main", { selector: ".wallet-card strong" })).toBeTruthy();
+  expect(screen.getByText("Tracked", { selector: ".wallet-card strong" })).toBeTruthy();
+  expect(document.querySelector(".wallet-backdrop-alpine")).toBeTruthy();
+
+  fireEvent.click(menuSwitch("Hide balances"));
+  await vi.waitFor(() => expect(testVault.currentProfile("profile")).toMatchObject({ hideName: true, hideBalances: true }));
+  expect(greeting().textContent).not.toContain(amount);
+  expect(greeting().textContent).toContain("••••");
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  const settings = within(screen.getByRole("main"));
+  const hideName = settings.getByRole("switch", { name: "Hide name" });
+  expect(hideName.getAttribute("aria-checked")).toBe("true");
+  expect(settings.getByRole("switch", { name: "Hide balances" }).getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(hideName);
+  wallets();
+  expect(greeting().textContent).toContain(profile.name);
+  expect(greeting().textContent).toContain("TP");
+  expect(greeting().textContent).toContain("••••");
+  expect(menuSwitch("Hide name").getAttribute("aria-checked")).toBe("false");
+  expect(menuSwitch("Hide balances").getAttribute("aria-checked")).toBe("true");
+});
+
 test("Settings lists the profile's wallets, and its subtitle names wallets", async () => {
   loadSettingsProfile([mainNested()]);
   mocks.open.mockReturnValue(new Promise(() => {}));
@@ -3027,8 +3172,8 @@ test("manual Lock profile flushes pending queued vault saves before locking", as
     await defaultLock();
   });
 
-  // Trigger an auto-saved profile edit (Privacy mode toggle), then immediately click Lock profile
-  fireEvent.click(screen.getByRole("switch", { name: "Privacy mode" }));
+  // Trigger an auto-saved profile edit (Hide balances switch), then immediately click Lock profile
+  fireEvent.click(screen.getByRole("switch", { name: "Hide balances" }));
   await vi.waitFor(() => expect(order).toEqual(["save:start"]));
 
   const security = within(screen.getByRole("region", { name: "Security" }));

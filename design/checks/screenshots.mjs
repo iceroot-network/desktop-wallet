@@ -22,6 +22,7 @@ const origin = "http://127.0.0.1:5196";
 const interactive = process.argv.includes("--preview");
 const smoke = process.argv.includes("--smoke");
 const headful = interactive && !smoke;
+const requested = process.argv.slice(2).filter(s=>!s.startsWith("--")).map(s=>s.toLowerCase());
 if (interactive && watch) throw Error("Use --preview or --watch separately");
 const sampleNames = "northstar aurora glacier evergreen summit tundra frostbyte atlas arctic cedar juniper boreal polaris orbital beacon ember avalanche cascade zephyr nebula moraine silverpine firn caldera obsidian altitude horizon pines serenity ridge basalt snowcap cobalt spruce evergreenlabs harbor skyward winter solstice mercury alpine rainier sapphire oakline ripple drift cypress meadow anchor cardinal riverstone fjord summitlabs lakeside northwind moonbeam icefield sprucepoint helios elm".split(" ");
 const entries = sampleNames.map((name, i) => ({
@@ -133,7 +134,8 @@ try {
   async function capture(name, anchor) {
     await page.mouse.move(0,0);
     await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
-    for (const [width, height] of sizes) {
+    const variants = name === "welcome" ? [...sizes,[1220,1818],[790,880]] : sizes;
+    for (const [width, height] of variants) {
       await page.setViewportSize({ width, height });
       const active = page.locator(".sidebar nav .nav-link.active").first();
       if (await active.isVisible()) await active.scrollIntoViewIfNeeded();
@@ -159,6 +161,40 @@ try {
     }
     console.log("Captured", name);
   }
+  async function previewBadges() {
+    const editor = page.getByRole("dialog");
+    const save = async () => {
+      await editor.getByRole("button", {name:"Save", exact:true}).click();
+      await editor.waitFor({state:"hidden"});
+    };
+    await click("Edit profile badge");
+    await editor.getByRole("textbox",{name:"Custom label"}).fill("a7");
+    if (!interactive) await capture("profile-badge");
+    await save();
+    await click("Edit wallet icon, Main wallet");
+    await editor.getByRole("button",{name:"Gem", exact:true}).click();
+    if (!interactive) await capture("wallet-icon");
+    await save();
+    const greeting = page.locator(".wallet-greeting");
+    await greeting.getByText("A7",{exact:true}).waitFor();
+    await page.locator(".wallet-card-item .wallet-symbol").waitFor();
+    if (!interactive) await capture("custom-icons");
+    await click("Open profile menu");
+    const toggle = name => page.locator(".wallet-popover").getByRole("switch",{name,exact:true}).click();
+    await toggle("Hide name");
+    await greeting.getByText("Welcome back").waitFor();
+    await greeting.getByText(/18,425/).waitFor();
+    if (await page.getByText(/Alex Morgan/).count()) throw Error("Unmasked profile");
+    if (!interactive) await capture("privacy");
+    await toggle("Hide balances");
+    await greeting.getByText(/18,425/).waitFor({state:"hidden"});
+    await toggle("Hide name");
+    await greeting.getByText("A7",{exact:true}).waitFor();
+    if (await greeting.getByText(/18,425/).count()) throw Error("Balance became visible with name");
+    await toggle("Hide balances");
+    await greeting.getByText(/18,425/).waitFor();
+    await page.keyboard.press("Escape");
+  }
   if (interactive) {
     await page.addInitScript(() => {
       window.addEventListener("DOMContentLoaded", () => {
@@ -174,6 +210,19 @@ try {
     });
   }
   await page.goto("/");
+  if (!interactive && (!requested.length || requested.includes("welcome"))) {
+    await button("Create profile").waitFor();
+    const art = page.locator(".onboarding-aside");
+    if (await art.getByRole("img").count() !== 1 || !await art.locator(".onboarding-brand").isVisible()) throw Error("Unexpected branding");
+    await art.evaluate(async panel => {
+      const image = new Image();
+      image.src = "/scenery/welcome.webp";
+      await image.decode();
+      if (image.naturalHeight < 1500 || !getComputedStyle(panel).backgroundImage.includes(image.src)) throw Error("Welcome artwork missing");
+    });
+    await capture("welcome");
+    await page.setViewportSize({width:1440,height:900});
+  }
   await click("Create profile");
   await page.getByLabel("Profile name").fill("Alex Morgan");
   await click("Continue");
@@ -200,8 +249,8 @@ try {
   await navigate("Overview");
   await page.getByText(watch ? "Tracking Main wallet." : "Profile ready. Welcome to IceRoot.").waitFor({state:"hidden",timeout:9000});
   if (interactive) {
-    await navigate("Wallet voting");
-    await page.locator(".split-chart").waitFor();
+    await navigate("Wallets");
+    await page.locator(".wallet-greeting").waitFor();
     await page.evaluate(() => {
       // Prevent private material from being entered into the demonstration.
       const guard = () => {
@@ -230,6 +279,9 @@ try {
     await page.bringToFront();
     console.log("Offline preview ready", await page.evaluate(() => [innerWidth, innerHeight]));
     if (smoke) {
+      await previewBadges();
+      await navigate("Wallet voting");
+      await page.locator(".split-chart").waitFor();
       await page.locator(".split-legend li").first().hover();
       await page.locator(".split-total").getByText("northstar").waitFor();
       await click("Change Vote");
@@ -254,7 +306,6 @@ try {
       await page.waitForEvent("close",{timeout:0}).catch(()=>{});
     }
   } else {
-    const requested = process.argv.slice(2).filter(s=>!s.startsWith("--")).map(s=>s.toLowerCase());
     const daybreak = !requested.length || requested.includes("daybreak");
     for (const title of ["Overview","Vote","Validators","Assets","Activity","Send","Wallets","Receive","Names","Contacts","Notifications","Account keys","Validator profile","Settings","Profile"]) {
       if (watch && ["Vote","Send","Account keys"].includes(title)) continue;
@@ -282,6 +333,7 @@ try {
         await page.locator(".vt-page").getByRole("button", {name:"Cancel", exact:true}).click();
       }
       if (title === "Wallets") {
+        if (!watch) await previewBadges();
         await page.locator("button.wallet-card").first().click();
         await page.waitForTimeout(300);
         await capture("wallet-detail");

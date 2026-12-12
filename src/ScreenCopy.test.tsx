@@ -57,7 +57,7 @@ test("Settings offers no display currency, keeps the stored one, and shows the v
   expect(screen.getByRole("heading", { name: "About" })).toBeTruthy();
   expect(screen.getByText(`Version ${APP_VERSION}`)).toBeTruthy();
   // The field stays in the saved profile: a save from this page writes it as it was.
-  fireEvent.click(screen.getByRole("switch", { name: "Privacy mode" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Hide balances" }));
   await vi.waitFor(() => expect(testVault.mocks.save).toHaveBeenCalledWith(expect.objectContaining({ currency: "EUR", hideBalances: true })));
 });
 

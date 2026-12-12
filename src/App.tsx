@@ -83,7 +83,8 @@ import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
 import { ShowPhraseFlow } from "./ShowPhraseFlow";
 import { LocalDataRecovery, OrphanKeystores } from "./LocalDataRecovery";
 import { firstAddressOf, indexOf } from "./accounts";
-import { KIND_LABEL, SettingsWallets, initials, type SettingsWalletsProps } from "./SettingsWallets";
+import { EditableIcon, WalletIcon, type SaveIcon } from "./WalletIcon";
+import { KIND_LABEL, SettingsWallets, type SettingsWalletsProps } from "./SettingsWallets";
 import { NotificationsPage } from "./NotificationsPage";
 import { TrackWalletFlow } from "./TrackWalletFlow";
 import { Contacts } from "./ContactIndex";
@@ -100,13 +101,13 @@ import "./settings-page.css";
 type Profile = WalletReference;
 type WalletView = {
   theme: "light" | "dark"; profileName: string; avatarId: string | null; backgroundId: string; backgroundMotion: boolean; network: NetworkSetting;
-  currency: "USD" | "EUR"; hideBalances: boolean; selectedWalletId: string | null;
+  currency: "USD" | "EUR"; badge?: string; hideName: boolean; hideBalances: boolean; selectedWalletId: string | null;
   profiles: WalletReference[]; contacts: Contact[];
 };
 function viewFor(profile: UserProfile | null, theme: ProfileIndex["theme"]): WalletView {
   return profile ? { theme, profileName: profile.name, avatarId: profile.avatarId ?? null, backgroundId: profile.backgroundId ?? "roots", backgroundMotion: profile.backgroundMotion ?? false, network: profile.network, currency: profile.currency,
-    hideBalances: profile.hideBalances, selectedWalletId: profile.selectedWalletId, profiles: profile.wallets, contacts: profile.contacts }
-    : { theme, profileName: "", avatarId: null, backgroundId: "roots", backgroundMotion: false, network: defaultNetwork, currency: "USD", hideBalances: false,
+    badge: profile.badge, hideName: profile.hideName ?? false, hideBalances: profile.hideBalances, selectedWalletId: profile.selectedWalletId, profiles: profile.wallets, contacts: profile.contacts }
+    : { theme, profileName: "", avatarId: null, backgroundId: "roots", backgroundMotion: false, network: defaultNetwork, currency: "USD", hideName: false, hideBalances: false,
       selectedWalletId: null, profiles: [], contacts: [] };
 }
 
@@ -114,6 +115,7 @@ function summaryFromProfile(profile: UserProfile): ProfileSummary {
   return {
     id: profile.id,
     name: profile.name,
+    ...(profile.hideName ? { hideName: true } : {}),
     avatarId: profile.avatarId ?? null,
     backgroundId: profile.backgroundId ?? "roots",
     backgroundMotion: profile.backgroundMotion === true,
@@ -347,7 +349,9 @@ export default function App() {
     return () => clearTimeout(timeout);
   }, [toast]);
 
-  const state = viewFor(activeProfile, profileIndex.theme);
+  // Only mask the rendered view. Edits always start from the underlying, unmasked profile.
+  const view = viewFor(activeProfile, profileIndex.theme);
+  const state = view.hideName ? { ...view, profileName: "Hidden profile", badge: undefined } : view;
   const selected = state.profiles.find(profile => profile.id === state.selectedWalletId) ?? state.profiles[0] ?? null;
   const signingWallets = state.profiles.filter(profile => profile.kind === "phrase");
   // The Validator page is for a wallet whose account is a registered validator; the data of the connected network says so, with no read of its own.
@@ -468,6 +472,7 @@ export default function App() {
       next.backgroundMotion !== before.backgroundMotion ||
       next.network !== before.network ||
       next.currency !== before.currency ||
+      next.hideName !== before.hideName ||
       next.hideBalances !== before.hideBalances ||
       next.selectedWalletId !== before.selectedWalletId ||
       next.profiles !== before.profiles ||
@@ -488,6 +493,8 @@ export default function App() {
           wallets: next.profiles,
           contacts: next.contacts,
         };
+        if (next.hideName) updatedProfile.hideName = true;
+        else delete updatedProfile.hideName;
         return { ...current, profile: updatedProfile };
       });
     }
@@ -794,6 +801,28 @@ export default function App() {
     } finally { deletingNow.current = false; setDeleting(false); }
   }
 
+  const saveIcon: SaveIcon = async (walletId, value) => {
+    const saved = await persistProfile(latest => {
+      if (latest.id !== activeProfileId) throw new Error("The profile changed.");
+      if (walletId === null) {
+        const next = { ...latest };
+        if (value === undefined) delete next.badge;
+        else next.badge = value;
+        return next;
+      }
+      if (!latest.wallets.some(wallet => wallet.id === walletId)) throw new Error("The wallet changed.");
+      const wallets = latest.wallets.map(wallet => {
+        if (wallet.id !== walletId) return wallet;
+        const next = { ...wallet };
+        if (value === undefined) delete next.icon;
+        else next.icon = value;
+        return next;
+      });
+      return { ...latest, wallets };
+    });
+    if (!saved) throw new Error("The profile closed.");
+  };
+
   async function saveAppearance(avatarId: string | null, backgroundId: string, backgroundMotion: boolean) {
     if (!activeProfile) return;
     await persistProfile(latest => ({ ...latest, avatarId, backgroundId, backgroundMotion }));
@@ -1026,7 +1055,7 @@ export default function App() {
   });
   const walletProps = checkedNet && data ? pageProps(checkedNet, data) : null;
   const operationProps = operations && selected ? {
-    operations, walletName: selected.name, canSign: selected.kind === "phrase", height: data?.height,
+    operations, walletName: selected.name, canSign: selected.kind === "phrase", height: data?.height, privateMode: state.hideBalances,
     onChanged: refreshData, onActivity: () => navigate("activity"),
   } : null;
   const withoutWallets = state.profiles.length === 0;
@@ -1142,6 +1171,9 @@ export default function App() {
           </button>
           <button ref={profileMenuButton} className="account-pill" onClick={() => { setWalletMenu(!walletMenu); }} aria-expanded={walletMenu} aria-label="Open profile menu"><Avatar avatarId={state.avatarId} name={state.profileName} /><strong>{state.profileName}</strong><ChevronDown size={14} /></button>
           {walletMenu && <div ref={profileMenu} className="wallet-popover">
+            <div className="menu-privacy">
+              <PrivacySwitches state={state} onChange={updateState} />
+            </div>
             <button onClick={() => navigate("profile")}><IdCard size={16} /> View profile</button>
             <button onClick={() => { void switchProfile(); }}><Users size={16} /> Switch profile</button>
             <button onClick={() => { void lockActiveProfile("Profile locked."); }}><Lock size={16} /> Lock profile</button>
@@ -1191,12 +1223,12 @@ export default function App() {
             : walletProps
               ? <WalletOverview {...walletProps} onOpenWallet={openWallet} onWallets={() => navigate("wallets")} onGovernance={() => navigate("governance")} />
               : <Overview state={state} onNavigate={navigate} onSelect={openWallet} />)}
-          {(page === "wallets" || page === "walletDetail") && <Wallets key={selected?.id} detail={page === "walletDetail"} isValidator={isValidator} profileId={activeProfile.id} networkName={networkLabel} data={data} net={checkedNet} state={state} selected={selected} calendar={calendar} onSetup={openSetup} onSelect={openWallet} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} />}
+          {(page === "wallets" || page === "walletDetail") && <Wallets key={selected?.id} onSaveIcon={saveIcon} detail={page === "walletDetail"} isValidator={isValidator} profileId={activeProfile.id} networkName={networkLabel} data={data} net={checkedNet} state={state} selected={selected} calendar={calendar} onSetup={openSetup} onSelect={openWallet} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} />}
           {page === "assets" && (withoutWallets
             ? <EmptyWalletCard name={state.profileName} copy={assetsCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
             : walletProps
               ? operationProps
-                ? <AssetPage key={selected?.id} {...operationProps} account={operationProps.operations} privateMode={state.hideBalances}><WalletAssets {...walletProps} heading={nativeTicker(walletProps.net)} /></AssetPage>
+                ? <AssetPage key={selected?.id} {...operationProps} account={operationProps.operations}><WalletAssets {...walletProps} heading={nativeTicker(walletProps.net)} /></AssetPage>
                 : <WalletAssets {...walletProps} />
               : <Assets />)}
           {page === "activity" && (withoutWallets
@@ -1406,13 +1438,13 @@ function DashboardRail({ state, selected, showActions, onSetup, onSelect }: { st
   return <aside className="context-rail" aria-label="Wallet shortcuts">
     {showActions && <div className="rail-actions"><button onClick={() => onSetup("create")}><span><WalletMinimal size={19} /></span>Create wallet</button><button onClick={() => onSetup("import")}><span><KeyRound size={19} /></span>Import wallet</button></div>}
     <div className="rail-section-head"><span className="eyebrow">MY WALLETS</span><span>{state.profiles.length}</span></div>
-    {state.profiles.length ? <div className="rail-wallets">{state.profiles.map(profile => <button key={profile.id} onClick={() => onSelect(profile.id)} className={selected?.id === profile.id ? "active" : ""}><span className="rail-wallet-avatar">{initials(profile.name)}</span><span><strong>{profile.name}</strong><small>{KIND_LABEL[profile.kind]}</small></span><ChevronRight size={15} /></button>)}</div> : <div className="rail-empty"><span className="rail-empty-icon"><Wallet2 size={23} /></span><strong>No wallets yet</strong></div>}
+    {state.profiles.length ? <div className="rail-wallets">{state.profiles.map(profile => <button key={profile.id} onClick={() => onSelect(profile.id)} className={selected?.id === profile.id ? "active" : ""}><span className="rail-wallet-avatar"><WalletIcon name={profile.name} value={profile.icon} /></span><span><strong>{profile.name}</strong><small>{KIND_LABEL[profile.kind]}</small></span><ChevronRight size={15} /></button>)}</div> : <div className="rail-empty"><span className="rail-empty-icon"><Wallet2 size={23} /></span><strong>No wallets yet</strong></div>}
   </aside>;
 }
 
 function Overview({ state, onNavigate, onSelect }: { state: WalletView; onNavigate: (page: Page) => void; onSelect: (id: string) => void }) {
   const [scope, setScope] = useState<WalletScope>("all");
-  const wallets = state.profiles.map(profile => ({ id: profile.id, name: profile.name, detail: KIND_LABEL[profile.kind] }));
+  const wallets = state.profiles.map(profile => ({ id: profile.id, name: profile.name, icon: profile.icon, detail: KIND_LABEL[profile.kind] }));
   const scoped = wallets.find(wallet => wallet.id === scopedWalletId(scope));
   return <div className="dashboard-view">
     <section className="portfolio-hero">
@@ -1432,7 +1464,7 @@ function walletTabLabel(tab: WalletTab, kind: WalletReference["kind"]): string {
   return tab[0].toUpperCase() + tab.slice(1);
 }
 
-function Wallets({ detail, isValidator, profileId, networkName, data, net, state, selected, calendar, onSetup, onSelect, onCopy, onRename, onDelete, onShowPhrase, onNavigate }: { detail: boolean; isValidator: boolean; profileId: string; networkName: string; data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; calendar: CalendarMode; onSetup: (step?: SetupStep) => void; onSelect: (id: string) => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onShowPhrase: (profile: Profile) => void; onNavigate: (page: Page) => void }) {
+function Wallets({ onSaveIcon, detail, isValidator, profileId, networkName, data, net, state, selected, calendar, onSetup, onSelect, onCopy, onRename, onDelete, onShowPhrase, onNavigate }: { onSaveIcon: SaveIcon; detail: boolean; isValidator: boolean; profileId: string; networkName: string; data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; calendar: CalendarMode; onSetup: (step?: SetupStep) => void; onSelect: (id: string) => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onShowPhrase: (profile: Profile) => void; onNavigate: (page: Page) => void }) {
   const [showMore, setShowMore] = useState(false);
   const [tab, setTab] = useState<WalletTab>("activity");
   const offered = usePhraseOffer(profileId, detail && selected ? [selected] : []);
@@ -1451,7 +1483,7 @@ function Wallets({ detail, isValidator, profileId, networkName, data, net, state
     <div className="wallet-detail-band">
       <button className="wallet-back" onClick={() => onNavigate("wallets")}><ArrowLeft size={15} /> My wallets</button>
       <div className="wallet-detail-band-main">
-        <span className="wallet-avatar large">{initials(selected.name)}</span>
+        <EditableIcon walletId={selected.id} name={selected.name} value={selected.icon} theme={state.theme} onSave={onSaveIcon} />
         <div>
           <div className="wallet-band-title"><h2>{selected.name}</h2><span>{networkName}</span>{!canSign && <span>View only</span>}</div>
           <div className="wallet-band-address">
@@ -1515,13 +1547,42 @@ function Wallets({ detail, isValidator, profileId, networkName, data, net, state
     </div>
     {state.profiles.length > 1 && <aside className="wallet-detail-side" aria-label="Your wallets">
       {state.profiles.map(profile => <button key={profile.id} className={selected.id === profile.id ? "active" : ""} onClick={() => onSelect(profile.id)}>
-        <span className="wallet-avatar">{initials(profile.name)}</span><strong>{profile.name}</strong>
+        <span className="wallet-avatar"><WalletIcon name={profile.name} value={profile.icon} /></span><strong>{profile.name}</strong>
       </button>)}
       <button className="wallet-side-add" onClick={() => onSetup()}><Plus size={18} /> Add wallet</button>
     </aside>}
     </div>
   </div>;
-  return <div className="wallet-index-view"><section className="wallet-greeting"><span className="profile-preview-avatar">{initials(state.profileName)}</span><div><h2>Hello, {state.profileName}.</h2><p>Total balance <strong>{displayBalance()}</strong></p></div><div className="wallet-greeting-actions"><button onClick={() => onSetup("create")}><span><Plus size={19} /></span>Create wallet</button><button onClick={() => onSetup("import")}><span><Download size={18} /></span>Import wallet</button></div></section><section className="wallet-index-card"><div className="wallet-index-heading"><h2>My wallets</h2><span>{state.profiles.length}</span></div>{state.profiles.length ? <div className="wallet-card-grid">{state.profiles.map(profile => <button key={profile.id} className="wallet-card" onClick={() => onSelect(profile.id)}><span className="wallet-avatar large" aria-hidden="true">{initials(profile.name)}</span><span className="wallet-card-copy"><strong>{profile.name}</strong><small>{KIND_LABEL[profile.kind]}</small><em>{displayBalance(profile.id)}</em></span><ChevronRight size={18} /></button>)}</div> : <div className="wallet-card-empty"><span className="wallet-avatar large"><Wallet2 size={22} /></span><div><strong>No wallets yet</strong><p>Create a wallet or import a recovery phrase with the buttons above.</p></div></div>}</section></div>;
+  return <div className="wallet-index-view">
+    <section className="wallet-greeting">
+      <EditableIcon walletId={null} name={state.profileName} value={state.badge} masked={state.hideName} theme={state.theme} onSave={onSaveIcon} />
+      <div>
+        <h2>{state.hideName ? "Welcome back" : `Hello, ${state.profileName}.`}</h2>
+        <p>Total balance <strong>{displayBalance()}</strong></p>
+      </div>
+      <div className="wallet-greeting-actions">
+        <button onClick={() => onSetup("create")}><span><Plus size={19} /></span>Create wallet</button>
+        <button onClick={() => onSetup("import")}><span><Download size={18} /></span>Import wallet</button>
+      </div>
+    </section>
+    <section className="wallet-index-card">
+      <div className="wallet-index-heading"><h2>My wallets</h2><span>{state.profiles.length}</span></div>
+      {state.profiles.length ? <div className="wallet-card-grid">
+        {state.profiles.map(wallet => <div key={wallet.id} className="wallet-card-item">
+          <EditableIcon walletId={wallet.id} name={wallet.name} value={wallet.icon} theme={state.theme} onSave={onSaveIcon} />
+          <button className="wallet-card" onClick={() => onSelect(wallet.id)}>
+            <span className="wallet-card-copy">
+              <strong>{wallet.name}</strong><small>{KIND_LABEL[wallet.kind]}</small><em>{displayBalance(wallet.id)}</em>
+            </span>
+            <ChevronRight size={18} />
+          </button>
+        </div>)}
+      </div> : <div className="wallet-card-empty">
+        <span className="wallet-avatar large"><Wallet2 size={22} /></span>
+        <div><strong>No wallets yet</strong><p>Create a wallet or import a recovery phrase with the buttons above.</p></div>
+      </div>}
+    </section>
+  </div>;
 }
 
 function Assets() {
@@ -1584,16 +1645,29 @@ function PersonalProfile({ state, onChange, onAppearance, onSwitchProfile }: {
       <h2 id="profile-title">{state.profileName}</h2>
       <button className="text-link" onClick={onSwitchProfile}><Users size={16} /> Switch profile</button>
     </div>
-    <form className="profile-edit" onSubmit={saveProfile}>
+    {state.hideName ? <p className="profile-name-hidden">Turn off Hide name in the profile menu to edit your name.</p>
+      : <form className="profile-edit" onSubmit={saveProfile}>
       <label className="field"><span>Name</span><input maxLength={80} required value={profileDraft} onChange={event => setProfileDraft(event.target.value)} /></label>
       <button className="button button-secondary" disabled={!profileDraft.trim() || profileDraft.trim() === state.profileName} type="submit">Save</button>
-    </form>
+    </form>}
     <div className="personal-appearance">
       <div><h3>Appearance</h3><p>{backgroundName(state.backgroundId)} background</p></div>
       <button className="button button-secondary" onClick={onAppearance}><Palette size={16} /> Customize</button>
     </div>
     {state.backgroundId !== "plain" && <BackgroundMotionToggle value={state.backgroundMotion} onChange={backgroundMotion => onChange(current => ({ ...current, backgroundMotion }))} />}
   </section>;
+}
+
+function PrivacySwitches({ state, onChange }: {
+  state: WalletView;
+  onChange: (updater: (current: WalletView) => WalletView) => void;
+}) {
+  return <>{(["hideName", "hideBalances"] as const).map(key =>
+    <button key={key} type="button" role="switch" className="setting-row privacy-switch"
+      aria-checked={state[key]} onClick={() => onChange(current => ({ ...current, [key]: !current[key] }))}>
+      <strong>{key === "hideName" ? "Hide name" : "Hide balances"}</strong>
+      <span className={`toggle${state[key] ? " on" : ""}`} aria-hidden="true"><span /></span>
+    </button>)}</>;
 }
 
 function Settings({
@@ -1668,10 +1742,7 @@ function Settings({
           <button type="button" className={calendar === "ifc" ? "selected" : ""} aria-pressed={calendar === "ifc"} onClick={() => onCalendar("ifc")}>IFC</button>
         </div>
       </div>
-      <div className="setting-row">
-        <strong>Privacy mode</strong>
-        <button className={`toggle ${state.hideBalances ? "on" : ""}`} role="switch" aria-checked={state.hideBalances} aria-label="Privacy mode" onClick={() => onChange(current => ({ ...current, hideBalances: !current.hideBalances }))}><span /></button>
-      </div>
+      <PrivacySwitches state={state} onChange={onChange} />
     </section>
 
     <section className="panel settings-panel settings-security" aria-labelledby="settings-security">
