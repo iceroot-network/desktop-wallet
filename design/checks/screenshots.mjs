@@ -110,6 +110,11 @@ try {
   const click = name => button(name).click();
   async function navigate(name) {
     if (!headful) await page.setViewportSize({ width: 1440, height: 900 });
+    // A tiled desktop can open the preview in its compact, closed-menu layout.
+    if (await button("Open menu").isVisible() && await button("Open menu").getAttribute("aria-expanded") !== "true") {
+      await click("Open menu");
+    }
+    await sidebar("Wallets").waitFor();
     if (await sidebar(name).isVisible()) {
       await sidebar(name).click();
     } else {
@@ -223,7 +228,7 @@ try {
       document.body.classList.add("demo-ready");
     });
     await page.bringToFront();
-    console.log("Offline preview ready");
+    console.log("Offline preview ready", await page.evaluate(() => [innerWidth, innerHeight]));
     if (smoke) {
       await page.locator(".split-legend li").first().hover();
       await page.locator(".split-total").getByText("northstar").waitFor();
