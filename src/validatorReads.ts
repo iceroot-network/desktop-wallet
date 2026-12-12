@@ -100,7 +100,7 @@ export const sharedQueue = new ReadQueue();
 
 export type ValidatorState = "active" | "resigned-temporary" | "resigned-permanent";
 /** `rank` is null for a validator that is not ranked (a resigned one, or one with no standing yet). */
-export type Ranking = { readonly round: number; readonly rank: number | null; readonly seated: boolean; readonly voteWeight: bigint; readonly voters: number };
+export type Ranking = { readonly round: number; readonly rank: number | null; readonly withinSeatLimit: boolean; readonly voteWeight: bigint; readonly voters: number };
 export type ValidatorRecord = {
   readonly name: string;
   readonly address: string;
@@ -118,7 +118,7 @@ export function readValidatorRecord(answer: Json): ValidatorRecord {
   if (status !== "active" && status !== "resigned_temporary" && status !== "resigned_permanent") bad("status");
   const ranking = item["ranking"] == null ? null : (() => {
     const entry = rec(item["ranking"], "ranking");
-    return { round: count(entry["round"], "round"), rank: entry["rank"] == null ? null : count(entry["rank"], "rank"), seated: flag(entry["seated"], "seated"), voteWeight: units(entry["vote_weight"], "vote_weight"), voters: count(entry["voters"], "voters") };
+    return { round: count(entry["round"], "round"), rank: entry["rank"] == null ? null : count(entry["rank"], "rank"), withinSeatLimit: flag(entry["seated"], "seated"), voteWeight: units(entry["vote_weight"], "vote_weight"), voters: count(entry["voters"], "voters") };
   })();
   const attestation = isRecord(item["attestation"]) ? item["attestation"] : null;
   return {
@@ -139,7 +139,7 @@ export type SeatState = {
   readonly change: "leaving" | "entering" | null;
 };
 
-/** `/finality/validator` of the relay: the seat itself, or null on a network that does not enforce finality. */
+/** `/finality/validator` of the relay: membership in the current round roster, or null without finality. */
 export function readSeat(answer: Json): SeatState | null {
   if (!flag(answer["enforced"], "enforced")) return null;
   const jailed = answer["jailed"] == null ? null : rec(answer["jailed"], "jailed");
@@ -205,12 +205,12 @@ export function readMissedSlots(answer: Json): { readonly slots: readonly Missed
   return { slots, total: count(answer["total_count"], "total_count"), stamp: stampOf(answer) };
 }
 
-export type RoundEntry = { readonly round: number; readonly rank: number; readonly seated: boolean; readonly voteWeight: bigint; readonly voters: number; readonly timeMs: number };
+export type RoundEntry = { readonly round: number; readonly rank: number; readonly withinSeatLimit: boolean; readonly voteWeight: bigint; readonly voters: number; readonly timeMs: number };
 /** `/validator/rounds` of the indexer, newest round first. */
 export function readRounds(answer: Json): { readonly rounds: readonly RoundEntry[]; readonly total: number; readonly stamp: Stamp } {
   const rounds = list(answer["rounds"], "rounds").map((entry): RoundEntry => {
     const item = rec(entry, "rounds[]");
-    return { round: count(item["round"], "round"), rank: count(item["rank"], "rank"), seated: flag(item["seated"], "seated"), voteWeight: units(item["vote_weight"], "vote_weight"), voters: count(item["voters"], "voters"), timeMs: count(item["snapshot_time_ms"], "snapshot_time_ms") };
+    return { round: count(item["round"], "round"), rank: count(item["rank"], "rank"), withinSeatLimit: flag(item["seated"], "seated"), voteWeight: units(item["vote_weight"], "vote_weight"), voters: count(item["voters"], "voters"), timeMs: count(item["snapshot_time_ms"], "snapshot_time_ms") };
   });
   return { rounds, total: count(answer["total_count"], "total_count"), stamp: stampOf(answer) };
 }

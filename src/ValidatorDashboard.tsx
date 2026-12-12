@@ -7,7 +7,7 @@ import { RewardsSection } from "./ValidatorRewards";
 import { ppmText, reliabilityReasonText, seatText } from "./validatorFigures";
 import { validatorReads, type SeatState, type ValidatorReads, type ValidatorRecord } from "./validatorReads";
 import { ProductionSection, RoundsSection, SharingSection, VotersSection } from "./ValidatorSections";
-import { HIDDEN, ReadAt, ReadStatus, money, useQueueBusy, useRead } from "./validatorUi";
+import { HIDDEN, ReadAt, ReadStatus, money, useQueueBusy, useRead, type ReadState } from "./validatorUi";
 import { STATUS_WORDS, safeText } from "./walletData";
 import { WalletSelect, type WalletPageProps } from "./WalletPages";
 import "./validator-dashboard.css";
@@ -15,7 +15,7 @@ import "./validator-dashboard.css";
 type Section = "overview" | "rewards" | "production" | "rounds" | "voters" | "sharing";
 const SECTIONS: readonly { readonly id: Section; readonly label: string }[] = [
   { id: "overview", label: "Overview" }, { id: "rewards", label: "Rewards" }, { id: "production", label: "Production" },
-  { id: "rounds", label: "Rank and seat" }, { id: "voters", label: "Voters" }, { id: "sharing", label: "Sharing" },
+  { id: "rounds", label: "Ranking history" }, { id: "voters", label: "Voters" }, { id: "sharing", label: "Sharing" },
 ];
 
 /** Five minutes: how often the sums of the Rewards section are counted again. */
@@ -29,15 +29,21 @@ export function readsFor(net: object): ValidatorReads | null {
 
 /** The status of the record in words, with what a resignation means for the seat. */
 function resignedNote(status: ValidatorRecord["status"]): string | null {
-  if (status === "resigned-temporary") return "This validator has resigned for now. A validator that holds a seat keeps it and keeps forging until another validator replaces it, so its rewards continue. Revoke the resignation on the Profile page to return to active.";
+  if (status === "resigned-temporary") return "This validator has resigned for now. A validator that holds a seat keeps it and keeps forging until another validator replaces it, so its rewards continue. Revoke the resignation on the Profile page.";
   if (status === "resigned-permanent") return "This validator has resigned for good. A validator that holds a seat keeps it and keeps forging until another validator replaces it, so its rewards continue until then.";
   return null;
 }
 
-function Overview(props: { net: WalletPageProps["net"]; record: ValidatorRecord; seat: SeatState | null; privacy: boolean; calendar: WalletPageProps["calendar"]; appHeight: bigint; rate: { ppm: number | null; reason: string | null } | null }) {
-  const { record, seat, privacy } = props;
+function Overview(props: { net: WalletPageProps["net"]; record: ValidatorRecord; seat: ReadState<SeatState | null>; privacy: boolean; calendar: WalletPageProps["calendar"]; appHeight: bigint; rate: { ppm: number | null; reason: string | null } | null }) {
+  const { record, privacy } = props;
+  const seat = props.seat.status === "ready" ? props.seat.data : null;
   const ranking = record.ranking;
-  const seatWords = seat ? seatText(seat) : ranking ? (ranking.seated ? "Holds a seat" : "Holds no seat") : "Not ranked yet";
+  const rank = ranking?.rank ?? null;
+  const waiting = seat?.eligible === true && record.status === "active" && (ranking?.withinSeatLimit === true || seat.change === "entering");
+  const seatUnavailable = seat === null && props.seat.status !== "loading";
+  let seatWords = "Reading seat status…";
+  if (seat) seatWords = seatText(seat, waiting);
+  else if (seatUnavailable) seatWords = rank === null ? "Not ranked yet" : "Seat status unavailable";
   return <div className="validator-section">
     <h3>Overview</h3>
     <dl className="flow-facts">
@@ -45,13 +51,14 @@ function Overview(props: { net: WalletPageProps["net"]; record: ValidatorRecord;
       <div><dt>Address</dt><dd><code>{privacy ? "••••••••••••" : safeText(record.address)}</code></dd></div>
       <div><dt>Status</dt><dd>{STATUS_WORDS[record.status]}</dd></div>
       <div><dt>Seat</dt><dd>{seatWords}</dd></div>
-      <div><dt>Rank</dt><dd>{seat?.seatedRank != null ? `${seat.seatedRank} among the seated validators` : ranking?.rank != null ? String(ranking.rank) : "No rank yet"}</dd></div>
+      <div><dt>Rank</dt><dd>{seat?.seated && seat.seatedRank != null ? `${seat.seatedRank} among the seated validators` : rank !== null ? `${rank} in the vote ranking` : "No rank yet"}</dd></div>
       <div><dt>Vote weight</dt><dd>{ranking ? money(props.net, ranking.voteWeight, privacy) : "None yet"}</dd></div>
       <div><dt>Voters</dt><dd>{ranking ? (privacy ? HIDDEN : String(ranking.voters)) : "None yet"}</dd></div>
       <div><dt>Production, last 30 days</dt><dd>{props.rate === null ? "Open Production to read it" : props.rate.ppm === null ? reliabilityReasonText(props.rate.reason ?? undefined) : `${ppmText(props.rate.ppm)} of assigned slots forged`}</dd></div>
       <div><dt>Registered at height</dt><dd>{record.registrationHeight}</dd></div>
       {record.softwareVersion && <div><dt>Software</dt><dd>{safeText(record.softwareVersion)}</dd></div>}
     </dl>
+    {seatUnavailable && <p className="flow-note">The network’s round roster is unavailable.</p>}
     <ReadAt stamp={record.stamp} appHeight={props.appHeight} calendar={props.calendar} />
   </div>;
 }
@@ -80,7 +87,7 @@ function Body(props: WalletPageProps & { address: string; reads: ValidatorReads;
       <ReadStatus state={record.state} retry={record.retry} reading="Reading the validator…" busyNow={busy} />
       {note && <p className="flow-note validator-banner" role="note">{note}</p>}
       {data && section === "overview" && <>
-        <Overview net={net} record={data} seat={seat.state.status === "ready" ? seat.state.data : null} privacy={privacy} calendar={props.calendar} appHeight={height} rate={rate} />
+        <Overview net={net} record={data} seat={seat.state} privacy={privacy} calendar={props.calendar} appHeight={height} rate={rate} />
         {seat.state.status === "error" && <ReadStatus state={seat.state} retry={seat.retry} reading="" />}
       </>}
       {data && section === "rewards" && <RewardsSection {...common} record={data} cacheKey={props.cacheKey} tick={tick} />}

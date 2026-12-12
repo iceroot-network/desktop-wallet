@@ -143,7 +143,7 @@ export function addressProblem(net: Network, text: string): string | null {
 
 /** A validator's status as the pages word it. */
 export const STATUS_WORDS: Readonly<Record<ValidatorStatus, string>> = {
-  active: "active",
+  active: "registered",
   standby: "on standby",
   "resigned-temporary": "resigned for now",
   "resigned-permanent": "resigned for good",

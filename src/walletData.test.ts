@@ -189,7 +189,7 @@ test("escapes a memo as the review lines of what is signed escape it", () => {
 });
 
 test("words each validator status as the pages show it", () => {
-  expect(STATUS_WORDS).toEqual({ active: "active", standby: "on standby", "resigned-temporary": "resigned for now", "resigned-permanent": "resigned for good" });
+  expect(STATUS_WORDS).toEqual({ active: "registered", standby: "on standby", "resigned-temporary": "resigned for now", "resigned-permanent": "resigned for good" });
 });
 
 test("words a validator's lifetime production from its produced blocks and assigned slots", async () => {

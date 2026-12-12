@@ -59,7 +59,7 @@ test("rewards are active when any tier pays", () => {
 });
 
 test("the seat is worded as the finality answer states it", () => {
-  const base = { seated: true, jailedUntilRound: null, withheldUntilRound: null, change: null } as const;
+  const base = { seated: true, seatedRank: 1, eligible: true, jailedUntilRound: null, withheldUntilRound: null, change: null } as const;
   expect(seatText(base)).toBe("Holds a seat");
   expect(seatText({ ...base, seated: false })).toBe("Holds no seat");
   expect(seatText({ ...base, jailedUntilRound: 40, withheldUntilRound: 44 })).toBe("Holds a seat. Jailed until round 40 (rewards withheld until round 44)");

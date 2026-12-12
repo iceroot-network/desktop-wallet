@@ -180,7 +180,7 @@ function validatorInfo(entry: ValidatorEntry): ValidatorInfo {
     address: entry.address,
     publicKey: "",
     rank: entry.rank ?? undefined,
-    status: entry.status === "active" ? (entry.seated ? "active" : "standby") : entry.status === "resigned_temporary" ? "resigned-temporary" : "resigned-permanent",
+    status: entry.status === "active" ? "active" : entry.status === "resigned_temporary" ? "resigned-temporary" : "resigned-permanent",
     voteWeight: entry.voteWeight,
     voteShareBasisPoints: 0,
     voters: BigInt(entry.voters),

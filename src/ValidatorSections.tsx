@@ -78,7 +78,7 @@ const CHART_HEIGHT = 140;
 const CHART_PAD = 14;
 
 /** The points of the rank chart, oldest round on the left and rank 1 on top, in whole pixels. */
-export function chartPoints(rounds: readonly RoundEntry[]): { x: number; y: number; seated: boolean; round: number; rank: number }[] {
+export function chartPoints(rounds: readonly RoundEntry[]): { x: number; y: number; withinSeatLimit: boolean; round: number; rank: number }[] {
   const ordered = [...rounds].reverse();
   const ranks = ordered.map(entry => entry.rank);
   const best = Math.min(...ranks);
@@ -89,7 +89,7 @@ export function chartPoints(rounds: readonly RoundEntry[]): { x: number; y: numb
   return ordered.map((entry, index) => ({
     x: CHART_PAD + (ordered.length === 1 ? Math.floor(across / 2) : Math.floor((index * across) / (ordered.length - 1))),
     y: CHART_PAD + (worst === best ? Math.floor(down / 2) : Math.floor(((entry.rank - best) * down) / span)),
-    seated: entry.seated, round: entry.round, rank: entry.rank,
+    withinSeatLimit: entry.withinSeatLimit, round: entry.round, rank: entry.rank,
   }));
 }
 
@@ -103,11 +103,11 @@ function RankChart({ rounds }: { rounds: readonly RoundEntry[] }) {
   const label = `Rank over ${points.length} rounds, round ${first.round} to round ${lastPoint.round}: from rank ${first.rank} to rank ${lastPoint.rank}. Rank 1 is at the top. The table below has every figure.`;
   return <svg className="validator-chart" viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`} role="img" aria-label={label}>
     <path d={path} fill="none" stroke="currentColor" strokeWidth="2" />
-    {points.map(point => <circle key={point.round} cx={point.x} cy={point.y} r="3.5" stroke="currentColor" strokeWidth="2" fill={point.seated ? "currentColor" : "none"} />)}
+    {points.map(point => <circle key={point.round} cx={point.x} cy={point.y} r="3.5" stroke="currentColor" strokeWidth="2" fill={point.withinSeatLimit ? "currentColor" : "none"} />)}
   </svg>;
 }
 
-/** Rank and seat over the rounds, newest first, with the rank as a chart. */
+/** Vote ranking over the rounds, newest first, with the rank as a chart. */
 export function RoundsSection(props: SectionProps) {
   const { net, reads, record, appHeight, privacy, calendar } = props;
   const address = record.address;
@@ -129,16 +129,16 @@ export function RoundsSection(props: SectionProps) {
     } catch (error) { setMore({ reading: false, error: failure(error, "The earlier rounds could not be read").message }); }
   }
   return <div className="validator-section">
-    <h3>Rank and seat over rounds</h3>
+    <h3>Ranking history</h3>
     <ReadStatus state={first.state} retry={first.retry} reading="Reading the rounds…" busyNow={busy} />
     {head && shown.length === 0 && <p className="flow-note">No rounds yet. A validator has an entry for each round it was ranked in.</p>}
     {shown.length > 0 && <>
       <RankChart rounds={shown} />
       <table className="validator-table">
-        <caption>Rank and seat in each round, newest first. A filled dot in the chart is a round with a seat.</caption>
-        <thead><tr><th scope="col">Round</th><th scope="col">Snapshot</th><th scope="col" className="num">Rank</th><th scope="col">Seat</th><th scope="col" className="num">Vote weight</th><th scope="col" className="num">Voters</th></tr></thead>
+        <caption>Vote ranking by round, newest first. Filled dots mark ranks within the network’s seat limit.</caption>
+        <thead><tr><th scope="col">Round</th><th scope="col">Snapshot</th><th scope="col" className="num">Rank</th><th scope="col">Within seat limit</th><th scope="col" className="num">Vote weight</th><th scope="col" className="num">Voters</th></tr></thead>
         <tbody>{shown.map(entry => <tr key={entry.round}>
-          <th scope="row">{entry.round}</th><td>{formatCalendarTime(entry.timeMs, calendar)}</td><td className="num">{entry.rank}</td><td>{entry.seated ? "Yes" : "No"}</td>
+          <th scope="row">{entry.round}</th><td>{formatCalendarTime(entry.timeMs, calendar)}</td><td className="num">{entry.rank}</td><td>{entry.withinSeatLimit ? "Yes" : "No"}</td>
           <td className="num">{money(net, entry.voteWeight, privacy)}</td><td className="num">{entry.voters}</td>
         </tr>)}</tbody>
       </table>

@@ -1,6 +1,8 @@
 // The figures of the Validator page in words: integer arithmetic only. No amount or ratio here passes through a
 // floating-point number; a percentage is cut from parts per million or basis points by integer division, never rounded up.
 
+import type { SeatState } from "./validatorReads";
+
 /** The length of one UTC day in milliseconds. */
 export const UTC_DAY_MS = 86_400_000;
 
@@ -67,8 +69,8 @@ export function rewardsActive(tiers: readonly bigint[]): boolean {
 }
 
 /** A round's seat as the wording of the page. */
-export function seatText(seat: { readonly seated: boolean; readonly jailedUntilRound: number | null; readonly withheldUntilRound: number | null; readonly change: "leaving" | "entering" | null }): string {
-  const parts: string[] = [seat.seated ? "Holds a seat" : "Holds no seat"];
+export function seatText(seat: SeatState, waiting = false): string {
+  const parts: string[] = [seat.seated ? "Holds a seat" : waiting ? "Waiting for a seat" : "Holds no seat"];
   if (seat.jailedUntilRound !== null) parts.push(`Jailed until round ${seat.jailedUntilRound}${seat.withheldUntilRound === null ? "" : ` (rewards withheld until round ${seat.withheldUntilRound})`}`);
   if (seat.change === "leaving") parts.push("Leaving the seat set");
   if (seat.change === "entering") parts.push("Entering the seat set");

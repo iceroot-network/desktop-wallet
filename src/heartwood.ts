@@ -308,7 +308,6 @@ export type ValidatorEntry = {
   readonly status: "active" | "resigned_temporary" | "resigned_permanent";
   readonly registrationHeight: number;
   readonly rank: number | null;
-  readonly seated: boolean;
   readonly voteWeight: bigint;
   readonly voters: number;
   readonly softwareVersion: string | null;
@@ -506,7 +505,6 @@ export class HeartwoodReader {
         name: text(found["name"], "name"), address: text(found["address"], "address"), status,
         registrationHeight: count(found["registration_height"], "registration_height"),
         rank: typeof ranking["rank"] === "number" ? count(ranking["rank"], "ranking.rank") : null,
-        seated: ranking["seated"] === true,
         voteWeight: units(ranking["vote_weight"] ?? "0", "ranking.vote_weight"),
         voters: typeof ranking["voters"] === "number" ? count(ranking["voters"], "ranking.voters") : 0,
         softwareVersion: typeof attestation["software_version"] === "string" ? attestation["software_version"] : null,
