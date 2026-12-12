@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
+import type { AccountOperations } from "./walletOperations";
 import { AssetPage } from "./AssetPage";
 import { FUNDED_ADDRESS } from "./test/heartwoodReplay";
 import { testOperationScreen } from "./test/operationScreen";
@@ -34,6 +35,19 @@ test("the asset page displays the exact balance and reviews a multi-recipient tr
   expect(command).toHaveBeenCalledWith("id_draft_asset_transfer", { link: 3, key: 2, asset: asset.id, outputs: JSON.stringify(outputs), memo: null });
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
   expect(await screen.findByText("1.15 GOLD sent. Network fee: 0.000000000000001 ROOT.")).toBeTruthy();
+});
+
+test.each(["SILVER", "GOLD"])("each operation identifies its asset when the other asset is %s", async symbol => {
+  const { props } = testOperationScreen({});
+  const other = { ...asset, id: "b".repeat(64), symbol };
+  props.operations.assetBalances.mockResolvedValue([asset, other]);
+  render(<AssetPage {...props} account={props.operations as unknown as AccountOperations} canSign privateMode={false}>ROOT balance panel</AssetPage>);
+  await screen.findByText(other.id);
+  for (const item of [asset, other]) {
+    for (const name of [`Send ${item.symbol}`, `Burn ${item.symbol}`, `Take ${item.symbol} out of this network`]) {
+      expect(screen.getByRole("button", { name, description: item.id })).toBeTruthy();
+    }
+  }
 });
 
 test("a tracked wallet can read concealed balances but cannot send", async () => {

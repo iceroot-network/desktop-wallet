@@ -168,7 +168,7 @@ export function assetCreateRequest(platform: WalletPlatform, form: AssetSpecForm
   if (distribution.length > DISTRIBUTION_MAX) throw new Error(`An asset can start with at most ${DISTRIBUTION_MAX} recipients.`);
   if (new Set(distribution.map(entry => lower(entry.address))).size !== distribution.length) throw new Error('Each recipient can appear once. Add their amounts together.');
   const given = distribution.reduce((total, row) => total + BigInt(row.amount), 0n);
-  if (given > BigInt(supply)) throw new Error('The amounts given to others are more than the supply.');
+  if (given > BigInt(supply)) throw new Error('The distribution amounts are more than the supply.');
   const remainder = BigInt(supply) - given;
   const metadata = form.metadataUri.trim() === '' ? null : { uri: form.metadataUri.trim(), contentHash: form.metadataHash.trim().toLowerCase() };
   const spec = { name, symbol, decimals, supply, ...(metadata ? { metadata } : {}), ...(distribution.length ? { distribution } : {}) };
@@ -189,7 +189,7 @@ export function assetCreateRequest(platform: WalletPlatform, form: AssetSpecForm
       { label: 'Asset name', value: name }, { label: 'Symbol', value: symbol }, { label: 'Asset id (once created)', value: id!, mono: true },
       { label: 'Decimals', value: String(decimals) },
       { label: 'Whole supply', value: `${exactAmount(BigInt(supply), decimals)} ${symbol}`, note: amountNote(supply) },
-      { label: 'You keep', value: `${exactAmount(remainder, decimals)} ${symbol}`, note: amountNote(remainder) },
+      { label: 'Remainder to this wallet', value: `${exactAmount(remainder, decimals)} ${symbol}`, note: amountNote(remainder) },
       ...shown.map((entry, index) => ({ label: shown.length === 1 ? 'Given to' : `Given to (${index + 1})`, value: String(entry['address']), mono: true, note: `${exactAmount(BigInt(String(entry['amount'])), decimals)} ${symbol} · ${amountNote(String(entry['amount']))}` })),
       { label: 'Document', value: metadata ? metadata.uri : 'None', ...(metadata ? { note: `Content hash ${metadata.contentHash}` } : {}) },
       { label: 'Authority', value: 'This account holds the asset authority', note: 'It can change the document and hand the authority on. It cannot mint more of the asset.' },

@@ -87,6 +87,7 @@ export function NotificationsPage(props: { net: Network | null; wallets: readonl
     setEditing(null);
   }
   const anyRule = props.wallets.some(wallet => wallet.alerts);
+  const alerts = props.alerts.filter(alert => alert.nethash === props.net?.chain.nethash);
   return <div className="notifications-page">
     {!anyRule && <section className="panel notifications-empty" aria-labelledby={`${id}-empty`}>
       <span className="simple-empty-icon"><Bell size={27} /></span>
@@ -105,6 +106,6 @@ export function NotificationsPage(props: { net: Network | null; wallets: readonl
           onRemove={wallet.alerts ? async () => { await props.onSave(wallet.id, null); close(wallet.id); } : undefined} onCancel={() => close(wallet.id)} />}
       </li>)}</ul></section>}
     {anyRule && <section className="panel" aria-labelledby={`${id}-recent`}><div className="panel-head"><h2 id={`${id}-recent`}>Alerts while this profile is open</h2></div>
-      {props.alerts.length === 0 ? <p className="notifications-none">New alerts appear here.</p> : <ol className="alert-list" aria-labelledby={`${id}-recent`}>{props.alerts.map(alert => { const text = props.privacy ? alert.hidden : alert.text; return <li key={alert.key}><strong>{text.title}</strong><span>{text.body}</span><small className="alert-network">{alert.network}</small></li>; })}</ol>}</section>}
+      {alerts.length === 0 ? <p className="notifications-none">New alerts for this network appear here.</p> : <ol className="alert-list" aria-labelledby={`${id}-recent`}>{alerts.map(alert => { const text = props.privacy ? alert.hidden : alert.text; return <li key={alert.key}><strong>{text.title}</strong><span>{text.body}</span><small className="alert-network">{alert.network}</small></li>; })}</ol>}</section>}
   </div>;
 }

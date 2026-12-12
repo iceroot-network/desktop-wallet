@@ -11,6 +11,8 @@ import { ValidatorSession, type ValidatorReview } from "./validatorSession";
 import { stateText } from "./shared/wallet-ops/pqSend";
 import { WatchStopped } from "./WatchStopped";
 import { MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
+import { openPublicPage, type PublicPageName } from "./openPage";
+import { PUBLIC_PAGES } from "./publicPages";
 import { safeText } from "./walletData";
 import type { ValidatorStatus } from "./chainTypes";
 import type { AccountOperations, ValidatorWalletOperations } from "./walletOperations";
@@ -206,6 +208,10 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
 
   const windows = onWindows();
   const steps = view.files ? nextSteps(view.files, address, view.network ?? "") : null;
+  async function openGuide(page: PublicPageName, url: string) {
+    setMessage("");
+    if (!(await openPublicPage(page)).opened) setMessage(`Your browser could not be opened. Copy ${url} to read the guide.`);
+  }
   return <Flow title={TITLES[action]} steps={STEPS} current={stage} outcome={stage === 2 ? "success" : undefined}
     onExit={busy ? undefined : onExit} exitLabel={stage === 2 ? "Close" : "Cancel"}
     onStep={stage === 1 && !busy && !view.kept ? returnToDetails : undefined}>
@@ -248,7 +254,18 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
         <pre>{steps.forger.join("\n")}</pre>
         <h4>Next: the relay host</h4>
         <pre>{steps.relay.join("\n")}</pre>
-        <p className="flow-note">Start the forger and the relay after the registration is in a block. The node asks for each file's passphrase when it starts.</p>
+        <p className="flow-note">After the registration is in a block, sync the relay. In the relay’s <code>app.json</code>, add the forger’s IP address to <code>remoteAccess</code> in <code>heartwood-p2p</code>. In the forger’s <code>app.json</code>, add the relay’s IP address, P2P port and node ID to <code>relays</code> in <code>heartwood-forger</code>.</p>
+        <p className="flow-note">Core testnet.4 or later can attest a waiting validator on a relay without a hosted list. For testnet.3 or earlier, create the relay’s <code>validators.json</code> with mode 0600 using the example below. If the relay already has a hosted list, add this address to its existing entries. Keep the consensus key file and signing record on the forger host.</p>
+        <pre>{JSON.stringify({ format: "heartwood-validator-keys/1", validators: [{ address }] }, null, 2)}</pre>
+        <p className="flow-note">Restart the relay after changing its configuration.</p>
+        <p className="flow-note"><button type="button" className="text-link" onClick={() => void openGuide("validator-setup", PUBLIC_PAGES.validatorSetup)}>Open the validator setup guide</button></p>
+        <h4>Start the forger and sign the first block</h4>
+        <p className="flow-note">On a slot-based network, use <code>--never-signed</code> only if this validator has never signed a block on this chain, including a block that did not reach the chain. Keep one active forger per validator. Use the normal start with an existing signing record. If a record was lost, follow the recovery procedure in the guide.</p>
+        <p className="flow-note">On Core testnet.5 or later, install and start the service once the relay is synced.</p>
+        <pre>{steps.firstService}</pre>
+        <p className="flow-note">On Core testnet.4 or earlier, keep the service stopped and run this command on the forger host using the same data directory as the service. After the first block writes the signing record, stop the foreground forger and start the service normally.</p>
+        <pre>{steps.firstRun}</pre>
+        <p className="flow-note"><button type="button" className="text-link" onClick={() => void openGuide("validator-first-block", PUBLIC_PAGES.validatorFirstBlock)}>Open the first-block and signing-record guide</button></p>
       </div>}
       <div className="flow-actions">
         <button className="button button-secondary" onClick={() => void copyValue(view.sent?.id ?? "", "Transaction id copied")}><Copy size={16} /> Copy id</button>

@@ -102,6 +102,8 @@ test("an exit needs its destination before it can be reviewed, and writes it as 
 test("making an asset asks for a name, a symbol and a supply, and names the document problem", async () => {
   const { props } = account({});
   render(<CreateAsset {...props} />);
+  expect(screen.getByText(/Each listed recipient receives their amount at issuance/)).toBeTruthy();
+  expect(screen.getByText(/plus any amount you assign to its own address/)).toBeTruthy();
   const review = screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement;
   expect(review.disabled).toBe(true);
   fireEvent.change(screen.getByLabelText("Asset name"), { target: { value: "Gold" } });

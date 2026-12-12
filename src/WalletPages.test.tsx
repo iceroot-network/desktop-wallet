@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import * as activityRows from "./activityRows";
 import { WalletActivity, WalletOverview, WalletReceive, shortAddress } from "./WalletPages";
 import { qrModules, qrPath } from "./QrCode";
 import { addressProblem, formatAmount, historyOf, loadWalletData, safeText } from "./walletData";
@@ -260,6 +261,11 @@ test("selecting another account clears the rows of the previous one at once and 
   const forAccount = net.history.forAccount.bind(net.history);
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
+  const locks = vi.spyOn(activityRows, "incomingLockRows").mockImplementation(async (_net, address) => {
+    if (address === first) return [{ id: "first-lock", type: "TIME_LOCK", headline: "Incoming lock for First", height: 5, sender: second, fee: 0n, memo: "", finalized: null, direction: "received", lines: [] }];
+    await gate;
+    return [];
+  });
   let hold = false;
   vi.spyOn(net.history, "forAccount").mockImplementation(async (account, ...rest) => {
     const page = await forAccount(account, ...rest);
@@ -273,14 +279,19 @@ test("selecting another account clears the rows of the previous one at once and 
   const data = await loadWalletData(net, refs);
   const view = render(<WalletActivity net={net} data={data} selectedWalletId="a" onSelectWallet={() => {}} />);
   await screen.findAllByText(/confirmed in block \d+/);
-  // The first account has rows (it is in the recorded history); the second's read is pending when it is selected.
+  await screen.findByText(/Incoming lock for First/);
+  const picker = screen.getByRole("combobox", { name: "Wallet" });
+  picker.focus();
   expect(document.querySelectorAll("details").length).toBeGreaterThan(0);
   hold = true;
   view.rerender(<WalletActivity net={net} data={data} selectedWalletId="b" onSelectWallet={() => {}} />);
   expect(document.querySelectorAll("details")).toHaveLength(0);
   expect(screen.getByRole("status").textContent).toBe("Reading the history…");
-  release();
+  expect(document.activeElement === picker).toBe(true);
+  expect(screen.queryByText(/Incoming lock for First/)).toBeNull();
+  await act(async () => release());
   await vi.waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  locks.mockRestore();
 });
 
 test("the portfolio scope menu hands the focus back to its button on Escape and on a choice, but not on a press elsewhere", async () => {

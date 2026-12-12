@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
+import { PUBLIC_PAGES } from "./publicPages";
 import { ValidatorActions, type ValidatorActionsProps } from "./ValidatorActions";
 import { ValidatorSession } from "./validatorSession";
 import { CONSENSUS_ID, FILES, FUNDED_ADDRESS, NODE_ID, NODE_ID_KEY, ROOT, WINDOWS_FILES, notSent, pin, validatorPlatform } from "./test/validatorPlatform";
@@ -149,6 +150,20 @@ test("confirming saves the files first, then signs, then sends, and shows where 
   expect(screen.getAllByText(FILES.consensusFile).length).toBeGreaterThan(0);
   expect(document.querySelector(".validator-next-steps")?.textContent).toContain("heartwood config forger --network testnet");
   expect(document.querySelector(".validator-next-steps")?.textContent).toContain("heartwood config node-key --network testnet --keystore alder-node.key");
+  const instructions = document.querySelector(".validator-next-steps")?.textContent;
+  expect(instructions).toContain("remoteAccess");
+  expect(instructions).toContain("P2P port and node ID");
+  expect(instructions).toContain("heartwood-validator-keys/1");
+  expect(instructions).toContain(`"address": "${FUNDED_ADDRESS}"`);
+  expect(instructions).toContain("mode 0600");
+  expect(instructions).toContain("Keep the consensus key file and signing record on the forger host.");
+  expect(screen.getByRole("button", { name: "Open the validator setup guide" })).toBeTruthy();
+  expect(instructions).toContain(`heartwood service install --role forger --never-signed ${FUNDED_ADDRESS} --network testnet`);
+  expect(instructions).toContain(`heartwood forger run --never-signed ${FUNDED_ADDRESS} --network testnet`);
+  expect(instructions).toContain("Use the normal start with an existing signing record.");
+  expect(instructions).toContain("stop the foreground forger and start the service normally.");
+  fireEvent.click(screen.getByRole("button", { name: "Open the first-block and signing-record guide" }));
+  expect(await screen.findByText(`Your browser could not be opened. Copy ${PUBLIC_PAGES.validatorFirstBlock} to read the guide.`)).toBeTruthy();
   expect(document.querySelector(".validator-next-steps")?.textContent).not.toContain("<network>");
 });
 
@@ -169,7 +184,7 @@ test("on Windows the files are saved, and the next steps copy each file to its L
     expect(steps).toContain('scp "C:\\Users\\tymt\\iceroot-validator-keys\\alder-node.key" <user>@<relay-host>:.config/heartwood/testnet/alder-node.key');
     expect(steps).toContain("chmod 600 ~/.config/heartwood/testnet/alder-node.key");
     expect(steps).toContain("heartwood config forger --network testnet");
-    expect(steps).not.toContain("mode 0600");
+    expect(steps).not.toContain("Keep them private (mode 0600).");
   } finally { agent.mockRestore(); }
 });
 

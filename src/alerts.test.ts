@@ -140,7 +140,7 @@ test("in privacy mode an alert holds no amount and no address, and never the mem
 test("a shown alert keeps both texts, and the toast says one or counts several", () => {
   const rule = target(MAIN, { direction: "both", minUnits: "0" });
   const one = shownAlert(transferAlert(sent, rule)!, { net, walletName: "Main", nameOf: names });
-  expect(one).toEqual({ key: `${sent.id}:w1`, walletId: "w1", text: { title: "Sent", body: `1.75 ROOT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}` }, hidden: { title: "Sent", body: "Main. Open IceRoot for the details." }, network: chainLabel(net) });
+  expect(one).toEqual({ key: `${sent.id}:w1`, walletId: "w1", text: { title: "Sent", body: `1.75 ROOT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}` }, hidden: { title: "Sent", body: "Main. Open IceRoot for the details." }, network: chainLabel(net), nethash: net.chain.nethash });
   expect(chainLabel(net)).toMatch(/\S/);
   expect(alertToast([one], false)).toBe(`Sent: 1.75 ROOT from Main ${MAIN} to ${SECOND}, Funding ${FUNDER}`);
   expect(alertToast([one], true)).toBe("Sent: Main. Open IceRoot for the details.");

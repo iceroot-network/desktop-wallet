@@ -1497,7 +1497,7 @@ const CONF_BUILD = { beforeDevCommand: "npm run dev", devUrl: "http://127.0.0.1:
 const BUNDLE_TEXT_KEYS = ["publisher", "category", "shortDescription", "longDescription", "license", "licenseFile"];
 const BUNDLE_LICENSE_FILE = "../LICENSE";
 /** The one desktop-entry template the deb and rpm packages take, which sets the Linux renderer variable (README, Linux bundles). */
-const BUNDLE_LINUX = { deb: { desktopTemplate: "../scripts/linux/iceroot-wallet.desktop" }, rpm: { desktopTemplate: "../scripts/linux/iceroot-wallet.desktop" } };
+const BUNDLE_LINUX = { deb: { depends: ["libc6 (>= 2.39)"], desktopTemplate: "../scripts/linux/iceroot-wallet.desktop" }, rpm: { desktopTemplate: "../scripts/linux/iceroot-wallet.desktop" } };
 /** The Windows installer's per-user install, the default made explicit. Signing is set by the release workflow's own file, never here. */
 const BUNDLE_WINDOWS = { nsis: { installMode: "currentUser" } };
 const WINDOW_KEYS = ["label", "title", "width", "height", "minWidth", "minHeight", "backgroundColor"];

@@ -118,6 +118,7 @@
     "licenseFile": "../LICENSE",
     "linux": {
       "deb": {
+        "depends": ["libc6 (>= 2.39)"],
         "desktopTemplate": "../scripts/linux/iceroot-wallet.desktop"
       },
       "rpm": {

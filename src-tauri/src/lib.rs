@@ -1613,6 +1613,8 @@ enum PublicPage {
     Privacy,
     TestRoot,
     Downloads,
+    ValidatorSetup,
+    ValidatorFirstBlock,
 }
 
 /// Where a holder reads how to get test ROOT. Held: the way to obtain it is not decided, so the
@@ -1628,6 +1630,10 @@ impl PublicPage {
             PublicPage::Privacy => Some("https://iceroot.com/privacy"),
             PublicPage::TestRoot => TEST_ROOT_ADDRESS,
             PublicPage::Downloads => Some("https://iceroot.com/downloads"),
+            PublicPage::ValidatorSetup => {
+                Some("https://docs.iceroot.com/network/validators/#go-online")
+            }
+            PublicPage::ValidatorFirstBlock => Some("https://github.com/iceroot-network/heartwood-core/blob/v0.1.0-testnet.5/docs/operating.md#the-signing-record"),
         }
     }
 }
@@ -6660,6 +6666,11 @@ mod tests {
         for (page, address) in [
             (PublicPage::Terms, "https://iceroot.com/terms"),
             (PublicPage::Privacy, "https://iceroot.com/privacy"),
+            (
+                PublicPage::ValidatorSetup,
+                "https://docs.iceroot.com/network/validators/#go-online",
+            ),
+            (PublicPage::ValidatorFirstBlock, "https://github.com/iceroot-network/heartwood-core/blob/v0.1.0-testnet.5/docs/operating.md#the-signing-record"),
         ] {
             open_page_with(page, |got| {
                 opened.push(got.to_string());
@@ -6668,7 +6679,7 @@ mod tests {
             .expect("opened");
             assert_eq!(opened.last().map(String::as_str), Some(address));
         }
-        assert_eq!(opened.len(), 2);
+        assert_eq!(opened.len(), 4);
     }
 
     #[test]
@@ -6718,7 +6729,14 @@ mod tests {
 
     #[test]
     fn the_page_can_name_a_page_but_never_an_address() {
-        for name in ["terms", "privacy", "test-root", "downloads"] {
+        for name in [
+            "terms",
+            "privacy",
+            "test-root",
+            "downloads",
+            "validator-setup",
+            "validator-first-block",
+        ] {
             assert!(serde_json::from_value::<PublicPage>(serde_json::json!(name)).is_ok());
         }
         assert_eq!(

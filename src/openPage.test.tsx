@@ -67,6 +67,8 @@ test("the names and addresses of the pages are the same on the native side as he
   // The two addresses the dialogs show are the two the command opens.
   expect(/PublicPage::Terms => Some\("([^"]+)"\)/.exec(rustText)![1]).toBe(PUBLIC_PAGES.terms);
   expect(/PublicPage::Privacy => Some\("([^"]+)"\)/.exec(rustText)![1]).toBe(PUBLIC_PAGES.privacy);
+  expect(/PublicPage::ValidatorSetup =>\s*(?:\{\s*)?Some\("([^"]+)"\)/.exec(rustText)![1]).toBe(PUBLIC_PAGES.validatorSetup);
+  expect(/PublicPage::ValidatorFirstBlock =>\s*(?:\{\s*)?Some\("([^"]+)"\)/.exec(rustText)![1]).toBe(PUBLIC_PAGES.validatorFirstBlock);
   // The test ROOT page is held on both sides until it is decided; set it in both in one change.
   const held = /const TEST_ROOT_ADDRESS: Option<&str> = (None|Some\("([^"]+)"\));/.exec(rustText)!;
   expect(held[2] ?? null).toBe(TEST_ROOT_URL);

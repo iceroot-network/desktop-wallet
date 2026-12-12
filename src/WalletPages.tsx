@@ -224,52 +224,53 @@ const DIRECTION: Record<string, string> = { sent: "Sent", received: "Received", 
  * comes from the node, so its text (memo, addresses) is shown through `safeText`.
  */
 export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
-  const wallet = walletFor(props);
+  const address = walletFor(props)?.ref.address;
+  return <section className="panel"><div className="panel-head"><h2>{props.compact ? "Recent activity" : "Activity"}</h2><WalletSelect {...props} /></div>
+    <ActivityRows key={`${props.net.chain.nethash}:${address ?? ""}`} {...props} address={address} />
+  </section>;
+}
+
+function ActivityRows(props: WalletPageProps & { address: string | undefined; compact?: boolean }) {
+  const { address } = props;
   const [page, setPage] = useState(1);
-  // The page read last, with the account, network and page it was read for: rows of another account are never shown
-  // (nor computed with this one's address) while the read of the selected account is pending.
-  const [loaded, setLoaded] = useState<{ address: string; nethash: string; page: number; records: readonly TxRecord[]; hasNext: boolean; skipped: number } | null>(null);
-  const [failure, setFailure] = useState<{ address: string; message: string } | null>(null);
-  const forThis = loaded !== null && loaded.address === wallet?.ref.address && loaded.nethash === props.net.chain.nethash && loaded.page === page ? loaded : null;
-  const records = forThis?.records ?? null;
-  const hasNext = forThis?.hasNext ?? false;
-  // How many records of the page were left out because their shape is not known.
-  const skipped = forThis?.skipped ?? 0;
-  const error = failure !== null && failure.address === wallet?.ref.address ? failure.message : "";
+  const [loaded, setLoaded] = useState<{ page: number; records: readonly TxRecord[]; hasNext: boolean; skipped: number } | null>(null);
+  const [error, setError] = useState("");
+  const current = loaded?.page === page ? loaded : null;
+  const records = current?.records ?? null;
+  const hasNext = current?.hasNext ?? false;
+  const skipped = current?.skipped ?? 0;
   const [retry, setRetry] = useState(0);
   // Every kind of transaction in words (activityRows.ts); the list reads without it.
   const [words, setWords] = useState<ReadonlyMap<string, ActivityRow>>(() => new Map());
   // The locks others opened for this address that are not claimed yet: the indexer lists no history of them (activityRows.ts).
   const [incoming, setIncoming] = useState<readonly ActivityRow[]>([]);
-  useEffect(() => { setPage(1); }, [wallet?.ref.address]);
   useEffect(() => {
     let cancelled = false;
-    if (wallet && !props.compact && page === 1) void incomingLockRows(props.net, wallet.ref.address).then(rows => { if (!cancelled) setIncoming(rows); }, () => { if (!cancelled) setIncoming([]); });
+    if (address && !props.compact && page === 1) void incomingLockRows(props.net, address).then(rows => { if (!cancelled) setIncoming(rows); }, () => { if (!cancelled) setIncoming([]); });
     else setIncoming([]);
     return () => { cancelled = true; };
-  }, [props.net, wallet?.ref.address, props.data.height, page, retry, props.compact]);
+  }, [props.net, address, props.data.height, page, retry, props.compact]);
   useEffect(() => {
     let cancelled = false;
-    if (wallet) void activityRowsOf(props.net, wallet.ref.address, page).then(rows => { if (!cancelled) setWords(rows); }, () => { if (!cancelled) setWords(new Map()); });
+    if (address) void activityRowsOf(props.net, address, page).then(rows => { if (!cancelled) setWords(rows); }, () => { if (!cancelled) setWords(new Map()); });
     return () => { cancelled = true; };
-  }, [props.net, wallet?.ref.address, props.data.height, page, retry]);
+  }, [props.net, address, props.data.height, page, retry]);
   useEffect(() => {
-    let cancelled = false; setFailure(null);
-    if (wallet) {
-      const address = wallet.ref.address, nethash = props.net.chain.nethash;
+    let cancelled = false; setError("");
+    if (address) {
       void historyOf(props.net, address, page).then(
-        result => { if (!cancelled) { setLoaded({ address, nethash, page, records: result.records, hasNext: result.hasNext, skipped: result.skipped }); } },
-        reason => { if (!cancelled) { setLoaded(null); setFailure({ address, message: errorText(reason, "The history could not be read") }); } });
+        result => { if (!cancelled) { setLoaded({ page, records: result.records, hasNext: result.hasNext, skipped: result.skipped }); } },
+        reason => { if (!cancelled) { setLoaded(null); setError(errorText(reason, "The history could not be read")); } });
     }
     return () => { cancelled = true; };
-  }, [props.net, wallet?.ref.address, props.data.height, page, retry]);
+  }, [props.net, address, props.data.height, page, retry]);
   const shown = props.compact ? records?.slice(0, 5) : records;
-  return <section className="panel"><div className="panel-head"><h2>{props.compact ? "Recent activity" : "Activity"}</h2><WalletSelect {...props} /></div>
+  return <>
     {error && <p role="alert">{error} <button className="text-link" onClick={() => setRetry(retry + 1)}>Retry</button></p>}
-    {!error && !records && wallet && <p role="status">Reading the history…</p>}
+    {!error && !records && address && <p role="status">Reading the history…</p>}
     {records?.length === 0 && skipped === 0 && <p>No transactions {page === 1 ? "yet" : "on this page"}.</p>}
     {shown?.map(record => <details className="tx-detail" key={record.id}>
-      <summary>{recordCredit(record) ? safeText(typeLabel((record as unknown as { typeName: string }).typeName)) : words.get(record.id) && record.details.kind !== "transfer" ? safeText(typeLabel(words.get(record.id)!.type)) : recordKind(record)} · {DIRECTION[record.direction ?? "other"]}{summaryOf(record, wallet?.ref.address, props.net, props.hideBalances === true).map(part => <Fragment key={part.key}> · {part.element}</Fragment>)} · {record.block ? `confirmed in block ${record.block.height}${recordCredit(record) ? "" : ` · ${recordFinality(record) === null ? notFinalText(props.net) : recordFinality(record) ? "Final." : "Not final yet."}`}` : "pending"}</summary>
+      <summary>{recordCredit(record) ? safeText(typeLabel((record as unknown as { typeName: string }).typeName)) : words.get(record.id) && record.details.kind !== "transfer" ? safeText(typeLabel(words.get(record.id)!.type)) : recordKind(record)} · {DIRECTION[record.direction ?? "other"]}{summaryOf(record, address, props.net, props.hideBalances === true).map(part => <Fragment key={part.key}> · {part.element}</Fragment>)} · {record.block ? `confirmed in block ${record.block.height}${recordCredit(record) ? "" : ` · ${recordFinality(record) === null ? notFinalText(props.net) : recordFinality(record) ? "Final." : "Not final yet."}`}` : "pending"}</summary>
       <dl className="tx-facts">
         {recordCredit(record)
           ? <div><dt>Block id</dt><dd><code>{safeText(record.id)}</code></dd></div>
@@ -287,7 +288,7 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
       </dl>
     </details>)}
     {skipped > 0 && <p role="status">{entriesNotShown(skipped)}</p>}
-    {!props.hideBalances && incoming.length > 0 && <>
+    {!props.hideBalances && !props.compact && page === 1 && incoming.length > 0 && <>
       <h3>Locks sent to you, not claimed yet</h3>
       {incoming.map(row => <details className="tx-detail" key={`lock-${row.id}`}>
         <summary>{safeText(row.headline)} · Received · confirmed in block {row.height}</summary>
@@ -300,7 +301,7 @@ export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
       </details>)}
     </>}
     {!props.compact && <div className="flow-actions"><button className="button button-ghost" disabled={page === 1} onClick={() => setPage(page - 1)}>Newer</button><span>Page {page}</span><button className="button button-ghost" disabled={!hasNext} onClick={() => setPage(page + 1)}>Older</button></div>}
-  </section>;
+  </>;
 }
 
 /** A share as a percentage: 500 basis points are "5%". */

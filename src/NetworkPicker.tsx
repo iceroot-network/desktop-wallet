@@ -121,7 +121,7 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, onOffline, pos
     </div>
     {choice === "custom" && <div className="network-picker-fields">
       <label className="field"><span>Node address</span><input value={relayText} onChange={event => edited(setRelayText)(event.target.value)} placeholder="127.0.0.1:27669" autoComplete="off" spellCheck={false} disabled={busy} /><small>The relay API, host:port. https:// is accepted; plain http is the default.</small></label>
-      <label className="field"><span>Indexer address (optional)</span><input value={indexerText} onChange={event => edited(setIndexerText)(event.target.value)} placeholder="Next port after the node" autoComplete="off" spellCheck={false} disabled={busy} /><small>Left empty, the indexer is the node's port plus one.</small></label>
+      <label className="field"><span>Indexer address (optional)</span><input value={indexerText} onChange={event => edited(setIndexerText)(event.target.value)} placeholder="Use the node address to derive it" autoComplete="off" spellCheck={false} disabled={busy} /><small>On HTTPS port 443, the default is <code>/indexer/api</code> on the same host. Otherwise it is <code>/api</code> on the next port, even if the node address ends in <code>/api</code>. Enter an indexer address to override these defaults.</small></label>
     </div>}
     {error && <p className="onboarding-error" role="alert">{error}</p>}
     {seen && <>

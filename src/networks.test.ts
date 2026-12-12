@@ -57,6 +57,15 @@ test("a custom network takes the typed relay and the typed or derived indexer", 
   expect(() => customNetwork("127.0.0.1:65535")).toThrow(/indexer address/);
 });
 
+test.each([
+  ["https://example.invalid", "", "https://example.invalid/indexer/api"],
+  ["https://example.invalid:444", "", "https://example.invalid:445/api"],
+  ["https://example.invalid:444/api", "", "https://example.invalid:445/api"],
+  ["https://example.invalid:444/api", "https://example.invalid:444/indexer/api", "https://example.invalid:444/indexer/api"],
+])("custom relay %s with indexer input %s resolves to %s", (relay, override, expected) => {
+  expect(indexerOf(customNetwork(relay, override))).toBe(expected);
+});
+
 test("mainnet is shown and disabled, testnet is a placeholder until it has endpoints, custom is open", () => {
   const empty = networkChoices({ mainnet: null, testnet: null });
   expect(empty.map(choice => [choice.id, choice.available])).toEqual([["mainnet", false], ["testnet", false], ["custom", true]]);
