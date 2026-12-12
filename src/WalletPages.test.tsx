@@ -200,6 +200,32 @@ test("Receive names the wallet it shows, copies that address, and keeps its pick
   } finally { vi.unstubAllGlobals(); }
 });
 
+test("Receive keeps clipboard feedback with the displayed address and handles a missing clipboard", async () => {
+  const { net } = await recordedNetwork();
+  const [first, second] = recordedAddresses();
+  const data = await loadWalletData(net, [
+    { id: "a", name: "Main", address: first },
+    { id: "b", name: "Savings", address: second }
+  ]);
+  const props = { net, data, onSelectWallet() {} };
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const writeText = vi.fn(() => pending);
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  try {
+    const view = render(<WalletReceive {...props} selectedWalletId="a" />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy address" }));
+    expect(writeText).toHaveBeenCalledWith(first);
+    view.rerender(<WalletReceive {...props} selectedWalletId="b" />);
+    await act(async () => { finish(); await pending; });
+    expect(screen.queryByText("Address copied")).toBeNull();
+    vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
+    fireEvent.click(screen.getByRole("button", { name: "Copy address" }));
+    expect(screen.getByText("Clipboard unavailable")).toBeTruthy();
+    expect(address(second)).toBeTruthy();
+  } finally { vi.unstubAllGlobals(); }
+});
+
 test("Receive writes the address in groups of four, its text stays the bare address, and a QR code carries that address", async () => {
   const { net } = await recordedNetwork();
   const [own] = recordedAddresses();

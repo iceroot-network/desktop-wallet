@@ -6,7 +6,7 @@ import {
   ChevronDown, ChevronRight, ChevronUp, CircleHelp, CodeXml, Copy, Download, FileKey, Flame,
   Gauge, Globe2, IdCard, KeyRound, Layers3, LayoutDashboard, Lock, Megaphone, Menu, Network as NetworkIcon,
   PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Server, Settings2, ShieldCheck, Tag, Trash2,
-  Users, Vote, Wallet2, WalletMinimal, X, Moon, Palette, Sun
+  Users, Vote, Wallet2, WalletMinimal, X, Moon, Palette, Sun, WifiOff
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { nextNavItem, scrollItemIntoNav, useNavMore } from "./navScroll";
@@ -169,24 +169,24 @@ const titles: Record<Page, { title: string; sub: string }> = {
   overview: { title: "Overview", sub: "Portfolio balances and network status." },
   walletDetail: { title: "Wallets", sub: "" },
   wallets: { title: "Wallets", sub: "View your wallets and saved address references." },
-  assets: { title: "Assets", sub: "Every asset. Its whole story." },
-  activity: { title: "Activity", sub: "Your transactions, in order." },
-  send: { title: "Send", sub: "Prepare a transfer and review every detail." },
+  assets: { title: "Assets", sub: "See what you hold and manage the assets you’ve created." },
+  activity: { title: "Activity", sub: "Follow your transfers, votes and other transactions. Open a row to see the details." },
+  send: { title: "Send", sub: "Choose a recipient and check the details before you sign." },
   burn: { title: "Burn", sub: "Permanently remove coins from your wallet." },
-  locks: { title: "Locks", sub: "Hold units for someone until a time, or until a secret is shown." },
-  swap: { title: "Swap", sub: "Trade one asset for another in one step." },
-  keys: { title: "Account keys", sub: "Review the keys that authorize transactions and manage who can sign." },
-  names: { title: "Names", sub: "Register, claim or transfer this wallet’s name." },
-  receive: { title: "Receive", sub: "A place for your next transfer." },
+  locks: { title: "Locks", sub: "Set the conditions for someone to collect a payment." },
+  swap: { title: "Swap", sub: "Make an offer or see what someone wants to trade with you." },
+  keys: { title: "Account keys", sub: "Decide who can move funds from this wallet." },
+  names: { title: "Names", sub: "" },
+  receive: { title: "Receive", sub: "Share this wallet’s address with the person sending you funds." },
   contacts: { title: "Contacts", sub: "Familiar names for the people you transact with." },
   governance: { title: "Validators", sub: "Follow the validators on the network." },
-  vote: { title: "Vote", sub: "Set or withdraw this wallet’s vote for validators." },
+  vote: { title: "Vote", sub: "Choose who to support. Your vote splits as evenly as possible." },
   profile: { title: "Profile", sub: "Your name and appearance on this device." },
   settings: { title: "Settings", sub: "Preferences, privacy, security, local data, and wallets." },
   connection: { title: "Connection", sub: "How this wallet reaches the IceRoot network." },
   notifications: { title: "Notifications", sub: "Alerts for transfers of your wallets and the wallets you track." },
-  validatorProfile: { title: "Validator profile", sub: "Registration and validator status for this wallet." },
-  validatorDashboard: { title: "Validator", sub: "How this wallet's validator is doing: rewards, blocks, rank, voters and sharing." }
+  validatorProfile: { title: "Validator profile", sub: "See where this wallet stands and what it takes to sign blocks." },
+  validatorDashboard: { title: "Validator", sub: "Follow the blocks you sign, the rewards you earn and the people voting for you." }
 };
 
 function uid(): string { return crypto.randomUUID(); }
@@ -1134,6 +1134,7 @@ export default function App() {
     </div>
   </aside>;
 
+  const subpage = inWallet && page !== "walletDetail" && !action && selected;
   const hidePageHeading = action !== null || page === "walletDetail"
     || (page === "send" && flowNet !== null && selected?.kind === "phrase")
     || (page === "burn" && operationProps !== null && selected?.kind === "phrase");
@@ -1151,16 +1152,10 @@ export default function App() {
           {compactWindow && <button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu"
             aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button>}
           <ConnectionRow snapshot={connection} showBlock={devMode} onOpen={() => navigate("connection")} />
-          {inWallet && page !== "walletDetail" && selected && !action
-            ? <button className="wallet-return" aria-label="Back to wallet" title={`Back to ${selected.name}`}
-                onClick={() => navigate("walletDetail")}>
-                <ArrowLeft size={16} /><strong>{selected.name}</strong>
-                {!state.hideBalances && <code>{selected.address.slice(0, 9)}…{selected.address.slice(-6)}</code>}
-              </button>
-            : <div className="breadcrumb">
-                <span>{page === "walletDetail" && !action ? "Wallets" : state.profileName}</span><ChevronRight size={13} />
-                <span>{page === "walletDetail" && !action ? selected?.name : titles[page].title}</span>
-              </div>}
+          <div className="breadcrumb">
+            <span>{inWallet && !action ? "Wallets" : state.profileName}</span><ChevronRight size={13} />
+            <span>{page === "walletDetail" && !action ? selected?.name : titles[page].title}</span>
+          </div>
         </div>
         <div className="topbar-actions">
           <button className="icon-button theme-toggle" title={state.theme === "dark" ? "Use light theme" : "Use dark theme"}
@@ -1182,13 +1177,23 @@ export default function App() {
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
       <main ref={contentArea} className="content" data-page={page}><div key={requestedPage} className="page-frame">
         {updateAvailable && !updateDismissed && <div className="update-banner" role="status"><span><strong>IceRoot Wallet v{updateAvailable} is available.</strong></span><div className="update-banner-actions"><button type="button" className="button button-primary" onClick={() => { setDownloadsFailure(""); void openDownloadsReporting(setDownloadsFailure); }}>Download update ↗</button><button type="button" className="button button-ghost" onClick={() => setUpdateDismissed(true)}>Dismiss</button></div>{downloadsFailure && <p className="update-banner-failure" role="alert">{downloadsFailure}</p>}</div>}
-        {hidePageHeading ? notes : <div className="page-heading">
+        {subpage && <div className="wallet-trail">
+          <button type="button" className="wallet-return" title={`Back to ${subpage.name}`} disabled={persisting || deleting}
+            onClick={() => navigate("walletDetail")}><ArrowLeft size={16} aria-hidden="true" />Back to wallet</button>
+          <span className="wallet-trail-identity">
+            <span className="wallet-trail-icon"><WalletIcon name={subpage.name} value={subpage.icon} /></span>
+            <strong>{subpage.name}</strong>
+            {!state.hideBalances && <code>{subpage.address.slice(0, 9)}…{subpage.address.slice(-6)}</code>}
+          </span>
+          {notes}
+        </div>}
+        {hidePageHeading ? (!subpage && notes) : <div className="page-heading">
           <div>
             <div className="page-title-line">
               <h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1>
-              {notes}
+              {!subpage && notes}
             </div>
-            <p>{page === "burn" ? `Permanently remove ${ticker} from your wallet.` : titles[page].sub}</p>
+            {titles[page].sub && <p>{page === "burn" ? `Burning permanently removes ${ticker} from circulation.` : titles[page].sub}</p>}
           </div>
           {page === "overview" && <HeadingNetworkButton current={activeProfile.network} name={chainName} onChoose={() => setAction({ kind: "network" })} />}
           {page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}
@@ -1242,17 +1247,17 @@ export default function App() {
             ? renderSigningPrompt(`burn ${ticker}`)
             : operationProps
               ? <BurnPage key={selected.id} {...operationProps} onExit={() => navigate("walletDetail")} />
-              : <p>Connect to the confirmed network to burn {ticker}.</p>)}
+              : <WalletOffline>Connect to the confirmed network to burn {ticker}.</WalletOffline>)}
           {(page === "locks" || page === "swap" || page === "keys") && (!selected || selected.kind !== "phrase"
             ? renderSigningPrompt(page === "locks" ? "lock units" : page === "swap" ? "swap assets" : "change how this account is signed")
             : operationProps
               ? <AccountPage key={`${page}-${selected.id}`} page={page} {...operationProps} onExit={() => navigate("walletDetail")} />
-              : <p>Connect to the confirmed network to use this page.</p>)}
+              : <WalletOffline>Connect to the confirmed network to use this page.</WalletOffline>)}
           {page === "names" && (!selected
             ? renderSigningPrompt("manage names")
             : operationProps
-              ? <NamesPage key={selected.id} {...operationProps} signingPrompt={selected.kind !== "phrase" ? renderSigningPrompt("manage names") : undefined} />
-              : <p>Connect to the confirmed network to read the wallet’s name.</p>)}
+              ? <NamesPage key={selected.id} walletIcon={selected.icon} {...operationProps} signingPrompt={selected.kind !== "phrase" ? renderSigningPrompt("manage names") : undefined} />
+              : <WalletOffline>Connect to the confirmed network to read the wallet’s name.</WalletOffline>)}
           {page === "receive" && (!selected
             ? <EmptyWalletCard name={state.profileName} copy={receiveCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
             : walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} onSetup={openSetup} />)}
@@ -1264,8 +1269,8 @@ export default function App() {
             ? renderSigningPrompt("vote")
             : operationProps
               ? <VotePage key={selected.id} {...operationProps} wallet={walletProps} signingPrompt={selected.kind !== "phrase" ? renderSigningPrompt("vote") : undefined} />
-              : <p>Connect to the confirmed network to read the vote.</p>)}
-          {(page === "validatorProfile" || page === "validatorDashboard") && !walletProps && <p>Connect to read validator details.</p>}
+              : <WalletOffline>Connect to the confirmed network to read the vote.</WalletOffline>)}
+          {(page === "validatorProfile" || page === "validatorDashboard") && !walletProps && <WalletOffline>Connect to read validator details.</WalletOffline>}
           {page === "validatorProfile" && walletProps && <ValidatorProfile {...walletProps} selected={selected} onOpenDashboard={() => navigate("validatorDashboard")}
             actions={operationProps ? { operations: operationProps.operations, account: operationProps.operations, canSign: operationProps.canSign, onVote: () => navigate("vote"), onActivity: operationProps.onActivity, onChanged: operationProps.onChanged } : undefined} />}
           {page === "validatorDashboard" && walletProps && <ValidatorDashboard {...walletProps} selected={selected} onProfile={() => navigate("validatorProfile")} />}
@@ -1582,6 +1587,14 @@ function Wallets({ onSaveIcon, detail, isValidator, profileId, networkName, data
       </div>}
     </section>
   </div>;
+}
+
+function WalletOffline({ children }: { children: React.ReactNode }) {
+  return <section className="simple-empty-page">
+    <span className="simple-empty-icon"><WifiOff size={26} aria-hidden="true" /></span>
+    <h2>Waiting for your network</h2>
+    <p>{children}</p>
+  </section>;
 }
 
 function Assets() {

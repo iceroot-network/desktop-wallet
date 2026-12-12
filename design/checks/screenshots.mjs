@@ -32,6 +32,7 @@ const entries = sampleNames.map((name, i) => ({
 }));
 d.validators = { ...d.validators, validators: entries, total_count: entries.length, next_offset: null };
 d.details.vote = entries.slice(0,40).filter((_, i) => i%2 === 0).map(({ name }) => ({ validator: name, basis_points: 500 }));
+d.configuration.seedbed = { assets: true, time_locks: true, htlc: true, swaps: true };
 d.configuration.milestone.vote = { minEntries: 20, maxEntries: 53, maxBasisPointsPerValidator: 500 };
 d.configuration.network = d.list.network_identifiers[0].network = "testnet";
 d.indexerStatus.chain_id = d.status.metadata.chain_id = d.configuration.chain_id = 17668;
@@ -65,6 +66,7 @@ const transactions = [480, -120, 1500, 35, -245, 190, -80, 1430, 520, -150, 710,
 });
 d.history = { ...d.history, transactions, total_count: transactions.length, next_offset: null };
 const methods = {
+  "/account/locks": { locks: [], total_count: 0 },
   "/network/list": d.list, "/network/configuration": d.configuration, "/network/status": d.status,
   "/indexer/status": d.indexerStatus, "/account/balance": d.balance, "/account/details": d.details,
   "/search/transactions": d.history, "/search/blocks": d.blocks, "/validator/list": d.validators,
@@ -125,7 +127,7 @@ try {
       await sidebar("Wallets").click();
       await page.locator("button.wallet-card").first().click();
       const detail = page.locator(".wallet-detail-shell");
-      if (["Account keys","Names","Validator profile"].includes(name)) await click("More wallet actions");
+      if (["Account keys","Names","Locks","Swap","Burn","Validator profile"].includes(name)) await click("More wallet actions");
       if (name === "Vote") await detail.getByRole("button", {name:/^(Change Vote|Start voting)$/}).click();
       else if (name === "Wallet voting") await detail.getByRole("button",{name:"Voting", exact:true}).click();
       else if (name !== "Activity") await detail.getByRole("button",{name, exact:true}).click();
@@ -133,11 +135,19 @@ try {
     await page.mouse.move(0,0);
     await page.waitForTimeout(250);
   }
+  async function previewName() {
+    await click("Register a name");
+    await page.getByLabel("Name", {exact: true}).fill("silverpine");
+    await page.getByRole("group",{name:"Name preview"}).getByText("silverpine").waitFor();
+    if (!interactive) await capture("name-preview");
+    await page.getByRole("main").getByRole("button",{name:"Back to wallet"}).click();
+    await page.locator(".wallet-detail-shell").getByRole("heading", {name:"Main wallet"}).waitFor();
+  }
   const sizes = [[1920,1080],[1440,900],[1280,800]];
   async function capture(name, anchor) {
     await page.mouse.move(0,0);
     await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
-    const compact = ["welcome","wallets","wallet-icon","custom-icons","privacy","contacts","contact-avatar","contact-icon","contact-list"].includes(name);
+    const compact = ["welcome","wallets","wallet-icon","custom-icons","privacy","contacts","contact-avatar","contact-icon","contact-list","names","name-preview","locks","swap","burn","keys","receive","send","validator-profile","assets"].includes(name);
     const variants = compact ? [[391,639], ...sizes] : sizes;
     if (name === "welcome") variants.push([1220,1818],[790,880]);
     for (const [width, height] of variants) {
@@ -286,10 +296,10 @@ try {
   }
   if (await button("Show labels").isVisible()) await click("Show labels");
   if (headful) console.log("Preview window", await page.evaluate(() => [innerWidth, innerHeight]));
-  await navigate(interactive ? "Wallets" : "Overview");
+  await navigate(headful ? "Names" : interactive ? "Wallets" : "Overview");
   await page.getByText(watch ? "Tracking Main wallet." : "Profile ready. Welcome to IceRoot.").waitFor({state:"hidden",timeout:9000});
   if (interactive) {
-    await page.locator(".wallet-greeting").waitFor();
+    await page.locator(headful ? ".name-panel" : ".wallet-greeting").waitFor();
     await page.evaluate(() => {
       // Prevent private material from being entered into the demonstration.
       const guard = () => {
@@ -321,6 +331,8 @@ try {
       await previewWalletIcon();
       await navigate("Contacts");
       await previewContacts();
+      await navigate("Names");
+      await previewName();
       await navigate("Wallet voting");
       await page.locator(".split-chart").waitFor();
       await page.locator(".split-legend li").first().hover();
@@ -333,6 +345,18 @@ try {
       await page.keyboard.press("Escape");
       await page.locator(".wallet-popover").waitFor({state:"hidden"});
       await click("Use light theme");
+      for (const section of ["Send","Receive","Assets","Burn","Locks","Swap","Account keys","Names","Validator profile"]) {
+        await navigate(section);
+        const back = page.getByRole("main").getByRole("button", {name:"Back to wallet"});
+        if (!(await back.isVisible()) || await back.innerText() !== "Back to wallet") throw Error("Missing return button on " + section);
+        if (section === "Assets") {
+          await page.locator(".wt-account-facts summary").click();
+          await page.getByText("Nonce",{exact:true}).waitFor();
+        }
+        await back.click();
+        await page.locator(".wallet-detail-shell").getByRole("heading",{name:"Main wallet"}).waitFor();
+      }
+      console.log("Wallet subpage return paths verified");
       await navigate("Profile");
       await click("Customize");
       await click("Choose background");
@@ -348,10 +372,11 @@ try {
     }
   } else {
     const daybreak = !requested.length || requested.includes("daybreak");
-    for (const title of ["Overview","Vote","Validators","Assets","Activity","Send","Wallets","Receive","Names","Contacts","Notifications","Account keys","Validator profile","Settings","Profile"]) {
-      if (watch && ["Vote","Send","Account keys"].includes(title)) continue;
+    for (const title of ["Overview","Vote","Validators","Assets","Activity","Send","Wallets","Receive","Names","Locks","Swap","Burn","Contacts","Notifications","Account keys","Validator profile","Settings","Profile"]) {
+      if (watch && ["Vote","Send","Account keys","Locks","Swap","Burn"].includes(title)) continue;
       const name = title === "Account keys" ? "keys" : title.toLowerCase().replace(" ","-");
       if (requested.length && !requested.includes(name) && !(name==="vote" && requested.includes("vote-edit"))
+          && !(name==="names" && requested.includes("name-preview"))
           && !(name==="profile" && (requested.includes("appearance") || daybreak))) continue;
       await navigate(title);
       if (watch && title === "Overview") {
@@ -360,6 +385,7 @@ try {
         await page.waitForTimeout(240);
       }
       await capture(name, title === "Activity" ? ".wt-history" : undefined);
+      if (title === "Names" && !watch) await previewName();
       if (title === "Vote" && !watch && (!requested.length || requested.includes("vote-edit") || requested.includes("vote"))) {
         await page.getByRole("checkbox", { name: /^aurora / }).check();
         await page.getByRole("button", { name: "Clear choice" }).waitFor();

@@ -1,0 +1,154 @@
+/* Wallet payment locks and swaps share a pair of choices with a short explanation. */
+.exchange-page {
+  container: exchange / inline-size;
+  grid-template-columns: minmax(0, 1fr);
+}
+.app-shell .exchange-page .panel-head h2, .exchange-empty h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -.018em;
+}
+.exchange-options {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.exchange-choice {
+  --choice: var(--accent);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto 1fr;
+  align-items: start;
+  gap: 5px 15px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-high);
+  padding: 20px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--muted);
+  text-align: start;
+}
+.exchange-choice + .exchange-choice { --choice: var(--green); }
+.exchange-choice:is(:hover, :focus-visible):enabled {
+  background: color-mix(in srgb, var(--choice) 5%, var(--surface-high));
+  border-color: var(--choice);
+}
+.exchange-choice:disabled { cursor: not-allowed; opacity: .55; }
+.exchange-choice strong { font-size: 16px; font-weight: 600; color: var(--text); }
+.exchange-choice .exchange-icon, .exchange-empty > svg {
+  display: grid;
+  place-items: center;
+  height: 44px;
+  width: 44px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--choice, var(--accent)) 10%, transparent);
+  color: var(--choice, var(--accent));
+  flex-shrink: 0;
+}
+.exchange-choice .exchange-icon { grid-row: 1 / 3; }
+.exchange-choice > svg {
+  grid-column: 3;
+  grid-row: 1 / 3;
+  width: 18px;
+  height: 24px;
+  color: var(--choice);
+}
+.exchange-empty {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  padding: 24px 26px;
+}
+.exchange-empty > svg { padding: 10px; }
+.exchange-empty .flow-note { margin: 4px 0 0; }
+.lock-source.flow-actions { justify-content: start; margin: 0; }
+.lock-source .button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.swap-steps {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 22px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: swap-step;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.55;
+}
+.swap-steps li {
+  position: relative;
+  counter-increment: swap-step;
+}
+.swap-steps li::before {
+  content: counter(swap-step);
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-size: 13px;
+  font-weight: 600;
+}
+.swap-steps li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset: 15px -10px auto 42px;
+  border-top: 1px solid var(--line);
+}
+.swap-steps strong {
+  display: block;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  margin: 12px 0 4px;
+}
+@container exchange (max-width: 750px) {
+  .exchange-options, .swap-steps { grid-template-columns: minmax(0, 1fr); }
+  .exchange-choice { padding: 16px; column-gap: 12px; }
+  .exchange-empty { padding: 20px 18px; gap: 12px; }
+  .swap-steps li { padding-left: 44px; }
+  .swap-steps li::before { position: absolute; left: 0; }
+  .swap-steps li:not(:last-child)::after {
+    inset: 38px auto -14px 15px;
+    border: 0;
+    border-left: 1px solid var(--line);
+  }
+  .swap-steps strong { margin-top: 0; }
+}
+
+.swap-form {
+  width: min(100%, 850px);
+  grid-template-columns: minmax(0, 1fr);
+}
+.swap-form > .button { justify-self: start; }
+.swap-terms {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr));
+  gap: 14px;
+}
+.swap-terms > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 16px;
+  border: 1px solid var(--line);
+  background: var(--surface-high);
+  border-radius: 14px;
+  padding: 18px;
+}
+.swap-terms .field:first-child > span { font-size: 15px; }
+.swap-terms .flow-facts { margin: 0; }
+.swap-terms .flow-facts > div { display: grid; gap: 4px; padding: 12px 0 0; border: 0; }
+.swap-terms .flow-facts dd { text-align: start; }

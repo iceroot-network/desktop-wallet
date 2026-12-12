@@ -1,0 +1,76 @@
+.name-panel { container-type: inline-size; overflow: hidden; }
+.name-status, .name-hero, .name-claim { padding: clamp(22px, 4cqi, 50px); }
+.name-status { display: flex; align-items: center; gap: 16px; }
+.name-hero, .name-editor {
+  display: grid; grid-template-columns: 1.1fr minmax(260px, 1fr);
+  gap: clamp(24px, 5cqi, 64px); align-items: center;
+}
+.name-story, .name-fields { min-width: 0; }
+.name-story { display: grid; gap: 14px; justify-items: start; }
+.name-kicker, .name-card-top { display: flex; align-items: center; gap: 9px; font-weight: 600; font-size: 13px; }
+.name-kicker { color: var(--accent); }
+.name-story h2 { margin: 0; letter-spacing: -.035em; font-weight: 600; font-size: clamp(24px, 3cqi, 34px); line-height: 1.14; text-wrap: balance; }
+.name-panel p, .name-fields p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.6; text-wrap: pretty; max-width: 55ch; }
+.name-story .button { margin-top: 10px; }
+.name-card {
+  display: flex; flex-direction: column; justify-content: space-between;
+  position: relative; isolation: isolate; container-type: inline-size;
+  gap: 32px; min-width: 0; min-height: 190px; aspect-ratio: 2 / 1; width: 100%;
+  padding: clamp(20px, 2.4cqi, 32px); border-radius: 18px;
+  color: #fff; background: linear-gradient(160deg, #10284370 0%, #08172608 42%, #040f20c9 97%),
+    var(--scenery, linear-gradient(135deg, #153657, #295f7c)) 70% center / cover;
+  box-shadow: inset 0 0 0 1px #afdef43d, 0 14px 34px #0002;
+}
+.name-card-top { color: #fff; text-shadow: 0 1px 5px #06162c; gap: 12px; }
+.name-card-icon {
+  color: #e1f7ff; display: grid; place-items: center;
+  background: #0a243ee6; border: 1px solid #d7f2ff55; border-radius: 12px;
+  width: 40px; height: 40px; font-size: 15px; text-shadow: none;
+}
+.name-card strong {
+  font-size: clamp(24px, 10cqi, 50px); line-height: 1.12; letter-spacing: -.035em;
+  font-weight: 600; text-shadow: 0 2px 12px #02112f80; overflow-wrap: anywhere;
+}
+.name-card strong.long { font-size: clamp(19px, 6.6cqi, 32px); }
+.name-claim {
+  border-top: 1px solid var(--line); display: flex; align-items: center; gap: 16px;
+  padding-block: clamp(20px, 2.4cqi, 30px); background: var(--surface-low);
+}
+.name-mail { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 12px; background: var(--accent-soft); color: var(--accent); flex-shrink: 0; }
+.name-claim h3 { font-size: 15px; margin: 0 0 4px; font-weight: 600; }
+.name-claim p { font-size: 13px; max-width: none; }
+.name-claim button { margin-inline-start: auto; flex: none; }
+.name-editor { gap: 24px; container-type: inline-size; }
+.name-editor .name-card { min-height: 156px; aspect-ratio: auto; }
+.name-fields p { margin-top: 16px; font-size: 13px; }
+.name-guide { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 12px; margin-top: 7px; }
+.name-guide .flow-error { line-height: inherit; }
+@container (max-width: 640px) {
+  .name-hero { grid-template-columns: 1fr; gap: 22px; }
+  .name-card { min-height: 150px; aspect-ratio: auto; gap: 24px; }
+  .name-claim { flex-wrap: wrap; }
+  .name-claim div { flex: 1 0 190px; }
+  .name-claim button { margin-inline-start: 0; }
+  .name-story .button { margin-top: 2px; }
+}
+@container (max-width: 540px) {
+  .name-editor > * { grid-column: 1 / -1; }
+  .name-editor .name-card { min-height: 128px; }
+}
+@media (max-width: 680px) {
+  .name-editor { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .name-status { flex-wrap: wrap; }
+}
+
+.name-facts, .name-terms { display: grid; gap: 8px; }
+.name-facts p { display: flex; gap: 9px; align-items: flex-start; font-size: 13px; line-height: 1.5; }
+.name-facts svg { color: var(--accent); flex-shrink: 0; margin-top: 2px; }
+.name-facts strong, .name-terms strong { font-weight: 600; color: var(--text); }
+.name-terms { padding: 15px 18px; border-radius: 12px; background: var(--accent-soft); font-size: 13px; gap: 3px; line-height: 1.5; color: var(--muted); }
+.name-claim p + p { margin-top: 2px; }
+.name-panel > .signing-wallet-prompt {
+  padding: clamp(22px, 3cqi, 32px) clamp(22px, 4cqi, 50px);
+  border: 0; border-top: 1px solid var(--line); border-radius: 0; background: var(--surface-low);
+}
+.name-panel .signing-wallet-head h2 { font-weight: 600; font-size: 17px; }
+.name-panel .signing-wallet-head p { max-width: 78ch; }

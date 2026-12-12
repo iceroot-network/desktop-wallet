@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
-import { CircleAlert, Copy, Info, ScanEye, SlidersHorizontal, WalletMinimal } from "lucide-react";
+import { CircleAlert, Coins, Copy, FileKey2, Info, ScanEye, SlidersHorizontal, Tag, WalletMinimal } from "lucide-react";
 import { afterPaint } from "./afterPaint";
 import { Flow } from "./Flow";
 import { subscribeLocks } from "./keys";
 import { useOnLock } from "./onLock";
 import { pqErrorText } from "./pqKeys";
 import { useOperationRead } from "./useOperationRead";
-import { keyFolderText, nextSteps, onWindows, passphraseProblem, registrationBlocker, validatorNameProblem, type ResignKind } from "./validatorOps";
+import { keyFolderText, nextSteps, onWindows, passphraseProblem, REGISTRATION_SURCHARGE, registrationBlocker, rootText, validatorNameProblem, type ResignKind } from "./validatorOps";
 import { ValidatorSession, type ValidatorReview } from "./validatorSession";
 import { stateText } from "./shared/wallet-ops/pqSend";
 import { WatchStopped } from "./WatchStopped";
@@ -69,7 +69,20 @@ export function ValidatorActions(props: ValidatorActionsProps) {
     if (!value.validator) {
       const blocker = registrationBlocker({ canSign: props.canSign, heldName: value.name, everValidator: value.validator, takenNames: props.takenNames, hasVote: value.vote.length > 0, balance: props.balance }, props.operations.ticker);
       return <>
-        <p className="flow-note">A validator signs blocks for the network. Registering makes two new keys on this computer, saves them in two encrypted key files for your node, and costs 250 {props.operations.ticker} plus the network fee.</p>
+        <dl className="validator-setup">
+          <div>
+            <dt><Tag size={17} aria-hidden="true" />Validator name</dt>
+            <dd>{value.name === null ? "Choose a public name when you register." : <>Your validator will use this account’s name, <strong>{safeText(value.name)}</strong>.</>}</dd>
+          </div>
+          <div>
+            <dt><FileKey2 size={17} aria-hidden="true" />Node keys</dt>
+            <dd>This computer creates two keys and saves each in an encrypted file for your node.</dd>
+          </div>
+          <div>
+            <dt><Coins size={17} aria-hidden="true" />Registration cost</dt>
+            <dd><strong>{rootText(REGISTRATION_SURCHARGE)} {props.operations.ticker}</strong> plus the network fee.</dd>
+          </div>
+        </dl>
         {blocker && <p className="flow-note" role="status" data-refusal={blocker.code}>
           {blocker.code === "watch-only" ? <ScanEye size={17} aria-hidden="true" /> : <CircleAlert size={17} aria-hidden="true" />}
           {props.hideBalances && blocker.code === "balance" ? "This account has insufficient funds for registration." : blocker.text}
@@ -92,7 +105,7 @@ export function ValidatorActions(props: ValidatorActionsProps) {
           <button className="button button-secondary" onClick={() => setOwn("share")}>Declare the reward share</button>
         </div>
       </>}
-      <p className="flow-note">Resigning stops this validator from producing blocks. Each action shows what you sign before anything is sent.</p>
+      <p className="flow-note">After resignation, a seated validator keeps producing blocks until another validator takes its seat. You can review each action before signing.</p>
       {status !== "resigned-permanent" && <div className="flow-actions">
         {(status === "active" || status === "standby" || status === undefined) && <>
           <button className="button button-secondary" onClick={() => setAction("temporary")}>{TITLES.temporary}</button>
@@ -104,7 +117,7 @@ export function ValidatorActions(props: ValidatorActionsProps) {
     </>;
   };
   return <section className="panel validator-actions">
-    <div className="panel-head"><h2><SlidersHorizontal size={18} aria-hidden="true" />Validator actions</h2>
+    <div className="panel-head"><h2><SlidersHorizontal size={18} aria-hidden="true" />{value && !value.validator ? "Before you register" : "Validator actions"}</h2>
       <span className="validator-wallet-name"><WalletMinimal size={15} aria-hidden="true" />{props.walletName}</span></div>
     <div className="panel-body operation-panel">{body()}</div>
   </section>;

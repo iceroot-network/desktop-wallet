@@ -4,7 +4,7 @@
 // sides in one step. The plugin builds, previews and signs both; this page checks every preview against the form.
 
 import { useEffect, useRef, useState } from "react";
-import { Copy } from "lucide-react";
+import { ArrowRight, Copy, FilePenLine, FileSearch } from "lucide-react";
 import { subscribeLocks } from "./keys";
 import { assetUnits, exactAmount } from "./shared/wallet-ops/pqOperations";
 import { closeLink, openLink, previewChainProblem, readDraft, releaseDraft } from "./shared/wallet-ops/pqSend";
@@ -15,8 +15,10 @@ import { pqCommand, pqErrorText } from "./pqKeys";
 import { refuseOfferShort } from "./requestGuards";
 import { AssetSelect, Facts, Field, Loading, Memo, Note, RequestFlow, Section, Unavailable, useHeldAssets, useRelease, type DataProps } from "./requestKit";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
+import { operationMessage } from "./walletData";
 import { walletPlatform } from "./walletPlatform";
 import "./wallet-flows.css";
+import "./lock-swap.css";
 
 type View = "home" | "make" | "take";
 
@@ -27,13 +29,40 @@ export function SwapPage(props: DataProps) {
   if (release && !release.swaps) return <Unavailable title="Swap" what="swaps" onExit={props.onExit} />;
   if (view === "make") return <MakeOffer {...data} />;
   if (view === "take") return <TakeOffer {...data} />;
-  return <Section title="Swap">
-    <Note>A swap trades one asset for another between two accounts in one step: both sides move, or nothing does.</Note>
-    <div className="flow-actions">
-      <button className="button button-secondary" onClick={() => setView("make")}>Make an offer</button>
-      <button className="button button-secondary" onClick={() => setView("take")}>Take an offer</button>
-    </div>
-  </Section>;
+  return <div className="operation-asset-panels exchange-page">
+    <Section title="How would you like to swap?">
+      <div className="exchange-options">
+        <button type="button" className="exchange-choice" aria-labelledby="make-choice" aria-describedby="make-help" onClick={() => setView("make")}>
+          <span className="exchange-icon"><FilePenLine aria-hidden="true" /></span>
+          <strong id="make-choice">Make an offer</strong>
+          <span id="make-help">Choose what to give, what you’d like in return and when your offer expires.</span>
+          <ArrowRight aria-hidden="true" />
+        </button>
+        <button type="button" className="exchange-choice" aria-labelledby="take-choice" aria-describedby="take-help" onClick={() => setView("take")}>
+          <span className="exchange-icon"><FileSearch aria-hidden="true" /></span>
+          <strong id="take-choice">Take an offer</strong>
+          <span id="take-help">Already have an offer? Paste the file contents to check the terms before you sign.</span>
+          <ArrowRight aria-hidden="true" />
+        </button>
+      </div>
+    </Section>
+    <Section title="How a swap works">
+      <ol className="swap-steps">
+        <li>
+          <strong>Sign the offer</strong>
+          The maker signs an offer file. No assets move and there’s no fee yet.
+        </li>
+        <li>
+          <strong>Share the file</strong>
+          Anyone with the file can accept until it expires or the maker sends another transaction.
+        </li>
+        <li>
+          <strong>Exchange both assets</strong>
+          The taker reviews, signs and pays the network fee. Both assets move together or neither moves.
+        </li>
+      </ol>
+    </Section>
+  </div>;
 }
 
 const OTHER = "other";
@@ -166,28 +195,36 @@ function MakeOffer(props: DataProps) {
         <button className="button button-secondary" type="button" disabled={busy} onClick={cancel}>{copy.edit}</button>
         <button className="button button-primary" type="button" disabled={busy} onClick={() => void sign(review)}>Sign the offer</button>
       </div>
-      {problem && <p className="flow-error" role="alert">{problem}</p>}
+      {problem && <p className="flow-error" role="alert">{operationMessage(problem, props.privateMode)}</p>}
     </Section>;
   }
 
   return <Section title="Make an offer" onExit={props.onExit}>
-    <form className="flow-form" onSubmit={event => { event.preventDefault(); void prepare(); }}>
-      <Note>Say what you give and what you want. The offer is a file you share with the taker; nothing is sent to the network until somebody takes it.</Note>
+    <form className="flow-form swap-form" onSubmit={event => { event.preventDefault(); void prepare(); }}>
+      <Note>Set the terms, then sign a file to share. Nothing goes to the network until someone accepts your offer.</Note>
       {error && <Loading error={error} />}
-      <AssetSelect assets={assets} value={give.id} onChange={setGiveId} label="You give" />
-      <Facts label="The asset you give" rows={[{ label: "Asset id", value: give.id, mono: true }]} />
-      <Field label={`Amount you give in ${safe(give.symbol)}`} value={giveAmount} onChange={setGiveAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />
-      <label className="field"><span>You want</span>
-        <select value={wantPick} onChange={event => setWantPick(event.target.value)}>
-          <option value={OTHER}>Another asset (enter its id)</option>
-          {assets.filter(item => item.id !== give.id).map(item => <option key={item.id} value={item.id}>{safe(item.symbol)}{item.id === ROOT_ASSET_ID ? "" : ` · ${item.id.slice(0, 8)}…`}</option>)}
-        </select>
-      </label>
-      {wantPick === OTHER && <Field label="Asset id you want" value={wantOther} onChange={setWantOther} mono maxLength={64} />}
-      <Field label="Amount you want" value={wantAmount} onChange={setWantAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />
+      <div className="swap-terms">
+        <div>
+          <AssetSelect assets={assets} value={give.id} onChange={setGiveId} label="You give" />
+          <Field label={`Amount you give in ${safe(give.symbol)}`} value={giveAmount} onChange={setGiveAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />
+          <Facts label="The asset you give" rows={[{ label: "Asset id", value: give.id, mono: true }]} />
+        </div>
+        <div>
+          <label className="field"><span>You want</span>
+            <select value={wantPick} onChange={event => setWantPick(event.target.value)}>
+              <option value={OTHER}>Another asset (enter its id)</option>
+              {assets.filter(item => item.id !== give.id).map(item => <option key={item.id} value={item.id}>{safe(item.symbol)}{item.id === ROOT_ASSET_ID ? "" : ` · ${item.id.slice(0, 8)}…`}</option>)}
+            </select>
+          </label>
+          <Field label="Amount you want" value={wantAmount} onChange={setWantAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />
+          {wantPick === OTHER
+            ? <Field label="Asset id you want" value={wantOther} onChange={setWantOther} mono maxLength={64} />
+            : <Facts label="The asset you want" rows={[{ label: "Asset id", value: wantPick, mono: true }]} />}
+        </div>
+      </div>
       <Field label="Offer stays open until block" value={expiry} onChange={setExpiry} inputMode="numeric" maxLength={10} />
-      <Note>{props.height !== undefined ? `Current block: ${props.height.toLocaleString("en")}. ` : ""}{release ? `A block takes ${release.blockTime} seconds.` : ""} The offer is bound to this account's current transaction number. If this account sends anything else first, the offer stops working.</Note>
-      {problem && <p className="flow-error" role="alert">{problem}</p>}
+      <Note>{props.height !== undefined ? `Current block: ${props.height.toLocaleString("en")}. ` : ""}{release ? `A block takes ${release.blockTime} seconds.` : ""} This offer uses your account’s current transaction number. Sending another transaction from this account cancels it.</Note>
+      {problem && <p className="flow-error" role="alert">{operationMessage(problem, props.privateMode)}</p>}
       <button className="button button-primary" type="submit" disabled={busy || giveAmount.trim() === "" || wantAmount.trim() === "" || expiry.trim() === "" || (wantPick === OTHER && wantOther.trim() === "")}>{busy ? "Working…" : "Review the offer"}</button>
     </form>
   </Section>;
@@ -217,10 +254,10 @@ function TakeOffer(props: DataProps) {
 
   if (taken) return <TakeReview {...props} onExit={() => setTaken(null)} taken={taken} />;
   return <Section title="Take an offer" onExit={props.onExit}>
-    <form className="flow-form" onSubmit={event => { event.preventDefault(); void read(); }}>
-      <Note>Paste the offer file the maker gave you. You see what it says before you sign anything.</Note>
+    <form className="flow-form swap-form" onSubmit={event => { event.preventDefault(); void read(); }}>
+      <Note>Paste the contents of the offer file. You’ll see both sides of the exchange before you sign anything.</Note>
       <label className="field"><span>Offer file</span><textarea className="mono" rows={6} value={text} onChange={event => setText(event.target.value)} autoCapitalize="none" spellCheck={false} /></label>
-      {problem && <p className="flow-error" role="alert">{problem}</p>}
+      {problem && <p className="flow-error" role="alert">{operationMessage(problem, props.privateMode)}</p>}
       <button className="button button-primary" type="submit" disabled={busy || text.trim() === ""}>{busy ? "Reading…" : "Read the offer"}</button>
     </form>
   </Section>;

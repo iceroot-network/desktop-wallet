@@ -166,6 +166,23 @@ async function reachReview(recipient = FIRST, amount = "1") {
   return findReview();
 }
 
+test("Send identifies a single saved contact only for an exact address when balances are visible", () => {
+  const contact = { id: "a", name: "Ari", address: FIRST, note: "" };
+  const props = { profileId: "profile", selected: WALLET, contacts: [contact], privateMode: false, net, setting: SETTING, onChanged, onExit() {} };
+  const view = render(<PqSendFlow {...props} />);
+  fill(FIRST.slice(0, -1), "1");
+  expect(screen.queryByText("Ari")).toBeNull();
+  fill(FIRST, "1");
+  expect(screen.getByText("Ari")).toBeTruthy();
+  expect((screen.getByLabelText("Recipient address") as HTMLInputElement).value).toBe(FIRST);
+  view.rerender(<PqSendFlow {...props} privateMode />);
+  expect(screen.queryByText("Ari")).toBeNull();
+  view.rerender(<PqSendFlow {...props} contacts={[contact, { ...contact, id: "b", name: "Bo" }]} />);
+  expect(screen.queryByText("Ari")).toBeNull();
+  expect(screen.queryByText("Bo")).toBeNull();
+  expect(named("id_draft_transfer")).toHaveLength(0);
+});
+
 test("the review shows the id, the operation, the sender, every recipient and amount, the fee and floor, the nonce, the memo and the network, never a signature", async () => {
   mount();
   expect(document.querySelector('input[type="password"]')).toBeNull();

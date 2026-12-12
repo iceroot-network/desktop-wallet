@@ -1,3 +1,5 @@
+import { Flame } from "lucide-react";
+import "./transfer-pages.css";
 import { walletCopy as copy } from "./shared/wallet-ops/copy";
 import { useBurnForm } from "./shared/wallet-ops/forms";
 import { assetUnits, exactAmount } from "./shared/wallet-ops/pqOperations";
@@ -28,9 +30,23 @@ export function BurnPage(props: OperationScreenProps) {
   const { ticker } = props.operations;
   const problem = burnProblem(form.amount, minimum, ticker);
   return <WalletOperationFlow {...props} title={copy.burnRoot(ticker)} form={form} ready={ready && problem === null && !memoTooLong(form.memo)}>
-    <p className="flow-note">{copy.burnHelp(ticker)}</p>
-    <label className="field"><span>{copy.amountIn(ticker)}</span><input value={form.amount} onChange={event => setAmount(event.target.value)} inputMode="decimal" autoComplete="off" aria-invalid={problem !== null || undefined} aria-describedby="burn-minimum" /></label>
-    <p id="burn-minimum" className={problem ? "flow-error" : "flow-note"} role={problem ? "alert" : undefined}>{problem ?? (minimum === null ? "" : `The network's smallest burn is ${exactAmount(minimum, ROOT_DECIMALS)} ${ticker}.`)}</p>
-    <OperationMemo memo={form.memo} onChange={setMemo} />
+    <div className="burn-details">
+      <div className="burn-warning">
+        <span aria-hidden="true"><Flame size={22} /></span>
+        <div>
+          <h3>You can’t undo a burn</h3>
+          <p>{copy.burnHelp(ticker)}</p>
+        </div>
+      </div>
+      <div className="field">
+        <label htmlFor="burn-amount">{copy.amountIn(ticker)}</label>
+        <div className="amount-input">
+          <input id="burn-amount" value={form.amount} onChange={event => setAmount(event.target.value)} inputMode="decimal" autoComplete="off" placeholder="0.00" aria-invalid={problem !== null || undefined} aria-describedby="burn-minimum" />
+          <span aria-hidden="true">{ticker}</span>
+        </div>
+        <p id="burn-minimum" className={problem ? "flow-error" : "flow-note"} role={problem ? "alert" : undefined}>{problem ?? (minimum === null ? "" : `The network's smallest burn is ${exactAmount(minimum, ROOT_DECIMALS)} ${ticker}.`)}</p>
+      </div>
+      <OperationMemo memo={form.memo} onChange={setMemo} />
+    </div>
   </WalletOperationFlow>;
 }

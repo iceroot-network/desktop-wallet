@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { ChartNoAxesCombined } from "lucide-react";
 import { heartwoodOf } from "./heartwoodNetwork";
 import { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import type { WalletReference } from "./storage";
@@ -46,10 +47,10 @@ function Overview(props: { net: WalletPageProps["net"]; record: ValidatorRecord;
   else if (seatUnavailable) seatWords = rank === null ? "Not ranked yet" : "Seat status unavailable";
   return <div className="validator-section">
     <h3>Overview</h3>
-    <dl className="flow-facts">
+    <dl className="flow-facts validator-overview">
       <div><dt>Name</dt><dd>{safeText(record.name)}</dd></div>
-      <div><dt>Address</dt><dd><code>{privacy ? "••••••••••••" : safeText(record.address)}</code></dd></div>
-      <div><dt>Status</dt><dd>{STATUS_WORDS[record.status]}</dd></div>
+      <div className="validator-address"><dt>Address</dt><dd><code>{privacy ? "••••••••••••" : safeText(record.address)}</code></dd></div>
+      <div><dt>Status</dt><dd data-status={record.status}>{STATUS_WORDS[record.status]}</dd></div>
       <div><dt>Seat</dt><dd>{seatWords}</dd></div>
       <div><dt>Rank</dt><dd>{seat?.seated && seat.seatedRank != null ? `${seat.seatedRank} among the seated validators` : rank !== null ? `${rank} in the vote ranking` : "No rank yet"}</dd></div>
       <div><dt>Vote weight</dt><dd>{ranking ? money(props.net, ranking.voteWeight, privacy) : "None yet"}</dd></div>
@@ -119,7 +120,7 @@ export function ValidatorDashboard(props: WalletPageProps & { selected: WalletRe
   else if (!reads) body = <p className="flow-note">Connect to the confirmed network to read this validator.</p>;
   else body = <Body key={`${net.chain.nethash}:${selected.id}:${own.address}`} {...props} address={own.address} reads={reads} cacheKey={props.cacheKey ?? `${heartwoodOf(net)?.config.genesisHash ?? "network"}:${own.address}`} />;
   return <div><section className="panel validator-panel">
-    <div className="panel-head"><h2>This wallet's validator</h2><WalletSelect {...props} /></div>
+    <div className="panel-head"><h2><ChartNoAxesCombined size={19} aria-hidden="true" />This wallet's validator</h2><WalletSelect {...props} /></div>
     <div className="panel-body">{body}</div>
   </section></div>;
 }

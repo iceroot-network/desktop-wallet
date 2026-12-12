@@ -258,7 +258,10 @@ function OperationReview({ review, balance }: { review: Review; balance: bigint 
       {rows.map(row => <div key={row.label}><dt>{safeText(row.label)}</dt><dd>{row.mono ? <code>{safeText(row.value)}</code> : safeText(row.value)}{row.note && <small>{safeText(row.note)}</small>}</dd></div>)}
       {transaction && <>
         <div><dt>Memo</dt><dd>{safeText(transaction.preview.memo) || "No memo"}</dd></div>
-        <div><dt>Fee</dt><dd>{transaction.shown.fee} {ticker}</dd></div>
+        <div><dt>Fee</dt><dd>{transaction.shown.fee} {ticker}
+          {transaction.preview.kind === "name-register" && <small>Includes the name registration surcharge.</small>}
+          {transaction.preview.kind === "name-claim" && <small>Includes the name claim surcharge.</small>}
+        </dd></div>
         <div><dt>Nonce</dt><dd>{transaction.preview.nonce}</dd></div>
         <div><dt>{isNonRootAsset ? `Total ${ticker} leaving the account` : "Total leaving the account"}</dt><dd>{transaction.shown.total} {ticker}</dd></div>
         {balance !== null && balance >= transaction.details.rootDebit + BigInt(transaction.preview.fee) && <div><dt>{ticker} balance after</dt><dd>{exactAmount(balance - transaction.details.rootDebit - BigInt(transaction.preview.fee), 18)} {ticker}</dd></div>}

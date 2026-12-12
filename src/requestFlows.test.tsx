@@ -4,9 +4,10 @@ import { afterEach, expect, test, vi } from "vitest";
 import { BurnAsset, CreateAsset, ExitAsset, MyAssets } from "./AssetTools";
 import { AccountKeysPage } from "./AccountKeysPage";
 import { LocksPage } from "./LocksPage";
+import { SwapPage } from "./SwapPage";
 import { ShareDeclareFlow, ValidatorUpdateFlow } from "./ValidatorKeyFlows";
 import { FUNDED_ADDRESS } from "./test/heartwoodReplay";
-import { testOperationScreen } from "./test/operationScreen";
+import { pin, testOperationScreen } from "./test/operationScreen";
 import type { AccountOperations } from "./walletOperations";
 import type { DataProps } from "./requestKit";
 
@@ -163,6 +164,58 @@ function lockPage(locks: Record<string, unknown>[], detail: Record<string, unkno
   render(<LocksPage {...made.props} />);
   return made;
 }
+
+test("an empty wallet shows one lock inbox with both ways to start a payment", async () => {
+  lockPage([]);
+  expect(await screen.findByRole("heading", { name: "No open locks yet" })).toBeTruthy();
+  expect(screen.queryByText("Locks you made")).toBeNull();
+  expect(screen.getByRole("button", { name: "Lock until a time", description: /can’t take it back/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Lock with a hash", description: /secret/ }));
+  expect(await screen.findByLabelText("Expiry block")).toBeTruthy();
+});
+
+test("private locks obscure amounts in the inbox and the accessible claim label", async () => {
+  const { props } = account({}, { reader: lockReader([wireLock({})]) });
+  const { rerender } = render(<LocksPage {...props} privateMode />);
+  const checkbox = await screen.findByRole("checkbox");
+  expect(checkbox.getAttribute("aria-label")).not.toContain("5 GOLD");
+  expect(screen.queryByText(/5 GOLD|tice1sender/)).toBeNull();
+  rerender(<LocksPage {...props} privateMode={false} />);
+  expect(screen.getByLabelText(`Claim 5 GOLD from lock ${LOCK.slice(0, 8)}`)).toBe(checkbox);
+});
+
+test("the swap choices open separate offer forms without signing", async () => {
+  const { props, command } = account({}, { reader: lockReader([]) });
+  render(<SwapPage {...props} />);
+  expect(screen.getAllByRole("listitem")).toHaveLength(3);
+  fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
+  expect(await screen.findByLabelText("Amount you want")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Review the offer" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  fireEvent.click(screen.getByRole("button", { name: "Take an offer" }));
+  expect(await screen.findByLabelText("Offer file")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Read the offer" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(command).not.toHaveBeenCalled();
+});
+
+test("a rejected swap offer hides the balance and keeps the proposed amount visible", async () => {
+  const { props, command } = account({}, { reader: lockReader([]) });
+  vi.spyOn(props.operations, "pin").mockReturnValue(pin);
+  const { rerender } = render(<SwapPage {...props} privateMode />);
+  fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
+  await within(screen.getByLabelText("You want")).findByRole("option", { name: /GOLD/ });
+  fireEvent.change(screen.getByLabelText("Amount you give in ROOT"), { target: { value: "10" } });
+  fireEvent.change(screen.getByLabelText("You want"), { target: { value: GOLD.id } });
+  fireEvent.change(screen.getByLabelText("Amount you want"), { target: { value: "3" } });
+  fireEvent.change(screen.getByLabelText("Offer stays open until block"), { target: { value: "50" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("holds •••• ROOT");
+  expect(alert.textContent).toContain("10 ROOT");
+  rerender(<SwapPage {...props} privateMode={false} />);
+  expect(alert.textContent).toContain("holds 5 ROOT");
+  expect(command).not.toHaveBeenCalled();
+});
 
 test("a time lock that is not open yet is refused before it is reviewed, and one that is open is reviewed", async () => {
   lockPage([wireLock({})]);

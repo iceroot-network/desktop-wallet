@@ -19,6 +19,7 @@ test("voting requires the network minimum and reviews the exact shares", async (
   render(<VotePage {...props} canSign />);
   fireEvent.click(await screen.findByRole("button", { name: "Vote for validators" }));
   fireEvent.click(screen.getByRole("checkbox", { name: /^alder/ }));
+  expect(screen.getByRole("progressbar", { name: "Selected validators" }).getAttribute("aria-valuetext")).toBe("1 selected, minimum 2, maximum 3");
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" }).disabled).toBe(true);
   fireEvent.click(screen.getByRole("checkbox", { name: /^balsam/ }));
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));

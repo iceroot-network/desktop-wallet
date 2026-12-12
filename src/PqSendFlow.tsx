@@ -20,7 +20,8 @@ import { clearSendForm, saveSendForm, savedSendForm } from "./sendForm";
 import { watchFinality } from "./shared/wallet-ops/finalityWatch";
 import { WatchStopped } from "./WatchStopped";
 import { holdUnresolved, settleUnresolved, unresolvedSend } from "./shared/wallet-ops/transferSession";
-import { ContactIcon } from "./WalletIcon";
+import { ContactIcon, WalletIcon } from "./WalletIcon";
+import "./transfer-pages.css";
 import type { Contact, WalletReference } from "./storage";
 import type { WalletOperations } from "./walletOperations";
 import { addressProblem, formatAmount, safeText } from "./walletData";
@@ -358,26 +359,55 @@ export function PqSendFlow({ profileId, selected, contacts, privateMode, net, se
 
   const stage = sent ? 2 : review ? 1 : 0;
   const askLegacyPassword = locked && legacyPasswordNeeded;
+  const matchingContacts = stage === 0 && mode === "single" && !privateMode && single.recipient && !showContacts
+    ? contacts.filter(contact => contact.address === single.recipient) : [];
 
   return <Flow title="Send a transfer" steps={[{ id: "details", title: "Details" }, { id: "review", title: "Review" }, { id: "result", title: "Result" }]} current={stage} onExit={busy ? undefined : exit} exitLabel={sent ? "Close" : "Cancel"}>
-    <fieldset disabled={busy} className="flow-form transaction-fields">
+    <fieldset disabled={busy} className={`flow-form transaction-fields${stage === 0 ? " send-details" : ""}`}>
       {stage === 0 && <>
-        <p className="flow-intro">Who would you like to send to?</p>
-        <div className="segmented" role="group" aria-label="Transfer type"><button type="button" aria-pressed={mode === "single"} className={mode === "single" ? "selected" : ""} onClick={() => setMode("single")}>One recipient</button><button type="button" aria-pressed={mode === "multiple"} className={mode === "multiple" ? "selected" : ""} onClick={() => setMode("multiple")}>Multiple recipients</button></div>
-        <div className="field"><span>From</span><div className="display-field"><span className="mini-avatar"><Wallet2 size={16} /></span><strong>{selected.name}</strong><small>{privateMode ? "••••" : balance === undefined ? "Balance unavailable" : `${formatAmount(net, balance)} available`}</small></div>{!privateMode && balance !== undefined && <small>{height === undefined ? "Read from the network." : `Read at block ${height.toLocaleString("en")}.`} The network fee is paid on top of what you send, and a transfer sent since is not in this figure.</small>}</div>
+        <div className="field send-source">
+          <div className="display-field">
+            <span className="wallet-avatar" aria-hidden="true"><WalletIcon name={selected.name} value={selected.icon} /></span>
+            <div><span>From</span><strong>{selected.name}</strong></div>
+            <small>{privateMode ? "••••" : balance === undefined ? "Balance unavailable" : `${formatAmount(net, balance)} available`}</small>
+          </div>
+          {!privateMode && balance !== undefined && <small>{height === undefined ? "Read from the network." : `Read at block ${height.toLocaleString("en")}.`} The network fee is paid on top of what you send. Recent transfers may not appear in this balance yet.</small>}
+        </div>
+        <div className="send-to">
+          <h3>Who are you sending to?</h3>
+          <div className="segmented" role="group" aria-label="Transfer type">
+            <button type="button" aria-pressed={mode === "single"} className={mode === "single" ? "selected" : ""} onClick={() => setMode("single")}>One recipient</button>
+            <button type="button" aria-pressed={mode === "multiple"} className={mode === "multiple" ? "selected" : ""} onClick={() => setMode("multiple")}>Multiple recipients</button>
+          </div>
+        </div>
         {hasCustomAssets && onAssets && <p className="flow-note">This wallet also holds IceRoot native assets. <button type="button" className="text-link" onClick={onAssets}>Send from Assets <ArrowRight size={14} /></button></p>}
         {mode === "single" ? <>
-          <div className="field"><label htmlFor="send-recipient">Recipient address</label><div className="input-with-action"><input id="send-recipient" className="mono-input" value={single.recipient} maxLength={200} onChange={event => setSingle(current => ({ ...current, recipient: event.target.value }))} placeholder="Enter an address or choose a contact" autoComplete="off" spellCheck={false} /><button type="button" onClick={() => setShowContacts(!showContacts)} aria-label="Choose from contacts" aria-expanded={showContacts}><BookOpen size={18} /></button></div>
+          <div className="field">
+            <label htmlFor="send-recipient">Recipient address</label>
+            <div className="input-with-action">
+              <input id="send-recipient" className="mono-input" value={single.recipient} maxLength={200} onChange={event => setSingle(current => ({ ...current, recipient: event.target.value }))} placeholder="Enter an address or choose a contact" autoComplete="off" spellCheck={false} />
+              <button type="button" onClick={() => setShowContacts(!showContacts)} aria-label="Choose from contacts" aria-expanded={showContacts}><BookOpen size={18} /></button>
+            </div>
             {showContacts && <div className="contact-picker">{contacts.length ? contacts.map(contact => <button type="button" key={contact.id} onClick={() => { setSingle(current => ({ ...current, recipient: contact.address })); setShowContacts(false); }}><span className="mini-avatar"><ContactIcon name={contact.name} value={contact.icon} /></span><span>{contact.name}<small>{privateMode ? "••••••••" : contact.address}</small></span></button>) : <p>No contacts saved yet.</p>}</div>}
+            {matchingContacts.length === 1 && <div className="send-contact" role="status">
+              <span className="mini-avatar" aria-hidden="true"><ContactIcon name={matchingContacts[0].name} value={matchingContacts[0].icon} /></span>
+              Saved as <strong>{matchingContacts[0].name}</strong>
+            </div>}
           </div>
           <label className="field"><span>Amount</span><div className="amount-input"><input aria-label={`Amount in ${symbol}`} inputMode="decimal" maxLength={60} value={single.amount} onChange={event => setSingle(current => ({ ...current, amount: event.target.value }))} placeholder="0.00" /><span>{symbol}</span></div></label>
         </> : <div className="flow-recipients">{rows.map((row, index) => <div className="flow-recipient" key={row.id}><div className="flow-recipient-heading"><span>Recipient {index + 1}</span><button type="button" className="icon-button" disabled={rows.length === 1} aria-label={`Remove recipient ${index + 1}`} onClick={() => setRows(current => current.filter(item => item.id !== row.id))}><X size={16} /></button></div><label className="field"><span>Address</span><input className="mono-input" aria-label={`Recipient ${index + 1}`} maxLength={200} value={row.recipient} onChange={event => updateRow(row.id, "recipient", event.target.value)} placeholder="Enter an address" autoComplete="off" spellCheck={false} /></label><label className="field"><span>Amount · {symbol}</span><input inputMode="decimal" aria-label={`Amount in ${symbol} for recipient ${index + 1}`} maxLength={60} value={row.amount} onChange={event => updateRow(row.id, "amount", event.target.value)} placeholder="0.00" /></label></div>)}<button type="button" className="text-link" disabled={rows.length >= TRANSFER_LIMITS.maxRecipients} onClick={() => setRows(current => current.length < TRANSFER_LIMITS.maxRecipients ? [...current, entry()] : current)}><Plus size={15} /> Add recipient</button></div>}
-        <label className="field"><span>Memo <em>optional</em></span><textarea rows={2} value={memo} onChange={event => setMemo(event.target.value)} placeholder="A note for this transfer" /><small>{bytes(memo.trim())} of {TRANSFER_LIMITS.maxMemoBytes} bytes</small></label>
+        <div className="field">
+          <label htmlFor="send-memo">Memo <em>optional</em></label>
+          <textarea id="send-memo" aria-describedby="send-memo-help" rows={2} value={memo} onChange={event => setMemo(event.target.value)} placeholder="A note for this transfer" />
+          <small id="send-memo-help">Memos are public. Keep personal details out. <span>{bytes(memo.trim())} of {TRANSFER_LIMITS.maxMemoBytes} bytes</span></small>
+        </div>
         {memoTooLong && <p className="flow-error" role="alert">A memo holds at most {TRANSFER_LIMITS.maxMemoBytes} bytes. Some characters use more than one byte.</p>}
         {lockedNotice && locked && <p className="flow-note" role="status">Your details are kept. Click Review transaction to continue.</p>}
         {askLegacyPassword && <label className="field"><span>Previous password of {selected.name}</span><input ref={passwordField} type="password" autoComplete="off" /><small>Enter this wallet’s previous password once to update it to your profile password.</small></label>}
-        <p className="flow-note">The review shows the network fee and exactly what you sign. Nothing is sent before you confirm.</p>
-        <button className="button button-primary" onClick={() => void prepare()}>Review transaction</button>
+        <div className="send-review">
+          <p className="flow-note">Check the address, amount and network fee on the next step. Nothing is sent before you confirm.</p>
+          <button className="button button-primary" onClick={() => void prepare()}>Review transaction <ArrowRight size={16} aria-hidden="true" /></button>
+        </div>
       </>}
       {stage === 1 && review && <div className="transfer-review">
         <div className="transfer-total"><span className="flow-symbol"><ArrowUpRight size={24} /></span><span className="eyebrow">TRANSFER AMOUNT</span><strong>{review.shown.sum} {symbol}</strong><span>{review.preview.operation.outputs.length} {review.preview.operation.outputs.length === 1 ? "recipient" : "recipients"} · one transaction</span></div>

@@ -98,7 +98,17 @@ function VoteFlow(props: VotePageProps & {
           {" "}<small>{props.operations.ticker}</small>
         </dd>
       </div>
-      <div><dt>Selected validators</dt><dd><strong>{names.length}</strong> <small>/ {rules.maxEntries}</small></dd></div>
+      <div>
+        <dt>Selected validators</dt>
+        <dd className="vt-selection">
+          <span><strong>{names.length}</strong> <small>/ {rules.maxEntries}</small></span>
+          {rules.maxEntries > 0 && <span className="vt-meter" title={`Minimum ${rules.minEntries} validators`}>
+            <progress aria-label="Selected validators" value={names.length} max={rules.maxEntries}
+              aria-valuetext={`${names.length} selected, minimum ${rules.minEntries}, maximum ${rules.maxEntries}`} />
+            <i style={{ left: (rules.minEntries / rules.maxEntries * 100) + "%" }} />
+          </span>}
+        </dd>
+      </div>
       <div><dt>Weight per validator</dt><dd>{editing ? ready ? shareRange(vote.form.entries) : "—" : shareRange(identity.vote)}</dd></div>
     </dl>
     {!allowed && (identity.validator ? <p>{copy.validatorCannotVote}</p>

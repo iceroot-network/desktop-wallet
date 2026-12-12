@@ -4,6 +4,7 @@
 // to be copied, and is never saved or logged.
 
 import { useEffect, useState } from "react";
+import { ArrowRight, CalendarClock, Inbox, KeyRound } from "lucide-react";
 import { errorText } from "./network";
 import { CLAIM_MAX, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, ROOT_ASSET_ID, shownAsset, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
 import { unlockText } from "./activityDetail";
@@ -13,6 +14,7 @@ import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RequestFlow, S
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
 import { localTimeMs, toLocalInput } from "./localTime";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
+import "./lock-swap.css";
 
 type View =
   | { kind: "home" }
@@ -94,54 +96,73 @@ function LocksHome({ onView, ...props }: DataProps & { onView: (view: View) => v
   const hashLocks = (incoming.data ?? []).filter(lock => lock.kind === "htlc");
   const picked = timeLocks.filter(lock => chosen.includes(lock.id));
   const oneAsset = new Set(picked.map(lock => lock.asset.id)).size === 1;
-  return <div className="operation-asset-panels">
-    <Section title="Locks">
-      <Note>A lock holds units for someone. A time lock opens at a time; a hash lock opens for whoever shows the secret before it expires.</Note>
-      <div className="flow-actions">
-        <button className="button button-secondary" disabled={release !== null && !release.timeLocks} onClick={() => onView({ kind: "time-lock" })}>Lock until a time</button>
-        <button className="button button-secondary" disabled={release !== null && !release.htlc} onClick={() => onView({ kind: "htlc-lock" })}>Lock with a hash</button>
+  const noLocks = [incoming, outgoing].every(list => list.data?.length === 0 && list.next === null && !list.error);
+  const shownAmount = (lock: AccountLock) => props.privateMode ? `•••• ${safe(lock.asset.symbol)}` : lockLine(lock);
+  return <div className="operation-asset-panels exchange-page">
+    <Section title="How should your payment unlock?">
+      <div className="exchange-options">
+        <button type="button" className="exchange-choice" aria-labelledby="time-choice" aria-describedby="time-help" disabled={release !== null && !release.timeLocks} onClick={() => onView({ kind: "time-lock" })}>
+          <span className="exchange-icon"><CalendarClock aria-hidden="true" /></span>
+          <strong id="time-choice">Lock until a time</strong>
+          <span id="time-help">Pick when each recipient can claim their payment. You can’t take it back.</span>
+          <ArrowRight aria-hidden="true" />
+        </button>
+        <button type="button" className="exchange-choice" aria-labelledby="hash-choice" aria-describedby="hash-help" disabled={release !== null && !release.htlc} onClick={() => onView({ kind: "htlc-lock" })}>
+          <span className="exchange-icon"><KeyRound aria-hidden="true" /></span>
+          <strong id="hash-choice">Lock with a hash</strong>
+          <span id="hash-help">The recipient needs a secret to claim before the deadline. After expiry is final, you can take back an unclaimed payment.</span>
+          <ArrowRight aria-hidden="true" />
+        </button>
       </div>
       {release !== null && (!release.timeLocks || !release.htlc) && <Note>{release.timeLocks ? "Hash locks are not on yet" : "Time locks are not on yet"} on this network.</Note>}
     </Section>
-    <Section title="Time locks for you">
-      {!incoming.data && <Loading error={incoming.error} />}
-      {incoming.data && timeLocks.length === 0 && <p>No time lock is waiting for you.</p>}
-      {timeLocks.length > 0 && <ul className="operation-assets">{timeLocks.map(lock => <li key={lock.id}>
-        <div>
-          <strong>{lockLine(lock)}</strong>
-          <code>Asset {lock.asset.id}</code>
-          <code>Lock {lock.id}</code>
-          <small>From {lock.sender} · {lock.claimableNow ? "ready to claim" : "not open yet"}</small>
-        </div>
-        <label className="operation-choice"><input type="checkbox" aria-label={`Claim ${lockLine(lock)} from lock ${lock.id.slice(0, 8)}`} checked={chosen.includes(lock.id)} onChange={event => setChosen(before => event.target.checked ? [...before, lock.id] : before.filter(id => id !== lock.id))} /><span>Claim</span></label>
-      </li>)}</ul>}
-      {timeLocks.length > 0 && <button className="button button-primary" disabled={picked.length === 0 || !oneAsset || picked.length > CLAIM_MAX} onClick={() => onView({ kind: "claim", locks: picked })}>Claim the chosen locks</button>}
-      {picked.length > 0 && !oneAsset && <Note>Claim the locks of one asset at a time.</Note>}
-      {picked.length > CLAIM_MAX && <Note>One claim takes at most {CLAIM_MAX} locks: you chose {picked.length}. Untick some and claim the rest in another step.</Note>}
-    </Section>
-    <Section title="Hash locks for you">
-      {incoming.data && hashLocks.length === 0 && <p>No hash lock is waiting for you.</p>}
-      {hashLocks.length > 0 && <ul className="operation-assets">{hashLocks.map(lock => <li key={lock.id}>
-        <div><strong>{lockLine(lock)}</strong><code>Asset {lock.asset.id}</code><code>Lock {lock.id}</code><small>From {lock.sender}</small></div>
-        <button className="button button-secondary" aria-label={`Claim hash lock ${lock.id.slice(0, 8)}`} onClick={() => onView({ kind: "htlc-claim", lock })}>Claim</button>
-      </li>)}</ul>}
-      <MoreLocks list={incoming} />
-    </Section>
-    <Section title="Locks you made">
-      {!outgoing.data && <Loading error={outgoing.error} />}
-      {outgoing.data && outgoing.data.length === 0 && <p>You have no open lock.</p>}
-      {outgoing.data && outgoing.data.length > 0 && <ul className="operation-assets">{outgoing.data.map(lock => <li key={`${lock.id}-${lock.role}`}>
-        <div>
-          <strong>{lock.kind === "htlc" ? "Hash lock" : "Time lock"} · {lockLine(lock)}</strong>
-          <code>Asset {lock.asset.id}</code>
-          <code>Lock {lock.id}</code>
-          <small>To {lock.recipient}</small>
-          {lock.kind === "time-lock" && <OpenTime {...props} id={lock.id} release={release} />}
-        </div>
-        {lock.kind === "htlc" && <button className="button button-secondary" aria-label={`Take back hash lock ${lock.id.slice(0, 8)}`} onClick={() => onView({ kind: "htlc-refund", lock })}>Take back</button>}
-      </li>)}</ul>}
-      <MoreLocks list={outgoing} />
-    </Section>
+    {noLocks ? <section className="panel exchange-empty">
+      <Inbox size={26} aria-hidden="true" />
+      <div>
+        <h2>No open locks yet</h2>
+        <Note>Payments you lock and payments waiting for you will appear here.</Note>
+      </div>
+    </section> : <>
+      <Section title="Time locks for you">
+        {(!incoming.data || incoming.error) && <Loading error={incoming.error} />}
+        {incoming.data && !incoming.error && timeLocks.length === 0 && <Note>No time locks to claim.</Note>}
+        {timeLocks.length > 0 && <ul className="operation-assets">{timeLocks.map(lock => <li key={lock.id}>
+          <div>
+            <strong>{shownAmount(lock)}</strong>
+            <code>Asset {lock.asset.id}</code>
+            <code>Lock {lock.id}</code>
+            <small>From {props.privateMode ? "••••" : lock.sender} · {lock.claimableNow ? "ready to claim" : "not open yet"}</small>
+          </div>
+          <label className="operation-choice"><input type="checkbox" aria-label={`Claim ${shownAmount(lock)} from lock ${lock.id.slice(0, 8)}`} checked={chosen.includes(lock.id)} onChange={event => setChosen(before => event.target.checked ? [...before, lock.id] : before.filter(id => id !== lock.id))} /><span>Claim</span></label>
+        </li>)}</ul>}
+        {timeLocks.length > 0 && <button className="button button-primary" disabled={picked.length === 0 || !oneAsset || picked.length > CLAIM_MAX} onClick={() => onView({ kind: "claim", locks: picked })}>Claim the chosen locks</button>}
+        {picked.length > 0 && !oneAsset && <Note>Claim the locks of one asset at a time.</Note>}
+        {picked.length > CLAIM_MAX && <Note>One claim takes at most {CLAIM_MAX} locks: you chose {picked.length}. Untick some and claim the rest in another step.</Note>}
+      </Section>
+      <Section title="Hash locks for you">
+        {incoming.data && !incoming.error && hashLocks.length === 0 && <Note>No hash locks to claim.</Note>}
+        {hashLocks.length > 0 && <ul className="operation-assets">{hashLocks.map(lock => <li key={lock.id}>
+          <div><strong>{shownAmount(lock)}</strong><code>Asset {lock.asset.id}</code><code>Lock {lock.id}</code><small>From {props.privateMode ? "••••" : lock.sender}</small></div>
+          <button className="button button-secondary" aria-label={`Claim hash lock ${lock.id.slice(0, 8)}`} onClick={() => onView({ kind: "htlc-claim", lock })}>Claim</button>
+        </li>)}</ul>}
+        <MoreLocks list={incoming} />
+      </Section>
+      <Section title="Locks you made">
+        {(!outgoing.data || outgoing.error) && <Loading error={outgoing.error} />}
+        {outgoing.data && !outgoing.error && outgoing.data.length === 0 && <Note>You have no open locks.</Note>}
+        {outgoing.data && outgoing.data.length > 0 && <ul className="operation-assets">{outgoing.data.map(lock => <li key={`${lock.id}-${lock.role}`}>
+          <div>
+            <strong>{lock.kind === "htlc" ? "Hash lock" : "Time lock"} · {shownAmount(lock)}</strong>
+            <code>Asset {lock.asset.id}</code>
+            <code>Lock {lock.id}</code>
+            <small>To {props.privateMode ? "••••" : lock.recipient}</small>
+            {lock.kind === "time-lock" && <OpenTime {...props} id={lock.id} release={release} />}
+          </div>
+          {lock.kind === "htlc" && <button className="button button-secondary" aria-label={`Take back hash lock ${lock.id.slice(0, 8)}`} onClick={() => onView({ kind: "htlc-refund", lock })}>Take back</button>}
+        </li>)}</ul>}
+        <MoreLocks list={outgoing} />
+      </Section>
+    </>}
   </div>;
 }
 
@@ -167,10 +188,11 @@ function TimeLockFlow(props: DataProps) {
   const change = (index: number, next: Partial<(typeof rows)[number]>) => setRows(before => before.map((row, at) => at === index ? { ...row, ...next } : row));
   return <RequestFlow {...props} title="Lock until a time" form={{ assetId, rows, memo }} ready={!!release && rows.every(row => row.recipient.trim() !== "" && row.amount.trim() !== "" && row.when !== "")}
     make={() => timeLockTransferRequest(props.operations.platform, asset, rows.map(row => ({ recipient: row.recipient, amount: row.amount, unlockSlot: slotOf(row.when) })), memo, release ?? undefined, props.operations.addressCheck)}>
-    <Note>The units leave your balance now and are held by the network. The recipient can claim each entry from the time you choose; you cannot take it back. Choose a time a few minutes ahead: the network accepts only a time after the end of its current round, and the form tells you the earliest time when yours is too soon. The fee is paid in {props.operations.ticker}.</Note>
+    <Note>The network holds each payment until the recipient claims it. Funds leave your balance when you send the transaction. <strong>You can’t take them back.</strong> You pay the fee in {props.operations.ticker}.</Note>
     {(error || releaseError) && <Loading error={error || releaseError} />}
     <AssetSelect assets={assets} value={asset.id} onChange={setAssetId} />
     <Facts label="The asset" rows={[{ label: "Asset id", value: asset.id, mono: true }]} />
+    <Note>Pick a time a few minutes ahead, after the current round ends. If it’s too soon, you’ll see the earliest time you can use.</Note>
     {rows.map((row, index) => {
       const suffix = rows.length > 1 ? ` ${index + 1}` : "";
       let opens = "";
@@ -236,7 +258,7 @@ function HtlcLockFlow(props: DataProps) {
     <Field label={copy.amountIn(safe(asset.symbol))} value={amount} onChange={setAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />
     <Field label="Expiry block" value={expiry} onChange={setExpiry} inputMode="numeric" maxLength={10} />
     <Note>{props.height !== undefined ? `Current block: ${props.height.toLocaleString("en")}. ` : ""}{release?.minLockBlocks != null ? `The expiry must be at least ${release.minLockBlocks} blocks away.` : "Choose a block well in the future."}</Note>
-    <div className="flow-actions" role="group" aria-label="Hash lock source">
+    <div className="flow-actions lock-source" role="group" aria-label="Hash lock source">
       <button type="button" className="button button-secondary" aria-pressed={mode === "new"} onClick={() => { setMode("new"); setHash(""); setSecret(""); }}>New secret</button>
       <button type="button" className="button button-secondary" aria-pressed={mode === "paste"} onClick={() => { setMode("paste"); setHash(""); setSecret(""); setSaved(false); }}>I have a hash</button>
     </div>

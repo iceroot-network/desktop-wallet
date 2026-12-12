@@ -195,3 +195,13 @@ span.vt-production { display: inline-flex; align-items: center; justify-content:
   .vt-actions .button { padding-inline: 9px; }
   .vt-footer nav { gap: 0; flex-wrap: wrap; }
 }
+
+.vt-selection { display: flex; align-items: center; gap: 12px; }
+.vt-meter { position: relative; width: clamp(66px, 9cqi, 118px); display: flex; align-items: center; }
+.vt-meter progress {
+  appearance: none; height: 6px; width: 100%; color: var(--accent); background: var(--border); border: 0; border-radius: 8px; overflow: hidden;
+}
+.vt-meter progress::-webkit-progress-bar { background: var(--border); }
+.vt-meter progress::-webkit-progress-value { background: var(--accent); border-radius: 8px; }
+.vt-meter i { position: absolute; width: 2px; height: 12px; border-radius: 2px; background: var(--text); }
+@container (max-width: 820px) { .vt-meter { display: none; } }

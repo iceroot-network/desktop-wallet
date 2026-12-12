@@ -1,6 +1,25 @@
+.validator-panel { container-type: inline-size; }
+.validator-panel .panel-head h2 { display: flex; align-items: center; gap: 10px; }
+.validator-panel .panel-head h2 svg { color: var(--accent); }
 .validator-panel .panel-body { padding: 0; }
+.validator-panel .panel-body > .flow-note { padding: 0 25px 22px; }
 .validator-body { padding: 8px 25px 25px; }
-.validator-section > h3 { margin: 18px 0 8px; font-size: 16px; font-weight: 500; letter-spacing: -.02em; }
+.validator-section > h3 { margin: 18px 0 8px; font-size: 18px; font-weight: 600; letter-spacing: -.02em; }
+.validator-overview.flow-facts {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 16px 0;
+  border-top: 1px solid var(--line);
+}
+.validator-overview > div { display: grid; gap: 5px; align-content: start; justify-content: stretch; padding: 16px 16px 16px 0; }
+.validator-overview .validator-address { grid-column: span 2; }
+.validator-overview dd { text-align: start; font-size: 15px; font-weight: 600; line-height: 1.45; }
+.validator-overview dd code { color: var(--nav-label); font: 400 13px/1.55 var(--mono); user-select: text; }
+.validator-overview dd[data-status="active"] { color: var(--green); }
+.validator-overview dd[data-status="standby"] { color: var(--accent); }
+@container (max-width: 720px) {
+  .validator-overview.flow-facts { grid-template-columns: minmax(0, 1fr); }
+  .validator-overview .validator-address { grid-column: 1; }
+  .validator-overview > div { grid-template-columns: 32% minmax(0, 1fr); gap: 12px; padding: 12px 0; }
+}
 .validator-section > h4 { margin: 22px 0 8px; font-size: 14px; font-weight: 500; }
 .validator-section > h3:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .validator-banner { padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-low); color: var(--text); }

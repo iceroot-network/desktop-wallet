@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Activity, ArrowDown, ArrowDownLeft, ArrowRight, ArrowRightLeft, ArrowUp, ArrowUpDown, ArrowUpRight, AtSign,
-  BadgeCheck, ChevronLeft, ChevronRight, ChevronsUpDown, CircleMinus, Coins, Flame, HandCoins, KeyRound, Layers,
+  BadgeCheck, Check, ChevronLeft, ChevronRight, ChevronsUpDown, CircleMinus, Coins, Copy, Flame, Globe2, HandCoins, KeyRound, Layers,
   ListFilter, LockKeyhole, LockKeyholeOpen, Search, Server, ShieldCheck, Vote, WalletMinimal } from "lucide-react";
 import { formatCalendarTime, gregorianToIfc, parseTimestamp, type CalendarMode } from "./calendar";
 import type { Network, TxRecord, ValidatorInfo, VoteEntry } from "./chainTypes";
@@ -22,6 +22,7 @@ import { entriesNotShown } from "./shared/wallet-ops/copy";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
 import "./wallet-pages.css";
 import "./wallet-tables.css";
+import "./transfer-pages.css";
 
 /** What every page of a connected profile reads: the network, the wallet data and the selection. */
 /** `heldIds`: the wallets from a recovery phrase. The portfolio total counts only these; Receive also shows tracked addresses with a view-only note. */
@@ -181,16 +182,17 @@ export function ZeroBalanceNote({ net, wallet, hidden: concealed = false, url = 
 
 export function WalletAssets(props: WalletPageProps & { heading?: string }) {
   const wallet = walletFor(props);
+  const tracked = wallet && props.heldIds && !props.heldIds.has(wallet.ref.id);
   return <section className="panel wt-currency">
-    <div className="panel-head"><h2>{props.heading ?? "Assets"}</h2><WalletSelect {...props} /></div>
+    {!props.heading && <div className="panel-head"><h2>Assets</h2><WalletSelect {...props} /></div>}
     <div className="asset-row">
-      <span className="wt-icon"><WalletMinimal /></span>
-      <div><strong>{nativeTicker(props.net)}</strong><small>Network currency</small></div>
+      <span className="wt-icon"><img src="/brand/iceroot-symbol.png" alt="" /></span>
+      <div><h2>{props.heading ?? nativeTicker(props.net)}</h2><small>Network currency for transfers and fees</small></div>
       <div><small>Available balance</small><strong>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</strong></div>
     </div>
     <ZeroBalanceNote net={props.net} wallet={wallet} hidden={props.hideBalances === true} />
+    {tracked && <p className="settings-copy">Native assets are made and managed from a wallet that can sign.</p>}
     <AccountFacts wallet={wallet} hidden={props.hideBalances === true} />
-    <p className="settings-copy">Native assets are made and managed from a wallet that can sign.</p>
   </section>;
 }
 
@@ -198,37 +200,77 @@ export function WalletAssets(props: WalletPageProps & { heading?: string }) {
 function AccountFacts({ wallet, hidden: concealed }: { wallet: WalletView | undefined; hidden: boolean }) {
   const details = wallet ? accountDetails(wallet.info) : null;
   if (!wallet || !details) return null;
-  return <dl className="tx-facts" aria-label="Account details">
-    <div><dt>Known to the chain</dt><dd>{details.exists ? "Yes" : "No, not seen yet"}</dd></div>
-    <div><dt>Nonce</dt><dd>{concealed ? hidden : String(details.nonce)}</dd></div>
-    {details.pendingNonce !== null && <div><dt>Nonce with waiting transactions</dt><dd>{concealed ? hidden : String(details.pendingNonce)}</dd></div>}
-    {details.authentication && <div><dt>Authentication</dt><dd>{safeText(details.authentication.state)}</dd></div>}
-    {details.everValidator !== null && <div><dt>Has been a validator</dt><dd>{details.everValidator ? "Yes" : "No"}</dd></div>}
-    <div><dt>Read at block</dt><dd>{details.height.toLocaleString("en")}</dd></div>
-  </dl>;
+  return <details className="wt-account-facts">
+    <summary>Account details<ChevronRight size={16} aria-hidden="true" /></summary>
+    <dl className="tx-facts" aria-label="Account details">
+      <div><dt>Known to the chain</dt><dd>{details.exists ? "Yes" : "No, not seen yet"}</dd></div>
+      <div><dt>Nonce</dt><dd>{concealed ? hidden : String(details.nonce)}</dd></div>
+      {details.pendingNonce !== null && <div><dt>Nonce with waiting transactions</dt><dd>{concealed ? hidden : String(details.pendingNonce)}</dd></div>}
+      {details.authentication && <div><dt>Authentication</dt><dd>{safeText(details.authentication.state)}</dd></div>}
+      {details.everValidator !== null && <div><dt>Has been a validator</dt><dd>{details.everValidator ? "Yes" : "No"}</dd></div>}
+      <div><dt>Read at block</dt><dd>{details.height.toLocaleString("en")}</dd></div>
+    </dl>
+  </details>;
 }
 
 export function WalletReceive(props: WalletPageProps) {
-  const [message, setMessage] = useState("");
   const wallet = walletFor(props) ?? (props.fixedWallet ? undefined : props.data.wallets[0]);
   const isTracked = wallet !== undefined && props.heldIds !== undefined && !props.heldIds.has(wallet.ref.id);
-  // A note about a copied address never outlives the address it was about.
-  useEffect(() => setMessage(""), [wallet?.ref.id]);
   const networkName = safeText(heartwoodOf(props.net)?.config.name ?? props.net.chain.name ?? "this network");
-  return <section className="panel receive-card"><WalletSelect {...props} selectedWalletId={wallet?.ref.id ?? ""} /><h2>Receive</h2><p>Use this address on {networkName} to receive {nativeTicker(props.net)} and IceRoot native assets.</p>{isTracked && <p className="settings-copy" role="note">View-only tracked address. You do not hold the recovery phrase for this wallet on this device.</p>}{wallet
-    ? <div className="receive-body">
-      <div className="receive-details">
-        <span className="receive-label">Network</span>
-        <span className="wallet-band-status"><span className="tiny-dot" aria-hidden="true" /> {networkName}</span>
-        <span className="receive-label">Wallet</span>
-        <strong className="receive-name">{wallet.ref.name}</strong>
-        <span className="receive-label">Address</span>
-        {props.hideBalances ? <code className="receive-address">{hidden}</code> : <GroupedAddress address={wallet.ref.address} />}
-        <button className="button button-secondary" onClick={() => { void navigator.clipboard.writeText(wallet.ref.address).then(() => setMessage("Address copied"), () => setMessage("Clipboard unavailable")); }}>Copy address</button>
-      </div>
-      {!props.hideBalances && <QrCode text={wallet.ref.address} label={`QR code of the address of ${wallet.ref.name}`} />}
+  if (!wallet) return <section className="panel receive-card"><p>{props.fixedWallet ? "This wallet cannot receive on this network." : "Add a wallet first."}</p></section>;
+
+  return <section className="panel receive-card receive-share">
+    <div className="receive-heading">
+      <h2>Share your address</h2>
+      <WalletSelect {...props} selectedWalletId={wallet.ref.id} />
     </div>
-    : <p>{props.fixedWallet ? "This wallet cannot receive on this network." : "Add a wallet first."}</p>}<p role="status">{message}</p></section>;
+    {isTracked && <p className="receive-tracked" role="note">View-only tracked address. You do not hold the recovery phrase for this wallet on this device.</p>}
+    <div className="receive-body">
+      <div className="receive-qr">
+        {props.hideBalances
+          ? <><LockKeyhole size={28} aria-hidden="true" /><span>Address and QR code hidden</span></>
+          : <QrCode text={wallet.ref.address} label={`QR code of the address of ${wallet.ref.name}`} />}
+      </div>
+      <div className="receive-details">
+        <div className="receive-identity">
+          <div>
+            <span className="wallet-avatar" aria-hidden="true"><WalletIcon name={wallet.ref.name} value={wallet.ref.icon} /></span>
+            <span>Wallet</span>
+            <strong className="receive-name">{wallet.ref.name}</strong>
+          </div>
+          <div>
+            <Globe2 size={21} aria-hidden="true" />
+            <span>Network</span>
+            <strong className="receive-name">{networkName}</strong>
+          </div>
+        </div>
+        <div className="receive-value">
+          <span>Address</span>
+          {props.hideBalances ? <code className="receive-address">{hidden}</code> : <GroupedAddress address={wallet.ref.address} />}
+        </div>
+        <CopyReceiveAddress key={wallet.ref.address} address={wallet.ref.address} />
+      </div>
+    </div>
+    <p className="receive-guidance"><ShieldCheck size={19} aria-hidden="true" />Ask the sender to use {networkName} for {nativeTicker(props.net)} and IceRoot native assets. Never share your recovery phrase.</p>
+  </section>;
+}
+
+/** Keep the result with the address, even if the wallet changes before the clipboard responds. */
+function CopyReceiveAddress({ address }: { address: string }) {
+  const [message, setMessage] = useState("");
+  async function copyAddress() {
+    try {
+      await navigator.clipboard.writeText(address);
+      setMessage("Address copied");
+    } catch {
+      setMessage("Clipboard unavailable");
+    }
+  }
+  const Icon = message === "Address copied" ? Check : Copy;
+  return <div className="receive-copy">
+    <button type="button" className="button button-primary" onClick={copyAddress}><Icon size={17} aria-hidden="true" /> Copy address</button>
+    <span role="status">{message}</span>
+  </div>;
 }
 
 /**
@@ -480,7 +522,10 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
       {error && <p className="wt-message" role="alert">{error} <button className="text-link" onClick={() => setRetry(retry + 1)}>Retry</button></p>}
       {!error && !records && address && <p className="wt-message" role="status">Reading the history…</p>}
       {!address && <p className="wt-message">Select a wallet to read its activity.</p>}
-      {records?.length === 0 && skipped === 0 && <p className="wt-message">No transactions {page === 1 ? "yet" : "on this page"}.</p>}
+      {records?.length === 0 && skipped === 0 && (page === 1 ? <div className="wt-welcome">
+        <span className="wt-icon"><Activity aria-hidden="true" /></span>
+        <div><strong>No transactions yet.</strong><p>When this wallet sends or receives funds, you’ll see the details here.</p></div>
+      </div> : <p className="wt-message">No transactions on this page.</p>)}
       {records && records.length > 0 && !shown.length && <p className="wt-message">No matches on this page. <button className="text-link" onClick={clear}>Clear filters</button></p>}
       {shown.length > 0 && <div className="wt-records">
         <div className="wt-columns">

@@ -50,14 +50,19 @@ export function AssetPage({ account, ...props }: AssetPageProps) {
   return <div className="operation-asset-panels">
     {props.children}
     <section className="panel wt-assets">
-      <div className="panel-head"><h2>Native assets</h2><span>{props.walletName}</span></div>
-      {account && props.canSign && <div className="wt-asset-tools">
-        <button className="button button-secondary" onClick={() => setView({ kind: "create" })}><Plus size={15} />Create an asset</button>
-        <button className="button button-secondary" onClick={() => setView({ kind: "mine" })}>Assets I manage</button>
-      </div>}
+      <div className="panel-head">
+        <h2>Native assets</h2>
+        {account && props.canSign && <div className="wt-asset-tools">
+          <button className="button button-secondary" onClick={() => setView({ kind: "mine" })}>Assets I manage</button>
+          <button className="button button-primary" onClick={() => setView({ kind: "create" })}><Plus size={15} />Create an asset</button>
+        </div>}
+      </div>
       {error ? <div className="wt-message"><p role="alert">{error}</p><button className="button button-secondary" onClick={retry}>Try again</button></div>
         : !value ? <p className="wt-message" role="status">{copy.reading}</p>
-        : !value.length ? <p className="wt-message">{copy.noAssets}</p>
+        : !value.length ? <div className="wt-welcome">
+          <span className="wt-icon"><Coins aria-hidden="true" /></span>
+          <div><strong>{copy.noAssets}</strong><p>Assets sent to this wallet will appear here alongside their balances.</p></div>
+        </div>
         : <AssetBalances items={value} privateMode={props.privateMode} canSign={props.canSign}
             actions={(item, id) => <div className="wt-asset-actions">
               <button className="button button-secondary" aria-describedby={id} onClick={() => setView({ kind: "send", asset: item })}>{copy.sendAsset(item.symbol)}</button>

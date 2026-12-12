@@ -490,7 +490,7 @@ test("the tracked wallet has a read-only validator profile and Back returns to t
   expect(wallet.queryByRole("button", { name: "Validator dashboard" })).toBeNull();
   fireEvent.click(wallet.getByRole("button", { name: "Validator profile" }));
   await screen.findByRole("heading", { name: "Validator profile", level: 1 });
-  expect(screen.getByText("Registration and validator status for this wallet.")).toBeTruthy();
+  expect(screen.getByText("See where this wallet stands and what it takes to sign blocks.")).toBeTruthy();
   expect(screen.getByRole("heading", { name: "This wallet's validator", level: 2 })).toBeTruthy();
   expect(screen.getByText("This wallet's account is not a validator.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Register as a validator" })).toBeNull();

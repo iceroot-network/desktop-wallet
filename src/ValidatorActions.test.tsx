@@ -127,9 +127,20 @@ test("an invalid or taken name and a bad passphrase each keep the review closed"
 
 test("an account that holds a name does not ask for one", async () => {
   screenFor({ identity: { name: "alder" } });
-  fireEvent.click(await registerButton());
+  const button = await registerButton();
+  expect(screen.getByText("Validator name").nextElementSibling?.textContent).toContain("alder");
+  fireEvent.click(button);
   expect(screen.queryByLabelText(/^Validator name/)).toBeNull();
   expect(screen.getByText("alder")).toBeTruthy();
+});
+
+test("the registration overview explains the name, local keys and cost before opening a form", async () => {
+  screenFor();
+  await screen.findByRole("heading", { name: "Before you register" });
+  expect(screen.getByText("Validator name").nextElementSibling?.textContent).toContain("Choose a public name");
+  expect(screen.getByText("Node keys").nextElementSibling?.textContent).toContain("encrypted file");
+  expect(screen.getByText("Registration cost").nextElementSibling?.textContent).toBe("250 ROOT plus the network fee.");
+  expect(screen.queryByLabelText(/^Key file passphrase/)).toBeNull();
 });
 
 // ---- the review ------------------------------------------------------------------------------------------

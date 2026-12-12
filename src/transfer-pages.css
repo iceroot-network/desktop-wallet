@@ -1,0 +1,111 @@
+/* Keep the receiving wallet, network and complete address together at a readable width. */
+.receive-card.receive-share {
+  container-type: inline-size;
+  width: min(100%, 920px);
+  padding: clamp(18px, 2.4vw, 30px);
+  gap: 22px;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: stretch;
+}
+.receive-heading, .receive-copy, .receive-share .receive-body, .send-to, .send-review {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.receive-heading, .send-to, .send-review { justify-content: space-between; }
+.receive-heading h2, .send-to h3 {
+  margin: 0;
+  font-size: 19px;
+  line-height: 1.35;
+  letter-spacing: -.025em;
+  font-weight: 600;
+}
+.receive-share .receive-body { gap: 24px 32px; }
+.receive-qr {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 12px;
+  width: min(100%, 224px);
+  aspect-ratio: 1;
+  color: var(--accent);
+  border-radius: 20px;
+  border: 1px solid var(--accent-border);
+  background: linear-gradient(140deg, var(--accent-soft), var(--surface-low));
+  text-align: center;
+  padding: 12px;
+}
+.receive-qr > span { color: var(--muted); font-size: 14px; line-height: 1.5; max-width: 16ch; }
+.receive-qr .qr-code { display: block; width: 100%; height: auto; border: 0; }
+.receive-share .receive-details { gap: 17px; justify-items: stretch; }
+.receive-identity { display: flex; flex-wrap: wrap; gap: 14px 24px; }
+.receive-identity > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 11px;
+  align-items: center;
+  min-width: 0;
+}
+.receive-identity > div > :first-child { grid-row: span 2; color: var(--accent); }
+.receive-identity > div > span:nth-child(2), .receive-value > span, .receive-copy > span { font-size: 13px; color: var(--muted); }
+.receive-value { display: grid; gap: 6px; min-width: 0; }
+.receive-share .receive-address { margin: 0; gap: 2px 9px; line-height: 1.55; }
+.receive-share .receive-address > span:first-child { color: var(--accent); }
+.receive-card.receive-share > p {
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.receive-guidance { display: flex; align-items: flex-start; gap: 10px; padding-top: 19px; border-top: 1px solid var(--line); }
+.receive-guidance > svg { flex: none; color: var(--accent); margin-top: 1px; }
+.receive-share .receive-tracked { color: var(--text); padding: 12px 15px; background: var(--surface-low); border-radius: 12px; }
+@container (max-width: 580px) {
+  .receive-share .receive-body { flex-direction: column; align-items: stretch; }
+  .receive-qr { align-self: center; }
+  .receive-share .receive-details { flex-basis: auto; }
+}
+
+/* A named source stays next to the amount available, even when sending to a group. */
+.flow-form.send-details, .burn-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+}
+.send-source .display-field {
+  flex-wrap: wrap;
+  background: linear-gradient(110deg, var(--accent-soft), var(--surface-low));
+  padding: 12px 15px;
+}
+.send-source .display-field > div { display: grid; gap: 2px; min-width: 0; }
+.send-source .display-field strong { color: var(--text); font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
+.send-source .display-field > div > span { color: var(--muted); font-size: 12px; }
+.send-source .display-field small { color: var(--text); font-size: 14px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.send-details .field, .burn-details .field { gap: 7px; }
+.send-details .field > label, .send-details .field > span, .burn-details .field > label { font-size: 14px; }
+.send-details .field > small, .burn-details .field > small, .burn-details .field > p, .send-review .flow-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.send-contact { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+.send-contact strong { color: var(--text); overflow-wrap: anywhere; }
+#send-memo-help { display: flex; flex-wrap: wrap; gap: 2px 12px; justify-content: space-between; }
+.send-review { border-top: 1px solid var(--line); padding-top: 18px; }
+.send-review .flow-note { flex: 1 1 285px; max-width: 52ch; }
+.send-review .button { margin-left: auto; }
+.send-to .segmented { max-width: 100%; }
+.send-to .segmented > button { white-space: normal; padding-inline: 11px; }
+.burn-warning {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  border-radius: 13px;
+  padding: 16px;
+  color: var(--text);
+  background: var(--red-soft);
+}
+.burn-warning > span { display: grid; color: var(--red); }
+.burn-warning h3 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.02em; }
+.burn-warning p { margin: 4px 0 0; font-size: 14px; line-height: 1.5; }
+#burn-minimum:empty { display: none; }

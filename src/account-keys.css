@@ -6,8 +6,13 @@
   font-size: 14px; line-height: 1.5;
 }
 .key-workspace .panel-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 0; }
-.key-workspace .panel-head h2 { display: flex; align-items: center; gap: 10px; line-height: 1.3; }
+.key-workspace .panel-head h2 { display: flex; align-items: center; gap: 10px; font-size: 18px; line-height: 1.3; }
 .key-workspace .panel-head svg, .key-methods button > svg:first-child { color: var(--accent); }
+.key-emblem {
+  display: grid; place-items: center; width: 42px; height: 42px; border-radius: 14px;
+  background: linear-gradient(140deg, var(--accent-soft), var(--surface-low));
+  border: 1px solid var(--line);
+}
 .key-wallet {
   display: block; margin-left: auto; color: var(--accent); background: var(--accent-soft);
   border-radius: 7px; font: 600 13px/1.4 var(--ir-font-sans); padding: 4px 9px; overflow-wrap: anywhere;
@@ -16,7 +21,9 @@
 .key-workspace .flow-facts > div { display: grid; grid-template-columns: 98px minmax(0, 1fr); padding: 14px 0; gap: 12px; font-size: 14px; }
 .key-workspace .flow-facts dd { text-align: start; }
 .key-workspace code { font: 12px/1.55 var(--mono); color: var(--nav-label); user-select: text; overflow-wrap: anywhere; }
-.key-workspace p, .key-workspace small { color: var(--muted); font-size: 13px; line-height: 1.55; }
+.key-workspace p, .key-workspace small { color: var(--muted); font-size: 14px; line-height: 1.55; }
+.key-workspace p strong { color: var(--text); font-weight: 600; }
+.key-workspace .key-summary + p { color: var(--nav-label); }
 .key-workspace [role="alert"] { color: var(--red); }
 .key-use { display: grid; gap: 14px; justify-items: start; }
 .key-methods { display: grid; }
@@ -26,11 +33,14 @@
 }
 .key-methods button:hover { background: var(--surface-hover); color: var(--accent); }
 .key-methods button > svg { flex: none; }
+.key-methods button > svg:first-child { width: 36px; height: 36px; padding: 8px; background: var(--accent-soft); border-radius: 11px; }
 .key-methods button > svg:last-child { color: var(--muted); margin-left: auto; }
 .key-methods strong { font: 600 14px/1.4 var(--ir-font-sans); }
-.key-methods small { display: block; margin-top: 3px; }
+.key-methods small { display: block; margin-top: 3px; font-size: 13px; }
 .key-caution { display: flex; align-items: flex-start; gap: 10px; padding: 14px; background: var(--surface-low); border-radius: 10px; }
 .key-caution svg { flex: none; color: var(--amber, #cf9136); margin-top: 1px; }
+.key-caution p { font-size: 13px; }
+.key-caution strong { display: block; margin-bottom: 4px; }
 @media (max-width: 1120px) { .key-workspace { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 600px) {
   .key-workspace .flow-facts > div { grid-template-columns: minmax(0, 1fr); gap: 5px; }

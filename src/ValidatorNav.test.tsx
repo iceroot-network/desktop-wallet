@@ -87,7 +87,9 @@ test("only the registered wallet's actions open its validator dashboard", async 
   expect(detail.getByRole("button", { name: "Validator profile" })).toBeTruthy();
   fireEvent.click(detail.getByRole("button", { name: "Validator dashboard" }));
   expect(await screen.findByRole("heading", { name: "Validator", level: 1 })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Back to wallet" }).textContent).toContain("Validator wallet");
+  const back = within(screen.getByRole("main")).getByRole("button", { name: "Back to wallet" });
+  expect(back.textContent).toContain("Back to wallet");
+  expect(back.parentElement?.textContent).toContain("Validator wallet");
   expect(screen.queryByRole("combobox", { name: "Wallet" })).toBeNull();
   await waitFor(() => expect(document.body.textContent).toContain(listed.name));
   await screen.findByText("Holds a seat");
