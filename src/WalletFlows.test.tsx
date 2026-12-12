@@ -109,7 +109,12 @@ test("Clear all data asks once, names what it removes, and saves exactly the res
   render(<WalletActionFlow action={{ kind: "reset" }} net={null} onSave={onSave} onExit={() => {}} onWallet={noWallet} />);
   expect(screen.getByRole("heading", { name: "Clear local data", level: 1 })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Clear every profile on this device?" })).toBeTruthy();
-  expect(screen.getByText("This removes all profiles, encrypted vaults, wallet references, contacts, preferences and stored keystores, and locks every open key. Only their recovery phrases open those wallets again. Export a copy in Settings first if you need one.")).toBeTruthy();
+  const guidance = screen.getByRole("list", { name: "Before clearing local data" });
+  expect(within(guidance).getAllByRole("listitem").map(item => item.textContent)).toEqual([
+    "Save your recovery phrases. They’re the only way to open these wallets again.",
+    "Export metadata in Settings if you need a copy of your wallet references and contacts. The export leaves out recovery phrases.",
+    "Clearing data locks every open key and removes all profiles, encrypted vaults, wallet references, contacts, preferences and stored keystores from this device.",
+  ]);
   const danger = screen.getByRole("button", { name: "Clear local data" });
   expect(danger.classList.contains("button-danger")).toBe(true);
   fireEvent.click(danger);

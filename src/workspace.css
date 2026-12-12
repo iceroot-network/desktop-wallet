@@ -408,56 +408,77 @@
    focus targets, with the form and its review occupying the same width. */
 .content:has(.wallet-trail) .page-frame:has(> .flow) { max-width: 1000px; }
 .page-frame:has(> .wallet-trail):has(> .flow) > .page-heading { display: none; }
-.page-frame:has(> .wallet-trail) > .flow {
+.page-frame:has(> .track-wallet) { max-width: 950px; margin-inline: auto; }
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) {
   --step-pad: clamp(16px, 2.4vw, 28px);
 }
-.wallet-trail ~ .flow .flow-topline { margin-bottom: 20px; }
-.wallet-trail ~ .flow .flow-topline h1 { margin-top: 0; }
-.wallet-trail ~ .flow .flow-count { display: none; }
-.wallet-trail ~ .flow .flow-exit { background: var(--surface); }
-.wallet-trail ~ .flow .flow-stage { display: block; }
-.wallet-trail ~ .flow .flow-panel:not(.is-current) { display: none; }
-.wallet-trail ~ .flow .flow-panel.is-current {
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-topline { margin-bottom: 20px; }
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-topline h1 { margin-top: 0; }
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-count { display: none; }
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-exit { background: var(--surface); }
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-stage { display: block; }
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-panel:not(.is-current) { display: none; }
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-panel.is-current {
   min-height: 0; border-radius: 0 0 16px 16px; border: 1px solid var(--line);
   background: var(--surface);
 }
-.wallet-trail ~ .flow .flow-panel-heading {
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-panel-heading {
   position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; overflow: hidden; clip-path: inset(50%);
 }
-.wallet-trail ~ .flow .flow-panel-content { padding: var(--step-pad); }
-.wallet-trail ~ .flow .flow-mobile-progress {
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-panel-content { padding: var(--step-pad); }
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress {
   display: block; margin: 0; padding: 16px var(--step-pad); border-radius: 16px 16px 0 0;
   border: 1px solid var(--line); border-bottom: 0; background: var(--surface-high);
 }
-.wallet-trail ~ .flow .flow-mobile-progress ol {
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress ol {
   display: flex; padding: 0; margin: 0; gap: 0; align-items: center; list-style: none;
 }
-.wallet-trail ~ .flow .flow-mobile-progress li {
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress li {
   display: flex; min-width: 0; align-items: center; flex: 1;
 }
-.wallet-trail ~ .flow .flow-mobile-progress li::before { display: none; }
-.wallet-trail ~ .flow .flow-mobile-progress li:last-child { flex: none; }
-.wallet-trail ~ .flow .flow-mobile-progress li:not(:last-child)::after {
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress li::before { display: none; }
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress li:last-child { flex: none; }
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress li:not(:last-child)::after {
   content: ""; height: 1px; margin-inline: clamp(7px, 2cqi, 24px); flex: 1; background: var(--border);
 }
-.wallet-trail ~ .flow .flow-mobile-progress li.is-complete::after { background: var(--accent-border); }
-.wallet-trail ~ .flow .flow-mobile-progress button {
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress li.is-complete::after { background: var(--accent-border); }
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress button {
   display: flex; flex-direction: row; align-items: center; gap: 9px; width: auto;
   min-height: 28px; padding: 0; font-size: 14px; font-weight: 500; color: var(--muted);
   opacity: 1; background: none; border: 0;
 }
-.wallet-trail ~ .flow .flow-mobile-progress button:disabled { cursor: default; }
-.wallet-trail ~ .flow .flow-mobile-progress button:not(:disabled):hover { color: var(--accent); text-decoration: underline; }
-.wallet-trail ~ .flow .flow-step-number {
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress button:disabled { cursor: default; }
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress button:not(:disabled):hover { color: var(--accent); text-decoration: underline; }
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-step-number {
   display: grid; place-items: center; flex: none; border-radius: 50%; width: 27px; height: 27px;
   background: var(--surface); border: 1px solid var(--border); color: var(--muted); font-size: 12px;
 }
-.wallet-trail ~ .flow .flow-mobile-progress .is-current button { color: var(--text); font-weight: 600; }
-.wallet-trail ~ .flow .is-current .flow-step-number { background: var(--accent); color: var(--button-ink); border-color: transparent; }
-.wallet-trail ~ .flow .is-complete .flow-step-number { color: var(--accent); border-color: var(--accent-border); }
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress .is-current button { color: var(--text); font-weight: 600; }
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .is-current .flow-step-number { background: var(--accent); color: var(--button-ink); border-color: transparent; }
+:is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .is-complete .flow-step-number { color: var(--accent); border-color: var(--accent-border); }
 @container (max-width: 480px) {
-  .wallet-trail ~ .flow .flow-mobile-progress button { font-size: 12px; gap: 5px; }
-  .wallet-trail ~ .flow .flow-mobile-progress { padding-block: 10px; }
-  .wallet-trail ~ .flow .flow-step-number { width: 21px; height: 21px; font-size: 11px; }
-  .wallet-trail ~ .flow .flow-panel-content .flow-form { gap: 16px; }
+  :is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress button { font-size: 12px; gap: 5px; }
+  :is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-mobile-progress { padding-block: 10px; }
+  :is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-step-number { width: 21px; height: 21px; font-size: 11px; }
+  :is(.wallet-trail ~ .flow, .track-wallet > .flow, .validator-profile > .flow) .flow-panel-content .flow-form { gap: 16px; }
+}
+
+/* Short lists for decisions that depend on several separate facts. */
+ul.guidance-list {
+  display: grid; gap: 9px; min-width: 0; margin: 0;
+  padding: 0 0 0 18px; list-style: disc outside;
+  color: var(--muted); line-height: 1.55; font-size: 14px; text-wrap: pretty;
+}
+ul.guidance-list li { display: list-item; padding-left: 3px; overflow-wrap: anywhere; }
+ul.guidance-list li::marker { color: var(--accent); }
+ul.guidance-list strong { color: var(--text); font-weight: 600; }
+.flow-intro > .guidance-list, .flow-note > .guidance-list { margin-top: 12px; }
+@container (max-width: 620px) {
+  .track-wallet > .flow .flow-mobile-progress li,
+  .track-wallet > .flow .flow-mobile-progress li:last-child { flex: 1; align-items: start; }
+  .track-wallet > .flow .flow-mobile-progress li:not(:last-child)::after { display: none; }
+  .track-wallet > .flow .flow-mobile-progress button {
+    width: 100%; flex-direction: column; text-align: center; gap: 6px; padding-inline: 4px;
+    text-wrap: balance; line-height: 1.35;
+  }
 }

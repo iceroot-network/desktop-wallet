@@ -1,5 +1,7 @@
-import type { ReactNode } from "react";
-import { ArrowRight, Server } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { ArrowRight, BookOpen, ExternalLink, Server } from "lucide-react";
+import { openPublicPage } from "./openPage";
+import { PUBLIC_PAGES } from "./publicPages";
 import { ownValidator } from "./validator";
 import { STATUS_WORDS, formatAmount, safeText } from "./walletData";
 import { WalletSelect, type WalletPageProps } from "./WalletPages";
@@ -20,11 +22,23 @@ import "./validator-profile.css";
 export type ValidatorOperationProps = Pick<ValidatorActionsProps, "operations" | "canSign" | "onVote" | "onActivity" | "onChanged" | "account">;
 
 function ValidatorIntro() {
+  const [showGuide, setShowGuide] = useState(false);
+  async function openGuide() {
+    setShowGuide(!(await openPublicPage("validator-guide")).opened);
+  }
   return <div className="validator-intro">
     <div>
       <h3>Ready to run a validator?</h3>
-      <p>Validators run nodes that sign blocks for IceRoot when they hold a seat.</p>
-      <p className="flow-note">This wallet's account is not a validator.</p>
+      <p>The wallet registers your validator’s public keys. It won’t start a node or guarantee a seat.</p>
+      <ul className="guidance-list">
+        <li><strong>Try Testnet first.</strong> Follow the guide to set up your relay and let it sync with the network.</li>
+        <li><strong>After registration,</strong> install the node key on your relay and the consensus key on your forger, then start the forger.</li>
+        <li><strong>Stay online.</strong> Monitor your relay and forger. Once votes earn you a seat, you’re responsible for signing blocks.</li>
+      </ul>
+      <button type="button" className="text-link validator-guide" onClick={() => void openGuide()}>
+        <BookOpen size={17} aria-hidden="true" />Read the validator setup guide<ExternalLink size={14} aria-hidden="true" />
+      </button>
+      {showGuide && <p className="flow-note" role="status">Open this guide in your browser <code>{PUBLIC_PAGES.validatorGuide}</code></p>}
     </div>
     <svg className="validator-constellation" viewBox="0 0 232 108" fill="none" stroke="currentColor" aria-hidden="true">
       <circle cx="116" cy="54" r="51" strokeDasharray="2 5" opacity=".5" />
@@ -58,7 +72,9 @@ export function ValidatorProfile(props: WalletPageProps & { selected: WalletRefe
   </dl>;
   const { actions } = props;
   return <div className="validator-profile"><section className="panel validator-profile-summary">
-    <div className="panel-head"><h2><Server aria-hidden="true" size={18} />This wallet's validator</h2><WalletSelect {...props} /></div>
+    <div className="panel-head"><h2><Server aria-hidden="true" size={18} />This wallet's validator</h2>
+      {selected && view && view.info.validatorName === undefined && <span className="validator-unregistered">Not registered</span>}
+      <WalletSelect {...props} /></div>
     <div className="panel-body">{body}</div>
   </section>
   {actions && selected && view && <ValidatorActions key={selected.id} {...actions} walletName={selected.name} address={selected.address}

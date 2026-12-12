@@ -12,7 +12,7 @@ import { PqError, discardPhrase, newPhrase, phraseProblem, pqErrorText } from ".
 import { sealNewWithVault, sealTypedWithVault } from "./profileVault";
 import { placementsComplete, placementsCorrect, verifyChallenge } from "./phraseCheck";
 import type { Placements, VerifyChallenge } from "./phraseCheck";
-import { RecoveryPhraseLink } from "./RecoveryPhraseDialog";
+import { RecoveryPhraseGuidance } from "./RecoveryPhraseDialog";
 import { PhraseCard } from "./PhraseCard";
 import { PhraseGuard } from "./phraseGuard";
 import type { WalletReference } from "./storage";
@@ -267,7 +267,7 @@ export function CreateWalletFlow({
         </>}
         {step === 0 && mode === "create" && <>
           <h2>Save your recovery phrase</h2>
-          <p className="profile-flow-lead">This is your wallet's <RecoveryPhraseLink variant="keystore" />. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it.</p>
+          <RecoveryPhraseGuidance className="profile-flow-lead" />
           <PhraseCard words={words} size={words.length || 24} pending={!error && <p className="profile-flow-note" role="status">Preparing a new recovery phrase…</p>} onReveal={() => setPhraseShown(true)} />
           {error && <p className="onboarding-error create-wallet-error" role="alert">{error}</p>}
           <div className="profile-flow-actions"><button className="button button-ghost" onClick={onExit}><ArrowLeft size={16} /> Back</button>{error && !phraseReady && <button type="button" className="button button-secondary" onClick={() => setPhraseAttempt(count => count + 1)}>Try again</button>}<button className="button button-primary" disabled={!phraseReady || !phraseShown} onClick={() => void toVerify()}>I’ve written it down <ArrowRight size={16} /></button></div>

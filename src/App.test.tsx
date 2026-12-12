@@ -492,7 +492,7 @@ test("the tracked wallet has a read-only validator profile and Back returns to t
   await screen.findByRole("heading", { name: "Validator profile", level: 1 });
   expect(screen.getByText("See where this wallet stands and what it takes to sign blocks.")).toBeTruthy();
   expect(screen.getByRole("heading", { name: "This wallet's validator", level: 2 })).toBeTruthy();
-  expect(screen.getByText("This wallet's account is not a validator.")).toBeTruthy();
+  expect(screen.getByText("Not registered")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Register as a validator" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Back to wallet" }));
   expect((await screen.findByRole("heading", { name: "Watched", level: 2 })).closest(".wallet-detail-shell")).toBeTruthy();
@@ -828,7 +828,7 @@ test("Profile shows the selected wallet's validator, and nothing while a failed 
   await fail();
   expect(document.querySelector("dl.flow-facts")).toBeNull();
   expect(screen.queryByRole("combobox")).toBeNull();
-  expect(screen.queryByText("This wallet's account is not a validator.")).toBeNull();
+  expect(screen.queryByText("Not registered")).toBeNull();
   expect(screen.queryByRole("heading", { name: "This wallet's validator", level: 2 })).toBeNull();
   node.state = "up";
   report(blockEvent());
@@ -850,7 +850,7 @@ test("registering a validator from the app shows the node's commands with the ch
   });
   const operations = {
     ticker: "ROOT", isUnlocked: () => true, unlock: vi.fn(), requireIdentity: vi.fn(), burnMinimum: () => null, assetBalances: vi.fn(), votingOptions: vi.fn(), session: vi.fn(),
-    identity: async () => ({ name: null, vote: [], validator: false, nonce: 0n }), balance: async () => 1_000n * 10n ** 18n, validatorSession: session,
+    identity: async () => ({ name: null, vote: [], validator: false, nonce: 0n }), balance: async () => 1_000n * 10n ** 18n, validatorSession: session, pin: () => validatorPin,
   };
   operationsOf.fake = () => operations;
   loadHeldProfile();
@@ -862,7 +862,11 @@ test("registering a validator from the app shows the node's commands with the ch
   expect(screen.getAllByRole("button", { name: /^(Devnet|Testnet|Custom network), choose network$/ }).length).toBeGreaterThan(0);
   const detail = await openWalletActions("Main");
   fireEvent.click(detail.getByRole("button", { name: "Validator profile" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Register as a validator" }));
+  const register = await screen.findByRole<HTMLButtonElement>("button", { name: "Register as a validator" });
+  expect(register.disabled).toBe(true);
+  fireEvent.change(screen.getByRole("combobox", { name: /Which network/ }), { target: { value: "Devnet" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /set up my relay/ }));
+  fireEvent.click(register);
   fireEvent.change(screen.getByLabelText(/^Validator name/), { target: { value: "alder" } });
   fireEvent.change(screen.getByLabelText(/^Key file passphrase/), { target: { value: "correct horse battery" } });
   fireEvent.change(screen.getByLabelText(/^Repeat the passphrase/), { target: { value: "correct horse battery" } });

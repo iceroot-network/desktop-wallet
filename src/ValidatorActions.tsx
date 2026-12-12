@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
-import { CircleAlert, Coins, Copy, FileKey2, Info, ScanEye, SlidersHorizontal, Tag, WalletMinimal } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { CircleAlert, Coins, Copy, FileKey2, Globe2, Info, ScanEye, SlidersHorizontal, Tag, WalletMinimal } from "lucide-react";
 import { afterPaint } from "./afterPaint";
 import { Flow } from "./Flow";
-import { subscribeLocks } from "./keys";
+import { lockCount, subscribeLocks } from "./keys";
+import { PRESETS } from "./shared/wallet-ops/networks";
 import { useOnLock } from "./onLock";
 import { pqErrorText } from "./pqKeys";
 import { useOperationRead } from "./useOperationRead";
@@ -53,6 +54,12 @@ const LOCKED_NOTICE = "The wallet is locked. Review again to continue.";
 
 /** The validator page's actions for the selected wallet: register, resign, revoke. Nothing is signed from this panel itself. */
 export function ValidatorActions(props: ValidatorActionsProps) {
+  const pin = props.operations.pin();
+  // A network switch must discard both the acknowledgement and any open form.
+  return <WalletValidatorActions key={JSON.stringify([props.address, pin?.chainId, pin?.genesisHash])} {...props} />;
+}
+
+function WalletValidatorActions(props: ValidatorActionsProps) {
   const [action, setAction] = useState<Action | null>(null);
   const [own, setOwn] = useState<"update" | "share" | null>(null);
   const { value, error, retry } = useOperationRead(props.operations.identity, "Could not read the wallet's validator state.", props.height);
@@ -87,10 +94,9 @@ export function ValidatorActions(props: ValidatorActionsProps) {
           {blocker.code === "watch-only" ? <ScanEye size={17} aria-hidden="true" /> : <CircleAlert size={17} aria-hidden="true" />}
           {props.hideBalances && blocker.code === "balance" ? "This account has insufficient funds for registration." : blocker.text}
         </p>}
-        <div className="flow-actions">
-          {blocker?.code === "active-vote" && <button className="button button-secondary" onClick={props.onVote}>Withdraw the vote first</button>}
-          <button className={blocker ? "button button-secondary" : "button button-primary"} disabled={blocker !== null} onClick={() => setAction("register")}>{TITLES.register}</button>
-        </div>
+        <NodeConfirmation key={blocker?.code ?? "ready"} chainId={props.operations.pin()?.chainId}
+          blocked={!!blocker} watchOnly={!props.canSign} onRegister={() => setAction("register")}
+          onWithdraw={blocker?.code === "active-vote" ? props.onVote : undefined} />
       </>;
     }
     if (!props.canSign) return <p className="flow-note" role="status" data-refusal="watch-only"><ScanEye size={17} aria-hidden="true" />This wallet is tracked only: its key is not on this computer, so it cannot sign.</p>;
@@ -121,6 +127,56 @@ export function ValidatorActions(props: ValidatorActionsProps) {
       <span className="validator-wallet-name"><WalletMinimal size={15} aria-hidden="true" />{props.walletName}</span></div>
     <div className="panel-body operation-panel">{body()}</div>
   </section>;
+}
+
+/** The wallet knows its own pinned chain, but only the operator can check a separate relay.
+ * Selecting a node network here never switches the wallet's network. */
+function NodeConfirmation({ chainId, blocked, watchOnly, onRegister, onWithdraw }: {
+  chainId?: string; blocked: boolean; watchOnly: boolean; onRegister: () => void; onWithdraw?: () => void;
+}) {
+  const network = chainId === PRESETS.testnet.chainId ? "Testnet" : chainId === PRESETS.devnet.chainId ? "Devnet"
+    : chainId === PRESETS.mainnet.chainId ? "Mainnet" : chainId ? "Custom network" : null;
+  const [choice, setChoice] = useState("");
+  const [confirmation, setConfirmation] = useState<number | null>(null);
+  const locks = useSyncExternalStore(subscribeLocks, lockCount);
+  const description = useId();
+  const matches = network !== null && choice === network;
+  const mismatch = choice !== "" && !matches;
+  const ready = !blocked && !watchOnly && matches && confirmation === locks;
+  return <>
+    {!watchOnly && (network ? <div className="validator-confirm">
+      <div className="validator-network">
+        <label>Which network is your node on?
+          <select value={choice} aria-invalid={mismatch} aria-describedby={description}
+            onChange={event => { setChoice(event.target.value); setConfirmation(null); }}>
+            <option value="">Select node network</option>
+            <option>Testnet</option><option>Mainnet</option><option>Devnet</option>
+            {network === "Custom network" && <option value={network}>Custom network · Chain {chainId}</option>}
+          </select>
+        </label>
+        <div className="validator-connected" id={description}>
+          <Globe2 aria-hidden="true" size={16} />Wallet network <strong>{network} · Chain {chainId}</strong>
+        </div>
+      </div>
+      {mismatch ? <p role="alert" className="validator-mismatch">
+        Your node and wallet are on different networks. Connect both to the same network before registering.
+      </p> : <label className="validator-attestation">
+        <input type="checkbox" checked={matches && confirmation === locks} disabled={!matches}
+          onChange={event => setConfirmation(event.target.checked ? locks : null)} />
+        <span>I’ve set up my relay and it’s fully synced on <strong>{network}{network === "Custom network" && ` · Chain ${chainId}`}</strong>. I understand I still need to set up my forger.</span>
+      </label>}
+    </div> : <p className="flow-note" role="status">Confirm your wallet’s network before registering.</p>)}
+    <div className="flow-actions">
+      {onWithdraw && <button type="button" className="button button-secondary" onClick={onWithdraw}>Withdraw the vote first</button>}
+      <button type="button" className={ready ? "button button-primary" : "button button-secondary"} disabled={!ready}
+        onClick={event => {
+          if (!ready || confirmation !== lockCount()) return;
+          const content = event.currentTarget.closest("main");
+          if (content) content.scrollTop = 0;
+          onRegister();
+        }}>{TITLES.register}</button>
+    </div>
+  </>;
 }
 
 function ValidatorFlow(props: ValidatorActionsProps & { action: Action; heldName: string | null; onExit: () => void }) {
@@ -238,7 +294,11 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
       <fieldset className="flow-form transaction-fields" disabled={busy}>
         <p className="flow-intro">From {walletName}</p>
         {registering ? <>
-          <p className="flow-note">The wallet makes a consensus key and a node key from this computer's random source, and saves each in its own encrypted key file in <code>{keyFolderText(windows)}</code>. The files open only with the passphrase below. Keep them and the passphrase private: anyone who has both can act as your validator. Copy the consensus file to your forger host and the node file to your relay host{windows ? ", which run on Linux" : ""}.</p>
+          <ul className="guidance-list">
+            <li><strong>Two encrypted files.</strong> The wallet generates both keys on this computer and saves them in <code>{keyFolderText(windows)}</code>.</li>
+            <li><strong>Protect your passphrase.</strong> You need it to open the files. Anyone with both the files and passphrase can act as your validator.</li>
+            <li><strong>After registration,</strong> copy the consensus file to your forger host and the node file to your relay host{windows ? ", both running Linux" : ""}.</li>
+          </ul>
           {heldName === null
             ? <label className="field"><span>Validator name</span><input value={name} onChange={event => setName(event.target.value)} maxLength={20} autoComplete="off" spellCheck={false} aria-invalid={nameBad !== null || undefined} /><small>Use 1 to 20 lowercase letters. The name is registered to this account.</small></label>
             : <p className="flow-note">This account already holds the name <strong>{safeText(heldName)}</strong>, which the validator will use.</p>}

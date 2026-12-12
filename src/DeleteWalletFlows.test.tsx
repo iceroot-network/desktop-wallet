@@ -223,8 +223,7 @@ test("a confirmation that deletes the wallet moves focus to the result step's he
 const FIRST: WalletReference = { id: "first", name: "First", kind: "phrase", address: "dAddressOfFirstInFull000000000000000001", index: 0, createdAt: "2026-01-01" };
 const SECOND: WalletReference = { id: "second", name: "Second", kind: "phrase", address: "dAddressOfSecondInFull00000000000000002", index: 0, createdAt: "2026-01-01" };
 const THIRD: WalletReference = { id: "third", name: "Third", kind: "watch", address: "dAddressOfThirdInFull000000000000000003", createdAt: "2026-01-01" };
-const INTRO = "Test profile keeps its name, contacts and profile settings. Its wallets, with their notification settings, and every keystore stored for this profile on this device, are deleted.";
-const ALL_ALERT_NOTE = "Their alerts stop, and each wallet's notification settings are deleted with it.";
+const ALL_ALERT_NOTE = "Alerts stop.";
 
 type AllProps = Parameters<typeof DeleteAllWalletsFlow>[0];
 /** Renders Delete all wallets for `wallets` of Test profile, deleting through `onDelete`, with `props` over the defaults. */
@@ -245,11 +244,15 @@ test("Delete all wallets lists every wallet on a row of its own, with the counts
   const onDelete = vi.fn<DeleteWallets>();
   renderAll([FIRST, SECOND, THIRD], onDelete);
   expect(screen.getByRole("heading", { name: "Delete all wallets", level: 1 })).toBeTruthy();
-  expect(screen.getByText(INTRO)).toBeTruthy();
+  const guidance = screen.getByRole("list", { name: "What happens when you delete all wallets" });
+  expect(within(guidance).getAllByRole("listitem").map(item => item.textContent)).toEqual([
+    "This deletes all wallets and stored keystores for Test profile on this device. Each wallet’s notification settings will be removed.",
+    "Test profile keeps its name, contacts and profile settings. Nothing on the network changes.",
+    "Save each recovery phrase. You’ll need it to import that wallet again.",
+    "Export all metadata first if you need a copy of the names and addresses. You can add tracked addresses again.",
+  ]);
   expect(screen.getByText("3 wallets in total (2 with a recovery phrase, 1 tracked)")).toBeTruthy();
   expect(rows()).toEqual([["First", `Wallet${FIRST.address}`], ["Second", `Wallet${SECOND.address}`], ["Third", `Tracked${THIRD.address}`]]);
-  expect(screen.getByText("Nothing on the network changes. To use a wallet from a recovery phrase again, import its phrase; tracked addresses can be added again.")).toBeTruthy();
-  expect(screen.getByText("Export all metadata first if you need a copy of the names and addresses.")).toBeTruthy();
   expect(screen.queryByText(ALL_ALERT_NOTE)).toBeNull();
   expect(onDelete).not.toHaveBeenCalled();
 });
@@ -267,7 +270,7 @@ test("the counts use the singular for one and leave out a kind with none", () =>
 
 test("the review says the wallets' alerts stop when a wallet it deletes has an alert rule", () => {
   renderAll([FIRST, { ...THIRD, alerts: { direction: "incoming", minUnits: "1" } }]);
-  expect(screen.getByText(ALL_ALERT_NOTE)).toBeTruthy();
+  expect(screen.getByText(ALL_ALERT_NOTE).closest("li")?.textContent).toBe("Alerts stop. Each wallet’s notification settings are deleted with it.");
 });
 
 test("two wallets with the same name show as two rows, each with its address, hidden in privacy mode", () => {

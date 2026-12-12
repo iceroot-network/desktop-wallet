@@ -126,7 +126,18 @@ export function WalletActionFlow({ action, onSave, onExit, onWallet, net, theme,
       <button onClick={() => begin("create")}><span className="option-icon"><WalletMinimal size={21} /></span><strong>Create a wallet</strong><small>Write down a new recovery phrase</small><ArrowRight size={17} /></button>
       <button disabled={!net} onClick={() => begin("watch")}><span className="option-icon"><ScanEye size={21} /></span><strong>Track an address</strong><small>Read an address without its key</small><ArrowRight size={17} /></button>
       <button onClick={() => begin("import")}><span className="option-icon"><KeyRound size={21} /></span><strong>Import a wallet</strong><small>Use your recovery phrase</small><ArrowRight size={17} /></button>
-    </div> : destructive ? <form className="flow-form" onSubmit={save}><span className="flow-symbol danger-text"><Trash2 size={24} /></span><h3 className="flow-question">{action.kind === "reset" ? "Clear every profile on this device?" : `Remove ${selectedName}?`}</h3><p className="flow-intro">{action.kind === "reset" ? "This removes all profiles, encrypted vaults, wallet references, contacts, preferences and stored keystores, and locks every open key. Only their recovery phrases open those wallets again. Export a copy in Settings first if you need one." : removalNote}</p>{action.kind === "reset" && requireResetPassword && <label className="field"><span>Profile password</span><input ref={passwordField} type="password" autoComplete="current-password" disabled={busy} /></label>}{error && <p className="flow-error" role="alert">{error}</p>}<div className="flow-actions"><button type="button" className="button button-ghost" disabled={busy} onClick={onExit}>Cancel</button><button type="submit" className="button button-danger" disabled={busy}>{busy ? "Removing…" : title}</button></div></form> : <form className="flow-form" onSubmit={save}>
+    </div> : destructive ? <form className="flow-form" onSubmit={save}>
+      <span className="flow-symbol danger-text"><Trash2 size={24} /></span>
+      <h3 className="flow-question">{action.kind === "reset" ? "Clear every profile on this device?" : `Remove ${selectedName}?`}</h3>
+      {action.kind === "reset" ? <ul className="guidance-list" aria-label="Before clearing local data">
+        <li><strong>Save your recovery phrases.</strong> They’re the only way to open these wallets again.</li>
+        <li><strong>Export metadata in Settings</strong> if you need a copy of your wallet references and contacts. The export leaves out recovery phrases.</li>
+        <li><strong>Clearing data locks every open key</strong> and removes all profiles, encrypted vaults, wallet references, contacts, preferences and stored keystores from this device.</li>
+      </ul> : <p className="flow-intro">{removalNote}</p>}
+      {action.kind === "reset" && requireResetPassword && <label className="field"><span>Profile password</span><input ref={passwordField} type="password" autoComplete="current-password" disabled={busy} /></label>}
+      {error && <p className="flow-error" role="alert">{error}</p>}
+      <div className="flow-actions"><button type="button" className="button button-ghost" disabled={busy} onClick={onExit}>Cancel</button><button type="submit" className="button button-danger" disabled={busy}>{busy ? "Removing…" : title}</button></div>
+    </form> : <form className="flow-form" onSubmit={save}>
       <p className="flow-intro">{isSetup ? "Keep an address in your profile to follow its balance and history." : isContact ? "Keep a name and address close." : "Choose a name you’ll recognize."}</p>
       <div className={isContact ? "contact-name-field" : undefined}>
         {isContact && <EditableIcon contact draft name={name.trim()} value={contactIcon} theme={theme}

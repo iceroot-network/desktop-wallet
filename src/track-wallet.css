@@ -1,0 +1,30 @@
+.track-wallet .track-intro { gap: 20px; }
+.track-benefits { display: grid; gap: 22px; margin: 0; padding: 0; list-style: none; }
+.track-benefits li { display: flex; align-items: flex-start; gap: 14px; }
+.track-benefits li > span {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.track-benefits strong { color: var(--text); font-size: 16px; line-height: 1.35; font-weight: 600; letter-spacing: -.015em; }
+.track-benefits p, .track-readonly { color: var(--muted); font-size: 14px; line-height: 1.55; margin: 3px 0 0; }
+.track-readonly {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: var(--surface-low);
+  padding: 13px 16px;
+  margin: 0;
+  border-radius: 12px;
+}
+.track-readonly > svg { flex: none; margin-top: 2px; }
+.track-wallet .flow-actions { margin-top: 0; padding-top: 18px; }
+.track-intro .flow-actions { padding-top: 0; border: 0; }
+.track-wallet .alert-settings { padding-top: 0; }
+.track-wallet .field > span, .track-wallet .alert-range legend { font-size: 14px; }
+.track-wallet .field > small { font-size: 13px; }

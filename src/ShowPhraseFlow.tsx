@@ -9,7 +9,7 @@ import { PqError, pqErrorText } from "./pqKeys";
 import { revealPhraseWithVault } from "./profileVault";
 import { useOnLock } from "./onLock";
 import { PhraseCard } from "./PhraseCard";
-import { RecoveryPhraseLink } from "./RecoveryPhraseDialog";
+import { RecoveryPhraseGuidance } from "./RecoveryPhraseDialog";
 import type { WalletReference } from "./storage";
 import "./wallet-flows.css";
 
@@ -139,7 +139,7 @@ export function ShowPhraseFlow({
       <div className="flow-actions"><button type="button" className="button button-ghost" disabled={busy} onClick={onExit}>Cancel</button><button type="submit" className="button button-primary" disabled={busy}>Show recovery phrase <ArrowRight size={16} /></button></div>
     </form> : returning ? null : <div className="flow-form">
       {words ? <>
-        <p className="flow-intro">This is your wallet's <RecoveryPhraseLink variant="keystore" />. Write it down in the correct order and keep it in a secure place. Keep no digital copy: no screenshots, photos, files or copy and paste. Anyone who has your recovery phrase can access your wallet. Never share it with anyone. IceRoot cannot recover it.</p>
+        <RecoveryPhraseGuidance className="flow-intro" />
         <PhraseCard words={words} />
         <p className="flow-note">The words hide when you go back, when the profile locks, when you switch to another window or when printing starts. Showing them again asks for your profile password.</p>
       </> : <p className="flow-note" role="status">Hidden because this window lost focus or was hidden, printing started, or the profile locked. Enter your profile password to show the words again.</p>}

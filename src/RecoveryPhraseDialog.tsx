@@ -9,6 +9,18 @@ import "./profile-flows.css";
  */
 export type RecoveryPhraseVariant = "keystore" | "session";
 
+/** Keep the same backup instructions wherever the wallet can show the words. */
+export function RecoveryPhraseGuidance({ className }: { className: string }) {
+  return <div className={className}>
+    This is your wallet's <RecoveryPhraseLink variant="keystore" />.{" "}
+    <ul className="guidance-list" aria-label="How to protect your recovery phrase">
+      <li><strong>Write it down</strong> in the correct order and keep it in a secure place.{" "}</li>
+      <li><strong>Keep no digital copy:</strong> no screenshots, photos, files or copy and paste.{" "}</li>
+      <li><strong>Anyone who has your recovery phrase</strong> can access your wallet. Never share it with anyone. IceRoot cannot recover it.</li>
+    </ul>
+  </div>;
+}
+
 /**
  * The words "recovery phrase" in a step's intro, as an inline button that opens a dialog on what a
  * recovery phrase is and what anyone who has one can do. A hidden suffix tells screen readers what

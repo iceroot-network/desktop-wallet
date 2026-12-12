@@ -150,6 +150,6 @@ type Basic = "ticker" | "isUnlocked" | "unlock" | "requireIdentity" | "burnMinim
 /** What the operation screens of a transfer, a burn, a name and a vote use. */
 export type WalletOperations = Pick<Operations, Basic>;
 /** What the validator page needs besides: `ValidatorWalletOperations`. */
-export type ValidatorWalletOperations = Pick<Operations, Basic | "balance" | "validatorSession">;
+export type ValidatorWalletOperations = Pick<Operations, Basic | "balance" | "validatorSession" | "pin">;
 /** Everything of a wallet on the connected network, for the screens of the asset group, the locks, the swaps and the keys. */
 export type AccountOperations = Operations;

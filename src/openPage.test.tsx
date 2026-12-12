@@ -64,9 +64,10 @@ test("the names and addresses of the pages are the same on the native side as he
   const variants = enumBody.split(",").map(item => item.trim()).filter(Boolean).map(item => item.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase());
   expect(variants).toEqual([...PUBLIC_PAGE_NAMES]);
   expect(/#\[serde\(rename_all = "kebab-case"\)\]\s*enum PublicPage/.test(rustText)).toBe(true);
-  // The two addresses the dialogs show are the two the command opens.
+  // The displayed addresses match the pages the command opens.
   expect(/PublicPage::Terms => Some\("([^"]+)"\)/.exec(rustText)![1]).toBe(PUBLIC_PAGES.terms);
   expect(/PublicPage::Privacy => Some\("([^"]+)"\)/.exec(rustText)![1]).toBe(PUBLIC_PAGES.privacy);
+  expect(/PublicPage::ValidatorGuide =>\s*(?:\{\s*)?Some\("([^"]+)"\)/.exec(rustText)![1]).toBe(PUBLIC_PAGES.validatorGuide);
   expect(/PublicPage::ValidatorSetup =>\s*(?:\{\s*)?Some\("([^"]+)"\)/.exec(rustText)![1]).toBe(PUBLIC_PAGES.validatorSetup);
   expect(/PublicPage::ValidatorFirstBlock =>\s*(?:\{\s*)?Some\("([^"]+)"\)/.exec(rustText)![1]).toBe(PUBLIC_PAGES.validatorFirstBlock);
   // The test ROOT page is held on both sides until it is decided; set it in both in one change.

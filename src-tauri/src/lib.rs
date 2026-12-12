@@ -15,10 +15,9 @@
 //! read-only probes the network picker uses before a profile exists. The client takes no proxy and
 //! follows no redirect.
 //!
-//! `open_public_page` opens one of three fixed public pages in the system browser. The page names
-//! which one (`terms`, `privacy` or `test-root`), never an address: the https addresses are held
-//! here, the opener crate is called with nothing else, and no opener plugin is registered or
-//! granted to the page.
+//! `open_public_page` opens fixed HTTPS pages in the system browser. The webview sends only a
+//! page name. Rust resolves it to a fixed address and passes that address to the opener crate.
+//! No opener plugin is registered or granted to the page.
 //!
 //! Elsewhere: the browser wallet keeps the same kind of metadata in its extension storage and its
 //! identity metadata next to the encrypted vault; the mobile wallet in its preferences, with the
@@ -1705,6 +1704,7 @@ enum PublicPage {
     Privacy,
     TestRoot,
     Downloads,
+    ValidatorGuide,
     ValidatorSetup,
     ValidatorFirstBlock,
 }
@@ -1722,6 +1722,9 @@ impl PublicPage {
             PublicPage::Privacy => Some("https://iceroot.com/privacy"),
             PublicPage::TestRoot => TEST_ROOT_ADDRESS,
             PublicPage::Downloads => Some("https://iceroot.com/downloads"),
+            PublicPage::ValidatorGuide => {
+                Some("https://docs.iceroot.com/network/validators/#register-and-run-a-validator")
+            }
             PublicPage::ValidatorSetup => {
                 Some("https://docs.iceroot.com/network/validators/#go-online")
             }
@@ -6950,6 +6953,10 @@ mod tests {
             (PublicPage::Terms, "https://iceroot.com/terms"),
             (PublicPage::Privacy, "https://iceroot.com/privacy"),
             (
+                PublicPage::ValidatorGuide,
+                "https://docs.iceroot.com/network/validators/#register-and-run-a-validator",
+            ),
+            (
                 PublicPage::ValidatorSetup,
                 "https://docs.iceroot.com/network/validators/#go-online",
             ),
@@ -6962,7 +6969,7 @@ mod tests {
             .expect("opened");
             assert_eq!(opened.last().map(String::as_str), Some(address));
         }
-        assert_eq!(opened.len(), 4);
+        assert_eq!(opened.len(), 5);
     }
 
     #[test]
@@ -7017,6 +7024,7 @@ mod tests {
             "privacy",
             "test-root",
             "downloads",
+            "validator-guide",
             "validator-setup",
             "validator-first-block",
         ] {
@@ -7028,6 +7036,8 @@ mod tests {
         );
         for other in [
             "https://iceroot.com/terms",
+            "https://docs.iceroot.com/network/validators/#register-and-run-a-validator",
+            "validator-guide#go-online",
             "https://example.com/",
             "file:///etc/passwd",
             "javascript:alert(1)",

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
+import { lockAll } from "./keys";
 import { PUBLIC_PAGES } from "./publicPages";
 import { ValidatorActions, type ValidatorActionsProps } from "./ValidatorActions";
 import { ValidatorSession } from "./validatorSession";
@@ -14,7 +15,7 @@ function screenFor(options: { identity?: object; platform?: Parameters<typeof va
   const made = validatorPlatform(options.platform);
   const balance = options.balance ?? 1_000n * ROOT;
   const operations = {
-    ticker: "ROOT", isUnlocked: () => true, unlock: vi.fn(), requireIdentity: vi.fn(), burnMinimum: () => null, assetBalances: vi.fn(), votingOptions: vi.fn(),
+    pin: () => pin, ticker: "ROOT", isUnlocked: () => true, unlock: vi.fn(), requireIdentity: vi.fn(), burnMinimum: () => null, assetBalances: vi.fn(), votingOptions: vi.fn(),
     session: vi.fn(), balance: async () => balance,
     identity: vi.fn(async () => ({ ...none, ...options.identity })),
     validatorSession: (onSent: () => void) => new ValidatorSession({
@@ -26,15 +27,23 @@ function screenFor(options: { identity?: object; platform?: Parameters<typeof va
     operations, walletName: "Main", address: FUNDED_ADDRESS, canSign: true, status: undefined, takenNames: new Set(["maple"]),
     balance, onVote: vi.fn(), onActivity: vi.fn(), onChanged: vi.fn(), ...options.props,
   };
-  render(<ValidatorActions {...props} />);
-  return { ...made, props };
+  const { rerender } = render(<ValidatorActions {...props} />);
+  return { ...made, props, rerender };
 }
 
 const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(new RegExp(`^${label}`)), { target: { value } });
 const registerButton = () => screen.findByRole<HTMLButtonElement>("button", { name: "Register as a validator" });
 
+async function confirmNode(network = "Devnet", blocked = false) {
+  const button = await registerButton();
+  fireEvent.change(screen.getByRole("combobox", { name: /Which network/ }), { target: { value: network } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /set up my relay/ }));
+  expect(button.disabled).toBe(blocked);
+  return button;
+}
+
 async function startRegistration(name = "alder") {
-  fireEvent.click(await registerButton());
+  fireEvent.click(await confirmNode());
   fill("Validator name", name);
   fill("Key file passphrase", "correct horse battery");
   fill("Repeat the passphrase", "correct horse battery");
@@ -49,10 +58,10 @@ test("on Windows the register button is offered like anywhere else, and the fold
   const agent = vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(WINDOWS_AGENT);
   try {
     screenFor();
-    expect((await registerButton()).disabled).toBe(false);
+    expect((await registerButton()).disabled).toBe(true);
     expect(screen.queryByText(/Linux and macOS/)).toBeNull();
     expect(document.querySelector("[data-refusal]")).toBeNull();
-    fireEvent.click(await registerButton());
+    fireEvent.click(await confirmNode());
     expect(screen.getByText("%USERPROFILE%\\iceroot-validator-keys")).toBeTruthy();
     expect(screen.queryByText("~/iceroot-validator-keys")).toBeNull();
   } finally { agent.mockRestore(); }
@@ -60,7 +69,7 @@ test("on Windows the register button is offered like anywhere else, and the fold
 
 test("on Linux and macOS the folder is named as ~/iceroot-validator-keys", async () => {
   screenFor();
-  fireEvent.click(await registerButton());
+  fireEvent.click(await confirmNode());
   expect(screen.getByText("~/iceroot-validator-keys")).toBeTruthy();
 });
 
@@ -78,7 +87,7 @@ test("an account that is already a validator is told so and cannot register agai
 
 test("an account with too little ROOT cannot register and is told the amounts", async () => {
   screenFor({ balance: 100n * ROOT });
-  expect((await registerButton()).disabled).toBe(true);
+  await confirmNode("Devnet", true);
   expect(screen.getByText(/costs 250 ROOT plus the network fee, and this account holds 100 ROOT/).getAttribute("data-refusal")).toBe("balance");
 });
 
@@ -97,7 +106,7 @@ test("Hide balances masks the amount held when the account covers the surcharge 
 
 test("an active vote blocks registration and offers to withdraw it first", async () => {
   const { props } = screenFor({ identity: { vote: [{ validator: "maple", basisPoints: 10_000 }] } });
-  expect((await registerButton()).disabled).toBe(true);
+  await confirmNode("Devnet", true);
   expect(screen.getByText(/active vote/).getAttribute("data-refusal")).toBe("active-vote");
   fireEvent.click(screen.getByRole("button", { name: "Withdraw the vote first" }));
   expect(props.onVote).toHaveBeenCalledOnce();
@@ -105,9 +114,65 @@ test("an active vote blocks registration and offers to withdraw it first", async
 
 // ---- the details form ------------------------------------------------------------------------------------
 
+test("register requires a matching node network and explicit confirmation before a session opens", async () => {
+  const { props, log } = screenFor();
+  const start = vi.spyOn(props.operations, "validatorSession");
+  const button = await registerButton();
+  const select = screen.getByRole("combobox", { name: /Which network/ });
+  expect(button.disabled).toBe(true);
+  fireEvent.change(select, { target: { value: "Mainnet" } });
+  expect(screen.getByRole("alert").textContent).toMatch(/different networks/);
+  expect(button.disabled).toBe(true);
+  fireEvent.change(select, { target: { value: "Devnet" } });
+  expect(button.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox"));
+  expect(button.disabled).toBe(false);
+  fireEvent.change(select, { target: { value: "Testnet" } });
+  fireEvent.change(select, { target: { value: "Devnet" } });
+  expect(button.disabled).toBe(true);
+  fireEvent.click(button);
+  expect(start).not.toHaveBeenCalled();
+  expect(log).not.toContain("id_validator_keys_new");
+  fireEvent.click(await confirmNode());
+  expect(start).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect((await registerButton()).disabled).toBe(true);
+});
+
+test("node confirmation cannot follow a lock, account or confirmed chain change", async () => {
+  const { props, rerender } = screenFor();
+  await confirmNode();
+  act(() => lockAll());
+  expect((await registerButton()).disabled).toBe(true);
+  await confirmNode();
+  rerender(<ValidatorActions {...props} address="another wallet" />);
+  expect((await registerButton()).disabled).toBe(true);
+  await confirmNode();
+  const operations = { ...props.operations, pin: () => ({ ...pin, chainId: "17668" }), ticker: "tROOT" };
+  rerender(<ValidatorActions {...props} address="another wallet" operations={operations} />);
+  expect((await registerButton()).disabled).toBe(true);
+  expect(screen.getByText("Testnet · Chain 17668")).toBeTruthy();
+  await confirmNode("Testnet");
+  rerender(<ValidatorActions {...props} address="another wallet" operations={{ ...operations, pin: () => ({ chainId: "17668", genesisHash: "a".repeat(64) }) }} />);
+  expect((await registerButton()).disabled).toBe(true);
+  rerender(<ValidatorActions {...props} operations={{ ...operations, pin: () => null }} />);
+  expect((await registerButton()).disabled).toBe(true);
+  expect(screen.getByText(/Confirm your wallet’s network/)).toBeTruthy();
+});
+
+test("a custom network identifies the confirmed chain and cannot be mistaken for mainnet", async () => {
+  const { props, rerender } = screenFor();
+  rerender(<ValidatorActions {...props} operations={{ ...props.operations, pin: () => ({ ...pin, chainId: "8300" }) }} />);
+  await registerButton();
+  expect(screen.getByText("Custom network · Chain 8300", { selector: ".validator-connected strong" })).toBeTruthy();
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "Mainnet" } });
+  expect((await registerButton()).disabled).toBe(true);
+  await confirmNode("Custom network");
+});
+
 test("an invalid or taken name and a bad passphrase each keep the review closed", async () => {
   screenFor();
-  fireEvent.click(await registerButton());
+  fireEvent.click(await confirmNode());
   const review = () => screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
   expect(review().disabled).toBe(true);
   fill("Validator name", "Maple");
@@ -127,7 +192,7 @@ test("an invalid or taken name and a bad passphrase each keep the review closed"
 
 test("an account that holds a name does not ask for one", async () => {
   screenFor({ identity: { name: "alder" } });
-  const button = await registerButton();
+  const button = await confirmNode();
   expect(screen.getByText("Validator name").nextElementSibling?.textContent).toContain("alder");
   fireEvent.click(button);
   expect(screen.queryByLabelText(/^Validator name/)).toBeNull();
@@ -307,6 +372,6 @@ test("changing a validator key is not offered; the plain sentence stands in its 
   expect(screen.queryByRole("button", { name: /Change a validator key/ })).toBeNull();
   cleanup();
   screenFor({ identity: none, props: { account: accountOperations } });
-  expect((await registerButton()).disabled).toBe(false);
+  expect((await registerButton()).disabled).toBe(true);
   expect(screen.queryByRole("button", { name: /Change a validator key/ })).toBeNull();
 });

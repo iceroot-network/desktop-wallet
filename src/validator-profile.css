@@ -170,3 +170,73 @@
   }
   .validator-actions .flow-actions > .button { width: 100%; min-height: 44px; }
 }
+
+.validator-profile-summary:has(.validator-intro) .panel-head { justify-content: flex-start; gap: 14px; }
+.validator-unregistered {
+  background: var(--surface-high); border: 1px solid var(--border); color: var(--muted);
+  font-size: 12px; line-height: 1.4; padding: 3px 9px; border-radius: 20px;
+}
+.validator-intro > div { min-width: 0; }
+.validator-intro ul.guidance-list { margin: 14px 0; gap: 7px; }
+.validator-intro .validator-guide { display: inline-flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 14px; }
+.validator-intro .flow-note code { color: var(--accent); overflow-wrap: anywhere; user-select: text; }
+.validator-confirm {
+  display: grid; gap: 14px; width: 100%; padding: 18px 0 0;
+  border-top: 1px solid var(--line);
+}
+.validator-network { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 24px; }
+.validator-network label { display: grid; gap: 8px; min-width: 0; font-weight: 600; }
+.validator-network select {
+  max-width: 100%; min-width: min(260px,100%); padding: 9px 13px; min-height: 42px; color: var(--text);
+  background-color: var(--field); border: 1px solid var(--border); border-radius: 10px;
+  font-size: 14px; font-weight: 500;
+}
+.validator-connected { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; font-size: 13px; min-height: 42px; color: var(--muted); }
+.validator-connected svg { color: var(--accent); }
+.validator-connected strong { font-weight: 600; color: var(--text); }
+.validator-attestation { display: flex; align-items: start; gap: 12px; font-size: 14px; cursor: pointer; }
+.validator-attestation input { margin: 2px 0 0; width: 18px; height: 18px; accent-color: var(--accent); flex-shrink: 0; }
+.validator-attestation strong { font-weight: 600; }
+.validator-attestation:has(input:disabled) { color: var(--muted); cursor: default; }
+.validator-mismatch { margin: 0; color: var(--red); font-size: 14px; }
+.validator-network select[aria-invalid="true"] { border-color: var(--red); }
+.validator-profile:has(> .flow) > .validator-profile-summary,
+.page-frame:has(> .validator-profile > .flow) > .page-heading { display: none; }
+.content[data-page="validatorProfile"] .page-frame:has(> .validator-profile > .flow) { max-width: 1000px; }
+@container (max-width: 720px) {
+  .validator-constellation { display: none; }
+  .validator-connected { min-height: 0; }
+  .validator-network label { width: 100%; }
+}
+
+/* When both panels fit, keep the setup instructions beside the readiness check. */
+.page-frame:has(> .validator-profile) { container-type: inline-size; container-name: validator-page; }
+@container validator-page (min-width: 880px) {
+  .validator-profile:has(.validator-intro):has(.validator-setup) {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
+  .validator-profile:has(.validator-setup) .validator-profile-summary,
+  .validator-profile:has(.validator-setup) .validator-actions {
+    align-content: start;
+  }
+  .validator-profile:has(.validator-setup) .validator-intro {
+    flex-direction: column-reverse; align-items: stretch; gap: 16px;
+  }
+  .validator-profile:has(.validator-setup) .validator-constellation {
+    display: block; width: 60%; max-height: 92px; margin: 0 auto;
+  }
+  .validator-profile:has(.validator-intro) .validator-setup {
+    grid-template-columns: 1fr; gap: 14px;
+  }
+  .validator-profile:has(.validator-intro) .validator-setup > div {
+    display: grid; grid-template-columns: 156px minmax(0, 1fr); gap: 10px;
+    align-items: baseline; border: 0; padding: 0;
+  }
+  .validator-profile:has(.validator-intro) .validator-setup dd { margin: 0; }
+  .validator-profile:has(.validator-intro) .validator-network label { width: auto; flex: 1 1 226px; }
+  .validator-profile:has(.validator-intro) .validator-connected {
+    display: grid; grid-template-columns: auto 1fr; gap: 0 6px;
+    color: var(--muted); line-height: 1.4;
+  }
+  .validator-profile:has(.validator-intro) .validator-connected strong { grid-column: 2; }
+}

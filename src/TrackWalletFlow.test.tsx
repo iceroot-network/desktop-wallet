@@ -10,9 +10,6 @@ let net: Network;
 beforeAll(async () => { ({ net } = await recordedNetwork()); });
 afterEach(() => { cleanup(); });
 
-const BODY = "Get alerts about any address on the IceRoot network without creating or importing a wallet. You name it and enter its address next, then set the amount range. Checks run with each new block while the app is open and this profile is connected.";
-const NOTE = "Tracking is read-only and uses public data read from the IceRoot network. You can't send, sign or vote from a tracked wallet; only its recovery phrase can authorize its transactions. Alerts work while IceRoot is open and connected.";
-
 function flow(wallets: WalletReference[] = []) {
   const onSave = vi.fn(async (_wallet: WalletReference) => {});
   const onExit = vi.fn();
@@ -29,15 +26,34 @@ function toAddress(name: string, address: string) {
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 }
 
-test("the first step says what tracking is, word for word", () => {
+test("the first step explains address tracking, transfer filters, alert availability and read-only access", () => {
   flow();
   expect(screen.getByRole("heading", { name: "Track another wallet", level: 1 })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Before you track", level: 2 })).toBeTruthy();
   expect(screen.getAllByText("Name and address").length).toBeGreaterThan(0);
   expect(screen.getAllByText("Notification settings").length).toBeGreaterThan(0);
-  expect(screen.getByText(BODY)).toBeTruthy();
-  expect(screen.getByText(NOTE)).toBeTruthy();
+  const tips = within(screen.getByRole("list", { name: "How tracking works" })).getAllByRole("listitem");
+  expect(tips).toHaveLength(3);
+  expect(tips[0].textContent).toMatch(/public IceRoot address.*No recovery phrase needed/);
+  expect(tips[1].textContent).toMatch(/incoming.*outgoing.*minimum or maximum/);
+  expect(tips[2].textContent).toMatch(/each new block.*open.*connected/);
+  expect(screen.getByRole("note").textContent).toMatch(/read-only.*can’t send, sign or vote/);
   expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+});
+
+test("returning to earlier steps preserves the wallet details without saving them", () => {
+  const [, address] = recordedAddresses();
+  const { onSave } = flow();
+  toAddress("Savings", address);
+  const progress = within(screen.getByRole("navigation", { name: "Track another wallet steps" }));
+  fireEvent.click(progress.getByRole("button", { name: "Return to step 2: Name and address" }));
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(screen.getByLabelText<HTMLInputElement>("Wallet name").value).toBe("Savings");
+  expect(screen.getByLabelText<HTMLInputElement>(/^Address/).value).toBe(address);
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(screen.getByRole("form", { name: "Notification settings" })).toBeTruthy();
+  expect(onSave).not.toHaveBeenCalled();
 });
 
 test("an address of another network is refused at the address step, as is text that is no address", async () => {

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { createElement } from "react";
 import { afterEach, beforeAll, expect, test } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { PUBLIC_PAGES } from "./publicPages";
 import type { Network, ValidatorInfo, ValidatorStatus } from "./chainTypes";
 import { ValidatorProfile } from "./ValidatorProfile";
 import { formatAmount, loadWalletData, type WalletData, type WalletView } from "./walletData";
@@ -110,11 +111,20 @@ test("a tracked wallet shows its validator too", () => {
   expect(facts()[0]).toEqual(["Name", recorded.name]);
 });
 
+test("the setup guide explains the work before registration and the forger and seat afterwards", async () => {
+  show(data);
+  expect(screen.getByText(/won’t start a node or guarantee a seat/)).toBeTruthy();
+  const list = screen.getByRole("list");
+  expect(list.textContent).toMatch(/Try Testnet first.+relay.+sync.+forger.+seat/);
+  fireEvent.click(screen.getByRole("button", {name: "Read the validator setup guide"}));
+  expect(await screen.findByText(PUBLIC_PAGES.validatorGuide)).toBeTruthy();
+});
+
 test("each state without a validator to show says why, and shows no facts", () => {
   const states: [string, WalletData, WalletReference | null, string][] = [
     ["no wallet", { ...data, wallets: [] }, null, "No wallet yet, so there is no validator to show. Create, import or track a wallet first."],
     ["unread", { ...data, wallets: [] }, ref, "Select a wallet that can be read on this network."],
-    ["no validator", data, ref, "This wallet's account is not a validator."],
+    ["no validator", data, ref, "Not registered"],
     ["name under another address", asValidator({}, otherAddress), ref, `This account has the validator name ${recorded.name}, but the network's validator list does not show it under this account's address.`],
   ];
   for (const [name, given, selected, sentence] of states) {
@@ -152,7 +162,7 @@ test("the operations are offered only when the page is given them, and the profi
   expect(screen.queryByRole("button", { name: /Register as a validator|Resign|Revoke/ })).toBeNull();
   expect(container.querySelector(".validator-actions")).toBeNull();
   cleanup();
-  const operations = { identity: async () => ({ name: recorded.name, vote: [], validator: true, nonce: 3n }), ticker: "ROOT", isUnlocked: () => true, requireIdentity: () => {}, unlock: async () => {}, balance: async () => 0n, validatorSession: () => { throw new Error("not opened"); } };
+  const operations = { pin: () => null, identity: async () => ({ name: recorded.name, vote: [], validator: true, nonce: 3n }), ticker: "ROOT", isUnlocked: () => true, requireIdentity: () => {}, unlock: async () => {}, balance: async () => 0n, validatorSession: () => { throw new Error("not opened"); } };
   render(createElement(ValidatorProfile, { net, data: asValidator({ status: "active" }), selectedWalletId: ref.id, onSelectWallet: () => {}, selected: ref,
     actions: { operations: operations as never, canSign: true, onVote: () => {}, onActivity: () => {}, onChanged: () => {} } }));
   expect(await screen.findByRole("button", { name: "Resign as a validator for now" })).toBeTruthy();
@@ -160,7 +170,7 @@ test("the operations are offered only when the page is given them, and the profi
 });
 
 test("a wallet that is no validator is offered the registration", async () => {
-  const operations = { identity: async () => ({ name: null, vote: [], validator: false, nonce: 0n }), ticker: "ROOT", isUnlocked: () => true, requireIdentity: () => {}, unlock: async () => {}, balance: async () => 0n, validatorSession: () => { throw new Error("not opened"); } };
+  const operations = { pin: () => null, identity: async () => ({ name: null, vote: [], validator: false, nonce: 0n }), ticker: "ROOT", isUnlocked: () => true, requireIdentity: () => {}, unlock: async () => {}, balance: async () => 0n, validatorSession: () => { throw new Error("not opened"); } };
   render(createElement(ValidatorProfile, { net, data, selectedWalletId: ref.id, onSelectWallet: () => {}, selected: ref,
     actions: { operations: operations as never, canSign: true, onVote: () => {}, onActivity: () => {}, onChanged: () => {} } }));
   expect(await screen.findByRole("button", { name: "Register as a validator" })).toBeTruthy();

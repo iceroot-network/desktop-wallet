@@ -200,12 +200,15 @@ export function DeleteAllWalletsFlow({ profileName, wallets, kindLabel, privateM
   return <Flow title="Delete all wallets" steps={STEPS} current={step} onStep={busy || step === 2 ? undefined : next => { setStep(next); setError(""); }} onExit={busy ? undefined : onExit}
     outcome={step === 2 ? (!complete ? "error" : outcome?.leftoverError ? "neutral" : "success") : undefined}>
     {step === 0 ? <div className="flow-form">
-        <p className="flow-intro">{`${profileName} keeps its name, contacts and profile settings. Its wallets, with their notification settings, and every keystore stored for this profile on this device, are deleted.`}</p>
-        <p className="flow-note">{walletCounts(shown.length, count("phrase"), count("watch"))}</p>
+        <p className="flow-intro">{walletCounts(shown.length, count("phrase"), count("watch"))}</p>
         {list(shown.map(wallet => wallet.id))}
-        {alerting && <p className="flow-note">Their alerts stop, and each wallet's notification settings are deleted with it.</p>}
-        <p className="flow-note">Nothing on the network changes. To use a wallet from a recovery phrase again, import its phrase; tracked addresses can be added again.</p>
-        <p className="flow-note">Export all metadata first if you need a copy of the names and addresses.</p>
+        <ul className="guidance-list" aria-label="What happens when you delete all wallets">
+          <li><strong>This deletes all wallets</strong> and stored keystores for {profileName} on this device.{!alerting && " Each wallet’s notification settings will be removed."}</li>
+          {alerting && <li><strong>Alerts stop.</strong> Each wallet’s notification settings are deleted with it.</li>}
+          <li><strong>{profileName} keeps its name, contacts and profile settings.</strong> Nothing on the network changes.</li>
+          {count("phrase") > 0 && <li><strong>Save each recovery phrase.</strong> You’ll need it to import that wallet again.</li>}
+          <li><strong>Export all metadata first</strong> if you need a copy of the names and addresses.{count("watch") > 0 && " You can add tracked addresses again."}</li>
+        </ul>
         <div className="flow-actions"><button className="button button-ghost" onClick={onExit}>Cancel</button><button className="button button-primary" onClick={() => setStep(1)}>Continue <ArrowRight size={16} /></button></div></div>
       : step === 1 ? <form className="flow-form" onSubmit={run}><span className="flow-symbol danger-text"><Trash2 size={24} /></span>
         <h3 className="flow-question" ref={question} tabIndex={-1}>{`Delete every wallet in ${profileName} now? This cannot be undone.`}</h3>

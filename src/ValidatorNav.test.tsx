@@ -114,7 +114,7 @@ test("switching wallets after leaving a dashboard removes access to the previous
   const plain = await showActions("Plain wallet");
   expect(plain.queryByRole("button", { name: "Validator dashboard" })).toBeNull();
   fireEvent.click(plain.getByRole("button", { name: "Validator profile" }));
-  await screen.findByText("This wallet's account is not a validator.");
+  await screen.findByText("Not registered");
 });
 
 test("the dashboard falls back to the profile if a fresh network read no longer reports this validator", async () => {
@@ -127,7 +127,7 @@ test("the dashboard falls back to the profile if a fresh network read no longer 
   nextBlock();
   expect(await screen.findByRole("heading", { name: "Validator profile", level: 1 })).toBeTruthy();
   expect(screen.queryByRole("heading", { name: "Validator", level: 1 })).toBeNull();
-  await screen.findByText("This wallet's account is not a validator.");
+  await screen.findByText("Not registered");
 });
 
 test("the wallet's validator profile is separate from the personal profile and opens the dashboard", async () => {

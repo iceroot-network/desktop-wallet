@@ -22,6 +22,7 @@ const origin = "http://127.0.0.1:5196";
 const interactive = process.argv.includes("--preview");
 const smoke = process.argv.includes("--smoke");
 const headful = interactive && !smoke;
+const validatorDemo = process.argv.includes("--validator");
 const requested = process.argv.slice(2).filter(s=>!s.startsWith("--")).map(s=>s.toLowerCase());
 if (interactive && watch) throw Error("Use --preview or --watch separately");
 const sampleNames = "northstar aurora glacier evergreen summit tundra frostbyte atlas arctic cedar juniper boreal polaris orbital beacon ember avalanche cascade zephyr nebula moraine silverpine firn caldera obsidian altitude horizon pines serenity ridge basalt snowcap cobalt spruce evergreenlabs harbor skyward winter solstice mercury alpine rainier sapphire oakline ripple drift cypress meadow anchor cardinal riverstone fjord summitlabs lakeside northwind moonbeam icefield sprucepoint helios elm".split(" ");
@@ -31,7 +32,7 @@ const entries = sampleNames.map((name, i) => ({
   ranking: { round: 4, seated: i < 53, rank: i + 1, vote_weight: String(BigInt(1200345 - 19070 * i - ((i * 1617) % 17936)) * 10n ** 18n), voters: 672 - 10 * i + (i * 23) % 37 },
 }));
 d.validators = { ...d.validators, validators: entries, total_count: entries.length, next_offset: null };
-d.details.vote = entries.slice(0,40).filter((_, i) => i%2 === 0).map(({ name }) => ({ validator: name, basis_points: 500 }));
+d.details.vote = validatorDemo ? [] : entries.slice(0,40).filter((_, i) => i%2 === 0).map(({ name }) => ({ validator: name, basis_points: 500 }));
 d.configuration.seedbed = { assets: true, time_locks: true, htlc: true, swaps: true };
 d.configuration.milestone.vote = { minEntries: 20, maxEntries: 53, maxBasisPointsPerValidator: 500 };
 d.configuration.network = d.list.network_identifiers[0].network = "testnet";
@@ -143,11 +144,38 @@ try {
     await page.getByRole("main").getByRole("button",{name:"Back to wallet"}).click();
     await page.locator(".wallet-detail-shell").getByRole("heading", {name:"Main wallet"}).waitFor();
   }
+  async function previewValidator() {
+    const register = button("Register as a validator");
+    await register.waitFor();
+    if (!(await register.isDisabled())) throw Error("Registration should require confirmation");
+    const network = page.getByRole("combobox", { name: /Which network/ });
+    await network.selectOption({label: "Mainnet"});
+    await page.getByText(/node and wallet are on different networks/).waitFor();
+    if (!(await register.isDisabled())) throw Error("Network mismatch accepted");
+    await network.selectOption({label: "Testnet"});
+    if (!(await register.isDisabled())) throw Error("Confirmation was skipped");
+    await page.getByRole("checkbox", {name: /set up my relay/}).check();
+    if (!(await register.isEnabled())) throw Error("Matching, confirmed relay should allow registration");
+    if (!interactive) await capture("validator-ready");
+    await register.click();
+    await page.getByLabel(/^Key file passphrase/).waitFor();
+    if (!interactive) await capture("validator-details");
+    await click("Cancel");
+    if (!(await register.isDisabled())) throw Error("Registration retained an old confirmation");
+  }
+  async function previewTracking() {
+    await click("Track a wallet");
+    await page.locator(".track-benefits").waitFor();
+    if (!interactive) await capture("track-wallet");
+    await click("Continue");
+    await page.getByPlaceholder("e.g. Savings").waitFor();
+    await click("Cancel");
+  }
   const sizes = [[1920,1080],[1440,900],[1280,800]];
   async function capture(name, anchor) {
     await page.mouse.move(0,0);
     await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
-    const compact = ["welcome","wallets","wallet-icon","custom-icons","privacy","contacts","contact-avatar","contact-icon","contact-list","names","name-preview","locks","swap","burn","keys","receive","send","validator-profile","assets"].includes(name);
+    const compact = ["welcome","wallets","wallet-icon","custom-icons","privacy","contacts","contact-avatar","contact-icon","contact-list","names","name-preview","locks","swap","burn","keys","receive","send","validator-profile","validator-ready","validator-details","track-wallet","assets"].includes(name);
     const variants = compact ? [[391,639], ...sizes] : sizes;
     if (name === "welcome") variants.push([1220,1818],[790,880]);
     for (const [width, height] of variants) {
@@ -296,10 +324,10 @@ try {
   }
   if (await button("Show labels").isVisible()) await click("Show labels");
   if (headful) console.log("Preview window", await page.evaluate(() => [innerWidth, innerHeight]));
-  await navigate(headful ? "Names" : interactive ? "Wallets" : "Overview");
+  await navigate(headful ? validatorDemo ? "Validator profile" : "Names" : interactive ? "Wallets" : "Overview");
   await page.getByText(watch ? "Tracking Main wallet." : "Profile ready. Welcome to IceRoot.").waitFor({state:"hidden",timeout:9000});
   if (interactive) {
-    await page.locator(headful ? ".name-panel" : ".wallet-greeting").waitFor();
+    await page.locator(headful ? validatorDemo ? ".validator-confirm" : ".name-panel" : ".wallet-greeting").waitFor();
     await page.evaluate(() => {
       // Prevent private material from being entered into the demonstration.
       const guard = () => {
@@ -327,7 +355,14 @@ try {
     });
     await page.bringToFront();
     console.log("Offline preview ready", await page.evaluate(() => [innerWidth, innerHeight]));
-    if (smoke) {
+    if (smoke && validatorDemo) {
+      await navigate("Validator profile");
+      await previewValidator();
+      await navigate("Notifications");
+      await previewTracking();
+      if ((await bridgeSent(page)).length !== 0) throw Error("Unexpected mock transaction");
+      console.log("Node confirmation and wallet tracking verified");
+    } else if (smoke) {
       await previewWalletIcon();
       await navigate("Contacts");
       await previewContacts();
@@ -376,6 +411,8 @@ try {
       if (watch && ["Vote","Send","Account keys","Locks","Swap","Burn"].includes(title)) continue;
       const name = title === "Account keys" ? "keys" : title.toLowerCase().replace(" ","-");
       if (requested.length && !requested.includes(name) && !(name==="vote" && requested.includes("vote-edit"))
+          && !(name==="notifications" && requested.includes("track-wallet"))
+          && !(name==="validator-profile" && requested.some(s=>s==="validator-ready" || s==="validator-details"))
           && !(name==="names" && requested.includes("name-preview"))
           && !(name==="profile" && (requested.includes("appearance") || daybreak))) continue;
       await navigate(title);
@@ -385,6 +422,15 @@ try {
         await page.waitForTimeout(240);
       }
       await capture(name, title === "Activity" ? ".wt-history" : undefined);
+      if (title === "Notifications" && !watch) await previewTracking();
+      if (title === "Validator profile" && !watch) {
+        // The standard sample has an active vote. Also demonstrate a wallet eligible to register.
+        const vote = d.details.vote;
+        d.details.vote = [];
+        await navigate("Validator profile");
+        await previewValidator();
+        d.details.vote = vote;
+      }
       if (title === "Names" && !watch) await previewName();
       if (title === "Vote" && !watch && (!requested.length || requested.includes("vote-edit") || requested.includes("vote"))) {
         await page.getByRole("checkbox", { name: /^aurora / }).check();
