@@ -128,7 +128,7 @@ test("reads the newest blocks and the validator directory", async () => {
   expect(blocks.blocks[0]!.height).toBeGreaterThan(blocks.blocks[1]!.height);
   const validators = await reader.validators(0, 100);
   expect(calls.at(-1)).toMatchObject({ base: RELAY_BASE, route: "/validator/list" });
-  expect(validators.validators[0]).toMatchObject({ name: RECORDED.validators.validators[0]!.name, status: "active", rank: 1, seated: true, voteWeight: BigInt(RECORDED.validators.validators[0]!.ranking.vote_weight) });
+  expect(validators.validators[0]).toMatchObject({ name: RECORDED.validators.validators[0]!.name, status: "active", rank: 1, voteWeight: BigInt(RECORDED.validators.validators[0]!.ranking.vote_weight) });
   expect(validators.total).toBeGreaterThanOrEqual(validators.validators.length);
 });
 

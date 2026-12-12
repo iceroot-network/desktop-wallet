@@ -105,7 +105,7 @@ test("a profile without a wallet is told there is no vote to show", async () => 
 
 test("the directory words each validator's status", async () => {
   const { wallet, data } = await trackedWallet();
-  const words: [ValidatorStatus, string][] = [["active", "active"], ["standby", "on standby"], ["resigned-temporary", "resigned for now"], ["resigned-permanent", "resigned for good"]];
+  const words: [ValidatorStatus, string][] = [["active", "registered"], ["standby", "on standby"], ["resigned-temporary", "resigned for now"], ["resigned-permanent", "resigned for good"]];
   // The recording lists two validators; the four statuses are spread over copies of them.
   const spread = { ...data, validators: words.map(([status], index) => ({ ...data.validators[index % data.validators.length], name: `validator-${index}`, status })) };
   const { container } = render(<WalletGovernance net={net} data={spread} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);

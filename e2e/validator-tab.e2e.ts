@@ -76,7 +76,7 @@ test("a tracked validator has the Validator page, and every section reads what t
   await shot(page, "rewards");
 
   // Production, rank over rounds, voters and sharing each show their state without an error.
-  for (const [button, heading, name] of [["Production", /Production/, "production"], ["Rank and seat", /Rank and seat over rounds/, "rank"], ["Voters", /Voters/, "voters"], ["Sharing", /Sharing/, "sharing"]] as const) {
+  for (const [button, heading, name] of [["Production", /Production/, "production"], ["Ranking history", /Ranking history/, "rank"], ["Voters", /Voters/, "voters"], ["Sharing", /Sharing/, "sharing"]] as const) {
     await page.getByRole("button", { name: button, exact: true }).click();
     await expect(page.getByRole("heading", { name: heading, level: 3 })).toBeVisible();
     await expect(page.locator(".validator-body [role=status]")).toHaveCount(0, { timeout: 60_000 });
@@ -85,10 +85,38 @@ test("a tracked validator has the Validator page, and every section reads what t
   }
   // The rank table has a row for the newest round the indexer knows.
   const rounds = await ask(request, net.indexer, "/validator/rounds", { validator_identifier: { address: validator }, limit: 1 });
-  await page.getByRole("button", { name: "Rank and seat", exact: true }).click();
-  await expect(page.getByRole("table", { name: /Rank and seat in each round/ })).toBeVisible();
+  await page.getByRole("button", { name: "Ranking history", exact: true }).click();
+  const rankingHistory = page.getByRole("table", { name: /Vote ranking by round/ });
+  await expect(rankingHistory.getByRole("columnheader", { name: "Within seat limit" })).toBeVisible();
   expect(rounds.rounds.length).toBeGreaterThan(0);
   await expect(page.getByRole("img", { name: /Rank over \d+ rounds/ })).toBeVisible();
+});
+
+test("the vote ranking never fills in a missing seat read", async ({ page, request }) => {
+  test.skip(!validator, "E2E_VALIDATOR is not set");
+  await follow(page, validator!);
+  const record = await ask(request, net.relay, "/validator", { validator_identifier: { address: validator } });
+  const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type, accept" };
+  await page.route(/\/api\/validator$/, route => route.request().method() === "OPTIONS" ? route.fallback() : route.fulfill({
+    headers: cors,
+    json: { ...record, validator: { ...record.validator, ranking: { ...record.validator.ranking, rank: 44, seated: true } } },
+  }));
+  let unavailable = true;
+  await page.route(/\/api\/finality\/validator$/, route => {
+    if (route.request().method() === "OPTIONS") return route.fallback();
+    if (unavailable) return route.abort("connectionrefused");
+    return route.fulfill({ headers: cors, json: { enforced: true, seated: false, seated_rank: null, eligible: true, jailed: null, pending_change: null } });
+  });
+  const nav = page.getByRole("navigation", { name: "Main navigation" });
+  await nav.getByRole("button", { name: "Validator", exact: true }).click();
+  const overview = page.locator(".validator-section").first();
+  await expect(overview.getByText("Seat status unavailable")).toBeVisible();
+  await expect(overview.getByText("The network’s round roster is unavailable.")).toBeVisible();
+  await expect(overview.getByText("44 in the vote ranking")).toBeVisible();
+  unavailable = false;
+  await page.getByRole("alert").getByRole("button", { name: "Retry" }).click();
+  await expect(overview.getByText("Waiting for a seat")).toBeVisible();
+  await expect(overview.getByText("44 in the vote ranking")).toBeVisible();
 });
 
 test("a wallet whose account is no validator has no Validator page", async ({ page }) => {
@@ -159,11 +187,11 @@ test("a busy indexer is tried again, and an unreachable one shows a failure with
     return route.fallback();
   });
   await page.getByRole("button", { name: "Voters", exact: true }).click();
-  await page.getByRole("button", { name: "Rank and seat", exact: true }).click();
+  await page.getByRole("button", { name: "Ranking history", exact: true }).click();
   const alert = page.locator(".validator-body [role=alert]");
   await expect(alert).toContainText("could not reach the node", { timeout: 30_000 });
   await shot(page, "unplugged");
   unplugged = false;
   await alert.getByRole("button", { name: "Retry" }).click();
-  await expect(page.getByRole("table", { name: /Rank and seat in each round/ })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("table", { name: /Vote ranking by round/ })).toBeVisible({ timeout: 30_000 });
 });

@@ -112,6 +112,18 @@ test("the wallet's data loads from the node: the balance of a funded account and
   expect(data.height).toBe(BigInt(RECORDED.status.current_block_identifier.index));
 });
 
+test("validator directory status comes from the registration regardless of the ranking cutoff", async () => {
+  const [first, second] = RECORDED.validators.validators;
+  const listed = [
+    { ...first, ranking: { ...first.ranking, rank: 44, seated: true } },
+    { ...second, ranking: { ...second.ranking, rank: 60, seated: false } },
+    { ...first, status: "resigned_temporary", ranking: { ...first.ranking, rank: 1, seated: true } },
+  ];
+  const { net } = await openHeartwood(setting, replay({ "/validator/list": { ...RECORDED.validators, validators: listed, total_count: listed.length } }).post);
+  const { items } = await net.validators.list();
+  expect(items.map(({ status, rank }) => [status, rank])).toEqual([["active", 44], ["active", 60], ["resigned-temporary", 1]]);
+});
+
 test("an address of another format is listed as unreadable, never read", async () => {
   const { post, calls } = replay();
   const { net } = await openHeartwood(setting, post);

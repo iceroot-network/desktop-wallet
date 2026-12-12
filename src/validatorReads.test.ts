@@ -16,7 +16,7 @@ test("a seated validator's record is read: status, registration, ranking and sof
   expect(record.address).toBe(addresses.seated);
   expect(record.status).toBe("active");
   expect(record.registrationHeight).toBe(1);
-  expect(record.ranking).toMatchObject({ seated: true, rank: 1 });
+  expect(record.ranking).toMatchObject({ withinSeatLimit: true, rank: 1 });
   expect(typeof record.ranking?.voteWeight).toBe("bigint");
   expect(record.softwareVersion).toBe("0.1.0");
   expect(record.stamp.height).toBeGreaterThan(0);
@@ -25,7 +25,7 @@ test("a seated validator's record is read: status, registration, ranking and sof
 test("a validator with no standing has a ranking without a rank, and a resigned one reads as resigned", () => {
   const standby = readValidatorRecord(clone(recorded.standby.record) as Json);
   expect(standby.ranking?.rank).toBeNull();
-  expect(standby.ranking?.seated).toBe(false);
+  expect(standby.ranking?.withinSeatLimit).toBe(false);
   expect(readValidatorRecord(clone(recorded.resigned.record) as Json).status).toBe("resigned-temporary");
 });
 
@@ -76,7 +76,7 @@ test("missed slots, rounds and voters are read by shape", () => {
   const slot = { block_identifier: { index: 9, hash: "b".repeat(64) }, timestamp: 1, total_count: 1, missed_slots: [{ slot: 7, time_ms: 56000, time_seconds: 56, validator: { name: "x", address: "tice1x" }, next_block_identifier: { index: 8, hash: "c".repeat(64) } }] };
   expect(readMissedSlots(slot).slots).toEqual([{ slot: 7, timeMs: 56000, nextBlock: 8 }]);
   const rounds = readRounds(clone(recorded.seated.rounds) as Json);
-  expect(rounds.rounds[0]).toMatchObject({ rank: 1, seated: true });
+  expect(rounds.rounds[0]).toMatchObject({ rank: 1, withinSeatLimit: true });
   expect(rounds.total).toBeGreaterThan(0);
   const voters = readVoters(clone(recorded.seated.voters) as Json);
   expect(voters.total).toBe(1);

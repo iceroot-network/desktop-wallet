@@ -61,7 +61,7 @@ test("the account's own validator, as the network lists it under the account's a
   expect(facts()).toEqual([
     ["Name", recorded.name],
     ["Address", address],
-    ["Status", "active"],
+    ["Status", "registered"],
     ["Rank", recorded.rank === undefined ? "No rank" : String(recorded.rank)],
     ["Vote weight", formatAmount(net, recorded.voteWeight)],
   ]);
@@ -70,7 +70,7 @@ test("the account's own validator, as the network lists it under the account's a
 });
 
 test("each status in words and the rank or its absence", () => {
-  const words: [ValidatorStatus, string][] = [["active", "active"], ["standby", "on standby"], ["resigned-temporary", "resigned for now"], ["resigned-permanent", "resigned for good"]];
+  const words: [ValidatorStatus, string][] = [["active", "registered"], ["standby", "on standby"], ["resigned-temporary", "resigned for now"], ["resigned-permanent", "resigned for good"]];
   for (const [status, word] of words) {
     show(asValidator({ status }));
     expect([status, facts()[2]]).toEqual([status, ["Status", word]]);
