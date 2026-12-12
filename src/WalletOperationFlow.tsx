@@ -46,6 +46,8 @@ type FlowProps = OperationScreenProps & {
   balance?: bigint | null;
   /** What the result says in place of "N <coin> left the account" (a flow that moves no ROOT, a lock, a swap). */
   sentSummary?: (total: string) => string;
+  /** The vote table supplies its own submit button and needs the full content width before review. */
+  voteTable?: { reviewAddresses: ReactNode };
 };
 
 export function WalletOperationFlow(props: FlowProps) {
@@ -101,7 +103,7 @@ function doneWord(label: string): string {
   }
 }
 
-function OperationPane({ operations, walletName, title, form, ready, children, onExit, onActivity, session, signal, locked, lockedWarning, balance, sentSummary }: FlowProps & {
+function OperationPane({ operations, walletName, title, form, ready, children, onExit, onActivity, session, signal, locked, lockedWarning, balance, sentSummary, voteTable }: FlowProps & {
   session: TransferSession; signal: AbortSignal; locked: boolean; lockedWarning: string;
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
@@ -180,20 +182,19 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
     catch { setCopied(copy.copyUnavailable); }
   }
 
-  return <Flow title={title} steps={steps} current={stage} outcome={stage === 2 ? "success" : undefined}
-    onExit={busy ? undefined : onExit} exitLabel={stage === 2 ? copy.close : copy.cancel}
-    onStep={stage === 1 && !busy && !view.kept ? returnToDetails : undefined}>
+  const contents = <>
     {stage === 0 && <form onSubmit={prepare}>
       <fieldset className="flow-form transaction-fields" disabled={busy}>
-        <p className="flow-intro">From {walletName}</p>
+        {!voteTable && <p className="flow-intro">From {walletName}</p>}
         {children}
         {locked && !operations.isUnlocked() && <p className="flow-note" role="status">{LOCKED_NOTICE}</p>}
         {legacyPasswordNeeded && !operations.isUnlocked() && <label className="field"><span>Previous password of {walletName}</span><input ref={password} type="password" autoComplete="off" required /><small>Enter this wallet’s previous password once to update it to your profile password.</small></label>}
-        <button className="button button-primary" type="submit" disabled={!ready}>{permission ? copy.reviewPermission : copy.reviewTransaction}</button>
+        {!voteTable && <button className="button button-primary" type="submit" disabled={!ready}>{permission ? copy.reviewPermission : copy.reviewTransaction}</button>}
       </fieldset>
     </form>}
     {view.review && <fieldset className="flow-form transaction-fields" disabled={busy}>
       <OperationReview review={view.review} balance={balance ?? null} />
+      {voteTable?.reviewAddresses}
       {view.kept
         ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>{copy.doNotSend}</button><button className="button button-primary" onClick={confirm}>{copy.sendAgain}</button></div>
         : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
@@ -220,7 +221,11 @@ function OperationPane({ operations, walletName, title, form, ready, children, o
     {copied && <p role="status">{copied}</p>}
     {busy && <p role="status">{view.status || "Opening the wallet…"}</p>}
     {(message || view.error) && <p className="flow-error" role="alert">{message || view.error}</p>}
-  </Flow>;
+  </>;
+  if (voteTable && stage === 0) return contents;
+  return <Flow title={title} steps={steps} current={stage} outcome={stage === 2 ? "success" : undefined}
+    onExit={busy ? undefined : onExit} exitLabel={stage === 2 ? copy.close : copy.cancel}
+    onStep={stage === 1 && !busy && !view.kept ? returnToDetails : undefined}>{contents}</Flow>;
 }
 
 /**

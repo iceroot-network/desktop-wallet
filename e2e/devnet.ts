@@ -96,8 +96,8 @@ export async function startProfile(page: Page, name = "Tester") {
 /** On the Network step: choose Custom, type the node (and indexer) address, read the node. */
 export async function checkNode(page: Page, relay: string, indexer: string) {
   await page.getByRole("radio", { name: /^Custom/ }).click();
-  await page.getByLabel("Node address").fill(relay);
-  await page.getByLabel("Indexer address (optional)").fill(indexer);
+  await page.getByRole("textbox", { name: /^Node address/ }).fill(relay);
+  await page.getByRole("textbox", { name: /^Indexer address/ }).fill(indexer);
   await page.getByRole("button", { name: "Check connection" }).click();
 }
 

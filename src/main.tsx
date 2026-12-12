@@ -5,6 +5,7 @@ import "./design-system/tokens.css";
 import App from "./App";
 import "./styles.css";
 import "./design-system/adapter.css";
+import "./workspace.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

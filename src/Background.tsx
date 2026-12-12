@@ -6,6 +6,8 @@ import "./background.css";
 
 export const backgroundOptions = [
   { id: "roots", label: "Roots" },
+  { id: "alpine", label: "Alpine" },
+  { id: "daybreak", label: "Daybreak" },
   { id: "glacier", label: "Glacier" },
   { id: "contours", label: "Contours" },
   { id: "stars", label: "Stars" },
@@ -83,6 +85,7 @@ function RootBranches() {
 function BackdropArtwork({ kind, animated }: { kind: BackgroundId; animated: boolean }) {
   const gradientId = useId().replaceAll(":", "");
   if (kind === "plain") return null;
+  if (kind === "alpine" || kind === "daybreak") return <div className="scenic-panorama" />;
   if (["aurora", "icefall", "frost", "tides", "orbit", "halo"].includes(kind)) return <ExtraBackdropArtwork kind={kind} />;
   return <svg className={`backdrop-artwork backdrop-artwork-${kind}`} viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice" fill="none" xmlns="http://www.w3.org/2000/svg" focusable="false" aria-hidden="true">
     {kind === "roots" && <>
@@ -136,6 +139,7 @@ export function WalletBackdrop({ backgroundId: value, motion = false }: { backgr
 }
 
 function BackgroundPreview({ kind }: { kind: BackgroundId }) {
+  if (kind === "alpine" || kind === "daybreak") return <span className="scenic-thumbnail" aria-hidden="true" />;
   if (["aurora", "icefall", "frost", "tides", "orbit", "halo"].includes(kind)) return <ExtraBackgroundPreview kind={kind} />;
   return <svg viewBox="0 0 240 116" preserveAspectRatio="xMidYMid slice" fill="none" aria-hidden="true" focusable="false" className={`background-preview-art background-preview-${kind}`}>
     {kind === "roots" && <><g className="preview-lines"><path d="M127-8v33l-21 17c-9 8-14 15-14 24v35M127 16l24 16c10 7 13 14 13 25v35M106 42 76 51 54 71v22m53-40 14 17v43m30-81 39 10 17 23m-43-8 20 19v33m-92-30-18 10v21" /><circle cx="92" cy="102" r="2" /><circle cx="164" cy="93" r="2" /><circle cx="54" cy="95" r="1.5" /><circle cx="184" cy="109" r="1.5" /></g><path className="preview-fill" d="m109 20 18-33 22 33-20 12Z" /></>}

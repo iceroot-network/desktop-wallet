@@ -25,6 +25,72 @@ test("reads each wallet's balance in base units and every page of validators", a
   expect(data.unreadable).toEqual([]);
 });
 
+test("wallet and first directory requests share one round trip after the block check", async () => {
+  const { net: local } = await recordedNetwork();
+  const address = recordedAddresses()[0];
+  const account = await local.accounts.get(address);
+  const first = await local.validators.list();
+  const roundTrip = () => new Promise<void>(resolve => setTimeout(resolve, 50));
+  vi.spyOn(local.accounts, "get").mockImplementation(async () => { await roundTrip(); return account; });
+  vi.spyOn(local.validators, "list").mockImplementation(async () => { await roundTrip(); return { ...first, hasNext: false }; });
+  vi.useFakeTimers();
+  try {
+    const start = Date.now();
+    const read = loadWalletData(local, [{ id: "w", name: "Wallet", address }], { afterWatch: true });
+    await vi.runAllTimersAsync();
+    const data = await read;
+    expect(Date.now() - start).toBe(50);
+    expect(data.wallets[0].info).toBe(account);
+    expect(data.validators).toEqual(first.items);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("deduplicates identical addresses within one read, preserving references and refreshing next time", async () => {
+  const { net: local } = await recordedNetwork();
+  const address = recordedAddresses()[0];
+  const refs = [{ id: "a", name: "A", address }, { id: "b", name: "B", address }];
+  const info = await local.accounts.get(address);
+  const get = vi.spyOn(local.accounts, "get")
+    .mockResolvedValueOnce({ ...info, balances: [{ asset: local.token.assetId, amount: 2n }] })
+    .mockResolvedValueOnce({ ...info, balances: [{ asset: local.token.assetId, amount: 7n }] });
+  const first = await loadWalletData(local, refs);
+  expect(first.wallets.map(view => view.ref)).toEqual(refs);
+  expect(first.wallets.map(view => view.balance)).toEqual([2n, 2n]);
+  expect(get).toHaveBeenCalledTimes(1);
+  const next = await loadWalletData(local, refs, { afterWatch: true });
+  expect(next.wallets.map(view => view.balance)).toEqual([7n, 7n]);
+  expect(get).toHaveBeenCalledTimes(2);
+});
+
+test("a failed status check prevents both reads and a failed first page cannot reuse previous data", async () => {
+  const { net: local } = await recordedNetwork();
+  const refs = [{ id: "a", name: "A", address: recordedAddresses()[0] }];
+  vi.spyOn(local, "refresh").mockRejectedValueOnce(new Error("status failed"));
+  const get = vi.spyOn(local.accounts, "get");
+  const list = vi.spyOn(local.validators, "list");
+  await expect(loadWalletData(local, refs)).rejects.toThrow("status failed");
+  expect(get).not.toHaveBeenCalled();
+  expect(list).not.toHaveBeenCalled();
+  await loadWalletData(local, refs);
+  list.mockRejectedValueOnce(new Error("directory failed"));
+  await expect(loadWalletData(local, refs)).rejects.toThrow("directory failed");
+});
+
+test("account failures take precedence and stop directory pagination", async () => {
+  const { net: local } = await recordedNetwork();
+  const refs = [{ id: "a", name: "A", address: recordedAddresses()[0] }];
+  const page = await local.validators.list();
+  const failure = new Error("account failed");
+  vi.spyOn(local.accounts, "get").mockRejectedValue(failure);
+  const list = vi.spyOn(local.validators, "list").mockRejectedValueOnce(new Error("directory failed"))
+    .mockResolvedValue({ ...page, hasNext: true });
+  await expect(loadWalletData(local, refs)).rejects.toBe(failure);
+  await expect(loadWalletData(local, refs)).rejects.toBe(failure);
+  expect(list).toHaveBeenCalledTimes(2);
+});
+
 test("reads each balance under the network's own token asset id, not a fixed name", async () => {
   const [address] = recordedAddresses();
   const recorded = await net.accounts.get(address);

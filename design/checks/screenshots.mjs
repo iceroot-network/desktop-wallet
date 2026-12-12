@@ -1,0 +1,263 @@
+// Run with Node >= 24 from the desktop wallet root. All data is synthetic or from test recordings.
+// The browser is ephemeral. There is no native app, key, account, signing or external API.
+// Example: node design/checks/screenshots.mjs overview vote validators daybreak
+// Use --watch for the browser-only tracked-wallet flow, otherwise use a test bridge stub.
+import { mkdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { chromium } from "../../e2e/node_modules/playwright/index.mjs";
+import { completeProfilePassword } from "../../e2e/devnet.ts";
+import { installBridge, bridgeSent } from "../../e2e/mockBridge.ts";
+import { addressFor } from "../../src/test/addresses.ts";
+
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const watch = process.argv.includes("--watch");
+const out = join(root, "design/checks", watch ? "watch" : "shots");
+mkdirSync(out, { recursive: true });
+const recording = readFileSync(join(root, "src/test/heartwood-answers.json"), "utf8");
+const d = JSON.parse(recording.replaceAll(JSON.parse(recording).address, addressFor("offline-design-wallet")));
+// Fulfil every request from the build and fixtures. There is no HTTP server.
+const origin = "http://127.0.0.1:5196";
+const interactive = process.argv.includes("--preview");
+const smoke = process.argv.includes("--smoke");
+const headful = interactive && !smoke;
+if (interactive && watch) throw Error("Use --preview or --watch separately");
+const sampleNames = "northstar aurora glacier evergreen summit tundra frostbyte atlas arctic cedar juniper boreal polaris orbital beacon ember avalanche cascade zephyr nebula moraine silverpine firn caldera obsidian altitude horizon pines serenity ridge basalt snowcap cobalt spruce evergreenlabs harbor skyward winter solstice mercury alpine rainier sapphire oakline ripple drift cypress meadow anchor cardinal riverstone fjord summitlabs lakeside northwind moonbeam icefield sprucepoint helios elm".split(" ");
+const entries = sampleNames.map((name, i) => ({
+  ...d.validators.validators[0], name, address: addressFor(name),
+  status: i === 59 ? "resigned_temporary" : "active",
+  ranking: { round: 4, seated: i < 53, rank: i + 1, vote_weight: String(BigInt(1200345 - 19070 * i - ((i * 1617) % 17936)) * 10n ** 18n), voters: 672 - 10 * i + (i * 23) % 37 },
+}));
+d.validators = { ...d.validators, validators: entries, total_count: entries.length, next_offset: null };
+d.details.vote = entries.slice(0,40).filter((_, i) => i%2 === 0).map(({ name }) => ({ validator: name, basis_points: 500 }));
+d.configuration.milestone.vote = { minEntries: 20, maxEntries: 53, maxBasisPointsPerValidator: 500 };
+d.configuration.network = d.list.network_identifiers[0].network = "testnet";
+d.indexerStatus.chain_id = d.status.metadata.chain_id = d.configuration.chain_id = 17668;
+d.balance.balances[0].value = "18425670000000000000000";
+for (const [i, [symbol, amount]] of [["FROST", 2400], ["CEDAR", 750], ["WAVE", 108]].entries()) {
+  d.balance.balances.push({ value: String(amount*100), currency: { symbol, decimals: 2, metadata: { asset_id: String(i+1).repeat(64) } } });
+}
+const hash = text => createHash("sha256").update(text).digest("hex");
+const transactions = [480, -120, 1500, 35, -245, 190, -80, 1430, 520, -150, 710, -475].map((amount, i) => {
+  const t = structuredClone(d.history.transactions[0]);
+  t.block_identifier.index = 163 - 9*i;
+  t.block_identifier.hash = hash("block-"+i);
+  const tx = t.transaction;
+  tx.transaction_identifier.hash = hash("history-"+i);
+  const other = entries[i].address, outgoing = amount < 0;
+  const [sender, recipient] = outgoing ? [d.address,other] : [other,d.address];
+  const value = String(BigInt(Math.abs(amount)) * 10n**18n);
+  Object.assign(tx.metadata, { sender, confirmations: 2+9*i, nonce: String(15-i), memo: "", fee: "10000000000000000" });
+  tx.metadata.body.outputs = [{ recipient, amount: value }];
+  tx.operations = tx.operations.slice(0,3);
+  tx.operations.forEach((o,k) => { o.account.address = k === 2 ? recipient : sender; o.amount.value = ["-"+tx.metadata.fee,"-"+value,value][k]; });
+  t.finalized = true;
+  return t;
+});
+d.history = { ...d.history, transactions, total_count: transactions.length, next_offset: null };
+const methods = {
+  "/network/list": d.list, "/network/configuration": d.configuration, "/network/status": d.status,
+  "/indexer/status": d.indexerStatus, "/account/balance": d.balance, "/account/details": d.details,
+  "/search/transactions": d.history, "/search/blocks": d.blocks, "/validator/list": d.validators,
+};
+const cors = { "access-control-allow-origin":"*", "access-control-allow-headers":"content-type, accept", "access-control-allow-methods":"POST, OPTIONS" };
+async function offline(route) {
+  const req = route.request();
+  const url = new URL(req.url());
+  if (url.origin === origin && req.method() === "GET") {
+    const asset = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+    if (asset !== "index.html" && !/^(assets|avatars|brand|scenery)\/[A-Za-z0-9_-]+\.(png|webp|svg|js|css|woff2)$/.test(asset)) {
+      return route.abort("blockedbyclient");
+    }
+    return route.fulfill({path: join(root,"dist",asset)});
+  }
+  if (url.hostname !== "127.0.0.1" || !["27669","28670"].includes(url.port) || !url.pathname.startsWith("/api/")) return route.abort("blockedbyclient");
+  if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+  const path = url.pathname.slice(4);
+  if (req.method() !== "POST" || !(path in methods)) return route.fulfill({ status: 404, headers: cors, json: {} });
+  const body = req.postDataJSON() ?? {};
+  let json = methods[path];
+  if (path === "/validator/list" && body.status?.includes("active")) {
+    const validators = entries.filter(item => item.status === "active");
+    json = { ...json, validators, total_count: validators.length };
+  }
+  return route.fulfill({ status: 200, headers: cors, json });
+}
+
+let browser, page;
+try {
+  browser = await chromium.launch({ executablePath: "/usr/bin/chromium", headless: !headful, chromiumSandbox:true, args: ["--window-size=1440,980","--disable-background-networking", "--disable-sync", "--disable-component-update", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"] });
+  const context = await browser.newContext({ baseURL: origin, locale: "en-US", serviceWorkers: "block", acceptDownloads:false, viewport: headful ? null : { width: 1440, height: 900 }, reducedMotion: interactive ? "no-preference" : "reduce" });
+  await context.route("**/*", offline);
+  await context.routeWebSocket("**/*", ws => ws.close());
+  page = await context.newPage();
+  if (!watch) await installBridge(page, {
+    address: d.address,
+    preview: { contacts: ["Aria", "Oliver", "Sage", "Alexandra"].map((name, i) => ({ id:"contact-"+i, address:entries[i].address, name, note:"" })) },
+  });
+  page.setDefaultTimeout(6000);
+  page.on("pageerror", error => console.warn("UI error", error.message.slice(0,120)));
+  const button = name => page.getByRole("button", { name, exact: true }).first();
+  const sidebar = name => page.locator(".sidebar").getByRole("button", { name, exact: true });
+  const click = name => button(name).click();
+  async function navigate(name) {
+    if (!headful) await page.setViewportSize({ width: 1440, height: 900 });
+    await sidebar(name).click();
+    await page.mouse.move(0,0);
+    await page.waitForTimeout(250);
+  }
+  const sizes = [[1440,900],[1280,800]];
+  async function capture(name) {
+    await page.mouse.move(0,0);
+    await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
+    for (const [width, height] of sizes) {
+      await page.setViewportSize({ width, height });
+      const active = page.locator(".sidebar nav .nav-link.active").first();
+      if (await active.isVisible()) await active.scrollIntoViewIfNeeded();
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        await Promise.allSettled([...document.images].map(i => i.decode()));
+        await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      });
+      const overflow = await page.evaluate(() => [...document.querySelectorAll("main,main table,main section.panel")].filter(el => el.scrollWidth-el.clientWidth > 2).map(el => el.tagName+" "+el.className));
+      if (overflow.length) console.warn("Check overflow", name, width, overflow);
+      await page.screenshot({ path: join(out, width+"x"+height+"-"+name+".png"), animations:"disabled" });
+    }
+    console.log("Captured", name);
+  }
+  if (interactive) {
+    await page.addInitScript(() => {
+      window.addEventListener("DOMContentLoaded", () => {
+        document.title = "IceRoot • Offline design preview";
+        const style=document.createElement("style");
+        style.textContent = `
+          body:not(.demo-ready)::after{position:fixed;inset:0;z-index:9999;content:"Loading IceRoot preview…";display:grid;place-items:center;background:#0a1320;color:#a8e7ff;font:600 20px system-ui;pointer-events:none}
+          .topbar-actions::before{content:"PREVIEW · SAMPLE DATA";color:var(--accent);background:var(--accent-soft);padding:5px 9px;border-radius:6px;font:600 11px system-ui;letter-spacing:.055em;margin-right:8px}
+          @media(max-width:940px){.topbar-actions::before{content:"DEMO"}}
+        `;
+        document.head.append(style);
+      },{once:true});
+    });
+  }
+  await page.goto("/");
+  await click("Create profile");
+  await page.getByLabel("Profile name").fill("Alex Morgan");
+  await click("Continue");
+  await page.locator(".avatar-choice").filter({hasText:"Frost"}).click();
+  await page.locator(".background-choice").filter({hasText:"Alpine"}).click();
+  await click("Continue");
+  await page.getByRole("radio", { name: /^Custom/ }).click();
+  await page.getByRole("textbox", { name: /^Node address/ }).fill("127.0.0.1:27669");
+  await page.getByRole("textbox", { name: /^Indexer address/ }).fill("127.0.0.1:28670");
+  await click("Check connection");
+  await completeProfilePassword(page);
+  if (watch) {
+    await click("Notifications");
+    await page.getByRole("button",{name:/Track a wallet/}).first().click();
+    await click("Continue");
+    await page.getByLabel("Wallet name").fill("Main wallet");
+    await page.getByPlaceholder("Paste an address").fill(d.address);
+    await click("Continue");
+    await page.getByLabel("Minimum").fill("0.1");
+    await click("Save settings");
+    await page.getByText("Tracking Main wallet.").waitFor({state:"visible"});
+  }
+  if (await button("Show labels").isVisible()) await click("Show labels");
+  await navigate("Overview");
+  await page.getByText(watch ? "Tracking Main wallet." : "Profile ready. Welcome to IceRoot.").waitFor({state:"hidden",timeout:9000});
+  if (interactive) {
+    await navigate("Vote");
+    await page.getByRole("checkbox", { name: /^aurora / }).waitFor();
+    await page.evaluate(() => {
+      // Prevent private material from being entered into the demonstration.
+      const guard = () => {
+        for (const el of document.querySelectorAll('input[type=password],input[autocomplete="one-time-code"],.phrase-grid input,textarea')) {
+          el.readOnly = true;
+          el.placeholder = "Unavailable in the offline preview";
+        }
+      };
+      guard();
+      new MutationObserver(guard).observe(document.body,{childList:true,subtree:true});
+      document.addEventListener("click",e=>{
+        const button=e.target.closest("button,a");
+        if (!button) return;
+        const label=(button.getAttribute("aria-label")||button.textContent).trim();
+        if (button.tagName==="A" || /^(Import wallet|Create wallet|Add wallet|Import|New wallet|Show phrase|Show recovery phrase|Export|Delete profile|Remove profile|Reset all|Lock profile|Switch profile)/i.test(label)) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          const n=document.createElement("div");
+          n.textContent="Offline preview · Wallet and profile changes are disabled.";
+          n.setAttribute("style","position:fixed;z-index:10000;bottom:25px;left:50%;transform:translateX(-50%);padding:14px;background:#102338;color:#bdebf7;border-radius:10px;");
+          document.body.append(n);setTimeout(()=>n.remove(),2500);
+        }
+      },true);
+      document.body.classList.add("demo-ready");
+    });
+    await page.bringToFront();
+    console.log("Offline preview ready");
+    if (smoke) {
+      await click("Use light theme");
+      await click("Edit avatar and background");
+      await click("Choose background");
+      await page.getByLabel("Daybreak", {exact:true}).check();
+      await click("Save appearance");
+      await click("Done");
+      await navigate("Overview");
+      await page.locator(".wallet-backdrop-daybreak").waitFor({state:"attached"});
+      if ((await bridgeSent(page)).length !== 0) throw Error("Unexpected mock transaction");
+      console.log("Offline appearance preview verified");
+    } else {
+      await page.waitForEvent("close",{timeout:0}).catch(()=>{});
+    }
+  } else {
+    const requested = process.argv.slice(2).filter(s=>!s.startsWith("--")).map(s=>s.toLowerCase());
+    const daybreak = !requested.length || requested.includes("daybreak");
+    for (const title of ["Overview","Vote","Validators","Assets","Activity","Send","Wallets","Receive","Names","Contacts","Notifications","Settings"]) {
+      const name = title.toLowerCase();
+      if (requested.length && !requested.includes(name) && !(name==="vote" && requested.includes("vote-edit"))
+          && !(name==="settings" && (requested.includes("appearance") || daybreak))) continue;
+      if (!(await sidebar(title).isVisible())) { console.warn("Skipped",title); continue; }
+      await navigate(title);
+      if (watch && title === "Overview") {
+        await page.locator(".scope-picker-button").click();
+        await page.locator(".scope-picker button").filter({hasText:"Main wallet"}).first().click();
+        await page.waitForTimeout(240);
+      }
+      await capture(name);
+      if (title === "Vote" && !watch && requested.includes("vote-edit")) {
+        await page.getByRole("checkbox", { name: /^aurora / }).check();
+        await page.getByRole("button", { name: "Clear choice" }).waitFor();
+        await page.waitForTimeout(200);
+        await capture("vote-edit");
+        await page.locator(".vt-page").getByRole("button", {name:"Cancel", exact:true}).click();
+      }
+      if (title==="Settings" && (daybreak || requested.includes("appearance"))) {
+        await click("Customize");
+        await capture("avatars");
+        await click("Choose background");
+        await capture("appearance");
+        if (daybreak) {
+          await page.locator(".background-choice").filter({hasText:"Daybreak"}).click();
+          await click("Save appearance");
+          await click("Done");
+          await click("Light");
+          await navigate("Overview");
+          await capture("daybreak");
+          await navigate("Vote");
+          await capture("daybreak-vote");
+        }
+      }
+    }
+    if (!watch && (await bridgeSent(page)).length !== 0) throw Error("Unexpected mock transaction");
+  }
+} catch (error) {
+  if (!interactive && page && !page.isClosed()) {
+    await page.screenshot({ path:join(out,"setup-error.png") });
+    console.warn((await page.locator("body").innerText()).slice(-600));
+  }
+  throw error;
+} finally {
+  await browser?.close();
+
+}

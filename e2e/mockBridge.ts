@@ -16,6 +16,8 @@ export type BridgeCall = { readonly command: string; readonly args: Readonly<Rec
 export type BridgeOptions = {
   /** The funded public address every mock key answers with, so balances and history are the node's own. */
   readonly address: string;
+  /** Synthetic display data for a design-only run. This mode disables mock signing and key handling. */
+  readonly preview?: { readonly contacts: readonly { id: string; name: string; address: string; note: string }[] };
 };
 
 /** Installs the mock before any page script runs. */
@@ -46,7 +48,7 @@ export async function bridgeSent(page: Page): Promise<{ id: string; outputs: { a
 }
 
 /** The code of the mock, run in the page. It takes `options` and is a plain function so it serialises. */
-function source(options: { address: string }) {
+function source(options: BridgeOptions) {
   const WORDS = "abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual".split(" ");
   const store = window.localStorage;
   const calls: { command: string; args: Record<string, string> }[] = [];
@@ -181,6 +183,10 @@ function source(options: { address: string }) {
       return theme;
     },
     profile_create: args => {
+      if (options.preview) {
+        const wallet = { id: "sample-wallet", name: "Main wallet", kind: "phrase", address: options.address, createdAt: "2026-12-01T12:00:00Z" };
+        args = { ...args, profile: { ...(args.profile as MockProfile), selectedWalletId: wallet.id, wallets: [wallet], contacts: options.preview.contacts } };
+      }
       const profile = args.profile as MockProfile;
       const password = text(args.password as number[]);
       if ([...password].length < 12) return fail("InvalidPassword");
@@ -533,6 +539,9 @@ function source(options: { address: string }) {
     unregisterCallback: () => undefined,
     convertFileSrc: (path: string) => path,
     invoke: async (command: string, args: Record<string, unknown> = {}) => {
+      if (options.preview && /draft|sign|submit|broadcast|phrase|wallet_key|vault_unlock_wallet|seal_|keystore/.test(command)) {
+        throw Error("Disabled in the offline design preview");
+      }
       calls.push({ command, args: Object.fromEntries(Object.entries(args).map(([name, value]) => [name, kind(value)])) });
       const handler = handlers[command];
       if (!handler) return Promise.reject(`mock bridge: no command ${command}`);

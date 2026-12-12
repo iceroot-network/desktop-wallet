@@ -8,7 +8,7 @@
 // screen, and in `@supports`, `@container` and `@layer` blocks, read as if their condition held.
 // Each rule counts alone, with no cascade, so a value that another rule would override still fails.
 //
-// On each address (every `code` in a transaction's facts and in a validator row) and on every
+// On each address (every `code` in a transaction's facts and in a validator dialog) and on every
 // element around it inside the component:
 // - it can wrap: no `overflow-wrap` or `word-wrap` other than `anywhere`, and that or a `word-break`
 //   of `break-all` or `break-word` is declared; no `white-space` other than normal, pre-wrap,
@@ -22,7 +22,7 @@
 // each term's `flex-shrink` is a positive number (or `initial`, which is 1), so the term can shrink
 // for the address to wrap, and no `flex` hides it behind `var()`. The text of each address is the
 // whole address the node reported. wallet-pages.css holds no `text-overflow` at all and a rule for
-// `.tx-facts dt`, and WalletPages.tsx and GovernancePage.tsx write the two class names.
+// `.tx-facts dt`, and WalletPages.tsx and ValidatorTable.tsx write the two class names.
 //
 // The reader walks no style rule nested in another, and the parser drops what it cannot read. So in
 // each sheet the blocks that declare a property read here are listed twice, from the text and from
@@ -30,7 +30,7 @@
 
 import { createElement } from "react";
 import { afterEach, expect, test } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { WalletGovernance } from "./GovernancePage";
 import { WalletActivity } from "./WalletPages";
 import type { WalletReference } from "./storage";
@@ -163,13 +163,14 @@ test("a validator's address shows whole and wraps", async () => {
   const { net, wallet, data } = await recordedWallet();
   expect(data.validators.length).toBeGreaterThan(0);
 
-  const { container } = render(createElement(WalletGovernance, { net, data, selectedWalletId: wallet.id, onSelectWallet: () => {}, selected: wallet }));
-  const codes = [...container.querySelectorAll(".validator-row > code")];
-  expect(codes.map(code => code.textContent)).toEqual(data.validators.map(validator => validator.address));
-
-  for (const code of codes) {
-    expectWraps(code, container);
+  render(createElement(WalletGovernance, { net, data, selectedWalletId: wallet.id, onSelectWallet: () => {}, selected: wallet }));
+  for (const validator of data.validators) {
+    fireEvent.click(screen.getByRole("button", { name: `Details for ${validator.name}` }));
+    const code = screen.getByRole("dialog").querySelector(".vt-address > code")!;
+    expect(code.textContent).toBe(validator.address);
+    expectWraps(code, document.body);
     expect(onScreen(code, "overflow-wrap"), `overflow-wrap on ${code.textContent}`).toContain("anywhere");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
   }
-  expect(read("GovernancePage.tsx")).toContain('className="validator-row"');
+  expect(read("ValidatorTable.tsx")).toContain('className="vt-address"');
 }, READ_TIME);

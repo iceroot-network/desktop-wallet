@@ -6,7 +6,7 @@ import {
   ChevronDown, ChevronRight, ChevronUp, CircleHelp, CodeXml, Copy, Download, FileKey, Flame,
   Gauge, Globe2, IdCard, KeyRound, Layers3, LayoutDashboard, Lock, Megaphone, Menu, Network as NetworkIcon,
   PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Search, Server, Settings2, ShieldCheck, Tag, Trash2,
-  Users, Vote, Wallet2, WalletMinimal, X
+  Users, Vote, Wallet2, WalletMinimal, X, Moon, Palette, Sun
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { nextNavItem, scrollItemIntoNav, useNavMore } from "./navScroll";
@@ -1086,6 +1086,8 @@ export default function App() {
     || (page === "send" && flowNet !== null && selected?.kind === "phrase")
     || (page === "burn" && operationProps !== null && selected?.kind === "phrase");
 
+  const notes = <ConnectionNotes setting={activeProfile.network} name={chainName ?? undefined} />;
+
   return <div className="app-shell" data-theme={state.theme}>
     <WalletBackdrop backgroundId={backgroundPreview?.backgroundId ?? state.backgroundId} motion={backgroundPreview?.backgroundMotion ?? state.backgroundMotion} />
     {sidebar}
@@ -1095,6 +1097,13 @@ export default function App() {
       <header className="topbar" inert={persisting || deleting}>
         <div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu" aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button><ConnectionRow snapshot={connection} showBlock={devMode} onOpen={() => navigate("connection")} /><div className="breadcrumb"><span>{state.profileName}</span><ChevronRight size={13} />{pageSection && <><span>{pageSection.label}</span><ChevronRight size={13} /></>}<span>{titles[page].title}</span></div></div>
         <div className="topbar-actions">
+          <button className="icon-button theme-toggle" title={state.theme === "dark" ? "Use light theme" : "Use dark theme"}
+            aria-label={state.theme === "dark" ? "Use light theme" : "Use dark theme"}
+            onClick={() => updateState(current => ({ ...current, theme: current.theme === "dark" ? "light" : "dark" }))}>
+            {state.theme === "dark" ? <Sun size={19} /> : <Moon size={19} />}
+          </button>
+          {!action && <button className="icon-button appearance-shortcut" aria-label="Edit avatar and background" title="Edit avatar and background"
+            onClick={() => { navigate("settings"); setAction({ kind: "appearance" }); }}><Palette size={19} /></button>}
           <button className="icon-button top-help" onClick={() => navigate("settings")} title="About the wallet" aria-label="About the wallet"><CircleHelp size={18} /></button>
           <button className="account-pill" onClick={() => { setWalletMenu(!walletMenu); }} aria-expanded={walletMenu} aria-label="Open profile and wallets"><Avatar avatarId={state.avatarId} name={state.profileName} /><strong>{state.profileName}</strong><ChevronDown size={14} /></button>
           {walletMenu && <div className="wallet-popover"><div className="popover-profile"><Avatar className="mini-avatar" avatarId={state.avatarId} name={state.profileName} /><span><strong>{state.profileName}</strong><small>Current profile</small></span></div><div className="popover-title">WALLETS</div>{state.profiles.map(profile => <button key={profile.id} onClick={() => { updateState(current => ({ ...current, selectedWalletId: profile.id })); setWalletMenu(false); navigate("wallets"); }}><span className="mini-avatar">{initials(profile.name)}</span>{profile.name}{selected?.id === profile.id && <Check size={15} />}</button>)}<button onClick={() => { setWalletMenu(false); openSetup(); }}><Plus size={15} /> Add wallet</button><button onClick={() => { void lockActiveProfile("Profile locked."); }}><Lock size={15} /> Lock profile</button><button onClick={() => { void switchProfile(); }}><Users size={15} /> Switch profile</button></div>}
@@ -1103,8 +1112,19 @@ export default function App() {
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
       <main ref={contentArea} className="content" data-page={page}><div key={page} className="page-frame">
         {updateAvailable && !updateDismissed && <div className="update-banner" role="status"><span><strong>IceRoot Wallet v{updateAvailable} is available.</strong></span><div className="update-banner-actions"><button type="button" className="button button-primary" onClick={() => { setDownloadsFailure(""); void openDownloadsReporting(setDownloadsFailure); }}>Download update ↗</button><button type="button" className="button button-ghost" onClick={() => setUpdateDismissed(true)}>Dismiss</button></div>{downloadsFailure && <p className="update-banner-failure" role="alert">{downloadsFailure}</p>}</div>}
-        {!hidePageHeading && <div className="page-heading"><div><h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1><p>{page === "burn" ? `Permanently remove ${ticker} from your wallet.` : titles[page].sub}</p></div>{page === "overview" && <HeadingNetworkButton current={activeProfile.network} name={chainName} onChoose={() => setAction({ kind: "network" })} />}{page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}{page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}{page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}</div>}
-        <ConnectionNotes setting={activeProfile.network} name={chainName ?? undefined} />
+        {hidePageHeading ? notes : <div className="page-heading">
+          <div>
+            <div className="page-title-line">
+              <h1 ref={pageHeading} tabIndex={-1}>{titles[page].title}</h1>
+              {notes}
+            </div>
+            <p>{page === "burn" ? `Permanently remove ${ticker} from your wallet.` : titles[page].sub}</p>
+          </div>
+          {page === "overview" && <HeadingNetworkButton current={activeProfile.network} name={chainName} onChoose={() => setAction({ kind: "network" })} />}
+          {page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}
+          {page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}
+          {page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}
+        </div>}
         <VoteWarningBanner warnings={shownWarnings} />
         {networkError && <IdentityBanner name={networkNoun(networkLabel)} error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => { setPinNote(""); setConfirmingIdentity(true); }} onKeep={() => setConfirmingIdentity(false)}
           note={pinNote} busy={pinning} onPin={pinNewIdentity} />}
@@ -1167,11 +1187,11 @@ export default function App() {
             ? <EmptyWalletCard name={state.profileName} copy={receiveCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
             : walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} onSetup={openSetup} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
-          {page === "governance" && walletProps && <WalletGovernance {...walletProps} selected={selected} />}
+          {page === "governance" && walletProps && <WalletGovernance {...walletProps} selected={selected} onVote={() => navigate("vote")} />}
           {page === "vote" && (!selected
             ? renderSigningPrompt("vote")
             : operationProps
-              ? <VotePage key={selected.id} {...operationProps} signingPrompt={selected.kind !== "phrase" ? renderSigningPrompt("vote") : undefined} />
+              ? <VotePage key={selected.id} {...operationProps} wallet={walletProps} signingPrompt={selected.kind !== "phrase" ? renderSigningPrompt("vote") : undefined} />
               : <p>Connect to the confirmed network to read the vote.</p>)}
           {page === "validatorProfile" && walletProps && <ValidatorProfile {...walletProps} selected={selected} onOpenDashboard={() => navigate("validatorDashboard")}
             actions={operationProps ? { operations: operationProps.operations, account: operationProps.operations, canSign: operationProps.canSign, onVote: () => navigate("vote"), onActivity: operationProps.onActivity, onChanged: operationProps.onChanged } : undefined} />}

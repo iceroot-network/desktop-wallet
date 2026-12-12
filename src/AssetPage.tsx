@@ -1,5 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
-import { Plus, X } from "lucide-react";
+import { Coins, Plus, X } from "lucide-react";
+import { PageControls, SortControl, TableSearch } from "./WalletPages";
+import { safeText } from "./walletData";
 import { walletCopy as copy } from "./shared/wallet-ops/copy";
 import { useAssetTransferForm } from "./shared/wallet-ops/forms";
 import type { AssetBalance } from "./shared/wallet-ops/heartwood";
@@ -31,7 +33,6 @@ type View =
   | { kind: "manage"; id: string };
 
 export function AssetPage({ account, ...props }: AssetPageProps) {
-  const listId = useId();
   const { value, error, retry } = useOperationRead(props.operations.assetBalances, copy.assetsError, props.height);
   const [view, setView] = useState<View>({ kind: "list" });
   const back = () => { setView({ kind: "list" }); retry(); };
@@ -48,30 +49,78 @@ export function AssetPage({ account, ...props }: AssetPageProps) {
 
   return <div className="operation-asset-panels">
     {props.children}
-    <section className="panel">
+    <section className="panel wt-assets">
       <div className="panel-head"><h2>Native assets</h2><span>{props.walletName}</span></div>
-      {account && props.canSign && <div className="panel-body operation-panel"><div className="flow-actions">
-        <button className="button button-secondary" onClick={() => setView({ kind: "create" })}>Create an asset</button>
+      {account && props.canSign && <div className="wt-asset-tools">
+        <button className="button button-secondary" onClick={() => setView({ kind: "create" })}><Plus size={15} />Create an asset</button>
         <button className="button button-secondary" onClick={() => setView({ kind: "mine" })}>Assets I manage</button>
-      </div></div>}
-      <div className="panel-body operation-panel">
-        {error ? <><p role="alert">{error}</p><button className="button button-secondary" onClick={retry}>Try again</button></>
-          : !value ? <p role="status">{copy.reading}</p>
-          : !value.length ? <p>{copy.noAssets}</p>
-          : <ul className="operation-assets">{value.map(item =>
-            <li key={item.id}>
-              <div><strong>{item.symbol}</strong><code id={`${listId}-${item.id}`}>{item.id}</code></div>
-              <span>{props.privateMode ? "••••" : exactAmount(item.balance, item.decimals)}</span>
-              {props.canSign && item.balance > 0n && <span className="operation-row-actions">
-                <button className="button button-secondary" aria-describedby={`${listId}-${item.id}`} onClick={() => setView({ kind: "send", asset: item })}>{copy.sendAsset(item.symbol)}</button>
-                {account && <button className="button button-secondary" aria-label={`Burn ${item.symbol}`} aria-describedby={`${listId}-${item.id}`} onClick={() => setView({ kind: "burn", asset: item })}>Burn</button>}
-                {account && <button className="button button-secondary" aria-label={`Take ${item.symbol} out of this network`} aria-describedby={`${listId}-${item.id}`} onClick={() => setView({ kind: "exit", asset: item })}>Take out</button>}
-              </span>}
-            </li>
-          )}</ul>}
-      </div>
+      </div>}
+      {error ? <div className="wt-message"><p role="alert">{error}</p><button className="button button-secondary" onClick={retry}>Try again</button></div>
+        : !value ? <p className="wt-message" role="status">{copy.reading}</p>
+        : !value.length ? <p className="wt-message">{copy.noAssets}</p>
+        : <AssetBalances items={value} privateMode={props.privateMode} canSign={props.canSign}
+            actions={(item, id) => <div className="wt-asset-actions">
+              <button className="button button-secondary" aria-describedby={id} onClick={() => setView({ kind: "send", asset: item })}>{copy.sendAsset(item.symbol)}</button>
+              {account && <button className="button button-secondary" aria-label={`Burn ${item.symbol}`} aria-describedby={id} onClick={() => setView({ kind: "burn", asset: item })}>Burn</button>}
+              {account && <button className="button button-secondary" aria-label={`Take ${item.symbol} out of this network`} aria-describedby={id} onClick={() => setView({ kind: "exit", asset: item })}>Take out</button>}
+            </div>} />}
     </section>
   </div>;
+}
+
+const assetPageSize = 8;
+type AssetSort = "symbol" | "balance";
+
+function AssetBalances({ items, privateMode, canSign, actions }: {
+  items: readonly AssetBalance[]; privateMode: boolean; canSign: boolean;
+  actions: (item: AssetBalance, id: string) => ReactNode;
+}) {
+  const listId = useId();
+  const [search, setSearch] = useState("");
+  const [requested, setRequested] = useState(1);
+  const [sort, setSort] = useState<{ key: AssetSort; desc: boolean } | null>(null);
+  const current = privateMode && sort?.key === "balance" ? null : sort;
+  const query = search.trim().toLowerCase();
+  const filtered = items.filter(item => item.symbol.toLowerCase().includes(query) || item.id.toLowerCase().includes(query));
+  if (current) filtered.sort((a, b) => {
+    if (current.key === "symbol") return a.symbol.localeCompare(b.symbol) * (current.desc ? -1 : 1);
+    // Compare displayed quantities without converting base units to floating point.
+    const first = a.balance * 10n ** BigInt(b.decimals);
+    const second = b.balance * 10n ** BigInt(a.decimals);
+    return (first < second ? -1 : first > second ? 1 : 0) * (current.desc ? -1 : 1);
+  });
+  const page = Math.min(requested, Math.max(1, Math.ceil(filtered.length / assetPageSize)));
+  const start = (page - 1) * assetPageSize;
+  const visible = filtered.slice(start, start + assetPageSize);
+  const heading = (key: AssetSort, label: string) => <th scope="col" aria-sort={current?.key === key ? current.desc ? "descending" : "ascending" : undefined}>
+    {privateMode && key === "balance" ? label : <SortControl label={label}
+      order={current?.key === key ? current.desc ? "desc" : "asc" : null}
+      onClick={() => { setRequested(1); setSort({ key, desc: current?.key === key ? !current.desc : key === "balance" }); }} />}
+  </th>;
+  return <>
+    <div className="wt-toolbar">
+      <span>Holdings <span className="wt-badge">{items.length}</span></span>
+      <TableSearch label="Search symbol or asset ID" value={search} onChange={text => { setSearch(text); setRequested(1); }} />
+    </div>
+    {visible.length ? <table aria-label="Asset holdings">
+      <thead><tr>{heading("symbol", "Asset")}{heading("balance", "Balance")}{canSign && <th scope="col">Actions</th>}</tr></thead>
+      <tbody>{visible.map(item => {
+        const id = `${listId}-${item.id}`;
+        return <tr key={item.id}>
+          <th scope="row"><div className="wt-asset-name">
+            <span className="wt-icon"><Coins /></span>
+            <div><strong>{safeText(item.symbol)}</strong><code id={id}>{safeText(item.id)}</code></div>
+          </div></th>
+          <td>{privateMode ? "••••" : exactAmount(item.balance, item.decimals)}</td>
+          {canSign && <td>{item.balance > 0n && actions(item, id)}</td>}
+        </tr>;
+      })}</tbody>
+    </table> : <p className="wt-message">No assets match this search.</p>}
+    {filtered.length > assetPageSize && <footer className="wt-footer">
+      <span>{start + 1}–{start + visible.length} of {filtered.length}</span>
+      <PageControls page={page} hasNext={start + visible.length < filtered.length} onPage={setRequested} />
+    </footer>}
+  </>;
 }
 
 function AssetTransfer(props: OperationScreenProps & { asset: AssetBalance; balance: bigint; privateMode: boolean }) {

@@ -1,0 +1,298 @@
+/* One full-window surface. Subpanels keep their own independent scrolling regions. */
+[data-theme] {
+  --ground: #0a1320;
+  --surface: #101c2b;
+  --surface-low: #0c1725;
+  --surface-high: #152335;
+  --surface-hover: #1c3046;
+  --nav: #0d1725;
+  --nav-top: #0c1623;
+  --nav-active: #173249;
+  --nav-label: #bfcee1;
+  --text: #eff5ff;
+  --muted: #9bafc5;
+  --faint: #879fb8;
+  --line: #223144;
+  --border: #304257;
+  --accent: #80e0fb;
+  --accent-strong: #9ee9ff;
+  --accent-soft: #56cfff15;
+  --accent-border: #73d9ff55;
+  --button-ink: #072335;
+  --green: #56d8ad;
+  --field: #0d1927;
+  --radius: 15px;
+  --shadow: 0 6px 20px #020b170c;
+  --gutter: clamp(24px, 2.65vw, 50px);
+  --top-height: clamp(62px, 8.1vh, 82px);
+  --ir-radius-control: 9px;
+  --ir-radius-card: 15px;
+}
+[data-theme="light"] {
+  --ground: #f1f6fa;
+  --surface: #fff;
+  --surface-high: #f6f9fc;
+  --surface-low: #edf3f8;
+  --surface-hover: #e7f3fc;
+  --nav: #f9fbfd;
+  --nav-top: #fff;
+  --nav-active: #dff1fb;
+  --nav-label: #324a61;
+  --text: #102741;
+  --muted: #516880;
+  --faint: #5c728c;
+  --line: #dfe7ef;
+  --border: #ccdae7;
+  --accent: #006693;
+  --accent-strong: #07597f;
+  --accent-soft: #008ed80e;
+  --accent-border: #83bbd7;
+  --button-ink: #fff;
+  --green: #007556;
+  --field: #f9fcff;
+  --shadow: 0 6px 20px #23385808;
+}
+.app-shell {
+  padding: 0;
+  gap: 0;
+  isolation: isolate;
+  background: var(--ground);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.app-shell .sidebar {
+  border: none;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--nav);
+  box-shadow: none;
+}
+.app-shell .sidebar-top {height:var(--top-height);flex-basis:var(--top-height)}
+.app-shell .sidebar.is-expanded .sidebar-top {padding-inline:26px}
+.app-shell .sidebar.is-expanded .brand-lockup {width:121px}
+.sidebar .brand-lockup small {display:none}
+.app-shell .sidebar .brand-mark {width:38px;height:38px}
+[data-theme="light"] .sidebar .brand-lockup-image {filter:brightness(.52) saturate(1.55)}
+.app-shell .network-select {border-radius:10px;background:var(--surface-high);border-color:var(--line);color:var(--accent);margin-bottom:12px}
+.app-shell .sidebar.is-expanded .network-select {margin:4px 14px 15px;height:49px;padding-inline:13px;flex-shrink:0}
+.app-shell .sidebar.is-expanded .network-select strong {color:var(--text);font-size:14px}
+.app-shell .sidebar.is-expanded .network-select small {color:var(--muted);font-size:12px}
+.app-shell .sidebar .network-select:hover {border-color:var(--accent-border)}
+.app-shell .sidebar .nav-label {color:var(--faint);font:700 11px/1.55 var(--ir-font-sans);letter-spacing:.095em}
+.app-shell .sidebar.is-expanded .nav-link > span:not(.nav-indicator),
+.app-shell .sidebar.is-expanded .dev-mode-switch > .sidebar-utility-label {font-size:14px}
+.app-shell .nav-link, .app-shell .sidebar-utility {color:var(--nav-label);border-radius:9px}
+.app-shell .nav-link > svg{width:18px;height:18px}
+.app-shell .nav-link:not(.is-planned):hover,.app-shell .sidebar-utility:hover {color:var(--accent);background:var(--surface-hover)}
+.app-shell .nav-link.active,.app-shell .sidebar-utility.is-on {color:var(--accent);background:var(--nav-active)}
+.app-shell .nav-link.active .nav-indicator {display:none}
+.app-shell .sidebar .nav-link.active > span:not(.nav-indicator){font-weight:700}
+.app-shell .nav-fade {color:var(--muted)}
+.app-shell .nav-fade-top {background:linear-gradient(var(--nav) 14%, transparent)}
+.app-shell .nav-fade-bottom {background:linear-gradient(to top,var(--nav) 14%,transparent)}
+.app-shell .sidebar-bottom {border-top:1px solid var(--line);padding-block:10px 13px;gap:2px}
+.app-shell .sidebar-version {margin-top:9px;color:var(--muted);font-size:10px}
+.app-shell .sidebar.is-expanded .dev-switch-track {border-color:var(--border)}
+.app-shell .sidebar.is-expanded .dev-mode-switch.is-on .dev-switch-track::after {background:var(--accent)}
+.app-shell .topbar {
+  height:var(--top-height);
+  border-bottom:1px solid var(--line);
+  padding:0 var(--gutter);
+  background:var(--nav-top);
+}
+.app-shell .topbar-actions {gap:8px;flex-shrink:0}
+.app-shell .topbar .icon-button {color:var(--nav-label)}
+.app-shell .topbar .icon-button:hover {color:var(--accent);background:var(--surface-hover)}
+.app-shell .breadcrumb {font-size:14px;color:var(--muted);gap:12px}
+.app-shell .breadcrumb span:last-child {color:var(--text);font-weight:600}
+.app-shell .account-pill {height:40px;padding:3px 6px 3px 4px;background:transparent;border-color:transparent;color:var(--text);gap:10px;margin-left:9px}
+.app-shell .account-pill:hover,.app-shell .account-pill[aria-expanded=true] {background:var(--surface-high);border-color:var(--line)}
+.app-shell .account-pill > strong{font-size:14px;font-weight:600}
+.app-shell .account-pill > span {width:32px;height:32px;border-radius:50%;background:var(--nav-active);color:var(--accent)}
+.app-shell .wallet-popover {top:calc(var(--top-height) - 6px);right:var(--gutter);box-shadow:0 15px 50px #0212222b;background:var(--surface)}
+.app-shell .wallet-popover button {font-size:14px}
+.app-shell .workspace-row {gap:0}
+.app-shell .content {
+  padding:clamp(23px,3.25vh,42px) var(--gutter) 30px;
+  border:0;
+  background:transparent;
+  border-radius:0;
+  box-shadow:none;
+}
+.app-shell .context-rail {border:0;border-left:1px solid var(--line);border-radius:0;box-shadow:none;background:var(--nav)}
+.app-shell .page-heading {margin-bottom:clamp(20px,2.7vh,30px)}
+.app-shell .page-heading h1, .app-shell .flow-topline h1 {
+  font-size:clamp(29px,2.35vw,38px);
+  font-weight:700;
+  letter-spacing:-.035em;
+  line-height:1.12;
+}
+.app-shell .page-heading p {font-size:14px;line-height:1.45;max-width:58ch;text-wrap:pretty}
+.app-shell .panel {background-color:var(--surface);border-color:var(--line)}
+.app-shell .panel-head h2,.app-shell .settings-panel .panel-head h2 {font-size:17px;font-weight:600;letter-spacing:-.018em}
+.app-shell .button {font-size:14px;letter-spacing:0}
+.app-shell .button-primary {font-weight:700}
+.app-shell .button-ghost,.app-shell .flow-exit {background:var(--surface-low);color:var(--nav-label)}
+.app-shell .button-ghost:hover:not(:disabled),.app-shell .flow-exit:hover {background:var(--surface-hover);color:var(--text)}
+.app-shell .text-link {font-size:13px}
+.app-shell .eyebrow {font-size:11px;font-family:var(--ir-font-sans);font-weight:700;letter-spacing:.08em}
+.app-shell .setting-row strong,.app-shell .settings-copy,.app-shell .profile-appearance-row small {font-size:14px}
+.app-shell .settings-grid {gap:16px}
+.app-shell .flow-panel.is-current {background:var(--surface);border-color:var(--accent-border)}
+.app-shell .flow-panel.is-upcoming {background:var(--surface-low)}
+.app-shell .flow-panel-heading h2 {font-weight:600}
+.app-shell .flow-intro,.app-shell .flow-note {font-size:14px;line-height:1.55}
+.app-shell .flow-count {font-size:12px}
+.app-shell .page-frame {animation:none}
+.app-shell .button,.app-shell .icon-button,.app-shell .nav-link {transition:background-color .12s,color .12s,border-color .12s}
+@media (max-height:820px) {
+  .app-shell .sidebar.is-expanded .network-select {height:38px;margin-block:0 10px}
+  .app-shell .sidebar-bottom {padding-block:5px 8px}
+  .app-shell .sidebar-version {margin-top:5px}
+}
+@media (max-height:660px) {
+  [data-theme] {--top-height:54px}
+  .app-shell .sidebar-bottom {padding-block:4px}
+  .app-shell .sidebar.is-expanded .network-select {height:34px;margin-block:0 5px}
+}
+@media (max-width:800px){
+  .app-shell {--gutter:18px;--top-height:59px}
+  .app-shell .topbar-actions {gap:3px}
+  .app-shell .topbar-left {flex:1;gap:6px}
+  .app-shell .account-pill {margin-left:0;gap:2px}
+  .app-shell .sidebar {border:1px solid var(--line);border-radius:14px}
+  .app-shell .page-heading h1,.app-shell .flow-topline h1 {font-size:27px}
+}
+@media (max-width:570px){
+  .app-shell .breadcrumb,.app-shell .account-pill > strong,.app-shell .top-help {display:none}
+  .app-shell .topbar {gap:6px;padding:0 10px}
+}
+
+
+/* Backdrops live below the UI. Only the chosen scene paints behind the header. */
+.wallet-backdrop-alpine,.background-choice-preview-alpine {--scenery:url("/scenery/alpine.webp")}
+.wallet-backdrop-daybreak,.background-choice-preview-daybreak {--scenery:url("/scenery/daybreak.webp")}
+.scenic-thumbnail {display:block;width:100%;height:100%;background:var(--scenery) 76% 42% / cover}
+.app-shell > .wallet-backdrop {
+  top:var(--top-height);
+  background:var(--ground);
+  color:var(--accent);
+}
+.wallet-backdrop-alpine,.wallet-backdrop-daybreak {background:var(--ground)}
+.scenic-panorama {
+  position:absolute;
+  inset:0 0 auto auto;
+  width:clamp(750px,75vw,1520px);
+  height:clamp(185px,17.3vw,300px);
+  background-image:var(--scenery);
+  background-size:cover;
+  background-position:right 14%;
+  --fade-x:linear-gradient(to right,transparent 6%,#0002 34%,#000d 74%,black);
+  --fade-y:linear-gradient(to bottom,#000e 15%,#000b 43%,transparent 98%);
+  -webkit-mask-image:var(--fade-x),var(--fade-y);
+  -webkit-mask-composite:source-in;
+  mask-image:var(--fade-x),var(--fade-y);
+  mask-composite:intersect;
+}
+.wallet-backdrop-daybreak .scenic-panorama {background-position:80% 25%;opacity:.74}
+[data-theme="light"] .scenic-panorama {opacity:.53}
+[data-theme="light"] .wallet-backdrop-daybreak .scenic-panorama {opacity:.84}
+.profile-flow-screen .scenic-panorama {height:clamp(260px,35vh,475px);background-position:75% center}
+.profile-flow-screen .profile-flow-top > span {background:var(--surface-low);border-radius:7px;padding:6px 10px}
+.profile-flow-screen .flow-panel.is-current {background:var(--surface)}
+.profile-flow-screen .flow-panel.is-upcoming {background:var(--surface-low)}
+[data-theme="light"] .profile-flow-top .brand-lockup-image {filter:brightness(.5) saturate(1.65)}
+/* Motion is off by default, suspended in hidden windows and subject to system preference. */
+@media (prefers-reduced-motion:no-preference) {
+  .wallet-backdrop.has-background-motion .scenic-panorama {animation:sky-drift 58s ease-in-out infinite alternate;transform-origin:78% 28%}
+  .wallet-backdrop[data-motion="false"] .scenic-panorama {animation-play-state:paused}
+}
+@keyframes sky-drift {to{transform:scale(1.045)}}
+@media (max-width:1080px) {
+  .app-shell .scenic-panorama {--fade-x:linear-gradient(to right,transparent 23%,#0002 52%,#000b 85%,#000);width:72vw}
+}
+@media (max-width:700px) {
+  .app-shell .scenic-panorama {width:100%;height:160px;opacity:.55}
+}
+.background-picker-options {gap:15px 12px}
+.background-choice-preview {border-radius:10px}
+.background-choice .background-choice-label {font-size:13px;letter-spacing:0}
+.background-choice.selected .background-choice-label {font-weight:600;color:var(--accent)}
+.background-choice.selected .background-choice-preview {box-shadow:0 0 0 2px var(--accent-border)}
+.background-choice-check {background:var(--accent);color:var(--button-ink)}
+.profile-appearance-row .avatar {border-radius:50%}
+.onboarding-shell .onboarding-aside {
+  background:linear-gradient(180deg,#0714249c,transparent 42%,#07152522 58%,#071525 98%),url("/scenery/alpine.webp") 84% center/cover;
+  border:1px solid #ffffff14;
+  border-radius:22px;
+}
+.onboarding-aside::before,.onboarding-aside .ice-landscape {display:none}
+.onboarding-shell .onboarding-brand-card {width:104px;height:104px;top:24%}
+.onboarding-shell .onboarding-art-copy .eyebrow {color:#add4eb;font-size:10px}
+
+
+/* Keep notices legible without laying a bar across the scenery. */
+.app-shell .page-frame > .network-banner {justify-items:start; gap:7px; margin-bottom:18px}
+.app-shell .page-title-line {display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;margin-bottom:7px}
+.app-shell .page-title-line h1 {margin:0}
+.app-shell .page-title-line .network-banner {margin:0;justify-items:start}
+.app-shell .page-title-line .network-banner .network-note-warning {color:var(--text);font-size:14px}
+.app-shell .page-title-line .network-note-info {font-size:12px}
+.app-shell .content:is([data-page="vote"],[data-page="governance"]) .page-heading {margin-bottom:17px}
+.app-shell [data-tone="positive"] {--connection-tone:var(--green)}
+.app-shell [data-tone="neutral"] {--connection-tone:var(--muted)}
+.app-shell [data-tone="progress"] {--connection-tone:var(--accent)}
+.app-shell .network-banner .network-note-info {
+  display:inline-flex; align-items:center; gap:8px;
+  background:var(--surface-high);
+  color:var(--nav-label); font-size:13px;
+  border:1px solid var(--line); border-radius:7px;
+  padding:5px 10px;line-height:1.36;
+}
+.app-shell .network-note-info::before {
+  content:"i";width:14px;height:14px;flex-shrink:0;display:grid;place-items:center;
+  border:1px solid var(--muted);border-radius:50%;font-size:11px;line-height:1;font-weight:700;
+}
+.app-shell .network-note-warning {background:var(--surface);color:var(--text)}
+.app-shell .sidebar.is-expanded .nav-section {gap:2px}
+.app-shell .sidebar.is-expanded .nav-link {height:clamp(34px,4.16vh,41px)}
+.app-shell .sidebar.is-expanded .nav-section + .nav-section {margin-top:11px}
+.app-shell .sidebar.is-expanded .nav-label {margin-bottom:4px}
+@media (max-height:820px){
+  .app-shell .sidebar.is-expanded .nav-section + .nav-section {margin-top:6px}
+  .app-shell .sidebar.is-expanded .network-select {height:40px}
+  .app-shell .sidebar.is-expanded .network-select small {display:block;margin:0;font-size:11px}
+}
+.app-shell .settings-grid {align-items:stretch;grid-template-columns:repeat(2,minmax(0,1fr))}
+.settings-grid .settings-panel .panel-head {padding:19px 23px}
+.settings-grid .settings-panel {padding-bottom:18px}
+.settings-grid .settings-copy {margin-bottom:0;line-height:1.55}
+.settings-grid .setting-row {min-height:48px;padding-block:9px}
+.settings-grid .setting-row:last-child {padding-bottom:0}
+.settings-grid .profile-appearance-row {padding-bottom:14px}
+.settings-grid .field > span {font-size:13px;color:var(--muted)}
+@media (max-width:1100px) {.app-shell .settings-grid {grid-template-columns:minmax(0,1fr)}}
+
+/* The portfolio owns the landscape on Overview, instead of repeating it in the header. */
+.app-shell:has(.content .portfolio-hero) .scenic-panorama {display:none}
+.wallet-backdrop-alpine ~ .app-main {--portfolio-scenery:url("/scenery/alpine.webp")}
+.wallet-backdrop-daybreak ~ .app-main {--portfolio-scenery:url("/scenery/daybreak.webp")}
+.app-shell .portfolio-hero > .ice-landscape {display:none}
+.app-shell .portfolio-hero {
+  background:var(--surface);
+  border:1px solid var(--border);
+  isolation:isolate;
+}
+.app-shell .portfolio-hero::before {
+  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:var(--portfolio-scenery,linear-gradient(125deg,var(--surface),var(--nav-active))) 80% center / cover;
+  -webkit-mask-image:linear-gradient(100deg,transparent 18%,#0001 36%,#000b 68%,#000);
+  mask-image:linear-gradient(100deg,transparent 18%,#0001 36%,#000b 68%,#000);
+}
+[data-theme="light"] .portfolio-hero::before {opacity:.82}
+.app-shell .portfolio-hero .portfolio-copy {background:transparent}
+.app-shell .portfolio-copy .connection-note {color:var(--nav-label)}
+.app-shell .sidebar .nav-link.is-planned {opacity:.6}
+@media (min-width:1101px) {
+  .app-shell .settings-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+}

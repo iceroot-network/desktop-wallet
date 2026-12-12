@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import type { CalendarMode } from "./calendar";
+import { Activity, ArrowDown, ArrowDownLeft, ArrowRight, ArrowUp, ArrowUpRight, ArrowUpDown, ChevronLeft, ChevronRight, ChevronsUpDown, Coins, Flame, ListFilter, Search, Server, Vote, WalletMinimal } from "lucide-react";
+import { formatCalendarTime, gregorianToIfc, parseTimestamp, type CalendarMode } from "./calendar";
 import type { Network, TxRecord, ValidatorInfo } from "./chainTypes";
 import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
@@ -16,6 +17,7 @@ import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletSco
 import { entriesNotShown } from "./shared/wallet-ops/copy";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
 import "./wallet-pages.css";
+import "./wallet-tables.css";
 
 /** What every page of a connected profile reads: the network, the wallet data and the selection. */
 /** `heldIds`: the wallets from a recovery phrase. The portfolio total counts only these; Receive also shows tracked addresses with a view-only note. */
@@ -88,13 +90,30 @@ export function WalletOverview(props: WalletPageProps & { onSend: () => void; on
   const total = counted.reduce((sum, wallet) => sum + wallet.balance, 0n);
   const amount = props.hideBalances ? hidden : scoped ? formatAmount(props.net, scoped.balance) : props.data.wallets.length ? formatAmount(props.net, total) : "No wallets yet";
   const pick = (next: WalletScope) => { setScope(next); const id = scopedWalletId(next); if (id) props.onSelectWallet(id); };
-  return <div className="dashboard-view">
+  return <div className="dashboard-view wallet-dashboard">
     <Unreadable data={props.data} />
-    <section className="portfolio-hero"><div className="portfolio-copy">{wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={pick} />}<span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span><h2><PortfolioAmount amount={amount} symbol={nativeTicker(props.net)} /></h2><span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Tracked addresses are not counted." : ""}</span>{props.data.wallets.length > 0 && <div className="portfolio-actions"><button className="button button-primary" onClick={props.onSend}>Send</button><button className="button button-secondary" onClick={props.onReceive}>Receive</button></div>}</div><IceLandscape /></section>
-    <div className="overview-summary"><button onClick={props.onActivity}>View activity</button><button onClick={props.onGovernance}>Validators and your vote</button></div>
-    <WalletAssets {...props} />
-    <NetworkStatusPanel net={props.net} height={props.data.height} calendar={props.calendar} />
+    <section className="portfolio-hero">
+      <div className="portfolio-copy">
+        {wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={pick} />}
+        <span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span>
+        <h2><PortfolioAmount amount={amount} symbol={nativeTicker(props.net)} /></h2>
+        <span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Tracked addresses are not counted." : ""}</span>
+        {wallets.length > 0 && <div className="portfolio-actions">
+          <button className="button button-primary" onClick={props.onSend}><ArrowUpRight size={17} />Send</button>
+          <button className="button button-secondary" onClick={props.onReceive}><ArrowDownLeft size={17} />Receive</button>
+        </div>}
+      </div>
+      <IceLandscape />
+    </section>
+    <div className="overview-summary">
+      <button onClick={props.onActivity}><span className="wt-icon"><Activity /></span>View activity<ArrowRight size={17} /></button>
+      <button onClick={props.onGovernance}><span className="wt-icon"><Server /></span>Validators and your vote<ArrowRight size={17} /></button>
+    </div>
     <WalletActivity {...props} compact />
+    <div className="wt-account-grid">
+      <WalletAssets {...props} />
+      <NetworkStatusPanel net={props.net} height={props.data.height} calendar={props.calendar} />
+    </div>
   </div>;
 }
 
@@ -121,10 +140,17 @@ export function ZeroBalanceNote({ net, wallet, hidden: concealed = false, url = 
 
 export function WalletAssets(props: WalletPageProps & { heading?: string }) {
   const wallet = walletFor(props);
-  return <section className="panel"><div className="panel-head"><h2>{props.heading ?? "Assets"}</h2><WalletSelect {...props} /></div><div className="asset-row"><strong>{nativeTicker(props.net)}</strong><span>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</span></div>
+  return <section className="panel wt-currency">
+    <div className="panel-head"><h2>{props.heading ?? "Assets"}</h2><WalletSelect {...props} /></div>
+    <div className="asset-row">
+      <span className="wt-icon"><WalletMinimal /></span>
+      <div><strong>{nativeTicker(props.net)}</strong><small>Network currency</small></div>
+      <div><small>Available balance</small><strong>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</strong></div>
+    </div>
     <ZeroBalanceNote net={props.net} wallet={wallet} hidden={props.hideBalances === true} />
     <AccountFacts wallet={wallet} hidden={props.hideBalances === true} />
-    <p className="settings-copy">Native assets are made and managed from a wallet that can sign.</p></section>;
+    <p className="settings-copy">Native assets are made and managed from a wallet that can sign.</p>
+  </section>;
 }
 
 /** What the current API reports about an account besides its balance: nonces and how it is authenticated. */
@@ -185,30 +211,87 @@ export function shortAddress(address: string): string {
   return address.length > 24 ? `${address.slice(0, 10)}…${address.slice(-6)}` : address;
 }
 
-/**
- * What a collapsed history row says besides its kind and direction: the amount in ROOT and the other party. A transfer
- * you sent shows what all its recipients got and the first recipient; one you received shows what reached this wallet
- * and the sender; a burn shows the amount. Other records show nothing more. Privacy mode leaves the amount out.
- */
-function summaryOf(record: TxRecord, own: string | undefined, net: Network, concealed: boolean): { key: string; element: ReactNode }[] {
-  const parts: { key: string; element: ReactNode }[] = [];
-  const customAsset = recordAsset(record);
-  const amount = (units: bigint) => <strong className="tx-amount">{concealed ? hidden : customAsset ? transferredAmount(net, record, units) : formatAmount(net, units)}</strong>;
-  const { details } = record;
+/** The summary and amount sorting use the same exact units, never a rounded display value. */
+function activityItem(record: TxRecord, own: string | undefined, row: ActivityRow | undefined, net: Network) {
+  const { details, direction = "other", block } = record;
   const credit = recordCredit(record);
-  if (credit) parts.push({ key: "amount", element: amount(credit.reward > 0n ? credit.reward : credit.donation) });
-  if (details.kind === "burn") parts.push({ key: "amount", element: amount(BigInt(details.amount)) });
-  if (details.kind !== "transfer" || details.recipients.length === 0) return parts;
-  const direction = record.direction ?? "other";
-  const counted = direction === "received" ? details.recipients.filter(recipient => recipient.address === own) : details.recipients;
-  parts.push({ key: "amount", element: amount(counted.reduce((sum, recipient) => sum + BigInt(recipient.amount), 0n)) });
-  if (direction === "received") parts.push({ key: "party", element: <span className="tx-party" title={safeText(record.sender)}>from {shortAddress(safeText(record.sender))}</span> });
-  else if (direction !== "to-self") {
-    const first = safeText(details.recipients[0]!.address);
-    const more = details.recipients.length - 1;
-    parts.push({ key: "party", element: <span className="tx-party" title={first}>to {shortAddress(first)}{more > 0 ? ` and ${more} more` : ""}</span> });
+  const kind = credit ? safeText(typeLabel((record as unknown as { typeName: string }).typeName))
+    : row && details.kind !== "transfer" ? safeText(typeLabel(row.type)) : recordKind(record);
+  let units: bigint | undefined;
+  let party: { text: string; address: string } | undefined;
+  if (credit) units = credit.reward > 0n ? credit.reward : credit.donation;
+  if (details.kind === "burn") units = BigInt(details.amount);
+  if (details.kind === "transfer" && details.recipients.length) {
+    const received = direction === "received";
+    const counted = received ? details.recipients.filter(entry => entry.address === own) : details.recipients;
+    units = counted.reduce((sum, entry) => sum + BigInt(entry.amount), 0n);
+    if (direction !== "to-self") {
+      const address = safeText(received ? record.sender : details.recipients[0]!.address);
+      const more = received ? 0 : details.recipients.length - 1;
+      const text = `${received ? "from" : "to"} ${shortAddress(address)}${more ? ` and ${more} more` : ""}`;
+      party = { text, address };
+    }
   }
-  return parts;
+  const time = parseTimestamp(row?.timestampMs ?? (block?.time ? Number(block.time.unix) * 1000 : undefined));
+  const finality = recordFinality(record);
+  const final = !block || credit ? "" : finality === null ? notFinalText(net) : finality ? "Final." : "Not final yet.";
+  const status = block ? `confirmed in block ${block.height}${final ? ` · ${final}` : ""}` : "pending";
+  const state = !block ? "Pending" : credit ? "Confirmed" : finality ? "Final" : "Not final";
+  const Icon = credit ? Coins : details.kind === "burn" ? Flame : details.kind === "vote" || kind.toLowerCase().includes("vote") ? Vote
+    : direction === "received" ? ArrowDownLeft : direction === "sent" ? ArrowUpRight : direction === "to-self" ? ArrowUpDown : Activity;
+  return { record, kind, direction, credit, party, units, time, state, status, Icon };
+}
+
+const dayMonth = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+
+function shortDate(date: Date, calendar: CalendarMode | undefined) {
+  const clock = date.toISOString().slice(11, 16);
+  if (calendar !== "ifc") return `${dayMonth.format(date)}, ${clock}`;
+  const fixed = gregorianToIfc(date);
+  const label = fixed.kind === "regular" ? `${fixed.day} ${fixed.month}` : fixed.kind === "leap-day" ? "Leap Day" : "Year Day";
+  return `${label}, ${clock}`;
+}
+
+export function TableSearch({ label, value, onChange }: { label: string; value: string; onChange: (text: string) => void }) {
+  return <label className="wt-search"><Search size={16} aria-hidden="true" />
+    <input type="search" aria-label={label} placeholder={label} value={value} onChange={event => onChange(event.target.value)} />
+  </label>;
+}
+
+export function SortControl({ label, order, onClick }: { label: string; order: "asc" | "desc" | null; onClick: () => void }) {
+  const Arrow = order === null ? ChevronsUpDown : order === "asc" ? ArrowUp : ArrowDown;
+  return <button type="button" className="wt-sort" data-order={order} onClick={onClick}
+    aria-label={`Sort by ${label}${order ? `, currently ${order}ending` : ""}`}>
+    {label}<Arrow size={13} aria-hidden="true" />
+  </button>;
+}
+
+export function PageControls({ page, hasNext, onPage, history = false }: {
+  page: number; hasNext: boolean; onPage: (page: number) => void; history?: boolean;
+}) {
+  return <nav className="wt-pages" aria-label={history ? "Activity pages" : "Asset pages"}>
+    <button type="button" disabled={page === 1} onClick={() => onPage(page - 1)}><ChevronLeft size={16} />{history ? "Newer" : "Previous"}</button>
+    <span aria-current="page">Page {page}</span>
+    <button type="button" disabled={!hasNext} onClick={() => onPage(page + 1)}>{history ? "Older" : "Next"}<ChevronRight size={16} /></button>
+  </nav>;
+}
+
+type ActivitySort = "date" | "type" | "party" | "status" | "amount";
+type ActivityItem = ReturnType<typeof activityItem>;
+
+// The endpoint gives a newest-first page, without a total. Preserve its order for ties.
+function compareRows(a: ActivityItem, b: ActivityItem, column: ActivitySort) {
+  switch (column) {
+    case "date": return 0;
+    case "type": return a.kind.localeCompare(b.kind) || a.direction.localeCompare(b.direction);
+    case "party": return (a.party?.address ?? "").localeCompare(b.party?.address ?? "");
+    case "status": return a.state.localeCompare(b.state);
+    case "amount": {
+      const asset = (recordAsset(a.record)?.id ?? "").localeCompare(recordAsset(b.record)?.id ?? "");
+      const first = a.units ?? -1n, second = b.units ?? -1n;
+      return asset || (first < second ? -1 : first > second ? 1 : 0);
+    }
+  }
 }
 
 /** An amount a transfer moved: in the transferred asset and its precision, or in the network coin for a plain transfer. */
@@ -225,7 +308,11 @@ const DIRECTION: Record<string, string> = { sent: "Sent", received: "Received", 
  */
 export function WalletActivity(props: WalletPageProps & { compact?: boolean }) {
   const address = walletFor(props)?.ref.address;
-  return <section className="panel"><div className="panel-head"><h2>{props.compact ? "Recent activity" : "Activity"}</h2><WalletSelect {...props} /></div>
+  return <section className={props.compact ? "wt-history wt-compact panel" : "wt-history"}>
+    <div className={props.compact ? "panel-head" : "wt-activity-heading"}>
+      <h2 className={props.compact ? undefined : "wt-sr"}>{props.compact ? "Recent activity" : "Activity"}</h2>
+      <WalletSelect {...props} />
+    </div>
     <ActivityRows key={`${props.net.chain.nethash}:${address ?? ""}`} {...props} address={address} />
   </section>;
 }
@@ -264,43 +351,133 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
     }
     return () => { cancelled = true; };
   }, [props.net, address, props.data.height, page, retry]);
-  const shown = props.compact ? records?.slice(0, 5) : records;
+  const [direction, setDirection] = useState("all");
+  const [query, setQuery] = useState("");
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [status, setStatus] = useState("");
+  const [showVote, setShowVote] = useState(false);
+  const [sort, setSort] = useState<{ key: ActivitySort; desc: boolean }>({ key: "date", desc: true });
+  const wallet = walletFor(props);
+  const data = (records ?? []).map(record => activityItem(record, address, words.get(record.id), props.net));
+  const filter = query.trim().toLowerCase();
+  const shown = props.compact ? data.slice(0, 5) : data.filter(item => {
+    if (direction !== "all" && item.direction !== direction) return false;
+    if (status && (status === "confirmed") !== !!item.record.block) return false;
+    if (!filter) return true;
+    const { record, kind, party } = item;
+    return [kind, record.id, record.sender, record.memo, party?.text, item.state, item.status,
+      ...(record.details.kind === "transfer" ? record.details.recipients.map(entry => entry.address) : [])
+    ].some(value => value && value.toLowerCase().includes(filter));
+  });
+  const order = props.hideBalances && sort.key === "amount" ? { key: "date" as const, desc: true } : sort;
+  if (order.key === "date") { if (!order.desc) shown.reverse(); }
+  else shown.sort((a, b) => compareRows(a, b, order.key) * (order.desc ? -1 : 1));
+  const header = (key: ActivitySort, label: string) => props.compact || (key === "amount" && props.hideBalances)
+    ? label
+    : <SortControl label={label} order={order.key === key ? order.desc ? "desc" : "asc" : null}
+        onClick={() => setSort({ key, desc: order.key === key ? !order.desc : key === "amount" })} />;
+  const clear = () => { setQuery(""); setDirection("all"); setStatus(""); };
   return <>
-    {error && <p role="alert">{error} <button className="text-link" onClick={() => setRetry(retry + 1)}>Retry</button></p>}
-    {!error && !records && address && <p role="status">Reading the history…</p>}
-    {records?.length === 0 && skipped === 0 && <p>No transactions {page === 1 ? "yet" : "on this page"}.</p>}
-    {shown?.map(record => <details className="tx-detail" key={record.id}>
-      <summary>{recordCredit(record) ? safeText(typeLabel((record as unknown as { typeName: string }).typeName)) : words.get(record.id) && record.details.kind !== "transfer" ? safeText(typeLabel(words.get(record.id)!.type)) : recordKind(record)} · {DIRECTION[record.direction ?? "other"]}{summaryOf(record, address, props.net, props.hideBalances === true).map(part => <Fragment key={part.key}> · {part.element}</Fragment>)} · {record.block ? `confirmed in block ${record.block.height}${recordCredit(record) ? "" : ` · ${recordFinality(record) === null ? notFinalText(props.net) : recordFinality(record) ? "Final." : "Not final yet."}`}` : "pending"}</summary>
-      <dl className="tx-facts">
-        {recordCredit(record)
-          ? <div><dt>Block id</dt><dd><code>{safeText(record.id)}</code></dd></div>
-          : <>
-            <div><dt>Transaction</dt><dd><code>{safeText(record.id)}</code></dd></div>
-            <div><dt>Sender</dt><dd><code>{safeText(record.sender)}</code></dd></div>
-            <div><dt>Fee</dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, record.fee)}</dd></div>
-          </>}
-        {record.memo && <div><dt>Memo</dt><dd>{safeText(record.memo)}</dd></div>}
-        {!props.hideBalances && words.get(record.id) && record.details.kind !== "transfer" && <div><dt>What it did</dt><dd>{safeText(words.get(record.id)!.headline)}</dd></div>}
-        {!props.hideBalances && words.get(record.id) && record.details.kind !== "transfer" && words.get(record.id)!.lines.map((line, index) => <div key={`word-${index}`}><dt>{safeText(line.label)}</dt><dd>{line.mono ? <code>{safeText(line.value)}</code> : safeText(line.value)}</dd></div>)}
-        {record.details.kind === "transfer" && record.details.recipients.map((recipient, index) => <div key={index}><dt><code>{safeText(recipient.address)}</code></dt><dd>{props.hideBalances ? hidden : transferredAmount(props.net, record, BigInt(recipient.amount))}</dd></div>)}
-        {record.details.kind === "transfer" && recordAsset(record) && <div><dt>Asset</dt><dd><code>{safeText(recordAsset(record)!.id)}</code></dd></div>}
-        {record.details.kind === "vote" && <div><dt>Vote</dt><dd>{record.details.entries.length ? `${record.details.entries.length} validators` : "Withdrawn"}</dd></div>}
-      </dl>
-    </details>)}
-    {skipped > 0 && <p role="status">{entriesNotShown(skipped)}</p>}
-    {!props.hideBalances && !props.compact && page === 1 && incoming.length > 0 && <>
-      <h3>Locks sent to you, not claimed yet</h3>
-      {incoming.map(row => <details className="tx-detail" key={`lock-${row.id}`}>
-        <summary>{safeText(row.headline)} · Received · confirmed in block {row.height}</summary>
-        <dl className="tx-facts">
-          <div><dt>Transaction</dt><dd><code>{safeText(row.id)}</code></dd></div>
-          <div><dt>Sender</dt><dd><code>{safeText(row.sender)}</code></dd></div>
-          {row.memo && <div><dt>Memo</dt><dd>{safeText(row.memo)}</dd></div>}
-          {row.lines.map((line, index) => <div key={`lock-line-${index}`}><dt>{safeText(line.label)}</dt><dd>{line.mono ? <code>{safeText(line.value)}</code> : safeText(line.value)}</dd></div>)}
-        </dl>
-      </details>)}
-    </>}
-    {!props.compact && <div className="flow-actions"><button className="button button-ghost" disabled={page === 1} onClick={() => setPage(page - 1)}>Newer</button><span>Page {page}</span><button className="button button-ghost" disabled={!hasNext} onClick={() => setPage(page + 1)}>Older</button></div>}
+    {!props.compact && <dl className="wt-stats">
+      <div><dt>Available balance</dt><dd>{props.hideBalances ? hidden : wallet
+        ? <PortfolioAmount amount={formatAmount(props.net, wallet.balance)} symbol={nativeTicker(props.net)} /> : "—"}</dd></div>
+      <div><dt>Transactions on page</dt><dd>{records?.length ?? "—"}</dd></div>
+      <div><dt>Pending on page</dt><dd>{records?.filter(record => !record.block).length ?? "—"}</dd></div>
+    </dl>}
+    <div className={props.compact ? "wt-history-body" : "wt-history-body panel"}>
+      {!props.compact && <div className="wt-toolbar">
+        <div className="wt-tabs" role="group" aria-label="Direction on this page">
+          {["all", "sent", "received"].map(value => <button type="button" key={value} aria-pressed={value === direction}
+            onClick={() => setDirection(value)}>{value === "all" ? <>All activity{records && <span>{records.length}</span>}</> : DIRECTION[value]}</button>)}
+        </div>
+        <TableSearch label="Search this page" value={query} onChange={setQuery} />
+        <button type="button" className="wt-outline" aria-expanded={filterOpen} onClick={() => setFilterOpen(!filterOpen)}>
+          <ListFilter size={16} />{status ? status === "confirmed" ? "Confirmed" : "Pending" : "Filters"}
+        </button>
+      </div>}
+      {filterOpen && <div className="wt-filters">
+        <label>Status<select value={status} onChange={event => setStatus(event.target.value)}>
+          <option value="">All statuses</option><option value="confirmed">Confirmed</option><option value="pending">Pending</option>
+        </select></label>
+        <button type="button" className="text-link" onClick={clear}>Reset filters</button>
+      </div>}
+      {error && <p className="wt-message" role="alert">{error} <button className="text-link" onClick={() => setRetry(retry + 1)}>Retry</button></p>}
+      {!error && !records && address && <p className="wt-message" role="status">Reading the history…</p>}
+      {!address && <p className="wt-message">Select a wallet to read its activity.</p>}
+      {records?.length === 0 && skipped === 0 && <p className="wt-message">No transactions {page === 1 ? "yet" : "on this page"}.</p>}
+      {records && records.length > 0 && !shown.length && <p className="wt-message">No matches on this page. <button className="text-link" onClick={clear}>Clear filters</button></p>}
+      {shown.length > 0 && <div className="wt-records">
+        <div className="wt-columns">
+          <span>{header("date", shown.some(item => item.time) ? "Date (UTC)" : "Block")}</span>
+          <span>{header("type", "Type")}</span>
+          <span>{header("party", "Details")}</span>
+          <span>{header("status", "Status")}</span>
+          <span>{header("amount", "Amount")}</span>
+        </div>
+        {shown.map(({ record, kind, time, direction: flow, units, party, state, status: description, credit, Icon }) =>
+          <div className="wt-entry" key={record.id}>
+            <span className="wt-when">{time ? <time dateTime={time.toISOString()}>{shortDate(time, props.calendar)}</time> :
+              record.block ? `Block ${record.block.height.toLocaleString("en")}` : "—"}</span>
+            <span className="wt-state" data-state={state} aria-hidden="true">
+              {state === "Not final" ? <span><span className="wt-confirmed">Confirmed</span><small>Not final</small></span> : state}
+            </span>
+            <details className="tx-detail wt-entry-detail">
+              <summary title={description}>
+                <span className="wt-kind">
+                  <span className="wt-icon"><Icon aria-hidden="true" /></span>
+                  <span className={record.details.kind === "transfer" ? "wt-sr" : ""}>{kind}</span>
+                  <span className="wt-sr"> · </span>
+                  <span className={record.details.kind !== "transfer" ? "wt-sr" : ""}>{DIRECTION[flow]}</span>
+                </span>
+                {units !== undefined && <><span className="wt-sr"> · </span><strong className="tx-amount" data-flow={flow}>
+                  {props.hideBalances ? hidden : transferredAmount(props.net, record, units)}
+                </strong></>}
+                {party && <><span className="wt-sr"> · </span><span className="tx-party" title={party.address}>{party.text}</span></>}
+                <span className="wt-sr"> · </span><span className="wt-sr">{description}</span>
+                <ChevronRight size={16} className="wt-expand" aria-hidden="true" />
+              </summary>
+              <dl className="tx-facts">
+                {time && <div><dt>Date</dt><dd><time dateTime={time.toISOString()} title={time.toISOString()}>{formatCalendarTime(time, props.calendar)}</time></dd></div>}
+                {record.block && <div><dt>Block</dt><dd>{String(record.block.height)}</dd></div>}
+                {!credit && record.block && <div><dt>Finality</dt><dd>{recordFinality(record) === null ? notFinalText(props.net) : recordFinality(record) ? "Final." : "Not final yet."}</dd></div>}
+                {credit
+                  ? <div><dt>Block id</dt><dd><code>{safeText(record.id)}</code></dd></div>
+                  : <>
+                    <div><dt>Transaction</dt><dd><code>{safeText(record.id)}</code></dd></div>
+                    <div><dt>Sender</dt><dd><code>{safeText(record.sender)}</code></dd></div>
+                    <div><dt>Fee</dt><dd>{props.hideBalances ? hidden : formatAmount(props.net, record.fee)}</dd></div>
+                  </>}
+                {record.memo && <div><dt>Memo</dt><dd>{safeText(record.memo)}</dd></div>}
+                {!props.hideBalances && words.get(record.id) && record.details.kind !== "transfer" && <div><dt>What it did</dt><dd>{safeText(words.get(record.id)!.headline)}</dd></div>}
+                {!props.hideBalances && words.get(record.id) && record.details.kind !== "transfer" && words.get(record.id)!.lines.map((line, index) => <div key={`word-${index}`}><dt>{safeText(line.label)}</dt><dd>{line.mono ? <code>{safeText(line.value)}</code> : safeText(line.value)}</dd></div>)}
+                {record.details.kind === "transfer" && record.details.recipients.map((recipient, index) => <div key={index}><dt><code>{safeText(recipient.address)}</code></dt><dd>{props.hideBalances ? hidden : transferredAmount(props.net, record, BigInt(recipient.amount))}</dd></div>)}
+                {record.details.kind === "transfer" && recordAsset(record) && <div><dt>Asset</dt><dd><code>{safeText(recordAsset(record)!.id)}</code></dd></div>}
+                {record.details.kind === "vote" && <div><dt>Vote</dt><dd>{record.details.entries.length ? `${record.details.entries.length} validators` : "Withdrawn"}</dd></div>}
+              </dl>
+            </details>
+          </div>)}
+      </div>}
+      {skipped > 0 && <p className="wt-message" role="status">{entriesNotShown(skipped)}</p>}
+      {!props.hideBalances && !props.compact && page === 1 && incoming.length > 0 && <div className="wt-locks">
+        <h3>Locks sent to you, not claimed yet</h3>
+        {incoming.map(row => <details className="tx-detail" key={`lock-${row.id}`}>
+          <summary>{safeText(row.headline)} · Received · confirmed in block {row.height}</summary>
+          <dl className="tx-facts">
+            <div><dt>Transaction</dt><dd><code>{safeText(row.id)}</code></dd></div>
+            <div><dt>Sender</dt><dd><code>{safeText(row.sender)}</code></dd></div>
+            {row.memo && <div><dt>Memo</dt><dd>{safeText(row.memo)}</dd></div>}
+            {row.lines.map((line, index) => <div key={`lock-line-${index}`}><dt>{safeText(line.label)}</dt><dd>{line.mono ? <code>{safeText(line.value)}</code> : safeText(line.value)}</dd></div>)}
+          </dl>
+        </details>)}
+      </div>}
+      {!props.compact && <footer className="wt-footer">
+        <PageControls page={page} hasNext={hasNext} onPage={setPage} history />
+        {wallet && <button type="button" className="wt-outline" aria-expanded={showVote} onClick={() => setShowVote(!showVote)}>
+          Current vote <ArrowRight size={16} />
+        </button>}
+      </footer>}
+      {showVote && <div className="wt-current"><CurrentVote view={wallet} validators={props.data.validators} /></div>}
+    </div>
   </>;
 }
 

@@ -158,7 +158,7 @@ export function validAvatarId(value: unknown): value is string {
 }
 
 export function validBackgroundId(value: unknown): value is string {
-  return typeof value === "string" && ["roots", "glacier", "contours", "stars", "crystal", "plain", "aurora", "icefall", "frost", "tides", "orbit", "halo"].includes(value);
+  return typeof value === "string" && ["roots", "alpine", "daybreak", "glacier", "contours", "stars", "crystal", "plain", "aurora", "icefall", "frost", "tides", "orbit", "halo"].includes(value);
 }
 
 function validText(value: unknown, maxChars: number, allowEmpty = false, multiline = false): value is string {

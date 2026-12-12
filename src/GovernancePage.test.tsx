@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, expect, test } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Network, ValidatorStatus } from "./chainTypes";
 import { WalletGovernance } from "./GovernancePage";
 import { formatShare } from "./WalletPages";
@@ -107,11 +107,14 @@ test("the directory words each validator's status", async () => {
   const { wallet, data } = await trackedWallet();
   const words: [ValidatorStatus, string][] = [["active", "registered"], ["standby", "on standby"], ["resigned-temporary", "resigned for now"], ["resigned-permanent", "resigned for good"]];
   // The recording lists two validators; the four statuses are spread over copies of them.
-  const spread = { ...data, validators: words.map(([status], index) => ({ ...data.validators[index % data.validators.length], name: `validator-${index}`, status })) };
+  const spread = { ...data, validators: words.map(([status], index) => ({ ...data.validators[index % data.validators.length], name: `validator-${index}`, rank: index + 1, status })) };
   const { container } = render(<WalletGovernance net={net} data={spread} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
-  const rows = [...container.querySelectorAll(".validator-row")];
-  expect(rows.map(row => row.querySelector("span")?.textContent)).toEqual(words.map(([, word]) => word));
+  const rows = [...container.querySelectorAll("tbody tr")];
+  expect(rows.map(row => row.querySelector(".vt-status")?.textContent)).toEqual(words.map(([, word]) => word));
   expect(rows.map(row => row.textContent).join(" ")).not.toMatch(/resigned-|(?<!on )standby/);
+  fireEvent.change(screen.getByLabelText("Filter validators by status"), { target: { value: "resigned-temporary" } });
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+  expect(container.querySelector("tbody")?.textContent).toContain("resigned for now");
 });
 
 test("the directory labels each validator's vote weight and lifetime block production, in both forms and in privacy mode", async () => {
@@ -120,13 +123,40 @@ test("the directory labels each validator's vote weight and lifetime block produ
   // The first has never had a slot; the second has produced and missed some.
   const spread = { ...data, validators: [{ ...first, production: { produced: 0n, missed: 0n } }, { ...second, production: { produced: 98n, missed: 2n } }] };
   expect(uptime(spread.validators[1])).toBe(98);
-  const figures = () => [...document.querySelectorAll(".validator-row")].map(row => [...row.querySelectorAll("span")].slice(1).map(span => span.textContent));
+  const figures = () => [...document.querySelectorAll("tbody tr")].map(row => [
+    row.querySelector(".vt-weight")?.getAttribute("title"), row.querySelector(".vt-production")?.textContent, row.querySelector(".vt-blocks")?.textContent,
+  ]);
   render(<WalletGovernance net={net} data={spread} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
   expect(figures()).toEqual([
-    [`Vote weight ${formatAmount(net, first.voteWeight)}`, "Lifetime block production No slots yet · 0 blocks"],
-    [`Vote weight ${formatAmount(net, second.voteWeight)}`, "Lifetime block production 98% of slots produced · 98 blocks"],
+    [formatAmount(net, first.voteWeight), "No slots yet", "0"],
+    [formatAmount(net, second.voteWeight), "98.00%", "98"],
   ]);
+  fireEvent.click(screen.getByRole("button", { name: "Production" }));
+  expect(figures()[0][1]).toBe("98.00%");
+  fireEvent.click(screen.getByRole("button", { name: `Details for ${second.name}` }));
+  expect(screen.getByText("Lifetime block production")).toBeTruthy();
+  expect(screen.getByText(formatAmount(net, second.voteWeight))).toBeTruthy();
   cleanup();
   render(<WalletGovernance net={net} data={spread} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} hideBalances />);
-  expect(figures().map(([weight]) => weight)).toEqual(["Vote weight ••••", "Vote weight ••••"]);
+  expect(figures().map(([weight]) => weight)).toEqual(["••••", "••••"]);
+  fireEvent.click(screen.getByRole("button", { name: `Details for ${second.name}` }));
+  expect(within(screen.getByRole("dialog")).getAllByText("••••")).toHaveLength(2);
+  expect(screen.queryByText(formatAmount(net, second.voteWeight))).toBeNull();
+});
+
+test("a relay without slot counters shows real voters and relative weight, with privacy masking", async () => {
+  const { wallet, data } = await trackedWallet();
+  const validators = data.validators.map((row, index) => ({
+    ...row, voteWeight: index ? 250n : 1_000n, voters: index ? 100n : 9n,
+  }));
+  const props = { net, data: { ...data, validators }, selectedWalletId: wallet.id, onSelectWallet: () => {}, selected: wallet };
+  const { container, rerender } = render(<WalletGovernance {...props} />);
+  expect(screen.queryByText("Production")).toBeNull();
+  expect(screen.queryByText("No slots yet")).toBeNull();
+  expect(screen.getByText("25.00%")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Voters" }));
+  expect(container.querySelector("tbody tr .vt-blocks")?.textContent).toBe("100");
+  rerender(<WalletGovernance {...props} hideBalances />);
+  expect(screen.queryByText("25.00%")).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Vs. highest" }).disabled).toBe(true);
 });

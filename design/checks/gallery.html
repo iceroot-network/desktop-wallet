@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' file:;">
+<title>IceRoot Wallet · Design review</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#e6f0ff;background:#060e19;font:15px/1.4 system-ui,sans-serif;min-height:100vh;display:grid;grid-template-rows:auto 1fr auto}
+header,footer,figure{display:flex;align-items:center;justify-content:center;gap:12px}
+header,footer{padding:14px 3vw;flex-wrap:wrap}header{border-bottom:1px solid #1c2a3d}strong{font-size:17px;letter-spacing:-.4px}strong span{color:#87dff7}
+i{flex:1}button,select{font:inherit;cursor:pointer;padding:7px 12px;background:#111f30;border:1px solid #26384e;color:inherit;border-radius:8px}
+button:hover,button:focus,select:focus{border-color:#87dff7}small{color:#b4c3d5;font-size:13px}figure{min-width:0;margin:0;padding:20px 2vw 0}
+img{border:1px solid #223144;border-radius:12px;max-width:100%;max-height:calc(100vh - 170px);box-shadow:0 14px 50px #030a159f}
+#count{font-size:14px;font-variant-numeric:tabular-nums;color:#b4c3d5}
+</style></head>
+<body>
+<header><strong>Ice<span>Root</span> Wallet</strong><small>Offline design review · Sample data</small><i></i>
+<select id="screen" aria-label="Page"></select>
+<select id="size" aria-label="Window size"><option value="1440x900">1440 × 900</option><option value="1280x800">1280 × 800</option></select></header>
+<figure><img id="shot" alt=""></figure>
+<footer><button id="prev">← Previous</button><span id="count" aria-live="polite"></span><button id="next">Next →</button></footer>
+<script>
+const pages = {vote:"Voting", "vote-edit":"Edit vote", validators:"Validator directory",overview:"Overview",activity:"Activity",assets:"Assets",wallets:"Wallets",send:"Send",receive:"Receive",names:"Names",contacts:"Contacts",notifications:"Notifications",settings:"Settings",avatars:"Avatars",appearance:"Backgrounds",daybreak:"Daybreak · Overview","daybreak-vote":"Daybreak · Voting"};
+const $=id=>document.getElementById(id), picker=$('screen'), image=$('shot');
+for(const [id,title] of Object.entries(pages))picker.add(new Option(title,id));
+if(Object.keys(pages).includes(location.hash.slice(1)))picker.value=location.hash.slice(1);
+function draw(){image.src='shots/'+$('size').value+'-'+picker.value+'.png';image.alt=pages[picker.value];$('count').textContent=(picker.selectedIndex+1)+' / '+picker.length;location.hash=picker.value}
+function move(delta){picker.selectedIndex=(picker.selectedIndex+delta+picker.length)%picker.length;draw()}
+$('prev').onclick=()=>move(-1);$('next').onclick=()=>move(1);$('size').onchange=picker.onchange=draw;
+document.addEventListener('keydown',e=>{if(e.target.nodeName==='SELECT')return;if(e.key==='ArrowRight')move(1);if(e.key==='ArrowLeft')move(-1)});
+window.addEventListener('hashchange',()=>{if(Object.keys(pages).includes(location.hash.slice(1))&&picker.value!==location.hash.slice(1)){picker.value=location.hash.slice(1);draw()}});
+draw();
+</script></body></html>

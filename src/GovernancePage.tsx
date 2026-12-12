@@ -1,21 +1,29 @@
-import { STATUS_WORDS, formatAmount, productionText, safeText } from "./walletData";
+import { ArrowRight } from "lucide-react";
 import { CurrentVote, WalletSelect, type WalletPageProps } from "./WalletPages";
 import type { WalletReference } from "./storage";
+import { ValidatorTable } from "./ValidatorTable";
 
-/**
- * The network's validators in rank order, from the wallet data of the last block read. Names and
- * addresses come from the chain and are shown through `safeText`, each address in full. The page
- * builds no transaction. Above them, the selected wallet's current vote, read-only, for any wallet
- * the network can read.
- */
-export function WalletGovernance(props: WalletPageProps & { selected: WalletReference | null }) {
-  const { net, data, selected } = props;
-  return <div>
-    <section className="panel"><div className="panel-head"><h2>This wallet's vote</h2><WalletSelect {...props} /></div><div className="panel-body">
-      {selected ? <CurrentVote view={data.wallets.find(wallet => wallet.ref.id === selected.id)} validators={data.validators} /> : <p>No wallet yet, so there is no vote to show. Create or import a wallet to vote.</p>}
-    </div></section>
-    <section className="panel"><div className="panel-head"><h2>Validator directory</h2><span>{data.validators.length}</span></div>
-      {data.validators.map(validator => <div className="validator-row" key={validator.name}><strong>{validator.rank === undefined ? "" : `${validator.rank}. `}{safeText(validator.name)}</strong><code>{safeText(validator.address)}</code><span>{STATUS_WORDS[validator.status]}</span><span>Vote weight {props.hideBalances ? "••••" : formatAmount(net, validator.voteWeight)}</span><span>Lifetime block production {productionText(validator)}</span></div>)}
+/** Read-only network directory. Registered and seated are different on this network. */
+export function WalletGovernance(props: WalletPageProps & { selected: WalletReference | null; onVote?: () => void }) {
+  const { net, data, selected, onVote } = props;
+  const view = data.wallets.find(wallet => wallet.ref.id === selected?.id);
+  const registered = data.validators.filter(validator => validator.status === "active").length;
+  const standby = data.validators.filter(validator => validator.status === "standby").length;
+  return <div className="vt-page">
+    <dl className="validator-metrics">
+      <div><dt>All validators</dt><dd>{data.validators.length}</dd></div>
+      <div><dt>Registered</dt><dd>{registered}</dd></div>
+      <div><dt>On standby</dt><dd>{standby}</dd></div>
+    </dl>
+    <ValidatorTable key={props.selectedWalletId} net={net} directory={data.validators} current={view?.info.vote}
+      hideBalances={props.hideBalances}
+      actions={selected?.kind === "phrase" && view && !view.info.validatorName && onVote &&
+        <button type="button" className="button button-primary" onClick={onVote}>Go to voting <ArrowRight size={16} /></button>} />
+    <section className="panel vt-current">
+      <div className="panel-head"><h2>This wallet's vote</h2><WalletSelect {...props} /></div>
+      <div className="panel-body">
+        {selected ? <CurrentVote view={view} validators={data.validators} /> : <p>No wallet yet, so there is no vote to show. Create or import a wallet to vote.</p>}
+      </div>
     </section>
   </div>;
 }
