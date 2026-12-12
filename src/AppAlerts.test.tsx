@@ -185,7 +185,7 @@ test("new alerts show in the list, newest first, and in the toast; the list keep
   act(() => newestReader().handlers.onAlerts([incoming(1)]));
   expect(toast()).toBe(`Received: ${words(1)}`);
   expect(entries()).toEqual([`Received${words(1)}`]);
-  // The alert names the chain it was raised on, so the list stays readable across a network switch.
+  // The alert names the chain it was raised on, alongside alerts on the active chain.
   expect(networks()).toEqual([expect.stringMatching(/\S/)]);
   act(() => newestReader().handlers.onAlerts([incoming(2), incoming(3)]));
   expect(toast()).toBe("2 new alerts. See Notifications.");
@@ -202,7 +202,7 @@ test("new alerts show in the list, newest first, and in the toast; the list keep
   await unlockFromChooser("Test profile");
   await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
   fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
-  expect(await screen.findByText("New alerts appear here.")).toBeTruthy();
+  expect(await screen.findByText("New alerts for this network appear here.")).toBeTruthy();
   expect(entries()).toEqual([]);
 });
 

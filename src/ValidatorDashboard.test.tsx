@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createElement } from "react";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import axe from "axe-core";
 import type { Network, ValidatorInfo } from "./chainTypes";
 import { ValidatorDashboard } from "./ValidatorDashboard";
@@ -89,6 +89,35 @@ test("the page reads, then shows the validator's status, seat, rank, votes and t
   // The production rate is read only in its own section.
   expect(facts()["Production, last 30 days"]).toBe("Open Production to read it");
   expect(document.querySelector('nav[aria-label="Validator sections"] button[aria-pressed="true"]')?.textContent).toBe("Overview");
+});
+
+test("the open overview catches up to the latest block after an older seat read finishes", async () => {
+  const waiting = readSeat(recorded.standby.seat);
+  const seated = readSeat(recorded.seated.seat);
+  let finishOlder!: (value: typeof waiting) => void;
+  let finishLatest!: (value: typeof seated) => void;
+  const older = new Promise<typeof waiting>(resolve => { finishOlder = resolve; });
+  const latest = new Promise<typeof seated>(resolve => { finishLatest = resolve; });
+  const seat = vi.fn().mockReturnValueOnce(older).mockReturnValue(latest);
+  const initial = asValidator();
+  const given = reads({ seat });
+  const view = (height: bigint) => <ValidatorDashboard net={net} data={{ ...initial, height }} selectedWalletId={ref.id}
+    onSelectWallet={() => {}} selected={ref} reads={given} onProfile={() => {}} />;
+  const dashboard = render(view(601n));
+  dashboard.rerender(view(602n));
+  dashboard.rerender(view(603n));
+  expect(seat).toHaveBeenCalledTimes(1);
+
+  await act(async () => finishOlder(waiting));
+  expect(seat).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("Refreshing validator status…")).toBeTruthy();
+
+  await act(async () => finishLatest(seated));
+  expect(facts()["Seat"]).toBe("Holds a seat");
+  expect(screen.queryByText("Refreshing validator status…")).toBeNull();
+  dashboard.unmount();
+  render(view(603n));
+  await waitFor(() => expect(facts()["Seat"]).toBe("Holds a seat"));
 });
 
 test("a failed seat read leaves a top-ranked validator's seat unknown until Retry succeeds", async () => {

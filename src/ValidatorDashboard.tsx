@@ -34,7 +34,7 @@ function resignedNote(status: ValidatorRecord["status"]): string | null {
   return null;
 }
 
-function Overview(props: { net: WalletPageProps["net"]; record: ValidatorRecord; seat: ReadState<SeatState | null>; privacy: boolean; calendar: WalletPageProps["calendar"]; appHeight: bigint; rate: { ppm: number | null; reason: string | null } | null }) {
+function Overview(props: { net: WalletPageProps["net"]; record: ValidatorRecord; seat: ReadState<SeatState | null>; refreshing: boolean; privacy: boolean; calendar: WalletPageProps["calendar"]; appHeight: bigint; rate: { ppm: number | null; reason: string | null } | null }) {
   const { record, privacy } = props;
   const seat = props.seat.status === "ready" ? props.seat.data : null;
   const ranking = record.ranking;
@@ -59,6 +59,7 @@ function Overview(props: { net: WalletPageProps["net"]; record: ValidatorRecord;
       {record.softwareVersion && <div><dt>Software</dt><dd>{safeText(record.softwareVersion)}</dd></div>}
     </dl>
     {seatUnavailable && <p className="flow-note">The network’s round roster is unavailable.</p>}
+    {props.refreshing && <p className="flow-note" role="status">Refreshing validator status…</p>}
     <ReadAt stamp={record.stamp} appHeight={props.appHeight} calendar={props.calendar} />
   </div>;
 }
@@ -87,7 +88,7 @@ function Body(props: WalletPageProps & { address: string; reads: ValidatorReads;
       <ReadStatus state={record.state} retry={record.retry} reading="Reading the validator…" busyNow={busy} />
       {note && <p className="flow-note validator-banner" role="note">{note}</p>}
       {data && section === "overview" && <>
-        <Overview net={net} record={data} seat={seat.state} privacy={privacy} calendar={props.calendar} appHeight={height} rate={rate} />
+        <Overview net={net} record={data} seat={seat.state} refreshing={record.refreshing || seat.refreshing} privacy={privacy} calendar={props.calendar} appHeight={height} rate={rate} />
         {seat.state.status === "error" && <ReadStatus state={seat.state} retry={seat.retry} reading="" />}
       </>}
       {data && section === "rewards" && <RewardsSection {...common} record={data} cacheKey={props.cacheKey} tick={tick} />}
@@ -116,7 +117,7 @@ export function ValidatorDashboard(props: WalletPageProps & { selected: WalletRe
   else if (!view) body = <p className="flow-note">Select a wallet that can be read on this network.</p>;
   else if (!own) body = <p className="flow-note">This wallet's account is not a validator. <button type="button" className="text-link" onClick={props.onProfile}>Open Profile</button></p>;
   else if (!reads) body = <p className="flow-note">Connect to the confirmed network to read this validator.</p>;
-  else body = <Body key={`${selected.id}:${own.address}`} {...props} address={own.address} reads={reads} cacheKey={props.cacheKey ?? `${heartwoodOf(net)?.config.genesisHash ?? "network"}:${own.address}`} />;
+  else body = <Body key={`${net.chain.nethash}:${selected.id}:${own.address}`} {...props} address={own.address} reads={reads} cacheKey={props.cacheKey ?? `${heartwoodOf(net)?.config.genesisHash ?? "network"}:${own.address}`} />;
   return <div><section className="panel validator-panel">
     <div className="panel-head"><h2>This wallet's validator</h2><WalletSelect {...props} /></div>
     <div className="panel-body">{body}</div>

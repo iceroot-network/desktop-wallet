@@ -329,6 +329,9 @@
         "licenseFile": "../LICENSE",
         "linux": {
           "deb": {
+            "depends": [
+              "libc6 (>= 2.39)"
+            ],
             "desktopTemplate": "../scripts/linux/iceroot-wallet.desktop"
           },
           "rpm": {
@@ -428,7 +431,7 @@
     ".github/scripts/signing-status.mjs": "d07266acab2affca468fce289eddfc71d8a1ba69a0aeaf8c3290ff0856f46026",
     ".github/workflows/production.yml": "117416da6dbf42a42a61c22f82b1fc0e9614a1c640ffc01d74dafa1ca6e18eda",
     "package-lock.json": "251d88be2f2ffb7999f8f0a5d57388303c892d1e69ea9f3dc651c25bfa3922f3",
-    "src-tauri/Cargo.lock": "644f89763f58559e8533564ddb710362da49c7065b30e025b49b84f4aa9d39f3",
+    "src-tauri/Cargo.lock": "29de4d7b8093d0a84a9205a892987c17d6e010b9c7856413d710e651b26f354b",
     "src-tauri/tests/all_transaction_types_live.rs": "0cd7b89f484b86101c179e0f3464ba0acf0fd9f96754b4b0b0e1a269b53a0930",
     "src-tauri/tests/native_flow.rs": "75a557fa1b15ab66f90c46f1ac29d9a92587ec740ff37cfc141ea868479c4bee",
     "src-tauri/tests/validator_register.rs": "e6002dd8813ea5fd9806a10833dd38fc56e9918397dac7050582239d26cfc048"

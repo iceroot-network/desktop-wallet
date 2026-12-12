@@ -74,7 +74,7 @@ test("an asset is made from what was typed and refused when the preview differs"
 });
 
 test("two recipients entered in either order review the same pairs, in the order the transaction holds them, and a changed amount still refuses", async () => {
-  const SECOND = "tice1t570a4fs7epum2rqszxp76xtpuza7s6xsv433rgyt787mg7qw5aspxxkr5";
+  const SECOND = OWN;
   const form = (recipients: { recipient: string; amount: string }[]) => ({ name: "Silver", symbol: "SLV", decimals: "2", supply: "1000", metadataUri: "", metadataHash: "", distribution: recipients });
   // The SDK sorts the distribution by the recipients' address bytes: FIRST before SECOND here, however they were typed.
   const operation = (second: string) => ({ name: "Silver", symbol: "SLV", decimals: 2, supply: "100000", metadata: null, distribution: [{ address: FIRST, amount: "1000" }, { address: SECOND, amount: second }], creatorRemainder: String(100000 - 1000 - Number(second)) });
@@ -84,7 +84,7 @@ test("two recipients entered in either order review the same pairs, in the order
     const given = shown.rows.filter(row => row.label.startsWith("Given to"));
     expect(given.map(row => row.value)).toEqual([FIRST, SECOND]);
     expect(given.map(row => row.note?.split(" ")[0])).toEqual(["10", "20"]);
-    expect(shown.rows.find(row => row.label === "You keep")?.value).toBe("970 SLV");
+    expect(shown.rows.find(row => row.label === "Remainder to this wallet")?.value).toBe("970 SLV");
   }
   // A recipient or an amount that is not what was typed still refuses.
   const swapped = plugin({ kind: "asset-create", operation: operation("2500") }, { createdAsset: "cc".repeat(32) });

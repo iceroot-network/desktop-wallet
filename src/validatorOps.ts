@@ -243,11 +243,15 @@ const windowsPath = (path: string) => /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path);
  * mode is set on the host, as the node refuses a key file that others can read and a copy from Windows is not sure to carry
  * the mode `0600` that the one from Linux or macOS keeps with `scp -p`.
  */
-export function nextSteps(saved: SavedKeyFiles, address: string, network: string): { readonly forger: readonly string[]; readonly relay: readonly string[] } {
+export function nextSteps(saved: SavedKeyFiles, address: string, network: string): { readonly forger: readonly string[]; readonly relay: readonly string[]; readonly firstService: string; readonly firstRun: string } {
   const net = /^[a-z0-9-]{1,32}$/.test(network) ? network : "<network>";
   const consensus = baseName(saved.consensusFile);
   const node = baseName(saved.nodeFile);
   const directory = `~/.config/heartwood/${net}`;
+  const firstBlock = {
+    firstService: `heartwood service install --role forger --never-signed ${address} --network ${net}`,
+    firstRun: `heartwood forger run --never-signed ${address} --network ${net}`,
+  };
   if (windowsPath(saved.consensusFile) || windowsPath(saved.nodeFile)) {
     const copy = (file: string, name: string, host: string, last: string) => [
       `ssh <user>@${host} "mkdir -p -m 700 ${directory}"`,
@@ -256,11 +260,13 @@ export function nextSteps(saved: SavedKeyFiles, address: string, network: string
       last,
     ];
     return {
+      ...firstBlock,
       forger: copy(saved.consensusFile, consensus, "<forger-host>", `heartwood config forger --network ${net} --address ${address} --consensus-keystore ${consensus}   # on the forger host`),
       relay: copy(saved.nodeFile, node, "<relay-host>", `heartwood config node-key --network ${net} --keystore ${node}   # on the relay host`),
     };
   }
   return {
+    ...firstBlock,
     forger: [
       `mkdir -p -m 700 ${directory}   # on the forger host`,
       `scp -p ${quoted(saved.consensusFile)} <forger-host>:.config/heartwood/${net}/${consensus}`,

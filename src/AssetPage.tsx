@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { Plus, X } from "lucide-react";
 import { walletCopy as copy } from "./shared/wallet-ops/copy";
 import { useAssetTransferForm } from "./shared/wallet-ops/forms";
@@ -31,6 +31,7 @@ type View =
   | { kind: "manage"; id: string };
 
 export function AssetPage({ account, ...props }: AssetPageProps) {
+  const listId = useId();
   const { value, error, retry } = useOperationRead(props.operations.assetBalances, copy.assetsError, props.height);
   const [view, setView] = useState<View>({ kind: "list" });
   const back = () => { setView({ kind: "list" }); retry(); };
@@ -59,12 +60,12 @@ export function AssetPage({ account, ...props }: AssetPageProps) {
           : !value.length ? <p>{copy.noAssets}</p>
           : <ul className="operation-assets">{value.map(item =>
             <li key={item.id}>
-              <div><strong>{item.symbol}</strong><code>{item.id}</code></div>
+              <div><strong>{item.symbol}</strong><code id={`${listId}-${item.id}`}>{item.id}</code></div>
               <span>{props.privateMode ? "••••" : exactAmount(item.balance, item.decimals)}</span>
               {props.canSign && item.balance > 0n && <span className="operation-row-actions">
-                <button className="button button-secondary" onClick={() => setView({ kind: "send", asset: item })}>{copy.sendAsset(item.symbol)}</button>
-                {account && <button className="button button-secondary" aria-label={`Burn ${item.symbol}`} onClick={() => setView({ kind: "burn", asset: item })}>Burn</button>}
-                {account && <button className="button button-secondary" aria-label={`Take ${item.symbol} out of this network`} onClick={() => setView({ kind: "exit", asset: item })}>Take out</button>}
+                <button className="button button-secondary" aria-describedby={`${listId}-${item.id}`} onClick={() => setView({ kind: "send", asset: item })}>{copy.sendAsset(item.symbol)}</button>
+                {account && <button className="button button-secondary" aria-label={`Burn ${item.symbol}`} aria-describedby={`${listId}-${item.id}`} onClick={() => setView({ kind: "burn", asset: item })}>Burn</button>}
+                {account && <button className="button button-secondary" aria-label={`Take ${item.symbol} out of this network`} aria-describedby={`${listId}-${item.id}`} onClick={() => setView({ kind: "exit", asset: item })}>Take out</button>}
               </span>}
             </li>
           )}</ul>}

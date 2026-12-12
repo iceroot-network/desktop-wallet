@@ -6,5 +6,7 @@
  */
 export const PUBLIC_PAGES = {
   terms: "https://iceroot.com/terms",
-  privacy: "https://iceroot.com/privacy"
+  privacy: "https://iceroot.com/privacy",
+  validatorSetup: "https://docs.iceroot.com/network/validators/#go-online",
+  validatorFirstBlock: "https://github.com/iceroot-network/heartwood-core/blob/v0.1.0-testnet.5/docs/operating.md#the-signing-record"
 } as const;

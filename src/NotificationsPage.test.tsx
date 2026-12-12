@@ -38,7 +38,7 @@ test("a profile without rules sees the empty state, word for word, and no alert 
   page();
   expect(screen.queryByRole("heading", { name: "Get alerts for wallet activity" })).toBeNull();
   expect(screen.getByRole("heading", { name: "Alerts while this profile is open" })).toBeTruthy();
-  expect(screen.getByText("New alerts appear here.")).toBeTruthy();
+  expect(screen.getByText("New alerts for this network appear here.")).toBeTruthy();
 });
 
 test("the empty state offers to track a wallet, and waits for a connection to do so", () => {
@@ -190,12 +190,12 @@ test("closing a row's settings gives focus back to the row's button, unless focu
 });
 
 test("the list shows each alert's words, and its hidden words in privacy mode", () => {
-  const alert: ShownAlert = { key: "t:w1", walletId: "w1", text: { title: "Received", body: `100 ROOT from ${TRACKED} to Main ${MAIN}` }, hidden: { title: "Received", body: "Main. Open IceRoot for the details." }, network: "Devnet" };
+  const alert: ShownAlert = { key: "t:w1", walletId: "w1", text: { title: "Received", body: `100 ROOT from ${TRACKED} to Main ${MAIN}` }, hidden: { title: "Received", body: "Main. Open IceRoot for the details." }, network: "Devnet", nethash: net.chain.nethash };
   page({ alerts: [alert] });
   const list = within(screen.getByRole("list", { name: "Alerts while this profile is open" }));
   expect(list.getByText("Received")).toBeTruthy();
   expect(list.getByText(alert.text.body)).toBeTruthy();
-  // Each alert names the network it was raised on, so alerts kept across a network switch are told apart.
+  // Keep the network label on the alert.
   expect(list.getByText("Devnet")).toBeTruthy();
   cleanup();
   page({ alerts: [alert], privacy: true });
@@ -213,11 +213,26 @@ test("a read error shows as one alert line with its text alone", () => {
 });
 
 test("addresses and alert text wrap and are never cut short", () => {
-  const alert: ShownAlert = { key: "t:w1", walletId: "w1", text: { title: "Received", body: `100 ROOT from ${TRACKED} to Main ${MAIN}` }, hidden: { title: "Received", body: "Main. Open IceRoot for the details." }, network: "Devnet" };
+  const alert: ShownAlert = { key: "t:w1", walletId: "w1", text: { title: "Received", body: `100 ROOT from ${TRACKED} to Main ${MAIN}` }, hidden: { title: "Received", body: "Main. Open IceRoot for the details." }, network: "Devnet", nethash: net.chain.nethash };
   page({ alerts: [alert] });
   const sheet = loadSheet("notifications.css");
   const summary = within(row("Main")).getByText("Incoming · 1 to 500 ROOT");
   const entry = within(screen.getByRole("list", { name: "Alerts while this profile is open" })).getByText(alert.text.body);
   for (const element of [row("Main").querySelector("code")!, summary, entry]) expect(declared(sheet, element, "overflow-wrap")).toContain("anywhere");
   expect(sheet.ownerNode?.textContent).not.toContain("text-overflow");
+});
+
+test("recent alerts follow the active network even when both chains have the same name", () => {
+  const secondNet = { ...net, chain: { ...net.chain, nethash: "d".repeat(64) } };
+  const first: ShownAlert = { key: "one:w1", walletId: "w1", text: { title: "Received", body: "Alert on the first chain" }, hidden: { title: "Received", body: "Main" }, network: "Devnet", nethash: net.chain.nethash };
+  const second = { ...first, key: "two:w1", nethash: secondNet.chain.nethash, text: { ...first.text, body: "Alert on the second chain" } };
+  const show = (active: Network) => <NotificationsPage net={active} wallets={[main(RULE)]} alerts={[first, second]} error="" privacy={false} kindLabel={kindLabel} onTrack={onTrack} onSave={async () => {}} />;
+  const { rerender } = render(show(net));
+  expect(screen.getByText(first.text.body)).toBeTruthy();
+  expect(screen.queryByText(second.text.body)).toBeNull();
+  rerender(show(secondNet));
+  expect(screen.getByText(second.text.body)).toBeTruthy();
+  expect(screen.queryByText(first.text.body)).toBeNull();
+  rerender(show(net));
+  expect(screen.getByText(first.text.body)).toBeTruthy();
 });

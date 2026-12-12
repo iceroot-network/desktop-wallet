@@ -3,7 +3,7 @@
 // (the document pointer, the authority offer, accept, withdraw, give up). Every transaction goes through the wallet's
 // own review and signing (RequestFlow); no validator function is here.
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { X } from "lucide-react";
 import { assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, type AssetRef, type AuthorityAction } from "./assetOps";
 import { readAssetInfo, readCreatedAssets, type AssetInfo } from "./chainReads";
@@ -52,12 +52,12 @@ export function CreateAsset(props: DataProps) {
   const metaProblem = metadataProblem(form.metadataUri, form.metadataHash);
   return <RequestFlow {...props} title="Create an asset" form={{ form, rows, memo }} ready={form.name.trim() !== "" && form.symbol.trim() !== "" && form.supply.trim() !== "" && !metaProblem}
     make={() => assetCreateRequest(props.operations.platform, { ...form, distribution: rows }, memo, props.operations.addressCheck)}>
-    <p className="flow-note">A native asset has a fixed supply that is credited to you at once. You hold its authority: you can change its document and hand the authority on, never mint more.</p>
+    <p className="flow-note">A native asset has a fixed supply. You hold its authority and can change its document or hand the authority on. The supply cannot increase.</p>
     <Field label="Asset name" value={form.name} onChange={name => set({ name })} maxLength={32} />
     <Field label="Symbol" value={form.symbol} onChange={symbol => set({ symbol })} maxLength={12} />
     <Field label="Decimals" value={form.decimals} onChange={decimals => set({ decimals })} maxLength={2} inputMode="numeric" />
     <Field label="Whole supply" value={form.supply} onChange={supply => set({ supply })} maxLength={60} inputMode="decimal" placeholder="0" />
-    <h3>Give some of it away (optional)</h3>
+    <h3>Initial distribution (optional)</h3>
     {rows.map((row, index) => <fieldset className="operation-recipient" key={index}>
       <legend>Recipient {index + 1}</legend>
       <Field label={`Recipient ${index + 1} address`} value={row.recipient} onChange={recipient => setRows(before => before.map((item, at) => at === index ? { ...item, recipient } : item))} mono />
@@ -65,7 +65,7 @@ export function CreateAsset(props: DataProps) {
       <button type="button" className="button button-secondary" onClick={() => setRows(before => before.filter((_, at) => at !== index))}><X size={16} /> Remove recipient {index + 1}</button>
     </fieldset>)}
     {rows.length < DISTRIBUTION_MAX && <button type="button" className="button button-secondary" onClick={() => setRows(before => [...before, { recipient: "", amount: "" }])}>Add recipient</button>}
-    <p className="flow-note">What you do not give away stays with you.</p>
+    <p className="flow-note">Each listed recipient receives their amount at issuance. Your wallet receives the remainder plus any amount you assign to its own address.</p>
     <h3>Document (optional)</h3>
     <Field label="Document address" value={form.metadataUri} onChange={metadataUri => set({ metadataUri })} placeholder="https://example.org/asset.json" />
     <Field label="Document content hash" value={form.metadataHash} onChange={metadataHash => set({ metadataHash })} mono maxLength={64} />
@@ -75,6 +75,7 @@ export function CreateAsset(props: DataProps) {
 }
 
 export function MyAssets({ onOpen, onExit, ...props }: DataProps & { onOpen: (id: string) => void }) {
+  const listId = useId();
   const address = props.operations.wallet().address;
   const { data, error } = useChain(props.operations, [address, props.height], reader => readCreatedAssets(reader, address), "The assets this wallet made could not be read.");
   const [id, setId] = useState("");
@@ -88,8 +89,8 @@ export function MyAssets({ onOpen, onExit, ...props }: DataProps & { onOpen: (id
     {!data && <Loading error={error} />}
     {data?.length === 0 && <p>This wallet has not made an asset.</p>}
     {data && data.length > 0 && <ul className="operation-assets">{data.map(asset => <li key={asset.id}>
-      <div><strong>{safe(asset.symbol)} · {safe(asset.name)}</strong><code>{asset.id}</code></div>
-      <button className="button button-secondary" aria-label={`Manage ${asset.symbol}`} onClick={() => onOpen(asset.id)}>Manage</button>
+      <div><strong>{safe(asset.symbol)} · {safe(asset.name)}</strong><code id={`${listId}-${asset.id}`}>{asset.id}</code></div>
+      <button className="button button-secondary" aria-label={`Manage ${asset.symbol}`} aria-describedby={`${listId}-${asset.id}`} onClick={() => onOpen(asset.id)}>Manage</button>
     </li>)}</ul>}
   </Section>;
 }

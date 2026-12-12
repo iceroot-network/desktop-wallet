@@ -1,12 +1,12 @@
-// Opening a public page of iceroot.com in the system browser, desktop only. The page sends the NAME of a
-// page to the native command `open_public_page` (src-tauri/src/lib.rs), never an address: the three https
+// Opening a public IceRoot page in the system browser, desktop only. The page sends the NAME of a
+// page to the native command `open_public_page` (src-tauri/src/lib.rs), never an address: the fixed HTTPS
 // addresses are held there, and a name the command does not know is refused. No opener plugin is installed
 // and the page has no permission to open an address of its own. Outside the app (the browser preview, tests)
 // nothing opens, and the dialogs keep their Copy address button.
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
 /** The pages the native command knows, by the names it takes (the kebab-case of `PublicPage`'s variants in lib.rs). */
-export const PUBLIC_PAGE_NAMES = ["terms", "privacy", "test-root", "downloads"] as const;
+export const PUBLIC_PAGE_NAMES = ["terms", "privacy", "test-root", "downloads", "validator-setup", "validator-first-block"] as const;
 export type PublicPageName = typeof PUBLIC_PAGE_NAMES[number];
 
 /** Whether a page can be opened from here: only inside the desktop app. */

@@ -45,7 +45,7 @@ export type Alert = {
 export type AlertTarget = { readonly id: string; readonly address: string; readonly rule: AlertRule };
 export type AlertText = { readonly title: string; readonly body: string };
 /** An alert as the page and the toast show it: its words, and its words in privacy mode. */
-export type ShownAlert = { readonly key: string; readonly walletId: string; readonly text: AlertText; readonly hidden: AlertText; /** The chain the alert was raised on, so the list keeps each alert with its own network after a switch. */ readonly network: string };
+export type ShownAlert = { readonly key: string; readonly walletId: string; readonly text: AlertText; readonly hidden: AlertText; readonly network: string; readonly nethash: string };
 
 /** The chain of `net` in words: its name, else the start of its network hash. */
 export function chainLabel(net: Network): string {
@@ -119,7 +119,7 @@ export function alertText(alert: Alert, options: { readonly net: Network; readon
 
 /** An alert with both of its texts, so turning privacy mode on later masks it in the list. */
 export function shownAlert(alert: Alert, options: { readonly net: Network; readonly walletName: string; readonly nameOf: (address: string) => string | null }): ShownAlert {
-  return { key: alert.key, walletId: alert.walletId, text: alertText(alert, { ...options, privacy: false }), hidden: alertText(alert, { ...options, privacy: true }), network: chainLabel(options.net) };
+  return { key: alert.key, walletId: alert.walletId, text: alertText(alert, { ...options, privacy: false }), hidden: alertText(alert, { ...options, privacy: true }), network: chainLabel(options.net), nethash: options.net.chain.nethash };
 }
 
 /** The toast for alerts that arrived together. */

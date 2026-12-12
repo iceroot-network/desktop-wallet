@@ -24,37 +24,50 @@ export function failure(error: unknown, what: string): { message: string; notFou
 }
 
 /**
- * Reads `load` when the section is `enabled`, again when `identity` changes or Retry is pressed, and again when `refresh`
- * changes unless a read is still running (the old answer stays on screen meanwhile). A read that is no longer wanted
- * is stopped before it starts, so it never takes a place in the queue.
+ * Reads when the identity changes or Retry is pressed. Refreshes received during a read are coalesced
+ * into one follow-up read so the last update is always fetched.
  */
-export function useRead<T>(load: (stopped: () => boolean) => Promise<T>, identity: string, refresh: unknown, what: string, enabled = true): { state: ReadState<T>; retry: () => void } {
+export function useRead<T>(load: () => Promise<T>, identity: string, refresh: unknown, what: string) {
   const [state, setState] = useState<ReadState<T>>({ status: "loading" });
+  const [refreshing, setRefreshing] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const running = useRef(false);
-  const token = useRef({ cancelled: false });
-  const last = useRef<{ identity: string; attempt: number } | null>(null);
+  const active = useRef<{ cancelled: boolean; running: boolean; refresh: unknown } | null>(null);
   const loadRef = useRef(load);
   loadRef.current = load;
-  // Leaving the page stops the read in flight.
-  useEffect(() => () => { token.current.cancelled = true; running.current = false; last.current = null; }, []);
+
   useEffect(() => {
-    if (!enabled) return;
-    const forced = last.current === null || last.current.identity !== identity || last.current.attempt !== attempt;
-    if (!forced && running.current) return;
-    token.current.cancelled = true;
-    const mine = { cancelled: false };
-    token.current = mine;
-    last.current = { identity, attempt };
-    if (forced) setState({ status: "loading" });
-    running.current = true;
-    loadRef.current(() => mine.cancelled).then(
-      data => { if (!mine.cancelled) { running.current = false; setState({ status: "ready", data }); } },
-      error => { if (!mine.cancelled) { running.current = false; setState({ status: "error", ...failure(error, what) }); } },
-    );
-    // `what` is a constant of the call site.
-  }, [enabled, identity, attempt, refresh]);
-  return { state, retry: () => setAttempt(value => value + 1) };
+    const request = { cancelled: false, running: false, refresh: undefined as unknown };
+    active.current = request;
+    setState({ status: "loading" });
+    return () => { request.cancelled = true; };
+  }, [identity, attempt]);
+
+  useEffect(() => {
+    const request = active.current!;
+    request.refresh = refresh;
+    setRefreshing(true);
+    if (request.running) return;
+
+    const read = async () => {
+      const requested = request.refresh;
+      request.running = true;
+      try {
+        const data = await loadRef.current();
+        if (!request.cancelled) setState({ status: "ready", data });
+      } catch (error) {
+        if (!request.cancelled) setState({ status: "error", ...failure(error, what) });
+      }
+      if (request.cancelled) return;
+      if (!Object.is(requested, request.refresh)) {
+        void read();
+      } else {
+        request.running = false;
+        setRefreshing(false);
+      }
+    };
+    void read();
+  }, [identity, attempt, refresh, what]);
+  return { state, refreshing, retry: () => setAttempt(value => value + 1) };
 }
 
 /** Whether the queue is waiting to repeat a busy read. */
