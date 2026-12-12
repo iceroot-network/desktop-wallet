@@ -336,19 +336,22 @@ describe("profileVault in browser preview mode (!isTauri)", () => {
     tauriMocks.isTauri.mockReturnValue(false);
   });
 
-  test("wallet icons, greeting badge and hidden name survive a lock without changing the public avatar", async () => {
+  test("wallet and contact icons, legacy badge and hidden name survive a lock without changing the public avatar", async () => {
     const profile = sampleProfile({ avatarId: "avatar-12", wallets: [
       { id: "held", name: "Main", kind: "phrase", address: "dMain", createdAt: "2026-01-01", index: 0 },
       { id: "watch", name: "Tracked", kind: "watch", address: "dWatch", createdAt: "2026-01-01" },
     ] });
     await createProfileVault(profile, "preview-password-123");
     const wallets = profile.wallets.map(wallet => ({ ...wallet, icon: wallet.kind === "phrase" ? "tree-pine" : "T1" }));
-    const changed = { ...profile, badge: "AM", hideName: true, wallets };
+    const contacts = ["avatar-24", "heart", "01"].map((icon, i) => ({
+      id: `contact-${i}`, name: `Contact ${i}`, address: `dContact${i}`, note: "", icon,
+    }));
+    const changed = { ...profile, badge: "AM", hideName: true, wallets, contacts };
     await saveUnlockedProfile(changed);
     await lockProfileVault();
     const [summary] = (await loadProfileIndex()).profiles;
     expect(summary).toMatchObject({ name: profile.name, avatarId: profile.avatarId, hideName: true });
-    for (const key of ["badge", "wallets"]) expect(summary).not.toHaveProperty(key);
+    for (const key of ["badge", "wallets", "contacts"]) expect(summary).not.toHaveProperty(key);
     expect((await unlockProfileVault(profile.id, "preview-password-123")).profile).toStrictEqual(changed);
     await saveUnlockedProfile(profile);
     await lockProfileVault();

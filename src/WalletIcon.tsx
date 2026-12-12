@@ -4,6 +4,7 @@ import {
   Moon, Mountain, Orbit, Pencil, PiggyBank, Rocket, Shield, Snowflake, Star, Sun, TreePine, UserRound,
   Vault, Wallet, Waves, Zap, type LucideIcon,
 } from "lucide-react";
+import { avatarOptions } from "./Avatar";
 import { InfoDialog } from "./InfoDialog";
 import { initials, isWalletPreset, validWalletIcon, walletIconIds, type WalletIconId } from "./walletIcons";
 import "./wallet-icon.css";
@@ -35,6 +36,8 @@ const artwork: Record<WalletIconId, [string, LucideIcon, string]> = {
   zap: ["Lightning", Zap, "lilac"],
 };
 
+const symbolOptions = walletIconIds.map(id => ({ id, name: artwork[id][0] }));
+
 type IconProps = { name: string; value?: string };
 
 export function WalletIcon({ name, value }: IconProps) {
@@ -45,62 +48,77 @@ export function WalletIcon({ name, value }: IconProps) {
   return <span aria-hidden="true">{value ?? initials(name)}</span>;
 }
 
-export type SaveIcon = (walletId: string | null, value: string | undefined) => Promise<void>;
+/** Contacts can also use a bundled portrait. Never treat user metadata as an image path. */
+export function ContactIcon({ name, value }: IconProps) {
+  const portrait = avatarOptions.find(option => option.id === value);
+  if (portrait) return <img className="contact-portrait" src={portrait.src} alt="" draggable={false} />;
+  if (!value && !name.trim()) return <UserRound aria-hidden="true" size={20} />;
+  return <WalletIcon name={name} value={value} />;
+}
 
-export function EditableIcon({ name, value, walletId, theme, masked, onSave }: IconProps & {
-  walletId: string | null; theme: string; masked?: boolean; onSave: SaveIcon;
-}) {
+export type SaveIcon = (id: string, value: string | undefined) => Promise<void>;
+
+type EditableIconProps = IconProps & {
+  contact?: boolean;
+  draft?: boolean;
+  disabled?: boolean;
+  theme?: string;
+  onSave: (choice: string | undefined) => Promise<void> | void;
+};
+
+export function EditableIcon(props: EditableIconProps) {
+  const { name, value, contact, disabled } = props;
   const [editing, setEditing] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const profile = walletId === null;
-  const label = profile ? "Edit profile badge" : `Edit wallet icon, ${name}`;
+  const label = contact ? (name ? `Edit contact icon, ${name}` : "Choose contact icon") : `Edit wallet icon, ${name}`;
+  const Icon = contact ? ContactIcon : WalletIcon;
   return <>
-    <button type="button" className={`edit-wallet-icon ${profile ? "profile-preview-avatar" : "wallet-avatar large"}`}
-      ref={trigger} disabled={masked} aria-label={label} aria-haspopup="dialog"
-      title={masked ? "Turn off Hide name to edit this badge" : label} onClick={() => setEditing(true)}>
-      {masked ? <UserRound size={21} /> : <>
-        <WalletIcon name={name} value={value} />
-        <span className="edit-icon-corner" aria-hidden="true"><Pencil size={10} strokeWidth={2.4} /></span>
-      </>}
+    <button type="button" className={`edit-wallet-icon ${contact ? "contact-avatar" : "wallet-avatar large"}`}
+      ref={trigger} disabled={disabled} aria-label={label} aria-haspopup="dialog"
+      title={label} onClick={() => setEditing(true)}>
+      <Icon name={name} value={value} />
+      <span className="edit-icon-corner" aria-hidden="true"><Pencil size={10} strokeWidth={2.4} /></span>
     </button>
-    {editing && !masked && <IconEditor name={name} value={value} theme={theme} trigger={trigger}
-      title={profile ? "Profile badge" : "Wallet icon"} onClose={() => setEditing(false)}
-      save={choice => onSave(walletId, choice)} />}
+    {editing && <IconEditor {...props} trigger={trigger} onClose={() => setEditing(false)} />}
   </>;
 }
 
-function IconEditor({ title, name, value, theme, trigger, save, onClose }: IconProps & {
-  title: string; theme: string; trigger: RefObject<HTMLButtonElement | null>;
-  save: (choice: string | undefined) => Promise<void>; onClose: () => void;
+function IconEditor({ contact, draft, name, value, theme, trigger, onSave, onClose }: EditableIconProps & {
+  trigger: RefObject<HTMLButtonElement | null>; onClose: () => void;
 }) {
   const formId = useId();
   const [choice, setChoice] = useState(value);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  const custom = choice !== undefined && !isWalletPreset(choice);
-  const valid = choice === undefined || validWalletIcon(choice);
+  const [portraits, setPortraits] = useState(Boolean(contact && !(value && isWalletPreset(value))));
+  const portrait = contact && avatarOptions.some(option => option.id === choice);
+  const custom = choice !== undefined && !portrait && !isWalletPreset(choice);
+  const valid = choice === undefined || portrait || validWalletIcon(choice);
+  const Preview = contact ? ContactIcon : WalletIcon;
   const changed = valid && choice !== value;
   async function submit(event: FormEvent) {
     event.preventDefault();
+    // The dialog portal can be opened from inside a contact form. Apply only the artwork.
+    event.stopPropagation();
     if (!changed || busy) return;
     setBusy(true);
     setError(false);
     try {
-      await save(choice);
+      await onSave(choice);
       onClose();
     } catch {
       setBusy(false);
       setError(true);
     }
   }
-  return <InfoDialog className="icon-editor" title={title} theme={theme} returnFocus={trigger}
+  return <InfoDialog className="icon-editor" title={contact ? "Contact icon" : "Wallet icon"} theme={theme} returnFocus={trigger}
     closeLabel="Cancel" onClose={onClose} busy={busy} primaryAction={
-      <button type="submit" form={formId} className="button button-primary" disabled={!changed || busy}>{busy ? "Saving…" : "Save"}</button>
+      <button type="submit" form={formId} className="button button-primary" disabled={!changed || busy}>{busy ? "Saving…" : draft ? "Apply" : "Save"}</button>
     }>
     <form id={formId} onSubmit={submit}>
       <div className="icon-editor-preview">
-        <span className="wallet-avatar large"><WalletIcon name={name} value={choice || undefined} /></span>
-        <strong>{name}</strong>
+        <span className="wallet-avatar large"><Preview name={name} value={choice || undefined} /></span>
+        <strong>{name || "New contact"}</strong>
         <button type="button" disabled={busy} className="text-link" aria-pressed={choice === undefined}
           onClick={() => setChoice(undefined)}>{choice === undefined && <Check size={14} />} Use initials</button>
       </div>
@@ -110,13 +128,16 @@ function IconEditor({ title, name, value, theme, trigger, save, onClose }: IconP
           autoComplete="off" spellCheck={false} maxLength={2} placeholder="A7" disabled={busy}
           value={custom ? choice : ""} onChange={event => setChoice(event.target.value.replace(/[^a-zA-Z0-9]/g, "").slice(0, 2).toUpperCase())} />
       </label>
-      <fieldset className="icon-editor-grid" disabled={busy}>
-        <legend>Choose an icon</legend>
-        {walletIconIds.map(id => {
-          const [label] = artwork[id];
+      {contact && <div className="segmented icon-collection" role="group" aria-label="Contact artwork">
+        <button type="button" disabled={busy} aria-pressed={portraits} onClick={() => setPortraits(true)}>Avatars</button>
+        <button type="button" disabled={busy} aria-pressed={!portraits} onClick={() => setPortraits(false)}>Icons</button>
+      </div>}
+      <fieldset className="icon-editor-grid" aria-label={portraits ? "Choose an avatar" : "Choose an icon"} disabled={busy}>
+        {!contact && <legend>Choose an icon</legend>}
+        {(portraits ? avatarOptions : symbolOptions).map(({ id, name: label }) => {
           return <button key={id} type="button" aria-pressed={choice === id} aria-label={label} title={label}
             onClick={() => setChoice(id)}>
-            <WalletIcon value={id} name={name} />
+            <Preview name={name} value={id} />
             {choice === id && <span className="edit-icon-corner" aria-hidden="true"><Check size={11} strokeWidth={3} /></span>}
           </button>;
         })}

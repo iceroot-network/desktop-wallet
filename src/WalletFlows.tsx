@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { ArrowRight, Check, KeyRound, ScanEye, Trash2, WalletMinimal, WifiOff } from "lucide-react";
 import type { Network } from "./chainTypes";
+import { EditableIcon } from "./WalletIcon";
 import { Flow } from "./Flow";
 import { afterPaint } from "./afterPaint";
 import { errorText } from "./network";
@@ -43,11 +44,12 @@ function unhandledAction(_action: never): Error { return new Error("Your changes
  * chooser hands those two to `onWallet`, which opens the password-protected flow of
  * CreateWallet.tsx. Every address typed here is checked against the connected network.
  */
-export function WalletActionFlow({ action, onSave, onExit, onWallet, net, requireResetPassword = false }: { net: Network | null; action: WalletAction; onSave: (change: WalletChange) => Promise<void>; onExit: () => void; onWallet: (mode: "create" | "import") => void; requireResetPassword?: boolean }) {
+export function WalletActionFlow({ action, onSave, onExit, onWallet, net, theme, requireResetPassword = false }: { theme?: string; net: Network | null; action: WalletAction; onSave: (change: WalletChange) => Promise<void>; onExit: () => void; onWallet: (mode: "create" | "import") => void; requireResetPassword?: boolean }) {
   const [step, setStep] = useState(action.kind === "setup" && action.initial !== "choose" ? 1 : 0);
   const [mode, setMode] = useState<SetupStep>(action.kind === "setup" ? action.initial : "choose");
   const [name, setName] = useState(action.kind === "contact" ? action.contact?.name ?? "" : action.kind === "renameWallet" ? action.wallet.name : "");
   const [address, setAddress] = useState(action.kind === "contact" ? action.contact?.address ?? "" : "");
+  const [contactIcon, setContactIcon] = useState(action.kind === "contact" ? action.contact?.icon : undefined);
   const [note, setNote] = useState(action.kind === "contact" ? action.contact?.note ?? "" : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -90,7 +92,7 @@ export function WalletActionFlow({ action, onSave, onExit, onWallet, net, requir
         }
         case "contact":
           if (!name.trim()) return;
-          change = { kind: "saveContact", contact: { id: action.contact?.id ?? crypto.randomUUID(), name: name.trim(), address: watchAddress(net!, address), note: note.trim() } };
+          change = { kind: "saveContact", contact: { id: action.contact?.id ?? crypto.randomUUID(), name: name.trim(), address: watchAddress(net!, address), note: note.trim(), ...(contactIcon ? { icon: contactIcon } : {}) } };
           break;
         case "renameWallet":
           if (!name.trim()) return;
@@ -126,7 +128,11 @@ export function WalletActionFlow({ action, onSave, onExit, onWallet, net, requir
       <button onClick={() => begin("import")}><span className="option-icon"><KeyRound size={21} /></span><strong>Import a wallet</strong><small>Use your recovery phrase</small><ArrowRight size={17} /></button>
     </div> : destructive ? <form className="flow-form" onSubmit={save}><span className="flow-symbol danger-text"><Trash2 size={24} /></span><h3 className="flow-question">{action.kind === "reset" ? "Clear every profile on this device?" : `Remove ${selectedName}?`}</h3><p className="flow-intro">{action.kind === "reset" ? "This removes all profiles, encrypted vaults, wallet references, contacts, preferences and stored keystores, and locks every open key. Only their recovery phrases open those wallets again. Export a copy in Settings first if you need one." : removalNote}</p>{action.kind === "reset" && requireResetPassword && <label className="field"><span>Profile password</span><input ref={passwordField} type="password" autoComplete="current-password" disabled={busy} /></label>}{error && <p className="flow-error" role="alert">{error}</p>}<div className="flow-actions"><button type="button" className="button button-ghost" disabled={busy} onClick={onExit}>Cancel</button><button type="submit" className="button button-danger" disabled={busy}>{busy ? "Removing…" : title}</button></div></form> : <form className="flow-form" onSubmit={save}>
       <p className="flow-intro">{isSetup ? "Keep an address in your profile to follow its balance and history." : isContact ? "Keep a name and address close." : "Choose a name you’ll recognize."}</p>
-      <label className="field"><span>{isContact ? "Name" : "Wallet name"}</span><input required maxLength={80} value={name} disabled={busy} onChange={event => setName(event.target.value)} placeholder={isContact ? "Contact name" : "e.g. Northern account"} /></label>
+      <div className={isContact ? "contact-name-field" : undefined}>
+        {isContact && <EditableIcon contact draft name={name.trim()} value={contactIcon} theme={theme}
+          disabled={busy} onSave={setContactIcon} />}
+        <label className="field"><span>{isContact ? "Name" : "Wallet name"}</span><input required maxLength={80} value={name} disabled={busy} onChange={event => setName(event.target.value)} placeholder={isContact ? "Contact name" : "e.g. Northern account"} /></label>
+      </div>
       {(isContact || (isSetup && mode === "watch")) && <label className="field"><span>Address</span><input className="mono-input" required maxLength={200} value={address} disabled={busy} onChange={event => setAddress(event.target.value)} placeholder="Paste an address" autoComplete="off" spellCheck={false} /><small>Checked against the connected network before it is saved.</small></label>}
       {isContact && <label className="field"><span>Note <em>optional</em></span><textarea maxLength={400} rows={3} value={note} disabled={busy} onChange={event => setNote(event.target.value)} placeholder="A reminder for yourself" /></label>}
       {error && <p className="flow-error" role="alert">{error}</p>}

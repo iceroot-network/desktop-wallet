@@ -102,7 +102,10 @@ try {
   page = await context.newPage();
   if (!watch) await installBridge(page, {
     address: d.address,
-    preview: { contacts: ["Aria", "Oliver", "Sage", "Alexandra"].map((name, i) => ({ id:"contact-"+i, address:entries[i].address, name, note:"" })) },
+    preview: { contacts: ["Aria", "Oliver", "Sage", "Alexandra"].map((name, i) => {
+      const icon = ["avatar-02", "orbit", "S8"][i];
+      return { id:"contact-"+i, address:entries[i].address, name, note:"", ...(icon ? { icon } : {}) };
+    }) },
   });
   page.setDefaultTimeout(6000);
   page.on("pageerror", error => console.warn("UI error", error.message.slice(0,120)));
@@ -134,7 +137,7 @@ try {
   async function capture(name, anchor) {
     await page.mouse.move(0,0);
     await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
-    const compact = ["welcome","wallets","profile-badge","wallet-icon","custom-icons","privacy"].includes(name);
+    const compact = ["welcome","wallets","wallet-icon","custom-icons","privacy","contacts","contact-avatar","contact-icon","contact-list"].includes(name);
     const variants = compact ? [[391,639], ...sizes] : sizes;
     if (name === "welcome") variants.push([1220,1818],[790,880]);
     for (const [width, height] of variants) {
@@ -163,39 +166,73 @@ try {
     }
     console.log("Captured", name);
   }
-  async function previewBadges() {
+  async function previewWalletIcon() {
     const editor = page.getByRole("dialog");
     const save = async () => {
       await editor.getByRole("button", {name:"Save", exact:true}).click();
       await editor.waitFor({state:"hidden"});
     };
-    await click("Edit profile badge");
-    await editor.getByRole("textbox",{name:"Custom label"}).fill("a7");
-    if (!interactive) await capture("profile-badge");
-    await save();
+    const greeting = page.locator(".wallet-greeting");
+    const portrait = greeting.getByAltText("Frost profile avatar");
+    await portrait.waitFor();
+    if (await portrait.getAttribute("src") !== await page.locator(".account-pill img").getAttribute("src")) throw Error("Greeting portrait mismatch");
     await click("Edit wallet icon, Main wallet");
     await editor.getByRole("button",{name:"Gem", exact:true}).click();
     if (!interactive) await capture("wallet-icon");
     await save();
-    const greeting = page.locator(".wallet-greeting");
-    await greeting.getByText("A7",{exact:true}).waitFor();
     await page.locator(".wallet-card-item .wallet-symbol").waitFor();
     if (!interactive) await capture("custom-icons");
     await click("Open profile menu");
     const toggle = name => page.locator(".wallet-popover").getByRole("switch",{name,exact:true}).click();
     await toggle("Hide name");
     await greeting.getByText("Welcome back").waitFor();
+    await portrait.waitFor();
     await greeting.getByText(/18,425/).waitFor();
     if (await page.getByText(/Alex Morgan/).count()) throw Error("Unmasked profile");
     if (!interactive) await capture("privacy");
     await toggle("Hide balances");
     await greeting.getByText(/18,425/).waitFor({state:"hidden"});
     await toggle("Hide name");
-    await greeting.getByText("A7",{exact:true}).waitFor();
+    await greeting.getByText("Hello, Alex Morgan.").waitFor();
     if (await greeting.getByText(/18,425/).count()) throw Error("Balance became visible with name");
     await toggle("Hide balances");
     await greeting.getByText(/18,425/).waitFor();
     await page.keyboard.press("Escape");
+  }
+  async function previewContacts() {
+    const dialog = page.getByRole("dialog",{name:"Contact icon"});
+    async function save() {
+      await dialog.getByRole("button",{name:"Save",exact:true}).click();
+      await dialog.waitFor({state:"hidden"});
+    }
+    await click("Edit contact icon, Aria");
+    await click("Kira");
+    if (!interactive) await capture("contact-avatar");
+    await save();
+    await button("Edit contact icon, Aria").locator('img[src$="avatar-04.png"]').waitFor();
+    await click("Edit contact icon, Oliver");
+    await click("Icons");
+    await click("Pine tree");
+    if (!interactive) await capture("contact-icon");
+    await save();
+    await click("List view");
+    await click("Edit contact icon, Sage");
+    await dialog.getByRole("textbox",{name:"Custom label"}).fill("a7");
+    await save();
+    await button("Edit contact icon, Sage").getByText("A7",{exact:true}).waitFor();
+    await button("Edit contact icon, Oliver").locator(".symbol-mint").waitFor();
+    await button("Edit contact icon, Aria").locator('img[src$="avatar-04.png"]').waitFor();
+    if (smoke) {
+      await click("Edit Aria");
+      await button("Edit contact icon, Aria").locator('img[src$="avatar-04.png"]').waitFor();
+      await click("Cancel");
+      await navigate("Send");
+      await click("Choose from contacts");
+      const recipient = page.locator(".contact-picker button").filter({hasText:"Aria"});
+      await recipient.locator('img[src$="avatar-04.png"]').waitFor();
+      await recipient.click();
+      if (await page.locator("#send-recipient").inputValue() !== entries[0].address) throw Error("Contact address changed");
+    }
   }
   if (interactive) {
     await page.addInitScript(() => {
@@ -281,7 +318,9 @@ try {
     await page.bringToFront();
     console.log("Offline preview ready", await page.evaluate(() => [innerWidth, innerHeight]));
     if (smoke) {
-      await previewBadges();
+      await previewWalletIcon();
+      await navigate("Contacts");
+      await previewContacts();
       await navigate("Wallet voting");
       await page.locator(".split-chart").waitFor();
       await page.locator(".split-legend li").first().hover();
@@ -335,7 +374,7 @@ try {
         await page.locator(".vt-page").getByRole("button", {name:"Cancel", exact:true}).click();
       }
       if (title === "Wallets") {
-        if (!watch) await previewBadges();
+        if (!watch) await previewWalletIcon();
         await page.locator("button.wallet-card").first().click();
         await page.waitForTimeout(300);
         await capture("wallet-detail");
@@ -347,7 +386,8 @@ try {
         await capture("allocation", ".wallet-vote");
       }
       if (title === "Contacts") {
-        await click("List view");
+        if (!watch) await previewContacts();
+        else await click("List view");
         await capture("contact-list");
       }
       if (title==="Settings") {

@@ -21,7 +21,39 @@ function profileWith(wallets: WalletReference[]): AppState {
   return { version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Profile", network: { ...defaultNetwork, nethash: "ab".repeat(32) }, createdAt: "2026-01-01", currency: "USD", hideBalances: false, selectedWalletId: wallets[0]?.id ?? null, contacts: [], wallets }] };
 }
 
-test("wallet icons and the greeting badge round-trip independently of the profile avatar and balance privacy", async () => {
+test("contact portraits, presets and labels round-trip alongside contacts with automatic initials", async () => {
+  const state = profileWith([]);
+  const profile = state.userProfiles[0];
+  const legacy = { id: "old", name: "Anna Lee", address: "dAnna", note: "No customization" };
+  const portraits = Array.from({ length: 24 }, (_, i) => `avatar-${String(i + 1).padStart(2, "0")}`);
+  const custom = [...portraits, ...walletIconIds, "AM", "A1", "2B", "09"].map((icon, i) => ({
+    id: `c${i}`, name: `Contact ${i}`, address: `dAddress${i}`, note: "", icon,
+  }));
+  profile.contacts = [legacy, ...custom];
+  await saveAppState(state);
+  const [loaded] = (await loadAppState()).userProfiles;
+  expect(loaded.contacts).toStrictEqual(profile.contacts);
+  expect(loaded.contacts[0]).not.toHaveProperty("icon");
+});
+
+test("contacts reject malformed icons and extra fields before writing metadata", async () => {
+  const state = profileWith([]);
+  const profile = state.userProfiles[0];
+  const contact = { id: "c", name: "Anna Lee", address: "dAnna", note: "" };
+  for (const icon of [null, undefined, 1, {}, [], "", "A", "abc", "aa", "Ａ1", "01\n", "avatar-00", "avatar-1", "avatar-25", "../gem", "gem.svg", "unknown"]) {
+    expect(() => parseUserProfile({ ...profile, contacts: [{ ...contact, icon }] })).toThrow("Invalid contact");
+  }
+  expect(() => parseUserProfile({ ...profile, contacts: [{ ...contact, icon: "gem", avatarId: "avatar-01" }] })).toThrow("Invalid contact");
+  expect(() => parseUserProfile({ ...profile, contacts: [contact, { ...contact, icon: "gem" }] })).toThrow("Invalid contact");
+  profile.contacts = [{ ...contact, icon: "avatar-25" }];
+  await expect(saveAppState(state)).rejects.toThrow("Invalid contact");
+  expect(saved).toBeNull();
+  bridge.native = true;
+  await expect(saveAppState(state)).rejects.toThrow("Invalid contact");
+  expect(bridge.invoke).not.toHaveBeenCalled();
+});
+
+test("wallet icons and the legacy greeting badge round-trip independently of the profile avatar and balance privacy", async () => {
   expect(new Set(walletIconIds).size).toBe(24);
   const wallets = [...walletIconIds, "AM", "A1", "2B", "09"].map((icon, i): WalletReference => ({
     id: `w${i}`, name: `Wallet ${i}`, kind: i % 2 ? "watch" : "phrase", address: `dAddress${i}`, createdAt: "2026-01-01", icon,

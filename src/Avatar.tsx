@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { Check } from "lucide-react";
+import { Check, UserRound } from "lucide-react";
 import "./avatar.css";
 
 const characterNames = [
@@ -18,8 +18,11 @@ export function avatarName(avatarId?: string | null): string {
   return avatarOptions.find(avatar => avatar.id === avatarId)?.name ?? "Initials";
 }
 
-export function Avatar({ avatarId, name, className = "" }: { avatarId?: string | null; name: string; className?: string }) {
+export function Avatar({ avatarId, name, hideName = false, className = "" }: { avatarId?: string | null; name: string; hideName?: boolean; className?: string }) {
   const avatar = avatarOptions.find(option => option.id === avatarId);
+  if (!avatar && hideName) {
+    return <span className={`profile-avatar ${className}`} aria-hidden="true"><UserRound size="50%" /></span>;
+  }
   const initials = name.trim().split(/\s+/).slice(0, 2).map(part => part[0]?.toUpperCase() ?? "").join("") || "?";
   return <span className={`profile-avatar ${avatar ? "has-portrait" : "has-initials"} ${className}`}>
     {avatar ? <img src={avatar.src} alt={`${avatar.name} profile avatar`} draggable={false} />

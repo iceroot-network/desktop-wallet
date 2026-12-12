@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { Contacts } from "./ContactIndex";
 import { clearDeviceSettings, readSetting, writeSetting } from "./deviceSettings";
@@ -11,7 +11,30 @@ const aria = { name: "Contacts layout" };
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 const friend = { id: "a", name: "Aria", address: addressFor("aria"), note: "Team" };
 const contacts = [friend, { id: "b", name: "Oliver", address: addressFor("oliver"), note: "" }];
-const handlers = () => ({ onAdd: vi.fn(), onCopy: vi.fn(), onEdit: vi.fn(), onDelete: vi.fn() });
+const handlers = () => ({ theme: "dark", onSaveIcon: vi.fn(), onAdd: vi.fn(), onCopy: vi.fn(), onEdit: vi.fn(), onDelete: vi.fn() });
+
+test("the contact icon editor saves only the selected contact id and supports reverting to initials", async () => {
+  const actions = handlers();
+  const entry = { ...friend, icon: "avatar-04" };
+  render(<Contacts contacts={[entry, ...contacts.slice(1)]} privateMode {...actions} />);
+  click("Edit contact icon, Aria");
+  const picker = within(screen.getByRole("dialog", { name: "Contact icon" }));
+  expect(picker.getByRole("button", { name: "Kira", pressed: true })).toBeTruthy();
+  click("Icons");
+  expect(picker.getByRole("group", { name: "Choose an icon" }).querySelectorAll("button")).toHaveLength(24);
+  click("Mountain");
+  click("Cancel");
+  expect(actions.onSaveIcon).not.toHaveBeenCalled();
+  click("List view");
+  click("Edit contact icon, Aria");
+  expect(screen.getByRole("button", { name: "Kira", pressed: true })).toBeTruthy();
+  click("Use initials");
+  click("Save");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(actions.onSaveIcon).toHaveBeenCalledWith(friend.id, undefined);
+  expect(actions.onEdit).not.toHaveBeenCalled();
+  expect(screen.queryByText(friend.address)).toBeNull();
+});
 
 test("switching to the list keeps search, full addresses, notes and all contact controls", () => {
   const actions = handlers();

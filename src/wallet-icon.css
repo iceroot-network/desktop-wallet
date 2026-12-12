@@ -16,8 +16,8 @@
 .wallet-card-item .edit-wallet-icon {
   position: absolute;
   left: 24px;
-  top: 50%;
-  transform: translateY(-50%);
+  inset-block: 0;
+  margin-block: auto;
   z-index: 1;
 }
 .edit-wallet-icon { position: relative; padding: 0; }
@@ -42,6 +42,28 @@
 }
 .wallet-greeting h2 { overflow-wrap: anywhere; }
 .wallet-symbol { flex: none; }
+.contact-portrait {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  object-fit: cover;
+  border-radius: inherit;
+}
+.contact-avatar.edit-wallet-icon { cursor: pointer; }
+.contact-avatar .edit-icon-corner { width: 16px; height: 16px; }
+.contact-name-field { display: flex; align-items: end; gap: 14px; }
+.contact-name-field .field { flex: 1; }
+.contact-name-field .contact-avatar { height: 46px; width: 46px; }
+.icon-collection.segmented { display: flex; margin-bottom: 14px; }
+.icon-collection button { font-size: 14px; }
+.icon-collection button[aria-pressed="true"] { background: var(--surface-high); color: var(--accent); }
+.icon-collection + .icon-editor-grid button { height: auto; aspect-ratio: 1; }
+.icon-editor-grid button:has(.contact-portrait):is(:hover,[aria-pressed="true"]) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 .icon-editor.modal { max-width: 476px; border-radius: 20px; }
 .icon-editor .modal-body { padding: clamp(18px, 4vw, 28px); }
 .icon-editor .modal-heading { margin-bottom: 19px; }
@@ -105,9 +127,14 @@
 .icon-editor .button { min-width: 88px; }
 .icon-editor [role="alert"] { color: var(--red); font-size: 14px; }
 @media (max-width: 480px) {
-  .icon-editor-grid { gap: 7px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .icon-editor-grid { gap: 7px; }
+  .icon-editor-grid button { border-radius: 9px; }
+  .icon-editor-grid .edit-icon-corner { width: 16px; height: 16px; }
   .icon-editor-preview { flex-wrap: wrap; }
   .wallet-greeting .wallet-greeting-actions { flex-basis: 100%; }
+}
+@media (max-width: 360px) {
+  .icon-editor-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @media (max-width: 600px) {
   .wallet-index-view .wallet-greeting { flex-wrap: wrap; }

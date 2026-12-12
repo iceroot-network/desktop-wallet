@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ArrowRight, Copy, LayoutGrid, List, Search, Settings2, Trash2, Users } from "lucide-react";
 import { readSetting, writeSetting } from "./deviceSettings";
-import { initials } from "./walletIcons";
+import { EditableIcon, type SaveIcon } from "./WalletIcon";
 import type { Contact } from "./storage";
 import "./contacts.css";
 
@@ -14,6 +14,8 @@ function savedLayout(): Layout {
 
 type ContactsProps = {
   contacts: Contact[];
+  theme: string;
+  onSaveIcon: SaveIcon;
   privateMode: boolean;
   onAdd: () => void;
   onEdit: (contact: Contact) => void;
@@ -21,7 +23,7 @@ type ContactsProps = {
   onCopy: (value: string, label?: string) => void;
 };
 
-export function Contacts({ contacts, privateMode, onAdd, onEdit, onDelete, onCopy }: ContactsProps) {
+export function Contacts({ contacts, theme, onSaveIcon, privateMode, onAdd, onEdit, onDelete, onCopy }: ContactsProps) {
   const [query, setQuery] = useState("");
   const [layout, setLayout] = useState(savedLayout);
   const search = query.trim().toLowerCase();
@@ -52,7 +54,8 @@ export function Contacts({ contacts, privateMode, onAdd, onEdit, onDelete, onCop
     </div>
     {matches.length ? <div className={layout === "grid" ? "contact-card-grid" : "contact-list"}>
       {matches.map(contact => <article className="contact-card" key={contact.id}>
-        <span className="contact-avatar" aria-hidden="true">{initials(contact.name)}</span>
+        <EditableIcon contact name={contact.name} value={contact.icon} theme={theme}
+          onSave={value => onSaveIcon(contact.id, value)} />
         <div className="contact-card-main">
           <strong>{contact.name}</strong>
           <code title={privateMode ? "Hidden in privacy mode" : undefined}>{privateMode ? "••••••••••••" : contact.address}</code>

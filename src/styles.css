@@ -307,7 +307,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent-border); 
 /* Wallet index and detail */
 .wallet-index-view { display: grid; gap: 24px; }
 .wallet-greeting { display: flex; align-items: center; gap: 17px; min-width: 0; padding: 25px; border: 1px solid var(--accent-border); border-radius: 17px; background: linear-gradient(120deg, var(--accent-soft), transparent), var(--surface-high); }
-.wallet-greeting > .profile-preview-avatar { width: 52px; height: 52px; border-radius: 16px; font-size: 17px; }
+.wallet-greeting > .profile-avatar { width: 56px; height: 56px; border-radius: 50%; font-size: 17px; }
 .wallet-greeting > div:first-of-type { min-width: 0; }
 .wallet-greeting h2 { margin: 0 0 7px; font-size: 22px; font-weight: 500; letter-spacing: -.035em; }
 .wallet-greeting p { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--muted); font-size: 12px; }
@@ -742,7 +742,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent-border); 
 @keyframes page-in { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes dialog-in { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: 0s !important; scroll-behavior: auto !important; } }
 .settings-version { color: var(--muted); font-size: 13px; font-family: var(--ir-font-mono, monospace); }
 .portfolio-copy .eyebrow + .connection-note { display: flex; margin: 16px 0 7px; }
 /* The light theme's success text, darkened from the design system's #257550 (4.46:1 on the canvas, below 4.5:1) to

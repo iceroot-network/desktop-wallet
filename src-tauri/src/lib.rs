@@ -189,6 +189,13 @@ struct WalletReference {
 struct Contact {
     id: String,
     name: String,
+    /// Bundled avatar, icon preset or two-character mark. Omit for initials.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    icon: Option<String>,
     address: String,
     note: String,
 }
@@ -198,7 +205,7 @@ struct Contact {
 struct UserProfile {
     id: String,
     name: String,
-    /// The Wallets greeting's mark, independent of the profile chooser's avatar.
+    /// Preserve badges saved by earlier previews. The greeting now uses avatar_id.
     #[serde(
         default,
         deserialize_with = "present",
@@ -257,7 +264,7 @@ fn validate_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-/// Wallet icons and profile badges share a closed set of presets and short ASCII marks.
+/// Wallets, contacts and legacy profile badges share these presets and short ASCII marks.
 const BADGE_PRESETS: [&str; 24] = [
     "mountain",
     "snowflake",
@@ -576,6 +583,10 @@ fn validate_references(
             return Err("A contact has an invalid or duplicate ID.".into());
         }
         if !validate_text(&contact.name, 80, false, false)
+            || contact
+                .icon
+                .as_deref()
+                .is_some_and(|icon| !validate_avatar_id(icon) && !validate_badge(icon))
             || !validate_address(&contact.address)
             || !validate_text(&contact.note, 1_000, true, true)
         {
@@ -5196,11 +5207,15 @@ mod tests {
         assert_eq!(profile.selected_wallet_id.as_deref(), Some("w1"));
         assert_eq!(profile.wallets[0].address, "tice1reference");
         assert_eq!(profile.contacts[0].note, "Keep me");
+        assert_eq!(profile.contacts[0].icon, None);
         assert_eq!(fs::read_to_string(file.path()).unwrap(), old);
         let canonical = serde_json::to_value(state).expect("encode canonical state");
         assert!(canonical["userProfiles"][0].get("badge").is_none());
         assert!(canonical["userProfiles"][0].get("hideName").is_none());
         assert!(canonical["userProfiles"][0]["wallets"][0]
+            .get("icon")
+            .is_none());
+        assert!(canonical["userProfiles"][0]["contacts"][0]
             .get("icon")
             .is_none());
         assert!(canonical["userProfiles"][0]["avatarId"].is_null());
@@ -5244,10 +5259,42 @@ mod tests {
         }
     }
 
+    fn private_contact(icon: &str) -> Contact {
+        Contact {
+            id: "c1".into(),
+            name: "Private Contact".into(),
+            icon: Some(icon.into()),
+            address: "tice1privatecontactaddress".into(),
+            note: "secret note".into(),
+        }
+    }
+
     #[test]
-    fn invalid_marks_are_refused_on_profiles_and_both_wallet_kinds() {
+    fn contact_icons_round_trip_for_avatars_presets_and_marks() {
+        let mut profile = user_profile("p1");
+        profile.contacts.push(private_contact("avatar-01"));
+        let mut state = AppState {
+            user_profiles: vec![profile],
+            ..AppState::default()
+        };
+        for icon in (1..=24).map(|n| format!("avatar-{n:02}")).chain(
+            BADGE_PRESETS
+                .into_iter()
+                .chain(["AZ", "00", "A9", "8B"])
+                .map(String::from),
+        ) {
+            state.user_profiles[0].contacts[0].icon = Some(icon.clone());
+            let loaded = decode_state(&serde_json::to_vec(&state).unwrap()).unwrap();
+            assert_eq!(loaded.user_profiles[0].contacts[0].icon, Some(icon));
+        }
+    }
+
+    #[test]
+    fn invalid_marks_are_refused_on_profiles_contacts_and_both_wallet_kinds() {
+        let mut profile = profile_with_wallets("p1");
+        profile.contacts.push(private_contact("avatar-24"));
         let state = AppState {
-            user_profiles: vec![profile_with_wallets("p1")],
+            user_profiles: vec![profile],
             ..AppState::default()
         };
         let json = serde_json::to_value(&state).unwrap();
@@ -5270,12 +5317,18 @@ mod tests {
             "SUN",
             "Sun",
             "piggy_bank",
+            "avatar-00",
+            "avatar-25",
+            "avatar-1",
+            "avatar-01.png",
+            "../avatar-01",
             "unknown",
             "../sun"
         ]);
         for mark in invalid.as_array().unwrap() {
             for (json_path, field) in [
                 ("/userProfiles/0", "badge"),
+                ("/userProfiles/0/contacts/0", "icon"),
                 ("/userProfiles/0/wallets/0", "icon"),
                 ("/userProfiles/0/wallets/1", "icon"),
             ] {
@@ -7239,12 +7292,7 @@ mod tests {
             nethash: Some("ab".repeat(32)),
             chain_id: Some("27668".into()),
         };
-        profile.contacts.push(Contact {
-            id: "c1".into(),
-            name: "Private Contact".into(),
-            address: "tice1privatecontactaddress".into(),
-            note: "secret note".into(),
-        });
+        profile.contacts.push(private_contact("avatar-24"));
 
         let created = profile_create_in(
             &data_dir,
@@ -7266,6 +7314,7 @@ mod tests {
         assert!(index_text.contains("\"Custom network\""));
         assert!(!index_text.contains("192.168.10.42"));
         assert!(!index_text.contains("Private Contact"));
+        assert!(!index_text.contains("avatar-24"));
         assert!(!index_text.contains("\"badge\""));
         assert!(!index_text.contains("\"icon\""));
         assert!(index_text.contains("avatar-03"));
@@ -7347,6 +7396,10 @@ mod tests {
         assert_eq!(unlocked.profile.wallets[1].icon.as_deref(), Some("9B"));
         assert_eq!(unlocked.profile.contacts.len(), 1);
         assert_eq!(unlocked.profile.contacts[0].name, "Private Contact");
+        assert_eq!(
+            unlocked.profile.contacts[0].icon.as_deref(),
+            Some("avatar-24")
+        );
 
         // Valid v3 index refuses start_over_in and refuses legacy v2 downgrade via save_state_at.
         assert!(start_over_in(

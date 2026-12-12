@@ -73,12 +73,14 @@ export type Contact = {
   name: string;
   address: string;
   note: string;
+  /** A bundled portrait, icon preset or two-character label. Omit to show initials. */
+  icon?: string;
 };
 
 export type UserProfile = {
   id: string;
   name: string;
-  /** Wallets greeting only. The locked chooser keeps using avatarId. */
+  /** Preserve the previous greeting badge on save. The greeting now uses avatarId. */
   badge?: string;
   avatarId?: string | null;
   backgroundId?: string | null;
@@ -167,6 +169,10 @@ export function validAvatarId(value: unknown): value is string {
   return typeof value === "string" && /^avatar-(0[1-9]|1[0-9]|2[0-4])$/.test(value);
 }
 
+export function validContactIcon(value: unknown): value is string {
+  return validAvatarId(value) || validWalletIcon(value);
+}
+
 function validText(value: unknown, maxChars: number, allowEmpty = false, multiline = false): value is string {
   if (typeof value !== "string") return false;
   if ((!allowEmpty && !value.trim()) || [...value].length > maxChars) return false;
@@ -242,11 +248,18 @@ function parseContacts(raw: unknown): Contact[] {
   if (!Array.isArray(raw) || raw.length > 1000) invalid("Invalid contacts. Existing data was not changed.");
   const ids = new Set<string>();
   return raw.map(value => {
-    if (!isRecord(value) || !exactKeys(value, ["id", "name", "address", "note"]) || !validId(value.id) || ids.has(value.id) || !validText(value.name, 80) || typeof value.address !== "string" || !validAddressReference(value.address) || !validText(value.note, 1000, true, true)) {
+    const hasIcon = isRecord(value) && Object.hasOwn(value, "icon");
+    if (!isRecord(value) || !exactKeys(value, ["id", "name", "address", "note", ...(hasIcon ? ["icon"] : [])])
+      || !validId(value.id) || ids.has(value.id) || !validText(value.name, 80)
+      || typeof value.address !== "string" || !validAddressReference(value.address)
+      || !validText(value.note, 1000, true, true) || (hasIcon && !validContactIcon(value.icon))) {
       invalid("Invalid contact. Existing data was not changed.");
     }
     ids.add(value.id);
-    return { id: value.id, name: value.name, address: value.address, note: value.note };
+    return {
+      id: value.id, name: value.name, address: value.address, note: value.note,
+      ...(hasIcon && typeof value.icon === "string" ? { icon: value.icon } : {}),
+    };
   });
 }
 
