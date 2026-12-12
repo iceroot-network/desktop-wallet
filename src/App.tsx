@@ -1029,7 +1029,6 @@ export default function App() {
     operations, walletName: selected.name, canSign: selected.kind === "phrase", height: data?.height,
     onChanged: refreshData, onActivity: () => navigate("activity"),
   } : null;
-  const labelsShown = sidebarLabels && !compactWindow;
   const withoutWallets = state.profiles.length === 0;
   const renderSigningPrompt = (actionLabel: string) => (
     <SigningWalletPrompt
@@ -1043,7 +1042,7 @@ export default function App() {
   );
 
   function showNavHint(target: HTMLElement, label: string) {
-    if (labelsShown) return;
+    if (sidebarLabels) return;
     navHintTarget.current = target;
     const rect = target.getBoundingClientRect();
     setNavHint({ label, top: rect.top + rect.height / 2, left: rect.right + 13 });
@@ -1066,14 +1065,22 @@ export default function App() {
     target.focus();
   }
   const navPage = inWallet ? "wallets" : page;
-  const sidebar = <aside id="wallet-navigation" className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}${labelsShown ? " is-expanded" : ""}`} inert={persisting || deleting || (compactWindow && !sidebarOpen)} aria-hidden={compactWindow && !sidebarOpen ? true : undefined}>
-    <div className="sidebar-top"><Brand compact={!labelsShown} /><button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button></div>
+  const labelAction = sidebarLabels ? "Hide labels" : "Show labels";
+  const sidebar = <aside id="wallet-navigation" className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}${sidebarLabels ? " is-expanded" : ""}`} inert={persisting || deleting || (compactWindow && !sidebarOpen)} aria-hidden={compactWindow && !sidebarOpen ? true : undefined}>
+    <div className="sidebar-top">
+      <Brand compact={!sidebarLabels} />
+      <button type="button" className="icon-button sidebar-label-toggle" aria-label={labelAction}
+        title={labelAction} aria-controls="wallet-navigation-items" aria-expanded={sidebarLabels} onClick={toggleSidebarLabels}>
+        {sidebarLabels ? <PanelLeftClose size={19} /> : <PanelLeftOpen size={19} />}
+      </button>
+      <button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button>
+    </div>
     <button className="network-select" type="button" onClick={() => setNetworkMenu(!networkMenu)} aria-expanded={networkMenu} aria-label={`${networkLabel}, choose network`} title="Choose network">
       <span className="network-avatar"><Globe2 size={18} /></span><span><strong>IceRoot</strong><small>{networkLabel}</small></span><ChevronDown size={15} />
     </button>
     {networkMenu && <NetworkOptions current={activeProfile.network} name={chainName} onChoose={() => setAction({ kind: "network" })} onClose={() => setNetworkMenu(false)} />}
     <div className="sidebar-nav" data-more-above={navMore.above || undefined} data-more-below={navMore.below || undefined}>
-      <nav ref={setNavList} aria-label="Main navigation" onScroll={event => { followNavHint(event); readNavMore(); }} onKeyDown={moveInNav}>
+      <nav id="wallet-navigation-items" ref={setNavList} aria-label="Main navigation" onScroll={event => { followNavHint(event); readNavMore(); }} onKeyDown={moveInNav}>
         {navSections.map(section => {
           const items = section.items.filter(item => item.page || devMode);
           return items.length > 0 && <div key={section.label} className="nav-section" role="group" aria-label={section.label}>
@@ -1113,14 +1120,8 @@ export default function App() {
     <div className="app-main">
       <header className="topbar" inert={persisting || deleting}>
         <div className="topbar-left">
-          {compactWindow
-            ? <button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu"
-                aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button>
-            : <button type="button" className="icon-button sidebar-label-toggle" aria-controls="wallet-navigation"
-                aria-label={labelsShown ? "Hide labels" : "Show labels"} title={labelsShown ? "Hide labels" : "Show labels"}
-                onClick={toggleSidebarLabels}>
-                {labelsShown ? <PanelLeftClose size={19} /> : <PanelLeftOpen size={19} />}
-              </button>}
+          {compactWindow && <button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu"
+            aria-expanded={sidebarOpen} aria-controls="wallet-navigation"><Menu size={20} /></button>}
           <ConnectionRow snapshot={connection} showBlock={devMode} onOpen={() => navigate("connection")} />
           {inWallet && page !== "walletDetail" && selected && !action
             ? <button className="wallet-return" aria-label="Back to wallet" title={`Back to ${selected.name}`}

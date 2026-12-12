@@ -67,8 +67,22 @@
   background: var(--nav);
   box-shadow: none;
 }
-.app-shell .sidebar-top {height:var(--top-height);flex-basis:var(--top-height)}
-.app-shell .sidebar.is-expanded .sidebar-top {padding-inline:26px}
+.app-shell .sidebar-top {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  flex-direction:column;
+  flex:0 0 calc(var(--top-height) + 36px);
+  gap:6px;
+}
+.app-shell .sidebar.is-expanded .sidebar-top {
+  flex-direction:row;
+  flex-basis:var(--top-height);
+  justify-content:space-between;
+  padding-inline:20px 14px;
+}
+.app-shell .sidebar-label-toggle {color:var(--nav-label)}
+.app-shell .sidebar-label-toggle:hover {color:var(--accent);background:var(--surface-hover)}
 .app-shell .sidebar.is-expanded .brand-lockup {width:121px}
 .sidebar .brand-lockup small {display:none}
 .app-shell .sidebar .brand-mark {width:38px;height:38px}
@@ -101,7 +115,6 @@
   background:var(--nav-top);
 }
 .app-shell .topbar-actions {gap:8px;flex-shrink:0}
-.app-shell .sidebar-label-toggle {margin-left:-7px}
 .app-shell .topbar .icon-button {color:var(--nav-label)}
 .app-shell .topbar .icon-button:hover {color:var(--accent);background:var(--surface-hover)}
 .app-shell .breadcrumb {font-size:14px;color:var(--muted);gap:12px}

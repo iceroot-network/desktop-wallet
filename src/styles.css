@@ -621,7 +621,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent-border); 
 }
 @media (max-width: 800px) {
   .app-shell { padding: 13px; gap: 0; }
-  .sidebar { position: fixed; left: 13px; top: 13px; height: calc(100vh - 26px); height: calc(100dvh - 26px); transform: translateX(-110px); transition: transform .23s ease; box-shadow: 0 10px 35px #0006; }
+  .sidebar { position: fixed; left: 13px; top: 13px; height: calc(100vh - 26px); height: calc(100dvh - 26px); transform: translateX(calc(-100% - 34px)); transition: transform .23s ease; box-shadow: 0 10px 35px #0006; }
   .sidebar.sidebar-open { transform: translateX(0); }
   .sidebar:not(.sidebar-open) .nav-link > span { display: none; }
   .topbar .mobile-menu { display: inline-grid; }
