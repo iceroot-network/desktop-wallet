@@ -134,7 +134,9 @@ try {
   async function capture(name, anchor) {
     await page.mouse.move(0,0);
     await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
-    const variants = name === "welcome" ? [...sizes,[1220,1818],[790,880]] : sizes;
+    const compact = ["welcome","wallets","profile-badge","wallet-icon","custom-icons","privacy"].includes(name);
+    const variants = compact ? [[391,639], ...sizes] : sizes;
+    if (name === "welcome") variants.push([1220,1818],[790,880]);
     for (const [width, height] of variants) {
       await page.setViewportSize({ width, height });
       const active = page.locator(".sidebar nav .nav-link.active").first();
@@ -246,10 +248,10 @@ try {
     await page.getByText("Tracking Main wallet.").waitFor({state:"visible"});
   }
   if (await button("Show labels").isVisible()) await click("Show labels");
-  await navigate("Overview");
+  if (headful) console.log("Preview window", await page.evaluate(() => [innerWidth, innerHeight]));
+  await navigate(interactive ? "Wallets" : "Overview");
   await page.getByText(watch ? "Tracking Main wallet." : "Profile ready. Welcome to IceRoot.").waitFor({state:"hidden",timeout:9000});
   if (interactive) {
-    await navigate("Wallets");
     await page.locator(".wallet-greeting").waitFor();
     await page.evaluate(() => {
       // Prevent private material from being entered into the demonstration.
