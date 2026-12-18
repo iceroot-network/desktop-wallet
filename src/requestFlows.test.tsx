@@ -651,3 +651,29 @@ test("changing the document of an asset to the one it has is stopped on the Deta
   await screen.findByRole("button", { name: "Sign and send" });
   expect(command).toHaveBeenCalledWith("id_draft_asset_metadata_update", expect.objectContaining({ asset: id }));
 });
+
+test("making a swap offer waits while the account has a transaction in the pool", async () => {
+  // The offer names the confirmed nonce (1); a transaction still in the pool (mempool nonce 2) would make it void once it is in a block.
+  const reader = {
+    ...lockReader([]),
+    post: async (_base: string, route: string, body: Record<string, unknown>) => {
+      if (route === "/network/configuration") return { epoch_unix: 1_700_000_000, seedbed: { assets: true, time_locks: true, htlc: true, swaps: true }, milestone: { blockTime: 8 } };
+      if (route === "/account/details") return { address: FUNDED_ADDRESS, nonce: "1", mempool_nonce: "2", block_identifier: { index: 40, hash: "b".repeat(64) }, authentication: { state: "none" } };
+      if (route === "/account/locks") return { locks: [] };
+      throw new Error(`${route}:${JSON.stringify(body)}`);
+    },
+  };
+  const made = account({}, { reader });
+  vi.spyOn(made.props.operations, "pin").mockReturnValue(pin);
+  render(<SwapPage {...made.props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
+  await within(screen.getByLabelText("You want")).findByRole("option", { name: /GOLD/ });
+  fireEvent.change(screen.getByLabelText("Amount you give in ROOT"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("You want"), { target: { value: GOLD.id } });
+  fireEvent.change(screen.getByLabelText("Amount you want"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "42" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/transaction that is not in a block yet/);
+  expect(made.command).not.toHaveBeenCalledWith("id_draft_offer", expect.anything());
+  expect(screen.queryByRole("button", { name: "Sign the offer" })).toBeNull();
+});
