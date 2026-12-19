@@ -59,7 +59,7 @@ const VERIFIED_999: VerifiedRelease = {
 };
 
 // By default the desktop app finds a newer verified release and cannot open the system browser.
-const native = vi.hoisted(() => ({ open: vi.fn(), openAsset: vi.fn(), opened: false, check: vi.fn() }));
+const native = vi.hoisted(() => ({ open: vi.fn(), openAsset: vi.fn(), opened: false, reason: "", check: vi.fn() }));
 vi.mock("./openPage", async original => ({
   ...await original<typeof import("./openPage")>(),
   canOpenPages: () => true,
@@ -68,10 +68,14 @@ vi.mock("./openPage", async original => ({
 vi.mock("./updateCheck", async original => ({
   ...await original<typeof import("./updateCheck")>(),
   checkForUpdate: native.check,
-  openReleaseAsset: async (name: string) => { native.openAsset(name); return native.opened ? { opened: true } : { opened: false, reason: "No browser is set up." }; },
-  openReleaseAssetReporting: async (asset: { readonly name: string; readonly url: string }, report: (message: string) => void) => {
-    native.openAsset(asset.name);
-    if (!native.opened) report(`Your browser could not be opened. Download ${asset.name} at ${asset.url}.`);
+}));
+vi.mock("@tauri-apps/api/core", async original => ({
+  ...await original<typeof import("@tauri-apps/api/core")>(),
+  isTauri: () => true,
+  invoke: async (command: string, args: { name: string }) => {
+    if (command !== "open_release_asset") return;
+    native.openAsset(args.name);
+    if (!native.opened) throw native.reason;
   },
 }));
 const mocks = vi.hoisted(() => ({ open: vi.fn() }));
@@ -85,6 +89,7 @@ vi.mock("./keystores", async original => ({ ...await original<typeof import("./k
 
 beforeEach(() => {
   testVault.reset();
+  native.reason = "The release link could not be opened in your browser.";
   native.check.mockReset().mockResolvedValue({ state: "available", version: "9.9.9", verified: VERIFIED_999 });
   native.open.mockClear(); native.openAsset.mockClear(); native.opened = false;
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
@@ -137,5 +142,14 @@ test("a browser that opens leaves no failure on the banner", async () => {
   await screen.findByText("IceRoot Wallet v9.9.9 is available.");
   fireEvent.click(screen.getByRole("button", { name: "Download update ↗" }));
   await vi.waitFor(() => expect(native.openAsset).toHaveBeenCalledWith("IceRoot.Wallet_9.9.9_amd64.AppImage"));
+  expect(screen.queryByText(/Your browser could not be opened/)).toBeNull();
+});
+
+test("a banner download after a failed recheck asks for another check", async () => {
+  await openApp();
+  native.reason = "Check for updates before opening a release download.";
+  fireEvent.click(await screen.findByRole("button", { name: "Download update ↗" }));
+  const asset = VERIFIED_999.installers[0]!;
+  expect(await screen.findByText(`${native.reason} Download ${asset.name} at ${asset.url}.`)).toBeTruthy();
   expect(screen.queryByText(/Your browser could not be opened/)).toBeNull();
 });

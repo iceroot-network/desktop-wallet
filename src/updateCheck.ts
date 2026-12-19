@@ -151,17 +151,21 @@ export async function openReleaseAsset(name: string): Promise<OpenResult> {
     await invoke("open_release_asset", { name });
     return { opened: true };
   } catch (reason) {
-    return { opened: false, reason: typeof reason === "string" ? reason : "The release link could not be opened in your browser." };
+    return { opened: false, reason: typeof reason === "string" && reason ? reason : "The release link could not be opened." };
   }
 }
 
-/** Opens a verified release asset and reports a copyable exact URL if the system browser could not be opened. */
+/** Show the reason a verified download could not open alongside its copyable URL. */
 export async function openReleaseAssetReporting(
   asset: { readonly name: string; readonly url: string },
   report: (message: string) => void,
 ): Promise<void> {
   const result = await openReleaseAsset(asset.name);
-  if (!result.opened) report(`Your browser could not be opened. Download ${asset.name} at ${asset.url}.`);
+  if (!result.opened) {
+    const reason = result.reason === "The release link could not be opened in your browser."
+      ? "Your browser could not be opened." : result.reason;
+    report(`${reason} Download ${asset.name} at ${asset.url}.`);
+  }
 }
 
 /** Opens the official IceRoot downloads page in the system browser. */

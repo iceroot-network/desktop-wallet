@@ -1,6 +1,6 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { anyOpen, lockAll } from "./keys";
-import { anyPqOpen, exportKeystore, lockAllPq, lockSettled, lockWallet, newPhrase, passwordProblem as pqPasswordProblem, phraseProblem, pqErrorText, pqKeyFor, PqError, restoreFromKeystore, sealNew, sealTyped, showPhrase, unlockWallet } from "./pqKeys";
+import { anyPqOpen, exportKeystore, lockAllPq, lockSettled, lockWallet, newPhrase, passwordProblem as pqPasswordProblem, phraseProblem, pqErrorText, pqKeyFor, PqError, restoreFromKeystore, sealNew, sealTyped, showPhrase, toPqError, unlockWallet } from "./pqKeys";
 
 // The plugin's commands are replaced by a fake that keeps what the real plugin keeps: new phrases by number,
 // keystores by their text, held keys by number, the lock generation, and refusals shaped as the plugin's
@@ -396,4 +396,12 @@ test("newPhrase waits for lockSettled and retries once on a concurrent KeyReleas
   const result = await pending;
   expect(result.words.split(" ")).toHaveLength(24);
   expect(named("wallet_phrase_new")).toHaveLength(2);
+});
+
+test("a wrong password names the wallet or profile that requested it", () => {
+  const wallet = "That password did not open this wallet.";
+  const profile = "That password did not unlock this profile.";
+  expect(toPqError({ code: "WrongPassword", message: wallet }).message).toBe(wallet);
+  expect(toPqError({ code: "WrongPassword", message: profile }).message).toBe(profile);
+  expect(toPqError({ code: "WrongPassword" }).message).toBe(profile);
 });

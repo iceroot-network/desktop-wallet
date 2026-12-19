@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { checkForUpdate, isNewerVersion, openDownloadsPage, openReleaseAsset, parseVerifiedRelease, primaryInstaller, type VerifiedRelease } from "./updateCheck";
+import { checkForUpdate, isNewerVersion, openDownloadsPage, openReleaseAsset, openReleaseAssetReporting, parseVerifiedRelease, primaryInstaller, type VerifiedRelease } from "./updateCheck";
 
 const native = vi.hoisted(() => ({ inApp: true, invoke: vi.fn(async (_command: string, _args?: unknown): Promise<unknown> => null) }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => native.inApp, invoke: native.invoke }));
@@ -124,4 +124,12 @@ test("openReleaseAsset delegates to open_release_asset and openDownloadsPage del
   native.invoke.mockResolvedValueOnce(undefined);
   expect(await openDownloadsPage()).toEqual({ opened: true });
   expect(native.invoke).toHaveBeenCalledWith("open_public_page", { page: "downloads" });
+});
+
+test("a failed release recheck explains why a download needs a fresh check", async () => {
+  const asset = makeRelease("9.9.9").manifest;
+  const report = vi.fn();
+  native.invoke.mockRejectedValueOnce("Check for updates before opening a release download.");
+  await openReleaseAssetReporting(asset, report);
+  expect(report).toHaveBeenCalledWith(`Check for updates before opening a release download. Download ${asset.name} at ${asset.url}.`);
 });
