@@ -28,6 +28,11 @@ export async function activityRowsOf(net: Network, address: string, page: number
   return rows;
 }
 
+// A lock always names the same opening. Keep the source transaction so its description
+// can be rebuilt for the selected recipient and the current network settings.
+type LockCache = { openings: Map<string, string>; transactions: Map<string, unknown> };
+const lockCaches = new WeakMap<Network | HeartwoodReader, LockCache>();
+
 /**
  * The locks other accounts opened for this address that are still open, as the transactions that opened them. The indexer
  * credits nobody for a lock, so a search by address never returns a lock the account only receives: the open locks of the
@@ -38,14 +43,17 @@ export async function activityRowsOf(net: Network, address: string, page: number
 export async function incomingLockRows(net: Network, address: string, limit = 10): Promise<readonly ActivityRow[]> {
   const connected = heartwoodOf(net);
   if (!connected) return [];
-  return incomingLockRowsFrom(new HeartwoodReader(connected.reader.target, connected.reader.post), address, limit, nativeTicker(net));
+  return incomingLockRowsFrom(new HeartwoodReader(connected.reader.target, connected.reader.post), address, limit, nativeTicker(net), net);
 }
 
 /** `incomingLockRows` on a reader. */
-export async function incomingLockRowsFrom(reader: HeartwoodReader, address: string, limit = 10, ticker: string = "ROOT"): Promise<readonly ActivityRow[]> {
+export async function incomingLockRowsFrom(reader: HeartwoodReader, address: string, limit = 10, ticker: string = "ROOT", connection: Network | HeartwoodReader = reader): Promise<readonly ActivityRow[]> {
   const release: Pick<AssetRelease, "epochUnix" | "blockTime"> | undefined = await readRelease(reader).catch(() => undefined);
   const first = await readAccountLocksFrom(reader, address, { role: "recipient" });
-  if (!first.locks.length) return [];
+  if (!first.locks.length) { lockCaches.delete(connection); return []; }
+  const cache: LockCache = lockCaches.get(connection) ?? { openings: new Map(), transactions: new Map() };
+  lockCaches.set(connection, cache);
+  const visited = new Set<string>();
   const seen = new Set<string>();
   const rows: ActivityRow[] = [];
   // Locks are listed oldest first. Read from the tail, walking back only if we still need distinct openings.
@@ -56,16 +64,28 @@ export async function incomingLockRowsFrom(reader: HeartwoodReader, address: str
     // Earlier windows can overlap a newer one, including when we reuse the first read.
     for (const lock of page.locks.slice(0, end - from).reverse()) {
       if (rows.length >= limit) break;
-      if (lock.sender === address) continue;
-      const created = (await readLock(reader, lock.id)).createdBy;
-      if (created === null || seen.has(created)) continue;
+      if (lock.sender === address || visited.has(lock.id)) continue;
+      visited.add(lock.id);
+      const created = cache.openings.get(lock.id) ?? (await readLock(reader, lock.id)).createdBy;
+      if (created === null) continue;
+      cache.openings.set(lock.id, created);
+      if (seen.has(created)) continue;
       seen.add(created);
-      const answer = await ask(reader, "indexer", "/search/transactions", { transaction_identifier: { hash: created }, limit: 1 });
-      const item = Array.isArray(answer["transactions"]) ? answer["transactions"][0] : undefined;
+      let item = cache.transactions.get(created);
+      if (item === undefined) {
+        const answer = await ask(reader, "indexer", "/search/transactions", { transaction_identifier: { hash: created }, limit: 1 });
+        item = Array.isArray(answer["transactions"]) ? answer["transactions"][0] : undefined;
+      }
       const row = item === undefined ? null : describeTransaction(item, address, release, ticker);
-      if (row) rows.push(row);
+      if (row?.id === created) {
+        cache.transactions.set(created, item);
+        rows.push(row);
+      }
     }
     end = from;
   }
+  // Retain only the open locks and transactions needed for this page.
+  for (const id of cache.openings.keys()) if (!visited.has(id)) cache.openings.delete(id);
+  for (const id of cache.transactions.keys()) if (!seen.has(id)) cache.transactions.delete(id);
   return rows;
 }

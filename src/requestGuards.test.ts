@@ -245,20 +245,35 @@ function lockHistory(total: number, opening = (index: number) => index) {
     const item = txItem("TIME_LOCK_TRANSFER", { asset_id: TNY.id, entries: [{ recipient: OWN, amount: "10", unlock_slot: 5000 }] });
     return { transactions: [{ ...item, transaction: { ...item.transaction, transaction_identifier: body["transaction_identifier"] } }] };
   });
+  const detail = vi.fn((body: Record<string, unknown>) => {
+    const hash = lockHash(opening(parseInt(String(body["lock_id"]), 16)));
+    return { lock: { lock_id: body["lock_id"], kind: "time-lock", state: "open", created: { transaction_identifier: { hash } } } };
+  });
   const reader = chain({ root: 0n, tny: 0n }, {
     "/account/locks": body => {
       expect(body["role"]).toBe("recipient");
       const offset = Number(body["offset"]), end = offset + Number(body["limit"]);
-      return { locks: locks.slice(offset, end), total_count: total, next_offset: end < total ? end : null };
+      return { locks: locks.slice(offset, end), total_count: locks.length, next_offset: end < locks.length ? end : null };
     },
-    "/lock": body => {
-      const hash = lockHash(opening(parseInt(String(body["lock_id"]), 16)));
-      return { lock: { lock_id: body["lock_id"], kind: "time-lock", state: "open", created: { transaction_identifier: { hash } } } };
-    },
+    "/lock": detail,
     "/search/transactions": search,
   });
-  return { reader, search };
+  return { reader, search, detail, locks };
 }
+
+test("Activity reuses the openings of 48 locks across five blocks and drops a transfer once its last lock is claimed", async () => {
+  const { reader, search, detail, locks } = lockHistory(48, index => Math.ceil(index / 16));
+  const ids = async () => (await incomingLockRowsFrom(reader, OWN)).map(row => row.id);
+  for (let block = 0; block < 5; block++) expect(await ids()).toEqual([3, 2, 1].map(lockHash));
+  expect(detail).toHaveBeenCalledTimes(48);
+  expect(search).toHaveBeenCalledTimes(3);
+  locks.splice(-15);
+  expect(await ids()).toEqual([3, 2, 1].map(lockHash));
+  locks.pop();
+  expect(await ids()).toEqual([2, 1].map(lockHash));
+  expect(detail).toHaveBeenCalledTimes(48);
+  expect(search).toHaveBeenCalledTimes(3);
+});
 
 test.each([300, 301, 305, 420])("Activity starts with the ten newest of %i incoming locks", async total => {
   const { reader } = lockHistory(total);

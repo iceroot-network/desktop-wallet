@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Activity, ArrowDown, ArrowDownLeft, ArrowRight, ArrowRightLeft, ArrowUp, ArrowUpDown, ArrowUpRight, AtSign,
   BadgeCheck, Check, ChevronLeft, ChevronRight, ChevronsUpDown, CircleMinus, Coins, Copy, Flame, Globe2, HandCoins, KeyRound, Layers,
   ListFilter, LockKeyhole, LockKeyholeOpen, Search, Server, ShieldCheck, Vote, WalletMinimal } from "lucide-react";
@@ -15,6 +15,7 @@ import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { QrCode } from "./QrCode";
 import { TEST_ROOT_URL, isTestNetwork } from "./testRoot";
 import { canOpenPages, openPublicPage } from "./openPage";
+import { useOperationRead } from "./useOperationRead";
 import { activityRowsOf, incomingLockRows } from "./activityRows";
 import { typeLabel, type ActivityLine, type ActivityRow } from "./activityDetail";
 import { activityAddress, useActivityNames } from "./activityNames";
@@ -465,13 +466,13 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
   // Every kind of transaction in words (activityRows.ts); the list reads without it.
   const [words, setWords] = useState<ReadonlyMap<string, ActivityRow>>(() => new Map());
   // The locks others opened for this address that are not claimed yet: the indexer lists no history of them (activityRows.ts).
-  const [incoming, setIncoming] = useState<readonly ActivityRow[]>([]);
-  useEffect(() => {
-    let cancelled = false;
-    if (address && !props.compact && page === 1) void incomingLockRows(props.net, address).then(rows => { if (!cancelled) setIncoming(rows); }, () => { if (!cancelled) setIncoming([]); });
-    else setIncoming([]);
-    return () => { cancelled = true; };
-  }, [props.net, address, props.data.height, page, retry, props.compact]);
+  const readIncoming = useCallback(async () => {
+    const net = props.net;
+    const rows = address && !props.compact && page === 1 ? await incomingLockRows(net, address) : [];
+    return { net, rows };
+  }, [props.net, address, props.compact, page, retry]);
+  const locks = useOperationRead(readIncoming, "The incoming locks could not be read.", props.data.height);
+  const incoming = !locks.error && locks.value?.net === props.net ? locks.value.rows : [];
   useEffect(() => {
     let cancelled = false;
     if (address) void activityRowsOf(props.net, address, page).then(rows => { if (!cancelled) setWords(rows); }, () => { if (!cancelled) setWords(new Map()); });
