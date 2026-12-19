@@ -8,12 +8,13 @@
 // Porting: the browser wallet and the mobile wallet read the same endpoints and apply the same
 // checks; only where the setting is stored differs.
 
-import { PRESET_ENDPOINTS } from "./shared/wallet-ops/networks";
+import { PRESET_ENDPOINTS, type NetworkChoice } from "./shared/wallet-ops/networks";
 
 export { DEFAULT_DEVNET_RELAY_PORT, PRESET_ENDPOINTS, devnetNetwork, isDevnetSetting, networkChoices } from "./shared/wallet-ops/networks";
 
 /** A node API address as it is stored and sent: scheme, host, port and the `/api` base path. */
 export type NodeBase = string;
+export type SelectableNetwork = Exclude<NetworkChoice["id"], "mainnet">;
 
 export type EndpointCheck =
   | { readonly ok: true; readonly base: NodeBase; readonly host: string; readonly port: number; readonly secure: boolean }

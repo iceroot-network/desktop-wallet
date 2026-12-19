@@ -474,6 +474,24 @@ test("making a swap offer fails closed without a live height, refreshes before r
   expect(screen.queryByRole("button", { name: "Sign the offer" })).toBeNull();
 });
 
+test("giving the selected want asset restores an empty asset id field", async () => {
+  const made = account({}, { reader: lockReader([]) });
+  vi.spyOn(made.props.operations, "pin").mockReturnValue(pin);
+  render(<SwapPage {...made.props} height={40n} />);
+  fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
+  const want = screen.getByLabelText<HTMLSelectElement>("You want");
+  await within(want).findByRole("option", { name: /GOLD/ });
+  fireEvent.change(screen.getByLabelText("Asset id you want"), { target: { value: "ab".repeat(32) } });
+  fireEvent.change(want, { target: { value: GOLD.id } });
+  fireEvent.change(screen.getByLabelText("You give"), { target: { value: GOLD.id } });
+  expect(want.selectedOptions[0].textContent).toContain("Another asset");
+  expect(screen.getByLabelText<HTMLInputElement>("Asset id you want").value).toBe("");
+  fireEvent.change(screen.getByLabelText("Amount you give in GOLD"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("Amount you want"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "50" } });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review the offer" }).disabled).toBe(true);
+});
+
 test("making a swap offer is refused while the account has a transaction waiting, and drafts nothing", async () => {
   let pending = "2";
   const reader = {

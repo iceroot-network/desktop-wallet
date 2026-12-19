@@ -49,7 +49,12 @@ const LABELS: Readonly<Record<string, string>> = {
 };
 
 /** The words for an operation's name; an unknown name is written out in plain letters. */
-export function typeLabel(type: string): string {
+export function typeLabel(type: string, resignation?: unknown): string {
+  if (type === 'VALIDATOR_RESIGN') {
+    if (resignation === 'revoke') return 'Resignation revoked';
+    if (resignation === 'temporary') return 'Validator resigned for now';
+    if (resignation === 'permanent') return 'Validator resigned for good';
+  }
   const known = LABELS[type.toUpperCase()];
   if (known) return known;
   const words = type.toLowerCase().split('_').filter(Boolean).map(part => part[0]!.toUpperCase() + part.slice(1)).join(' ');
@@ -161,7 +166,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
   const debited = ops.filter(op => op.amount !== null && op.amount < 0n);
   const mineIn = credited.filter(op => op.address === viewer);
   const sum = (entries: readonly Op[], sign = 1n) => entries.reduce((total, op) => total + (op.amount ?? 0n) * sign, 0n);
-  let headline = typeLabel(type);
+  let headline = typeLabel(type, body['kind']);
   let direction: ActivityRow['direction'] = mine ? 'sent' : mineIn.length > 0 ? 'received' : 'other';
   let assetId: string | undefined;
   const recordAssetId = (value: unknown) => {
@@ -185,6 +190,14 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
         const amount = unitsOf(entry['amount']);
         if (mine || entry['recipient'] === viewer) account(outputs.length === 1 ? 'To' : `To (${index + 1})`, asText(entry['recipient']), ` · ${amount === null ? '?' : show(amount, currency)}`);
       });
+      break;
+    }
+    case 'GENESIS_ISSUE': {
+      const allocations = mineIn.filter(op => op.type === 'GENESIS_ISSUE');
+      if (allocations.length) {
+        const currency = allocations[0].currency ?? { id: ROOT_ASSET, symbol: ticker, decimals: 18 };
+        headline = `Genesis issue · ${show(sum(allocations), currency)}`;
+      }
       break;
     }
     case 'BURN': {
@@ -330,7 +343,6 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
       break;
     }
     case 'VALIDATOR_REGISTER': headline = `Validator registered${typeof body['name'] === 'string' && body['name'] ? ` · ${asText(body['name'])}` : ''}`; break;
-    case 'VALIDATOR_RESIGN': headline = `Validator resigned${typeof body['kind'] === 'string' ? ` · ${asText(body['kind'])}` : ''}`; break;
     case 'VALIDATOR_UPDATE': headline = 'Validator key changed'; break;
     case 'SHARE_DECLARE': headline = 'Reward share declared'; break;
     default: break;

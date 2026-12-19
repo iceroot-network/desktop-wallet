@@ -3,7 +3,7 @@ import { ArrowRight } from "lucide-react";
 import { errorText, isNodeFailure } from "./network";
 import { nodePost, type Post } from "./heartwood";
 import { lookAtNode, type NodeLook } from "./heartwoodNetwork";
-import { DEFAULT_DEVNET_RELAY_PORT, PRESET_ENDPOINTS, connectionNotes, customNetwork, devnetNetwork, indexerOf, isDevnetSetting, networkChoices, testnetNetwork, type PickedNetwork } from "./networks";
+import { DEFAULT_DEVNET_RELAY_PORT, PRESET_ENDPOINTS, connectionNotes, customNetwork, devnetNetwork, indexerOf, isDevnetSetting, networkChoices, testnetNetwork, type PickedNetwork, type SelectableNetwork } from "./networks";
 import { hostPort } from "./shared/wallet-ops/networks";
 import "./network-picker.css";
 
@@ -39,7 +39,8 @@ export function NodeSummary({ look }: { look: NodeLook }) {
  * choice on as it is, unread: the profile keeps it without a pin, and the wallet pins the node's identity
  * the first time it reaches it (lifecycle.ts, `connectProfile`).
  */
-export function NetworkPicker({ initial, confirmLabel, onConfirm, onOffline, post = nodePost }: {
+export function NetworkPicker({ initial, initialChoice, confirmLabel, onConfirm, onOffline, post = nodePost }: {
+  initialChoice?: SelectableNetwork;
   initial?: { readonly kind: string; readonly relay: string; readonly indexer?: string } | null;
   confirmLabel: string;
   onConfirm: (picked: PickedNetwork, look: NodeLook | null) => void | Promise<void>;
@@ -48,7 +49,8 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, onOffline, pos
 }) {
   const choices = networkChoices(PRESET_ENDPOINTS);
   const radios = useRef(new Map<string, HTMLButtonElement>());
-  const [choice, setChoice] = useState<"testnet" | "devnet" | "custom">(() => {
+  const [choice, setChoice] = useState<SelectableNetwork>(() => {
+    if (initialChoice && choices.some(option => option.id === initialChoice && option.available)) return initialChoice;
     if (initial?.kind === "testnet" && PRESET_ENDPOINTS.testnet) return "testnet";
     if (initial && isDevnetSetting(initial)) return "devnet";
     return "custom";

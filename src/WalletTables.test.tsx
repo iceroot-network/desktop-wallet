@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { WalletActivity } from "./WalletPages";
 import { AssetPage } from "./AssetPage";
 import type { TxRecord } from "./chainTypes";
+import { FUNDED_ADDRESS as address, RECORDED } from "./test/heartwoodReplay";
 import { testOperationScreen } from "./test/operationScreen";
 import { recordedHistories, recordedNetwork } from "./test/replay";
 import { formatAmount, loadWalletData } from "./walletData";
@@ -79,6 +80,85 @@ test("validator registrations show the exact fee paid, while votes keep their ow
     expect(amounts()).toEqual(["••••", "••••"]);
     expect(container.textContent).not.toContain(formatAmount(net, fee));
   }
+});
+
+const root = { symbol: "ROOT", decimals: 18, metadata: { asset_id: "0".repeat(64) } };
+const asset = { symbol: "PAX", decimals: 2, metadata: { asset_id: "cd".repeat(32) } };
+const operation = (type: string, value: string, currency = root, owner = address) => ({
+  type, account: { address: owner }, amount: { value, currency },
+});
+
+function transaction(id: string, type: string, body: object, operations: object[], fee = "0") {
+  const genesis = type === "GENESIS_ISSUE";
+  return {
+    block_identifier: { index: genesis ? 1 : 10, hash: "f".repeat(64) },
+    transaction: {
+      transaction_identifier: { hash: id.repeat(64) }, operations,
+      metadata: { kind: "transaction", type_name: type, body, fee, nonce: genesis ? "0" : "1",
+        sender: genesis ? "tice1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq6mcvt" : address },
+    },
+  };
+}
+
+async function activityFrom(transactions: ReturnType<typeof transaction>[]) {
+  const { net } = await recordedNetwork({ overrides: {
+    "/search/transactions": { transactions, total_count: transactions.length },
+  } });
+  const data = await loadWalletData(net, [{ id: "me", name: "Watched", address }]);
+  const props = { net, data, selectedWalletId: "me", onSelectWallet: vi.fn() };
+  const view = render(<WalletActivity {...props} />);
+  await waitFor(() => expect(screen.getAllByText("What it did")).toHaveLength(transactions.length));
+  const rows = [...view.container.querySelectorAll<HTMLDetailsElement>(".wt-entry-detail")];
+  const amounts = () => Array.from(view.container.querySelectorAll("summary .tx-amount"), item => item.textContent);
+  return { view, props, rows, amounts };
+}
+
+test.each([
+  ["temporary", "Validator resigned for now"],
+  ["permanent", "Validator resigned for good"],
+  ["revoke", "Resignation revoked"],
+])("Activity describes a %s validator operation in the row and its details", async (kind, label) => {
+  const type = "VALIDATOR_RESIGN";
+  const { rows: [row] } = await activityFrom([transaction("a", type, { kind }, [{ type, account: { address } }])]);
+  const summary = row.querySelector("summary")!;
+  expect(within(summary).getByText(label)).toBeTruthy();
+  fireEvent.click(summary);
+  expect(within(row).getByText("What it did").nextElementSibling?.textContent).toBe(label);
+});
+
+test("Activity sorts ROOT burns and the selected wallet's genesis allocation by exact amount", async () => {
+  const burn = "1000000000000000000";
+  const records = [
+    { recipient: address, amount: "1000000000000000001" },
+    { recipient: RECORDED.validators.validators[0].address, amount: "8000000000000000000" },
+  ];
+  const { view, props, rows: [sent, received], amounts } = await activityFrom([
+    transaction("a", "BURN", { asset_id: root.metadata.asset_id, amount: burn }, [operation("BURN", "-" + burn)]),
+    transaction("b", "GENESIS_ISSUE", { asset_id: root.metadata.asset_id, records },
+      records.map(record => operation("GENESIS_ISSUE", record.amount, root, record.recipient))),
+  ]);
+  const allocation = "1.000000000000000001 ROOT";
+  expect(amounts()).toEqual(["1 ROOT", allocation]);
+  expect(sent.querySelector(".tx-amount")?.getAttribute("data-flow")).toBe("sent");
+  expect(received.querySelector(".tx-amount")?.getAttribute("data-flow")).toBe("received");
+  expect(within(received).getByText("What it did").nextElementSibling?.textContent).toBe("Genesis issue · " + allocation);
+  click("Sort by Amount");
+  expect(amounts()).toEqual([allocation, "1 ROOT"]);
+  view.rerender(<WalletActivity {...props} hideBalances />);
+  expect(amounts()).toEqual(["••••", "••••"]);
+  expect(view.container.textContent).not.toContain(allocation);
+});
+
+test("an asset burn shows the asset precision and identity separately from the ROOT fee", async () => {
+  const fee = "10000000000000000";
+  const { rows: [row], amounts } = await activityFrom([
+    transaction("c", "BURN", { asset_id: asset.metadata.asset_id, amount: "123" },
+      [operation("FEE", "-" + fee), operation("BURN", "-123", asset)], fee),
+  ]);
+  const amount = "1.23 PAX (asset cdcd…cdcd, named by its creator)";
+  expect(amounts()).toEqual([amount]);
+  expect(within(row).getByText("What it did").nextElementSibling?.textContent).toBe("Burned · " + amount);
+  expect(within(row).getByText("Fee").nextElementSibling?.textContent).toBe("0.01 ROOT");
 });
 
 test("the embedded activity toolbar filters pending entries without repeating the wallet balance", async () => {

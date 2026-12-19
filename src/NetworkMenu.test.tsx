@@ -37,7 +37,10 @@ test("the heading's network menu marks the connected network, shows mainnet as u
   expect(screen.getByRole<HTMLButtonElement>("button", { name: /Mainnet\s*Not live yet/ }).disabled).toBe(true);
   expect(screen.getByRole<HTMLButtonElement>("button", { name: /Testnet\s*Public test network/ }).disabled).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: /Custom/ }));
-  expect(choose).toHaveBeenCalledTimes(1);
+  expect(choose).toHaveBeenCalledWith("custom");
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole("button", { name: /Devnet.*Development network/ }));
+  expect(choose).toHaveBeenLastCalledWith("devnet");
   expect(screen.queryByRole("group", { name: "Networks" })).toBeNull();
 });
 

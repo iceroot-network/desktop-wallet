@@ -76,6 +76,7 @@ export type TxDetails =
   | { readonly kind: "transfer"; readonly recipients: readonly Payment[] }
   | { readonly kind: "vote"; readonly entries: readonly VoteEntry[] }
   | { readonly kind: "burn"; readonly amount: BaseUnits }
+  | { readonly kind: "genesis"; readonly amount: BaseUnits }
   | { readonly kind: "register-second-key"; readonly publicKey: Hex }
   | { readonly kind: "register-validator"; readonly name: string }
   | { readonly kind: "resign-validator"; readonly resignation: "temporary" | "permanent" | "revoke" }

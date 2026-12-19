@@ -239,7 +239,10 @@ export type HistoryEntry = {
   readonly direction: "sent" | "received" | "to-self" | "other";
   /** The recipients of a transfer, with their amounts. */
   readonly payments: readonly { readonly address: string; readonly amount: bigint }[];
-  /** Non-ROOT native asset metadata when this transfer moved a custom asset. */
+  /** The amount burned or the selected account's genesis allocation. Fees are separate. */
+  readonly amount?: bigint;
+  readonly resignation?: "temporary" | "permanent" | "revoke";
+  /** Non-ROOT native asset metadata for a transfer or burn. */
   readonly asset?: { readonly id: string; readonly symbol: string; readonly decimals: number };
   /**
    * Set on a block-level record, the credits the chain itself pays at the end of a block (`metadata.kind` is `block`): the
@@ -606,8 +609,18 @@ function readTransaction(found: Json, transaction: Json, block: { height: number
   const payments = typeName === "TRANSFER"
     ? outputs.map(output => ({ address: text(rec(output, "outputs[]")["recipient"], "recipient"), amount: units(rec(output, "outputs[]")["amount"], "amount") }))
     : [];
+  let amount: bigint | undefined;
+  if (typeName === "BURN" && body["amount"] !== undefined) amount = units(body["amount"], "burn amount");
+  if (typeName === "GENESIS_ISSUE") {
+    for (const op of operations) {
+      if (op["type"] !== "GENESIS_ISSUE" || !isRecord(op["account"]) || op["account"]["address"] !== address) continue;
+      const value = units(rec(op["amount"], "amount")["value"], "genesis amount", true);
+      if (value > 0n) amount = (amount ?? 0n) + value;
+    }
+  }
+  const kind = typeName === "VALIDATOR_RESIGN" ? body["kind"] : undefined;
   let asset: HistoryEntry["asset"] | undefined;
-  if (typeName === "TRANSFER") {
+  if (typeName === "TRANSFER" || typeName === "BURN") {
     const assetOp = operations.find(operation => operation["type"] !== "FEE" && isRecord(operation["amount"]) && isRecord(operation["amount"]["currency"]) && !isRoot(operation["amount"]["currency"]));
     const currency = assetOp && isRecord(assetOp["amount"]) && isRecord(assetOp["amount"]["currency"]) ? assetOp["amount"]["currency"] : null;
     const bodyAssetId = typeof body["asset_id"] === "string" ? body["asset_id"] : typeof body["asset"] === "string" ? body["asset"] : null;
@@ -630,6 +643,8 @@ function readTransaction(found: Json, transaction: Json, block: { height: number
     nonce: units(meta["nonce"], "nonce"), fee: units(meta["fee"], "fee"), memo: typeof meta["memo"] === "string" ? meta["memo"] : "",
     confirmations: typeof meta["confirmations"] === "number" ? count(meta["confirmations"], "confirmations") : null,
     finalized: optionalBool(transactionFinality(meta, found), "finalized"), direction, payments,
+    ...(amount !== undefined ? { amount } : {}),
+    ...(kind === "temporary" || kind === "permanent" || kind === "revoke" ? { resignation: kind } : {}),
     ...(asset ? { asset } : {}),
   };
 }

@@ -297,6 +297,7 @@ function activityType(record: TxRecord, row?: ActivityRow) {
   switch (record.details.kind) {
     case "transfer": return "TRANSFER";
     case "burn": return "BURN";
+    case "genesis": return "GENESIS_ISSUE";
     case "vote": return "VOTE";
     case "register-validator": return "VALIDATOR_REGISTER";
     case "resign-validator": return "VALIDATOR_RESIGN";
@@ -342,11 +343,12 @@ function activityItem(record: TxRecord, own: string | undefined, row: ActivityRo
   const credit = recordCredit(record);
   const type = activityType(record, row);
   const registration = type === "VALIDATOR_REGISTER";
-  const kind = safeText(typeLabel(type));
+  const resignation = details.kind === "resign-validator" ? details.resignation : undefined;
+  const kind = safeText(typeLabel(type, resignation));
   let units: bigint | undefined;
   let party: { prefix: string; text: string; address: string } | undefined;
   if (credit) units = credit.reward > 0n ? credit.reward : credit.donation;
-  if (details.kind === "burn") units = BigInt(details.amount);
+  if (details.kind === "burn" || details.kind === "genesis") units = BigInt(details.amount);
   // The recorded fee includes the registration surcharge.
   if (registration) units = record.fee;
   if (details.kind === "transfer" && details.recipients.length) {
@@ -365,7 +367,8 @@ function activityItem(record: TxRecord, own: string | undefined, row: ActivityRo
   const final = !block || credit ? "" : finality === null ? notFinalText(net) : finality ? "Final." : "Not final yet.";
   const status = block ? `confirmed in block ${block.height}${final ? ` · ${final}` : ""}` : "pending";
   const state = !block ? "Pending" : credit ? "Confirmed" : finality ? "Final" : "Not final";
-  return { record, kind, direction, credit, registration, party, units, time, state, status, ...activitySymbol(type, direction) };
+  const symbol = resignation === "revoke" ? { Icon: BadgeCheck, tone: "validator" } : activitySymbol(type, direction);
+  return { record, kind, direction, credit, registration, party, units, time, state, status, ...symbol };
 }
 
 const dayMonth = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });

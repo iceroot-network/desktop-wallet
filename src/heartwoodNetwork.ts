@@ -147,6 +147,9 @@ function txRecord(entry: HistoryEntry): TxRecord {
     version: 1,
     details: entry.type === "TRANSFER"
       ? { kind: "transfer", recipients: entry.payments.map(payment => ({ address: payment.address, amount: payment.amount })) }
+      : entry.type === "BURN" && entry.amount !== undefined ? { kind: "burn", amount: entry.amount }
+      : entry.type === "GENESIS_ISSUE" && entry.amount !== undefined ? { kind: "genesis", amount: entry.amount }
+      : entry.resignation ? { kind: "resign-validator", resignation: entry.resignation }
       : { kind: "other", typeGroup: 0, typeId: 0, typeName: entry.type },
     typeName: entry.type,
     finalized: entry.finalized,
@@ -162,7 +165,7 @@ export function recordCredit(record: TxRecord): { readonly reward: bigint; reado
   return value ?? null;
 }
 
-/** The custom native asset carried by a non-ROOT transfer record, or null for ROOT. */
+/** The custom native asset carried by a non-ROOT transfer or burn, or null for ROOT. */
 export function recordAsset(record: TxRecord): { readonly id: string; readonly symbol: string; readonly decimals: number } | null {
   const value = (record as unknown as { asset?: { readonly id: string; readonly symbol: string; readonly decimals: number } }).asset;
   return value ?? null;

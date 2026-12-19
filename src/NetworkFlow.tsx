@@ -4,7 +4,7 @@ import { Flow } from "./Flow";
 import { NetworkPicker } from "./NetworkPicker";
 import type { NetworkSetting } from "./network";
 import { networkLabel } from "./NetworkMenu";
-import type { PickedNetwork } from "./networks";
+import type { PickedNetwork, SelectableNetwork } from "./networks";
 import type { NodeLook } from "./heartwoodNetwork";
 
 /** The address of a node without its scheme and `/api`, as the summaries show it. */
@@ -24,7 +24,7 @@ function shortAddress(relay: string): string {
  * network's identity: the switch then replaces it, and the question says so before the app's own
  * dialog asks the person to confirm that (src-tauri/src/lib.rs, the pin check).
  */
-export function NetworkFlow({ current, currentName, pinned = false, onSwitch, onExit }: { current: NetworkSetting; currentName?: string | null; pinned?: boolean; onSwitch: (picked: PickedNetwork) => void | Promise<void>; onExit: () => void }) {
+export function NetworkFlow({ current, initialChoice, currentName, pinned = false, onSwitch, onExit }: { current: NetworkSetting; initialChoice?: SelectableNetwork; currentName?: string | null; pinned?: boolean; onSwitch: (picked: PickedNetwork) => void | Promise<void>; onExit: () => void }) {
   const [asking, setAsking] = useState<{ picked: PickedNetwork; label: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -54,7 +54,7 @@ export function NetworkFlow({ current, currentName, pinned = false, onSwitch, on
       </div>
     </div> : <div className="flow-form">
       <p className="flow-intro">Choose the network this profile connects to. You can change it at any time.</p>
-      <NetworkPicker initial={current} confirmLabel="Use this network" onConfirm={(picked, look: NodeLook | null) => setAsking({ picked, label: networkLabel(picked, look?.config.name) })} />
+      <NetworkPicker initial={current} initialChoice={initialChoice} confirmLabel="Use this network" onConfirm={(picked, look: NodeLook | null) => setAsking({ picked, label: networkLabel(picked, look?.config.name) })} />
     </div>}
   </Flow>;
 }

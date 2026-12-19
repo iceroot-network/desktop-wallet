@@ -253,7 +253,10 @@ function MakeOffer(props: DataProps) {
       {error && <Loading error={error} />}
       <div className="swap-terms">
         <div>
-          <AssetSelect assets={assets} value={give.id} onChange={setGiveId} label="You give" />
+          <AssetSelect assets={assets} value={give.id} label="You give" onChange={id => {
+            setGiveId(id);
+            if (wantPick === id) { setWantPick(OTHER); setWantOther(""); }
+          }} />
           <Field label={`Amount you give in ${safe(give.symbol)}`} value={giveAmount} onChange={setGiveAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />
           <Facts label="The asset you give" rows={[{ label: "Asset id", value: give.id, mono: true }]} />
         </div>

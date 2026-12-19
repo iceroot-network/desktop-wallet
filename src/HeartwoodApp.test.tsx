@@ -134,3 +134,14 @@ test("the network can be changed without a restart: Select network opens the pic
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Cancel" })); });
   await screen.findByRole("heading", { name: "Overview" });
 });
+
+test.each(["Testnet", "Devnet"])("choosing %s opens its radio without switching the active connection", async choice => {
+  await open();
+  const calls = mocks.open.mock.calls.length;
+  fireEvent.click(screen.getAllByRole("button", { name: "Devnet, choose network" })[0]!);
+  const options = within(screen.getByRole("group", { name: "Networks" }));
+  fireEvent.click(options.getByRole("button", { name: choice === "Testnet" ? /Public test network/ : /Development network/ }));
+  const picker = within(await screen.findByRole("radiogroup", { name: "Select network" }));
+  expect(picker.getByRole("radio", { name: new RegExp("^" + choice) }).getAttribute("aria-checked")).toBe("true");
+  expect(mocks.open).toHaveBeenCalledTimes(calls);
+});
