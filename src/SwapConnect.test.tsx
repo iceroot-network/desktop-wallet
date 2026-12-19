@@ -208,6 +208,25 @@ test("a taker sees reversed terms and a separate fee, then keeps the receipt if 
   expect(page.deny).not.toHaveBeenCalled();
 });
 
+test.each(["delivered", "lost"])("a refused take stops polling when the reply is %s", async delivery => {
+  const page = setup();
+  const { confirm } = await page.review("Take offer");
+  page.execute.mockImplementationOnce(async (_, record) => {
+    record(receipt);
+    return { offerId: offer.offerId, transactionId: receipt.transactionId, status: "refused" };
+  });
+  if (delivery === "lost") page.approve.mockImplementationOnce(async (_, perform) => {
+    await perform!(() => {});
+    throw new Error("Interrupted");
+  });
+  confirm();
+  await screen.findByText(/The node refused this take.*review another offer/);
+  expect(screen.queryByText("Latest Testnet take")).toBeNull();
+  expect(receipts.trackReceipt).not.toHaveBeenCalled();
+  expect(page.execute).toHaveBeenCalledTimes(1);
+  expect(page.deny).not.toHaveBeenCalled();
+});
+
 test("changing the fee at approval discards both drafts without signing or submitting", async () => {
   const page = setup();
   const { draft, confirm } = await page.review("Take offer");

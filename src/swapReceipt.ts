@@ -1,5 +1,5 @@
-// One native receipt per taker in the encrypted profile. A relay response, a
-// transaction submission and even inclusion are insufficient to retire it.
+// One native receipt per taker in the encrypted profile. Unless the node
+// refuses this take, wait for finality before replacing the receipt.
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "./chainReads";
 import { addressProblemFor } from "./heartwood";
@@ -60,6 +60,16 @@ export async function saveReceipt(ops: AccountOperations, receipt: SwapReceipt, 
   checkReceipt(ops, saved);
   if (saved.offerId !== receipt.offerId || saved.transactionId !== receipt.transactionId ||
       saved.expiryHeight !== receipt.expiryHeight) throw new Error(problem);
+}
+
+/** Remove only the receipt saved for the take the node just refused. */
+export async function clearReceipt(ops: AccountOperations, receipt: SwapReceipt): Promise<void> {
+  checkReceipt(ops, receipt);
+  const problem = "The wallet could not clear this Swap receipt. Check the latest take.";
+  const saved = await invoke<unknown>("swap_receipt", {
+    profileId: ops.profileId, taker: receipt.taker, receipt: null, previous: receipt.transactionId, clear: true,
+  }).catch(() => { throw new Error(problem); });
+  if (saved !== null) throw new Error(problem);
 }
 
 const uncertain = () => ({

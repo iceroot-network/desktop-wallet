@@ -155,6 +155,7 @@ export function SwapConnect({ operations, onChanged, onExit }: DataProps) {
     const job = begin();
     const { request, shown } = review;
     let started = false;
+    let refused = false;
     try {
       if (!approve) {
         await session.deny(request);
@@ -166,18 +167,26 @@ export function SwapConnect({ operations, onChanged, onExit }: DataProps) {
         job.check();
         if (JSON.stringify(shown) !== JSON.stringify(fresh.review)) throw new SwapRefusal("The account or terms changed. Request a fresh review.");
         const execute = fresh.execute;
-        await session.approve(request, execute && (assertCurrent => {
+        await session.approve(request, execute && (async assertCurrent => {
           started = true;
-          return execute(assertCurrent, saved => { if (job.active()) setReceipt(saved); });
+          const result = await execute(assertCurrent, saved => { if (job.active()) setReceipt(saved); });
+          refused = "status" in result && result.status === "refused";
+          if (refused && job.active()) setReceipt(null);
+          return result;
         }));
       } finally { await fresh.dispose(); }
       if (!job.active()) return;
       setNotice(request.method === "connectSwap" ? "Connected. Compare the address on Swap with the wallet below."
         : request.method === "signSwapOffer" ? "Signed offer sent to Swap. Return to the original tab."
+        : refused ? "The node refused this take. You can review another offer on Swap."
         : "Receipt sent to Swap. Check the latest take below for settlement.");
     } catch (error) {
       if (!job.active()) return;
       session.cancel();
+      if (refused) {
+        setProblem("The node refused this take. Swap did not confirm the reply. You can review another offer.");
+        return;
+      }
       setProblem(started
         ? request.method === "takeSwapOffer"
           ? "The transaction may have been sent. Check your receipt and activity. Close the listing on Swap and do not submit again."

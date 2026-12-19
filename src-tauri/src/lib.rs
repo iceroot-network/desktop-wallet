@@ -2899,12 +2899,13 @@ impl SwapReceipt {
 fn swap_receipt(
     app: tauri::AppHandle,
     lock: tauri::State<'_, PersistenceLock>,
-    vault: tauri::State<'_, ProfileVault>,
     profile_id: String,
     taker: String,
     receipt: Option<SwapReceipt>,
     previous: Option<String>,
+    clear: Option<bool>,
 ) -> Result<Option<SwapReceipt>, VaultError> {
+    let vault = app.state::<ProfileVault>();
     let _guard = persistence_guard(&lock)?;
     let mut session = lock_vault_session(&vault.0);
     let active = session
@@ -2918,6 +2919,7 @@ fn swap_receipt(
         &taker,
         receipt,
         previous.as_deref(),
+        clear.unwrap_or(false),
     )
 }
 
@@ -2927,13 +2929,15 @@ fn update_swap_receipt(
     taker: &str,
     receipt: Option<SwapReceipt>,
     previous: Option<&str>,
+    clear: bool,
 ) -> Result<Option<SwapReceipt>, VaultError> {
     let current = active.swap_receipts.iter().find(|item| item.taker == taker);
-    let Some(receipt) = receipt else {
+    if receipt.is_none() && !clear {
         return Ok(current.cloned());
-    };
+    }
     if current.map(|item| item.transaction_id.as_str()) != previous
-        || receipt.taker != taker
+        || (clear && (previous.is_none() || receipt.is_some()))
+        || receipt.as_ref().is_some_and(|item| item.taker != taker)
         || active.saved_network.chain_id.as_deref() != Some("17668")
         || active.saved_network.nethash.as_deref() != Some(SWAP_GENESIS)
     {
@@ -2950,18 +2954,21 @@ fn update_swap_receipt(
     )
     .map_err(VaultError::from_keystore_error)?;
     let mut payload = decode_vault_payload(&plaintext, id)?;
-    if !receipt.valid(&payload.profile) {
+    if receipt
+        .as_ref()
+        .is_some_and(|item| !item.valid(&payload.profile))
+    {
         return Err(VaultError::invalid_argument("Invalid Swap receipt."));
     }
     payload.swap_receipts.retain(|item| item.taker != taker);
-    payload.swap_receipts.push(receipt.clone());
+    payload.swap_receipts.extend(receipt.iter().cloned());
     let bytes = encode_vault_payload(&payload)?;
     let envelope =
         tauri_plugin_iceroot::vault_crypto::reseal_vault(&active.vault_key, id.as_bytes(), &bytes)
             .map_err(VaultError::from_keystore_error)?;
     write_vault_file(data_dir, id, &envelope)?;
     active.swap_receipts = payload.swap_receipts;
-    Ok(Some(receipt))
+    Ok(receipt)
 }
 
 // ---- Unified profile index v3 and encrypted profile vaults ----
@@ -8965,6 +8972,10 @@ mod tests {
         let wallet = phrase_wallet("swap-maker");
         let taker = wallet.address.clone();
         profile.wallets.push(wallet);
+        let mut other = phrase_wallet("another");
+        other.address = "tice1another".into();
+        let second = other.address.clone();
+        profile.wallets.push(other);
         profile_create_in(
             data,
             &lock,
@@ -8984,9 +8995,10 @@ mod tests {
         {
             let mut session = lock_vault_session(&vault);
             let active = session.unlocked.as_mut().unwrap();
-            update_swap_receipt(data, active, &taker, Some(receipt.clone()), None).unwrap();
+            update_swap_receipt(data, active, &taker, Some(receipt.clone()), None, false).unwrap();
             assert!(
-                update_swap_receipt(data, active, &taker, Some(receipt.clone()), None).is_err()
+                update_swap_receipt(data, active, &taker, Some(receipt.clone()), None, false)
+                    .is_err()
             );
         }
         profile_save_in(data, &lock, &vault, profile, &recording(true)).unwrap();
@@ -9008,11 +9020,50 @@ mod tests {
         .unwrap();
         let mut session = lock_vault_session(&vault);
         let active = session.unlocked.as_mut().unwrap();
-        let saved = update_swap_receipt(data, active, &taker, None, None)
+        let saved = update_swap_receipt(data, active, &taker, None, None, false)
             .unwrap()
             .unwrap();
         assert_eq!(saved.transaction_id, receipt.transaction_id);
         assert_eq!(saved.offer_id, receipt.offer_id);
+
+        let another = SwapReceipt {
+            taker: second.clone(),
+            transaction_id: "ef".repeat(32),
+            ..receipt.clone()
+        };
+        update_swap_receipt(data, active, &second, Some(another.clone()), None, false).unwrap();
+        let id = Some(receipt.transaction_id.as_str());
+        let before = read_vault_file(data, "swap-test").unwrap();
+        assert!(update_swap_receipt(data, active, &taker, None, None, true).is_err());
+        assert!(update_swap_receipt(
+            data,
+            active,
+            &taker,
+            None,
+            Some(&another.transaction_id),
+            true
+        )
+        .is_err());
+        active.saved_network.chain_id = Some("27668".into());
+        assert!(update_swap_receipt(data, active, &taker, None, id, true).is_err());
+        active.saved_network.chain_id = Some("17668".into());
+        assert_eq!(before, read_vault_file(data, "swap-test").unwrap());
+        assert!(update_swap_receipt(data, active, &taker, None, id, true)
+            .unwrap()
+            .is_none());
+        let envelope = read_vault_file(data, "swap-test").unwrap();
+        let plaintext = tauri_plugin_iceroot::vault_crypto::open_vault_with_key(
+            &active.vault_key,
+            b"swap-test",
+            &envelope,
+        )
+        .unwrap();
+        let kept = decode_vault_payload(&plaintext, "swap-test")
+            .unwrap()
+            .swap_receipts;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].transaction_id, another.transaction_id);
+        assert_eq!(active.swap_receipts[0].taker, second);
     }
 
     #[test]
