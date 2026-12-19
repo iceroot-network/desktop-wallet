@@ -12,8 +12,8 @@ import type { TransactionPreview } from './shared/wallet-ops/pqSend';
 import type { WalletPlatform } from './shared/wallet-ops/platform';
 import { unlockText } from './activityDetail';
 import { sentenceFor } from './pqSentences';
-import { readAssetInfo, readKeyWallet, readLock } from './chainReads';
-import type { AssetRelease } from './chainReads';
+import { readAccountRecord, readAssetInfo, readKeyWallet, readLock } from './chainReads';
+import type { AccountRecord, AssetRelease } from './chainReads';
 import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
 import { PreSignRefusal } from './requestGuards';
 import type { GuardedRequest, Spend } from './requestGuards';
@@ -542,20 +542,32 @@ export function keyRotateRequest(platform: WalletPlatform, target: 'account' | '
   }, undefined, { precheck: wallet.precheck });
 }
 
+/** The first transaction carries the wallet's own key. After a replacement the address stays the same. */
+export function isAccountKey(account: AccountRecord, address: string, keyId?: string): boolean {
+  const auth = account.authentication;
+  return (auth.state === 'none' && account.address === address)
+    || (keyId !== undefined && (keyId === auth.keyId || keyId === auth.secondKeyId));
+}
+
 export function multisigRequest(platform: WalletPlatform, threshold: number, members: readonly (KeyHolder & { readonly publicKey: string })[], memo: string): GuardedRequest {
   if (members.length < 2 || members.length > 5) throw new Error('A multisig account has 2 to 5 members.');
   if (!Number.isInteger(threshold) || threshold < 1 || threshold > members.length) throw new Error('The number of signatures needed is from 1 to the number of members.');
   if (new Set(members.map(member => member.publicKey)).size !== members.length) throw new Error('Each member must be a different key.');
+  let account: AccountRecord | undefined;
   return build(platform, 'id_draft_multisig_register', { threshold, members: JSON.stringify(members.map(member => member.publicKey)) }, memo, 'multisig-register', (op) => {
     const ids = Array.isArray(op['members']) ? op['members'] as unknown[] : [];
     need(op['threshold'] === threshold && op['memberCount'] === members.length && ids.length === members.length && ids.every(id => typeof id === 'string' && isId(id)));
+    const current = account;
+    if (current && members.some((member, index) => isAccountKey(current, member.address, ids[index] as string))) {
+      throw new PreSignRefusal('A member already holds a key of this account. Choose a different member and review again.');
+    }
     return {
       title: `Make this account ${threshold} of ${members.length}`, rootDebit: 0n,
       rows: [{ label: 'Signatures needed', value: `${threshold} of ${members.length}` },
         ...members.map((member, index) => ({ label: `Member ${index + 1}`, value: member.name, note: `${member.address} · key id ${ids[index] as string}` })),
         { label: 'What it means', value: `From the next block on, this account is signed by ${threshold} of these ${members.length} keys together. If fewer than ${threshold} of the keys are kept, the funds in this account can never be moved. Keep every member wallet and its recovery words.` }],
     };
-  });
+  }, undefined, { precheck: async (reader, address) => { account = await readAccountRecord(reader, address); } });
 }
 
 // ---- the validator's own transactions (desktop only) -----------------------------------------------------

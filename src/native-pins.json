@@ -522,6 +522,7 @@
       "            node_request,",
       "            sign_validator_portal,",
       "            swap_relay,",
+      "            account_key_id,",
       "            verify_swap_offer,",
       "            swap_receipt,",
       "            open_public_page,",

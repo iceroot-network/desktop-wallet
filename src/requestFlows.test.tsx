@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
 import { BurnAsset, CreateAsset, ExitAsset, ManageAsset, MyAssets } from "./AssetTools";
 import { ChainError } from "./shared/wallet-ops/heartwood";
 import { AccountKeysPage } from "./AccountKeysPage";
@@ -12,6 +13,10 @@ import { FUNDED_ADDRESS } from "./test/heartwoodReplay";
 import { pin, testOperationScreen } from "./test/operationScreen";
 import type { AccountOperations } from "./walletOperations";
 import type { DataProps } from "./requestKit";
+
+vi.mock("@tauri-apps/api/core", async original => ({
+  ...await original<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn(),
+}));
 
 afterEach(cleanup);
 
@@ -577,8 +582,75 @@ test("the key pages offer a second key, a new key and a multisig, and ask to unl
   await waitFor(() => expect(props.operations.unlockPeer).toHaveBeenCalledWith(other));
   fireEvent.click(screen.getByRole("button", { name: "Make this account multisig" }));
   const review = await screen.findByRole("button", { name: "Review transaction" }) as HTMLButtonElement;
-  // One member is not a multisig, and nothing is reviewed without the confirmation.
+  const own = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Member Devnet wallet" });
+  expect(own.checked).toBe(false);
+  expect(own.disabled).toBe(true);
+  expect(screen.getByText("This is already a key of this account.")).toBeTruthy();
+  expect(screen.getByDisplayValue("Choose members first")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("Member Second wallet"));
+  fireEvent.click(screen.getByLabelText(/I understand that with fewer/));
   expect(review.disabled).toBe(true);
+});
+
+async function chooseMembers() {
+  const authentication = { state: "key_and_second", key_id: "bb".repeat(32), second_key_id: "cc".repeat(32) };
+  const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => ({
+    address: FUNDED_ADDRESS, nonce: "3", mempool_nonce: "3", block_identifier: { index: 40 }, authentication,
+  }) };
+  const peers = ["Original", "Current", "Second", "Spare"].map((name, index) => {
+    const byte = ["aa", "bb", "cc", "dd"][index];
+    vi.mocked(invoke).mockResolvedValueOnce(byte.repeat(32));
+    return { wallet: { id: `w${index + 1}`, name, address: index === 0 ? FUNDED_ADDRESS : `tice1${name}`, publicKey: byte.repeat(1952) }, open: true };
+  });
+  onTestFinished(() => { vi.mocked(invoke).mockReset(); });
+  const operation = { threshold: 2, memberCount: 2, members: ["aa".repeat(32), "dd".repeat(32)] };
+  const { props, command } = account({ kind: "multisig-register", operation }, { reader, peers });
+  render(<AccountKeysPage {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Make this account multisig" }));
+  const original = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Member Original" });
+  expect(original.checked).toBe(false);
+  expect(original.disabled).toBe(false);
+  for (const name of ["Current", "Second"]) {
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: `Member ${name}` }).disabled).toBe(true);
+  }
+  for (const { wallet } of peers) expect(invoke).toHaveBeenCalledWith("account_key_id", { publicKey: wallet.publicKey });
+  fireEvent.click(original);
+  fireEvent.click(screen.getByLabelText("Member Spare"));
+  fireEvent.click(screen.getByLabelText(/I understand that with fewer/));
+  return { command, authentication };
+}
+
+test("a multisig review checks member IDs against the latest account keys", async () => {
+  const { command, authentication } = await chooseMembers();
+  authentication.second_key_id = "dd".repeat(32);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/already holds a key of this account/);
+  expect(command).toHaveBeenCalledWith("id_draft_release", expect.anything());
+  expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+});
+
+test.each([
+  ["key_equals_account_key", "This is already a key of this account."],
+  ["key_in_use", "The network already knows this key."],
+  ["key_is_validator_key", "A validator already uses this key."],
+])("a replaced key can join a multisig and a refused member gets a new review (%s)", async (refusal, reason) => {
+  const { command } = await chooseMembers();
+  const answer = command.getMockImplementation();
+  command.mockImplementation(async (name, args) => {
+    if (name === "id_signed_submit") throw keys.toPqError({ code: "NotSent", details: { refusal } }, "send");
+    return answer?.(name, args);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const sign = await screen.findByRole("button", { name: "Sign and send" });
+  expect(screen.getByText("Member 1").nextElementSibling?.textContent).toContain("Original");
+  expect(screen.getByText("Member 2").nextElementSibling?.textContent).toContain("Spare");
+  fireEvent.click(sign);
+  const message = (await screen.findByRole("alert")).textContent;
+  expect(message).toContain(reason);
+  expect(message).toContain("review again");
+  expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Edit members" }));
+  expect(await screen.findByLabelText("Member Spare")).toBeTruthy();
 });
 
 const spare = { id: "w2", name: "Spare", kind: "phrase", address: "tice1spare", createdAt: "", publicKey: "cd".repeat(8) };

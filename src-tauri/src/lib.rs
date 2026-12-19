@@ -2784,6 +2784,20 @@ fn decode_swap(text: &str) -> Option<heartwood_crypto::assets::Swap> {
         .then_some(swap)
 }
 
+fn wallet_public_key(raw: &str) -> Option<heartwood_primitives::AnyPublicKey> {
+    use heartwood_primitives::{hex, mldsa::PUBLIC_KEY_LEN, AnyPublicKey, SchemeId};
+    if raw.len() != 2 * PUBLIC_KEY_LEN {
+        return None;
+    }
+    AnyPublicKey::from_bytes(SchemeId::MlDsa65, &hex::decode(raw).ok()?).ok()
+}
+
+#[tauri::command]
+fn account_key_id(public_key: String) -> Result<String, &'static str> {
+    let key = wallet_public_key(&public_key).ok_or("This wallet's key could not be checked.")?;
+    Ok(heartwood_primitives::hex::encode(&key.key_id().0))
+}
+
 // The SDK file reader checks framing and ID, but verification also needs the
 // maker's live authentication record. Only first use may carry a key.
 fn verified_swap(
@@ -2802,7 +2816,7 @@ fn verified_swap(
             self_test_has_passed, selftest, AfterAccept, CrossCheckPolicy, Sampling, SIGNATURE_LEN,
         },
         signing::{ChainIdentity, SigningContext, SigningScope},
-        Address, Amount, AnyPublicKey, AnySignature, SchemeId,
+        Address, Amount, AnySignature, SchemeId,
     };
     if !self_test_has_passed() {
         selftest::run().ok()?;
@@ -2813,8 +2827,8 @@ fn verified_swap(
         (None, None, Some(carried), 0) if Address::from_public_key(carried) == *maker => {
             carried.clone()
         }
-        (Some(raw), Some(id), None, 1..) if raw.len() == 3904 => {
-            let key = AnyPublicKey::from_bytes(SchemeId::MlDsa65, &hex::decode(raw).ok()?).ok()?;
+        (Some(raw), Some(id), None, 1..) => {
+            let key = wallet_public_key(raw)?;
             if hex::encode(&key.key_id().0) != id {
                 return None;
             }
@@ -6016,6 +6030,7 @@ pub fn run() {
             node_request,
             sign_validator_portal,
             swap_relay,
+            account_key_id,
             verify_swap_offer,
             swap_receipt,
             open_public_page,
@@ -8869,6 +8884,24 @@ mod tests {
         assert!(swap_post("request", &bearer, Some(&bearer)).is_err());
         assert!(swap_post("response", &bearer, Some(&"+".repeat(64))).is_err());
         assert!(swap_post("response", &bearer, Some(&"a".repeat(43729))).is_err());
+    }
+
+    #[test]
+    fn account_key_id_matches_the_native_signing_key() {
+        use heartwood_crypto::transactions::public_key_of;
+        use heartwood_primitives::{
+            hex,
+            mldsa::{selftest, MlDsaSeed},
+            AnySecretKey,
+        };
+        selftest::run().unwrap();
+        let public = public_key_of(&AnySecretKey::MlDsa65(MlDsaSeed::generate().unwrap()));
+        assert_eq!(
+            account_key_id(hex::encode(public.as_bytes())).unwrap(),
+            hex::encode(&public.key_id().0)
+        );
+        assert!(account_key_id("ab".into()).is_err());
+        assert!(account_key_id("zz".repeat(1952)).is_err());
     }
 
     #[test]

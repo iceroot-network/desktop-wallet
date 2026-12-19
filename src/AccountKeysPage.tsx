@@ -3,10 +3,11 @@
 // changes who can move the funds, so each shows what it means, asks for an explicit confirmation, and goes through the
 // wallet's own review and signing. The plugin makes the keys' proofs and the signer; this page never sees a key.
 
+import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import { ChevronRight, KeyRound, KeySquare, RefreshCw, ShieldCheck, ShieldAlert, Users, WalletMinimal, type LucideIcon } from "lucide-react";
 import "./account-keys.css";
-import { keyRotateRequest, multisigRequest, secondKeyRequest } from "./assetOps";
+import { isAccountKey, keyRotateRequest, multisigRequest, secondKeyRequest } from "./assetOps";
 import { readAccountRecord, type AccountRecord, type AuthState } from "./chainReads";
 import { pqErrorText, pqKeyFor } from "./pqKeys";
 import { Confirm, Facts, Loading, Memo, Note, RequestFlow, useChain, type DataProps } from "./requestKit";
@@ -181,22 +182,40 @@ function RotateFlow({ target, ...props }: DataProps & { target: "account" | "sec
 
 function MultisigFlow(props: DataProps) {
   const self = props.operations.wallet();
-  const candidates = props.operations.peers().map(item => item.wallet).filter(item => item.publicKey !== undefined);
-  const [picked, setPicked] = useState<readonly string[]>([self.id]);
+  const { data, error } = useChain(props.operations, [self.address, props.height, props.revision], async reader => {
+    const account = await readAccountRecord(reader, self.address);
+    const { state, keyId, secondKeyId } = account.authentication;
+    if (((state === "key" || state === "key_and_second") && !keyId) || (state === "key_and_second" && !secondKeyId)) {
+      throw new Error("The network did not return the full signing requirements.");
+    }
+    const wallets = props.operations.peers().map(item => item.wallet).filter(item => item.publicKey !== undefined);
+    return Promise.all(wallets.map(async wallet => {
+      const id = keyId || secondKeyId ? await invoke<string>("account_key_id", { publicKey: wallet.publicKey }).catch(() => null) : undefined;
+      const reason = id === null ? "This wallet’s key could not be checked."
+        : isAccountKey(account, wallet.address, id) ? "This is already a key of this account." : "";
+      return { wallet, reason };
+    }));
+  }, "The account keys could not be read.");
+  const [picked, setPicked] = useState<readonly string[]>([]);
   const [threshold, setThreshold] = useState(2);
   const [understood, setUnderstood] = useState(false);
   const [memo, setMemo] = useState("");
-  const members = candidates.filter(item => picked.includes(item.id));
-  const need = Math.min(Math.max(threshold, 1), Math.max(members.length, 1));
-  return <RequestFlow {...props} title="Make this account multisig" form={{ picked, need, understood, memo }} ready={members.length >= 2 && members.length <= 5 && understood}
+  const candidates = error ? [] : data ?? [];
+  const members = candidates.filter(({ wallet, reason }) => !reason && picked.includes(wallet.id)).map(item => item.wallet);
+  const need = Math.min(threshold, members.length);
+  return <RequestFlow {...props} title="Make this account multisig" form={{ picked: members.map(item => item.id), need, understood, memo }} ready={members.length >= 2 && members.length <= 5 && understood}
     make={() => multisigRequest(props.operations.platform, need, members.map(item => ({ name: item.name, address: item.address, publicKey: item.publicKey! })), memo)}>
     <Note>Choose 2 to 5 wallets from this profile and decide how many must sign each transaction. You can only select keys held in this profile. If you lose access to too many keys to reach that number, the funds are permanently locked.</Note>
-    <ul className="operation-assets">{candidates.map(item => <li key={item.id}>
-      <label className="operation-choice"><input type="checkbox" aria-label={`Member ${item.name}`} checked={picked.includes(item.id)} onChange={event => setPicked(before => event.target.checked ? [...before, item.id] : before.filter(id => id !== item.id))} /><span><strong>{item.name}</strong> <code>{item.address}</code></span></label>
+    {(!data || error) && <Loading error={error} />}
+    <ul className="operation-assets">{candidates.map(({ wallet, reason }) => <li key={wallet.id}>
+      <label className="operation-choice"><input type="checkbox" aria-label={`Member ${wallet.name}`} disabled={!!reason} checked={!reason && picked.includes(wallet.id)}
+        onChange={event => setPicked(event.target.checked ? [...picked, wallet.id] : picked.filter(id => id !== wallet.id))} />
+        <span><strong>{wallet.name}</strong> <code>{wallet.address}</code>{reason && <small>{reason}</small>}</span></label>
     </li>)}</ul>
     <label className="field"><span>Signatures needed</span>
-      <select value={need} onChange={event => setThreshold(Number(event.target.value))}>
-        {Array.from({ length: Math.max(members.length, 1) }, (_, index) => index + 1).map(count => <option key={count} value={count}>{count} of {members.length}</option>)}
+      <select value={need} disabled={!members.length} onChange={event => setThreshold(Number(event.target.value))}>
+        {!members.length && <option value={0}>Choose members first</option>}
+        {Array.from({ length: members.length }, (_, index) => index + 1).map(count => <option key={count} value={count}>{count} of {members.length}</option>)}
       </select>
     </label>
     <Confirm checked={understood} onChange={setUnderstood}>I understand that with fewer than the needed keys the funds are lost</Confirm>
