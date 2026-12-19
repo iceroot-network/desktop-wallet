@@ -46,12 +46,14 @@ export type ValidatorReview = {
   readonly ticker: string;
 };
 
+type RegistrationFiles = SavedKeyFiles & { readonly nodeId: string };
+
 export type ValidatorView = {
   readonly stage: "details" | "review" | "sent";
   readonly review: ValidatorReview | null;
   readonly sent: { readonly id: string; readonly address: string } | null;
   /** After a registration: where its key files are (they were checked before the send). */
-  readonly files: SavedKeyFiles | null;
+  readonly files: RegistrationFiles | null;
   /** The chain's own network id (lower case, as the node's `--network` names it) the transaction was sent to; null before a send. */
   readonly network: string | null;
   readonly txState: TxState;
@@ -97,7 +99,7 @@ export class ValidatorSession {
   #listeners = new Set<() => void>();
   #link: PqLink | null = null;
   #keys: ValidatorKeys | null = null;
-  #saved: SavedKeyFiles | null = null;
+  #saved: RegistrationFiles | null = null;
   #signed: number | null = null;
   #pending: Pending | null = null;
   #working = false;
@@ -290,8 +292,11 @@ export class ValidatorSession {
         if (!keys) { await this.#dropReview(review); this.#set({ error: "The keys are gone, so nothing was signed. Review again." }); return; }
         if (!this.#saved) {
           this.#set({ status: "Saving and checking the key files…" });
-          try { this.#saved = await saveValidatorKeys(this.#deps.platform, keys); this.#set({ files: this.#saved }); }
-          catch (reason) {
+          try {
+            const files = await saveValidatorKeys(this.#deps.platform, keys);
+            this.#saved = { ...files, nodeId: keys.nodeId };
+            this.#set({ files: this.#saved });
+          } catch (reason) {
             // Nothing is signed. The plugin removed what it wrote; the keys are wiped so the next try makes new ones.
             await this.#dropReview(review);
             this.#keys = null;

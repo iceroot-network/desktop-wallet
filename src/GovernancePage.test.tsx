@@ -167,3 +167,19 @@ test("a relay without slot counters shows real voters and relative weight, with 
   expect(screen.queryByText("25.00%")).toBeNull();
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Vs. highest" }).disabled).toBe(true);
 });
+
+test("the voting hint applies to an active validator and disappears after permanent resignation", async () => {
+  const { wallet, data } = await trackedWallet();
+  const selected = { ...wallet, kind: "phrase" as const };
+  const view = data.wallets[0];
+  const page = (status: ValidatorStatus) => <WalletGovernance net={net} selected={selected} selectedWalletId={selected.id}
+    onSelectWallet={() => {}} onVote={() => {}} data={{ ...data,
+      wallets: [{ ...view, info: { ...view.info, validatorName: "alder" } }],
+      validators: [{ ...data.validators[0], name: "alder", address: wallet.address, status }],
+    }} />;
+  const { rerender } = render(page("active"));
+  expect(screen.getByText("Validators vote from a separate wallet.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Go to voting" })).toBeNull();
+  rerender(page("resigned-permanent"));
+  expect(screen.queryByText("Validators vote from a separate wallet.")).toBeNull();
+});

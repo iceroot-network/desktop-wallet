@@ -46,7 +46,7 @@ import { calendarTooltip, formatCalendarDate, readCalendarMode, writeCalendarMod
 import { WalletVoteSplit } from "./WalletVoteSplit";
 import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
-import { WalletGovernance } from "./GovernancePage";
+import { ValidatorVotingHint, WalletGovernance } from "./GovernancePage";
 import { ValidatorProfile } from "./ValidatorProfile";
 import { ValidatorDashboard } from "./ValidatorDashboard";
 import { ownValidator } from "./validator";
@@ -1644,6 +1644,7 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
             <button className="icon-button" onClick={() => onCopy(selected.address, "Address reference copied")} aria-label="Copy address reference"><Copy size={15} /></button>
           </div>
           <div className="wallet-band-balance"><small>Available balance</small><strong>{displayBalance(selected.id)}</strong></div>
+          {canSign && net && data && account?.info.validatorName && <ValidatorVotingHint data={data} address={selected.address} />}
         </div>
         <div className="wallet-band-actions">
           {canSign && readable && <button onClick={() => onNavigate("send")}><ArrowUpRight size={16} /> Send</button>}

@@ -826,6 +826,8 @@ test("Profile shows the selected wallet's validator, and nothing while a failed 
   heldIsValidator(live, validator.name);
   report(blockEvent());
   const detail = await openWalletActions("Main");
+  expect(await detail.findByText("Validators vote from a separate wallet.")).toBeTruthy();
+  expect(detail.queryByRole("button", { name: "Start voting" })).toBeNull();
   expect(await detail.findByRole("button", { name: "Validator dashboard" })).toBeTruthy();
   fireEvent.click(detail.getByRole("button", { name: "Validator profile" }));
   await screen.findByRole("heading", { name: "Validator profile", level: 1 });

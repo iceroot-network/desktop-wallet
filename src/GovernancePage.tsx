@@ -3,6 +3,11 @@ import { CurrentVote, WalletSelect, type WalletPageProps } from "./WalletPages";
 import type { WalletReference } from "./storage";
 import { ValidatorTable } from "./ValidatorTable";
 
+export function ValidatorVotingHint({ data, address }: { data: WalletPageProps["data"]; address: string }) {
+  if (data.validators.some(item => item.address === address && item.status === "resigned-permanent")) return null;
+  return <p className="flow-note">Validators vote from a separate wallet.</p>;
+}
+
 /** Read-only network directory. Registered and seated are different on this network. */
 export function WalletGovernance(props: WalletPageProps & { selected: WalletReference | null; onVote?: () => void; directoryOnly?: boolean }) {
   const { net, data, selected, onVote } = props;
@@ -13,6 +18,7 @@ export function WalletGovernance(props: WalletPageProps & { selected: WalletRefe
       <div><dt>All validators</dt><dd>{data.validators.length}</dd></div>
       <div><dt>Registered</dt><dd>{registered}</dd></div>
     </dl>
+    {selected?.kind === "phrase" && view?.info.validatorName && onVote && <ValidatorVotingHint data={data} address={selected.address} />}
     <ValidatorTable key={props.selectedWalletId} net={net} directory={data.validators} current={view?.info.vote}
       hideBalances={props.hideBalances}
       actions={selected?.kind === "phrase" && view && !view.info.validatorName && onVote &&
