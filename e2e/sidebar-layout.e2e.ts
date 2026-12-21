@@ -116,6 +116,60 @@ test("fresh setup preselects Testnet without offering custom addresses", async (
   await expect(page.getByLabel(/^Node address/)).toHaveCount(0);
 });
 
+/** Relative luminance of an opaque sRGB color from getComputedStyle. */
+function luminance(color: string) {
+  const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color);
+  if (!rgb) throw new Error(`Expected an opaque RGB color, got ${color}`);
+  const [r, g, b] = rgb.slice(1).map(channel => {
+    const c = Number(channel) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(foreground: string, background: string) {
+  const a = luminance(foreground), b = luminance(background);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+for (const theme of ["dark", "light"]) {
+  test(`Dev mode indicators stay visible in the ${theme} theme`, async ({ page }) => {
+    await openWallet(page);
+    if (theme === "light") await page.getByRole("button", { name: "Use light theme" }).click();
+    await expect(page.locator(".app-shell")).toHaveAttribute("data-theme", theme);
+    const mode = page.getByRole("switch", { name: "Dev mode" });
+    await page.getByRole("button", { name: "Show labels" }).click();
+    const track = mode.locator(".dev-switch-track");
+    await expect(track).toBeVisible();
+    for (const on of [false, true]) {
+      if (on) await mode.press("Space");
+      await expect(mode).toHaveAttribute("aria-checked", String(on));
+      const colors = await track.evaluate(async element => {
+        await Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished));
+        return {
+          track: getComputedStyle(element).backgroundColor,
+          thumb: getComputedStyle(element, "::after").backgroundColor,
+        };
+      });
+      expect.soft(luminance(colors.track) > 0.5, "track follows the theme").toBe(theme === "light");
+      expect.soft(contrast(colors.thumb, colors.track), "thumb against track").toBeGreaterThanOrEqual(3);
+    }
+
+    await page.getByRole("button", { name: "Hide labels" }).click();
+    await expect(track).toBeHidden();
+    const dot = await mode.evaluate(button => ({
+      content: getComputedStyle(button, "::after").content,
+      color: getComputedStyle(button, "::after").backgroundColor,
+      background: getComputedStyle(button).backgroundColor,
+    }));
+    expect(dot.content).not.toBe("none");
+    expect.soft(contrast(dot.color, dot.background), "dot against button").toBeGreaterThanOrEqual(3);
+    await mode.click();
+    await expect(mode).toHaveAttribute("aria-checked", "false");
+    expect(await mode.evaluate(button => getComputedStyle(button, "::after").content)).toBe("none");
+  });
+}
+
 test.describe("the app shell on small windows", () => {
   for (const [width, height, name] of SIZES) {
     test(`${name}: nothing scrolls but the list and the page, and the Validator and Profile items are reachable`, async ({ page }) => {

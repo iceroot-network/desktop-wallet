@@ -106,8 +106,6 @@
 .app-shell .nav-fade-bottom {background:linear-gradient(to top,var(--nav) 14%,transparent)}
 .app-shell .sidebar-bottom {border-top:1px solid var(--line);padding-block:10px 13px;gap:2px}
 .app-shell .sidebar-version {margin-top:9px;color:var(--muted);font-size:10px}
-.app-shell .sidebar.is-expanded .dev-switch-track {border-color:var(--border)}
-.app-shell .sidebar.is-expanded .dev-mode-switch.is-on .dev-switch-track::after {background:var(--accent)}
 .app-shell .topbar {
   height:var(--top-height);
   border-bottom:1px solid var(--line);
