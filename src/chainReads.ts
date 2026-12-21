@@ -341,7 +341,10 @@ export async function readLock(reader: HeartwoodReader, id: string): Promise<Loc
   const optional = <T,>(value: unknown, read: (item: unknown) => T): T | null => (value == null ? null : read(value));
   return {
     id: hash(lock['lock_id'], 'lock_id'), kind, state,
-    unlockSlot: optional(lock['unlock_slot'], value => count(value, 'unlock_slot')),
+    unlockSlot: optional(lock['unlock_slot'], value => {
+      const slot = count(value, 'unlock_slot');
+      return slot <= 0xffffffff ? slot : bad('unlock_slot');
+    }),
     hashLock: optional(lock['hash_lock'], value => hash(value, 'hash_lock')),
     expiryHeight: optional(lock['expiry_height'], value => count(value, 'expiry_height')),
     expiryFinal: typeof lock['expiry_final'] === 'boolean' ? lock['expiry_final'] : null,

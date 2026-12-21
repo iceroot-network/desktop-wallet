@@ -8,7 +8,7 @@ import type { AssetRelease } from './chainReads';
 import { lookAlikeWarning, valueText } from './shared/wallet-ops/assetText';
 import { exactAmount } from './shared/wallet-ops/pqOperations';
 import { transactionFinality, type HeartwoodReader } from './shared/wallet-ops/heartwood';
-import { formatCalendarDate, readCalendarMode, type CalendarMode } from './calendar';
+import { formatCalendarDate, parseTimestamp, readCalendarMode, type CalendarMode } from './calendar';
 import { paidBlockHeights, readPayoutSources, type PayoutSource } from './blockPayout';
 
 type Json = Record<string, unknown>;
@@ -62,12 +62,16 @@ export function typeLabel(type: string, resignation?: unknown): string {
 }
 
 type Currency = { readonly id: string; readonly symbol: string; readonly decimals: number };
+function assetDecimals(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 18;
+}
+
 function currencyOf(value: unknown, ticker: string): Currency | null {
   const currency = asRecord(value);
   const id = asRecord(currency['metadata'])['asset_id'];
   if (typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id)) return null;
   const decimals = currency['decimals'];
-  return typeof decimals === 'number' && Number.isInteger(decimals) && decimals >= 0 && decimals <= 18
+  return assetDecimals(decimals)
     ? { id, symbol: id === ROOT_ASSET ? ticker : asText(currency['symbol'], '?'), decimals } : null;
 }
 
@@ -94,9 +98,11 @@ function operationsOf(transaction: Json, ticker: string): Op[] {
  * offers it), when the network's clock is known; otherwise the slot number. The time is always UTC, and says so.
  */
 export function unlockText(slot: unknown, release: Pick<AssetRelease, 'epochUnix' | 'blockTime'> | undefined, calendar: CalendarMode = readCalendarMode()): string {
-  if (typeof slot !== 'number' || !Number.isSafeInteger(slot)) return '?';
-  if (!release) return `slot ${slot}`;
-  const opens = new Date(slotTime(slot, release) * 1000);
+  if (typeof slot !== 'number' || !Number.isSafeInteger(slot) || slot < 0) return '?';
+  // A block header holds a u32 count of seconds since the network epoch.
+  if (!release || !Number.isInteger(release.blockTime) || release.blockTime < 1 || slot > Math.floor(0xffffffff / release.blockTime)) return `slot ${slot}`;
+  const opens = parseTimestamp(slotTime(slot, release) * 1000);
+  if (!opens) return `slot ${slot}`;
   return `${formatCalendarDate(opens, calendar)} ${opens.toISOString().slice(11, 16)} UTC`;
 }
 
@@ -218,17 +224,18 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
     case 'ASSET_CREATE': {
       const created = ops.find(op => op.currency)?.currency;
       const symbol = asText(body['symbol'], created?.symbol ?? '?');
-      const decimals = typeof body['decimals'] === 'number' ? body['decimals'] : created?.decimals ?? 0;
+      const decimals = body['decimals'] === undefined ? created?.decimals : body['decimals'];
+      const quantity = (units: bigint) => assetDecimals(decimals) ? `${exactAmount(units, decimals)} ${symbol}` : show(units, null);
       headline = `Asset created · ${symbol}`;
       line('Name', asText(body['name']));
       if (created) { line('Asset id', created.id, true); recordAssetId(created.id); }
       const supply = unitsOf(body['supply']);
-      if (supply !== null) line('Supply', `${exactAmount(supply, decimals)} ${symbol}`);
+      if (supply !== null) line('Supply', quantity(supply));
       const distribution = asList(body['distribution']);
       for (const entry of distribution) {
         const record = asRecord(entry);
         const amount = unitsOf(record['amount']);
-        account('Given to', asText(record['recipient']), ` · ${amount === null ? '?' : `${exactAmount(amount, decimals)} ${symbol}`}`);
+        account('Given to', asText(record['recipient']), ` · ${amount === null ? '?' : quantity(amount)}`);
       }
       const metadata = asRecord(body['metadata']);
       if (typeof metadata['uri'] === 'string') line('Metadata', asText(metadata['uri']));

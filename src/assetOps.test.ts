@@ -6,8 +6,8 @@ import {
   type AssetRef,
 } from "./assetOps";
 import { ChainError, type HeartwoodReader } from "./shared/wallet-ops/heartwood";
-import { readAccountRecord, readRelease, slotAt, slotTime } from "./chainReads";
-import { describeTransaction, typeLabel } from "./activityDetail";
+import { readAccountRecord, readLock, readRelease, slotAt, slotTime } from "./chainReads";
+import { describeTransaction, typeLabel, unlockText } from "./activityDetail";
 import type { WalletPlatform } from "./shared/wallet-ops/platform";
 import type { DraftRequest } from "./shared/wallet-ops/transferSession";
 
@@ -495,8 +495,7 @@ test("an offer fails closed without a height, enforces the exclusive tip+1 bound
   expect(offerExpiryProblem("122", undefined)).toMatch(/current block height is unavailable/i);
 });
 
-test("the opening time of a lock follows the chosen display calendar and always says UTC", async () => {
-  const { unlockText } = await import("./activityDetail");
+test("the opening time of a lock follows the chosen display calendar and always says UTC", () => {
   const release = { epochUnix: 0, blockTime: 10 };
   // 2026-12-11 15:00 UTC; in IFC that day is Dec-09 (day 345 of the year; December starts on day 337).
   const slot = Date.UTC(2026, 11, 11, 15, 0) / 1000 / 10;
@@ -516,4 +515,38 @@ test("a document change that names the document the asset already has is told ap
   expect(metadataUnchangedProblem(current, "", "")).toBeNull();
   expect(metadataUnchangedProblem(current, "https://example.org/a.json", "")).toBeNull();
   expect(metadataUnchangedProblem(null, "https://example.org/a.json", "ab".repeat(32))).toBeNull();
+});
+
+test("only display a lock date within the network clock and calendar ranges", () => {
+  const release = { epochUnix: 1_700_000_000, blockTime: 8 };
+  const last = Math.floor(0xffffffff / release.blockTime);
+  expect(unlockText(last, release)).toContain(" UTC");
+  expect(unlockText(last + 1, release)).toBe(`slot ${last + 1}`);
+  expect(unlockText(5, { ...release, epochUnix: Number.MAX_SAFE_INTEGER })).toBe("slot 5");
+  expect(unlockText(-1, release)).toBe("?");
+});
+
+test("a lock detail accepts the last unsigned slot but rejects an oversized one", async () => {
+  const detail = (slot: number) => readLock(reader({
+    "/lock": { lock: { lock_id: LOCK, kind: "time-lock", state: "open", unlock_slot: slot } },
+  }), LOCK);
+  expect((await detail(0xffffffff)).unlockSlot).toBe(0xffffffff);
+  await expect(detail(0x100000000)).rejects.toBeInstanceOf(ChainError);
+});
+
+test("asset creation keeps supply and distribution in base units when the precision cannot be trusted", () => {
+  const amounts = (decimals: unknown, operations: unknown[] = []) => {
+    const row = describeTransaction(item("ASSET_CREATE", {
+      symbol: "GLD", decimals, supply: "1", distribution: [{ recipient: FIRST, amount: "1" }],
+    }, operations), OWN)!;
+    return row.lines.filter(line => line.label === "Supply" || line.label === "Given to").map(line => line.value);
+  };
+  for (const invalid of [19, -1, 1.5, "2", null, undefined]) {
+    expect(amounts(invalid)).toEqual(["1 base units", `${FIRST} · 1 base units`]);
+  }
+  expect(amounts(0)).toEqual(["1 GLD", `${FIRST} · 1 GLD`]);
+  expect(amounts(18)).toEqual(["0.000000000000000001 GLD", `${FIRST} · 0.000000000000000001 GLD`]);
+  const issued = [{ amount: { currency: { symbol: "GLD", decimals: 2, metadata: { asset_id: GLD.id } } } }];
+  expect(amounts(undefined, issued)[0]).toBe("0.01 GLD");
+  expect(amounts(19, issued)[0]).toBe("1 base units");
 });

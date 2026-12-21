@@ -52,3 +52,19 @@ test("a section that failed after it had been read keeps its last data, marked a
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect(fact("Indexer")).not.toMatch(/Last read/);
 });
+
+test("an invalid block date leaves the block and its neighbors visible", async () => {
+  const net = await connected();
+  const reader = heartwoodOf(net)!.reader;
+  const page = await reader.blocks(0, 8);
+  const first = page.blocks[0]!;
+  const valid = { ...first, timestampMs: 1_700_000_000_000 };
+  const invalid = { ...first, hash: "ab".repeat(32), height: first.height + 1, timestampMs: Number.MAX_SAFE_INTEGER };
+  vi.spyOn(reader, "blocks").mockResolvedValue({ ...page, blocks: [invalid, valid] });
+  render(<NetworkStatusPanel net={net} height={1n} />);
+  await screen.findByText(`Block ${invalid.height.toLocaleString("en")}`);
+  const blocks = document.querySelectorAll(".block-list li");
+  expect(blocks).toHaveLength(2);
+  expect(blocks[0]!.querySelector("time")).toBeNull();
+  expect(blocks[1]!.querySelector("time")?.dateTime).toBe(new Date(valid.timestampMs).toISOString());
+});
