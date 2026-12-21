@@ -2594,6 +2594,26 @@ test("wallet cards preserve the full balance and emphasize only the whole units 
   }
 });
 
+test.each(["grid", "list"])("the final action in the %s layout opens the existing create flow", async layout => {
+  loadHeldProfile();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  try {
+    localStorage.setItem(DEVICE_SETTINGS.walletLayout, layout);
+    render(<App />);
+    await unlockFromChooser("Test profile");
+    fireEvent.click(await screen.findByRole("button", { name: "Wallets" }));
+    const index = document.querySelector<HTMLElement>(".wallet-card-" + layout)!;
+    const create = within(index).getByRole("button", { name: "Create wallet" });
+    expect(index.lastElementChild).toBe(create);
+    expect(index.querySelectorAll(".wallet-card")).toHaveLength(2);
+    expect(within(walletGreeting()).getByRole("button", { name: "Create wallet" })).toBeTruthy();
+    fireEvent.click(create);
+    expect(await screen.findByRole("heading", { name: "Save your recovery phrase" })).toBeTruthy();
+  } finally {
+    localStorage.removeItem(DEVICE_SETTINGS.walletLayout);
+  }
+});
+
 test("the wallet index remembers its layout separately and opens the selected vote allocation", async () => {
   loadHeldProfile("tracked");
   const [held] = recordedAddresses();

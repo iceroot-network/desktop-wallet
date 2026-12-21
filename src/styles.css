@@ -384,6 +384,23 @@ button.wallet-vote-status:hover { background: var(--accent-soft); }
   .wallet-card-list .wallet-card > svg { display: none; }
   .wallet-card-list .wallet-vote-status { border: 0; border-radius: 10px; justify-content: center; margin-right: 8px; padding-inline: 6px; }
 }
+.wallet-create {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 78px;
+  padding: 12px;
+  border: 1px dashed var(--accent-border);
+  border-radius: 12px;
+  color: var(--accent);
+  background: transparent;
+  font-size: 14px;
+  font-weight: 600;
+}
+.wallet-create span { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: var(--accent-soft); }
+.wallet-create:hover { background: var(--accent-soft); border-color: var(--accent); }
+.wallet-card-grid .wallet-create { flex-direction: column; min-height: 150px; border-radius: 17px; }
 .wallet-card-empty { display: flex; align-items: center; justify-content: center; gap: 18px; padding: 60px 24px; border: 1px dashed var(--border); border-radius: 17px; }
 .wallet-card-empty strong { font-size: 15px; font-weight: 500; }
 .wallet-card-empty p { margin: 5px 0 0; color: var(--muted); font-size: 12px; }

@@ -1775,6 +1775,9 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
             </button> : <span className="wallet-vote-status">{status}</span>}
           </div>;
         })}
+        <button type="button" className="wallet-create" onClick={() => onSetup("create")}>
+          <span><Plus size={19} aria-hidden="true" /></span>Create wallet
+        </button>
       </div> : <div className="wallet-card-empty">
         <span className="wallet-avatar large"><Wallet2 size={22} /></span>
         <div><strong>No wallets yet</strong><p>Create a wallet or import a recovery phrase with the buttons above.</p></div>
