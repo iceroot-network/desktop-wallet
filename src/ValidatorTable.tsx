@@ -237,8 +237,8 @@ export function ValidatorTable({ directory, seating, net, candidates, current, c
             <select aria-label="Filter validators by status" value={filter} onChange={event => chooseFilter(event.target.value as Filter, onlySelected)}>
               <option value="all">Filters</option>
               {!choice && <option value="seated" disabled={!seating}>Seated</option>}
-              {Object.entries(STATUS_WORDS).map(([status, label]) =>
-                <option key={status} value={status} disabled={!choice && status === "standby" && !seating}>{label}</option>)}
+              {Object.entries(STATUS_WORDS).map(([status, label]) => choice && status === "standby" ? null :
+                <option key={status} value={status} disabled={status === "standby" && !seating}>{label}</option>)}
             </select>
           </label>
           <button type="button" className="vt-density" aria-label="Compact rows" title="Compact rows" aria-pressed={compact}

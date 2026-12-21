@@ -274,6 +274,27 @@ async function votingWallet() {
   return { net, data: { ...read, validators }, selectedWalletId: "", onSelectWallet: () => {} };
 }
 
+test.each([true, false])("voting filters by registration and resignation without offering standby when canSign is %s", async canSign => {
+  const wallet = await votingWallet();
+  const { props } = testOperationScreen({});
+  const statuses = ["active", "resigned-temporary", "resigned-permanent"] as const;
+  const validators = statuses.map((status, index) => ({ ...wallet.data.validators[index], status }));
+  wallet.data.validators = validators;
+  props.operations.votingOptions.mockResolvedValue({ ...options, validators });
+  render(<VotePage {...props} canSign={canSign} wallet={wallet} />);
+  const filter = await screen.findByRole("combobox", { name: "Filter validators by status" });
+  expect(within(filter).getAllByRole("option").map(option => option.textContent)).toEqual([
+    "Filters", "registered", "resigned for now", "resigned for good",
+  ]);
+  for (const { status, name } of validators) {
+    fireEvent.change(filter, { target: { value: status } });
+    expect(screen.getAllByRole("rowheader")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: `Details for ${name}` })).toBeTruthy();
+  }
+  fireEvent.change(filter, { target: { value: "all" } });
+  expect(screen.getAllByRole("rowheader")).toHaveLength(3);
+});
+
 test("view-only voting pages by current seats, keeps rank order on refresh and offers no editing", async () => {
   const wallet = await votingWallet();
   const { props } = testOperationScreen({});
