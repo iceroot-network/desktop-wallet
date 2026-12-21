@@ -1,5 +1,7 @@
 import { expect, test } from "vitest";
-import { ChainError, HeartwoodReader, addressProblemFor, readStatus } from "./heartwood";
+import { ChainError, HeartwoodReader, addressProblemFor, readHistory, readStatus } from "./heartwood";
+import { readAssetInfo } from "./chainReads";
+import { HeartwoodReader as SharedReader } from "./shared/wallet-ops/heartwood";
 import { FUNDED_ADDRESS, INDEXER_BASE, RECORDED, RELAY_BASE, replay, withFinality } from "./test/heartwoodReplay";
 
 const target = { relay: RELAY_BASE, indexer: INDEXER_BASE };
@@ -50,6 +52,47 @@ test("reads a funded account: its ROOT balance, nonce and details", async () => 
   expect(account.authentication?.keyId).toMatch(/^[0-9a-f]{64}$/);
   expect(calls.filter(call => call.route.startsWith("/account")).map(call => [call.base, call.route])).toEqual([[RELAY_BASE, "/account/balance"], [RELAY_BASE, "/account/details"]]);
   expect(calls.at(-1)?.body["account_identifier"]).toEqual({ address: FUNDED_ADDRESS });
+});
+
+test("a single account balance must fit in u128 even when returned in parts", async () => {
+  const balance = async (...values: bigint[]) => {
+    const balances = values.map(value => ({ ...RECORDED.balance.balances[0], value: String(value) }));
+    const reader = new HeartwoodReader(target, replay({ "/account/balance": { ...RECORDED.balance, balances } }).post);
+    await reader.configuration();
+    return (await reader.account(FUNDED_ADDRESS)).balance;
+  };
+  const max = (1n << 128n) - 1n;
+  expect(await balance(max)).toBe(max);
+  await expect(balance(max + 1n)).rejects.toMatchObject({ code: "bad-answer" });
+  await expect(balance(max, 1n)).rejects.toMatchObject({ code: "bad-answer" });
+});
+
+test("a signed history amount checks the magnitude of both debits and credits", () => {
+  const source = RECORDED.history.transactions[0]!;
+  const row = (value: bigint) => ({
+    ...source,
+    transaction: {
+      ...source.transaction,
+      metadata: { ...source.transaction.metadata, type_name: "GENESIS_ISSUE" },
+      operations: [{ type: "GENESIS_ISSUE", account: { address: FUNDED_ADDRESS }, amount: { value: String(value) } }],
+    },
+  });
+  const max = (1n << 128n) - 1n;
+  const page = readHistory({ transactions: [row(max), row(-max), row(max + 1n), row(-max - 1n)] }, FUNDED_ADDRESS);
+  expect(page.skipped).toBe(2);
+  expect(page.entries.map(entry => entry.amount)).toEqual([max, undefined]);
+});
+
+test("an asset supply must fit in u128", async () => {
+  const id = "ab".repeat(32);
+  const currency = { symbol: "PAX", decimals: 2, metadata: { asset_id: id } };
+  const supply = async (value: bigint) => {
+    const reader = new SharedReader(target, replay({ "/asset": { asset: { currency, supply: String(value) } } }).post);
+    return (await readAssetInfo(reader, id)).supply;
+  };
+  const max = (1n << 128n) - 1n;
+  expect(await supply(max)).toBe(max);
+  await expect(supply(max + 1n)).rejects.toMatchObject({ code: "bad-answer" });
 });
 
 test("only a valid registered name for the requested address is shown, independently of validator status", async () => {

@@ -4,6 +4,7 @@
 // transaction. Reads only: nothing here signs or sends. Each answer is read by shape and refused when it does not fit
 // (a `ChainError`), as the shared reader does.
 
+import { readUnits } from './amount';
 import { ChainError, postRead } from './shared/wallet-ops/heartwood';
 import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
 
@@ -15,7 +16,7 @@ const rec = (value: unknown, what: string): Json => (isRecord(value) ? value : b
 const list = (value: unknown, what: string): unknown[] => (Array.isArray(value) ? value : bad(what));
 const text = (value: unknown, what: string): string => (typeof value === 'string' ? value : bad(what));
 const count = (value: unknown, what: string): number => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : bad(what));
-const units = (value: unknown, what: string): bigint => (typeof value === 'string' && /^(0|[1-9][0-9]{0,40})$/.test(value) ? BigInt(value) : bad(what));
+const units = (value: unknown, what: string): bigint => readUnits(value) ?? bad(what);
 const hash = (value: unknown, what: string): string => (typeof value === 'string' && /^[0-9a-f]{64}$/.test(value) ? value : bad(what));
 
 /** One request to the relay or to the indexer, named by the network the reader already knows. */

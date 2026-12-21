@@ -134,9 +134,9 @@ export async function historyOf(net: Network, address: string, page = 1): Promis
   return { records: listing.items, hasNext: listing.hasNext, skipped: listing.skipped ?? 0 };
 }
 
-/** An amount of the network's coin with its ticker, such as "1,250.5 ROOT" ("tROOT" on the test network). */
+/** A displayed amount or sum of the network's coin with its ticker, such as "1,250.5 ROOT" ("tROOT" on the test network). */
 export function formatAmount(net: Network, units: bigint): string {
-  return `${Amount.format(units, net.token.decimals, { grouping: true })} ${nativeTicker(net)}`;
+  return `${Amount.formatTotal(units, net.token.decimals, { grouping: true })} ${nativeTicker(net)}`;
 }
 
 /**

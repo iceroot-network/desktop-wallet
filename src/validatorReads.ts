@@ -7,6 +7,7 @@
 // one gets HTTP 503 at once). Every read of the page therefore goes through one queue, one request at a time, and a
 // busy or rate-limited answer is tried again after 2, 4 and 8 seconds.
 
+import { readUnits } from "./amount";
 import { ask } from "./chainReads";
 import { accountAllowsVoting } from "./heartwood";
 import { ChainError } from "./shared/wallet-ops/heartwood";
@@ -20,7 +21,7 @@ const rec = (value: unknown, what: string): Json => (isRecord(value) ? value : b
 const list = (value: unknown, what: string): unknown[] => (Array.isArray(value) ? value : bad(what));
 const text = (value: unknown, what: string): string => (typeof value === "string" ? value : bad(what));
 const count = (value: unknown, what: string): number => (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : bad(what));
-const units = (value: unknown, what: string): bigint => (typeof value === "string" && /^(0|[1-9][0-9]{0,40})$/.test(value) ? BigInt(value) : bad(what));
+const units = (value: unknown, what: string): bigint => readUnits(value) ?? bad(what);
 const flag = (value: unknown, what: string): boolean => (typeof value === "boolean" ? value : bad(what));
 const address = (value: unknown, what: string): string => (typeof value === "string" && value.length > 0 && value.length < 200 ? value : bad(what));
 const hash = (value: unknown, what: string): string => (typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : bad(what));

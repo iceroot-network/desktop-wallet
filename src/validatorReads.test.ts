@@ -72,6 +72,16 @@ test("a page of blocks gives amounts as bigint and refuses a block of another pr
   expect(rejects(() => readRewardPage(broken, addresses.seated))?.code).toBe("bad-answer");
 });
 
+test("a block reward must fit in u128", () => {
+  const page = clone(recorded.seated.blocks) as Json;
+  const block = (page["blocks"] as Json[])[0]!;
+  const max = (1n << 128n) - 1n;
+  block["reward"] = String(max);
+  expect(readRewardPage(page, addresses.seated).blocks[0]!.reward).toBe(max);
+  block["reward"] = String(max + 1n);
+  expect(rejects(() => readRewardPage(page, addresses.seated))?.code).toBe("bad-answer");
+});
+
 test("production windows keep the reason when there is no figure, and refuse a ratio above one", () => {
   const { windows } = readReliability(clone(recorded.seated.reliability) as Json);
   expect(windows.map(window => window.days)).toEqual([30, 90, 365]);

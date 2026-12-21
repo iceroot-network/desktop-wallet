@@ -15,6 +15,7 @@
 // Porting: the browser and mobile wallets pass their own `post` and keep everything else.
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { MAX_UNITS, readUnits } from "./amount";
 import { ChainError as SharedChainError, decodeNodeAnswer, postRead, transactionFinality } from "./shared/wallet-ops/heartwood";
 import type { NodeBase } from "./networks";
 import { readPayoutSources, type PayoutSource } from "./blockPayout";
@@ -154,8 +155,7 @@ function count(value: unknown, what: string): number {
 }
 /** A decimal string of base units, optionally negative. */
 function units(value: unknown, what: string, signed = false): bigint {
-  if (typeof value !== "string" || !(signed ? /^-?(0|[1-9][0-9]{0,40})$/ : /^(0|[1-9][0-9]{0,40})$/).test(value)) return bad(what);
-  return BigInt(value);
+  return readUnits(value, signed) ?? bad(what);
 }
 function hash(value: unknown, what: string): string {
   return typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : bad(what);
@@ -442,6 +442,7 @@ export class HeartwoodReader {
     for (const entry of list(balance["balances"], "balances")) {
       const item = rec(entry, "balances[]");
       if (isRoot(item["currency"])) total += units(item["value"], "balances[].value");
+      if (total > MAX_UNITS) bad("balances");
     }
     const metadata = isRecord(balance["metadata"]) ? balance["metadata"] : {};
     const details = await this.#ask(this.target.relay, "/account/details", identifier);

@@ -74,6 +74,15 @@ test("Activity escapes a listed transaction id as safeText does", async () => {
 /** The amount the portfolio card shows. */
 const portfolioAmount = () => document.querySelector(".portfolio-copy h2")?.textContent;
 
+test("the overview displays an exact portfolio sum above one account's u128 limit", async () => {
+  const [first, second] = recordedAddresses();
+  const { net } = await recordedNetwork({ balances: { [first]: (1n << 128n) - 1n, [second]: 1n } });
+  const data = await loadWalletData(net, [first, second].map((address, index) => ({ id: String(index), name: `Wallet ${index}`, address })));
+  render(<WalletOverview net={net} data={data} selectedWalletId="0" onSelectWallet={vi.fn()}
+    onWallets={vi.fn()} onOpenWallet={vi.fn()} onGovernance={vi.fn()} />);
+  expect(portfolioAmount()).toBe(`340,282,366,920,938,463,463.374607431768211456 ${net.token.symbol}`);
+});
+
 test("the overview excludes tracked balances, previews only the scoped wallet and opens it explicitly", async () => {
   const [first, second] = recordedAddresses();
   const { net } = await recordedNetwork({ balances: { [second]: 5n * 10n ** 18n } });
