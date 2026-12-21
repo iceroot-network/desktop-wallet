@@ -113,3 +113,71 @@ test.each(["lock", "cancel"])("%s ignores pending results and discards the impor
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(add).not.toHaveBeenCalled();
 });
+
+test("a rejected paste keeps the prior text but cannot add it as the new list", async () => {
+  const resolve = vi.fn(async () => "sample-three");
+  const { add, paste, submit } = setup([], resolve);
+  const area = screen.getByLabelText<HTMLTextAreaElement>("Paste recipients");
+  const action = screen.getByRole<HTMLButtonElement>("button", { name: "Add recipients" });
+  paste("orchard,1");
+  area.setSelectionRange(0, area.value.length);
+  const clipboardData = { getData: () => "x".repeat(128 * 1024 + 1) };
+  expect(fireEvent.paste(area, { clipboardData })).toBe(false);
+  expect(area.value).toBe("orchard,1");
+  expect(screen.getByRole("alert").textContent).toContain("128 KB");
+  expect(area.getAttribute("aria-invalid")).toBe("true");
+  expect(action.disabled).toBe(true);
+  // If a later handler cancels the new paste, the old list must remain blocked.
+  expect(fireEvent.paste(area, { clipboardData: { getData: () => "sample-two,2" } })).toBe(true);
+  expect(action.disabled).toBe(true);
+  expect(fireEvent.paste(area, { clipboardData: { getData: () => "orchard,1" } })).toBe(true);
+  expect(action.disabled).toBe(false);
+  expect(fireEvent.paste(area, { clipboardData })).toBe(false);
+  fireEvent.click(screen.getByLabelText("Same amount for everyone"));
+  fireEvent.change(screen.getByLabelText("Amount per recipient"), { target: { value: "4" } });
+  expect(screen.getByRole("alert").textContent).toContain("128 KB");
+  expect(action.disabled).toBe(true);
+  submit();
+  expect(resolve).not.toHaveBeenCalled();
+  expect(add).not.toHaveBeenCalled();
+  paste("sample-two");
+  expect(screen.queryByRole("alert")).toBeNull();
+  submit();
+  await waitFor(() => expect(add).toHaveBeenCalledWith([{ recipient: "sample-two", amount: "4" }]));
+});
+
+test("the paste limit counts the UTF-8 result of replacing a selection", async () => {
+  const { add, paste, submit } = setup();
+  const area = screen.getByLabelText<HTMLTextAreaElement>("Paste recipients");
+  const prefix = "sample-one,1";
+  paste(prefix + "xx");
+  area.setSelectionRange(prefix.length, area.value.length);
+  const room = 128 * 1024 - prefix.length;
+  const over = " ".repeat(room - 1) + "\u00a0";
+  expect(fireEvent.paste(area, { clipboardData: { getData: () => over } })).toBe(false);
+  expect(screen.getByRole("alert").textContent).toContain("128 KB");
+  const exact = " ".repeat(room - 3) + "\u00a0\r\n";
+  expect(fireEvent.paste(area, { clipboardData: { getData: () => exact } })).toBe(true);
+  paste(prefix + exact.replace("\r\n", "\n"));
+  expect(screen.queryByRole("alert")).toBeNull();
+  submit();
+  await waitFor(() => expect(add).toHaveBeenCalledWith([{ recipient: "sample-one", amount: "1" }]));
+});
+
+test("oversized text is rejected on edit before lookup and a file can replace it", async () => {
+  const { add, paste, submit } = setup();
+  const area = screen.getByLabelText<HTMLTextAreaElement>("Paste recipients");
+  paste("x".repeat(128 * 1024 - 1) + "\u00a0");
+  expect(screen.getByRole("alert").textContent).toContain("128 KB");
+  expect(area.value).toBe("");
+  submit();
+  expect(add).not.toHaveBeenCalled();
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const bytes = new TextEncoder().encode("sample-two,2");
+  const file = { name: "sample.txt", size: bytes.byteLength, arrayBuffer: async () => bytes.buffer };
+  fireEvent.change(input, { target: { files: [file] } });
+  await screen.findByDisplayValue("sample-two,2");
+  expect(screen.queryByRole("alert")).toBeNull();
+  submit();
+  await waitFor(() => expect(add).toHaveBeenCalledWith([{ recipient: "sample-two", amount: "2" }]));
+});

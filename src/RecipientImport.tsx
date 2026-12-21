@@ -31,10 +31,15 @@ export function RecipientImport(props: Props) {
   </>;
 }
 
+function exceedsListLimit(value: string) {
+  return value.length > importByteLimit || new TextEncoder().encode(value).length > importByteLimit;
+}
+
 function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button, close }: Props & {
   available: number; button: React.RefObject<HTMLButtonElement | null>; close: () => void;
 }) {
   const [text, setText] = useState("");
+  const [overLimit, setOverLimit] = useState(false);
   const [shared, setShared] = useState(false);
   const [amount, setAmount] = useState("");
   const [message, setMessage] = useState("");
@@ -42,14 +47,43 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
   const [busy, setBusy] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const help = useId();
+  const sizeError = useId();
   const lookup = useImportLookup(resolve, check);
   const task = useRef(0);
   useEffect(() => () => { task.current++; }, []);
 
   const clearErrors = () => { setMessage(""); setErrors([]); };
+  function rejectList() {
+    clearErrors();
+    setOverLimit(true);
+  }
+
+  function checkPaste(event: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const paste = event.clipboardData.getData("text/plain");
+    const { value, selectionStart, selectionEnd } = event.currentTarget;
+    // A textarea replaces the selection and normalizes CRLF to one line break.
+    const next = paste.length > 2 * importByteLimit ? null
+      : value.slice(0, selectionStart) + paste.replace(/\r\n?/g, "\n") + value.slice(selectionEnd);
+    if (next === null || exceedsListLimit(next)) {
+      event.preventDefault();
+      rejectList();
+    } else if (paste && next === value) {
+      // Replacing a selection with the same valid text need not fire a change event.
+      setOverLimit(false);
+    }
+  }
+
+  function editList(value: string) {
+    if (exceedsListLimit(value)) return rejectList();
+    clearErrors();
+    setOverLimit(false);
+    setText(value);
+  }
+
   async function readFile(input: File) {
     const current = ++task.current;
     clearErrors();
+    setOverLimit(false);
     setText("");
     if (!/\.(csv|txt)$/i.test(input.name)) return setMessage("Choose a CSV or TXT file.");
     if (input.size > importByteLimit) return setMessage("Use a file of 128 KB or less.");
@@ -58,7 +92,7 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
       const content = new TextDecoder("utf-8", { fatal: true }).decode(await input.arrayBuffer());
       if (current !== task.current) return;
       if (!content.trim() || content.includes("\0")) setMessage("Choose a non-empty UTF-8 CSV or TXT file.");
-      else setText(content);
+      else editList(content);
     } catch {
       if (current === task.current) setMessage("Could not read the file. Choose a UTF-8 CSV or TXT file.");
     } finally {
@@ -67,9 +101,9 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
   }
 
   async function add() {
-    if (busy) return;
+    if (busy || overLimit) return;
     clearErrors();
-    if (new TextEncoder().encode(text).length > importByteLimit) return setMessage("Use a list of 128 KB or less.");
+    if (exceedsListLimit(text)) return rejectList();
     if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) return setMessage("Decimals is a whole number from 0 to 18.");
     const parsed = parseRecipients(text, shared ? amount : null, decimals, available);
     if (parsed.errors.length) return setErrors(parsed.errors);
@@ -105,7 +139,7 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
     theme={button.current?.closest("[data-theme]")?.getAttribute("data-theme") ?? undefined}
     returnFocus={button} onClose={close}
     primaryAction={<button type="button" className="button button-primary" onClick={() => void add()}
-      disabled={busy || !text.trim() || (shared && !amount.trim())}>Add recipients</button>}>
+      disabled={busy || overLimit || !text.trim() || (shared && !amount.trim())}>Add recipients</button>}>
     <div className="recipient-import-fields">
       <div id={help} className="recipient-import-guide">
         <p className="flow-note">Add up to {available} more. Use one address or registered name per line. Separate columns with a comma, semicolon or tab.</p>
@@ -137,8 +171,10 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
       </div>
       <label className="field"><span>Paste recipients</span>
         <textarea rows={4} aria-describedby={help} value={text} disabled={busy} autoCapitalize="none" autoComplete="off" spellCheck={false}
-          placeholder={shared ? "address" : "address,amount"} onChange={event => { clearErrors(); setText(event.target.value); }} />
+          aria-invalid={overLimit} aria-errormessage={overLimit ? sizeError : undefined}
+          placeholder={shared ? "address" : "address,amount"} onPaste={checkPaste} onChange={event => editList(event.target.value)} />
       </label>
+      {overLimit && <p id={sizeError} className="flow-error" role="alert">Use a list of 128 KB or less.</p>}
       <label className="recipient-import-shared"><input type="checkbox" checked={shared} disabled={busy}
         onChange={event => { clearErrors(); setShared(event.target.checked); }} /> Same amount for everyone</label>
       {shared && <label className="field"><span>Amount per recipient</span>
