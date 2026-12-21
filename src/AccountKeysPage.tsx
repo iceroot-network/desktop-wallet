@@ -3,13 +3,13 @@
 // changes who can move the funds, so each shows what it means, asks for an explicit confirmation, and goes through the
 // wallet's own review and signing. The plugin makes the keys' proofs and the signer; this page never sees a key.
 
-import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import { ChevronRight, KeyRound, KeySquare, RefreshCw, ShieldCheck, ShieldAlert, Users, WalletMinimal, type LucideIcon } from "lucide-react";
 import "./account-keys.css";
-import { isAccountKey, isMemberKeyId, keyRotateRequest, multisigRequest, requireMultisigAccount, secondKeyRequest } from "./assetOps";
+import { isAccountKey, keyRotateRequest, multisigRequest, requireMultisigAccount, secondKeyRequest } from "./assetOps";
 import { readAccountRecord, type AccountRecord, type AuthState } from "./chainReads";
-import { pqErrorText, pqKeyFor } from "./pqKeys";
+import { accountKeyId, useKeyChoice } from "./keyChoice";
+import { pqErrorText } from "./pqKeys";
 import { Confirm, Facts, Loading, Memo, Note, RequestFlow, useChain, type DataProps } from "./requestKit";
 import type { WalletReference } from "./storage";
 
@@ -137,13 +137,6 @@ function KeyAction({ icon: Icon, label, hint, onClick }: { icon: LucideIcon; lab
   </button>;
 }
 
-/** The other wallets whose key is open, to choose one. */
-function useChoice(props: DataProps) {
-  const [chosen, setChosen] = useState("");
-  const open = props.operations.peers().filter(item => item.open && item.wallet.id !== props.operations.wallet().id).map(item => item.wallet);
-  return { open, wallet: open.find(item => item.id === chosen), chosen, setChosen };
-}
-
 function WalletChoice({ label, open, chosen, onChoose }: { label: string; open: readonly WalletReference[]; chosen: string; onChoose: (id: string) => void }) {
   if (open.length === 0) return <p className="flow-note">No other wallet is unlocked. Unlock it under Account keys first.</p>;
   return <label className="field"><span>{label}</span>
@@ -155,11 +148,11 @@ function WalletChoice({ label, open, chosen, onChoose }: { label: string; open: 
 }
 
 function SecondKeyFlow(props: DataProps) {
-  const { open, wallet, chosen, setChosen } = useChoice(props);
+  const { open, selection, chosen, setChosen, requireKey } = useKeyChoice(props.operations);
   const [understood, setUnderstood] = useState(false);
   const [memo, setMemo] = useState("");
-  return <RequestFlow {...props} title="Add a second key" form={{ chosen, understood, memo }} ready={!!wallet && understood}
-    make={() => { const key = wallet && pqKeyFor(wallet.id); if (!wallet || !key) throw new Error("Unlock the wallet that holds the second key."); return secondKeyRequest(props.operations.platform, key.handle, wallet, memo); }}>
+  return <RequestFlow {...props} title="Add a second key" form={{ selection, understood, memo }} ready={!!selection && understood}
+    make={() => secondKeyRequest(props.operations.platform, requireKey("Unlock the wallet that holds the second key."), memo)}>
     <Note>Starting with the next block, every transaction needs both this wallet’s key and the second key. If you lose either key, no one can move the funds.</Note>
     <WalletChoice label="Wallet that holds the second key" open={open} chosen={chosen} onChoose={setChosen} />
     <Confirm checked={understood} onChange={setUnderstood}>I understand that losing either key locks the funds for good</Confirm>
@@ -168,11 +161,11 @@ function SecondKeyFlow(props: DataProps) {
 }
 
 function RotateFlow({ target, ...props }: DataProps & { target: "account" | "second" }) {
-  const { open, wallet, chosen, setChosen } = useChoice(props);
+  const { open, selection, chosen, setChosen, requireKey } = useKeyChoice(props.operations);
   const [understood, setUnderstood] = useState(false);
   const [memo, setMemo] = useState("");
-  return <RequestFlow {...props} title={target === "account" ? "Replace the account key" : "Replace the second key"} form={{ target, chosen, understood, memo }} ready={!!wallet && understood}
-    make={() => { const key = wallet && pqKeyFor(wallet.id); if (!wallet || !key) throw new Error("Unlock the wallet that holds the new key."); return keyRotateRequest(props.operations.platform, target, key.handle, wallet, memo); }}>
+  return <RequestFlow {...props} title={target === "account" ? "Replace the account key" : "Replace the second key"} form={{ target, selection, understood, memo }} ready={!!selection && understood}
+    make={() => keyRotateRequest(props.operations.platform, target, requireKey("Unlock the wallet that holds the new key."), memo)}>
     <Note>Your address stays the same. The old key stops working as soon as the change takes effect. Starting with the next block, you need the new key to sign. If you lose it, no one can move the funds.</Note>
     <WalletChoice label="Wallet that holds the new key" open={open} chosen={chosen} onChoose={setChosen} />
     <Confirm checked={understood} onChange={setUnderstood}>I understand that the old key stops working and the new key must be kept</Confirm>
@@ -188,8 +181,7 @@ function MultisigFlow(props: DataProps) {
     const wallets = props.operations.peers().map(item => item.wallet).filter(item => item.publicKey !== undefined);
     return Promise.all(wallets.map(async wallet => {
       const publicKey = wallet.publicKey!;
-      const id = await invoke<unknown>("account_key_id", { publicKey }).catch(() => null);
-      const keyId = isMemberKeyId(id) ? id : "";
+      const keyId = await accountKeyId(publicKey) ?? "";
       const reason = !keyId ? "This wallet’s key could not be checked."
         : isAccountKey(account, wallet.address, keyId) ? "This is already a key of this account." : "";
       return { wallet, publicKey, keyId, reason };

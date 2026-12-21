@@ -690,6 +690,126 @@ test("a hash lock is taken back only once its expiry is final", async () => {
   await waitFor(() => expect((screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement).disabled).toBe(false));
 });
 
+const KEY_CHANGE_CASES = [
+  { action: "Add a second key", kind: "second-key-register", command: "id_draft_second_key_register", target: "" },
+  { action: "Replace the account key", kind: "key-rotate", command: "id_draft_key_rotate", target: "account" },
+  { action: "Replace the second key", kind: "key-rotate", command: "id_draft_key_rotate", target: "second" },
+  { action: "Change the consensus key", kind: "validator-update", command: "id_draft_validator_update", target: "consensus" },
+  { action: "Change the node key", kind: "validator-update", command: "id_draft_validator_update", target: "node" },
+] as const;
+
+const holderId = "5c".repeat(32);
+const held = { handle: 12, address: "tice1holder", publicKey: "ab".repeat(1952) };
+
+async function chooseKey(change: typeof KEY_CHANGE_CASES[number], shownId = holderId, savedKey: string | null = held.publicKey, opened = held) {
+  const { action, kind, target } = change;
+  const operation = kind === "second-key-register" ? { keyId: shownId }
+    : kind === "key-rotate" ? { target, newKeyId: shownId } : { slot: target, keyId: shownId };
+  const authentication = target === "second"
+    ? { state: "key_and_second", key_id: "bb".repeat(32), second_key_id: "cc".repeat(32) }
+    : { state: "key", key_id: "bb".repeat(32) };
+  const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => ({
+    address: FUNDED_ADDRESS, nonce: "3", mempool_nonce: "3", block_identifier: { index: 40 }, authentication,
+  }) };
+  const wallet = { id: "w2", name: "Key holder", address: held.address, publicKey: savedKey ?? undefined };
+  const { props, command } = account({ kind, operation }, { reader, peers: [{ wallet, open: true }] });
+  const open = vi.spyOn(keys, "pqKeyFor").mockImplementation(id => id === wallet.id ? opened : undefined);
+  vi.mocked(invoke).mockReset().mockResolvedValue(holderId);
+  onTestFinished(() => { open.mockRestore(); vi.mocked(invoke).mockReset(); });
+  const { rerender } = render(kind === "validator-update" ? <ValidatorUpdateFlow {...props} /> : <AccountKeysPage {...props} />);
+  if (kind === "validator-update") {
+    fireEvent.change(screen.getByLabelText("Key to change"), { target: { value: target } });
+  } else {
+    fireEvent.click(await screen.findByRole("button", { name: action }));
+  }
+  fireEvent.change(screen.getByLabelText(/Wallet that holds/), { target: { value: wallet.id } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /I understand/ }));
+  const review = () => fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  return { command, review, open, wallet, rerender, props };
+}
+
+test.each(KEY_CHANGE_CASES)("$action refuses a different key ID and releases the draft", async change => {
+  const { command, review } = await chooseKey(change, "6d".repeat(32));
+  review();
+  expect((await screen.findByRole("alert")).textContent).toContain("The preview shows different transaction details. Nothing was signed.");
+  expect(command).toHaveBeenCalledWith(change.command, expect.anything());
+  expect(command).toHaveBeenCalledWith("id_draft_release", expect.anything());
+  expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
+test.each(KEY_CHANGE_CASES)("$action reviews only the key of the selected wallet", async change => {
+  const { command, review, wallet } = await chooseKey(change);
+  review();
+  await screen.findByRole("button", { name: "Sign and send" });
+  const details = within(screen.getByLabelText("What you sign"));
+  expect(details.getByText(holderId)).toBeTruthy();
+  expect(details.getByText(wallet.name)).toBeTruthy();
+  expect(details.getByText(wallet.address)).toBeTruthy();
+  expect(invoke).toHaveBeenCalledWith("account_key_id", { publicKey: held.publicKey });
+  const fields = change.kind === "second-key-register" ? { secondKey: held.handle }
+    : change.kind === "key-rotate" ? { target: change.target, newKey: held.handle } : { slot: change.target, newKey: held.handle };
+  expect(command).toHaveBeenCalledWith(change.command, { ...fields, link: 3, key: 2, memo: null });
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
+test("a key choice can be checked again after the local ID lookup failed", async () => {
+  const { command, review } = await chooseKey(KEY_CHANGE_CASES[0]);
+  vi.mocked(invoke).mockRejectedValueOnce(new Error("internal failure"));
+  review();
+  expect((await screen.findByRole("alert")).textContent).toContain("This wallet’s key could not be checked.");
+  expect(command).not.toHaveBeenCalledWith("id_draft_second_key_register", expect.anything());
+  expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+  review();
+  expect(await screen.findByRole("button", { name: "Sign and send" })).toBeTruthy();
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
+test("a key choice with only a saved address uses the matching open key", async () => {
+  const { review } = await chooseKey(KEY_CHANGE_CASES[1], holderId, null);
+  review();
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(invoke).toHaveBeenCalledWith("account_key_id", { publicKey: held.publicKey });
+  expect(within(screen.getByLabelText("What you sign")).getByText(holderId)).toBeTruthy();
+});
+
+test.each([
+  { name: "different public key", opened: { ...held, publicKey: "dc".repeat(1952) }, saved: held.publicKey },
+  { name: "different address", opened: { ...held, address: "tice1other" }, saved: null },
+])("a key choice refuses an open wallet with a $name", async ({ opened, saved }) => {
+  const { command, review } = await chooseKey(KEY_CHANGE_CASES[0], holderId, saved, opened);
+  review();
+  expect((await screen.findByRole("alert")).textContent).toContain("This wallet’s key could not be checked.");
+  expect(invoke).not.toHaveBeenCalled();
+  expect(command).not.toHaveBeenCalledWith("id_draft_second_key_register", expect.anything());
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
+test("a key choice released during the identity lookup cannot start a draft", async () => {
+  const { command, review, open } = await chooseKey(KEY_CHANGE_CASES[3]);
+  vi.mocked(invoke).mockImplementationOnce(async () => {
+    open.mockReturnValue(undefined);
+    return holderId;
+  });
+  review();
+  expect((await screen.findByRole("alert")).textContent).toContain("This wallet’s key could not be checked.");
+  expect(command).not.toHaveBeenCalledWith("id_draft_validator_update", expect.anything());
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
+test("a key choice changed under the same wallet ID requires a new review", async () => {
+  const { command, review, wallet, rerender, props } = await chooseKey(KEY_CHANGE_CASES[2]);
+  review();
+  const sign = await screen.findByRole("button", { name: "Sign and send" });
+  wallet.publicKey = "cd".repeat(1952);
+  rerender(<AccountKeysPage {...props} />);
+  fireEvent.click(sign);
+  expect((await screen.findByRole("alert")).textContent).toContain("The details changed after the preview.");
+  expect(command).toHaveBeenCalledWith("id_draft_release", expect.anything());
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
 test("the key pages offer a second key, a new key and a multisig, and ask to unlock the other wallets first", async () => {
   const reader = { networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
     post: async () => ({ address: FUNDED_ADDRESS, nonce: "1", mempool_nonce: "1", block_identifier: { index: 5, hash: "c".repeat(64) }, authentication: { state: "none" } }) };

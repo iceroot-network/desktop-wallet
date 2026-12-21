@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { PqError } from "./shared/wallet-ops/errors";
 import {
   ROOT_REF, assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, htlcClaimRequest, htlcLockRequest, htlcRefundRequest,
-  CLAIM_MAX, keyRotateRequest, METADATA_UNCHANGED, metadataProblem, metadataUnchangedProblem, offerExpiryProblem, multisigRequest, parseOfferSummary, positiveUnits, secondKeyRequest, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest,
+  CLAIM_MAX, keyRotateRequest, METADATA_UNCHANGED, metadataProblem, metadataUnchangedProblem, offerExpiryProblem, multisigRequest, parseOfferSummary, positiveUnits, secondKeyRequest, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest, validatorUpdateRequest,
   type AssetRef,
 } from "./assetOps";
 import { ChainError, type HeartwoodReader } from "./shared/wallet-ops/heartwood";
@@ -370,12 +370,58 @@ test("a swap side that is an asset named like the coin reads differently from th
   }
 });
 
-test("key operations take other wallets' keys, show their key ids, and need two to five different members", async () => {
+const freshKey = {
+  name: "Wallet 2", address: FIRST, handle: 12,
+  readId: async () => "8e".repeat(32), isCurrent: () => true,
+};
+
+test("key changes check the requested slot and ID field even when another field contains the right ID", async () => {
+  const keyId = await freshKey.readId();
+  const rotation = (operation: unknown) => keyRotateRequest(plugin({ kind: "key-rotate", operation }).platform, "second", freshKey, "");
+  const update = (operation: unknown) => validatorUpdateRequest(plugin({ kind: "validator-update", operation }).platform, "node", freshKey, "");
+  for (const request of [
+    rotation({ target: "account", newKeyId: keyId }),
+    rotation({ target: "second", keyId }),
+    update({ slot: "consensus", keyId }),
+    update({ slot: "node", newKeyId: keyId }),
+    secondKeyRequest(plugin({ kind: "second-key-register", operation: { newKeyId: keyId } }).platform, freshKey, ""),
+  ]) {
+    await expect(review(request)).rejects.toThrow(/preview shows different transaction details/);
+  }
+});
+
+test("an unavailable or malformed expected key ID stops a key change before a draft", async () => {
+  for (const id of [null, "", "0".repeat(63), "AB".repeat(32), "zz".repeat(32)]) {
+    const { platform, asked } = plugin({ kind: "second-key-register", operation: { keyId: id } });
+    const request = secondKeyRequest(platform, { ...freshKey, readId: async () => id }, "");
+    await expect(review(request)).rejects.toThrow(/key could not be checked/);
+    expect(asked).toHaveLength(0);
+  }
+});
+
+test("a failed key lookup cannot reuse a previously checked ID", async () => {
+  let expected: string | null = await freshKey.readId();
+  const { platform } = plugin({ kind: "second-key-register", operation: { keyId: expected } });
+  const request = secondKeyRequest(platform, { ...freshKey, readId: async () => expected }, "");
+  const made = await request.build(link, 9);
+  expect(request.check(made.preview, made).rows).toContainEqual(expect.objectContaining({ value: expected }));
+  expected = null;
+  await expect(request.build(link, 9)).rejects.toThrow(/key could not be checked/);
+  expect(() => request.check(made.preview, made)).toThrow(/preview shows different transaction details/);
+});
+
+test("releasing the selected key while building invalidates the pending preview", async () => {
+  const keyId = await freshKey.readId();
+  const { platform } = plugin({ kind: "key-rotate", operation: { target: "account", newKeyId: keyId } });
+  let current = true;
+  const request = keyRotateRequest(platform, "account", { ...freshKey, isCurrent: () => current }, "");
+  const made = await request.build(link, 9);
+  current = false;
+  expect(() => request.check(made.preview, made)).toThrow(/preview shows different transaction details/);
+});
+
+test("multisig checks the IDs of two to five different members in order", async () => {
   const holder = { name: "Wallet 2", address: FIRST };
-  const second = plugin({ kind: "second-key-register", operation: { keyId: "8e".repeat(32), scheme: 2 } });
-  expect(secondKeyRequest(second.platform, 12, holder, "").memo).toBe("");
-  const rotate = plugin({ kind: "key-rotate", operation: { target: "second", keyId: "9d".repeat(32), scheme: 2 } });
-  expect(keyRotateRequest(rotate.platform, "second", 12, holder, "").memo).toBe("");
   const members = [
     { ...holder, publicKey: "11".repeat(1952), keyId: "7f".repeat(32) },
     { name: "Wallet 3", address: OWN, publicKey: "22".repeat(1952), keyId: "8e".repeat(32) },

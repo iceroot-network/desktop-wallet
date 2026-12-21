@@ -553,26 +553,52 @@ export function swapTakerRequest(platform: WalletPlatform, offerFile: string, of
 
 export type KeyHolder = { readonly name: string; readonly address: string };
 
-export function secondKeyRequest(platform: WalletPlatform, secondHandle: number, holder: KeyHolder, memo: string): GuardedRequest {
-  return build(platform, 'id_draft_second_key_register', { secondKey: secondHandle }, memo, 'second-key-register', (op) => {
-    need(typeof op['keyId'] === 'string' && isId(op['keyId'] as string));
-    return {
-      title: 'Add a second key', rootDebit: 0n,
-      rows: [{ label: 'Second key from', value: holder.name, note: holder.address }, { label: 'Second key id', value: op['keyId'] as string, mono: true },
-        { label: 'What it means', value: 'From the next block on, every transaction of this account needs BOTH keys. If you lose either key, you can no longer send from this account and the funds stay in it. Keep both wallets and their recovery words.' }],
-    };
-  });
+export type SelectedKey = KeyHolder & {
+  readonly handle: number;
+  readonly readId: () => Promise<string | null>;
+  readonly isCurrent: () => boolean;
+};
+
+/** Resolve the selected wallet's ID before building, then check it again against the unsigned preview. */
+function keyCheck(holder: SelectedKey) {
+  let expected: string | undefined;
+  return {
+    before: async () => {
+      expected = undefined;
+      const id = holder.isCurrent() ? await holder.readId() : null;
+      if (!isKeyId(id) || !holder.isCurrent()) throw new Error('This wallet’s key could not be checked.');
+      expected = id;
+    },
+    verify: (shown: unknown) => {
+      if (!expected || shown !== expected || !holder.isCurrent()) throw mismatch();
+      return expected;
+    },
+  };
 }
 
-export function keyRotateRequest(platform: WalletPlatform, target: 'account' | 'second', newHandle: number, holder: KeyHolder, memo: string): GuardedRequest {
-  return build(platform, 'id_draft_key_rotate', { target, newKey: newHandle }, memo, 'key-rotate', (op) => {
-    need(op['target'] === target && typeof op['newKeyId'] === 'string' && isId(op['newKeyId'] as string));
+export function secondKeyRequest(platform: WalletPlatform, holder: SelectedKey, memo: string): GuardedRequest {
+  const key = keyCheck(holder);
+  return build(platform, 'id_draft_second_key_register', { secondKey: holder.handle }, memo, 'second-key-register', (op) => {
+    const keyId = key.verify(op['keyId']);
+    return {
+      title: 'Add a second key', rootDebit: 0n,
+      rows: [{ label: 'Second key from', value: holder.name, note: holder.address }, { label: 'Second key id', value: keyId, mono: true },
+        { label: 'What it means', value: 'From the next block on, every transaction of this account needs BOTH keys. If you lose either key, you can no longer send from this account and the funds stay in it. Keep both wallets and their recovery words.' }],
+    };
+  }, key.before);
+}
+
+export function keyRotateRequest(platform: WalletPlatform, target: 'account' | 'second', holder: SelectedKey, memo: string): GuardedRequest {
+  const key = keyCheck(holder);
+  return build(platform, 'id_draft_key_rotate', { target, newKey: holder.handle }, memo, 'key-rotate', (op) => {
+    need(op['target'] === target);
+    const keyId = key.verify(op['newKeyId']);
     return {
       title: target === 'account' ? 'Replace the account key' : 'Replace the second key', rootDebit: 0n,
-      rows: [{ label: 'New key from', value: holder.name, note: holder.address }, { label: 'New key id', value: op['newKeyId'] as string, mono: true },
+      rows: [{ label: 'New key from', value: holder.name, note: holder.address }, { label: 'New key id', value: keyId, mono: true },
         { label: 'What it means', value: 'The old key stops working for this account at once; only the new key signs from the next block on. If you lose the new key, you can no longer send from this account. Keep its wallet and recovery words.' }],
     };
-  });
+  }, key.before);
 }
 
 /** The first transaction carries the wallet's own key. After a replacement the address stays the same. */
@@ -582,7 +608,7 @@ export function isAccountKey(account: AccountRecord, address: string, keyId?: st
     || (keyId !== undefined && (keyId === auth.keyId || keyId === auth.secondKeyId));
 }
 
-export function isMemberKeyId(value: unknown): value is string {
+export function isKeyId(value: unknown): value is string {
   return typeof value === 'string' && isId(value);
 }
 
@@ -600,7 +626,7 @@ export function multisigRequest(platform: WalletPlatform, threshold: number, sel
   const members = selected.map(member => ({ ...member }));
   if (members.length < 2 || members.length > 5) throw new Error('A multisig account has 2 to 5 members.');
   if (!Number.isInteger(threshold) || threshold < 1 || threshold > members.length) throw new Error('The number of signatures needed is from 1 to the number of members.');
-  need(members.every(member => isMemberKeyId(member.keyId)));
+  need(members.every(member => isKeyId(member.keyId)));
   if (new Set(members.map(member => member.publicKey)).size !== members.length
     || new Set(members.map(member => member.keyId)).size !== members.length) throw new Error('Each member must be a different key.');
   let account: AccountRecord | undefined;
@@ -630,18 +656,20 @@ export function multisigRequest(platform: WalletPlatform, threshold: number, sel
 export type ValidatorSlot = 'consensus' | 'node';
 
 /** Updates one key of this account's validator to the key of a wallet that is open. The mobile and browser wallets have no such command. */
-export function validatorUpdateRequest(platform: WalletPlatform, slot: ValidatorSlot, newHandle: number, holder: KeyHolder, memo: string): GuardedRequest {
-  return build(platform, 'id_draft_validator_update', { slot, newKey: newHandle }, memo, 'validator-update', (op) => {
-    need(op['slot'] === slot && typeof op['keyId'] === 'string' && isId(op['keyId'] as string));
+export function validatorUpdateRequest(platform: WalletPlatform, slot: ValidatorSlot, holder: SelectedKey, memo: string): GuardedRequest {
+  const key = keyCheck(holder);
+  return build(platform, 'id_draft_validator_update', { slot, newKey: holder.handle }, memo, 'validator-update', (op) => {
+    need(op['slot'] === slot);
+    const keyId = key.verify(op['keyId']);
     return {
       title: `Change the ${slot} key of your validator`, rootDebit: 0n,
       rows: [{ label: 'Key to change', value: slot === 'consensus' ? 'Consensus key (signs blocks)' : 'Node key (names the node to its peers)' },
-        { label: 'New key from', value: holder.name, note: holder.address }, { label: 'New key id', value: op['keyId'] as string, mono: true },
+        { label: 'New key from', value: holder.name, note: holder.address }, { label: 'New key id', value: keyId, mono: true },
         { label: 'What it means', value: slot === 'consensus'
           ? 'The new consensus key does not sign at the next block: it takes over at a round boundary, some blocks after this one is included. Your forger must run with the matching key file by then, or this validator stops signing. Keep the wallet that holds the new key and its recovery words.'
           : 'The new node key names your node to its peers once this transaction is included. Your relay must run with the matching key file, or it cannot connect. Keep the wallet that holds the new key and its recovery words.' }],
     };
-  });
+  }, key.before);
 }
 
 /** Declares how much of this validator's rewards go to its voters, how often they are paid, and from which address. */
