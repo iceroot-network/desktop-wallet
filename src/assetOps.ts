@@ -582,25 +582,47 @@ export function isAccountKey(account: AccountRecord, address: string, keyId?: st
     || (keyId !== undefined && (keyId === auth.keyId || keyId === auth.secondKeyId));
 }
 
-export function multisigRequest(platform: WalletPlatform, threshold: number, members: readonly (KeyHolder & { readonly publicKey: string })[], memo: string): GuardedRequest {
+export function isMemberKeyId(value: unknown): value is string {
+  return typeof value === 'string' && isId(value);
+}
+
+export function requireMultisigAccount(account: AccountRecord | undefined): asserts account is AccountRecord {
+  const auth = account?.authentication;
+  if (!auth || ((auth.state === 'key' || auth.state === 'key_and_second') && !auth.keyId)
+    || (auth.state === 'key_and_second' && !auth.secondKeyId)) {
+    throw new PreSignRefusal('The network did not return the full signing requirements.');
+  }
+}
+
+type MultisigMember = KeyHolder & { readonly publicKey: string; readonly keyId: string };
+
+export function multisigRequest(platform: WalletPlatform, threshold: number, selected: readonly MultisigMember[], memo: string): GuardedRequest {
+  const members = selected.map(member => ({ ...member }));
   if (members.length < 2 || members.length > 5) throw new Error('A multisig account has 2 to 5 members.');
   if (!Number.isInteger(threshold) || threshold < 1 || threshold > members.length) throw new Error('The number of signatures needed is from 1 to the number of members.');
-  if (new Set(members.map(member => member.publicKey)).size !== members.length) throw new Error('Each member must be a different key.');
+  need(members.every(member => isMemberKeyId(member.keyId)));
+  if (new Set(members.map(member => member.publicKey)).size !== members.length
+    || new Set(members.map(member => member.keyId)).size !== members.length) throw new Error('Each member must be a different key.');
   let account: AccountRecord | undefined;
   return build(platform, 'id_draft_multisig_register', { threshold, members: JSON.stringify(members.map(member => member.publicKey)) }, memo, 'multisig-register', (op) => {
     const ids = Array.isArray(op['members']) ? op['members'] as unknown[] : [];
-    need(op['threshold'] === threshold && op['memberCount'] === members.length && ids.length === members.length && ids.every(id => typeof id === 'string' && isId(id)));
+    need(op['threshold'] === threshold && op['memberCount'] === members.length && ids.length === members.length);
+    need(members.every((member, index) => ids[index] === member.keyId));
     const current = account;
-    if (current && members.some((member, index) => isAccountKey(current, member.address, ids[index] as string))) {
+    requireMultisigAccount(current);
+    if (members.some(member => isAccountKey(current, member.address, member.keyId))) {
       throw new PreSignRefusal('A member already holds a key of this account. Choose a different member and review again.');
     }
     return {
       title: `Make this account ${threshold} of ${members.length}`, rootDebit: 0n,
       rows: [{ label: 'Signatures needed', value: `${threshold} of ${members.length}` },
-        ...members.map((member, index) => ({ label: `Member ${index + 1}`, value: member.name, note: `${member.address} · key id ${ids[index] as string}` })),
+        ...members.map((member, index) => ({ label: `Member ${index + 1}`, value: member.name, note: `${member.address} · key id ${member.keyId}` })),
         { label: 'What it means', value: `From the next block on, this account is signed by ${threshold} of these ${members.length} keys together. If fewer than ${threshold} of the keys are kept, the funds in this account can never be moved. Keep every member wallet and its recovery words.` }],
     };
-  }, undefined, { precheck: async (reader, address) => { account = await readAccountRecord(reader, address); } });
+  }, undefined, { precheck: async (reader, address) => {
+    account = await readAccountRecord(reader, address).catch(() => undefined);
+    requireMultisigAccount(account);
+  } });
 }
 
 // ---- the validator's own transactions (desktop only) -----------------------------------------------------

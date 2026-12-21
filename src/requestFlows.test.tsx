@@ -693,6 +693,8 @@ test("a hash lock is taken back only once its expiry is final", async () => {
 test("the key pages offer a second key, a new key and a multisig, and ask to unlock the other wallets first", async () => {
   const reader = { networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
     post: async () => ({ address: FUNDED_ADDRESS, nonce: "1", mempool_nonce: "1", block_identifier: { index: 5, hash: "c".repeat(64) }, authentication: { state: "none" } }) };
+  vi.mocked(invoke).mockResolvedValueOnce("ab".repeat(32)).mockResolvedValueOnce("cd".repeat(32));
+  onTestFinished(() => { vi.mocked(invoke).mockReset(); });
   const other = { id: "w2", name: "Second wallet", kind: "phrase", address: "tice1second", createdAt: "", publicKey: "cd".repeat(8) };
   const self = { id: "w1", name: "Devnet wallet", kind: "phrase", address: FUNDED_ADDRESS, createdAt: "", publicKey: "ab".repeat(8) };
   const { props } = account({}, { peers: [{ wallet: self, open: true }, { wallet: other, open: false }] });
@@ -706,6 +708,7 @@ test("the key pages offer a second key, a new key and a multisig, and ask to unl
   const own = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Member Devnet wallet" });
   expect(own.checked).toBe(false);
   expect(own.disabled).toBe(true);
+  expect(invoke).toHaveBeenCalledWith("account_key_id", { publicKey: other.publicKey });
   expect(screen.getByText("This is already a key of this account.")).toBeTruthy();
   expect(screen.getByDisplayValue("Choose members first")).toBeTruthy();
   fireEvent.click(screen.getByLabelText("Member Second wallet"));
@@ -713,7 +716,27 @@ test("the key pages offer a second key, a new key and a multisig, and ask to unl
   expect(review.disabled).toBe(true);
 });
 
-async function chooseMembers(reads: Fake["reader"] = {}) {
+test("a fresh account cannot choose a member whose key ID could not be read", async () => {
+  const peers = ["Missing", "Malformed", "Available"].map((name, index) => ({
+    wallet: { id: name, name, address: name, publicKey: String(index + 1).repeat(3904) }, open: true,
+  }));
+  vi.mocked(invoke).mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValueOnce("bad").mockResolvedValueOnce("cd".repeat(32));
+  onTestFinished(() => { vi.mocked(invoke).mockReset(); });
+  const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => ({
+    address: FUNDED_ADDRESS, nonce: "0", mempool_nonce: "0", block_identifier: { index: 40 }, authentication: { state: "none" },
+  }) };
+  const { props, command } = account({}, { peers, reader });
+  render(<AccountKeysPage {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Make this account multisig" }));
+  for (const { wallet } of peers) {
+    const option = await screen.findByRole<HTMLInputElement>("checkbox", { name: `Member ${wallet.name}` });
+    expect(option.disabled).toBe(wallet.name !== "Available");
+  }
+  expect(screen.getAllByText("This wallet’s key could not be checked.")).toHaveLength(2);
+  expect(command.mock.calls.map(([name]) => name)).not.toContain("id_draft_multisig_register");
+});
+
+async function chooseMembers(reads: Fake["reader"] = {}, reversePreview = false) {
   const authentication = { state: "key_and_second", key_id: "bb".repeat(32), second_key_id: "cc".repeat(32) };
   const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => ({
     address: FUNDED_ADDRESS, nonce: "3", mempool_nonce: "3", block_identifier: { index: 40 }, authentication,
@@ -725,6 +748,7 @@ async function chooseMembers(reads: Fake["reader"] = {}) {
   });
   onTestFinished(() => { vi.mocked(invoke).mockReset(); });
   const operation = { threshold: 2, memberCount: 2, members: ["aa".repeat(32), "dd".repeat(32)] };
+  if (reversePreview) operation.members.reverse();
   const { props, command } = account({ kind: "multisig-register", operation }, { reader: { ...reader, ...reads }, peers });
   render(<AccountKeysPage {...props} />);
   fireEvent.click(await screen.findByRole("button", { name: "Make this account multisig" }));
@@ -740,6 +764,24 @@ async function chooseMembers(reads: Fake["reader"] = {}) {
   fireEvent.click(screen.getByLabelText(/I understand that with fewer/));
   return { command, authentication };
 }
+
+test("the multisig form refuses a preview whose member order differs from the chosen keys", async () => {
+  const { command } = await chooseMembers({}, true);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/preview shows different transaction details/);
+  expect(command).toHaveBeenCalledWith("id_draft_release", expect.anything());
+  expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+  expect(command.mock.calls.some(([name]) => name === "id_draft_sign" || name === "id_signed_submit")).toBe(false);
+});
+
+test("the multisig form stops when the fresh second key identity is missing", async () => {
+  const { command, authentication } = await chooseMembers();
+  Reflect.deleteProperty(authentication, "second_key_id");
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/full signing requirements/);
+  expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+  expect(command.mock.calls.some(([name]) => name === "id_draft_sign")).toBe(false);
+});
 
 test.each(["available", "unavailable"])("a multisig review checks member IDs against the latest account keys with the balance %s", async balance => {
   const reads = balance === "unavailable" ? { account: async () => { throw new Error("Balance unavailable"); } } : {};

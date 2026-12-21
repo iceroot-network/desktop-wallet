@@ -7,7 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import { ChevronRight, KeyRound, KeySquare, RefreshCw, ShieldCheck, ShieldAlert, Users, WalletMinimal, type LucideIcon } from "lucide-react";
 import "./account-keys.css";
-import { isAccountKey, keyRotateRequest, multisigRequest, secondKeyRequest } from "./assetOps";
+import { isAccountKey, isMemberKeyId, keyRotateRequest, multisigRequest, requireMultisigAccount, secondKeyRequest } from "./assetOps";
 import { readAccountRecord, type AccountRecord, type AuthState } from "./chainReads";
 import { pqErrorText, pqKeyFor } from "./pqKeys";
 import { Confirm, Facts, Loading, Memo, Note, RequestFlow, useChain, type DataProps } from "./requestKit";
@@ -184,16 +184,15 @@ function MultisigFlow(props: DataProps) {
   const self = props.operations.wallet();
   const { data, error } = useChain(props.operations, [self.address, props.height, props.revision], async reader => {
     const account = await readAccountRecord(reader, self.address);
-    const { state, keyId, secondKeyId } = account.authentication;
-    if (((state === "key" || state === "key_and_second") && !keyId) || (state === "key_and_second" && !secondKeyId)) {
-      throw new Error("The network did not return the full signing requirements.");
-    }
+    requireMultisigAccount(account);
     const wallets = props.operations.peers().map(item => item.wallet).filter(item => item.publicKey !== undefined);
     return Promise.all(wallets.map(async wallet => {
-      const id = keyId || secondKeyId ? await invoke<string>("account_key_id", { publicKey: wallet.publicKey }).catch(() => null) : undefined;
-      const reason = id === null ? "This wallet’s key could not be checked."
-        : isAccountKey(account, wallet.address, id) ? "This is already a key of this account." : "";
-      return { wallet, reason };
+      const publicKey = wallet.publicKey!;
+      const id = await invoke<unknown>("account_key_id", { publicKey }).catch(() => null);
+      const keyId = isMemberKeyId(id) ? id : "";
+      const reason = !keyId ? "This wallet’s key could not be checked."
+        : isAccountKey(account, wallet.address, keyId) ? "This is already a key of this account." : "";
+      return { wallet, publicKey, keyId, reason };
     }));
   }, "The account keys could not be read.");
   const [picked, setPicked] = useState<readonly string[]>([]);
@@ -201,10 +200,11 @@ function MultisigFlow(props: DataProps) {
   const [understood, setUnderstood] = useState(false);
   const [memo, setMemo] = useState("");
   const candidates = error ? [] : data ?? [];
-  const members = candidates.filter(({ wallet, reason }) => !reason && picked.includes(wallet.id)).map(item => item.wallet);
+  const members = candidates.filter(({ wallet, reason }) => !reason && picked.includes(wallet.id))
+    .map(({ wallet, publicKey, keyId }) => ({ id: wallet.id, name: wallet.name, address: wallet.address, publicKey, keyId }));
   const need = Math.min(threshold, members.length);
-  return <RequestFlow {...props} title="Make this account multisig" form={{ picked: members.map(item => item.id), need, understood, memo }} ready={members.length >= 2 && members.length <= 5 && understood}
-    make={() => multisigRequest(props.operations.platform, need, members.map(item => ({ name: item.name, address: item.address, publicKey: item.publicKey! })), memo)}>
+  return <RequestFlow {...props} title="Make this account multisig" form={{ picked: members.map(({ id, keyId }) => [id, keyId]), need, understood, memo }} ready={members.length >= 2 && members.length <= 5 && understood}
+    make={() => multisigRequest(props.operations.platform, need, members, memo)}>
     <Note>Choose 2 to 5 wallets from this profile and decide how many must sign each transaction. You can only select keys held in this profile. If you lose access to too many keys to reach that number, the funds are permanently locked.</Note>
     {(!data || error) && <Loading error={error} />}
     <ul className="operation-assets">{candidates.map(({ wallet, reason }) => <li key={wallet.id}>

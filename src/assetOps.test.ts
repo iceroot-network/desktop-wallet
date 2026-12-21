@@ -376,9 +376,28 @@ test("key operations take other wallets' keys, show their key ids, and need two 
   expect(secondKeyRequest(second.platform, 12, holder, "").memo).toBe("");
   const rotate = plugin({ kind: "key-rotate", operation: { target: "second", keyId: "9d".repeat(32), scheme: 2 } });
   expect(keyRotateRequest(rotate.platform, "second", 12, holder, "").memo).toBe("");
-  const members = [{ ...holder, publicKey: "7f".repeat(32) }, { name: "Wallet 3", address: OWN, publicKey: "8e".repeat(32) }];
-  const multi = plugin({ kind: "multisig-register", operation: { threshold: 2, memberCount: 2, members: ["7f".repeat(32), "8e".repeat(32)] } });
-  expect(JSON.stringify((await review(multisigRequest(multi.platform, 2, members, ""))).rows)).toContain("can never be moved");
+  const members = [
+    { ...holder, publicKey: "11".repeat(1952), keyId: "7f".repeat(32) },
+    { name: "Wallet 3", address: OWN, publicKey: "22".repeat(1952), keyId: "8e".repeat(32) },
+  ];
+  const operation = { threshold: 2, memberCount: 2, members: members.map(member => member.keyId) };
+  const multi = plugin({ kind: "multisig-register", operation });
+  const request = multisigRequest(multi.platform, 2, members, "");
+  const account = { address: OWN, nonce: "4", mempool_nonce: "4", block_identifier: { index: 20 },
+    authentication: { state: "key", key_id: "bc".repeat(32) } };
+  await request.precheck!(reader({ "/account/details": account }), OWN);
+  expect(JSON.stringify((await review(request)).rows)).toContain("can never be moved");
+  expect(multi.asked[0].args["members"]).toBe(JSON.stringify(members.map(m => m.publicKey)));
+  for (const shown of [
+    [members[1].keyId, members[0].keyId],
+    [members[0].keyId, "cd".repeat(32)],
+    [members[0].keyId, members[0].keyId],
+  ]) {
+    operation.members = shown;
+    await expect(review(request)).rejects.toThrow(/preview shows different transaction details/);
+  }
+  expect(() => multisigRequest(multi.platform, 2, [members[0], { ...members[1], keyId: members[0].keyId }], "")).toThrow();
+  expect(() => multisigRequest(multi.platform, 2, [members[0], { ...members[1], keyId: "" }], "")).toThrow();
   expect(() => multisigRequest(multi.platform, 2, [members[0]!, { ...members[1]!, publicKey: members[0]!.publicKey }], "")).toThrow(/different key/);
   expect(() => multisigRequest(multi.platform, 3, members, "")).toThrow();
   expect(() => multisigRequest(multi.platform, 1, members.slice(0, 1), "")).toThrow();
