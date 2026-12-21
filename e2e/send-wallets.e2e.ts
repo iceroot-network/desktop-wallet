@@ -142,7 +142,8 @@ test("Max sends all units of the chosen asset and pays the fee separately in ROO
   await expect(facts).toContainText("0.001 ROOT");
   await expect(facts).toContainText(asset.currency.metadata.asset_id);
   await page.getByRole("button", { name: "Sign and send" }).click();
-  await expect(page.getByText(/9007199254740993\.001 GOLD sent/)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Sent to the network. Waiting for a block to include it." })).toBeVisible();
+  await expect(page.getByText("If included, 9007199254740993.001 GOLD will be sent. Network fee: 0.001 ROOT.", { exact: true })).toBeVisible();
   expect(await bridgeSent(page)).toMatchObject([{ asset: asset.currency.metadata.asset_id, outputs: [{ address: transfer.other, amount: asset.value }] }]);
 });
 

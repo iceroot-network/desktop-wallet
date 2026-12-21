@@ -76,7 +76,8 @@ for (const [chain, ticker] of [["testnet", "tROOT"], ["devnet", "ROOT"], ["mainn
     expect(screen.getByText("Fee").nextSibling?.textContent).toBe(`0.000000000000001 ${ticker}`);
     expect(screen.getByText("Total leaving the account").nextSibling?.textContent).toBe(`1.000000000000001 ${ticker}`);
     fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
-    expect(await screen.findByText(`1.000000000000001 ${ticker} left the account, fee included.`)).toBeTruthy();
+    expect(await screen.findByText(`If included, 1.000000000000001 ${ticker} will leave the account, fee included.`)).toBeTruthy();
+    expect(screen.queryByText(/left the account/)).toBeNull();
   });
 }
 

@@ -38,7 +38,7 @@ test("the asset page displays the exact balance and reviews a multi-recipient tr
   expect(review.getByText("Total ROOT leaving the account").nextElementSibling?.textContent).toBe("0.000000000000001 ROOT");
   expect(command).toHaveBeenCalledWith("id_draft_asset_transfer", { link: 3, key: 2, asset: asset.id, outputs: JSON.stringify(outputs), memo: null });
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
-  expect(await screen.findByText("1.15 GOLD sent. Network fee: 0.000000000000001 ROOT.")).toBeTruthy();
+  expect(await screen.findByText("If included, 1.15 GOLD will be sent. Network fee: 0.000000000000001 ROOT.")).toBeTruthy();
 });
 
 test.each(["SILVER", "GOLD"])("each operation identifies its asset when the other asset is %s", async symbol => {
@@ -127,7 +127,7 @@ test("Max for an asset fills all units by id, quotes the ROOT fee separately and
   expect(operations.balance).toHaveBeenCalledTimes(5);
   expect(command.mock.calls.some(([name]) => name === "id_draft_sign")).toBe(false);
   fireEvent.click(button("Sign and send"));
-  expect(await screen.findByText("12.06 GOLD sent. Network fee: 0.000000000000002 ROOT.")).toBeTruthy();
+  expect(await screen.findByText("If included, 12.06 GOLD will be sent. Network fee: 0.000000000000002 ROOT.")).toBeTruthy();
 });
 
 test("asset amount errors name the visible recipient, follow removal and clear after correction", async () => {
@@ -306,7 +306,7 @@ test("asset Max quotes only the resolved address, then confirms a holder change 
   expect(command).toHaveBeenCalledWith("id_draft_asset_transfer", expect.objectContaining({ outputs: JSON.stringify(outputs) }));
   fireEvent.click(screen.getByRole("checkbox", { name: /I checked the new address/ }));
   fireEvent.click(button("Sign and send"));
-  await screen.findByText(/12.05 GOLD sent/);
+  await screen.findByText(/If included, 12\.05 GOLD will be sent/);
   expect(resolveName.mock.calls).toEqual([["genesisbr"], ["genesisbr"], ["genesisbr"]]);
   expect(JSON.stringify(command.mock.calls)).not.toMatch(/genesisbr/i);
 });
@@ -336,7 +336,7 @@ test("a changed name in a mixed asset payment vetoes signing until the new addre
   expect(current.getByText("To (2)").nextElementSibling?.textContent).toContain(`genesisbr → ${newHolder}`);
   expect(command).toHaveBeenCalledWith("id_draft_asset_transfer", expect.objectContaining({ outputs: JSON.stringify(outputs) }));
   fireEvent.click(button("Sign and send"));
-  await screen.findByText(/1.15 GOLD sent/);
+  await screen.findByText(/If included, 1\.15 GOLD will be sent/);
   expect(command.mock.calls.filter(([name]) => name === "id_draft_sign")).toHaveLength(1);
 });
 

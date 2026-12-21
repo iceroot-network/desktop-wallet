@@ -4,13 +4,14 @@ import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { BurnAsset, CreateAsset, ExitAsset, ManageAsset, MyAssets } from "./AssetTools";
 import { ChainError } from "./shared/wallet-ops/heartwood";
+import { TransferSession } from "./shared/wallet-ops/transferSession";
 import { AccountKeysPage } from "./AccountKeysPage";
 import * as keys from "./pqKeys";
 import { LocksPage } from "./LocksPage";
 import { SwapPage } from "./SwapPage";
 import { ShareDeclareFlow, ValidatorUpdateFlow } from "./ValidatorKeyFlows";
 import { FUNDED_ADDRESS } from "./test/heartwoodReplay";
-import { pin, testOperationScreen } from "./test/operationScreen";
+import { pin, testOperationScreen, transactionId } from "./test/operationScreen";
 import type { AccountOperations } from "./walletOperations";
 import type { DataProps } from "./requestKit";
 
@@ -64,8 +65,22 @@ test.each([["burn", BurnAsset], ["asset-exit", ExitAsset]] as const)("%s respect
   expect(screen.getByText("ROOT balance after").nextElementSibling?.textContent).toBe("4.999999999999999 ROOT");
 });
 
-test("burning an asset is reviewed with its fee and the ROOT balance after, then sent", async () => {
+test.each([
+  [false, "In block 12. Not final yet."],
+  [true, "In block 12, and final."],
+  [null, "In block 12. Not final: this network has no finality."],
+] as const)("a reviewed asset burn only reads as completed once included (%s)", async (finalized, status) => {
   const { props, command } = account({ kind: "burn", operation: { asset: GOLD.id, amount: "50" } });
+  let include!: () => void;
+  const inBlock = new Promise<void>(resolve => { include = resolve; });
+  const history = async () => {
+    await inBlock;
+    return { entries: [{ id: transactionId, height: 12, finalized }], nextOffset: null };
+  };
+  vi.spyOn(props.operations, "session").mockImplementation(onSent => new TransferSession({
+    platform: props.operations.platform, pin, profileId: "profile", wallet: { address: FUNDED_ADDRESS },
+    keyHandle: () => 2, addressCheck: () => null, reader: { history }, onSent,
+  }));
   render(<BurnAsset {...props} asset={GOLD} />);
   fireEvent.change(screen.getByLabelText("Amount in GOLD"), { target: { value: "0.5" } });
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
@@ -77,8 +92,15 @@ test("burning an asset is reviewed with its fee and the ROOT balance after, then
   expect(review.getByText("ROOT balance after").nextElementSibling?.textContent).toBe("4.999999999999999 ROOT");
   expect(command).toHaveBeenCalledWith("id_draft_burn_asset", { link: 3, key: 2, asset: GOLD.id, amount: "50", memo: null });
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
-  // The receipt says a burn was a burn, not a transfer.
-  expect(await screen.findByText("0.5 GOLD burned. Network fee: 0.000000000000001 ROOT.")).toBeTruthy();
+  const pending = "If included, 0.5 GOLD will be burned. Network fee: 0.000000000000001 ROOT.";
+  const included = "0.5 GOLD burned. Network fee: 0.000000000000001 ROOT.";
+  expect(await screen.findByText("Sent to the network. Waiting for a block to include it.")).toBeTruthy();
+  expect(screen.getByText(pending)).toBeTruthy();
+  expect(screen.queryByText(included)).toBeNull();
+  include();
+  expect(await screen.findByText(status)).toBeTruthy();
+  expect(screen.getByText(included)).toBeTruthy();
+  expect(screen.queryByText(pending)).toBeNull();
 });
 
 test("a burn of more than the account holds is refused on the details, before any draft or signature", async () => {
@@ -126,7 +148,7 @@ test("an exit needs its destination before it can be reviewed, and writes it as 
   expect(command).toHaveBeenCalledWith("id_draft_asset_exit", { link: 3, key: 2, asset: GOLD.id, amount: "100", memo: "elsewhere:addr" });
   expect(within(screen.getByLabelText("What you sign")).getByText("Destination (the memo)")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
-  expect(await screen.findByText("1 GOLD taken out of this network. Network fee: 0.000000000000001 ROOT.")).toBeTruthy();
+  expect(await screen.findByText("If included, 1 GOLD will be taken out of this network. Network fee: 0.000000000000001 ROOT.")).toBeTruthy();
 });
 
 test("asset creation explains invalid fields before review and clears each error on correction", () => {
