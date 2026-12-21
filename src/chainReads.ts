@@ -285,15 +285,24 @@ export type AccountLock = {
 /** Some of the open locks of an account, from `offset` on: up to three pages of a hundred. `next` is where the rest starts (null when there is no more), `total` how many the node counts. */
 export type AccountLocks = { readonly locks: AccountLock[]; readonly next: number | null; readonly total: number };
 
-export async function readAccountLocksFrom(reader: HeartwoodReader, address: string, filter: { role?: LockRole; kind?: LockKind } = {}, from = 0): Promise<AccountLocks> {
+export async function readAccountLocksFrom(reader: HeartwoodReader, address: string, filter: { role?: LockRole; kind?: LockKind } = {}, from = 0, beforePage?: () => void): Promise<AccountLocks> {
   const found: AccountLock[] = [];
   let offset = from;
   let next: number | null = null;
   let total = from;
   for (let page = 0; page < 3; page += 1) {
+    beforePage?.();
     const answer = await ask(reader, 'relay', '/account/locks', { account_identifier: { address }, ...filter, offset, limit: 100 });
-    const before = found.length;
-    for (const entry of list(answer['locks'], 'locks')) {
+    const entries = list(answer['locks'], 'locks');
+    const end = offset + entries.length;
+    const reported = answer['total_count'] === undefined ? end : count(answer['total_count'], 'total_count');
+    if (entries.length > 100 || !Number.isSafeInteger(end) || (entries.length > 0 && reported < end)) bad('locks');
+    if (page > 0 && reported !== total) bad('total_count');
+    total = reported;
+    // The relay must supply the next contiguous offset exactly when more locks remain.
+    next = end < total ? end : null;
+    if ((answer['next_offset'] ?? null) !== next || (next !== null && entries.length === 0)) bad('next_offset');
+    for (const entry of entries) {
       const item = rec(entry, 'locks[]');
       const kind = text(item['kind'], 'kind');
       const role = text(item['role'], 'role');
@@ -303,11 +312,8 @@ export async function readAccountLocksFrom(reader: HeartwoodReader, address: str
         sender: text(item['sender'], 'sender'), recipient: text(item['recipient'], 'recipient'), claimableNow: item['claimable_now'] === true,
       });
     }
-    total = typeof answer['total_count'] === 'number' && Number.isSafeInteger(answer['total_count']) ? Math.max(answer['total_count'], from + found.length) : from + found.length;
-    const following = answer['next_offset'];
-    if (typeof following !== 'number' || following <= offset || found.length === before) { next = null; break; }
-    offset = following;
-    next = following;
+    if (next === null) break;
+    offset = next;
   }
   return { locks: found, next, total };
 }

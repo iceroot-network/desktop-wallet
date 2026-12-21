@@ -74,7 +74,10 @@ export class ReadQueue {
   run<T>(read: () => Promise<T>, cancelled: () => boolean = () => false): Promise<T> {
     const result = this.#tail.then(async () => {
       for (let attempt = 0; ; attempt += 1) {
-        if (cancelled()) throw new ChainError("unavailable", "The read was cancelled.", { cancelled: true });
+        if (cancelled()) {
+          this.#setBusy(false);
+          throw new ChainError("unavailable", "The read was cancelled.", { cancelled: true });
+        }
         this.#running += 1;
         this.maxRunning = Math.max(this.maxRunning, this.#running);
         try {
@@ -263,7 +266,7 @@ export type RewardBlock = {
   /** What reached the validator's account: the reward less donations, plus the fees less the burned part. */
   readonly received: bigint;
 };
-export type RewardPage = { readonly blocks: readonly RewardBlock[]; readonly total: number; readonly stamp: Stamp };
+export type RewardPage = { readonly blocks: readonly RewardBlock[]; readonly total: number; readonly nextOffset: number | null; readonly stamp: Stamp };
 
 /** `/search/blocks` of the indexer, for one producer. */
 export function readRewardPage(answer: Json, producer: string): RewardPage {
@@ -275,7 +278,8 @@ export function readRewardPage(answer: Json, producer: string): RewardPage {
       reward: units(item["reward"], "reward"), fees: units(item["total_fee"], "total_fee"), received: units(item["forger_payout"], "forger_payout"),
     };
   });
-  return { blocks, total: count(answer["total_count"], "total_count"), stamp: stampOf(answer) };
+  const nextOffset = answer["next_offset"] == null ? null : count(answer["next_offset"], "next_offset");
+  return { blocks, total: count(answer["total_count"], "total_count"), nextOffset, stamp: stampOf(answer) };
 }
 
 export type ReliabilityWindow = { readonly days: number; readonly produced: number; readonly missed: number; readonly seatedSeconds: number; readonly ppm: number | null; readonly reason: string | null };
@@ -432,10 +436,10 @@ export interface ValidatorReads {
   record(address: string): Promise<ValidatorRecord>;
   seat(address: string): Promise<SeatState | null>;
   rewardTiers(): Promise<readonly bigint[]>;
-  finalizedHeight(): Promise<number | null>;
+  finalizedHeight(cancelled?: () => boolean): Promise<number | null>;
   /** The time of a block, for the day a validator registered. */
-  blockTime(height: number): Promise<number>;
-  rewardBlocks(address: string, query: { readonly offset: number; readonly limit: number; readonly minTimeMs?: number; readonly maxTimeMs?: number }): Promise<RewardPage>;
+  blockTime(height: number, cancelled?: () => boolean): Promise<number>;
+  rewardBlocks(address: string, query: { readonly offset: number; readonly limit: number; readonly minTimeMs?: number; readonly maxTimeMs?: number }, cancelled?: () => boolean): Promise<RewardPage>;
   reliability(address: string): Promise<{ readonly windows: readonly ReliabilityWindow[]; readonly stamp: Stamp }>;
   missedSlots(address: string, offset: number, limit: number): Promise<{ readonly slots: readonly MissedSlot[]; readonly total: number; readonly stamp: Stamp }>;
   rounds(address: string, offset: number, limit: number): Promise<{ readonly rounds: readonly RoundEntry[]; readonly total: number; readonly stamp: Stamp }>;
@@ -447,18 +451,19 @@ export interface ValidatorReads {
 /** The reads over a reader, each queued on `queue`. `cancelled` stops a read that has not started. */
 export function validatorReads(reader: HeartwoodReader, queue: ReadQueue = sharedQueue): ValidatorReads {
   const who = (value: string) => ({ validator_identifier: { address: value } });
-  const via = <T,>(to: "relay" | "indexer", route: string, extra: Json, read: (answer: Json) => T): Promise<T> => queue.run(async () => read(await ask(reader, to, route, extra)));
+  const via = <T,>(to: "relay" | "indexer", route: string, extra: Json, read: (answer: Json) => T, cancelled?: () => boolean): Promise<T> =>
+    queue.run(async () => read(await ask(reader, to, route, extra)), cancelled);
   return {
     queue,
     record: value => via("relay", "/validator", who(value), readValidatorRecord),
     seat: value => via("relay", "/finality/validator", who(value), readSeat),
     rewardTiers: () => via("relay", "/network/configuration", {}, readRewardTiers),
-    finalizedHeight: () => via("relay", "/network/status", {}, readFinalizedHeight),
-    blockTime: height => via("relay", "/block", { block_identifier: { index: height } }, answer => count(rec(answer["block"], "block")["timestamp"], "timestamp")),
-    rewardBlocks: (value, query) => via("indexer", "/search/blocks", {
+    finalizedHeight: cancelled => via("relay", "/network/status", {}, readFinalizedHeight, cancelled),
+    blockTime: (height, cancelled) => via("relay", "/block", { block_identifier: { index: height } }, answer => count(rec(answer["block"], "block")["timestamp"], "timestamp"), cancelled),
+    rewardBlocks: (value, query, cancelled) => via("indexer", "/search/blocks", {
       ...who(value), offset: query.offset, limit: query.limit,
       ...(query.minTimeMs === undefined ? {} : { min_time_ms: query.minTimeMs }), ...(query.maxTimeMs === undefined ? {} : { max_time_ms: query.maxTimeMs }),
-    }, answer => readRewardPage(answer, value)),
+    }, answer => readRewardPage(answer, value), cancelled),
     reliability: value => via("indexer", "/validator/reliability", { ...who(value), windows: [30, 90, 365] }, readReliability),
     missedSlots: (value, offset, limit) => via("indexer", "/search/missed-slots", { ...who(value), offset, limit }, readMissedSlots),
     rounds: (value, offset, limit) => via("indexer", "/validator/rounds", { ...who(value), offset, limit }, readRounds),

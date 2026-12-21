@@ -67,6 +67,8 @@ test("a page of blocks gives amounts as bigint and refuses a block of another pr
   expect(first.fees).toBe(0n);
   expect(page.total).toBeGreaterThanOrEqual(page.blocks.length);
   expect(rejects(() => readRewardPage(clone(recorded.seated.blocks) as Json, addresses.standby))?.code).toBe("bad-answer");
+  const continued = { ...clone(recorded.seated.blocks), next_offset: page.blocks.length, total_count: page.blocks.length + 1 };
+  expect(readRewardPage(continued, addresses.seated).nextOffset).toBe(page.blocks.length);
   const broken = clone(recorded.seated.blocks) as Json;
   ((broken["blocks"] as Json[])[0]!)["forger_payout"] = 12;
   expect(rejects(() => readRewardPage(broken, addresses.seated))?.code).toBe("bad-answer");
@@ -316,6 +318,26 @@ function readerOver(table: Record<string, unknown>) {
   };
   return { reader: new HeartwoodReader({ relay: "http://relay/api" as never, indexer: "http://indexer/api" as never }, post as never), calls };
 }
+
+test("queued reward totals stop before any cancelled read or retry", async () => {
+  const { reader, calls } = readerOver({});
+  let stopped = false;
+  const queue = new ReadQueue(async () => { stopped = true; });
+  const reads = validatorReads(reader, queue);
+  const cancelled = () => stopped;
+  const pending = [
+    reads.rewardBlocks(addresses.seated, { offset: 0, limit: 1 }, cancelled),
+    reads.finalizedHeight(cancelled),
+    reads.blockTime(1, cancelled),
+  ];
+  stopped = true;
+  for (const read of pending) await expect(read).rejects.toMatchObject({ details: { cancelled: true } });
+  expect(calls).toHaveLength(0);
+
+  stopped = false;
+  await expect(queue.run(async () => { throw { code: "rate-limited" }; }, cancelled)).rejects.toMatchObject({ details: { cancelled: true } });
+  expect(queue.busy).toBe(false);
+});
 
 test("every read names its validator by address, goes to the right node and is queued", async () => {
   const { reader, calls } = readerOver({

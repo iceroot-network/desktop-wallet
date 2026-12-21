@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { UTC_DAY_MS, daysBetween, utcDayStart } from "./validatorFigures";
 import type { RewardPage, ValidatorReads } from "./validatorReads";
 import { DayCache, countDays, countRange, daysBack, sinceRegistration, windowTotal } from "./validatorTotals";
@@ -22,6 +22,7 @@ function indexerOf(blocks: readonly Block[]) {
       const inside = newestFirst.filter(block => block.timeMs >= (query.minTimeMs ?? 0) && block.timeMs <= (query.maxTimeMs ?? Infinity));
       return {
         blocks: inside.slice(query.offset, query.offset + query.limit).map(block => ({ height: block.height, timeMs: block.timeMs, round: 1, reward: block.received, fees: 0n, received: block.received })),
+        nextOffset: query.offset + query.limit < inside.length ? query.offset + query.limit : null,
         total: inside.length, stamp: { height: 1, timeMs: 0 },
       };
     },
@@ -53,6 +54,45 @@ test("a range with more than 900 blocks is cut in two by time, so no read starts
   expect(sums.received).toBe(BigInt(sums.blocks) * 1_620_000_000_000_000_000n);
   expect(asked.maxOffset).toBeLessThan(1000);
   expect(asked.maxInFlight).toBe(1);
+});
+
+test.each([0, 1, 150, 901])("cancellation stops the first read, a page or a split (%i blocks)", async size => {
+  const { reads, asked } = indexerOf(everyBlock(DAY0, DAY0 + (size - 1) * 1000, 1000));
+  const stopAfter = size === 0 ? 0 : 1;
+  await expect(countRange(reads, "v", DAY0, DAY0 + UTC_DAY_MS - 1, () => asked.calls >= stopAfter)).rejects.toThrow();
+  expect(asked.calls).toBe(stopAfter);
+});
+
+test("a day that could not fit in the read budget stops at the first page", async () => {
+  const { reads } = indexerOf(everyBlock(DAY0, DAY0 + 99_000, 1000));
+  const read = reads.rewardBlocks;
+  let calls = 0;
+  reads.rewardBlocks = async (...args) => {
+    if (++calls > 1) throw new Error("unexpected split");
+    return { ...await read(...args), total: 102_401 };
+  };
+  await expect(countRange(reads, "v", DAY0, DAY0 + UTC_DAY_MS - 1)).rejects.toMatchObject({ code: "bad-answer" });
+  expect(calls).toBe(1);
+});
+
+test("a range that cannot be split further refuses an excessive count before paging", async () => {
+  const { reads, asked } = indexerOf(everyBlock(DAY0, DAY0 + 900, 1).map(block => ({ ...block, timeMs: DAY0 })));
+  await expect(countRange(reads, "v", DAY0, DAY0)).rejects.toMatchObject({ code: "bad-answer" });
+  expect(asked.calls).toBe(1);
+});
+
+test.each([2, 150, 901])("missing entries or inconsistent totals prevent caching the day (%i blocks)", async size => {
+  const { reads, asked } = indexerOf(everyBlock(DAY0, DAY0 + (size - 1) * 1000, 1000));
+  const read = reads.rewardBlocks;
+  reads.rewardBlocks = async (...args) => {
+    const page = await read(...args);
+    return asked.calls === 1 ? { ...page, total: page.total + 1 } : page;
+  };
+  const cache = new DayCache();
+  const tip = DAY0 + UTC_DAY_MS;
+  await expect(countDays(reads, "v", daysBetween(DAY0, DAY0), { key: "k", tipTimeMs: tip, finalTimeMs: tip, cache }))
+    .rejects.toMatchObject({ code: "bad-answer" });
+  expect(cache.get("k", DAY0)).toBeUndefined();
 });
 
 test("days are counted newest first, one request after the other, and the finalized ones are kept", async () => {
@@ -109,10 +149,32 @@ test("the windows are sums of UTC days, partial until every day is counted and c
   expect(sinceRegistration(counted, tip, DAY0 + 3 * UTC_DAY_MS)).toEqual({ received: 15n, days: 7, counted: 5, complete: false });
 });
 
+test("since registration only visits counted days inside the inclusive UTC interval", () => {
+  const day = (start: number) => [start, { dayStart: start, received: 1n, reward: 1n, fees: 0n, blocks: 1 }] as const;
+  const tip = DAY0 + 100 * UTC_DAY_MS;
+  const counted = new Map([day(DAY0 - UTC_DAY_MS), day(DAY0), day(tip), day(tip + UTC_DAY_MS)]);
+  const lookups = vi.spyOn(counted, "get");
+  expect(sinceRegistration(counted, tip, DAY0 + UTC_DAY_MS - 1)).toEqual({ received: 2n, days: 101, counted: 2, complete: false });
+  expect(lookups.mock.calls.length).toBeLessThanOrEqual(counted.size);
+  expect(sinceRegistration(counted, tip, tip)).toEqual({ received: 1n, days: 1, counted: 1, complete: true });
+  expect(sinceRegistration(counted, tip, tip + UTC_DAY_MS)).toEqual({ received: 0n, days: 0, counted: 0, complete: true });
+});
+
 test("the days counted back are the last N UTC days, today first", () => {
   const tip = DAY0 + 10 * UTC_DAY_MS + 7;
   const days = daysBack(tip, 30);
   expect(days).toHaveLength(30);
   expect(days[0]!.start).toBe(DAY0 + 10 * UTC_DAY_MS);
   expect(days[29]!.start).toBe(DAY0 + 10 * UTC_DAY_MS - 29 * UTC_DAY_MS);
+});
+
+test("a short reward page continues at the next uncounted block", async () => {
+  const { reads, asked } = indexerOf(everyBlock(DAY0, DAY0 + 4000, 1000, () => 1n));
+  const read = reads.rewardBlocks;
+  reads.rewardBlocks = async (address, query) => {
+    return read(address, { ...query, limit: 3 });
+  };
+  expect(await countRange(reads, "v", DAY0, DAY0 + 4000)).toMatchObject({ received: 5n, blocks: 5 });
+  expect(asked.calls).toBe(2);
+  expect(asked.maxOffset).toBe(3);
 });

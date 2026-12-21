@@ -469,12 +469,13 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
   // Every kind of transaction in words (activityRows.ts); the list reads without it.
   const [words, setWords] = useState<ReadonlyMap<string, ActivityRow>>(() => new Map());
   // The locks others opened for this address that are not claimed yet: the indexer lists no history of them (activityRows.ts).
-  const readIncoming = useCallback(async () => {
+  const lockWarning = "Some incoming locks could not be checked. Please try again.";
+  const readIncoming = useCallback(async (stopped: () => boolean) => {
     const net = props.net;
-    const rows = address && !props.compact && page === 1 ? await incomingLockRows(net, address) : [];
+    const rows = address && !props.compact && page === 1 ? await incomingLockRows(net, address, 10, stopped) : [];
     return { net, rows };
   }, [props.net, address, props.compact, page, retry]);
-  const locks = useOperationRead(readIncoming, "The incoming locks could not be read.", props.data.height);
+  const locks = useOperationRead(readIncoming, lockWarning, props.data.height, { discardOnError: true });
   const incoming = !locks.error && locks.value?.net === props.net ? locks.value.rows : [];
   useEffect(() => {
     let cancelled = false;
@@ -645,6 +646,9 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
           </div>)}
       </div>}
       {skipped > 0 && <p className="wt-message" role="status">{entriesNotShown(skipped)}</p>}
+      {!props.hideBalances && !props.compact && page === 1 && locks.error && <p className="wt-message" role="alert">
+        {lockWarning} <button type="button" className="text-link" onClick={locks.retry}>Retry</button>
+      </p>}
       {!props.hideBalances && !props.compact && page === 1 && incoming.length > 0 && <div className="wt-locks">
         <h3>Locks sent to you, not claimed yet</h3>
         {incoming.map(row => <details className="tx-detail" key={`lock-${row.id}`} onToggle={event => toggle(row.id, event.currentTarget.open)}>

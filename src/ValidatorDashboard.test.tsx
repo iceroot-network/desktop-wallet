@@ -58,6 +58,7 @@ function reads(overrides: Partial<ValidatorReads> = {}): ValidatorReads {
       const inside = BLOCKS.filter(block => block.timeMs >= (query.minTimeMs ?? 0) && block.timeMs <= (query.maxTimeMs ?? Infinity));
       return {
         blocks: inside.slice(query.offset, query.offset + query.limit).map(block => ({ height: block.height, timeMs: block.timeMs, round: 3, reward: 1_800_000_000_000_000_000n, fees: 5_000_000_000_000_000n, received: 1_625_000_000_000_000_000n })),
+        nextOffset: query.offset + query.limit < inside.length ? query.offset + query.limit : null,
         total: inside.length, stamp,
       };
     },
@@ -266,7 +267,7 @@ test("rewards: paging goes to the next 25 blocks and the focus returns to the he
 });
 
 test("rewards: a network that pays no block reward yet says an empty list is normal", async () => {
-  show(reads({ rewardTiers: async () => [0n, 0n], rewardBlocks: async () => ({ blocks: [], total: 0, stamp: { height: 600, timeMs: TIP } }) }));
+  show(reads({ rewardTiers: async () => [0n, 0n], rewardBlocks: async () => ({ blocks: [], total: 0, nextOffset: null, stamp: { height: 600, timeMs: TIP } }) }));
   open("Rewards");
   expect((await screen.findByRole("note")).textContent).toContain("Block rewards are not active yet on this network");
   await screen.findByText("No blocks yet. A validator forges blocks once it holds a seat.");
@@ -285,6 +286,41 @@ test("rewards: a failure while counting is shown with Retry, and the totals say 
   const alert = await screen.findByText(/The totals could not be counted|The network is unavailable/);
   fireEvent.click(within(alert.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Retry" }));
   await screen.findByText(/^Counted 2 UTC days/);
+});
+
+test("rewards: an incomplete day offers Retry and only the corrected total is shown", async () => {
+  const base = reads();
+  let incomplete = true;
+  show(reads({ rewardBlocks: async (address, query) => {
+    const page = await base.rewardBlocks(address, query);
+    if (query.minTimeMs === undefined || !incomplete) return page;
+    incomplete = false;
+    return { ...page, blocks: page.blocks.slice(1) };
+  } }));
+  open("Rewards");
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toMatch(/The totals could not be counted/);
+  expect(document.querySelector(".validator-totals")?.textContent).not.toContain("ROOT");
+  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+  await screen.findByText(/^Counted 2 UTC days/);
+  expect(document.querySelector(".validator-totals")?.textContent).toContain("48.75 ROOT");
+});
+
+test("rewards: leaving while the head is loading does not start the next read", async () => {
+  const base = reads();
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const finalizedHeight = vi.fn(base.finalizedHeight);
+  const rewardBlocks = vi.fn<ValidatorReads["rewardBlocks"]>(async (address, query) => {
+    if (query.limit === 1) await waiting;
+    return base.rewardBlocks(address, query);
+  });
+  const view = show(reads({ finalizedHeight, rewardBlocks }));
+  open("Rewards");
+  await waitFor(() => expect(rewardBlocks.mock.calls.some(([, query]) => query.limit === 1)).toBe(true));
+  view.unmount();
+  await act(async () => release());
+  expect(finalizedHeight).not.toHaveBeenCalled();
 });
 
 test("rewards: since registration counts further back on request, 60 days at a time", async () => {

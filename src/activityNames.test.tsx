@@ -218,3 +218,55 @@ test("the connection cache evicts the oldest lookup and keeps recent addresses a
   await waitFor(() => expect(read).toHaveBeenCalledTimes(514));
   expect(read).toHaveBeenLastCalledWith(entries[0]);
 });
+
+test("Activity retries an incomplete lock search without reloading ordinary history", async () => {
+  const { props, incoming, history, words } = await activity();
+  incoming.mockRejectedValueOnce(new Error("untrusted upstream text"));
+  render(<WalletActivity {...props} />);
+  const warning = await screen.findByRole("alert");
+  expect(warning.textContent).toContain("Some incoming locks could not be checked. Please try again.");
+  expect(warning.textContent).not.toContain("untrusted upstream text");
+  expect((await screen.findAllByText(memo)).length).toBeGreaterThan(0);
+  fireEvent.click(within(warning).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(incoming).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(history).toHaveBeenCalledOnce();
+  expect(words).toHaveBeenCalledOnce();
+});
+
+test("Activity cancels the lock search on leaving the page", async () => {
+  const { props, incoming } = await activity();
+  let finish!: () => void;
+  incoming.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve([]); }));
+  const view = render(<WalletActivity {...props} />);
+  await screen.findAllByText(memo);
+  const stopped = incoming.mock.calls[0]![3]!;
+  expect(stopped()).toBe(false);
+  view.unmount();
+  expect(stopped()).toBe(true);
+  await act(async () => finish());
+});
+
+test("a lock retry keeps earlier unverified locks hidden until a new response arrives", async () => {
+  const { props, incoming } = await activity();
+  const lock = describeTransaction({
+    block_identifier: { index: 20 },
+    transaction: { transaction_identifier: { hash: "e".repeat(64) }, metadata: {
+      type_name: "TIME_LOCK_TRANSFER", sender, body: { entries: [{ recipient: me, amount: "15", unlock_slot: 90 }] },
+    } },
+  }, me)!;
+  let finish!: () => void;
+  incoming.mockResolvedValueOnce([lock]).mockRejectedValueOnce(new Error("incomplete"))
+    .mockReturnValueOnce(new Promise(resolve => { finish = () => resolve([]); }));
+  const page = (height: bigint) => <WalletActivity {...props} data={{ ...props.data, height }} />;
+  const view = render(page(1n));
+  await screen.findByText("Locks sent to you, not claimed yet");
+  view.rerender(page(2n));
+  const warning = await screen.findByRole("alert");
+  fireEvent.click(within(warning).getByRole("button", { name: "Retry" }));
+  expect(incoming).toHaveBeenCalledTimes(3);
+  expect(view.container.querySelector(".wt-locks")).toBeNull();
+  await act(async () => finish());
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(view.container.querySelector(".wt-locks")).toBeNull();
+});

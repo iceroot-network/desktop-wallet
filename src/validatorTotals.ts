@@ -7,8 +7,9 @@
 // A day that has ended and lies at or before the finalized block's time cannot change any more, so its sum is kept in
 // memory for the session (by chain and address); the days after it are read again every time.
 
-import { UTC_DAY_MS, daysBetween, sumUnits, utcDayStart, type DayRange } from "./validatorFigures";
-import type { ValidatorReads } from "./validatorReads";
+import { ChainError } from "./shared/wallet-ops/heartwood";
+import { UTC_DAY_MS, daysBetween, sumUnits, utcDayCount, utcDayStart, type DayRange } from "./validatorFigures";
+import type { RewardPage, ValidatorReads } from "./validatorReads";
 
 /** One counted UTC day. */
 export type DayTotal = { readonly dayStart: number; readonly received: bigint; readonly reward: bigint; readonly fees: bigint; readonly blocks: number };
@@ -16,23 +17,47 @@ export type DayTotal = { readonly dayStart: number; readonly received: bigint; r
 const PAGE = 100;
 /** A search that holds more blocks than this is cut in two by time, so that no read starts at offset 1,000 or more. */
 const MOST_PER_SLICE = 900;
+/** Even a day with one block every second fits in 127 splits and 128 slices of seven pages each. */
+const MAX_DAY_READS = 1024;
+type RangeTotal = Omit<DayTotal, "dayStart">;
+
+function badCount(): never {
+  throw new ChainError("bad-answer", "The node's answer was not in the expected form.", { what: "total_count" });
+}
 
 /** The blocks of one time range, summed. A range with more blocks than `MOST_PER_SLICE` is read as two halves. */
-export async function countRange(reads: ValidatorReads, address: string, startMs: number, endMs: number, stopped: () => boolean = () => false): Promise<{ received: bigint; reward: bigint; fees: bigint; blocks: number }> {
-  const first = await reads.rewardBlocks(address, { offset: 0, limit: PAGE, minTimeMs: startMs, maxTimeMs: endMs });
-  if (first.total > MOST_PER_SLICE && endMs > startMs) {
-    const middle = startMs + Math.floor((endMs - startMs) / 2);
-    const left = await countRange(reads, address, startMs, middle, stopped);
-    const right = await countRange(reads, address, middle + 1, endMs, stopped);
-    return { received: left.received + right.received, reward: left.reward + right.reward, fees: left.fees + right.fees, blocks: left.blocks + right.blocks };
-  }
-  const pages = [first];
-  for (let offset = PAGE; offset < first.total; offset += PAGE) {
+export async function countRange(reads: ValidatorReads, address: string, startMs: number, endMs: number, stopped: () => boolean = () => false): Promise<RangeTotal> {
+  let remaining = MAX_DAY_READS;
+  async function read(minTimeMs: number, maxTimeMs: number, offset: number): Promise<RewardPage> {
     if (stopped()) throw new Error("stopped");
-    pages.push(await reads.rewardBlocks(address, { offset, limit: PAGE, minTimeMs: startMs, maxTimeMs: endMs }));
+    if (remaining-- === 0) badCount();
+    const page = await reads.rewardBlocks(address, { offset, limit: PAGE, minTimeMs, maxTimeMs }, stopped);
+    if (stopped()) throw new Error("stopped");
+    const end = offset + page.blocks.length;
+    if (page.total > MAX_DAY_READS * PAGE || page.blocks.length > PAGE || end > page.total) badCount();
+    if (end < page.total ? end === offset || page.nextOffset !== end : page.nextOffset !== null) badCount();
+    return page;
   }
-  const blocks = pages.flatMap(page => page.blocks);
-  return { received: sumUnits(blocks.map(block => block.received)), reward: sumUnits(blocks.map(block => block.reward)), fees: sumUnits(blocks.map(block => block.fees)), blocks: blocks.length };
+
+  async function count(start: number, end: number): Promise<RangeTotal> {
+    const first = await read(start, end, 0);
+    if (first.total > MOST_PER_SLICE) {
+      if (start >= end) badCount();
+      const middle = start + Math.floor((end - start) / 2);
+      const left = await count(start, middle);
+      const right = await count(middle + 1, end);
+      if (left.blocks + right.blocks !== first.total) badCount();
+      return { received: left.received + right.received, reward: left.reward + right.reward, fees: left.fees + right.fees, blocks: first.total };
+    }
+    const blocks = [...first.blocks];
+    while (blocks.length < first.total) {
+      const page = await read(start, end, blocks.length);
+      if (page.total !== first.total) badCount();
+      blocks.push(...page.blocks);
+    }
+    return { received: sumUnits(blocks.map(block => block.received)), reward: sumUnits(blocks.map(block => block.reward)), fees: sumUnits(blocks.map(block => block.fees)), blocks: blocks.length };
+  }
+  return count(startMs, endMs);
 }
 
 /** Counted days kept for the session: by chain and address, the days that can no longer change. */
@@ -70,6 +95,7 @@ export async function countDays(reads: ValidatorReads, address: string, days: re
     const known = cache.get(options.key, day.start);
     if (known) { counted.set(day.start, known); options.onDay?.(counted); continue; }
     const sums = await countRange(reads, address, day.start, Math.min(day.end, options.tipTimeMs), options.stopped);
+    if (options.stopped?.()) break;
     const total: DayTotal = { dayStart: day.start, ...sums };
     counted.set(day.start, total);
     if (day.end <= options.finalTimeMs && day.end < options.tipTimeMs) cache.set(options.key, total);
@@ -104,7 +130,15 @@ export function daysBack(tipTimeMs: number, depth: number): DayRange[] {
 
 /** The sum over every day from the one of `registeredMs` to the tip, and whether every one of them is counted. */
 export function sinceRegistration(counted: ReadonlyMap<number, DayTotal>, tipTimeMs: number, registeredMs: number): { readonly received: bigint; readonly days: number; readonly counted: number; readonly complete: boolean } {
-  const range = daysBetween(registeredMs, tipTimeMs);
-  const found = range.map(day => counted.get(day.start)).filter((day): day is DayTotal => day !== undefined);
-  return { received: sumUnits(found.map(day => day.received)), days: range.length, counted: found.length, complete: found.length === range.length };
+  const first = utcDayStart(registeredMs);
+  const last = utcDayStart(tipTimeMs);
+  const days = utcDayCount(registeredMs, tipTimeMs);
+  let received = 0n;
+  let found = 0;
+  for (const [start, day] of counted) {
+    if (start < first || start > last) continue;
+    received += day.received;
+    found += 1;
+  }
+  return { received, days, counted: found, complete: found === days };
 }

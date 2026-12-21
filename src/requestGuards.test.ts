@@ -295,3 +295,49 @@ test("two locks on opposite sides of a 100-lock boundary have one Activity row",
   expect(rows.map(row => row.id)).toEqual([305, 304, 303, 302, 300, 299, 298, 297, 296, 295].map(lockHash));
   expect(search).toHaveBeenCalledTimes(10);
 });
+
+test.each([
+  { count: 1, total_count: 4, next_offset: null },
+  { count: 1, total_count: 4, next_offset: 2 },
+  { count: 1, total_count: 1, next_offset: 1 },
+  { count: 0, total_count: 1, next_offset: 0 },
+  { count: 101, total_count: 101, next_offset: null },
+])("Activity rejects inconsistent lock pages before following their totals %o", async ({ count, total_count, next_offset }) => {
+  const { locks } = lockHistory(count);
+  const list = vi.fn(() => ({ locks: locks.map(lock => ({ ...lock, sender: OWN })), total_count, next_offset }));
+  const reader = chain({ root: 0n, tny: 0n }, { "/account/locks": list });
+  await expect(incomingLockRowsFrom(reader, OWN)).rejects.toMatchObject({ code: "bad-answer" });
+  expect(list).toHaveBeenCalledTimes(1);
+});
+
+test("Activity stops a long lock search without presenting a partial result", async () => {
+  const { locks, detail, search } = lockHistory(63);
+  // One lock per page. Only the newest lock contributes a row.
+  const list = vi.fn((body: Record<string, unknown>) => {
+    const offset = Number(body["offset"]);
+    const last = offset === locks.length - 1;
+    return { locks: [last ? locks[offset] : { ...locks[offset], sender: OWN }], total_count: locks.length, next_offset: last ? null : offset + 1 };
+  });
+  const reader = chain({ root: 0n, tny: 0n }, { "/account/locks": list, "/lock": detail, "/search/transactions": search });
+  await expect(incomingLockRowsFrom(reader, OWN)).rejects.toMatchObject({ code: "unavailable" });
+  expect(list).toHaveBeenCalledTimes(60);
+  expect(search).toHaveBeenCalledTimes(1);
+});
+
+test("Activity stops incoming lock reads between pages and before looking up a transaction", async () => {
+  const { locks, detail, search } = lockHistory(1);
+  let stopped = false;
+  const list = vi.fn(() => { stopped = true; return { locks, total_count: 2, next_offset: 1 }; });
+  const paged = chain({ root: 0n, tny: 0n }, { "/account/locks": list });
+  await expect(incomingLockRowsFrom(paged, OWN, 10, "ROOT", paged, () => stopped)).rejects.toMatchObject({ name: "AbortError" });
+  expect(list).toHaveBeenCalledTimes(1);
+
+  stopped = false;
+  const reader = chain({ root: 0n, tny: 0n }, {
+    "/account/locks": () => ({ locks }),
+    "/lock": body => { stopped = true; return detail(body); },
+    "/search/transactions": search,
+  });
+  await expect(incomingLockRowsFrom(reader, OWN, 10, "ROOT", reader, () => stopped)).rejects.toMatchObject({ name: "AbortError" });
+  expect(search).not.toHaveBeenCalled();
+});
