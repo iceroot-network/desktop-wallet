@@ -14,6 +14,7 @@ export const DEVICE_SETTINGS = {
   lockOnSleep: "iceroot.wallet.preview.lock-on-sleep",
   calendar: "iceroot.wallet.preview.calendar",
   contactLayout: "iceroot.wallet.preview.contact-layout",
+  walletLayout: "iceroot.wallet.preview.wallet-layout",
 } as const;
 
 export type DeviceSetting = keyof typeof DEVICE_SETTINGS;

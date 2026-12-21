@@ -235,7 +235,10 @@ test.describe("the app shell on small windows", () => {
     const label = hasVote ? "Change Vote" : "Start voting";
     test(`the signing wallet offers ${label} for the recorded vote state`, async ({ page }) => {
       await installBridge(page, { address: heartwood.address, preview: { contacts: [] } });
-      await serveRecorded(page, hasVote ? [{ validator: listed.name, basis_points: 500 }] : []);
+      const allocation = Array.from({ length: 20 }, (_, i) => ({
+        validator: i === 0 ? listed.name : "maple" + String.fromCharCode(97 + i), basis_points: 500,
+      }));
+      await serveRecorded(page, hasVote ? allocation : []);
       await startProfile(page);
       await checkNode(page, "127.0.0.1:27669", "127.0.0.1:28670");
       await completeProfilePassword(page);

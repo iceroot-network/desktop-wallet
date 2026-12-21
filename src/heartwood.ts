@@ -231,6 +231,8 @@ export type AccountState = {
   readonly canVote: boolean;
   /** The validator vote entries reported by `/account/details`, when present. */
   readonly vote?: readonly { readonly validator: string; readonly basisPoints: number }[];
+  /** A missing or incomplete allocation cannot support a vote status, even if some entries were readable. */
+  readonly voteUnavailable?: boolean;
   /** The validator name when this account is a validator, or null. */
   readonly validatorName?: string | null;
   /** The public name held by this account, whether or not it is a validator. */
@@ -449,12 +451,20 @@ export class HeartwoodReader {
     const authentication = isRecord(details["authentication"]) ? details["authentication"] : null;
     const rawVote = Array.isArray(details["vote"]) ? details["vote"] : [];
     const vote: { validator: string; basisPoints: number }[] = [];
+    let conflictingVote = false;
     for (const item of rawVote) {
       if (!isRecord(item)) continue;
       const validator = typeof item["validator"] === "string" ? item["validator"] : typeof item["name"] === "string" ? item["name"] : null;
       const bp = typeof item["basis_points"] === "number" ? item["basis_points"] : typeof item["basisPoints"] === "number" ? item["basisPoints"] : null;
+      if (("validator" in item && "name" in item && item["validator"] !== item["name"]) ||
+          ("basis_points" in item && "basisPoints" in item && item["basis_points"] !== item["basisPoints"])) conflictingVote = true;
       if (validator !== null && bp !== null && Number.isSafeInteger(bp) && bp >= 0) vote.push({ validator, basisPoints: bp });
     }
+    // Preserve the entries the reader accepts, but only summarize a complete allocation or an explicit empty vote.
+    const voteUnavailable = conflictingVote || details["address"] !== address || !Array.isArray(details["vote"]) || vote.length !== rawVote.length ||
+      new Set(vote.map(entry => entry.validator)).size !== vote.length ||
+      vote.some(({ validator, basisPoints }) => !/^[a-z]{1,20}$/.test(validator) || basisPoints === 0) ||
+      (vote.length > 0 && vote.reduce((sum, entry) => sum + entry.basisPoints, 0) !== 10_000);
     const validatorObj = isRecord(details["validator"]) ? details["validator"] : null;
     const registeredName = accountName(details, address);
     const validatorName = typeof validatorObj?.["name"] === "string"
@@ -474,6 +484,7 @@ export class HeartwoodReader {
       everValidator: optionalBool(details["ever_validator"], "ever_validator"),
       canVote: accountAllowsVoting(details, address),
       vote,
+      voteUnavailable,
       validatorName,
       ...(registeredName ? { registeredName } : {}),
       height: stamp.height,

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowRight } from "lucide-react";
 import { REQUEST_TIMEOUT_MS } from "./heartwood";
 import type { AccountInfo } from "./chainTypes";
-import { canVote, heartwoodOf } from "./heartwoodNetwork";
+import { accountDetails, canVote, heartwoodOf } from "./heartwoodNetwork";
 import { CurrentVote, WalletSelect, type WalletPageProps } from "./WalletPages";
 import type { WalletReference } from "./storage";
 import { ValidatorTable, type Seating } from "./ValidatorTable";
@@ -59,6 +59,7 @@ function useSeating({ net, data }: WalletPageProps) {
 export function WalletGovernance(props: WalletPageProps & { selected: WalletReference | null; onVote?: () => void; directoryOnly?: boolean }) {
   const { net, data, selected, onVote } = props;
   const view = data.wallets.find(wallet => wallet.ref.id === selected?.id);
+  const vote = view && !accountDetails(view.info)?.voteUnavailable ? view.info.vote : undefined;
   const { validators, seating, pending } = useSeating(props);
   const registered = validators.filter(validator => validator.status === "active").length;
   return <div className="vt-page">
@@ -70,13 +71,13 @@ export function WalletGovernance(props: WalletPageProps & { selected: WalletRefe
     </dl>
     {seating === null && <p className="flow-note" role="status">Seat data unavailable.</p>}
     {selected?.kind === "phrase" && view && onVote && <ValidatorVotingHint data={data} info={view.info} />}
-    <ValidatorTable key={props.selectedWalletId} net={net} directory={validators} seating={seating} current={view?.info.vote}
+    <ValidatorTable key={props.selectedWalletId} net={net} directory={validators} seating={seating} current={vote}
       hideBalances={props.hideBalances}
       actions={selected?.kind === "phrase" && view && canVote(view.info) && onVote &&
         <button type="button" className="button button-primary" onClick={onVote}>Go to voting <ArrowRight size={16} /></button>} />
     {!props.directoryOnly && <section className="panel vt-current">
       <div className="panel-head"><h2>This wallet's vote</h2>
-        {view && <span className="wt-badge">{view.info.vote.length} {view.info.vote.length === 1 ? "validator" : "validators"}</span>}<WalletSelect {...props} /></div>
+        {vote && <span className="wt-badge">{vote.length} {vote.length === 1 ? "validator" : "validators"}</span>}<WalletSelect {...props} /></div>
       <div className="panel-body">
         {selected ? <CurrentVote view={view} validators={data.validators} /> : <p>No wallet yet, so there is no vote to show. Create or import a wallet to vote.</p>}
       </div>

@@ -10,16 +10,6 @@
 [data-theme="light"] .symbol-coral { color: #c04440; }
 [data-theme="light"] .symbol-gold { color: #985d0b; }
 [data-theme="light"] .symbol-lilac { color: #764ac1; }
-.wallet-card-item { position: relative; min-width: 0; }
-.wallet-card-item .wallet-card { width: 100%; padding-left: 95px; }
-.wallet-card-item .wallet-card:hover { transform: none; }
-.wallet-card-item .edit-wallet-icon {
-  position: absolute;
-  left: 24px;
-  inset-block: 0;
-  margin-block: auto;
-  z-index: 1;
-}
 .edit-wallet-icon { position: relative; padding: 0; }
 .edit-wallet-icon:hover:not(:disabled) { border-color: var(--accent); background: var(--nav-active); }
 .edit-icon-corner {

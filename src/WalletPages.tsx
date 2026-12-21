@@ -71,6 +71,7 @@ export function WalletPanel<F>({ heading, walletId, body, ...props }: WalletPage
  */
 export function CurrentVote({ view, validators }: { view: WalletView | undefined; validators: readonly ValidatorInfo[] }) {
   if (!view) return <p>Select a wallet that can be read on this network.</p>;
+  if (accountDetails(view.info)?.voteUnavailable) return <p>Vote status unavailable</p>;
   return <VoteEntries entries={view.info.vote} validators={validators} />;
 }
 

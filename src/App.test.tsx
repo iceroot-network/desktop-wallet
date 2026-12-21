@@ -952,9 +952,10 @@ test.each([
   const entries = [{ validator: "alder", basisPoints: 5000 }, { validator: "balsam", basisPoints: 5000 }];
   const get = net.accounts.get.bind(net.accounts);
   // The initially selected tracked wallet has the opposite state.
-  vi.spyOn(net.accounts, "get").mockImplementation(async address => ({
-    ...await get(address), vote: (address === held) === voted ? entries : [],
-  }));
+  vi.spyOn(net.accounts, "get").mockImplementation(async address => {
+    const info = await get(address);
+    return { ...info, vote: (address === held) === voted ? entries : [], heartwood: { ...accountDetails(info), voteUnavailable: false } };
+  });
   const { props, command } = testOperationScreen({});
   props.operations.votingOptions.mockResolvedValue({
     rules: { minEntries: 2, maxEntries: 3, maxBasisPointsPerValidator: 5000 },
@@ -2558,6 +2559,64 @@ test("Hide name and Hide balances are independent profile preferences shared by 
   expect(walletGreeting().textContent).toContain("••••");
   expect(menuSwitch("Hide name").getAttribute("aria-checked")).toBe("false");
   expect(menuSwitch("Hide balances").getAttribute("aria-checked")).toBe("true");
+});
+
+test("the wallet index remembers its layout separately and opens the selected vote allocation", async () => {
+  loadHeldProfile("tracked");
+  const [held] = recordedAddresses();
+  const split = Array.from({ length: 20 }, (_, i) => ({ validator: "maple" + String.fromCharCode(97 + i), basisPoints: 500 }));
+  const get = net.accounts.get.bind(net.accounts);
+  const reads = vi.spyOn(net.accounts, "get").mockImplementation(async address => {
+    const info = await get(address);
+    return { ...info, vote: address === held ? split : [], heartwood: { ...accountDetails(info), voteUnavailable: false } };
+  });
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  try {
+    localStorage.setItem(DEVICE_SETTINGS.contactLayout, "list");
+    render(<App />);
+    await unlockFromChooser("Test profile");
+    await screen.findByText(/^Read at block/, { selector: ".connection-note" });
+    fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+    const count = reads.mock.calls.length;
+    expect(screen.getByRole("button", { name: "Grid view" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Not voting")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "List view" }));
+    expect(document.querySelectorAll(".wallet-card-list .wallet-card")).toHaveLength(2);
+    expect(localStorage.getItem(DEVICE_SETTINGS.walletLayout)).toBe("list");
+    expect(reads).toHaveBeenCalledTimes(count);
+    fireEvent.click(screen.getByRole("button", { name: /Voting for 20 validators/ }));
+    const allocation = within(await screen.findByRole("list", { name: "Vote allocation" }));
+    for (const entry of split) expect(allocation.getByText(entry.validator)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Voting" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "My wallets" }));
+    expect(screen.getByRole("button", { name: "List view" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Grid view" }));
+    expect(localStorage.getItem(DEVICE_SETTINGS.contactLayout)).toBe("list");
+    expect(document.querySelectorAll(".wallet-card-grid .wallet-card")).toHaveLength(2);
+  } finally {
+    localStorage.removeItem(DEVICE_SETTINGS.walletLayout);
+    localStorage.removeItem(DEVICE_SETTINGS.contactLayout);
+  }
+});
+
+test("the wallet index never calls missing vote data an empty vote", async () => {
+  loadHeldProfile();
+  const [held] = recordedAddresses();
+  const { net: unknown } = await recordedNetwork({ overrides: { "/account/details": { address: held, ever_validator: false } } });
+  mocks.open.mockResolvedValue({ net: unknown, nethash: unknown.chain.nethash });
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  await screen.findByText(/^Read at block/, { selector: ".connection-note" });
+  fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+  expect(screen.getAllByText("Vote status unavailable")).toHaveLength(2);
+  expect(screen.queryByText("Not voting")).toBeNull();
+  fireEvent.click(screen.getByText("Main", { selector: ".wallet-card strong" }));
+  const detail = within(screen.getByRole("main"));
+  expect(detail.getByRole("button", { name: "Vote" })).toBeTruthy();
+  expect(detail.queryByRole("button", { name: /^(Start voting|Change Vote)$/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Voting" }));
+  expect(screen.getByText("Vote status unavailable")).toBeTruthy();
+  expect(screen.queryByText("This wallet does not vote.")).toBeNull();
 });
 
 test("My wallets Total balance counts the recovery-phrase wallet only, not the tracked address, and says so", async () => {

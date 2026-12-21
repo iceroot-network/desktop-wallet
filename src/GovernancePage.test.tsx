@@ -32,18 +32,14 @@ beforeAll(async () => {
 });
 afterEach(() => { cleanup(); });
 
-/**
- * A tracked wallet on the first recorded address and its data, as read from the recorded node. The current API
- * reports no vote, so the wallet's account is given a vote naming the first two validators of the directory, as
- * a node that reports votes would.
- */
+/** Replay the whole allocation through the account reader for a tracked wallet. */
 async function trackedWallet(): Promise<{ wallet: WalletReference; data: WalletData }> {
   const [address] = recordedAddresses();
   const wallet: WalletReference = { id: "tracked", name: "Tracked", kind: "watch", address, createdAt: "2026-01-01" };
-  const read = await loadWalletData(net, [wallet]);
-  const [first, second] = read.validators;
-  const vote = [{ validator: first.name, basisPoints: 6_000 }, { validator: second.name, basisPoints: 4_000 }];
-  return { wallet, data: { ...read, wallets: read.wallets.map(view => ({ ...view, info: { ...view.info, vote } })) } };
+  const [first, second] = RECORDED.validators.validators;
+  const vote = [{ validator: first.name, basis_points: 6_000 }, { validator: second.name, basis_points: 4_000 }];
+  const { net: voting } = await recordedNetwork({ overrides: { "/account/details": { ...RECORDED.details, address, vote } } });
+  return { wallet, data: await loadWalletData(voting, [wallet]) };
 }
 
 const block = { index: 600, hash: "b".repeat(64) };
@@ -265,6 +261,15 @@ test.each([
   render(<WalletGovernance net={sample.net} data={data} selectedWalletId={wallet.id}
     onSelectWallet={() => {}} selected={wallet} onVote={() => {}} />);
   expect(!!screen.queryByRole("button", { name: "Go to voting" })).toBe(offered);
+});
+
+test("an omitted vote has no validator count or allocation", async () => {
+  const { wallet } = await trackedWallet();
+  const data = await loadWalletData(net, [wallet]);
+  render(<WalletGovernance net={net} data={data} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
+  expect(screen.getByText("Vote status unavailable")).toBeTruthy();
+  expect(screen.queryByText("0 validators")).toBeNull();
+  expect(screen.queryByRole("list", { name: "Vote allocation" })).toBeNull();
 });
 
 test("a tracked wallet's vote shows as the node reports it, read-only, with no way to Voting when the profile cannot sign", async () => {
