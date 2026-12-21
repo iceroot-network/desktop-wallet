@@ -668,8 +668,11 @@ function readTransaction(found: Json, transaction: Json, block: { height: number
       const curMeta = isRecord(currency["metadata"]) ? currency["metadata"] : null;
       const id = (typeof curMeta?.["asset_id"] === "string" ? curMeta["asset_id"] : bodyAssetId) ?? "";
       const symbol = typeof currency["symbol"] === "string" && currency["symbol"] !== "" ? currency["symbol"] : "ASSET";
-      const decimals = typeof currency["decimals"] === "number" && Number.isSafeInteger(currency["decimals"]) && currency["decimals"] >= 0 ? currency["decimals"] : 0;
-      if (id || symbol !== ROOT_TOKEN.symbol) asset = { id, symbol, decimals };
+      if (id || symbol !== ROOT_TOKEN.symbol) {
+        const decimals = count(currency["decimals"], "decimals");
+        if (decimals > 18) bad("decimals");
+        asset = { id, symbol, decimals };
+      }
     } else if (bodyAssetId && !/^0+$/.test(bodyAssetId)) {
       asset = { id: bodyAssetId, symbol: "ASSET", decimals: 0 };
     }

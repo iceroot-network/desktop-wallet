@@ -89,6 +89,33 @@ test("reads a page of history with the direction of each transaction for the acc
   expect(transfer?.id).toMatch(/^[0-9a-f]{64}$/);
 });
 
+test.each(["TRANSFER", "BURN"])("history skips only %s rows with invalid asset precision", async type => {
+  const source = RECORDED.history.transactions[0]!;
+  const asset = { symbol: "PAX", metadata: { asset_id: "cd".repeat(32) } };
+  const body = type === "BURN" ? { amount: "1" } : { outputs: [{ recipient: FUNDED_ADDRESS, amount: "1" }] };
+  const row = (id: string, decimals: unknown) => ({
+    ...source,
+    transaction: {
+      ...source.transaction,
+      transaction_identifier: { hash: id.repeat(64) },
+      metadata: { ...source.transaction.metadata, type_name: type, body },
+      operations: [{ type, amount: { value: "1", currency: { ...asset, decimals } } }],
+    },
+  });
+  const transactions = [
+    row("a", 0), row("b", 19), row("c", -1), row("d", 1.5),
+    row("e", "2"), row("f", null), row("1", undefined), row("2", 18),
+  ];
+  const reader = new HeartwoodReader(target, replay({
+    "/search/transactions": { transactions, total_count: transactions.length },
+  }).post);
+  await reader.configuration();
+  const page = await reader.history(FUNDED_ADDRESS);
+  expect(page.skipped).toBe(6);
+  expect(page.total).toBe(transactions.length);
+  expect(page.entries.map(entry => entry.asset?.decimals)).toEqual([0, 18]);
+});
+
 test("looks a transaction up by its id in one request, read for the account", async () => {
   const { post, calls } = replay();
   const reader = new HeartwoodReader(target, post);
