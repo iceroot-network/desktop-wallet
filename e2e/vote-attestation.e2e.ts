@@ -12,6 +12,7 @@ const birch = { ...second, name: "birch" };
 const cedar = { ...first, name: "cedar", address: recorded.blocks.blocks[0].producer, ranking: { ...first.ranking, rank: 3 } };
 
 async function serveVote(page: Page, current: { validator: string; basis_points: number }[] = []) {
+  let omitCedar = false;
   const vote = { minEntries: 1, maxEntries: 3, maxBasisPointsPerValidator: 10_000 };
   const responses: Record<string, unknown> = {
     "/network/list": recorded.list,
@@ -32,11 +33,13 @@ async function serveVote(page: Page, current: { validator: string; basis_points:
     if (path === "/validator/list") {
       // A second validator loses its attestation after review. The refusal itself carries only a code.
       const refused = (await bridgeCalls(page)).some(call => call.command.endsWith("id_signed_submit"));
-      const validators = [alder, refused ? { ...birch, attestation: null } : birch, cedar];
+      const validators = [alder, refused ? { ...birch, attestation: null } : birch];
+      if (!omitCedar) validators.push(cedar);
       return route.fulfill({ headers, json: { ...recorded.validators, total_count: validators.length, next_offset: null, validators } });
     }
     return route.fulfill({ headers, status: Object.hasOwn(responses, path) ? 200 : 404, json: responses[path] ?? {} });
   });
+  return (omit: boolean) => { omitCedar = omit; };
 }
 
 test("short addresses expand on demand and the vote split stays in view while scrolling", async ({ page }) => {
@@ -91,7 +94,7 @@ test("vote flags missing attestations, preserves other picks and names a validat
       },
     },
   });
-  await serveVote(page);
+  const omitCedar = await serveVote(page);
   await startProfile(page);
   await checkNode(page, "127.0.0.1:27669", "127.0.0.1:28670");
   await completeProfilePassword(page);
@@ -135,6 +138,16 @@ test("vote flags missing attestations, preserves other picks and names a validat
 
   // On a short window an expanded review can leave the warning above the visible area.
   await page.setViewportSize({ width: 1024, height: 480 });
+  omitCedar(true);
+  await sign.click();
+  const incomplete = page.getByRole("alert").filter({ hasText: "Could not verify every selected validator." });
+  await expect(incomplete).toBeInViewport({ ratio: 0.99 });
+  await expect(sign).toBeDisabled();
+  omitCedar(false);
+  await incomplete.getByRole("button", { name: "Check again" }).click();
+  await expect(sign).toBeEnabled();
+  await expect(shares.getByText("5000 basis points")).toHaveCount(2);
+  expect((await bridgeCalls(page)).some(call => call.command.endsWith("id_draft_sign"))).toBe(false);
   await sign.click();
   const refusal = page.getByRole("alert").filter({ hasText: "birch has not confirmed it is online (no recent attestation)" });
   await expect(refusal).toContainText("Remove it from your vote or try later.");

@@ -17,7 +17,7 @@ export type VoteContext = {
   replacesVote: boolean;
   flagged: readonly string[];
   remove: () => void;
-  recheck: () => Promise<void>;
+  recheck: (signal: AbortSignal) => Promise<boolean>;
   refreshFailed: boolean;
   refused: (validator: unknown, names: readonly string[]) => Promise<string>;
 };
@@ -25,6 +25,7 @@ export type VoteContext = {
 type VoteReviewProps = Pick<VoteContext, "validators" | "replacesVote" | "flagged" | "remove" | "refreshFailed"> & {
   review: Extract<Review, { kind: "transaction" }>;
   refusal?: string;
+  checkAgain: () => void;
 };
 
 export function VoteAlert({ validators, flagged, remove, refusal }: Pick<VoteReviewProps, "validators" | "flagged" | "remove" | "refusal">) {
@@ -46,10 +47,16 @@ export function VoteAlert({ validators, flagged, remove, refusal }: Pick<VoteRev
   </div>;
 }
 
-export function VoteReview({ review, validators, replacesVote, flagged, remove, refusal, refreshFailed }: VoteReviewProps) {
+export function VoteReview({ review, validators, replacesVote, flagged, remove, refusal, refreshFailed, checkAgain }: VoteReviewProps) {
   const [expanded, setExpanded] = useState(false);
   const [highlight, setHighlight] = useState<string | null>(null);
   const listId = useId();
+  const warnings = useRef<HTMLDivElement>(null);
+  const needsCheck = refreshFailed || flagged.length > 0;
+  useEffect(() => {
+    // The final check can stop signing while the expanded review is scrolled down.
+    if (needsCheck && !refusal) warnings.current?.scrollIntoView?.({ block: "center" });
+  }, [needsCheck, refusal]);
   const { preview, shown } = review;
   // The vote operation has already checked these entries against the selection.
   // Keep the native draft order and exact shares, even when the picker was sorted differently.
@@ -83,8 +90,13 @@ export function VoteReview({ review, validators, replacesVote, flagged, remove, 
       </div>
     </div>
 
-    {refreshFailed && !refusal && <p role="status">Could not refresh validator attestations. The last available list is shown.</p>}
-    <VoteAlert validators={validators} flagged={flagged} remove={remove} refusal={refusal} />
+    {needsCheck && <div ref={warnings}>
+      {refreshFailed && !refusal && <div className="vote-alert" role="alert">
+        <span>Could not verify every selected validator. Check again before signing.</span>
+        <button type="button" className="button button-secondary" onClick={checkAgain}>Check again</button>
+      </div>}
+      <VoteAlert validators={validators} flagged={flagged} remove={remove} refusal={refusal} />
+    </div>}
     <div id={listId} hidden={!expanded} className="vote-breakdown" role="region" aria-label="Validator shares and addresses"
       tabIndex={0} onMouseLeave={() => setHighlight(null)}>
       {expanded && <ul>{slices.map(slice => {

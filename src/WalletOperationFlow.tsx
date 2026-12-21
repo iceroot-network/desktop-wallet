@@ -154,6 +154,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
   const sentAmount = useRef<ReceiptAmount | undefined>(undefined);
   const busy = view.busy || opening || checkingVote || checkingMax || checkingNames;
   const flagged = !!voteTable?.flagged.length;
+  const signBlocked = flagged || !!voteTable?.refreshFailed || !!recipientNames?.blocked;
   // An asset on this review reads like the network's coin: the holder ticks that the asset ids were compared before signing.
   const lookAlike = view.review?.kind === "transaction" ? view.review.details.lookAlike : undefined;
   const [lookAlikeSeenFor, setLookAlikeSeenFor] = useState<string | null>(null);
@@ -211,7 +212,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
       operations.requireIdentity();
       if (voteTable) {
         setCheckingVote(true);
-        await voteTable.recheck();
+        await voteTable.recheck(signal);
         if (signal.aborted) return;
         setCheckingVote(false);
       }
@@ -271,12 +272,30 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
     }
   }
 
+  async function checkVoteAgain() {
+    if (!voteTable || starting.current || busy || view.kept) return;
+    starting.current = true;
+    setCheckingVote(true);
+    try {
+      await voteTable.recheck(signal);
+    } finally {
+      starting.current = false;
+      if (!signal.aborted) setCheckingVote(false);
+    }
+  }
+
   async function confirm() {
-    if (starting.current || busy || flagged || lookAlikeOpen || (!view.kept && recipientNames?.blocked)) return;
+    if (starting.current || busy || lookAlikeOpen || (view.kept ? flagged : signBlocked)) return;
     starting.current = true;
     setMessage("");
     try {
       operations.requireIdentity();
+      if (!view.kept && voteTable) {
+        setCheckingVote(true);
+        const allowed = await voteTable.recheck(signal);
+        if (signal.aborted || !allowed) return;
+        operations.requireIdentity();
+      }
       if (view.review?.kind === "permission") {
         await checkHolder(view.review.preview.holderNonce);
         if (signal.aborted) return;
@@ -300,7 +319,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
       setMessage(pqErrorText(error, "The network could not be confirmed."));
     } finally {
       starting.current = false;
-      if (!signal.aborted) setCheckingNames(false);
+      if (!signal.aborted) { setCheckingNames(false); setCheckingVote(false); }
     }
   }
 
@@ -326,7 +345,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
     </form>}
     {!checkingMax && view.review && <fieldset className="flow-form transaction-fields" disabled={busy}>
       {voteTable && view.review.kind === "transaction" && view.review.preview.kind === "vote" && view.review.details.rows.length > 0
-        ? <VoteReview review={view.review} {...voteTable} refusal={view.kept ? view.error : undefined}
+        ? <VoteReview review={view.review} {...voteTable} checkAgain={checkVoteAgain} refusal={view.kept ? view.error : undefined}
             remove={async () => {
               if (view.kept) await session.cancelSend();
               else await session.editDetails();
@@ -339,7 +358,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
         ? <div className="flow-actions"><button className="button button-primary" onClick={() => void session.cancelSend()}>Edit members</button></div>
         : view.kept
         ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>{copy.doNotSend}</button><button className="button button-primary" disabled={flagged} onClick={confirm}>{copy.sendAgain}</button></div>
-        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" disabled={flagged || lookAlikeOpen || recipientNames?.blocked} onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
+        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" disabled={signBlocked || lookAlikeOpen} onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
     </fieldset>}
     {sent && <div className="flow-result">
       <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code>
