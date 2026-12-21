@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ArrowRight } from "lucide-react";
+import { REQUEST_TIMEOUT_MS } from "./heartwood";
 import type { AccountInfo } from "./chainTypes";
 import { canVote, heartwoodOf } from "./heartwoodNetwork";
 import { CurrentVote, WalletSelect, type WalletPageProps } from "./WalletPages";
@@ -20,6 +21,7 @@ function useSeating({ net, data }: WalletPageProps) {
     reader: typeof reader; validators: typeof validators; block: string; seating: Seating | null;
   }>();
   useEffect(() => {
+    setResult(last => reader && directoryBlock && last?.reader === reader ? last : undefined);
     if (!reader || !directoryBlock) return;
     let current = true;
     const finish = (seating: Seating | null) => {
@@ -38,27 +40,37 @@ function useSeating({ net, data }: WalletPageProps) {
     }, () => finish(null));
     return () => { current = false; };
   }, [reader, directoryBlock, validators]);
-  if (!reader || !directoryBlock) return null;
-  if (result?.reader === reader && result.block === directoryBlock && result.validators === validators) return result.seating;
-  return undefined;
+  const available = reader && directoryBlock;
+  const sameNetwork = available && result?.reader === reader ? result : undefined;
+  const ready = sameNetwork && sameNetwork.block === directoryBlock && sameNetwork.validators === validators;
+  // Never mix two blocks. Bound the previous snapshot even if every read is superseded.
+  const previous = !ready && sameNetwork?.seating ? sameNetwork : undefined;
+  useEffect(() => {
+    if (!previous) return;
+    const timeout = setTimeout(() => setResult(last => last === previous ? undefined : last), REQUEST_TIMEOUT_MS);
+    return () => clearTimeout(timeout);
+  }, [previous]);
+  if (!available) return { validators, seating: null, pending: false };
+  if (ready) return { validators, seating: sameNetwork.seating, pending: false };
+  return { validators: previous?.validators ?? validators, seating: previous?.seating, pending: true };
 }
 
 /** Read-only network directory. Registered and seated are different on this network. */
 export function WalletGovernance(props: WalletPageProps & { selected: WalletReference | null; onVote?: () => void; directoryOnly?: boolean }) {
   const { net, data, selected, onVote } = props;
   const view = data.wallets.find(wallet => wallet.ref.id === selected?.id);
-  const registered = data.validators.filter(validator => validator.status === "active").length;
-  const seating = useSeating(props);
+  const { validators, seating, pending } = useSeating(props);
+  const registered = validators.filter(validator => validator.status === "active").length;
   return <div className="vt-page">
-    <dl className="validator-metrics">
-      <div><dt>All validators</dt><dd>{data.validators.length}</dd></div>
+    <dl className="validator-metrics" aria-busy={pending}>
+      <div><dt>All validators</dt><dd>{validators.length}</dd></div>
       <div><dt>Registered</dt><dd>{registered}</dd></div>
       <div><dt>Seated</dt><dd>{seating?.seated.size ?? "—"}</dd></div>
-      <div><dt>Standby</dt><dd>{seating?.standby.size ?? "—"}</dd></div>
+      <div><dt>Standby</dt><dd className="vt-seat-count">{seating?.standby.size ?? "—"}<span className="spinner" aria-hidden="true" /></dd></div>
     </dl>
     {seating === null && <p className="flow-note" role="status">Seat data unavailable.</p>}
     {selected?.kind === "phrase" && view && onVote && <ValidatorVotingHint data={data} info={view.info} />}
-    <ValidatorTable key={props.selectedWalletId} net={net} directory={data.validators} seating={seating} current={view?.info.vote}
+    <ValidatorTable key={props.selectedWalletId} net={net} directory={validators} seating={seating} current={view?.info.vote}
       hideBalances={props.hideBalances}
       actions={selected?.kind === "phrase" && view && canVote(view.info) && onVote &&
         <button type="button" className="button button-primary" onClick={onVote}>Go to voting <ArrowRight size={16} /></button>} />

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, expect, test } from "vitest";
+import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Network, ValidatorStatus } from "./chainTypes";
+import { REQUEST_TIMEOUT_MS } from "./heartwood";
 import { WalletGovernance } from "./GovernancePage";
-import { accountDetails } from "./heartwoodNetwork";
+import { accountDetails, heartwoodOf } from "./heartwoodNetwork";
 import { formatShare, shortAddress } from "./WalletPages";
 import { formatAmount, loadWalletData, safeText, uptime, type WalletData } from "./walletData";
 import type { WalletReference } from "./storage";
@@ -140,6 +141,98 @@ test("a late roster cannot replace the current network's seat data", async () =>
   expect(metric("Seated")).toBe("1");
   expect(screen.queryByRole("button", { name: "Details for " + listed[0].name })).toBeNull();
   expect(screen.getByRole("button", { name: "Details for " + listed[1].name })).toBeTruthy();
+});
+
+async function changingSeats() {
+  const directory = { ...listing, validators: listed.slice(0, 2), total_count: 2 };
+  const { net } = await recordedNetwork({ overrides: {
+    "/validator/list": directory, "/round/validators": { ...roster, validators: [listed[0]], seats: 1 },
+  } });
+  const data = await loadWalletData(net, []);
+  const page = (view: WalletData) =>
+    <WalletGovernance net={net} data={view} selectedWalletId="" onSelectWallet={() => {}} selected={null} directoryOnly />;
+  const { rerender } = render(page(data));
+  await screen.findByRole("button", { name: "Standby 1" });
+  const reader = vi.spyOn(heartwoodOf(net)!.reader, "roundValidators");
+  function advance(block: string, validators = [...data.validators]) {
+    let finish!: (seats: Map<string, string>) => void;
+    reader.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    rerender(page({ ...data, validators, directoryBlock: block }));
+    expect(reader).toHaveBeenLastCalledWith(block);
+    return (seat: typeof listed[number]) => act(async () => finish(new Map([[seat.address, seat.name]])));
+  }
+  return { advance, rerender, data };
+}
+
+test.each(["seated", "standby"])("keeps the %s filter and verified rows until the next roster arrives", async filter => {
+  const { advance } = await changingSeats();
+  const select = screen.getByLabelText<HTMLSelectElement>("Filter validators by status");
+  fireEvent.change(select, { target: { value: filter } });
+  const before = filter === "seated" ? 0 : 1;
+  const details = () => screen.getAllByRole("button", { name: /^Details for / }).map(row => row.getAttribute("aria-label"));
+  const metrics = screen.getByText("Seated", { selector: "dt" }).closest("dl")!;
+  const finish = advance("next");
+  expect(select.value).toBe(filter);
+  expect(details()).toEqual(["Details for " + listed[before].name]);
+  expect(metrics.getAttribute("aria-busy")).toBe("true");
+  for (const label of ["Seated", "Standby"]) {
+    expect(metric(label)).toBe("1");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: label + " 1" }).disabled).toBe(false);
+  }
+  await finish(listed[1]);
+  expect(select.value).toBe(filter);
+  expect(details()).toEqual(["Details for " + listed[1 - before].name]);
+  expect(metrics.getAttribute("aria-busy")).toBe("false");
+});
+
+test("successive block updates cannot extend the life of stale seats", async () => {
+  const { advance } = await changingSeats();
+  vi.useFakeTimers();
+  try {
+    advance("slow");
+    act(() => vi.advanceTimersByTime(REQUEST_TIMEOUT_MS / 2));
+    const finish = advance("slower");
+    expect(metric("Seated")).toBe("1");
+    act(() => vi.advanceTimersByTime(REQUEST_TIMEOUT_MS / 2));
+    expect(metric("Seated")).toBe("—");
+    await finish(listed[1]);
+    expect(metric("Seated")).toBe("1");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("the seat snapshot swaps together with its directory", async () => {
+  const { advance, data } = await changingSeats();
+  const finish = advance("changed", data.validators.slice(0, 1));
+  expect(metric("All validators")).toBe("2");
+  expect(metric("Standby")).toBe("1");
+  await finish(listed[0]);
+  expect(metric("All validators")).toBe("1");
+  expect(metric("Standby")).toBe("0");
+});
+
+test("a failed refresh discards the last roster and ignores late responses", async () => {
+  const { advance } = await changingSeats();
+  const late = advance("slow");
+  const finish = advance("newer");
+  await finish(listed[2]); // The holder is missing from this directory.
+  await late(listed[1]);
+  expect(screen.getByText("Seat data unavailable.")).toBeTruthy();
+  expect(metric("Seated")).toBe("—");
+  expect(metric("Standby")).toBe("—");
+  const recover = advance("retry");
+  expect(metric("Seated")).toBe("—");
+  await recover(listed[1]);
+  expect(metric("Seated")).toBe("1");
+});
+
+test("a new connection cannot borrow seats from the previous directory", async () => {
+  const { rerender } = await changingSeats();
+  const other = await directoryPage({ ...roster, validators: [], seats: 0 });
+  rerender(other.page);
+  expect(metric("Seated")).toBe("—");
+  await screen.findByRole("button", { name: "Seated 0" });
 });
 
 test("mixed directory pages cannot be combined with a roster", async () => {
