@@ -2547,6 +2547,14 @@ test("Hide name and Hide balances are independent profile preferences shared by 
   await vi.waitFor(() => expect(testVault.currentProfile("profile")).toMatchObject({ hideName: true, hideBalances: true }));
   expect(walletGreeting().textContent).not.toContain(amount);
   expect(walletGreeting().textContent).toContain("••••");
+  const cards = document.querySelectorAll(".wallet-card");
+  expect(cards.length).toBeGreaterThan(0);
+  for (const card of Array.from(cards)) {
+    expect(card.querySelector("em")?.textContent).toBe("••••");
+    expect(card.getAttribute("aria-label")).toContain("••••");
+    expect(card.getAttribute("aria-label")).not.toContain(amount);
+    expect(card.querySelector("em b")).toBeNull();
+  }
   fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   const settings = within(screen.getByRole("main"));
   const hideName = settings.getByRole("switch", { name: "Hide name" });
@@ -2559,6 +2567,31 @@ test("Hide name and Hide balances are independent profile preferences shared by 
   expect(walletGreeting().textContent).toContain("••••");
   expect(menuSwitch("Hide name").getAttribute("aria-checked")).toBe("false");
   expect(menuSwitch("Hide balances").getAttribute("aria-checked")).toBe("true");
+});
+
+test("wallet cards preserve the full balance and emphasize only the whole units in both layouts", async () => {
+  loadHeldProfile();
+  const [held, tracked] = recordedAddresses();
+  const amount = 725684301000000000001n;
+  const { net: funded } = await recordedNetwork({ balances: { [held]: amount, [tracked]: 0n } });
+  mocks.open.mockResolvedValue({ net: funded, nethash: funded.chain.nethash });
+  try {
+    render(<App />);
+    await unlockFromChooser("Test profile");
+    await screen.findByText(/^Read at block/, { selector: ".connection-note" });
+    fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+    for (const view of ["Grid view", "List view"]) {
+      fireEvent.click(screen.getByRole("button", { name: view }));
+      for (const [name, value] of [["Main", amount], ["Tracked", 0n]] as const) {
+        const card = screen.getByText(name, { selector: ".wallet-card strong" }).closest("button")!;
+        expect(card.querySelector("em")?.textContent).toBe(formatAmount(funded, value));
+        expect(card.querySelector("em b")?.textContent).toBe(value === 0n ? "0" : "725");
+        expect(card.getAttribute("aria-label")).toContain(formatAmount(funded, value));
+      }
+    }
+  } finally {
+    localStorage.removeItem(DEVICE_SETTINGS.walletLayout);
+  }
 });
 
 test("the wallet index remembers its layout separately and opens the selected vote allocation", async () => {

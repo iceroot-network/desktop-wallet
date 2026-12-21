@@ -1615,6 +1615,12 @@ function walletTabLabel(tab: WalletTab, kind: WalletReference["kind"]): string {
   return tab[0].toUpperCase() + tab.slice(1);
 }
 
+function WalletBalance({ value }: { value: string }) {
+  // Keep the formatted string intact, including grouping, fractional precision and the native ticker.
+  const units = /^[0-9,]+(?=\.| )/.exec(value)?.[0];
+  return <em>{units ? <><b>{units}</b>{value.slice(units.length)}</> : value}</em>;
+}
+
 function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, networkName, data, net, state, selected, calendar, onSetup, onSelect, onCopy, onRename, onDelete, onShowPhrase, onNavigate, onManageAsset }: { tab: WalletTab; onTab: (item: WalletTab) => void; onSaveIcon: SaveIcon; detail: boolean; isValidator: boolean; profileId: string; networkName: string; data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; calendar: CalendarMode; onSetup: (step?: SetupStep) => void; onSelect: (id: string, destination?: "walletVote") => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onShowPhrase: (profile: Profile) => void; onNavigate: (page: Page) => void; onManageAsset?: (id: string) => void }) {
   const [showMore, setShowMore] = useState(false);
   const [layout, setLayout] = useState<"grid" | "list">(() => {
@@ -1748,15 +1754,18 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
       </div>
       {state.profiles.length ? <div className={layout === "grid" ? "wallet-card-grid" : "wallet-card-list"}>
         {state.profiles.map(wallet => {
+          const balance = displayBalance(wallet.id);
           const info = net && accounts.get(wallet.id)?.info;
           const votes = info && !accountDetails(info)?.voteUnavailable ? info.vote.length : null;
           const status = votes === null ? "Vote status unavailable" : votes === 0 ? "Not voting"
             : `Voting for ${votes} ${votes === 1 ? "validator" : "validators"}`;
           return <div key={wallet.id} className="wallet-card-item">
             <EditableIcon name={wallet.name} value={wallet.icon} theme={state.theme} onSave={value => onSaveIcon(wallet.id, value)} />
-            <button type="button" className="wallet-card" onClick={() => onSelect(wallet.id)}>
+            <button type="button" className="wallet-card" onClick={() => onSelect(wallet.id)}
+              aria-label={`${wallet.name} · ${KIND_LABEL[wallet.kind]} · ${balance}`}>
               <span className="wallet-card-copy">
-                <strong>{wallet.name}</strong><small>{KIND_LABEL[wallet.kind]}</small><em>{displayBalance(wallet.id)}</em>
+                <strong>{wallet.name}</strong><small>{KIND_LABEL[wallet.kind]}</small>
+                <WalletBalance value={balance} />
               </span>
               <ChevronRight size={18} aria-hidden="true" />
             </button>
