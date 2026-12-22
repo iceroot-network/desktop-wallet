@@ -102,6 +102,27 @@ test("validates the new profile password on Step 0 and Cancel leaves disk untouc
   expect(onComplete).not.toHaveBeenCalled();
 });
 
+test.each([
+  ["UpgradeAuthenticationFailed", "Enter the password you used when you first tried to upgrade this profile."],
+  ["UpgradeConflict", "The saved vault does not match this profile. Both copies were kept."],
+])("an interrupted upgrade reports %s without completing or retaining either input", async (code, message) => {
+  vaultMocks.beginProfileMigration.mockRejectedValueOnce(toPqError({ code }));
+  const onComplete = vi.fn();
+  render(<MigrateProfileFlow theme="dark" profile={SUMMARY} onComplete={onComplete} onCancel={() => {}} />);
+  const password = await screen.findByLabelText<HTMLInputElement>(/^Profile password/);
+  const confirm = screen.getByLabelText<HTMLInputElement>(/^Confirm profile password/);
+  for (const field of [password, confirm]) {
+    fireEvent.change(field, { target: { value: "synthetic-upgrade-input" } });
+  }
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Set profile password" }));
+
+  await screen.findByText(message);
+  expect(password.value).toBe("");
+  expect(confirm.value).toBe("");
+  expect(onComplete).not.toHaveBeenCalled();
+});
+
 test("auto-match fast path completes immediately when no remaining legacy wallets exist and clears password inputs", async () => {
   vaultMocks.beginProfileMigration.mockResolvedValueOnce({
     profile: PROFILE,

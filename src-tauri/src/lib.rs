@@ -3205,6 +3205,13 @@ impl VaultError {
         )
     }
 
+    fn upgrade_conflict() -> Self {
+        Self::new(
+            "UpgradeConflict",
+            "The saved vault does not match this profile. Both copies were kept.",
+        )
+    }
+
     fn vault_locked() -> Self {
         Self::new(
             "VaultLocked",
@@ -3529,12 +3536,10 @@ fn is_v3_index_file(path: &Path) -> bool {
     serde_json::from_slice::<VersionMarker>(&data).is_ok_and(|marker| marker.version == 3)
 }
 
-fn read_index(path: &Path) -> Result<AppIndexV3, String> {
+fn read_index_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
     let file = match File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(AppIndexV3::default())
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("Could not open wallet metadata: {error}")),
     };
     let mut data = Vec::new();
@@ -3544,7 +3549,23 @@ fn read_index(path: &Path) -> Result<AppIndexV3, String> {
     if data.len() as u64 > MAX_STATE_BYTES {
         return Err("Wallet metadata is too large.".into());
     }
-    decode_index(&data)
+    Ok(Some(data))
+}
+
+fn read_index(path: &Path) -> Result<AppIndexV3, String> {
+    match read_index_bytes(path)? {
+        Some(bytes) => decode_index(&bytes),
+        None => Ok(AppIndexV3::default()),
+    }
+}
+
+/// Bind work done outside the persistence lock to the exact saved profile list.
+fn saved_index(path: &Path) -> Result<(AppIndexV3, [u8; 32]), VaultError> {
+    let bytes = read_index_bytes(path)
+        .map_err(VaultError::io_error)?
+        .ok_or_else(VaultError::profile_not_found)?;
+    let index = decode_index(&bytes).map_err(VaultError::io_error)?;
+    Ok((index, sha256(&bytes)))
 }
 
 fn write_index_file(path: &Path, index: &AppIndexV3) -> Result<(), VaultError> {
@@ -4892,6 +4913,23 @@ fn profile_legacy_info_in(
     })
 }
 
+fn upgrade_keystores(
+    root: &Path,
+    profile: &UserProfile,
+) -> Result<Vec<Option<String>>, VaultError> {
+    profile
+        .wallets
+        .iter()
+        .map(|wallet| {
+            if matches!(wallet.kind, WalletKind::Phrase) {
+                read_keystore(root, &profile.id, &wallet.id).map_err(VaultError::io_error)
+            } else {
+                Ok(None)
+            }
+        })
+        .collect()
+}
+
 /// Core of `profile_migrate_begin` with smart auto-match optimization.
 fn profile_migrate_begin_in(
     data_dir: &Path,
@@ -4908,11 +4946,15 @@ fn profile_migrate_begin_in(
     }
     tauri_plugin_iceroot::validate_new_password(&new_password).map_err(VaultError::from_plugin)?;
 
-    let generation = lock_vault_session(vault).generation;
+    let generation = {
+        let session = lock_vault_session(vault);
+        session.check_backoff(profile_id, Instant::now())?;
+        session.generation
+    };
     let state_file = data_dir.join(STATE_FILE_NAME);
-    let (legacy, keystore_candidates) = {
+    let (legacy, index_before, keystores, previous) = {
         let _guard = persistence_guard(lock)?;
-        let index = read_index(&state_file).map_err(VaultError::io_error)?;
+        let (index, index_before) = saved_index(&state_file)?;
         let Some(legacy) = index
             .legacy_profiles
             .iter()
@@ -4921,43 +4963,55 @@ fn profile_migrate_begin_in(
         else {
             return Err(VaultError::profile_not_found());
         };
-        let mut candidates = Vec::new();
-        for wallet in &legacy.wallets {
-            if !matches!(wallet.kind, WalletKind::Phrase) {
-                continue;
-            }
-            if let Some(irks) =
-                read_keystore(ks_root, profile_id, &wallet.id).map_err(VaultError::io_error)?
-            {
-                candidates.push((
-                    wallet.id.clone(),
-                    wallet.index.unwrap_or(0),
-                    wallet.address.clone(),
-                    irks,
-                ));
-            }
-        }
-        (legacy, candidates)
+        let keystores = upgrade_keystores(ks_root, &legacy)?;
+        let previous = match fs::symlink_metadata(vault_file_path(data_dir, profile_id)?) {
+            Ok(meta) if meta.is_file() => Some(read_vault_file(data_dir, profile_id)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            _ => return Err(VaultError::upgrade_conflict()),
+        };
+        (legacy, index_before, keystores, previous)
     };
 
     let profile_json = pq_profile_json(&legacy.network).ok_or_else(|| {
         VaultError::vault_corrupt("The legacy profile has invalid network settings.")
     })?;
     let new_pw_bytes = new_password.copy_bytes();
+    let pw_text = password_str(&new_pw_bytes)?;
+    let resumed = if let Some(envelope) = previous {
+        let (contents, key) = tauri_plugin_iceroot::vault_crypto::open_vault(
+            pw_text,
+            profile_id.as_bytes(),
+            &envelope,
+        )
+        .map_err(|error| {
+            if matches!(error.code(), "WrongPasswordOrCorrupt" | "InvalidPassword") {
+                lock_vault_session(vault).record_failure(profile_id, Instant::now());
+                VaultError::new(
+                    "UpgradeAuthenticationFailed",
+                    "Enter the password you used when you first tried to upgrade this profile.",
+                )
+            } else {
+                VaultError::upgrade_conflict()
+            }
+        })?;
+        Some((envelope, contents, key))
+    } else {
+        None
+    };
+
     let mut auto_matched_wallet_ids = Vec::new();
     let mut remaining_legacy_wallet_ids = Vec::new();
-
-    for (wallet_id, index, address, irks) in keystore_candidates {
+    for (wallet, stored) in legacy.wallets.iter().zip(&keystores) {
+        let Some(irks) = stored else { continue };
         match tauri_plugin_iceroot::check_keystore_password_for_profile(
             &profile_json,
-            &irks,
+            irks,
             new_pw_bytes.clone(),
-            index,
-            &address,
+            wallet.index.unwrap_or(0),
+            &wallet.address,
         ) {
-            Ok(true) => auto_matched_wallet_ids.push(wallet_id),
-            Ok(false) => remaining_legacy_wallet_ids.push(wallet_id),
-            Err(_) => remaining_legacy_wallet_ids.push(wallet_id),
+            Ok(true) => auto_matched_wallet_ids.push(wallet.id.clone()),
+            Ok(false) | Err(_) => remaining_legacy_wallet_ids.push(wallet.id.clone()),
         }
     }
 
@@ -4969,14 +5023,25 @@ fn profile_migrate_begin_in(
         legacy_password_wallet_ids: remaining_legacy_wallet_ids.clone(),
     };
     let plaintext = encode_vault_payload(&payload)?;
-    let pw_text = password_str(&new_pw_bytes)?;
-    let (envelope, vault_key) =
+    // An old index may have been restored over a newer vault. Only reuse an
+    // authenticated, byte-for-byte match for the full initial upgrade payload.
+    let resuming = resumed.is_some();
+    let (envelope, vault_key) = if let Some((envelope, contents, key)) = resumed {
+        if contents.as_slice() != plaintext.as_slice() {
+            return Err(VaultError::upgrade_conflict());
+        }
+        (envelope, key)
+    } else {
         tauri_plugin_iceroot::vault_crypto::seal_vault(pw_text, profile_id.as_bytes(), &plaintext)
-            .map_err(VaultError::from_keystore_error)?;
+            .map_err(VaultError::from_keystore_error)?
+    };
     drop(plaintext);
 
     let _guard = persistence_guard(lock)?;
-    let mut index = read_index(&state_file).map_err(VaultError::io_error)?;
+    let (mut index, index_now) = saved_index(&state_file)?;
+    if index_now != index_before || upgrade_keystores(ks_root, &legacy)? != keystores {
+        return Err(VaultError::vault_changed());
+    }
     let Some(pos) = index
         .legacy_profiles
         .iter()
@@ -4988,11 +5053,20 @@ fn profile_migrate_begin_in(
     if session.generation != generation {
         return Err(VaultError::vault_locked());
     }
-    let fingerprint = write_vault_file(data_dir, profile_id, None, &envelope)?;
+    let fingerprint = if resuming {
+        let fingerprint = sha256(&envelope);
+        read_current_vault(data_dir, profile_id, fingerprint)?;
+        fingerprint
+    } else {
+        write_vault_file(data_dir, profile_id, None, &envelope)?
+    };
     index.legacy_profiles.remove(pos);
     index.profiles.push(index_entry_from_profile(&legacy));
     if let Err(error) = write_index_file(&state_file, &index) {
-        let _ = delete_vault_file(data_dir, profile_id);
+        if !resuming {
+            read_current_vault(data_dir, profile_id, fingerprint)?;
+            delete_vault_file(data_dir, profile_id)?;
+        }
         return Err(error);
     }
 
@@ -10559,6 +10633,121 @@ mod tests {
         );
         assert_eq!(fs::read(&index_backup).unwrap(), fixture("app-state.json"));
         assert_eq!(fs::read(&vault_backup).unwrap(), old_vault);
+    }
+
+    fn interrupted_upgrade(dir: &Path, password_epoch: u64) -> Vec<u8> {
+        let legacy = user_profile(PROFILE_ID);
+        let raw = serde_json::to_vec_pretty(&AppState {
+            version: 2,
+            theme: Theme::Dark,
+            user_profiles: vec![legacy.clone(), user_profile("another")],
+        })
+        .unwrap();
+        let payload = ProfileVaultPayload {
+            vault_version: VAULT_PAYLOAD_VERSION,
+            password_epoch,
+            profile: legacy,
+            swap_receipts: Vec::new(),
+            legacy_password_wallet_ids: Vec::new(),
+        };
+        seed_v3_files(dir, &raw, &encode_vault_payload(&payload).unwrap())
+    }
+
+    #[test]
+    fn interrupted_upgrade_reuses_only_the_matching_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let original = interrupted_upgrade(root, 1);
+        let path = vault_file_path(root, PROFILE_ID).unwrap();
+        let state = root.join(STATE_FILE_NAME);
+        let before = fs::read(&state).unwrap();
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let session = Arc::new(Mutex::new(VaultSession::default()));
+        let retry =
+            |pw| profile_migrate_begin_in(root, root, &lock, &session, PROFILE_ID, secret_of(pw));
+
+        let other = format!("{PASSWORD}-other");
+        assert_eq!(
+            retry(&other).unwrap_err().code,
+            "UpgradeAuthenticationFailed"
+        );
+        assert_eq!(
+            lock_vault_session(&session).attempts[PROFILE_ID].consecutive_failures,
+            1
+        );
+        assert!(lock_vault_session(&session).unlocked.is_none());
+        assert!(fs::read(&path).unwrap() == original);
+        assert!(fs::read(&state).unwrap() == before);
+        assert!(!state.with_extension(UPGRADE_INDEX_BACKUP).exists());
+
+        // A second index failure must not remove a vault from a previous attempt.
+        let backup = state.with_extension(UPGRADE_INDEX_BACKUP);
+        fs::create_dir(&backup).unwrap();
+        assert_eq!(retry(PASSWORD).unwrap_err().code, "IoError");
+        assert!(fs::read(&path).unwrap() == original);
+        assert!(fs::read(&state).unwrap() == before);
+        assert!(lock_vault_session(&session).unlocked.is_none());
+        fs::remove_dir(&backup).unwrap();
+
+        let migrated = retry(PASSWORD).unwrap();
+        assert_eq!(migrated.profile.id, PROFILE_ID);
+        assert!(fs::read(&path).unwrap() == original);
+        assert!(fs::read(&backup).unwrap() == before);
+        let index = read_index(&state).unwrap();
+        assert_eq!(index.profiles.len(), 1);
+        assert_eq!(index.legacy_profiles.len(), 1);
+        assert_eq!(index.legacy_profiles[0].id, "another");
+        let mut active = lock_vault_session(&session);
+        assert_eq!(
+            active.unlocked.as_ref().unwrap().fingerprint,
+            sha256(&original)
+        );
+        assert!(active.attempts.is_empty());
+        active.lock_now();
+        drop(active);
+        assert_eq!(unlock(root, &lock, &session).profile.id, PROFILE_ID);
+    }
+
+    #[test]
+    fn interrupted_upgrade_preserves_a_vault_with_different_private_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let original = interrupted_upgrade(root, 1);
+        let state = root.join(STATE_FILE_NAME);
+        let mut index = read_index(&state).unwrap();
+        index.legacy_profiles[0].hide_balances = true;
+        write_index_file(&state, &index).unwrap();
+        let before = fs::read(&state).unwrap();
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let session = Arc::new(Mutex::new(VaultSession::default()));
+        let result =
+            profile_migrate_begin_in(root, root, &lock, &session, PROFILE_ID, secret_of(PASSWORD));
+        assert_eq!(result.unwrap_err().code, "UpgradeConflict");
+        assert!(lock_vault_session(&session).unlocked.is_none());
+        assert!(read_vault_file(root, PROFILE_ID).unwrap() == original);
+        assert!(fs::read(&state).unwrap() == before);
+        assert!(!vault_file_path(root, PROFILE_ID)
+            .unwrap()
+            .with_extension(UPGRADE_VAULT_BACKUP)
+            .exists());
+    }
+
+    #[test]
+    fn interrupted_upgrade_does_not_reuse_a_later_password_epoch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let original = interrupted_upgrade(root, 2);
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let session = Arc::new(Mutex::new(VaultSession::default()));
+        let result =
+            profile_migrate_begin_in(root, root, &lock, &session, PROFILE_ID, secret_of(PASSWORD));
+        assert_eq!(result.unwrap_err().code, "UpgradeConflict");
+        assert!(lock_vault_session(&session).unlocked.is_none());
+        assert!(read_vault_file(root, PROFILE_ID).unwrap() == original);
+        assert!(read_index(&root.join(STATE_FILE_NAME))
+            .unwrap()
+            .profiles
+            .is_empty());
     }
 
     #[test]
