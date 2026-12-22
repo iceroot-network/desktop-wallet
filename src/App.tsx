@@ -813,6 +813,7 @@ export default function App() {
       let empty: ProfileIndex;
       try {
         empty = await resetAllProfiles({ profileId: activeProfile.id, password: change.password, confirmReset: true });
+        // Only a full reset clears every pending send. Profiles can share a sending address.
         forgetUnresolved();
       } catch (error) {
         if (!resetNeedsRecovery(error)) throw error;
@@ -879,7 +880,6 @@ export default function App() {
       });
       const gone = new Set(outcome.deleted);
       if (gone.size) {
-        forgetUnresolved();
         setData(current => current && { ...current, wallets: current.wallets.filter(wallet => !gone.has(wallet.ref.id)), unreadable: current.unreadable.filter(item => !gone.has(item.ref.id)) });
       }
       return outcome;
@@ -1154,7 +1154,6 @@ export default function App() {
         setProfileIndex(next);
       }}
       onRemove={async (id, auth: RemoveProfileAuth) => {
-        forgetUnresolved();
         const next = await removeProfileVault(id, auth);
         setProfileIndex(next);
       }}

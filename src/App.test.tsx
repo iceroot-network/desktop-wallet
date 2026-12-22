@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { forgetUnresolved, holdUnresolved, unresolvedSend } from "./shared/wallet-ops/transferSession";
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Network, WatchEvent } from "./chainTypes";
@@ -115,7 +116,7 @@ beforeEach(async () => {
   for (const store of Object.values(stores)) store.mockResolvedValue(undefined);
   stores.load.mockResolvedValue(null);
 });
-afterEach(() => { operationsOf.fake = null; cleanup(); testVault.reset(); vi.unstubAllEnvs(); vi.clearAllMocks(); vi.unstubAllGlobals(); persist.on = false; lockAll(); });
+afterEach(() => { operationsOf.fake = null; cleanup(); forgetUnresolved(); testVault.reset(); vi.unstubAllEnvs(); vi.clearAllMocks(); vi.unstubAllGlobals(); persist.on = false; lockAll(); });
 
 test("shows only the load error when the local wallet data is refused", async () => {
   testVault.mocks.loadIndex.mockRejectedValue(new Error("Invalid wallet reference. Existing data was not changed."));
@@ -1908,7 +1909,44 @@ test("a wallet removal whose keystore is removed while the identity is pinned ke
   expect(later.filter(profile => profile.network.nethash !== net.chain.nethash)).toEqual([]);
 });
 
+const warningChain = { chainId: "1", genesisHash: "ab".repeat(32) };
+
+test.each(["remove", "reset"])("a rejected %s password preserves the pending send warning", async action => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  const [address] = recordedAddresses();
+  render(<App />);
+  if (action === "reset") {
+    await unlockFromChooser("Test profile");
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Clear all data/ }));
+  } else {
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Test profile" }));
+  }
+  holdUnresolved(address, "pending", warningChain);
+  fireEvent.change(await screen.findByLabelText(/^Profile password/), { target: { value: TEST_PASSWORD + "x" } });
+  fireEvent.click(screen.getByRole("button", { name: action === "reset" ? "Clear local data" : "Remove profile" }));
+  await screen.findByText(/That password did not unlock this profile/);
+  expect(testVault.currentProfile("profile")).toBeTruthy();
+  expect(unresolvedSend(address, warningChain)).toBe("pending");
+});
+
+test("removing one profile preserves a pending send at an address shared with another profile", async () => {
+  const first = testVault.currentProfile("profile")!;
+  testVault.seed({ theme: "dark", userProfiles: [first, { ...first, id: "other", name: "Other profile" }] });
+  const [address] = recordedAddresses();
+  holdUnresolved(address, "pending", warningChain);
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove Test profile" }));
+  fireEvent.change(await screen.findByLabelText(/^Profile password/), { target: { value: TEST_PASSWORD } });
+  fireEvent.click(screen.getByRole("button", { name: "Remove profile" }));
+  await vi.waitFor(() => expect(testVault.currentProfile("profile")).toBeUndefined());
+  expect(testVault.currentProfile("other")!.wallets[0].address).toBe(address);
+  expect(unresolvedSend(address, warningChain)).toBe("pending");
+});
+
 test("clearing all data requires the profile password and resets all vaults via profile_reset_all", async () => {
+  const [address] = recordedAddresses();
+  holdUnresolved(address, "pending", warningChain);
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   await unlockFromChooser("Test profile");
@@ -1919,6 +1957,7 @@ test("clearing all data requires the profile password and resets all vaults via 
   fireEvent.click(screen.getByRole("button", { name: "Clear local data" }));
   await screen.findByRole("heading", { name: "Welcome to IceRoot" });
   expect(testVault.mocks.resetAll).toHaveBeenCalledWith({ profileId: "profile", password: TEST_PASSWORD, confirmReset: true });
+  expect(unresolvedSend(address, warningChain)).toBeUndefined();
 });
 
 test("removing a locked profile requires its password and removes its vault via profile_remove", async () => {
@@ -2946,6 +2985,20 @@ test("Delete wallet on a tracked line opens Delete this wallet, deletes that wal
   expect(stores.remove.mock.calls).toEqual([["profile", "watched"]]);
   expect(list.queryByRole("heading", { name: /^Watched/ })).toBeNull();
   expect(lastSavedWallets()).toEqual([["main", "Main"], ["spare", "Spare"]]);
+});
+
+test("deleting one wallet preserves pending send warnings for other wallets and networks", async () => {
+  const [main, spare] = loadSettingsProfile();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const list = await openSettings();
+  const otherChain = { ...warningChain, genesisHash: "cd".repeat(32) };
+  holdUnresolved(main.address, "pending", warningChain);
+  holdUnresolved(spare.address, "other network", otherChain);
+  fireEvent.click(list.getByRole("button", { name: "Delete wallet, Spare" }));
+  await confirmDeletion();
+  expect(lastSavedWallets()).toEqual([["main", "Main"], ["watched", "Watched"]]);
+  expect(unresolvedSend(main.address, warningChain)).toBe("pending");
+  expect(unresolvedSend(spare.address, otherChain)).toBe("other network");
 });
 
 test("Delete wallet on a nested line deletes that address only, and deleting the line in use moves it to the first wallet left", async () => {
