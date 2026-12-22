@@ -37,7 +37,7 @@
     "src-tauri/Cargo.toml": [
       "[package]",
       "name = \"iceroot-wallet\"",
-      "version = \"0.2.11\"",
+      "version = \"0.2.12\"",
       "description = \"IceRoot desktop wallet shell\"",
       "authors = [\"IceRoot\"]",
       "edition = \"2021\"",
@@ -186,7 +186,7 @@
       "name": "iceroot-wallet-preview",
       "private": true,
       "license": "Apache-2.0",
-      "version": "0.2.11",
+      "version": "0.2.12",
       "type": "module",
       "scripts": {
         "dev": "vite --host 127.0.0.1",
@@ -220,7 +220,7 @@
     "src-tauri/tauri.conf.json": {
       "$schema": "https://schema.tauri.app/config/2",
       "productName": "IceRoot Wallet",
-      "version": "0.2.11",
+      "version": "0.2.12",
       "identifier": "network.iceroot.wallet",
       "build": {
         "beforeDevCommand": "npm run dev",
@@ -440,8 +440,8 @@
     ".github/workflows/cla.yml": "4d23b9d0124043466c9aee38e94e09e7f89f90f506e8c65903a281132bf7e38b",
     ".github/workflows/linux-upgrade.yml": "80bfa3a0a5118d2dfe1058f20bbbec5ddfa0805acfc7b178a06d9e661c1edbba",
     ".github/workflows/production.yml": "117416da6dbf42a42a61c22f82b1fc0e9614a1c640ffc01d74dafa1ca6e18eda",
-    "package-lock.json": "f85fdd49cfa350cb6ffe704a29a6529b522f24c48f97b51842e8d20f9590050a",
-    "src-tauri/Cargo.lock": "28d41d4beac280455d4cf0809ad868eeda0f35c5b55a3cfe4cbca525a39f8bd6",
+    "package-lock.json": "6720329a3806d889db9ed057b916cac92330c8a10ae1f09546ad107a6027fa10",
+    "src-tauri/Cargo.lock": "1a0065721e28aff42ef2f2df717ba8cd0013f360ebb451b31260168774149c41",
     "src-tauri/tests/all_transaction_types_live.rs": "0cd7b89f484b86101c179e0f3464ba0acf0fd9f96754b4b0b0e1a269b53a0930",
     "src-tauri/tests/native_flow.rs": "1c7a2123d86ae51f8fbba54e4656c43bff5c36c5433e4f7ab44cb056276fe341",
     "src-tauri/tests/validator_register.rs": "e6002dd8813ea5fd9806a10833dd38fc56e9918397dac7050582239d26cfc048"
@@ -689,7 +689,7 @@
     ],
     "app": {
       "name": "iceroot-wallet",
-      "version": "0.2.11",
+      "version": "0.2.12",
       "dependencies": [
         "dirs",
         "gio",

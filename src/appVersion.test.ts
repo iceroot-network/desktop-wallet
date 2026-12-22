@@ -30,7 +30,7 @@ test("all package versions match", () => {
   expect(/name = "iceroot-wallet"\nversion = "([^"]+)"/.exec(cargoLock)?.[1]).toBe(APP_VERSION);
 });
 
-test.each(["0.1.10", "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7", "0.2.8", "0.2.9", "0.2.10"])("%s clients see an update", (installed) => {
+test.each(["0.1.10", "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7", "0.2.8", "0.2.9", "0.2.10", "0.2.11"])("%s clients see an update", (installed) => {
   expect(isNewerVersion(APP_VERSION, installed)).toBe(true);
 });
 
