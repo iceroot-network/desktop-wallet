@@ -21,6 +21,7 @@ import {
   removeProfileVault,
   renameLockedProfile,
   resetAllProfiles,
+  resetNeedsRecovery,
   saveAppTheme,
   saveUnlockedProfile,
   unlockProfileVault,
@@ -223,6 +224,7 @@ export default function App() {
   const [walletSetup, setWalletSetup] = useState<{ mode: "create" | "import" } | null>(null);
   const [ready, setReady] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
   const [orphanCount, setOrphanCount] = useState(0);
   const [showOrphans, setShowOrphans] = useState(false);
   const [persisting, setPersisting] = useState(false);
@@ -340,7 +342,8 @@ export default function App() {
   }, []);
   useEffect(() => {
     loadProfileIndex().then(saved => { loadSucceeded.current = true; setProfileIndex(saved); }).catch(error => {
-      setStorageError(`Could not load local wallet data: ${String(error)}`);
+      if (resetNeedsRecovery(error)) setResetError(error.message);
+      else setStorageError(`Could not load local wallet data: ${String(error)}`);
       setLoadFailed(true);
     }).finally(() => setReady(true));
   }, []);
@@ -807,8 +810,18 @@ export default function App() {
     if (change.kind === "reset") {
       await flushPendingSaves();
       lockAll();
-      forgetUnresolved();
-      const empty = await resetAllProfiles({ profileId: activeProfile.id, password: change.password, confirmReset: true });
+      let empty: ProfileIndex;
+      try {
+        empty = await resetAllProfiles({ profileId: activeProfile.id, password: change.password, confirmReset: true });
+        forgetUnresolved();
+      } catch (error) {
+        if (!resetNeedsRecovery(error)) throw error;
+        // The native session is locked. Never offer Start over or reuse a stale chooser.
+        empty = emptyProfileIndex;
+        loadSucceeded.current = false;
+        setResetError(error.message);
+        setLoadFailed(true);
+      }
       lastPersistedProfile.current = null;
       latestUnlocked.current = null;
       sessionEpoch.current += 1;
@@ -1078,6 +1091,12 @@ export default function App() {
     setToast("Profile upgraded");
   }
 
+  if (resetError) return <div className="load-failure" data-theme={profileIndex.theme}><Brand />
+    <div className="load-failure-card">
+      <p role="alert">{resetError}</p>
+      <button className="button button-primary" onClick={() => window.location.reload()}>Try again</button>
+    </div>
+  </div>;
   if (loadFailed) return <LocalDataRecovery theme={profileIndex.theme} error={storageError} />;
   if (!ready) return <div className="boot-screen" data-theme={profileIndex.theme}><Brand /><div className="loading-state"><div className="spinner" />Opening your wallet…</div></div>;
 

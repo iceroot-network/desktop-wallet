@@ -2067,6 +2067,49 @@ test("a keystore that cannot be sealed leaves no wallet in metadata, and retryin
   expect(new Set(savedWallets().map(wallet => wallet.id))).toEqual(new Set([testVault.mocks.sealNew.mock.calls[1][1]]));
 });
 
+test("a reset rolled back before removal keeps the profile open for a password retry", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  testVault.mocks.resetAll.mockRejectedValueOnce(toPqError({ code: "ResetFailed" }));
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Clear all data/ }));
+  const field = await screen.findByLabelText<HTMLInputElement>(/^Profile password/);
+  fireEvent.change(field, { target: { value: TEST_PASSWORD } });
+  fireEvent.click(screen.getByRole("button", { name: "Clear local data" }));
+  await screen.findByText("Could not clear wallet data. Your files were kept. Please try again.");
+  expect(field.value).toBe("");
+  expect(testVault.currentProfile("profile")).toBeTruthy();
+  fireEvent.change(field, { target: { value: TEST_PASSWORD } });
+  fireEvent.click(screen.getByRole("button", { name: "Clear local data" }));
+  await screen.findByRole("heading", { name: "Welcome to IceRoot" });
+  expect(testVault.mocks.resetAll).toHaveBeenCalledTimes(2);
+});
+
+test.each(["confirm", "startup"])("unfinished reset cleanup blocks wallet use and Start over at %s", async phase => {
+  const pending = toPqError({ code: "ResetCleanupPending" });
+  if (phase === "startup") testVault.mocks.loadIndex.mockRejectedValue(pending);
+  else {
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    testVault.mocks.resetAll.mockRejectedValueOnce(pending);
+  }
+  render(<App />);
+  if (phase === "confirm") {
+    await unlockFromChooser("Test profile");
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Clear all data/ }));
+    fireEvent.change(await screen.findByLabelText(/^Profile password/), { target: { value: TEST_PASSWORD } });
+    fireEvent.click(screen.getByRole("button", { name: "Clear local data" }));
+  }
+  const warning = await screen.findByText("Some wallet files could not be removed. Close any app using them and reopen IceRoot Wallet to finish clearing data.");
+  expect(warning.getAttribute("role")).toBe("alert");
+  expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Clear local data" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Welcome to IceRoot" })).toBeNull();
+});
+
 test("clearing all data stops with everything in place when reset fails", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   testVault.mocks.resetAll.mockRejectedValue(new Error("Could not remove the keystore: file in use"));

@@ -192,6 +192,19 @@ describe("profileVault in Tauri desktop mode", () => {
     await expect(lockSettled()).resolves.toBeUndefined();
   });
 
+  test.each(["ResetCleanupPending", "ResetRestorePending"])("an interrupted reset (%s) closes the bridge session", async code => {
+    const profile = sampleProfile();
+    tauriMocks.invoke.mockResolvedValueOnce({ profile, legacyPasswordWalletIds: [] });
+    const input = "synthetic-input-only";
+    await unlockProfileVault(profile.id, input);
+    expect(isProfileVaultUnlocked()).toBe(true);
+    tauriMocks.invoke.mockRejectedValueOnce({ code });
+    await expect(resetAllProfiles({
+      profileId: profile.id, password: input, confirmReset: true,
+    })).rejects.toMatchObject({ code });
+    expect(isProfileVaultUnlocked()).toBe(false);
+  });
+
   test("profile management commands send passwords as byte arrays and never raw strings", async () => {
     const profile = sampleProfile();
     const empty = sampleIndex();
@@ -374,6 +387,18 @@ describe("profileVault in browser preview mode (!isTauri)", () => {
     await lockProfileVault();
     expect((await loadProfileIndex()).profiles[0]).not.toHaveProperty("hideName");
     expect((await unlockProfileVault(profile.id, "preview-password-123")).profile).toStrictEqual(profile);
+  });
+
+  test("reset requires a current profile, confirmation and its password", async () => {
+    const profile = sampleProfile();
+    const input = "synthetic-input-only";
+    await createProfileVault(profile, input);
+    const confirmed = { profileId: profile.id, password: input, confirmReset: true };
+    for (const change of [{ confirmReset: false }, { profileId: undefined }, { profileId: "missing" }, { password: undefined }]) {
+      await expect(resetAllProfiles({ ...confirmed, ...change })).rejects.toBeInstanceOf(PqError);
+      expect((await loadProfileIndex()).profiles).toHaveLength(1);
+    }
+    expect((await resetAllProfiles(confirmed)).profiles).toHaveLength(0);
   });
 
   test("manages profile lifecycle purely in memory with zero writes to browser storage", async () => {

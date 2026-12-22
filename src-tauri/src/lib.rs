@@ -1057,6 +1057,11 @@ fn backup_wallet_index(path: &Path) -> Result<(), String> {
 
 fn write_state_file(path: &Path, serialized: &[u8]) -> Result<(), String> {
     backup_wallet_index(path)?;
+    replace_state_file(path, serialized)
+}
+
+/// Atomic replacement without creating another upgrade copy during an explicit reset.
+fn replace_state_file(path: &Path, serialized: &[u8]) -> Result<(), String> {
     let dir = path
         .parent()
         .ok_or("Could not find local app data directory.")?;
@@ -1574,8 +1579,17 @@ fn start_over(
 
 /// The body of `start_over`: wallet data that opens is never set aside.
 fn start_over_in(dir: &Path, state_file: &Path, stamp: &str) -> Result<String, String> {
-    if read_index(state_file).is_ok() {
-        return Err("The wallet data opens, so nothing was set aside.".to_string());
+    // A read error cannot distinguish damaged metadata from a pending reset.
+    let Some(bytes) = read_index_prefix(state_file)? else {
+        return Err("There is no wallet data file to set aside.".to_string());
+    };
+    if bytes.len() as u64 <= MAX_STATE_BYTES {
+        if PendingReset::from_bytes(&bytes).is_some() {
+            return Err(VaultError::reset_cleanup_pending().message);
+        }
+        if decode_index(&bytes).is_ok() {
+            return Err("The wallet data opens, so nothing was set aside.".to_string());
+        }
     }
     let moved = set_state_file_aside(dir, stamp)?;
     Ok(moved
@@ -3205,6 +3219,21 @@ impl VaultError {
         )
     }
 
+    fn reset_failed() -> Self {
+        Self::new(
+            "ResetFailed",
+            "Could not clear wallet data. Your files were kept. Please try again.",
+        )
+    }
+
+    fn reset_restore_pending() -> Self {
+        Self::new("ResetRestorePending", Self::reset_failed().message)
+    }
+
+    fn reset_cleanup_pending() -> Self {
+        Self::new("ResetCleanupPending", "Some wallet files could not be removed. Close any app using them and reopen IceRoot Wallet to finish clearing data.")
+    }
+
     fn upgrade_conflict() -> Self {
         Self::new(
             "UpgradeConflict",
@@ -3536,7 +3565,9 @@ fn is_v3_index_file(path: &Path) -> bool {
     serde_json::from_slice::<VersionMarker>(&data).is_ok_and(|marker| marker.version == 3)
 }
 
-fn read_index_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+/// Read at most one byte over the limit so Start over can distinguish an
+/// oversized but readable file from a temporary failure to read the index.
+fn read_index_prefix(path: &Path) -> Result<Option<Vec<u8>>, String> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -3546,10 +3577,18 @@ fn read_index_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
     file.take(MAX_STATE_BYTES + 1)
         .read_to_end(&mut data)
         .map_err(|error| format!("Could not read wallet metadata: {error}"))?;
-    if data.len() as u64 > MAX_STATE_BYTES {
+    Ok(Some(data))
+}
+
+fn read_index_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let data = read_index_prefix(path)?;
+    if data
+        .as_ref()
+        .is_some_and(|bytes| bytes.len() as u64 > MAX_STATE_BYTES)
+    {
         return Err("Wallet metadata is too large.".into());
     }
-    Ok(Some(data))
+    Ok(data)
 }
 
 fn read_index(path: &Path) -> Result<AppIndexV3, String> {
@@ -4307,7 +4346,7 @@ fn profile_verify_password_in(
     profile_id: &str,
     password: tauri_plugin_iceroot::Secret,
     now: Instant,
-) -> Result<(), VaultError> {
+) -> Result<[u8; 32], VaultError> {
     if !validate_id(profile_id) {
         return Err(VaultError::invalid_argument(
             "A profile reference has an invalid ID.",
@@ -4344,7 +4383,7 @@ fn profile_verify_password_in(
             drop(plaintext);
             let mut session = lock_vault_session(vault);
             session.clear_failures(profile_id);
-            Ok(())
+            Ok(sha256(&envelope))
         }
         Err(error) => {
             if matches!(error.code(), "WrongPasswordOrCorrupt" | "InvalidPassword") {
@@ -4816,6 +4855,219 @@ fn profile_remove_in(
     Ok((index_response(&index), was_active))
 }
 
+// During a reset, move each managed item within its own directory first. The
+// original index still means "restore". Only replacing it with this exact
+// record commits the reset. No filenames or profile data come from the record.
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PendingReset {
+    version: u8,
+    clearing_index: [u8; 32],
+}
+
+struct ResetItem {
+    live: PathBuf,
+    staged: PathBuf,
+    directory: bool,
+}
+
+impl ResetItem {
+    fn present(&self, path: &Path) -> std::io::Result<bool> {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::fs::MetadataExt;
+            // A junction can look like a directory.
+            if meta.file_attributes() & 0x400 != 0 {
+                return Err(std::io::Error::other("Unexpected reparse point."));
+            }
+        }
+        if (self.directory && meta.is_dir()) || (!self.directory && meta.is_file()) {
+            return Ok(true);
+        }
+        Err(std::io::Error::other("Unexpected wallet file type."))
+    }
+
+    fn move_if_present(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        if self.present(from)? {
+            if self.present(to)? {
+                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+            }
+            fs::rename(from, to)?;
+        }
+        Ok(())
+    }
+}
+
+fn sync_reset_directory(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+impl PendingReset {
+    fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        serde_json::from_slice::<Self>(bytes)
+            .ok()
+            .filter(|r| r.version == 3)
+    }
+
+    fn items(&self, data: &Path, local: &Path) -> [ResetItem; 3] {
+        let id: String = self
+            .clearing_index
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        [
+            ResetItem {
+                live: data
+                    .join(STATE_FILE_NAME)
+                    .with_extension(UPGRADE_INDEX_BACKUP),
+                staged: data.join(format!(".reset-{id}-backup")),
+                directory: false,
+            },
+            ResetItem {
+                live: local.join(KEYSTORE_DIR_NAME),
+                staged: local.join(format!(".reset-{id}-keystores")),
+                directory: true,
+            },
+            ResetItem {
+                live: vault_dir(data),
+                staged: data.join(format!(".reset-{id}-vaults")),
+                directory: true,
+            },
+        ]
+    }
+
+    fn restore(&self, data: &Path, local: &Path) -> Result<(), VaultError> {
+        for item in self.items(data, local).iter().rev() {
+            item.move_if_present(&item.staged, &item.live)
+                .map_err(|_| VaultError::reset_restore_pending())?;
+        }
+        Ok(())
+    }
+
+    // Hold both the persistence and session locks. No removal until persist succeeds.
+    fn commit(&self, data: &Path, local: &Path) -> Result<(), VaultError> {
+        let items = self.items(data, local);
+        for item in &items {
+            if item
+                .present(&item.staged)
+                .map_err(|_| VaultError::reset_restore_pending())?
+            {
+                return Err(VaultError::reset_restore_pending());
+            }
+        }
+        let state = data.join(STATE_FILE_NAME);
+        let stage = || -> Result<(), VaultError> {
+            let bytes = serde_json::to_vec(self).map_err(|_| VaultError::reset_failed())?;
+            for item in &items {
+                item.move_if_present(&item.live, &item.staged)
+                    .map_err(|_| VaultError::reset_failed())?;
+            }
+            sync_reset_directory(data).map_err(|_| VaultError::reset_failed())?;
+            if local != data && local.try_exists().map_err(|_| VaultError::reset_failed())? {
+                sync_reset_directory(local).map_err(|_| VaultError::reset_failed())?;
+            }
+            if saved_index(&state)?.1 != self.clearing_index {
+                return Err(VaultError::vault_changed());
+            }
+            replace_state_file(&state, &bytes).map_err(|_| VaultError::reset_failed())
+        };
+        if let Err(error) = stage() {
+            self.restore(data, local)?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    // Startup can only finish deleting detached items. It never moves live
+    // files into the reset or uses a missing index as proof of confirmation.
+    fn finish(&self, data: &Path, local: &Path) -> Result<AppIndexV3, VaultError> {
+        let state = data.join(STATE_FILE_NAME);
+        let committed = || {
+            let bytes =
+                read_index_bytes(&state).map_err(|_| VaultError::reset_cleanup_pending())?;
+            if bytes.as_deref().and_then(Self::from_bytes).as_ref() != Some(self) {
+                return Err(VaultError::reset_cleanup_pending());
+            }
+            Ok(())
+        };
+        committed()?;
+        sync_reset_directory(data).map_err(|_| VaultError::reset_cleanup_pending())?;
+        let items = self.items(data, local);
+        for item in &items {
+            if item
+                .present(&item.live)
+                .map_err(|_| VaultError::reset_cleanup_pending())?
+            {
+                return Err(VaultError::reset_cleanup_pending());
+            }
+        }
+        for item in &items {
+            if item
+                .present(&item.staged)
+                .map_err(|_| VaultError::reset_cleanup_pending())?
+            {
+                if item.directory {
+                    fs::remove_dir_all(&item.staged)
+                } else {
+                    fs::remove_file(&item.staged)
+                }
+                .map_err(|_| VaultError::reset_cleanup_pending())?;
+                if let Some(parent) = item.staged.parent() {
+                    sync_reset_directory(parent)
+                        .map_err(|_| VaultError::reset_cleanup_pending())?;
+                }
+            }
+        }
+        committed()?;
+        for item in &items {
+            if item
+                .present(&item.live)
+                .map_err(|_| VaultError::reset_cleanup_pending())?
+                || item
+                    .present(&item.staged)
+                    .map_err(|_| VaultError::reset_cleanup_pending())?
+            {
+                return Err(VaultError::reset_cleanup_pending());
+            }
+        }
+        let empty = AppIndexV3::default();
+        let bytes =
+            serde_json::to_vec_pretty(&empty).map_err(|_| VaultError::reset_cleanup_pending())?;
+        replace_state_file(&state, &bytes).map_err(|_| VaultError::reset_cleanup_pending())?;
+        Ok(empty)
+    }
+}
+
+/// Called with the persistence lock before exposing the chooser.
+fn load_or_recover_index(data: &Path, local: &Path) -> Result<AppIndexV3, VaultError> {
+    let Some(bytes) =
+        read_index_bytes(&data.join(STATE_FILE_NAME)).map_err(VaultError::io_error)?
+    else {
+        return Ok(AppIndexV3::default());
+    };
+    if let Some(pending) = PendingReset::from_bytes(&bytes) {
+        return pending.finish(data, local);
+    }
+    let index = decode_index(&bytes).map_err(VaultError::io_error)?;
+    if !index.profiles.is_empty() {
+        let before = PendingReset {
+            version: 3,
+            clearing_index: sha256(&bytes),
+        };
+        before.restore(data, local)?;
+    }
+    Ok(index)
+}
+
 /// Core of `profile_reset_all`, testable without a Tauri window.
 #[allow(clippy::too_many_arguments)]
 fn profile_reset_all_in(
@@ -4833,40 +5085,51 @@ fn profile_reset_all_in(
             "Reset confirmation is required.",
         ));
     }
-    if let Some(pid) = profile_id {
-        let state_file = data_dir.join(STATE_FILE_NAME);
-        let is_v3 = {
-            let _guard = persistence_guard(lock)?;
-            read_index(&state_file)
-                .map(|index| index.profiles.iter().any(|e| e.id == pid))
-                .unwrap_or(false)
-        };
-        if is_v3 {
-            let Some(pw) = password else {
-                return Err(VaultError::invalid_argument(
-                    "Enter the profile password to clear all wallet data.",
-                ));
-            };
-            profile_verify_password_in(data_dir, lock, vault, pid, pw, now)?;
+    let (Some(pid), Some(password)) = (profile_id, password) else {
+        return Err(VaultError::invalid_argument(
+            "Enter the profile password to clear all wallet data.",
+        ));
+    };
+    let state = data_dir.join(STATE_FILE_NAME);
+    let (before, generation) = {
+        let _guard = persistence_guard(lock)?;
+        let (index, before) = saved_index(&state)?;
+        if !index.profiles.iter().any(|p| p.id == pid) {
+            return Err(VaultError::profile_not_found());
         }
-    }
-
+        (before, lock_vault_session(vault).generation)
+    };
+    let verified = profile_verify_password_in(data_dir, lock, vault, pid, password, now)?;
     let _guard = persistence_guard(lock)?;
-    let state_file = data_dir.join(STATE_FILE_NAME);
-    if let Some(active) = lock_vault_session(vault).unlocked.as_ref() {
-        read_current_vault(data_dir, &active.profile_id, active.fingerprint)?;
+    let mut session = lock_vault_session(vault);
+    if session.generation != generation {
+        return Err(VaultError::vault_locked());
     }
-    backup_wallet_index(&state_file).map_err(VaultError::io_error)?;
+    if saved_index(&state)?.1 != before
+        || session
+            .unlocked
+            .as_ref()
+            .is_some_and(|active| active.profile_id != pid || active.fingerprint != verified)
     {
-        let mut session = lock_vault_session(vault);
-        session.lock_now();
-        session.attempts.clear();
+        return Err(VaultError::vault_changed());
     }
-    let _ = delete_all_keystores(ks_root);
-    let _ = removed(fs::remove_dir_all(vault_dir(data_dir)));
-    let empty = AppIndexV3::default();
-    write_index_file(&state_file, &empty)?;
-    Ok(index_response(&empty))
+    read_current_vault(data_dir, pid, verified)?;
+    let reset = PendingReset {
+        version: 3,
+        clearing_index: before,
+    };
+    if let Err(error) = reset.commit(data_dir, ks_root) {
+        if error.code == "ResetRestorePending" {
+            session.lock_now();
+        }
+        return Err(error);
+    }
+    session.lock_now();
+    session.attempts.clear();
+    drop(session);
+    reset
+        .finish(data_dir, ks_root)
+        .map(|index| index_response(&index))
 }
 
 /// Core of `profile_legacy_info`, testable without a Tauri window.
@@ -5219,8 +5482,7 @@ fn load_profile_index(
     lock: tauri::State<'_, PersistenceLock>,
 ) -> Result<ProfileIndexResponse, VaultError> {
     let _guard = persistence_guard(&lock)?;
-    let path = state_path(&app).map_err(VaultError::io_error)?;
-    let index = read_index(&path).map_err(VaultError::io_error)?;
+    let index = load_or_recover_index(&app_data_dir_of(&app)?, &app_keystore_root_of(&app)?)?;
     Ok(index_response(&index))
 }
 
@@ -5335,6 +5597,7 @@ async fn profile_verify_password(
             password,
             Instant::now(),
         )
+        .map(|_| ())
     })
     .await
     .map_err(|_| VaultError::new("Internal", "Password verification was interrupted."))?
@@ -5453,9 +5716,13 @@ async fn profile_reset_all(
         )
     })
     .await
-    .map_err(|_| VaultError::new("Internal", "Clearing wallet data was interrupted."))??;
-    tauri_plugin_iceroot::lock_webview(&webview);
-    Ok(index)
+    .map_err(|_| VaultError::new("Internal", "Clearing wallet data was interrupted."))?;
+    if index.is_ok()
+        || matches!(&index, Err(e) if matches!(e.code, "ResetCleanupPending" | "ResetRestorePending"))
+    {
+        tauri_plugin_iceroot::lock_webview(&webview);
+    }
+    index
 }
 
 #[tauri::command]
@@ -10360,6 +10627,313 @@ mod tests {
         fs::write(&path, raw).unwrap();
         assert!(read_index(&path).is_err());
         assert_eq!(fs::read(&path).unwrap(), raw);
+    }
+
+    struct ResetFixture {
+        dir: tempfile::TempDir,
+        lock: PersistenceLock,
+        session: Arc<Mutex<VaultSession>>,
+        state: PathBuf,
+        vault: PathBuf,
+        marker: PathBuf,
+        backup: PathBuf,
+    }
+
+    impl ResetFixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let lock = PersistenceLock(Arc::new(Mutex::new(())));
+            let session = Arc::new(Mutex::new(VaultSession::default()));
+            profile_create_in(
+                root,
+                &lock,
+                &session,
+                user_profile(PROFILE_ID),
+                secret_of(PASSWORD),
+            )
+            .unwrap();
+            let state = root.join(STATE_FILE_NAME);
+            let vault = vault_file_path(root, PROFILE_ID).unwrap();
+            let marker = root
+                .join("local")
+                .join(KEYSTORE_DIR_NAME)
+                .join("test-marker");
+            fs::create_dir_all(marker.parent().unwrap()).unwrap();
+            fs::write(&marker, []).unwrap();
+            let backup = state.with_extension(UPGRADE_INDEX_BACKUP);
+            fs::copy(&state, &backup).unwrap();
+            Self {
+                dir,
+                lock,
+                session,
+                state,
+                vault,
+                marker,
+                backup,
+            }
+        }
+
+        fn clear(&self) -> Result<ProfileIndexResponse, VaultError> {
+            profile_reset_all_in(
+                self.dir.path(),
+                &self.dir.path().join("local"),
+                &self.lock,
+                &self.session,
+                Some(PROFILE_ID),
+                Some(secret_of(PASSWORD)),
+                true,
+                Instant::now(),
+            )
+        }
+    }
+
+    #[test]
+    fn confirmed_reset_removes_the_index_backup_only_on_success() {
+        let f = ResetFixture::new();
+        let untouched = f.dir.path().join("unrelated");
+        fs::write(&untouched, []).unwrap();
+        assert!(f.clear().unwrap().profiles.is_empty());
+        assert!(read_index(&f.state).unwrap().profiles.is_empty());
+        assert!(!f.vault.exists());
+        assert!(!f.marker.exists());
+        assert!(!f.backup.exists());
+        assert!(untouched.is_file());
+    }
+
+    #[cfg(target_os = "windows")]
+    fn hold_for_read(path: &Path) -> File {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Allow read/write, but not replacement while the test holds this handle.
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(path)
+            .unwrap()
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn confirmed_reset_can_retry_after_the_index_was_busy() {
+        let f = ResetFixture::new();
+        let before = fs::read(&f.state).unwrap();
+        let original = fs::read(&f.vault).unwrap();
+        let busy = hold_for_read(&f.state);
+        let failure = f.clear().unwrap_err();
+        drop(busy);
+        assert!(fs::read(&f.state).unwrap() == before);
+        assert!(f.vault.is_file() && fs::read(&f.vault).unwrap() == original);
+        assert!(f.marker.is_file() && f.backup.is_file());
+        assert_eq!(failure.code, "ResetFailed");
+        assert!(f.clear().unwrap().profiles.is_empty());
+        assert!(!f.vault.exists() && !f.marker.exists() && !f.backup.exists());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn confirmed_reset_reports_a_busy_file_in_either_directory() {
+        for hold_vault in [false, true] {
+            let f = ResetFixture::new();
+            let busy = hold_for_read(if hold_vault { &f.vault } else { &f.marker });
+            let result = f.clear();
+            drop(busy);
+            // Windows can refuse the directory move or the later file removal.
+            match result.unwrap_err().code {
+                "ResetFailed" => {
+                    assert!(f.vault.is_file() && f.marker.is_file());
+                    f.clear().unwrap();
+                }
+                "ResetCleanupPending" => {
+                    assert!(lock_vault_session(&f.session).unlocked.is_none());
+                    assert!(f.reopen().unwrap().profiles.is_empty());
+                }
+                _ => panic!("unexpected reset result"),
+            }
+            assert!(f.reopen().unwrap().profiles.is_empty());
+            assert!(!f.vault.exists() && !f.marker.exists() && !f.backup.exists());
+        }
+    }
+
+    impl ResetFixture {
+        fn pending(&self) -> PendingReset {
+            PendingReset {
+                version: 3,
+                clearing_index: saved_index(&self.state).unwrap().1,
+            }
+        }
+
+        fn local(&self) -> PathBuf {
+            self.dir.path().join("local")
+        }
+
+        fn reopen(&self) -> Result<AppIndexV3, VaultError> {
+            load_or_recover_index(self.dir.path(), &self.local())
+        }
+    }
+
+    #[test]
+    fn reset_restart_restores_each_uncommitted_stage_and_finishes_only_after_commit() {
+        let f = ResetFixture::new();
+        let data = f.dir.path();
+        let old = fs::read(&f.state).unwrap();
+        let original = fs::read(&f.vault).unwrap();
+        let pending = f.pending();
+        let items = pending.items(data, &f.local());
+
+        for count in 1..=items.len() {
+            for item in &items[..count] {
+                item.move_if_present(&item.live, &item.staged).unwrap();
+            }
+            assert_eq!(f.reopen().unwrap().profiles.len(), 1);
+            assert!(fs::read(&f.state).unwrap() == old);
+            assert!(fs::read(&f.vault).unwrap() == original);
+            assert!(f.marker.is_file() && f.backup.is_file());
+            assert!(items.iter().all(|item| !item.staged.exists()));
+        }
+
+        pending.commit(data, &f.local()).unwrap();
+        assert!(read_index(&f.state).is_err());
+        assert!(start_over_in(data, &f.state, "test").is_err());
+        assert!(!f.vault.exists() && !f.marker.exists() && !f.backup.exists());
+        assert!(items.iter().all(|item| item.staged.exists()));
+        // Model a shutdown after the first removal, before cleanup finished.
+        fs::remove_file(&items[0].staged).unwrap();
+        assert!(f.reopen().unwrap().profiles.is_empty());
+        assert!(f.reopen().unwrap().profiles.is_empty());
+        assert!(items.iter().all(|item| !item.staged.exists()));
+        assert!(!f.backup.exists());
+    }
+
+    #[test]
+    fn start_over_still_accepts_an_oversized_readable_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join(STATE_FILE_NAME);
+        File::create(&state)
+            .unwrap()
+            .set_len(MAX_STATE_BYTES + 1)
+            .unwrap();
+        assert!(read_index_bytes(&state).is_err());
+        let moved = start_over_in(dir.path(), &state, "test").unwrap();
+        assert!(!state.exists());
+        assert_eq!(
+            fs::metadata(dir.path().join(moved)).unwrap().len(),
+            MAX_STATE_BYTES + 1
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn reset_start_over_keeps_a_temporarily_unreadable_decision() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join(STATE_FILE_NAME);
+        let decision = serde_json::to_vec(&PendingReset {
+            version: 3,
+            clearing_index: [0; 32],
+        })
+        .unwrap();
+        fs::write(&state, &decision).unwrap();
+        // A busy file can be unavailable for reading but still movable.
+        let busy = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(6)
+            .open(&state)
+            .unwrap();
+        assert!(read_index_bytes(&state).is_err());
+        let result = start_over_in(dir.path(), &state, "test");
+        drop(busy);
+        assert!(result.is_err());
+        assert!(fs::read(&state).unwrap() == decision);
+        assert!(load_or_recover_index(dir.path(), dir.path())
+            .unwrap()
+            .profiles
+            .is_empty());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn reset_restart_finishes_after_the_final_empty_index_write_failed() {
+        let f = ResetFixture::new();
+        let data = f.dir.path();
+        let reset = f.pending();
+        reset.commit(data, &f.local()).unwrap();
+        let busy = hold_for_read(&f.state);
+        let error = f.reopen().unwrap_err();
+        drop(busy);
+        assert_eq!(error.code, "ResetCleanupPending");
+        assert!(reset
+            .items(data, &f.local())
+            .iter()
+            .all(|item| !item.staged.exists()));
+        assert!(PendingReset::from_bytes(&fs::read(&f.state).unwrap()).is_some());
+        assert!(f.reopen().unwrap().profiles.is_empty());
+        assert!(read_index(&f.state).unwrap().profiles.is_empty());
+        assert!(!f.backup.exists());
+    }
+
+    #[test]
+    fn reset_recovery_does_not_overwrite_or_remove_other_data() {
+        let f = ResetFixture::new();
+        let data = f.dir.path();
+        let pending = f.pending();
+        let items = pending.items(data, &f.local());
+        fs::write(&items[0].staged, b"unrelated").unwrap();
+        assert_eq!(f.reopen().unwrap_err().code, "ResetRestorePending");
+        assert_eq!(fs::read(&items[0].staged).unwrap(), b"unrelated");
+        assert!(f.backup.is_file());
+        fs::remove_file(&items[0].staged).unwrap();
+
+        pending.commit(data, &f.local()).unwrap();
+        let record = fs::read(&f.state).unwrap();
+        fs::remove_file(&f.state).unwrap();
+        assert!(pending.finish(data, &f.local()).is_err());
+        assert!(items.iter().all(|item| item.staged.exists()));
+        fs::write(&f.state, &record).unwrap();
+        fs::create_dir_all(f.marker.parent().unwrap()).unwrap();
+        fs::write(&f.marker, b"new").unwrap();
+        assert_eq!(f.reopen().unwrap_err().code, "ResetCleanupPending");
+        assert_eq!(fs::read(&f.marker).unwrap(), b"new");
+        assert!(items.iter().all(|item| item.staged.exists()));
+        assert!(fs::read(&f.state).unwrap() == record);
+    }
+
+    #[test]
+    fn reset_rejects_an_unverified_request_before_moving_any_files() {
+        let f = ResetFixture::new();
+        let before = fs::read(&f.state).unwrap();
+        let current = fs::read(&f.vault).unwrap();
+        for (profile, password, confirm) in [
+            (None, Some(PASSWORD), true),
+            (Some("unknown"), Some(PASSWORD), true),
+            (Some(PROFILE_ID), None, true),
+            (Some(PROFILE_ID), Some(PASSWORD), false),
+        ] {
+            assert!(profile_reset_all_in(
+                f.dir.path(),
+                &f.local(),
+                &f.lock,
+                &f.session,
+                profile,
+                password.map(secret_of),
+                confirm,
+                Instant::now(),
+            )
+            .is_err());
+            assert!(fs::read(&f.state).unwrap() == before);
+            assert!(fs::read(&f.vault).unwrap() == current);
+            assert!(f.marker.is_file() && f.backup.is_file());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reset_refuses_a_link_in_place_of_a_managed_backup() {
+        let f = ResetFixture::new();
+        let outside = f.dir.path().join("separate");
+        fs::rename(&f.backup, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &f.backup).unwrap();
+        assert_eq!(f.clear().unwrap_err().code, "ResetFailed");
+        assert!(outside.is_file() && f.vault.is_file() && f.marker.is_file());
     }
 
     #[test]
