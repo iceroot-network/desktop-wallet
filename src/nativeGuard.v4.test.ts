@@ -26,6 +26,7 @@ import { describe, expect, test } from "vitest";
 
 /** The parts of Node's `fs`, `child_process`, `crypto`, `process` and `path` modules used here (the project has no Node types). */
 interface NodeFs {
+  promises: { readFile(path: URL): Promise<Uint8Array> };
   readFileSync(path: URL): Uint8Array;
   readFileSync(path: URL, encoding: "utf8"): string;
   existsSync(path: URL): boolean;
@@ -629,9 +630,16 @@ function contentDigest(bytes: Uint8Array): string {
  * SHA-256 of the sorted lines `path digest`, one per file. Any edit to any file of it, an added or a removed
  * file, moves the digest, so a change of that code is a reviewed change of the pins file.
  */
-function vendoredTree(paths: readonly string[], digestOf: (path: string) => string): { root: string; files: number; digest: string } {
+async function vendoredTree(paths: readonly string[], readBytes: (path: string) => Promise<Uint8Array>) {
   const files = paths.filter(path => path.startsWith(`${VENDORED_ROOT}/`)).sort();
-  return { root: VENDORED_ROOT, files: files.length, digest: sha256(files.map(path => `${path} ${digestOf(path)}\n`).join("")) };
+  // Bound simultaneous reads on a fresh checkout. Promise.all preserves the sorted order.
+  const lines: string[] = [];
+  const batchSize = 8;
+  for (let start = 0; start < files.length; start += batchSize) {
+    const batch = files.slice(start, start + batchSize);
+    lines.push(...await Promise.all(batch.map(async path => `${path} ${contentDigest(await readBytes(path))}\n`)));
+  }
+  return { root: VENDORED_ROOT, files: files.length, digest: sha256(lines.join("")) };
 }
 
 /** Every path the pins file pins whole, by lines, value or digest. */
@@ -3132,7 +3140,8 @@ describe("the tree, and the structural rules", () => {
     expect(trackedPaths.filter(path => path.length > 240 || path.split("/").some(invalidOnWindows))).toEqual([]);
   });
 
-  test("the tracked native, CI and build-tool files are exactly the pinned sets", () => {
+  // On Windows the first full SDK read on a new checkout can take more than five seconds.
+  test("the tracked native, CI and build-tool files are exactly the pinned sets", { timeout: 30_000 }, async () => {
     /** Tracked paths with a segment that matches `pattern`. */
     const named = (pattern: RegExp) => ownPaths.filter(path => path.split("/").some(segment => pattern.test(segment)));
     const t = pins.tree;
@@ -3164,7 +3173,29 @@ describe("the tree, and the structural rules", () => {
     const vendoredPaths = trackedPaths.filter(path => path.startsWith(`${VENDORED_ROOT}/`));
     expect(vendoredPaths.filter(path => path.split("/").some(segment => /^(cargo\.lock|\.cargo|rust-toolchain(\.toml)?|tauri(\.[^/]*)?\.(json5?|toml)|vite(st)?\.(config|workspace)(\.|$)|[jt]sconfig(\.[^/]*)?\.json|\.npmrc|\.gitattributes|\.gitmodules|\.github|capabilities|package\.json)$/i.test(segment)))).toEqual([]);
     expect(vendoredPaths.filter(path => !/\.(rs|toml|md|txt|json|jsonl|bin|sha256)$|\/(LICENSE[-\w]*|NOTICE|SOURCE|COPYRIGHT)$/i.test(path))).toEqual([]);
-    expect(vendoredTree(trackedPaths, path => contentDigest(fs.readFileSync(at(path))))).toEqual(pins.vendored);
+    expect(await vendoredTree(trackedPaths, path => fs.promises.readFile(at(path)))).toEqual(pins.vendored);
+
+    // More than two batches, including a short final batch. A failed read must fail the check.
+    const paths = Array.from({ length: 19 }, (_, i) => `${VENDORED_ROOT}/file-${i}.rs`);
+    const bytes = (path: string) => new TextEncoder().encode(`${path}\r\n`);
+    const expected = [...paths].sort().map(path => `${path} ${contentDigest(bytes(path))}\n`).join("");
+    let active = 0, peak = 0;
+    const seen: string[] = [];
+    const tree = await vendoredTree(["not-vendored.rs", ...paths.reverse()], async path => {
+      seen.push(path);
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      active--;
+      return bytes(path);
+    });
+    expect(seen.sort()).toEqual(paths.sort());
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(8);
+    expect(tree).toEqual({ root: VENDORED_ROOT, files: paths.length, digest: sha256(expected) });
+    await expect(vendoredTree(paths, async path => {
+      if (path === paths[10]) throw new Error("Unreadable SDK file");
+      return bytes(path);
+    })).rejects.toThrow("Unreadable SDK file");
   });
 
   test("only the pinned .cargo/config.toml is accepted: an edited copy, a second .cargo file or a config elsewhere is refused", () => {
