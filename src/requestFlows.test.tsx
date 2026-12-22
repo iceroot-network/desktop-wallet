@@ -1054,6 +1054,32 @@ test("the default payout address (the validator's own account) shows no warning 
   expect(screen.queryByText(/votes for your validator|could not be checked/)).toBeNull();
 });
 
+test("issuance history keeps the previous rows and offers a retry after a stalled page", async () => {
+  let stalled = true;
+  const reader = {
+    networkName: "devnet", target: { relay: "relay", indexer: "indexer" },
+    post: async (_base: string, route: string, body: Record<string, unknown>) => {
+      if (route !== "/asset/list") throw new Error(route);
+      if (!("creator" in body)) return { assets: [], total_count: 0 };
+      const offset = Number(body["offset"]);
+      if (offset === 3 && stalled) return { assets: [], total_count: 4, next_offset: 3 };
+      const currency = { symbol: "AAA", decimals: 0, metadata: { asset_id: String(offset + 1).repeat(64) } };
+      return { assets: [{ currency, supply: "1" }], total_count: 4, next_offset: offset < 3 ? offset + 1 : null };
+    },
+  };
+  const { props } = account({}, { reader });
+  render(<MyAssets {...props} onOpen={vi.fn()} />);
+  const more = await screen.findByRole("button", { name: "Show more issued assets" });
+  fireEvent.click(more);
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: "Manage AAA" })).toHaveLength(3);
+  stalled = false;
+  fireEvent.click(more);
+  await vi.waitFor(() => expect(screen.getAllByRole("button", { name: "Manage AAA" })).toHaveLength(4));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Show more issued assets" })).toBeNull();
+});
+
 test("the list of assets a wallet made is labeled Issuance history, falls back clearly when authority discovery is unsupported, and supports known-ID opening", async () => {
   const otherId = "f".repeat(64);
   const reader = {

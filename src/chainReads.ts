@@ -197,14 +197,18 @@ async function readAssetListFrom(reader: HeartwoodReader, filter: Json, from = 0
   let total = from;
   for (let page = 0; page < 3; page += 1) {
     const answer = await ask(reader, 'relay', '/asset/list', { ...filter, offset, limit: 100 });
-    const before = found.length;
-    for (const item of list(answer['assets'], 'assets')) found.push(readAsset(item));
-    total = typeof answer['total_count'] === 'number' && Number.isSafeInteger(answer['total_count'])
-      ? Math.max(answer['total_count'], from + found.length) : from + found.length;
-    const following = answer['next_offset'];
-    if (typeof following !== 'number' || following <= offset || found.length === before) { next = null; break; }
-    offset = following;
-    next = following;
+    const entries = list(answer['assets'], 'assets');
+    const end = offset + entries.length;
+    const reported = answer['total_count'] === undefined ? end : count(answer['total_count'], 'total_count');
+    if (entries.length > 100 || !Number.isSafeInteger(end) || reported < end) bad('assets');
+    if (page > 0 && reported !== total) bad('total_count');
+    total = reported;
+    // An incomplete list must continue at the first unread asset.
+    next = end < total ? end : null;
+    if ((answer['next_offset'] ?? null) !== next || (next !== null && entries.length === 0)) bad('next_offset');
+    for (const item of entries) found.push(readAsset(item));
+    if (next === null) break;
+    offset = next;
   }
   return { assets: found, next, total };
 }

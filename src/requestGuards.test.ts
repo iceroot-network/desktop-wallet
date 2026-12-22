@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { ROOT_REF, authorityRequest, burnAssetRequest, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, soonestUnlock, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
 import { incomingLockRowsFrom } from "./activityRows";
+import { readAccountLocksFrom, readCreatedAssetsFrom } from "./chainReads";
 import { describeTransaction } from "./activityDetail";
 import { PreSignRefusal, guarded } from "./requestGuards";
 import { ChainError, type HeartwoodReader } from "./shared/wallet-ops/heartwood";
@@ -260,6 +261,51 @@ function lockHistory(total: number, opening = (index: number) => index) {
   });
   return { reader, search, detail, locks };
 }
+
+const listedAsset = (index: number) => ({
+  currency: { symbol: "TNY", decimals: 0, metadata: { asset_id: lockHash(index + 1) } },
+  supply: "1",
+});
+
+test.each([
+  { count: 1, total_count: 3, next_offset: 1 },
+  { count: 0, total_count: 3, next_offset: 2 },
+  { count: 1, total_count: 3, next_offset: 3 },
+  { count: 1, total_count: 3, next_offset: null },
+  { count: 1, total_count: 3, next_offset: "2" },
+  { count: 1, total_count: 4, next_offset: 2 },
+  { count: 2, total_count: 3, next_offset: 3 },
+])("asset and lock lists reject incomplete or inconsistent continuations %o", async ({ count, total_count, next_offset }) => {
+  const locks = lockHistory(3).locks;
+  const page = (offset: unknown, key: "assets" | "locks") => {
+    const rows = key === "assets" ? [0, 1, 2].map(listedAsset) : locks;
+    if (offset === 0) return { [key]: rows.slice(0, 1), total_count: 3, next_offset: 1 };
+    expect(offset).toBe(1);
+    return { [key]: rows.slice(1, 1 + count), total_count, next_offset };
+  };
+  const reader = chain({ root: 0n, tny: 0n }, {
+    "/asset/list": body => page(body["offset"], "assets"),
+    "/account/locks": body => page(body["offset"], "locks"),
+  });
+  await expect(readAccountLocksFrom(reader, OWN)).rejects.toMatchObject({ code: "bad-answer" });
+  await expect(readCreatedAssetsFrom(reader, OWN)).rejects.toMatchObject({ code: "bad-answer" });
+});
+
+test("asset lists preserve a short page cursor and resume after the third page", async () => {
+  const reader = chain({ root: 0n, tny: 0n }, {
+    "/asset/list": body => {
+      const offset = Number(body["offset"]);
+      return { assets: [listedAsset(offset)], total_count: 4, next_offset: offset < 3 ? offset + 1 : null };
+    },
+  });
+  const first = await readCreatedAssetsFrom(reader, OWN);
+  expect(first.assets).toHaveLength(3);
+  expect(first.next).toBe(3);
+  const last = await readCreatedAssetsFrom(reader, OWN, first.next!);
+  expect(last.assets.map(asset => asset.id)).toEqual([lockHash(4)]);
+  expect(last.next).toBeNull();
+  expect(last.total).toBe(4);
+});
 
 test("Activity reuses the openings of 48 locks across five blocks and drops a transfer once its last lock is claimed", async () => {
   const { reader, search, detail, locks } = lockHistory(48, index => Math.ceil(index / 16));
