@@ -4,10 +4,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { parseOfferSummary, ROOT_ASSET_ID, rootRef, swapTakerRequest, type AssetRef, type OfferSummary } from "./assetOps";
 import { ask, parseAccountRecord, readAssetInfo, readRelease } from "./chainReads";
 import { addressProblemFor } from "./heartwood";
+import { PqError } from "./shared/wallet-ops/errors";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
-import { closeLink, openLink, previewChainProblem, readDraft, releaseDraft, releaseSigned, type TrustedChain } from "./shared/wallet-ops/pqSend";
+import {
+  closeLink, openLink, previewChainProblem, readDraft, releaseDraft, releaseSigned,
+  sendOutcomeUnknown, sendWasAdmitted, type TrustedChain,
+} from "./shared/wallet-ops/pqSend";
 import { assertDeadline, currentSwapTip, SWAP_TESTNET, type SwapRequest, type SwapResult } from "./swapProtocol";
-import { loadReceipt, saveReceipt, trackReceipt, type SwapReceipt } from "./swapReceipt";
+import { clearReceipt, loadReceipt, saveReceipt, trackReceipt, type SwapReceipt } from "./swapReceipt";
 import type { AccountOperations } from "./walletOperations";
 
 type Terms = Pick<OfferSummary, "maker" | "makerNonce" | "give" | "want" | "expiryHeight">;
@@ -238,7 +242,12 @@ export async function prepareSwap(ops: AccountOperations, request: SwapRequest, 
         try {
           const sent = await platform.command<{ id: string; broadcast: boolean }>("id_signed_submit", { signed }, "send");
           if (sent.id === id && sent.broadcast === true) status = "submitted";
-        } catch { /* An interrupted send may have reached the relay. Keep the receipt. */ }
+        } catch (error) {
+          if (error instanceof PqError && error.code === "NotSent" && !sendWasAdmitted(error) && !sendOutcomeUnknown(error)) {
+            await clearReceipt(ops, receipt);
+            return { offerId, transactionId: id, status: "refused" };
+          }
+        }
         return { offerId, transactionId: id, status };
       } finally { await releaseSigned(platform, signed); }
     } };

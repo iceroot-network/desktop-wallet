@@ -2,8 +2,10 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { NamesPage } from "./NamesPage";
-import { FUNDED_ADDRESS } from "./test/heartwoodReplay";
-import { testOperationScreen } from "./test/operationScreen";
+import { openHeartwood } from "./heartwoodNetwork";
+import { walletOperations } from "./walletOperations";
+import { FUNDED_ADDRESS, INDEXER_BASE, RECORDED, RELAY_BASE, replay } from "./test/heartwoodReplay";
+import { TEST_MILESTONE, testOperationScreen } from "./test/operationScreen";
 
 afterEach(cleanup);
 
@@ -40,7 +42,7 @@ test("claim reviews the permission holder, recipient and expiry", async () => {
   props.operations.identity.mockResolvedValue(identity);
   render(<NamesPage {...props} canSign />);
   fireEvent.click(await screen.findByRole("button", { name: "Claim a name" }));
-  expect(screen.getByText("Claim costs 125 tROOT plus the network fee.")).toBeTruthy();
+  expect(await screen.findByText("Claiming a name costs 125 tROOT plus the network fee.")).toBeTruthy();
   fireEvent.change(screen.getByLabelText("Signed permission"), { target: { value: signed } });
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   await screen.findByRole("button", { name: "Sign and send" });
@@ -53,12 +55,40 @@ test("claim reviews the permission holder, recipient and expiry", async () => {
   expect(command).toHaveBeenCalledWith("id_draft_name_claim", { link: 3, key: 2, authorization: signed, memo: null });
 });
 
+test.each(["before review", "before signing", "confirmed after review"])("a holder transaction %s stops name permission", async timing => {
+  const { props, command } = testOperationScreen({ kind: "name-authorization", name: "alder", holder: FUNDED_ADDRESS, claimant: other, holderNonce: "1", expiry: 30 });
+  props.operations.identity.mockResolvedValue({ ...identity, name: "alder", nonce: 1n });
+  const setting = { kind: "custom" as const, relay: RELAY_BASE, indexer: INDEXER_BASE,
+    chainId: String(RECORDED.configuration.chain_id), nethash: RECORDED.configuration.genesis_hash };
+  const holder = { ...RECORDED.details, nonce: "1", mempool_nonce: timing === "before review" ? "2" : "1" };
+  const { net } = await openHeartwood(setting, replay({ "/account/details": () => holder }).post);
+  const account = walletOperations(net, setting, "profile", { id: "holder", name: "Holder", kind: "phrase", address: FUNDED_ADDRESS, createdAt: "" });
+  props.operations.accountNonces.mockImplementation(account.accountNonces);
+  render(<NamesPage {...props} canSign height={20n} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Give permission to claim a name" }));
+  fireEvent.change(screen.getByLabelText("New holder address"), { target: { value: other } });
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "30" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review permission" }));
+  if (timing !== "before review") {
+    const sign = await screen.findByRole("button", { name: "Sign permission" });
+    holder.mempool_nonce = "2";
+    if (timing === "confirmed after review") holder.nonce = "2";
+    fireEvent.click(sign);
+  }
+  const message = (await screen.findByRole("alert")).textContent;
+  expect(message).toContain(timing === "confirmed after review" ? "Review the permission again" : "You have a transaction waiting to confirm. Give the permission once it is in a block.");
+  const calls = command.mock.calls.map(call => call[0]);
+  if (timing === "before review") expect(calls).not.toContain("id_draft_name_authorization");
+  expect(calls).not.toContain("id_name_authorization_sign");
+  expect(screen.queryByLabelText("Signed name permission")).toBeNull();
+});
+
 test("name permission is signed separately and can be copied without a broadcast", async () => {
   const { props, command } = testOperationScreen({ kind: "name-authorization", name: "alder", holder: FUNDED_ADDRESS, claimant: other, holderNonce: "1", expiry: 30 });
   props.operations.identity.mockResolvedValue({ ...identity, name: "alder", nonce: 1n });
   render(<NamesPage {...props} canSign height={20n} />);
   fireEvent.click(await screen.findByRole("button", { name: "Give permission to claim a name" }));
-  expect(screen.getByText(/The new holder pays 125 ROOT/)).toBeTruthy();
+  expect(await screen.findByText(/The new holder pays 125 ROOT/)).toBeTruthy();
   fireEvent.change(screen.getByLabelText("New holder address"), { target: { value: other } });
   fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "20" } });
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review permission" }).disabled).toBe(true);
@@ -78,7 +108,7 @@ test("a wallet with a used nonce cannot start a claim", async () => {
   expect(await screen.findByText(/Only a wallet that has never sent/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Claim a name" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Register a name" }));
-  expect(screen.getByText("Registration costs 125 ROOT plus the network fee.")).toBeTruthy();
+  expect(await screen.findByText("Registering a name costs 125 ROOT plus the network fee.")).toBeTruthy();
   expect(screen.getByText(/No expiry or renewal/)).toBeTruthy();
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "aspen" } });
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" }).disabled).toBe(false);
@@ -100,4 +130,47 @@ test("tracking a fresh address offers neither paid action", async () => {
   await screen.findByText("No public name yet");
   expect(screen.getByText("View only")).toBeTruthy();
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+const schedule = (addonBytes: unknown) => ({ ...TEST_MILESTONE, "dynamicFees.addonBytes": addonBytes });
+
+test("the registration fee is read from the network and stated before the name field", async () => {
+  const { props } = testOperationScreen({}, "testnet");
+  props.operations.identity.mockResolvedValue(identity);
+  render(<NamesPage {...props} canSign />);
+  // On the Names page itself, before the form is opened.
+  const landing = await screen.findByText("Registering a name costs 125 tROOT plus the network fee.");
+  expect(landing).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Register a name" }));
+  const fee = await screen.findAllByText("Registering a name costs 125 tROOT plus the network fee.");
+  expect(fee).toHaveLength(1);
+  const field = screen.getByLabelText("Name");
+  expect(fee[0]!.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test("the fee follows the network's schedule and is never a fixed number", async () => {
+  const { props } = testOperationScreen({}, "testnet", schedule({ nameRegister: 8_000_000, nameClaim: 2_000_000 }));
+  props.operations.identity.mockResolvedValue(identity);
+  render(<NamesPage {...props} canSign />);
+  expect(await screen.findByText("Registering a name costs 250 tROOT plus the network fee.")).toBeTruthy();
+  expect(screen.getByText("Claiming a name costs 62.5 tROOT plus the network fee.")).toBeTruthy();
+  expect(screen.queryByText(/125/)).toBeNull();
+});
+
+test("a network that states no fee schedule says so instead of showing a number", async () => {
+  const { props } = testOperationScreen({}, "testnet", { blockTime: 8 });
+  props.operations.identity.mockResolvedValue(identity);
+  render(<NamesPage {...props} canSign />);
+  expect((await screen.findAllByText("The registration fee could not be read. You will see the full fee before you sign.")).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/costs/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Register a name" }));
+  expect(screen.getAllByText("The registration fee could not be read. You will see the full fee before you sign.").length).toBeGreaterThan(0);
+  expect(screen.queryByText(/125/)).toBeNull();
+});
+
+test("a network that adds no fee for a name says so", async () => {
+  const { props } = testOperationScreen({}, "testnet", schedule({}));
+  props.operations.identity.mockResolvedValue(identity);
+  render(<NamesPage {...props} canSign />);
+  expect((await screen.findAllByText("This network adds no extra fee for a name. You pay the network fee.")).length).toBeGreaterThan(0);
 });

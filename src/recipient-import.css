@@ -1,0 +1,35 @@
+.recipient-import-trigger { justify-self: start; align-self: flex-start; }
+.modal.recipient-import { max-width: 604px; }
+.recipient-import-fields, .recipient-import-guide { display: grid; gap: 12px; min-width: 0; }
+.recipient-import-examples {
+  container: import-examples / inline-size;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-high);
+}
+.recipient-import-examples h3 { margin: 0; font-size: 17px; line-height: 1.25; font-weight: 650; }
+.recipient-import-columns { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; margin: 14px 0; }
+.recipient-import-columns > div + div { padding-inline-start: 20px; border-inline-start: 1px solid var(--accent-border); }
+.recipient-import-columns h4 { margin: 0 0 6px; color: var(--ir-color-accent-text); font-size: 15px; font-weight: 650; line-height: 1.3; }
+.recipient-import-columns code { display: block; font: 400 13px/1.7 var(--mono); overflow-wrap: anywhere; color: var(--text); }
+.recipient-import-examples p { margin: 0; padding-top: 10px; border-top: 1px solid var(--border); font-size: 13px; line-height: 1.5; color: var(--muted); }
+.recipient-import-examples p strong { color: var(--text); }
+@container import-examples (max-width: 420px) {
+  .recipient-import-columns { grid-template-columns: minmax(0, 1fr); gap: 10px; margin: 10px 0; }
+  .recipient-import-columns > div + div { padding: 10px 0 0; border-inline-start: 0; border-top: 1px solid var(--accent-border); }
+}
+@media (max-width: 580px) {
+  .recipient-import .modal-body { padding-block: 18px; }
+  .recipient-import .modal-heading { margin-bottom: 14px; }
+  .recipient-import .modal-actions { margin-top: 16px; }
+}
+.recipient-import-fields .flow-note, .recipient-import-fields .flow-error { margin: 0; }
+.recipient-import-fields .field { min-width: 0; }
+.recipient-import-fields textarea { font: 400 13px/1.6 var(--mono); resize: vertical; min-height: 96px; }
+.recipient-import-file, .recipient-import-shared { display: flex; align-items: center; gap: 10px; }
+.recipient-import-file { flex-wrap: wrap; }
+.recipient-import-file small { color: var(--muted); }
+.recipient-import-shared { cursor: pointer; font-size: 14px; }
+.recipient-import-shared input { width: 17px; height: 17px; accent-color: var(--accent); }
+.recipient-import-errors { max-height: 140px; overflow-y: auto; overflow-wrap: anywhere; }

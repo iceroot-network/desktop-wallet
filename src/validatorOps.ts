@@ -212,16 +212,18 @@ const REFUSALS: Readonly<Record<string, string | ((what: ValidatorWhat) => strin
   already_permanently_resigned: "This validator has already resigned for good.",
   resignation_irrevocable: "A permanent resignation cannot be undone.",
   already_temporarily_resigned: "This validator has already resigned for now.",
+  validator_offline: "The relay has not received your validator’s attestation. Run the forger and try again later.",
   revoke_too_early: "A resignation can be revoked only after the network's revoke delay (106 blocks). Try again later.",
   not_resigned: "This validator has not resigned, so there is nothing to revoke.",
   too_few_validators: "The network needs at least 53 active validators, so this validator cannot resign now.",
   multisig_account: "This account is a multisig account and cannot do this here."
 };
 
-/** The refusal codes of the node that make a signed validator transaction stale for good: it must be made again. */
-export function validatorRefusal(reason: unknown): string | undefined {
+/** A known refusal returns to the form for a fresh review. */
+export function validatorRefusal(reason: unknown, operation?: "register" | ResignKind): string | undefined {
   if (!(reason instanceof PqError) || reason.code !== "NotSent") return undefined;
   const code = reason.details["refusal"];
+  if (code === "validator_offline" && operation !== "revoke") return undefined;
   return typeof code === "string" && Object.hasOwn(REFUSALS, code) ? code : undefined;
 }
 
@@ -236,14 +238,16 @@ export function refusalSentence(code: string, operation: "register" | ResignKind
 /** Whether `path` is a Windows path (a drive letter or a network share), as the plugin answers on Windows. */
 const windowsPath = (path: string) => /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path);
 
-/**
- * The commands the operator runs, for the keys' files, in the words of docs/operating.md of Heartwood Core
- * v0.1.0-testnet.2. The node runs on Linux, so a file made on a Windows computer is copied to its Linux host first: with
- * the `scp` and `ssh` of Windows' own OpenSSH client (they work in PowerShell and in the command prompt), and the file's
- * mode is set on the host, as the node refuses a key file that others can read and a copy from Windows is not sure to carry
- * the mode `0600` that the one from Linux or macOS keeps with `scp -p`.
- */
+/** Default WSL automount directory shared by the copy commands and the setup note. */
+const WSL_MOUNT_ROOT = "/mnt";
+
+export function wslDriveMount(letter: string): string {
+  return WSL_MOUNT_ROOT + "/" + letter.toLowerCase();
+}
+
+/** Linux setup commands for local keys (including Windows drives mounted in WSL) or separate hosts. */
 export function nextSteps(saved: SavedKeyFiles, address: string, network: string): {
+  readonly local: readonly string[];
   readonly forger: readonly string[];
   readonly relay: readonly string[];
   readonly firstService: string;
@@ -255,7 +259,29 @@ export function nextSteps(saved: SavedKeyFiles, address: string, network: string
   const node = baseName(saved.nodeFile);
   const directory = `~/.config/heartwood/${net}`;
   const serviceOptions = `--network ${net} --passphrase-file <absolute-path-to-owner-only-file>`;
-  const firstBlock = {
+  const forger = `heartwood config forger --network ${net} --address ${address} --consensus-keystore ${consensus}`;
+  const relay = [
+    `heartwood stop relay --network ${net} &&`,
+    `  heartwood config node-key --network ${net} --keystore ${node} --force &&`,
+    `  heartwood config node-key --network ${net} --show-node-id`,
+  ];
+  const localPath = (file: string) => {
+    const drive = /^([A-Za-z]):[\\/]/.exec(file);
+    if (drive) return quoted(`${wslDriveMount(drive[1])}/${file.slice(3).replaceAll("\\", "/")}`);
+    return windowsPath(file) ? `<mounted-folder>/${baseName(file)}` : quoted(file);
+  };
+  const port = net === "testnet" ? "17668" : /^devnet(?:-|$)/.test(net) ? "27668" : net === "mainnet" ? "7668" : "<P2P port>";
+  const common = {
+    local: [
+      `umask 077 &&`,
+      `mkdir -p -m 700 ${directory} &&`,
+      `cp ${localPath(saved.consensusFile)} ${directory}/${consensus} &&`,
+      `cp ${localPath(saved.nodeFile)} ${directory}/${node} &&`,
+      `chmod 600 ${directory}/${consensus} ${directory}/${node} &&`,
+      `${forger} &&`,
+      ...relay,
+      `# In the forger's relays entry use 127.0.0.1, port ${port} and the new node ID.`,
+    ],
     firstService: [
       `heartwood service install --role forger --never-signed ${address} ${serviceOptions}`,
       `systemctl --user daemon-reload && systemctl --user enable --now heartwood-${net}-forger.service`,
@@ -268,29 +294,28 @@ export function nextSteps(saved: SavedKeyFiles, address: string, network: string
     firstRun: `heartwood forger run --never-signed ${address} --network ${net}`,
   };
   if (windowsPath(saved.consensusFile) || windowsPath(saved.nodeFile)) {
-    const copy = (file: string, name: string, host: string, last: string) => [
+    const copy = (file: string, name: string, host: string) => [
       `ssh <user>@${host} "mkdir -p -m 700 ${directory}"`,
       `scp "${file}" <user>@${host}:.config/heartwood/${net}/${name}`,
       `ssh <user>@${host} "chmod 600 ${directory}/${name}"`,
-      last,
     ];
     return {
-      ...firstBlock,
-      forger: copy(saved.consensusFile, consensus, "<forger-host>", `heartwood config forger --network ${net} --address ${address} --consensus-keystore ${consensus}   # on the forger host`),
-      relay: copy(saved.nodeFile, node, "<relay-host>", `heartwood config node-key --network ${net} --keystore ${node}   # on the relay host`),
+      ...common,
+      forger: [...copy(saved.consensusFile, consensus, "<forger-host>"), `${forger}   # on the forger host`],
+      relay: [...copy(saved.nodeFile, node, "<relay-host>"), ...relay],
     };
   }
   return {
-    ...firstBlock,
+    ...common,
     forger: [
       `mkdir -p -m 700 ${directory}   # on the forger host`,
       `scp -p ${quoted(saved.consensusFile)} <forger-host>:.config/heartwood/${net}/${consensus}`,
-      `heartwood config forger --network ${net} --address ${address} --consensus-keystore ${consensus}   # on the forger host`,
+      `${forger}   # on the forger host`,
     ],
     relay: [
       `mkdir -p -m 700 ${directory}   # on the relay host`,
       `scp -p ${quoted(saved.nodeFile)} <relay-host>:.config/heartwood/${net}/${node}`,
-      `heartwood config node-key --network ${net} --keystore ${node}   # on the relay host`,
+      ...relay,
     ],
   };
 }

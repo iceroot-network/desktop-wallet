@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { ROOT_ASSET_ID, rootRef } from "./assetOps";
 import { openHeartwood } from "./heartwoodNetwork";
+import { PqError } from "./shared/wallet-ops/errors";
 import { SWAP_ORIGIN, SWAP_TESTNET, type SwapRequest } from "./swapProtocol";
 import type { SwapReceipt } from "./swapReceipt";
 import { prepareSwap } from "./swapTrade";
@@ -103,7 +104,7 @@ async function fixture(method: SwapRequest["method"] = "takeSwapOffer", reverse 
   const events: string[] = [];
   const state = {
     saved: null as SwapReceipt | null, signedId: transactionId, verifiedId: offerId, writable: true,
-    unlocked: true, signer: 5 as number | undefined, broadcast: true, returnedId: transactionId, interrupted: false,
+    unlocked: true, signer: 5 as number | undefined, broadcast: true, returnedId: transactionId, submitError: null as Error | null,
   };
   const invoke = vi.fn(async (name: string, args: Record<string, unknown>) => {
     if (name === "verify_swap_offer") {
@@ -111,10 +112,10 @@ async function fixture(method: SwapRequest["method"] = "takeSwapOffer", reverse 
       return state.verifiedId;
     }
     if (name === "swap_receipt") {
-      if (args.receipt === null) return state.saved;
-      events.push("save");
+      if (args.receipt === null && !args.clear) return state.saved;
+      events.push(args.clear ? "clear" : "save");
       if (!state.writable || args.previous !== (state.saved?.transactionId ?? null)) throw new Error("Cannot save receipt");
-      state.saved = args.receipt as SwapReceipt;
+      state.saved = args.receipt as SwapReceipt | null;
       return state.saved;
     }
     throw new Error("Unexpected IPC");
@@ -130,7 +131,7 @@ async function fixture(method: SwapRequest["method"] = "takeSwapOffer", reverse 
       case "id_offer_read": return JSON.stringify(summary);
       case "id_draft_sign": return { signed: 8, id: state.signedId };
       case "id_signed_submit":
-        if (state.interrupted) throw new Error("Connection lost");
+        if (state.submitError) throw state.submitError;
         return { broadcast: state.broadcast, id: state.returnedId };
       case "id_check_offer_expiry": case "id_link_close": case "id_draft_release": case "id_signed_release": return;
       default: throw new Error("Unexpected SDK command");
@@ -371,12 +372,41 @@ test.each(["sign", "save", "lock", "deadline"])("an interruption at %s withholds
   await draft.dispose();
 });
 
-test.each(["timeout", "no broadcast confirmation", "wrong returned ID"])("%s leaves one unknown submission and its receipt", async problem => {
+test.each(["with", "without"])("a refused take allows a new review %s a resolved prior receipt", async prior => {
+  const f = await fixture();
+  if (prior === "with") f.state.saved = { ...receipt, expiryHeight: tip.index - 10, offerId: "4".repeat(64), transactionId: "5".repeat(64) };
+  const draft = await f.prepare();
+  f.state.submitError = new PqError("NotSent", "Refused", { refusal: "offer_nonce_mismatch" });
+  await expect(draft.execute!(() => {}, f.record)).resolves.toEqual({ transactionId, offerId, status: "refused" });
+  await draft.dispose();
+  expect(f.events.slice(-5)).toEqual(["record", "id_signed_submit", "clear", "id_signed_release", "id_link_close"]);
+  expect(f.state.saved).toBeNull();
+  const next = await f.prepare();
+  expect(next.review.previous).toBeNull();
+  await next.dispose();
+  expect(f.events.filter(e => e === "id_signed_submit")).toHaveLength(1);
+});
+
+test("a refusal cannot clear a newer receipt", async () => {
   const f = await fixture();
   const draft = await f.prepare();
-  if (problem === "timeout") f.state.interrupted = true;
-  if (problem === "no broadcast confirmation") f.state.broadcast = false;
-  if (problem === "wrong returned ID") f.state.returnedId = offerId;
+  const newer = { ...receipt, transactionId: "5".repeat(64) };
+  f.state.submitError = new PqError("NotSent", "Refused", { reason: "pool_full" });
+  await expect(draft.execute!(() => {}, () => { f.state.saved = newer; })).rejects.toThrow(/clear/);
+  await draft.dispose();
+  expect(f.state.saved).toEqual(newer);
+  await expect(f.prepare()).rejects.toThrow(/previous take/);
+});
+
+test.each(["Timeout", "NodeUnavailable", "BadResponse", "KeyReleased", "already_in_pool", "already_confirmed",
+  "interrupted", "no broadcast confirmation", "wrong returned ID"])("%s leaves one unknown submission and its receipt", async problem => {
+  const f = await fixture();
+  const draft = await f.prepare();
+  if (problem === "interrupted") f.state.submitError = new Error("Connection lost");
+  else if (problem === "no broadcast confirmation") f.state.broadcast = false;
+  else if (problem === "wrong returned ID") f.state.returnedId = offerId;
+  else if (problem.startsWith("already_")) f.state.submitError = new PqError("NotSent", "Admitted", { refusal: problem });
+  else f.state.submitError = new PqError(problem, "Interrupted", { maybeSent: true });
   await expect(draft.execute!(() => {}, f.record)).resolves.toEqual({ transactionId, offerId, status: "unknown" });
   await draft.dispose();
   expect(f.events.slice(-6)).toEqual(["id_draft_sign", "save", "record", "id_signed_submit", "id_signed_release", "id_link_close"]);

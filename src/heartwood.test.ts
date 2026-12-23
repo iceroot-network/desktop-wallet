@@ -1,5 +1,7 @@
 import { expect, test } from "vitest";
-import { ChainError, HeartwoodReader, addressProblemFor, readStatus } from "./heartwood";
+import { ChainError, HeartwoodReader, addressProblemFor, readHistory, readStatus } from "./heartwood";
+import { readAssetInfo } from "./chainReads";
+import { HeartwoodReader as SharedReader } from "./shared/wallet-ops/heartwood";
 import { FUNDED_ADDRESS, INDEXER_BASE, RECORDED, RELAY_BASE, replay, withFinality } from "./test/heartwoodReplay";
 
 const target = { relay: RELAY_BASE, indexer: INDEXER_BASE };
@@ -52,6 +54,47 @@ test("reads a funded account: its ROOT balance, nonce and details", async () => 
   expect(calls.at(-1)?.body["account_identifier"]).toEqual({ address: FUNDED_ADDRESS });
 });
 
+test("a single account balance must fit in u128 even when returned in parts", async () => {
+  const balance = async (...values: bigint[]) => {
+    const balances = values.map(value => ({ ...RECORDED.balance.balances[0], value: String(value) }));
+    const reader = new HeartwoodReader(target, replay({ "/account/balance": { ...RECORDED.balance, balances } }).post);
+    await reader.configuration();
+    return (await reader.account(FUNDED_ADDRESS)).balance;
+  };
+  const max = (1n << 128n) - 1n;
+  expect(await balance(max)).toBe(max);
+  await expect(balance(max + 1n)).rejects.toMatchObject({ code: "bad-answer" });
+  await expect(balance(max, 1n)).rejects.toMatchObject({ code: "bad-answer" });
+});
+
+test("a signed history amount checks the magnitude of both debits and credits", () => {
+  const source = RECORDED.history.transactions[0]!;
+  const row = (value: bigint) => ({
+    ...source,
+    transaction: {
+      ...source.transaction,
+      metadata: { ...source.transaction.metadata, type_name: "GENESIS_ISSUE" },
+      operations: [{ type: "GENESIS_ISSUE", account: { address: FUNDED_ADDRESS }, amount: { value: String(value) } }],
+    },
+  });
+  const max = (1n << 128n) - 1n;
+  const page = readHistory({ transactions: [row(max), row(-max), row(max + 1n), row(-max - 1n)] }, FUNDED_ADDRESS);
+  expect(page.skipped).toBe(2);
+  expect(page.entries.map(entry => entry.amount)).toEqual([max, undefined]);
+});
+
+test("an asset supply must fit in u128", async () => {
+  const id = "ab".repeat(32);
+  const currency = { symbol: "PAX", decimals: 2, metadata: { asset_id: id } };
+  const supply = async (value: bigint) => {
+    const reader = new SharedReader(target, replay({ "/asset": { asset: { currency, supply: String(value) } } }).post);
+    return (await readAssetInfo(reader, id)).supply;
+  };
+  const max = (1n << 128n) - 1n;
+  expect(await supply(max)).toBe(max);
+  await expect(supply(max + 1n)).rejects.toMatchObject({ code: "bad-answer" });
+});
+
 test("only a valid registered name for the requested address is shown, independently of validator status", async () => {
   const account = async (details: object) => {
     const reader = new HeartwoodReader(target, replay({ "/account/details": { ...RECORDED.details, ...details } }).post);
@@ -87,6 +130,33 @@ test("reads a page of history with the direction of each transaction for the acc
   expect(transfer?.fee).toBeGreaterThan(0n);
   expect(transfer?.payments.length).toBeGreaterThan(0);
   expect(transfer?.id).toMatch(/^[0-9a-f]{64}$/);
+});
+
+test.each(["TRANSFER", "BURN"])("history skips only %s rows with invalid asset precision", async type => {
+  const source = RECORDED.history.transactions[0]!;
+  const asset = { symbol: "PAX", metadata: { asset_id: "cd".repeat(32) } };
+  const body = type === "BURN" ? { amount: "1" } : { outputs: [{ recipient: FUNDED_ADDRESS, amount: "1" }] };
+  const row = (id: string, decimals: unknown) => ({
+    ...source,
+    transaction: {
+      ...source.transaction,
+      transaction_identifier: { hash: id.repeat(64) },
+      metadata: { ...source.transaction.metadata, type_name: type, body },
+      operations: [{ type, amount: { value: "1", currency: { ...asset, decimals } } }],
+    },
+  });
+  const transactions = [
+    row("a", 0), row("b", 19), row("c", -1), row("d", 1.5),
+    row("e", "2"), row("f", null), row("1", undefined), row("2", 18),
+  ];
+  const reader = new HeartwoodReader(target, replay({
+    "/search/transactions": { transactions, total_count: transactions.length },
+  }).post);
+  await reader.configuration();
+  const page = await reader.history(FUNDED_ADDRESS);
+  expect(page.skipped).toBe(6);
+  expect(page.total).toBe(transactions.length);
+  expect(page.entries.map(entry => entry.asset?.decimals)).toEqual([0, 18]);
 });
 
 test("looks a transaction up by its id in one request, read for the account", async () => {

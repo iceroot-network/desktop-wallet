@@ -129,6 +129,23 @@ test("leaving at any step saves nothing, through the flow's Cancel or the settin
   }
 });
 
+test("notification settings keep the address checked at Continue without looking up the name again", async () => {
+  const [, holder] = recordedAddresses();
+  const { net, requests } = await recordedNetwork({ overrides: { "/name": { name: { name: "orchard", holder } } } });
+  const onSave = vi.fn(async (_wallet: WalletReference) => {});
+  render(<TrackWalletFlow net={net} wallets={[]} onSave={onSave} onExit={vi.fn()} />);
+  toAddress("Savings", "ORCHARD");
+  expect(screen.queryByRole("form", { name: "Notification settings" })).toBeNull();
+  expect(await screen.findByText(holder)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  fireEvent.change(screen.getByLabelText("Minimum"), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+  await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+  expect(onSave.mock.calls[0][0]).toMatchObject({ name: "Savings", address: holder, kind: "watch" });
+  expect(JSON.stringify(onSave.mock.calls)).not.toMatch(/orchard/i);
+  expect(requests.filter(route => route === "POST /name")).toHaveLength(1);
+});
+
 test("a valid run saves the tracked wallet and its rule together, once", async () => {
   const [, address] = recordedAddresses();
   const { onSave } = flow();

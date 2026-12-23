@@ -21,6 +21,14 @@
   .validator-overview > div { grid-template-columns: 32% minmax(0, 1fr); gap: 12px; padding: 12px 0; }
 }
 .validator-section > h4 { margin: 22px 0 8px; font-size: 14px; font-weight: 500; }
+.validator-terms { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr)); gap: 16px; margin: 18px 0; }
+.validator-terms > section { min-width: 0; border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+.validator-terms > section:first-child { background: var(--surface-low); }
+.validator-terms h4 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
+.validator-terms .flow-facts { margin: 0; }
+.validator-terms .flow-facts > div { gap: 12px; padding: 11px 0; }
+.validator-terms .flow-facts > div:last-child { border-bottom: 0; padding-bottom: 0; }
+.validator-terms .flow-facts code { user-select: text; }
 .validator-section > h3:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .validator-banner { padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-low); color: var(--text); }
 .validator-stamp { margin-top: 14px; }

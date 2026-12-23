@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, expect, test } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeAll, expect, test, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Network, ValidatorStatus } from "./chainTypes";
+import { REQUEST_TIMEOUT_MS } from "./heartwood";
 import { WalletGovernance } from "./GovernancePage";
+import { accountDetails, heartwoodOf } from "./heartwoodNetwork";
 import { formatShare, shortAddress } from "./WalletPages";
 import { formatAmount, loadWalletData, safeText, uptime, type WalletData } from "./walletData";
 import type { WalletReference } from "./storage";
+import { addressFor } from "./test/addresses";
+import { RECORDED } from "./test/heartwoodReplay";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
 import { loadSheet, reachable } from "./test/stylesheets";
 
@@ -28,22 +32,245 @@ beforeAll(async () => {
 });
 afterEach(() => { cleanup(); });
 
-/**
- * A tracked wallet on the first recorded address and its data, as read from the recorded node. The current API
- * reports no vote, so the wallet's account is given a vote naming the first two validators of the directory, as
- * a node that reports votes would.
- */
+/** Replay the whole allocation through the account reader for a tracked wallet. */
 async function trackedWallet(): Promise<{ wallet: WalletReference; data: WalletData }> {
   const [address] = recordedAddresses();
   const wallet: WalletReference = { id: "tracked", name: "Tracked", kind: "watch", address, createdAt: "2026-01-01" };
-  const read = await loadWalletData(net, [wallet]);
-  const [first, second] = read.validators;
-  const vote = [{ validator: first.name, basisPoints: 6_000 }, { validator: second.name, basisPoints: 4_000 }];
-  return { wallet, data: { ...read, wallets: read.wallets.map(view => ({ ...view, info: { ...view.info, vote } })) } };
+  const [first, second] = RECORDED.validators.validators;
+  const vote = [{ validator: first.name, basis_points: 6_000 }, { validator: second.name, basis_points: 4_000 }];
+  const { net: voting } = await recordedNetwork({ overrides: { "/account/details": { ...RECORDED.details, address, vote } } });
+  return { wallet, data: await loadWalletData(voting, [wallet]) };
 }
+
+const block = { index: 600, hash: "b".repeat(64) };
+const listed = Array.from({ length: 60 }, (_, i) => {
+  const sample = RECORDED.validators.validators[0];
+  return {
+    ...sample, name: "v" + String.fromCharCode(97 + Math.floor(i / 26), 97 + i % 26),
+    address: addressFor("directory-" + i), status: "active",
+    ranking: { ...sample.ranking, rank: i + 1, seated: i < 53, within_cutoff: i < 53 },
+  };
+});
+const listing = { block_identifier: block, validators: listed, next_offset: null, total_count: listed.length };
+const roster = { block_identifier: block, validators: listed.slice(1, 54).map(({ address, name }) => ({ address, name })), seats: 53 };
+
+async function directoryPage(round: unknown, directory: unknown = listing) {
+  const { net, requests } = await recordedNetwork({ overrides: { "/validator/list": directory, "/round/validators": round } });
+  const data = await loadWalletData(net, []);
+  expect(requests).not.toContain("POST /round/validators");
+  const page = <WalletGovernance net={net} data={data} selectedWalletId="" onSelectWallet={() => {}} selected={null} directoryOnly />;
+  return { page, requests };
+}
+
+const metric = (label: string) => screen.getByText(label, { selector: "dt" }).nextElementSibling?.textContent;
+
+test("standby uses the round seats, even when the first ranked validator has no seat", async () => {
+  const { page, requests } = await directoryPage(roster);
+  render(page);
+  const standby = await screen.findByRole("button", { name: "Standby 7" });
+  expect(metric("Registered")).toBe("60");
+  expect(metric("Seated")).toBe("53");
+  expect(metric("Standby")).toBe("7");
+  fireEvent.click(standby);
+  expect(screen.getAllByRole("button", { name: /^Details for / })).toHaveLength(7);
+  expect(screen.getByRole("button", { name: "Details for " + listed[0].name })).toBeTruthy();
+  const select = screen.getByLabelText("Filter validators by status");
+  fireEvent.change(select, { target: { value: "seated" } });
+  expect(screen.queryByRole("button", { name: "Details for " + listed[0].name })).toBeNull();
+  expect(screen.getByRole("button", { name: "Details for " + listed[53].name })).toBeTruthy();
+  expect(requests.filter(route => route === "POST /round/validators")).toHaveLength(1);
+  expect(requests).not.toContain("POST /finality/validator");
+});
+
+test("a resigned seat holder is seated and a resigned non-holder is never on standby", async () => {
+  const validators = listed.slice(0, 3).map((v, i) => i === 0 ? v : { ...v, status: "resigned_permanent" });
+  const { page } = await directoryPage({ ...roster, validators: [validators[1]], seats: 1 }, { ...listing, validators, total_count: 3 });
+  render(page);
+  fireEvent.click(await screen.findByRole("button", { name: "Seated 1" }));
+  expect(metric("Registered")).toBe("1");
+  expect(metric("Standby")).toBe("1");
+  expect(screen.getByRole("button", { name: "Details for " + validators[1].name })).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Filter validators by status"), { target: { value: "standby" } });
+  expect(screen.getAllByRole("button", { name: /^Details for / })).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Details for " + validators[0].name })).toBeTruthy();
+});
+
+test.each([
+  ["unavailable", new Error("offline")],
+  ["different block", { block_identifier: { ...block, hash: "c".repeat(64) }, validators: [listed[1]], seats: 1 }],
+  ["missing seat", { ...roster, validators: [listed[1]], seats: 2 }],
+  ["duplicate seat", { ...roster, validators: [listed[0], listed[0]], seats: 2 }],
+  ["wrong holder", { ...roster, validators: [{ ...listed[1], name: "changed" }], seats: 1 }],
+] as const)("an invalid roster leaves the directory usable: %s", async (_, round) => {
+  const { page } = await directoryPage(round, { ...listing, validators: listed.slice(0, 3), total_count: 3 });
+  render(page);
+  await screen.findByText("Seat data unavailable.");
+  expect(metric("Registered")).toBe("3");
+  for (const label of ["Seated", "Standby"]) {
+    expect(metric(label)).toBe("—");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: label + " —" }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLOptionElement>("option", { name: new RegExp(label, "i") }).disabled).toBe(true);
+  }
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Registered 3" }).disabled).toBe(false);
+});
+
+test("a verified empty roster differs from missing seat data", async () => {
+  const { page } = await directoryPage({ ...roster, validators: [], seats: 0 }, { ...listing, validators: listed.slice(0, 2), total_count: 2 });
+  render(page);
+  const button = await screen.findByRole<HTMLButtonElement>("button", { name: "Seated 0" });
+  expect(button.disabled).toBe(false);
+  expect(metric("Standby")).toBe("2");
+  expect(screen.queryByText("Seat data unavailable.")).toBeNull();
+});
+
+test("a late roster cannot replace the current network's seat data", async () => {
+  let resolve!: (value: unknown) => void;
+  const pending = new Promise(done => { resolve = done; });
+  const small = { ...listing, validators: listed.slice(0, 2), total_count: 2 };
+  const first = await directoryPage(() => pending, small);
+  const second = await directoryPage({ ...roster, validators: [listed[0]], seats: 1 }, small);
+  const { rerender } = render(first.page);
+  expect(metric("Standby")).toBe("—");
+  rerender(second.page);
+  fireEvent.click(await screen.findByRole("button", { name: "Standby 1" }));
+  await act(async () => resolve({ ...roster, validators: [], seats: 0 }));
+  expect(metric("Seated")).toBe("1");
+  expect(screen.queryByRole("button", { name: "Details for " + listed[0].name })).toBeNull();
+  expect(screen.getByRole("button", { name: "Details for " + listed[1].name })).toBeTruthy();
+});
+
+async function changingSeats() {
+  const directory = { ...listing, validators: listed.slice(0, 2), total_count: 2 };
+  const { net } = await recordedNetwork({ overrides: {
+    "/validator/list": directory, "/round/validators": { ...roster, validators: [listed[0]], seats: 1 },
+  } });
+  const data = await loadWalletData(net, []);
+  const page = (view: WalletData) =>
+    <WalletGovernance net={net} data={view} selectedWalletId="" onSelectWallet={() => {}} selected={null} directoryOnly />;
+  const { rerender } = render(page(data));
+  await screen.findByRole("button", { name: "Standby 1" });
+  const reader = vi.spyOn(heartwoodOf(net)!.reader, "roundValidators");
+  function advance(block: string, validators = [...data.validators]) {
+    let finish!: (seats: Map<string, string>) => void;
+    reader.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    rerender(page({ ...data, validators, directoryBlock: block }));
+    expect(reader).toHaveBeenLastCalledWith(block);
+    return (seat: typeof listed[number]) => act(async () => finish(new Map([[seat.address, seat.name]])));
+  }
+  return { advance, rerender, data };
+}
+
+test.each(["seated", "standby"])("keeps the %s filter and verified rows until the next roster arrives", async filter => {
+  const { advance } = await changingSeats();
+  const select = screen.getByLabelText<HTMLSelectElement>("Filter validators by status");
+  fireEvent.change(select, { target: { value: filter } });
+  const before = filter === "seated" ? 0 : 1;
+  const details = () => screen.getAllByRole("button", { name: /^Details for / }).map(row => row.getAttribute("aria-label"));
+  const metrics = screen.getByText("Seated", { selector: "dt" }).closest("dl")!;
+  const finish = advance("next");
+  expect(select.value).toBe(filter);
+  expect(details()).toEqual(["Details for " + listed[before].name]);
+  expect(metrics.getAttribute("aria-busy")).toBe("true");
+  for (const label of ["Seated", "Standby"]) {
+    expect(metric(label)).toBe("1");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: label + " 1" }).disabled).toBe(false);
+  }
+  await finish(listed[1]);
+  expect(select.value).toBe(filter);
+  expect(details()).toEqual(["Details for " + listed[1 - before].name]);
+  expect(metrics.getAttribute("aria-busy")).toBe("false");
+});
+
+test("successive block updates cannot extend the life of stale seats", async () => {
+  const { advance } = await changingSeats();
+  vi.useFakeTimers();
+  try {
+    advance("slow");
+    act(() => vi.advanceTimersByTime(REQUEST_TIMEOUT_MS / 2));
+    const finish = advance("slower");
+    expect(metric("Seated")).toBe("1");
+    act(() => vi.advanceTimersByTime(REQUEST_TIMEOUT_MS / 2));
+    expect(metric("Seated")).toBe("—");
+    await finish(listed[1]);
+    expect(metric("Seated")).toBe("1");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("the seat snapshot swaps together with its directory", async () => {
+  const { advance, data } = await changingSeats();
+  const finish = advance("changed", data.validators.slice(0, 1));
+  expect(metric("All validators")).toBe("2");
+  expect(metric("Standby")).toBe("1");
+  await finish(listed[0]);
+  expect(metric("All validators")).toBe("1");
+  expect(metric("Standby")).toBe("0");
+});
+
+test("a failed refresh discards the last roster and ignores late responses", async () => {
+  const { advance } = await changingSeats();
+  const late = advance("slow");
+  const finish = advance("newer");
+  await finish(listed[2]); // The holder is missing from this directory.
+  await late(listed[1]);
+  expect(screen.getByText("Seat data unavailable.")).toBeTruthy();
+  expect(metric("Seated")).toBe("—");
+  expect(metric("Standby")).toBe("—");
+  const recover = advance("retry");
+  expect(metric("Seated")).toBe("—");
+  await recover(listed[1]);
+  expect(metric("Seated")).toBe("1");
+});
+
+test("a new connection cannot borrow seats from the previous directory", async () => {
+  const { rerender } = await changingSeats();
+  const other = await directoryPage({ ...roster, validators: [], seats: 0 });
+  rerender(other.page);
+  expect(metric("Seated")).toBe("—");
+  await screen.findByRole("button", { name: "Seated 0" });
+});
+
+test("mixed directory pages cannot be combined with a roster", async () => {
+  const parts = [
+    { ...listing, validators: listed.slice(0, 2), total_count: 3, next_offset: 2 },
+    { ...listing, validators: listed.slice(2, 3), total_count: 3, block_identifier: { ...block, index: 601 } },
+  ];
+  const { page, requests } = await directoryPage(roster, () => parts.shift());
+  render(page);
+  expect(metric("Registered")).toBe("3");
+  expect(screen.getByText("Seat data unavailable.")).toBeTruthy();
+  expect(requests).not.toContain("POST /round/validators");
+});
 
 /** The "This wallet's vote" panel. */
 const yourVote = () => within(screen.getByRole("heading", { name: "This wallet's vote" }).closest("section")!);
+
+test.each([
+  { status: "resigned_permanent", kind: "phrase", offered: true },
+  { status: "resigned_permanent", kind: "watch", offered: false },
+  { status: "resigned_temporary", kind: "phrase", offered: false },
+  { status: "active", kind: "phrase", offered: false },
+] as const)("the voting shortcut respects $status and $kind access", async ({ status, kind, offered }) => {
+  const [address] = recordedAddresses();
+  const wallet: WalletReference = { id: "sample", name: "Sample", kind, address, createdAt: "2026-01-01" };
+  const sample = await recordedNetwork({ overrides: {
+    "/account/details": { address, ever_validator: true, validator: { name: "alder", status } },
+  } });
+  const data = await loadWalletData(sample.net, [wallet]);
+  render(<WalletGovernance net={sample.net} data={data} selectedWalletId={wallet.id}
+    onSelectWallet={() => {}} selected={wallet} onVote={() => {}} />);
+  expect(!!screen.queryByRole("button", { name: "Go to voting" })).toBe(offered);
+});
+
+test("an omitted vote has no validator count or allocation", async () => {
+  const { wallet } = await trackedWallet();
+  const data = await loadWalletData(net, [wallet]);
+  render(<WalletGovernance net={net} data={data} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
+  expect(screen.getByText("Vote status unavailable")).toBeTruthy();
+  expect(screen.queryByText("0 validators")).toBeNull();
+  expect(screen.queryByRole("list", { name: "Vote allocation" })).toBeNull();
+});
 
 test("a tracked wallet's vote shows as the node reports it, read-only, with no way to Voting when the profile cannot sign", async () => {
   const { wallet, data } = await trackedWallet();
@@ -165,4 +392,29 @@ test("a relay without slot counters shows real voters and relative weight, with 
   rerender(<WalletGovernance {...props} hideBalances />);
   expect(screen.queryByText("25.00%")).toBeNull();
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Vs. highest" }).disabled).toBe(true);
+});
+
+test("the voting hint applies to an active validator and disappears after permanent resignation", async () => {
+  const { wallet, data } = await trackedWallet();
+  const selected = { ...wallet, kind: "phrase" as const };
+  const view = data.wallets[0];
+  const page = (status: ValidatorStatus, listed: ValidatorStatus = status) => {
+    const heartwood = { ...accountDetails(view.info), validatorName: "alder", everValidator: true, canVote: status === "resigned-permanent" };
+    const info = { ...view.info, validatorName: "alder", heartwood };
+    return <WalletGovernance net={net} selected={selected} selectedWalletId={selected.id}
+      onSelectWallet={() => {}} onVote={() => {}} data={{ ...data,
+        wallets: [{ ...view, info }],
+        validators: [{ ...data.validators[0], name: "alder", address: wallet.address, status: listed }],
+      }} />;
+  };
+  const { rerender } = render(page("active"));
+  expect(screen.getByText("Validators vote from a separate wallet.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Go to voting" })).toBeNull();
+  // A directory refresh may lag behind the account read.
+  rerender(page("resigned-permanent", "active"));
+  expect(screen.getByRole("button", { name: "Go to voting" })).toBeTruthy();
+  expect(screen.queryByText("Validators vote from a separate wallet.")).toBeNull();
+  rerender(page("resigned-permanent"));
+  expect(screen.getByRole("button", { name: "Go to voting" })).toBeTruthy();
+  expect(screen.queryByText("Validators vote from a separate wallet.")).toBeNull();
 });

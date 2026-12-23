@@ -1,10 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import type { Network } from "./chainTypes";
+import { heartwoodOf } from "./heartwoodNetwork";
+import { lockCount, subscribeLocks } from "./keys";
+import { identityChecked } from "./lifecycle";
 import type { TransferEntry } from "./pqSend";
+import { addressProblem } from "./walletData";
 import type { AccountOperations } from "./walletOperations";
 import "./transfer-pages.css";
 
 type Resolve = AccountOperations["resolveName"];
-type Answer = { address: string; problem: string | null; unavailable?: boolean };
+type Answer = { address: string; problem: string | null; unavailable?: boolean; previous?: string };
 type Addresses = ReadonlyMap<string, Answer>;
 type Recipient = Answer & { name: string };
 type Move = { name: string; previous: string; current: string };
@@ -15,6 +20,19 @@ type NameReview = {
   stale: boolean;
   problem?: string;
 };
+
+const LastHolders = createContext<Map<string, string> | null>(null);
+
+/** Comparisons only. Never use a previous lookup as a destination or persist it in the profile. */
+export function RecipientSession({ network, profile, children }: { network: Network | null; profile: string; children: ReactNode }) {
+  const [generation, setGeneration] = useState(lockCount);
+  const holders = useMemo(() => new Map<string, string>(), [network, profile, generation]);
+  useEffect(() => subscribeLocks(() => {
+    holders.clear();
+    setGeneration(lockCount());
+  }), [holders]);
+  return <LastHolders.Provider value={holders}>{children}</LastHolders.Provider>;
+}
 
 function asName(text: string): string {
   // Check ASCII before folding case. Unicode mappings must never turn an unrelated input into a recipient.
@@ -47,6 +65,25 @@ async function lookup(names: string[], resolve: Resolve | undefined, active: () 
   return answers;
 }
 
+/** Check an import before touching the form. The form still looks up each name independently. */
+export function useImportLookup(resolve: Resolve | undefined, check: AccountOperations["addressCheck"]) {
+  const session = useContext(LastHolders);
+  return async (values: string[], active: () => boolean) => {
+    const labels = values.map(asName);
+    const answers = await lookup([...new Set(labels.filter(Boolean))], resolve, active);
+    if (!active()) return null;
+    return values.map((value, index) => {
+      const name = labels[index];
+      const answer = answers.get(name);
+      const address = answer?.address ?? value;
+      const problem = answer?.problem ?? check(address);
+      // Keep the earlier comparison until the form can display any change to the user.
+      if (name && !problem && session && !session.has(name)) session.set(name, address);
+      return { address, problem };
+    });
+  };
+}
+
 function movesBetween(previous: Recipient[], current: Recipient[]): Move[] {
   const moves = new Map<string, Move>();
   current.forEach(({ name, address }, index) => {
@@ -60,17 +97,20 @@ function movesBetween(previous: Recipient[], current: Recipient[]): Move[] {
 
 type NameOptions = {
   editing?: boolean;
+  ignoreBlankRows?: boolean;
   history?: Map<string, string>;
   allEntries?: readonly TransferEntry[];
 };
 
 export function useRecipientNames(entries: readonly TransferEntry[], resolve?: Resolve, check?: AccountOperations["addressCheck"], options: NameOptions = {}) {
-  const local = useRef(new Map<string, string>());
-  const { editing = true, allEntries = entries, history = local.current } = options;
+  const session = useContext(LastHolders);
+  const local = useMemo(() => new Map<string, string>(), [session]);
+  const { editing = true, allEntries = entries, history = local } = options;
   const typed = entries.map(row => row.recipient.trim());
   const labels = typed.map(asName);
   const key = [...new Set(labels.filter(Boolean))].join(",");
-  const [saved, setSaved] = useState<{ resolve?: Resolve; answers: Addresses }>({ resolve, answers: new Map() });
+  const [saved, setSaved] = useState<{ resolve?: Resolve; session: typeof session; answers: Addresses }>({ resolve, session, answers: new Map() });
+  const sameConnection = saved.resolve === resolve && saved.session === session;
   const [review, setReview] = useState<NameReview | null>(null);
 
   // A comparison can survive a mode or sender switch. It never provides an address for a payment.
@@ -83,32 +123,38 @@ export function useRecipientNames(entries: readonly TransferEntry[], resolve?: R
   useEffect(() => {
     if (!editing) return;
     const names = key ? key.split(",") : [];
-    const answers = new Map(saved.resolve === resolve ? saved.answers : []);
+    const answers = new Map(sameConnection ? saved.answers : []);
     for (const name of answers.keys()) if (!names.includes(name)) answers.delete(name);
-    if (saved.resolve !== resolve || answers.size !== saved.answers.size) {
-      setSaved({ resolve, answers });
+    if (!sameConnection || answers.size !== saved.answers.size) {
+      setSaved({ resolve, session, answers });
       return;
     }
     const missing = names.filter(name => !answers.has(name));
     if (!missing.length) return;
+    const generation = lockCount();
     let active = true;
+    const pending = () => active && generation === lockCount();
     const timer = setTimeout(async () => {
-      const found = await lookup(missing, resolve, () => active);
-      if (!active) return;
+      const found = await lookup(missing, resolve, pending);
+      if (!pending()) return;
       for (const [name, answer] of found) {
-        if (answer.address && !history.has(name)) history.set(name, answer.address);
+        if (!answer.address || check?.(answer.address)) continue;
+        const previous = session?.get(name);
+        if (previous && previous !== answer.address) answer.previous = previous;
+        if (!history.has(name)) history.set(name, previous ?? answer.address);
+        session?.set(name, answer.address);
       }
-      setSaved({ resolve, answers: new Map([...answers, ...found]) });
+      setSaved({ resolve, session, answers: new Map([...answers, ...found]) });
     }, 300);
     return () => { active = false; clearTimeout(timer); };
-  }, [key, resolve, saved, editing, history]);
+  }, [key, resolve, saved, editing, history, session, sameConnection]);
 
   function retry(name: string) {
     const answers = new Map(saved.answers);
     if (answers.get(name)?.unavailable) {
       for (const [other, answer] of answers) if (answer.unavailable) answers.delete(other);
     } else answers.delete(name);
-    setSaved({ resolve, answers });
+    setSaved({ resolve, session, answers });
   }
   function recipients(answers: Addresses): Recipient[] {
     return typed.map((text, index) => {
@@ -116,18 +162,25 @@ export function useRecipientNames(entries: readonly TransferEntry[], resolve?: R
       const answer = name ? answers.get(name) : { address: text, problem: null };
       const address = answer?.address ?? "";
       const problem = address ? check?.(address) : answer?.problem;
-      return { name, address, problem: problem ?? null };
+      return { name, address, problem: problem ?? null, previous: answer?.previous };
     });
   }
-  const rows = recipients(saved.resolve === resolve ? saved.answers : new Map());
+  const rows = recipients(sameConnection ? saved.answers : new Map());
   const payments = (to: Recipient[]) => entries.map(({ amount }, index) => ({ recipient: to[index].address, amount }));
-  const ready = rows.every(row => row.address && !row.problem);
+  // Initial distributions may contain fully empty rows. Keep their positions for the form.
+  const valid = (row: Recipient, index: number) => (!!row.address && !row.problem) ||
+    (!!options.ignoreBlankRows && !typed[index] && !entries[index].amount.trim());
+  const ready = rows.every(valid);
 
   async function fresh(active: () => boolean) {
-    const answers = await lookup(key.split(","), resolve, active);
-    if (!active()) return null;
-    setSaved({ resolve, answers });
-    return recipients(answers);
+    const generation = lockCount();
+    const pending = () => active() && generation === lockCount();
+    const answers = await lookup(key.split(","), resolve, pending);
+    if (!pending()) return null;
+    const current = recipients(answers);
+    for (const row of current) if (row.name && row.address && !row.problem) session?.set(row.name, row.address);
+    setSaved({ resolve, session, answers });
+    return current;
   }
 
   // Bind the new draft to the addresses at review. The labels are for display only.
@@ -141,7 +194,7 @@ export function useRecipientNames(entries: readonly TransferEntry[], resolve?: R
       if (latest.address && !latest.problem && row.address !== latest.address) history.set(row.name, row.address);
       return { ...row, address: history.get(row.name) ?? row.address };
     });
-    if (current.some(row => !row.address || row.problem)) return null;
+    if (!current.every(valid)) return null;
     setReview({ recipients: current, moves: movesBetween(before, current), acknowledged: false, stale: false });
     return payments(current);
   }
@@ -154,7 +207,7 @@ export function useRecipientNames(entries: readonly TransferEntry[], resolve?: R
     if (!current) return false;
     // The review now shows these changes. Retain the previous comparison for names still unavailable.
     for (const row of current) if (row.name && row.address && !row.problem) history.set(row.name, row.address);
-    if (current.every((row, index) => row.address && !row.problem && row.name === review.recipients[index]?.name
+    if (current.every((row, index) => valid(row, index) && row.name === review.recipients[index]?.name
       && row.address === review.recipients[index].address) && current.length === review.recipients.length) return true;
     const problem = current.find(row => row.problem)?.problem;
     const moves = movesBetween(review.recipients, current);
@@ -165,11 +218,7 @@ export function useRecipientNames(entries: readonly TransferEntry[], resolve?: R
   const warning = review && (review.stale || review.moves.length > 0) && <div className="recipient-change">
     <div role="alert">
       {review.problem}
-      {review.moves.map(move => <div key={move.name}>
-        <strong>{move.name} changed hands.</strong>
-        <div>Previous address <code>{move.previous}</code></div>
-        <div>New address <code>{move.current}</code></div>
-      </div>)}
+      {review.moves.map(move => <HolderChange key={move.name} {...move} />)}
       {review.stale && <div>Nothing was signed. Choose Edit details and review the recipient again.</div>}
     </div>
     {!review.stale && <label><input type="checkbox" checked={review.acknowledged}
@@ -181,6 +230,34 @@ export function useRecipientNames(entries: readonly TransferEntry[], resolve?: R
 }
 
 export type RecipientNames = ReturnType<typeof useRecipientNames>;
+
+function HolderChange({ name, previous, current }: Move) {
+  return <div>
+    <strong>The registered owner of {name} has changed.</strong>
+    <div>Previous address <code>{previous}</code></div>
+    <div>New address <code>{current}</code></div>
+  </div>;
+}
+
+/** A contact or tracked wallet keeps the address displayed at save time, even if the name later moves. */
+export function useSavedAddress(net: Network | null, text: string) {
+  const id = useId();
+  const resolve = useCallback(async (name: string) => {
+    const connected = net && heartwoodOf(net);
+    if (!net || !connected || !identityChecked(net)) throw new Error("Confirm the network before looking up names.");
+    const holder = await connected.reader.resolveName(name, connected.config.hrp);
+    if (!identityChecked(net)) throw new Error("Confirm the network before looking up names.");
+    return holder;
+  }, [net]);
+  const names = useRecipientNames([{ recipient: text, amount: "" }], resolve, address => net && addressProblem(net, address));
+  const row = names.rows[0];
+  return {
+    address: row.address,
+    blocked: names.named && !names.ready,
+    hintId: names.named ? id : undefined,
+    hint: names.named && <RecipientHint id={id} row={row} retry={names.retry} />,
+  };
+}
 
 export function RecipientAddress({ name, address }: { name?: string; address: string }) {
   return name ? <span className="recipient-resolution" dir="ltr"><strong>{name}</strong> → <code>{address}</code></span>
@@ -195,5 +272,8 @@ export function RecipientHint({ row, id, number, retry }: {
     {row.name && <> <button type="button" className="text-link" onClick={() => retry(row.name)}>Try again</button></>}
   </p>;
   if (!row.name) return null;
+  if (row.previous) return <div className="recipient-change" role="alert" id={id}>
+    <HolderChange name={row.name} previous={row.previous} current={row.address} />
+  </div>;
   return <small role="status" id={id}>{row.address ? <RecipientAddress name={row.name} address={row.address} /> : "Checking registered name…"}</small>;
 }

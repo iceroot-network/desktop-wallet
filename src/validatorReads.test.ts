@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import recorded from "./test/validator-answers.json";
 import {
-  BACKOFF_MS, ReadQueue, isBusy, isNotFound, readFinalizedHeight, readMissedSlots, readReliability, readRewardPage, readRewardTiers, readRounds, readSeat, readSharing, readTerms,
+  BACKOFF_MS, ReadQueue, isBusy, isNotFound, readFinalizedHeight, readMissedSlots, readReliability, readRewardPage, readRewardTiers, readRounds, readSeat, readSharing, readTerms, replacedBy,
   readValidatorRecord, readVoters, validatorReads,
 } from "./validatorReads";
 
@@ -20,6 +20,16 @@ test("a seated validator's record is read: status, registration, ranking and sof
   expect(typeof record.ranking?.voteWeight).toBe("bigint");
   expect(record.softwareVersion).toBe("0.1.0");
   expect(record.stamp.height).toBeGreaterThan(0);
+});
+
+test("the software version shown is the attestation's release when it has one, and its software version otherwise", () => {
+  const record = (attestation: Json | null) => { const answer = clone(recorded.seated.record) as Json; (answer["validator"] as Json)["attestation"] = attestation; return readValidatorRecord(answer); };
+  expect(record({ software_version: "0.2.0", release: "v0.2.0-testnet.1" }).softwareVersion).toBe("v0.2.0-testnet.1");
+  expect(record({ software_version: "0.2.0" }).softwareVersion).toBe("0.2.0");
+  expect(record({ software_version: "0.2.0", release: "" }).softwareVersion).toBe("0.2.0");
+  expect(record({ release: "v0.2.0-testnet.1" }).softwareVersion).toBe("v0.2.0-testnet.1");
+  expect(record({}).softwareVersion).toBeNull();
+  expect(record(null).softwareVersion).toBeNull();
 });
 
 test("a validator with no standing has a ranking without a rank, and a resigned one reads as resigned", () => {
@@ -57,9 +67,21 @@ test("a page of blocks gives amounts as bigint and refuses a block of another pr
   expect(first.fees).toBe(0n);
   expect(page.total).toBeGreaterThanOrEqual(page.blocks.length);
   expect(rejects(() => readRewardPage(clone(recorded.seated.blocks) as Json, addresses.standby))?.code).toBe("bad-answer");
+  const continued = { ...clone(recorded.seated.blocks), next_offset: page.blocks.length, total_count: page.blocks.length + 1 };
+  expect(readRewardPage(continued, addresses.seated).nextOffset).toBe(page.blocks.length);
   const broken = clone(recorded.seated.blocks) as Json;
   ((broken["blocks"] as Json[])[0]!)["forger_payout"] = 12;
   expect(rejects(() => readRewardPage(broken, addresses.seated))?.code).toBe("bad-answer");
+});
+
+test("a block reward must fit in u128", () => {
+  const page = clone(recorded.seated.blocks) as Json;
+  const block = (page["blocks"] as Json[])[0]!;
+  const max = (1n << 128n) - 1n;
+  block["reward"] = String(max);
+  expect(readRewardPage(page, addresses.seated).blocks[0]!.reward).toBe(max);
+  block["reward"] = String(max + 1n);
+  expect(rejects(() => readRewardPage(page, addresses.seated))?.code).toBe("bad-answer");
 });
 
 test("production windows keep the reason when there is no figure, and refuse a ratio above one", () => {
@@ -87,6 +109,68 @@ test("missed slots, rounds and voters are read by shape", () => {
   expect(readVoters(notCounted).voters[0]!.counts).toBe(false);
   ((notCounted["voters"] as Json[])[0]!)["counts"] = "no";
   expect(rejects(() => readVoters(notCounted))?.code).toBe("bad-answer");
+});
+
+const sharingDay = 86_400_000;
+const firstStart = Date.UTC(2026, 11, 4, 18);
+function sampleDeclaration(height: number, startDay: number, days: number, payout: string) {
+  return {
+    block_identifier: { index: height, hash: "1".repeat(64) },
+    share_basis_points: 1500, interval_days: days, payout_address: payout,
+    effective_from_ms: firstStart + startDay * sharingDay,
+  };
+}
+type SampleTerm = ReturnType<typeof sampleDeclaration>;
+function sampleTerms(terms: SampleTerm[], current: SampleTerm | null, elapsed: number, extra: Json = {}) {
+  return readTerms({
+    block_identifier: { index: 900 }, timestamp: firstStart + elapsed,
+    terms, in_force: current, total_count: terms.length, ...extra,
+  }).running;
+}
+
+test("sharing moves to daily terms at the exact end of the running week", () => {
+  const week = sampleDeclaration(10, 0, 7, "Weekly sample");
+  const daily = sampleDeclaration(20, 3, 1, "Daily sample");
+  const history = [week, daily];
+  expect(sampleTerms(history, null, -1)).toBeNull();
+  expect(sampleTerms(history, week, 0)).toMatchObject({ startMs: firstStart, terms: { declaredAt: 10 } });
+  for (const elapsed of [3 * sharingDay, 7 * sharingDay - 1]) {
+    expect(sampleTerms(history, daily, elapsed)).toMatchObject({
+      startMs: firstStart, endMs: firstStart + 7 * sharingDay, terms: { declaredAt: 10, payoutAddress: "Weekly sample" },
+    });
+  }
+  expect(sampleTerms(history, daily, 7 * sharingDay)).toMatchObject({
+    startMs: firstStart + 7 * sharingDay, endMs: firstStart + 8 * sharingDay, terms: { declaredAt: 20 },
+  });
+  expect(sampleTerms(history, daily, 301 * sharingDay + 1)).toMatchObject({ startMs: firstStart + 301 * sharingDay });
+});
+
+test("sharing uses the last applicable change when several take effect inside one week", () => {
+  const week = sampleDeclaration(10, 0, 7, "First");
+  const early = sampleDeclaration(20, 2, 1, "Second");
+  const later = sampleDeclaration(30, 4, 1, "Third");
+  const nextWeek = sampleDeclaration(40, 14, 7, "Fourth");
+  const history = [week, early, later, nextWeek];
+  expect(sampleTerms(history, later, 6 * sharingDay)).toMatchObject({ terms: { declaredAt: 10 } });
+  expect(sampleTerms(history, later, 7 * sharingDay)).toMatchObject({ terms: { declaredAt: 30 } });
+  expect(sampleTerms(history, nextWeek, 18 * sharingDay)).toMatchObject({
+    startMs: firstStart + 14 * sharingDay, endMs: firstStart + 21 * sharingDay, terms: { declaredAt: 40 },
+  });
+});
+
+test("sharing ignores superseded terms and refuses to guess from partial or inconsistent history", () => {
+  const replaced = sampleDeclaration(10, 7, 7, "Replaced");
+  const daily = sampleDeclaration(20, 5, 1, "Daily sample");
+  const history = [replaced, daily];
+  const now = 8 * sharingDay;
+  expect(sampleTerms(history, daily, now)).toMatchObject({ terms: { declaredAt: 20 } });
+  expect(sampleTerms(history, daily, now, { total_count: 3 })).toBe("unknown");
+  expect(sampleTerms(history, daily, now, { next_offset: 2 })).toBe("unknown");
+  expect(sampleTerms(history, { ...daily, payout_address: "Different" }, now)).toBe("unknown");
+  expect(sampleTerms(history, null, now)).toBe("unknown");
+  expect(sampleTerms([daily, replaced], daily, now)).toBe("unknown");
+  expect(sampleTerms([{ ...daily, interval_days: 0 }], daily, now)).toBe("unknown");
+  expect(sampleTerms([], null, now)).toBeNull();
 });
 
 test("sharing terms: a declared term that is not in force yet, and one that is", () => {
@@ -117,12 +201,30 @@ const SYNTHETIC_SHARING = {
 };
 test("sharing intervals: a closed one with a shortfall and a settling one, and the summary", () => {
   const { intervals, summary } = readSharing(clone(SYNTHETIC_SHARING));
-  expect(intervals[0]).toMatchObject({ state: "closed", showsShortfall: true, shortfall: 724_600_000_000_000_000n, ratioPpm: 318_984 });
+  expect(intervals[0]).toMatchObject({ state: "closed", showsShortfall: true, shortfall: 724_600_000_000_000_000n, ratioPpm: 318_984, intervalDays: 1, payoutAddress: SYNTHETIC_SHARING.intervals[0]!.terms.payout_address });
   expect(intervals[1]).toMatchObject({ state: "settling", showsShortfall: false });
   expect(summary).toEqual({ closed: 1, withShortfall: 1, ratioPpm: 318_984 });
   const empty = readSharing(clone(recorded.standby.sharing) as Json);
   expect(empty.intervals).toEqual([]);
   expect(rejects(() => readSharing({ ...clone(SYNTHETIC_SHARING), intervals: [{ ...SYNTHETIC_SHARING.intervals[0], state: "open" }] }))?.code).toBe("bad-answer");
+});
+
+test("sharing intervals keep the length and payout address of their own terms", () => {
+  const weekly = { ...SYNTHETIC_SHARING.intervals[0]!, terms: { share_basis_points: 2000, interval_days: 7, payout_address: "tice1qqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sfws6vj" } };
+  const [interval] = readSharing({ ...clone(SYNTHETIC_SHARING), intervals: [weekly] }).intervals;
+  expect(interval).toMatchObject({ intervalDays: 7, payoutAddress: weekly.terms.payout_address });
+  expect(rejects(() => readSharing({ ...clone(SYNTHETIC_SHARING), intervals: [{ ...weekly, terms: { share_basis_points: 2000 } }] }))?.code).toBe("bad-answer");
+});
+
+test("a declaration that takes effect no later than an earlier one never takes force, and is named by the one that replaces it", () => {
+  const term = (declaredAt: number, effectiveFromMs: number) => ({ shareBasisPoints: 100, intervalDays: 1, payoutAddress: "x", declaredAt, effectiveFromMs });
+  // The frostbyte case: 28,447 weekly takes effect on 18 Dec, the later 33,850 daily already on 16 Dec.
+  expect(replacedBy([term(28_447, Date.UTC(2026, 11, 18, 18)), term(33_850, Date.UTC(2026, 11, 16, 18))])).toEqual([33_850, null]);
+  // In order, and a later one that takes effect at the same time also replaces it.
+  expect(replacedBy([term(1, 1000), term(2, 2000), term(3, 3000)])).toEqual([null, null, null]);
+  expect(replacedBy([term(1, 2000), term(2, 2000)])).toEqual([2, null]);
+  expect(replacedBy([term(1, 5000), term(2, 3000), term(3, 4000)])).toEqual([2, null, null]);
+  expect(replacedBy([])).toEqual([]);
 });
 
 test("the network's reward tiers and finalized height are read; all-zero tiers mean no reward yet", () => {
@@ -217,6 +319,26 @@ function readerOver(table: Record<string, unknown>) {
   return { reader: new HeartwoodReader({ relay: "http://relay/api" as never, indexer: "http://indexer/api" as never }, post as never), calls };
 }
 
+test("queued reward totals stop before any cancelled read or retry", async () => {
+  const { reader, calls } = readerOver({});
+  let stopped = false;
+  const queue = new ReadQueue(async () => { stopped = true; });
+  const reads = validatorReads(reader, queue);
+  const cancelled = () => stopped;
+  const pending = [
+    reads.rewardBlocks(addresses.seated, { offset: 0, limit: 1 }, cancelled),
+    reads.finalizedHeight(cancelled),
+    reads.blockTime(1, cancelled),
+  ];
+  stopped = true;
+  for (const read of pending) await expect(read).rejects.toMatchObject({ details: { cancelled: true } });
+  expect(calls).toHaveLength(0);
+
+  stopped = false;
+  await expect(queue.run(async () => { throw { code: "rate-limited" }; }, cancelled)).rejects.toMatchObject({ details: { cancelled: true } });
+  expect(queue.busy).toBe(false);
+});
+
 test("every read names its validator by address, goes to the right node and is queued", async () => {
   const { reader, calls } = readerOver({
     "/validator": recorded.seated.record, "/search/blocks": recorded.seated.blocks, "/validator/reliability": recorded.seated.reliability, "/validator/rounds": recorded.seated.rounds,
@@ -232,7 +354,7 @@ test("every read names its validator by address, goes to the right node and is q
   await reads.rounds(address, 50, 50);
   await reads.voters(address, 0, 25);
   await reads.terms(address);
-  await reads.sharing(address);
+  await reads.sharing(address, 20, 10);
   await reads.missedSlots(address, 25, 25);
   await reads.seat(address);
   expect(await reads.finalizedHeight()).toBeGreaterThan(0);
@@ -243,7 +365,7 @@ test("every read names its validator by address, goes to the right node and is q
   expect(byRoute("/validator").body["validator_identifier"]).toEqual({ address });
   expect(byRoute("/search/blocks")).toMatchObject({ base: "http://indexer/api", body: { offset: 100, limit: 100, min_time_ms: 5, max_time_ms: 9, validator_identifier: { address } } });
   expect(byRoute("/validator/reliability").body["windows"]).toEqual([30, 90, 365]);
-  expect(byRoute("/validator/sharing").body).toMatchObject({ window_days: 30, limit: 10 });
+  expect(byRoute("/validator/sharing").body).toMatchObject({ window_days: 30, offset: 20, limit: 10 });
   expect(byRoute("/validator/voters").base).toBe("http://relay/api");
   expect(byRoute("/block").body["block_identifier"]).toEqual({ index: 1 });
   expect(queue.maxRunning).toBe(1);

@@ -4,7 +4,10 @@ import { WalletIcon } from "./WalletIcon";
 import "./names.css";
 import { walletCopy as copy } from "./shared/wallet-ops/copy";
 import { nameExpiryProblem, useNameForm, type NameAction } from "./shared/wallet-ops/forms";
-import { nameProblem } from "./shared/wallet-ops/pqOperations";
+import { exactAmount, nameProblem } from "./shared/wallet-ops/pqOperations";
+import type { AssetRelease } from "./chainReads";
+import { useRelease } from "./requestKit";
+import type { AccountOperations } from "./walletOperations";
 import { useOperationRead } from "./useOperationRead";
 import { WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
 
@@ -14,18 +17,40 @@ const actions = {
   "name-authorization": copy.authorize,
 } satisfies Record<NameAction, string>;
 
-// Initial IceRoot schedule, for guidance only. The draft supplies the complete fee at review.
-const nameCost = (ticker: string) => `125 ${ticker} plus the network fee`;
+const ROOT_DECIMALS = 18;
+
+type FeeRead = { readonly release: AssetRelease | null; readonly error: string };
+
+/** The sentence that states what registering or claiming a name costs, from the network's own fee schedule, or why none can be given. The draft supplies the complete fee at review. */
+function nameCost(kind: "register" | "claim", ticker: string, { release, error }: FeeRead): string {
+  if (!release) return error ? copy.nameFeeUnknown : copy.reading;
+  const surcharge = kind === "register" ? release.nameRegisterSurcharge : release.nameClaimSurcharge;
+  if (surcharge === null) return copy.nameFeeUnknown;
+  if (surcharge === 0n) return copy.nameFeeNone;
+  const amount = exactAmount(surcharge, ROOT_DECIMALS);
+  return kind === "register" ? copy.nameFee(amount, ticker) : `Claiming a name costs ${amount} ${ticker} plus the network fee.`;
+}
+
+/** What the new holder of a transferred name pays when they claim it. */
+function authorizationCost(ticker: string, { release, error }: FeeRead): string {
+  if (!release) return error ? copy.nameFeeUnknown : copy.reading;
+  const surcharge = release.nameClaimSurcharge;
+  if (surcharge === null) return copy.nameFeeUnknown;
+  if (surcharge === 0n) return "The new holder pays only the network fee when they claim.";
+  return `The new holder pays ${exactAmount(surcharge, ROOT_DECIMALS)} ${ticker} plus the network fee when they claim.`;
+}
+
 const permanent = "One name per account. No expiry or renewal. You can’t rename or release it.";
 const validatorRule = "A name that has ever belonged to a validator cannot be transferred.";
 
-type NamesPageProps = Omit<OperationScreenProps, "onExit"> & { canSign: boolean; walletIcon?: string; height?: bigint; signingPrompt?: ReactNode };
+type NamesPageProps = Omit<OperationScreenProps, "onExit" | "operations"> & { operations: OperationScreenProps["operations"] & Pick<AccountOperations, "read">; canSign: boolean; walletIcon?: string; height?: bigint; signingPrompt?: ReactNode };
 
 export function NamesPage(props: NamesPageProps) {
   const { value, error, retry } = useOperationRead(props.operations.identity, copy.namesError, props.height);
+  const fees = useRelease(props.operations);
   const [action, setAction] = useState<NameAction | null>(null);
   const open = action && { kind: action, held: value?.name ?? "" };
-  if (open) return <NameFlow {...props} {...open} onExit={() => { setAction(null); retry(); }} />;
+  if (open) return <NameFlow {...props} {...open} fees={fees} onExit={() => { setAction(null); retry(); }} />;
 
   if (error || !value) return <section className="panel name-status">
     {error ? <><p role="alert">{error}</p><button className="button button-secondary" onClick={retry}><RefreshCw size={16} /> Try again</button></>
@@ -34,7 +59,7 @@ export function NamesPage(props: NamesPageProps) {
 
   const { name, validator, nonce } = value;
   const canClaim = !name && nonce === 0n;
-  const cost = nameCost(props.operations.ticker);
+  const { ticker } = props.operations;
   const title = name ? (props.canSign ? "Your name on the blockchain" : "This wallet’s public name")
     : props.canSign ? "Ready to name your wallet?" : "No public name yet";
   const registration = props.canSign
@@ -49,7 +74,7 @@ export function NamesPage(props: NamesPageProps) {
         <h2>{title}</h2>
         <p>{name ? transfer : registration}</p>
         <div className="name-facts">
-          {!name && <p><Coins size={16} aria-hidden="true" /><strong>{cost}</strong></p>}
+          {!name && <p><Coins size={16} aria-hidden="true" /><strong>{nameCost("register", ticker, fees)}</strong></p>}
           <p><Forever size={16} aria-hidden="true" />{permanent}</p>
         </div>
         {props.canSign && !name && <button className="button button-primary" onClick={() => setAction("name-register")}>{copy.register}<ArrowRight size={17} aria-hidden="true" /></button>}
@@ -63,7 +88,7 @@ export function NamesPage(props: NamesPageProps) {
       <div>
         <h3>Claiming a name from someone else?</h3>
         <p>{canClaim ? "Use the current holder’s signed permission as this wallet’s first transaction." : <>{copy.cannotClaim} You can still register a new one here.</>}</p>
-        <p>Claiming costs {cost}.</p>
+        <p>{nameCost("claim", ticker, fees)}</p>
       </div>
       {canClaim && <button className="button button-secondary" onClick={() => setAction("name-claim")}>{copy.claim}</button>}
     </div>}
@@ -82,14 +107,19 @@ function NameCard({ wallet, label, text }: {
   </div>;
 }
 
-function NameFlow(props: OperationScreenProps & { kind: NameAction; held: string; height?: bigint; walletIcon?: string }) {
+function NameFlow({ fees, ...props }: OperationScreenProps & { kind: NameAction; held: string; height?: bigint; walletIcon?: string; fees: FeeRead }) {
   const { kind, held, height } = props;
+  const { ticker } = props.operations;
   const name = useNameForm(kind, held);
   const existingExpiry = name.form.kind === "name-authorization" ? name.form.expiry : 0;
   const expiryProblem = name.expiry !== "" && nameExpiryProblem(existingExpiry, height);
   const badName = kind === "name-register" && nameProblem(name.name.trim()) !== null;
 
   return <WalletOperationFlow {...props} title={actions[kind]} form={name.form} ready={name.ready && !badName && !expiryProblem}>
+    {kind !== "name-authorization" && <div className="name-terms">
+      <strong>{nameCost(kind === "name-register" ? "register" : "claim", ticker, fees)}</strong>
+      <span>{permanent}</span>
+    </div>}
     {kind === "name-register" && <div className="name-editor">
       <div className="name-fields">
         <label className="field"><span>{copy.name}</span>
@@ -107,14 +137,10 @@ function NameFlow(props: OperationScreenProps & { kind: NameAction; held: string
       <p className="flow-note">{copy.claimHelp} {validatorRule}</p>
       <label className="field"><span>{copy.pastedPermission}</span><textarea value={name.authorization} onChange={event => name.setAuthorization(event.target.value)} rows={6} spellCheck={false} /></label>
     </>}
-    {kind !== "name-authorization" && <div className="name-terms">
-      <strong>{kind === "name-register" ? "Registration" : "Claim"} costs {nameCost(props.operations.ticker)}.</strong>
-      <span>{permanent}</span>
-    </div>}
     {kind === "name-authorization" && <>
       <p className="flow-note">{copy.authorizeHelp}</p>
       <div className="name-terms">
-        <strong>The new holder pays {nameCost(props.operations.ticker)} when they claim.</strong>
+        <strong>{authorizationCost(ticker, fees)}</strong>
         <span>They must claim as their first transaction. This permission is tied to your account’s current nonce.</span>
       </div>
       <dl className="flow-facts"><div><dt>{copy.name}</dt><dd>{held}</dd></div>{height !== undefined && <div><dt>Current block</dt><dd>{height.toLocaleString("en")}</dd></div>}</dl>

@@ -6,9 +6,12 @@
 import { useEffect, useId, useState } from "react";
 import { X } from "lucide-react";
 import { errorText } from "./network";
-import { assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, METADATA_UNCHANGED, metadataUnchangedProblem, type AssetRef, type AuthorityAction } from "./assetOps";
+import { assetCreateRequest, assetDecimals, assetExitRequest, assetMetadataRequest, assetNameProblem, assetSymbolProblem, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, METADATA_UNCHANGED, metadataUnchangedProblem, recipientAmount, type AssetRef, type AuthorityAction } from "./assetOps";
 import { readAssetInfo, readAuthorityAssetsFrom, readCreatedAssetsFrom, type AssetInfo, type AssetListPage, type AuthorityRoleFilter } from "./chainReads";
-import { Facts, Field, Loading, Memo, RequestFlow, Section, useChain, type DataProps, type HeldAsset } from "./requestKit";
+import { Facts, Field, Loading, Memo, RecipientField, RequestFlow, Section, useChain, type DataProps, type HeldAsset } from "./requestKit";
+import { useRecipientNames } from "./recipientNames";
+import { RecipientImport } from "./RecipientImport";
+import { filled } from "./recipientList";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
 
@@ -48,11 +51,18 @@ export function ExitAsset({ asset, ...props }: DataProps & { asset: HeldAsset })
 export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageAsset?: (id: string) => void }) {
   const [form, setForm] = useState({ name: "", symbol: "", decimals: "6", supply: "", metadataUri: "", metadataHash: "" });
   const [rows, setRows] = useState<{ recipient: string; amount: string }[]>([]);
+  const names = useRecipientNames(rows, props.operations.resolveName, props.operations.addressCheck, { ignoreBlankRows: true });
   const [memo, setMemo] = useState("");
   const set = (change: Partial<typeof form>) => setForm(before => ({ ...before, ...change }));
+  const nameProblem = assetNameProblem(form.name);
+  const symbolProblem = assetSymbolProblem(form.symbol);
   const metaProblem = metadataProblem(form.metadataUri, form.metadataHash);
-  return <RequestFlow {...props} title="Create an asset" form={{ form, rows, memo }} ready={form.name.trim() !== "" && form.symbol.trim() !== "" && form.supply.trim() !== "" && !metaProblem}
-    make={() => assetCreateRequest(props.operations.platform, { ...form, distribution: rows }, memo, props.operations.addressCheck)}
+  const decimals = assetDecimals(form.decimals);
+  const amountProblems = rows.map((row, index) => row.amount.trim() && Number.isInteger(decimals)
+    ? recipientAmount(row.amount, decimals, index).problem : null);
+  const validRows = !names.rows.some(row => row.problem) && !amountProblems.some(Boolean);
+  return <RequestFlow {...props} title="Create an asset" form={{ form, rows, memo }} ready={!nameProblem && !symbolProblem && form.supply.trim() !== "" && !metaProblem && validRows}
+    recipients={names} make={distribution => assetCreateRequest(props.operations.platform, { ...form, distribution }, memo, props.operations.addressCheck)}
     sentAction={onManageAsset ? sent => {
       const createdId = sent.after?.find(row => row.label === "New asset id")?.value;
       return createdId && ASSET_ID.test(createdId)
@@ -60,16 +70,19 @@ export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageA
         : null;
     } : undefined}>
     <p className="flow-note">A native asset has a fixed supply. You hold its authority and can change its document or hand the authority on. The supply cannot increase.</p>
-    <Field label="Asset name" value={form.name} onChange={name => set({ name })} maxLength={32} />
-    <Field label="Symbol" value={form.symbol} onChange={symbol => set({ symbol })} maxLength={12} />
+    <Field label="Asset name" value={form.name} onChange={name => set({ name })} problem={form.name ? nameProblem : null} />
+    <Field label="Symbol" value={form.symbol} onChange={symbol => set({ symbol })} problem={form.symbol ? symbolProblem : null} />
     <Field label="Decimals" value={form.decimals} onChange={decimals => set({ decimals })} maxLength={2} inputMode="numeric" />
     <Field label="Whole supply" value={form.supply} onChange={supply => set({ supply })} maxLength={60} inputMode="decimal" placeholder="0" />
     <h3>Initial distribution (optional)</h3>
     <p className="flow-note">Up to {DISTRIBUTION_MAX} initial recipients ({rows.length} of {DISTRIBUTION_MAX}).</p>
+    <RecipientImport rows={rows} limit={DISTRIBUTION_MAX} decimals={decimals}
+      resolve={props.operations.resolveName} check={props.operations.addressCheck}
+      onAdd={incoming => setRows(before => [...before.filter(filled), ...incoming])} />
     {rows.map((row, index) => <fieldset className="operation-recipient" key={index}>
       <legend>Recipient {index + 1}</legend>
-      <Field label={`Recipient ${index + 1} address`} value={row.recipient} onChange={recipient => setRows(before => before.map((item, at) => at === index ? { ...item, recipient } : item))} mono />
-      <Field label={`Amount for recipient ${index + 1}`} value={row.amount} onChange={amount => setRows(before => before.map((item, at) => at === index ? { ...item, amount } : item))} maxLength={60} inputMode="decimal" />
+      <RecipientField label={`Recipient ${index + 1} address`} names={names} index={index} value={row.recipient} onChange={recipient => setRows(before => before.map((item, at) => at === index ? { ...item, recipient } : item))} />
+      <Field label={`Amount for recipient ${index + 1}`} value={row.amount} problem={amountProblems[index]} onChange={amount => setRows(before => before.map((item, at) => at === index ? { ...item, amount } : item))} maxLength={60} inputMode="decimal" />
       <button type="button" className="button button-secondary" onClick={() => setRows(before => before.filter((_, at) => at !== index))}><X size={16} /> Remove recipient {index + 1}</button>
     </fieldset>)}
     {rows.length < DISTRIBUTION_MAX
@@ -238,12 +251,13 @@ const AUTHORITY_TITLES: Record<AuthorityAction, string> = {
 function AuthorityFlow({ info, action, ...props }: DataProps & { info: AssetInfo; action: AuthorityAction }) {
   const [holder, setHolder] = useState("");
   const [memo, setMemo] = useState("");
+  const names = useRecipientNames(action === "propose" ? [{ recipient: holder, amount: "" }] : [], props.operations.resolveName, props.operations.addressCheck);
   return <RequestFlow {...props} title={`${AUTHORITY_TITLES[action]}: ${safe(info.symbol)}`} form={{ action, holder, memo }} ready={action !== "propose" || holder.trim() !== ""}
-    make={() => authorityRequest(props.operations.platform, action, ref(info), holder, memo, props.operations.addressCheck)}>
+    recipients={names} make={entries => authorityRequest(props.operations.platform, action, ref(info), entries[0]?.recipient ?? "", memo, props.operations.addressCheck)}>
     <Facts label="The asset" rows={[{ label: "Asset id", value: info.id, mono: true }]} />
     {action === "propose" && <>
       <p className="flow-note">The other account takes the authority only by accepting it. Until then you keep it.</p>
-      <Field label="New holder address" value={holder} onChange={setHolder} mono />
+      <RecipientField label="New holder address" value={holder} onChange={setHolder} names={names} />
     </>}
     {action === "renounce" && <p className="flow-note">This cannot be undone. Nobody will ever be able to change the document of this asset again.</p>}
     {action === "accept" && <p className="flow-note">You become the holder of the asset authority.</p>}

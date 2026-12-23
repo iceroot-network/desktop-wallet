@@ -48,10 +48,10 @@ export function guarded(request: GuardedRequest, read: Read, address: string): D
       let found: { readonly root: bigint; readonly held: ReadonlyMap<string, bigint> } | null = null;
       try {
         found = await read(async reader => {
+          if (request.precheck) await request.precheck(reader, address);
           const root = (await reader.account(address)).balance;
           const held = new Map<string, bigint>();
           if (spends.some(spend => spend.asset.id !== ROOT_ID)) for (const item of await reader.assetBalances(address)) held.set(item.id, item.balance);
-          if (request.precheck) await request.precheck(reader, address);
           return { root, held };
         });
       } catch (reason) {

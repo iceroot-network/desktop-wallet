@@ -12,6 +12,12 @@ test("the picker's lead names what can be chosen and what is still to launch, fr
   expect(pickerLead(networkChoices(endpoints(true)))).toBe("Choose Testnet or Devnet, or enter a custom node address. Mainnet will be selectable when it launches.");
 });
 
+test("the setup guidance only mentions custom entry when it is offered", () => {
+  const standard = networkChoices(endpoints(true)).filter(choice => choice.id !== "custom");
+  expect(pickerLead(standard)).toBe("Testnet is selected by default and recommended for most users. Devnet is for developers. Select “Check connection” to continue. Mainnet will be selectable when it launches.");
+  expect(pickerLead(standard.filter(choice => choice.id === "devnet"))).toBe("Choose Devnet.");
+});
+
 test("the note on networks not live yet follows the choices", () => {
   expect(notLiveNote(networkChoices(endpoints(false)))).toBe("Mainnet and Testnet are not live yet.");
   expect(notLiveNote(networkChoices(endpoints(true)))).toBe("Mainnet is not live yet.");

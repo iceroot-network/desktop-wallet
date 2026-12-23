@@ -237,21 +237,76 @@ test("checks addresses against the network and computes production from assigned
 
 test("shows chain text without characters that reorder or split it", () => {
   // A memo that would show "evil" backwards after a right-to-left override.
-  expect(safeText("pay \u202Elive\u202C now")).toBe("pay \\u202Elive\\u202C now");
-  expect(safeText("line\nbreak\u2028and\ttab")).toBe("line\\u000Abreak\\u2028and\\u0009tab");
+  expect(safeText("pay \u202Elive\u202C now")).toBe("pay \\u{202E}live\\u{202C} now");
+  expect(safeText("line\nbreak\u2028and\ttab")).toBe("line\\u{000A}break\\u{2028}and\\u{0009}tab");
   expect(safeText("back\\slash")).toBe("back\\\\slash");
   expect(safeText("genesis_12 · 雪")).toBe("genesis_12 · 雪");
   // Invisible format characters, spaces other than the ASCII space, and runs of ASCII spaces.
-  expect(safeText("zero\u200Bwidth\u00ADsoft")).toBe("zero\\u200Bwidth\\u00ADsoft");
-  expect(safeText("no\u00A0break\u2003em")).toBe("no\\u00A0break\\u2003em");
-  expect(safeText("one space, then  two")).toBe("one space, then\\u0020\\u0020two");
+  expect(safeText("zero\u200Bwidth\u00ADsoft")).toBe("zero\\u{200B}width\\u{00AD}soft");
+  expect(safeText("no\u00A0break\u2003em")).toBe("no\\u{00A0}break\\u{2003}em");
+  expect(safeText("one space, then  two")).toBe("one space, then\\u{0020}\\u{0020}two");
+});
+
+// The refused code points of the asset specification (heartwood-core docs/spec/assets.md, section 3): 22 ranges, 4,245 code points.
+const HIDDEN_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x0000, 0x001F], [0x007F, 0x009F], [0x00AD, 0x00AD], [0x034F, 0x034F], [0x061C, 0x061C], [0x115F, 0x1160], [0x17B4, 0x17B5],
+  [0x180B, 0x180F], [0x200B, 0x200F], [0x2028, 0x2029], [0x202A, 0x202E], [0x2060, 0x206F], [0x2800, 0x2800], [0x3164, 0x3164],
+  [0xFE00, 0xFE0F], [0xFEFF, 0xFEFF], [0xFFA0, 0xFFA0], [0xFFF0, 0xFFF8], [0xFFF9, 0xFFFB], [0x1BCA0, 0x1BCA3], [0x1D173, 0x1D17A],
+  [0xE0000, 0xE0FFF],
+];
+
+test("a memo of 42 followed by any hidden code point is never shown as 42 followed by that code point", () => {
+  let checked = 0;
+  for (const [low, high] of HIDDEN_RANGES) {
+    for (let code = low; code <= high; code += 1) {
+      const memo = `42${String.fromCodePoint(code)}`;
+      expect(safeText(memo)).not.toBe(memo);
+      expect(safeText(memo)).not.toBe("42");
+      expect(safeText(memo).startsWith("42\\u{")).toBe(true);
+      checked += 1;
+    }
+  }
+  expect(checked).toBe(4245);
+  // Ordinary text is untouched.
+  expect(safeText("Hello, world 123 ñ é 日本語 é")).toBe("Hello, world 123 ñ é 日本語 é");
+  expect(safeText("42\u3164")).toBe("42\\u{3164}");
+  expect(safeText("42\u2800")).toBe("42\\u{2800}");
+  expect(safeText("42\uFE0F")).toBe("42\\u{FE0F}");
+});
+
+test("every escape ends with a brace, so two different memos never read the same", () => {
+  // A code point above U+FFFF and a private-use code point followed by a digit used to read alike (`\\uE0100`).
+  const astral = safeText(`42${String.fromCodePoint(0xE0100)}`);
+  const short = safeText(`42${String.fromCodePoint(0xE010)}0`);
+  expect(astral).toBe("42\\u{E0100}");
+  expect(short).toBe("42\\u{E010}0");
+  expect(astral).not.toBe(short);
+  expect(safeText(`a${String.fromCodePoint(0x1F600)}`)).toBe(`a${String.fromCodePoint(0x1F600)}`);
+  // Every code point is either left as it is, a doubled backslash or one escape of four to six hexadecimal digits in braces.
+  // They are read in chunks, one per call, each code point followed by a bar (which no escape contains and which is left as it is).
+  let escaped = 0;
+  for (let start = 0; start <= 0x10FFFF; start += 0x4000) {
+    const codes: number[] = [];
+    for (let code = start; code < Math.min(start + 0x4000, 0x110000); code += 1) if (code !== 0x7C) codes.push(code);
+    const shown = safeText(codes.map(code => `${String.fromCodePoint(code)}|`).join("")).split("|");
+    shown.pop();
+    expect(shown.length).toBe(codes.length);
+    codes.forEach((code, index) => {
+      const char = String.fromCodePoint(code);
+      if (shown[index] === char) return;
+      const ok = shown[index] === "\\\\" || (/^\\u\{[0-9A-F]{4,6}\}$/.test(shown[index]!) && Number.parseInt(shown[index]!.slice(3, -1), 16) === code);
+      if (!ok) throw new Error(`U+${code.toString(16)} is shown as ${shown[index]}`);
+      escaped += 1;
+    });
+  }
+  expect(escaped).toBeGreaterThan(100_000);
 });
 
 test("escapes a memo as the review lines of what is signed escape it", () => {
   // The same memo is shown in a draft's review lines and in the history. The SDK's lines escape it as
   // `safeText` does: the escaped form below is the one the SDK wrote for this memo, recorded once.
   const memo = "rent \u202Efor\u202C  May\u00A0\u200Bnow\\ \t end";
-  expect(safeText(memo)).toBe("rent \\u202Efor\\u202C\\u0020\\u0020May\\u00A0\\u200Bnow\\\\ \\u0009 end");
+  expect(safeText(memo)).toBe("rent \\u{202E}for\\u{202C}\\u{0020}\\u{0020}May\\u{00A0}\\u{200B}now\\\\ \\u{0009} end");
 });
 
 test("words each validator status as the pages show it", () => {

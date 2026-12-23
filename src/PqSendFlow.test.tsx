@@ -275,7 +275,8 @@ test("Max uses the current signer, memo, fresh balance and an unsigned fixed-siz
   const facts = within(await findReview());
   expect(props.operations.balance).toHaveBeenCalledTimes(2);
   expect(signer).toHaveBeenCalledTimes(2);
-  expect(facts.getByText("249.872625000000000001 ROOT")).toBeTruthy();
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("249.872625000000000001 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("249.872625000000000001 ROOT");
   expect(facts.getByText(/249\.832250000000000001 ROOT · 249832250000000000001 base units/)).toBeTruthy();
   expect(named("id_draft_sign")).toHaveLength(0);
   const reviewed = [...drafts.keys()][0];
@@ -482,11 +483,77 @@ test("the review shows the id, the operation, the sender, every recipient and am
   expect(facts.getByText(/network's fee floor \(0\.040375 ROOT\)/)).toBeTruthy();
   expect(facts.getByText("7")).toBeTruthy();
   expect(facts.getByText("devnet · chain 27668")).toBeTruthy();
-  expect(facts.getByText("1.540375 ROOT")).toBeTruthy();
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("1.540375 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("1.540375 ROOT");
   expect(document.body.textContent).not.toMatch(/signature|witness|signingPayload/i);
   // Nothing was signed or sent to reach the review.
   expect(named("id_draft_sign")).toHaveLength(0);
   expect(named("id_signed_submit")).toHaveLength(0);
+});
+
+test("a self-payment requires the full amount and fee but only debits the fee", async () => {
+  const facts = within(await reachReview(OWN, "100"));
+  expect(facts.getByText("Network fee").nextElementSibling?.textContent).toMatch(/^0\.040375 ROOT/);
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("100.040375 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("0.040375 ROOT");
+  expect([...drafts.values()][0].outputs).toEqual([{ address: OWN, amount: "100000000000000000000" }]);
+  fireEvent.click(button("Sign and send"));
+  const receipt = (await screen.findByText(/Waiting for a block/)).parentElement!;
+  expect(receipt.textContent).toContain("If included, 0.040375 ROOT will leave the account, fee included.");
+  expect(receipt.textContent).not.toContain("100.040375 ROOT");
+});
+
+test("repeated self-payments leave a single external base unit and the fee in the net debit", async () => {
+  mount();
+  fireEvent.click(button("Multiple recipients"));
+  fireEvent.click(button("Add recipient"));
+  const rows = [[OWN, "60"], [FIRST, "0.000000000000000001"], [OWN, "40"]];
+  rows.forEach(([address, amount], index) => {
+    fireEvent.change(screen.getByLabelText(`Recipient ${index + 1}`), { target: { value: address } });
+    fireEvent.change(screen.getByLabelText(`Amount in ROOT for recipient ${index + 1}`), { target: { value: amount } });
+  });
+  fireEvent.click(button("Review transaction"));
+  const facts = within(await findReview());
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("100.040375000000000001 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("0.040375000000000001 ROOT");
+  expect(facts.getAllByText(OWN)).toHaveLength(3);
+  expect(facts.getByText(FIRST)).toBeTruthy();
+  expect([...drafts.values()][0].outputs).toEqual(rows.map(([address, amount]) => ({ address, amount: parse(amount)!.baseUnits })));
+  expect(named("id_draft_sign")).toHaveLength(0);
+});
+
+test("Max to the sender still reserves the full balance before crediting the payment back", async () => {
+  render(<PqSendFlow {...sendProps()} />);
+  fill(OWN, "");
+  fireEvent.click(button("Max"));
+  await waitFor(() => expect(readAmount()).toBe("249.832250000000000001"));
+  fireEvent.click(button("Review transaction"));
+  const facts = within(await findReview());
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("249.872625000000000001 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("0.040375 ROOT");
+  expect(named("id_draft_sign")).toHaveLength(0);
+});
+
+test("a registered name resolving to the sender credits the same account", async () => {
+  namedSend(vi.fn(async () => OWN));
+  fill("alder", "1");
+  await screen.findByText("alder");
+  fireEvent.click(button("Review transaction"));
+  const facts = within(await findReview());
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("1.040375 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("0.040375 ROOT");
+});
+
+test("the review writes a hidden character of the memo as its code point and says how many bytes the memo is", async () => {
+  mount();
+  fill(FIRST, "1.5");
+  // "42" followed by the Hangul filler, drawn as a blank: five bytes, not two.
+  fireEvent.change(screen.getByPlaceholderText("A note for this transfer"), { target: { value: "42\u3164" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const facts = within(await findReview());
+  expect(facts.getByText("42\\u{3164}")).toBeTruthy();
+  expect(facts.queryByText("42")).toBeNull();
+  expect(facts.getByText("5 bytes, shown exactly as signed")).toBeTruthy();
 });
 
 test("an account signed by other keys than its own (a rotation, a second key, a multisig) drafts the send with the account signer", async () => {
@@ -626,13 +693,18 @@ test("sending: the plugin signs the confirmed draft, sends it, and the result fo
   expect(named("id_signed_submit")).toHaveLength(1);
   expect(screen.getAllByText(id).length).toBeGreaterThan(0);
   expect(onChanged).toHaveBeenCalled();
+  expect(screen.getByText("If included, 1.040375 ROOT will leave the account, fee included.")).toBeTruthy();
+  expect(screen.queryByText(/left the account/)).toBeNull();
   // The sender's history is asked for the id; first nothing, then in a block, then final.
   chain.history.mockResolvedValueOnce({ entries: [{ id, height: 12, finalized: false }], total: 1, nextOffset: null });
   await act(async () => { await vi.advanceTimersByTimeAsync(4_100); });
   expect(await screen.findByText("In block 12. Not final yet.")).toBeTruthy();
+  expect(screen.getByText("1.040375 ROOT left the account, fee included.")).toBeTruthy();
+  expect(screen.queryByText(/If included/)).toBeNull();
   chain.history.mockResolvedValue({ entries: [{ id, height: 12, finalized: true }], total: 1, nextOffset: null });
   await act(async () => { await vi.advanceTimersByTimeAsync(4_100); });
   expect(await screen.findByText("In block 12, and final.")).toBeTruthy();
+  expect(screen.getByText("1.040375 ROOT left the account, fee included.")).toBeTruthy();
   expect(chain.history.mock.calls[0]![0]).toBe(OWN);
   // Settled: no more reads.
   const reads = chain.history.mock.calls.length;
@@ -649,6 +721,7 @@ test("a network without finality is never called final", async () => {
   chain.history.mockResolvedValue({ entries: [{ id, height: 9, finalized: null }], total: 1, nextOffset: null });
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
   expect(await screen.findByText("In block 9. Not final: this network has no finality.")).toBeTruthy();
+  expect(screen.getByText("1.040375 ROOT left the account, fee included.")).toBeTruthy();
 });
 
 test("finality that comes 14.4 minutes after inclusion is still shown; a watch that ends unsettled says so and checks again on request", async () => {
@@ -773,6 +846,20 @@ test("a failed retry after an answer that never came keeps the uncertainty, and 
   const said = (await screen.findByRole("alert")).textContent ?? "";
   expect(said).toBe("The network may already have received this transaction. Look at the activity before sending anything again.");
   expect(document.body.textContent).not.toMatch(/Nothing was sent/);
+});
+
+test("a self-payment already in the pool keeps its conditional net debit until inclusion", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  behavior.submit = [() => refuse("NotSent", { refusal: "already_in_pool" })];
+  await reachReview(OWN, "100");
+  const id = [...drafts.values()][0].id;
+  fireEvent.click(button("Sign and send"));
+  expect(await screen.findByText("If included, 0.040375 ROOT will leave the account, fee included.")).toBeTruthy();
+  chain.history.mockResolvedValue({ entries: [{ id, height: 12, finalized: false }], total: 1, nextOffset: null });
+  await act(async () => { await vi.advanceTimersByTimeAsync(4_100); });
+  expect(await screen.findByText("In block 12. Not final yet.")).toBeTruthy();
+  expect(screen.getByText("0.040375 ROOT left the account, fee included.")).toBeTruthy();
+  expect(named("id_signed_submit")).toHaveLength(1);
 });
 
 test("a node that says it already holds the transaction admitted it: the screen follows it instead of failing", async () => {
@@ -1029,8 +1116,40 @@ test("a refused nonce after an answer that never came keeps the send unsettled",
   await findReview();
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(MAY_HAVE_BEEN_RECEIVED));
-  expect(unresolvedSend(OWN, CHAIN)).toBeDefined();
+  expect(unresolvedSend(OWN, CHAIN)).toBe(EARLIER);
   expect(document.body.textContent).not.toMatch(/Nothing was sent/);
+});
+
+test("a definite refusal of a new transfer leaves the earlier unanswered send tracked, and the next review finds it in a block", async () => {
+  holdUnresolved(OWN, EARLIER, CHAIN);
+  behavior.submit = [() => refuse("NotSent", { reason: "bad_nonce", refusal: "bad_nonce" })];
+  mount();
+  fill(FIRST, "1");
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await findReview();
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(MAY_HAVE_BEEN_RECEIVED));
+  expect(unresolvedSend(OWN, CHAIN)).toBe(EARLIER);
+  // The earlier send is final on the chain: the next review says so and drafts nothing.
+  calls = [];
+  chain.history.mockResolvedValueOnce({ entries: [{ id: EARLIER, height: 5, finalized: true }], total: 1, nextOffset: null });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(ALREADY_IN_BLOCK));
+  expect(drafted()).toBe(0);
+  expect(unresolvedSend(OWN, CHAIN)).toBeUndefined();
+});
+
+test("a refusal that keeps the signed transaction also leaves the earlier unanswered send tracked", async () => {
+  holdUnresolved(OWN, EARLIER, CHAIN);
+  behavior.submit = [() => refuse("NotSent", { reason: "pool_full" })];
+  mount();
+  fill(FIRST, "1");
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await findReview();
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  await screen.findByRole("button", { name: "Send again" });
+  expect(unresolvedSend(OWN, CHAIN)).toBe(EARLIER);
+  expect(screen.getByRole("alert").textContent).toContain(MAY_HAVE_BEEN_RECEIVED);
 });
 
 test("the unsettled send belongs to the address: another wallet entry or profile with that address starts unknown, another address does not", async () => {
@@ -1262,8 +1381,8 @@ test("a partial lookup failure keeps comparisons for both the changed recipient 
   await waitFor(() => expect(button("Review transaction").disabled).toBe(false));
   fireEvent.click(button("Review transaction"));
   await findReview();
-  expect(screen.getByRole("alert").textContent).toContain("everpine changed hands");
-  expect(screen.getByRole("alert").textContent).toContain("genesisbr changed hands");
+  expect(screen.getByRole("alert").textContent).toContain("The registered owner of everpine has changed.");
+  expect(screen.getByRole("alert").textContent).toContain("The registered owner of genesisbr has changed.");
   expect(button("Sign and send").disabled).toBe(true);
   expect([...drafts.values()][0].outputs.map(row => row.address)).toEqual([SECOND, FIRST]);
   expect(named("id_draft_sign")).toHaveLength(0);

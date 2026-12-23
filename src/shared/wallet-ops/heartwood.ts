@@ -271,7 +271,8 @@ export type HistoryEntry = {
   readonly direction: 'sent' | 'received' | 'to-self' | 'other';
   /** The recipients of a transfer, with their amounts. */
   readonly payments: readonly { readonly address: string; readonly amount: bigint }[];
-  readonly paymentCurrency: Pick<Asset, 'symbol' | 'decimals'> | null;
+  /** The asset of the payments; its id is set for any asset but the coin, so a screen can tell it apart from the coin. */
+  readonly paymentCurrency: (Pick<Asset, 'symbol' | 'decimals'> & { readonly id?: string }) | null;
   /** Whether the payments are of the network's own coin (then `paymentCurrency.symbol` is the API's "ROOT", and a screen writes the ticker instead). */
   readonly paymentNative?: boolean;
   /**

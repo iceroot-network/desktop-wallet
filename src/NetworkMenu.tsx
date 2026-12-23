@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { Check, ChevronDown, Globe2 } from "lucide-react";
 import type { NetworkSetting } from "./network";
-import { PRESET_ENDPOINTS, isDevnetSetting, networkChoices } from "./networks";
+import { isDevnetSetting, visibleNetworkChoices, type SelectableNetwork } from "./networks";
 import { useDismiss } from "./useDismiss";
 
 /**
@@ -17,14 +17,14 @@ export function networkLabel(setting: Pick<NetworkSetting, "kind" | "relay" | "i
 }
 
 /** The network list. The profile's network is marked; Mainnet is shown and cannot be chosen yet. */
-export function NetworkOptions({ current, name, onChoose, onClose }: { current: NetworkSetting | null; name?: string | null; onChoose: () => void; onClose: () => void }) {
-  const choices = networkChoices(PRESET_ENDPOINTS);
+export function NetworkOptions({ current, name, devMode = false, onChoose, onClose }: { devMode?: boolean; current: NetworkSetting | null; name?: string | null; onChoose: (id: SelectableNetwork) => void; onClose: () => void }) {
+  const choices = visibleNetworkChoices(devMode);
   return <div className="network-options" role="group" aria-label="Networks">
     {current && <button type="button" className="selected" aria-pressed="true" onClick={onClose}>
       <span className="network-option-icon"><Globe2 size={16} /></span>
       <span><strong>{networkLabel(current, name)}</strong><small>Connected network</small></span><Check size={16} />
     </button>}
-    {choices.map(choice => <button key={choice.id} type="button" disabled={!choice.available} aria-pressed="false" onClick={() => { onClose(); onChoose(); }}>
+    {choices.map(choice => <button key={choice.id} type="button" disabled={!choice.available} aria-pressed="false" onClick={() => { onClose(); if (choice.id !== "mainnet") onChoose(choice.id); }}>
       <span className="network-option-icon"><Globe2 size={16} /></span>
       <span><strong>{choice.name}</strong><small>{choice.detail}</small></span>
     </button>)}
@@ -32,7 +32,7 @@ export function NetworkOptions({ current, name, onChoose, onClose }: { current: 
 }
 
 /** The network button beside a page heading, with its menu. Escape or a click outside closes it. */
-export function HeadingNetworkButton({ current, name, onChoose }: { current: NetworkSetting | null; name?: string | null; onChoose: () => void }) {
+export function HeadingNetworkButton({ current, name, devMode, onChoose }: { devMode?: boolean; current: NetworkSetting | null; name?: string | null; onChoose: (id: SelectableNetwork) => void }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
@@ -42,6 +42,6 @@ export function HeadingNetworkButton({ current, name, onChoose }: { current: Net
     <button type="button" className="heading-network-button" aria-expanded={open} aria-label={`${label}, choose network`} onClick={() => setOpen(!open)}>
       <Globe2 size={16} /><span>{label}</span><ChevronDown size={15} />
     </button>
-    {open && <NetworkOptions current={current} name={name} onChoose={onChoose} onClose={() => setOpen(false)} />}
+    {open && <NetworkOptions devMode={devMode} current={current} name={name} onChoose={onChoose} onClose={() => setOpen(false)} />}
   </div>;
 }

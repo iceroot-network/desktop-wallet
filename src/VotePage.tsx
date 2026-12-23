@@ -8,7 +8,7 @@ import { useOperationRead } from "./useOperationRead";
 import { WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
 import { VoteEntries, WalletSelect, type WalletPageProps } from "./WalletPages";
 import { ValidatorTable } from "./ValidatorTable";
-import { refusedVote } from "./voteAttestation";
+import { refusedVote, voteBlocked } from "./voteAttestation";
 import { VoteAlert } from "./VoteReview";
 import { formatAmount, safeText } from "./walletData";
 import "./wallet-operations.css";
@@ -32,7 +32,7 @@ function VotePageRead({ onClose, ...props }: VotePageProps & { onClose: () => vo
     {readError || <p role="status">{copy.reading}</p>}
   </div></section>;
 
-  const allowed = !value.identity.validator && props.canSign;
+  const allowed = value.identity.canVote && props.canSign;
   if (allowed && action === "withdraw") return <>{readError}<WalletOperationFlow {...props} title={copy.withdraw} form={withdrawVote} ready onExit={onClose}>
     <p className="flow-note">{copy.withdrawHelp}</p>
     <div className="operation-withdraw-votes" role="region" aria-label="Vote to withdraw" tabIndex={0}>
@@ -79,40 +79,53 @@ function VoteFlow(props: VotePageProps & {
 }) {
   const { options: { validators: listed, rules, identity }, wallet, editing, allowed, onAction, onExit } = props;
   const [checked, setChecked] = useState<Options["validators"] | null>(null);
-  const [refreshFailed, setRefreshFailed] = useState(false);
+  const [unverified, setUnverified] = useState<readonly string[]>([]);
   const validators = checked ?? listed;
   const view = wallet?.data.wallets.find(item => item.ref.id === wallet.selectedWalletId);
   const vote = useVoteForm(rules, validators);
   const eligible = new Set(validators.map(v => v.name));
   const current = identity.vote.filter(entry => eligible.has(entry.validator));
   const names = editing ? vote.names : current.map(entry => entry.validator);
-  const flagged = names.filter(name => validators.some(item => item.name === name && item.noAttestation));
-  const remove = () => change(names.filter(name => !flagged.includes(name)));
+  const flagged = names.filter(name => validators.some(item => item.name === name && voteBlocked(item)));
+  const verifiedFlags = flagged.filter(name => !unverified.includes(name));
+  const remove = (targets: readonly string[]) => change(names.filter(name => !targets.includes(name)));
 
-  // Refresh only the warnings. Neither a changed list nor a failed read may
-  // change the validators or addresses in an open draft.
+  // Keep the draft identities and shares fixed. Only a fresh match for both
+  // the name and the address can confirm a selected validator.
   async function refresh() {
     const latest = await props.operations.votingValidators();
     const byName = new Map(latest.map(item => [item.name, item]));
-    return validators.map(item => {
+    const verified = new Set<string>();
+    const updated = validators.map(item => {
       const fresh = byName.get(item.name);
-      return fresh?.address === item.address ? fresh : item;
+      if (fresh?.address !== item.address) return item;
+      verified.add(item.name);
+      return fresh;
     });
+    return { updated, missing: names.filter(name => !verified.has(name)) };
   }
   async function refused(validator: unknown, signedNames: readonly string[]) {
     const identified = signedNames.length === 1 || validators.some(item =>
       signedNames.includes(item.name) && (item.name === validator || item.address === validator));
-    const latest = identified ? validators : await refresh().catch(() => validators);
+    const latest = identified ? validators : await refresh().then(result => result.updated, () => validators);
     const result = refusedVote(validator, signedNames, latest);
-    setChecked(latest.map(item => result.flagged.includes(item.name) ? { ...item, noAttestation: true } : item));
+    // A named refusal takes precedence over an earlier successful check.
+    setChecked(latest.map(item => {
+      if (!result.flagged.includes(item.name)) return item;
+      return item.voteOffline === undefined ? { ...item, noAttestation: true } : { ...item, voteOffline: true };
+    }));
     return result.message;
   }
-  async function recheck() {
+  async function recheck(signal: AbortSignal) {
     try {
-      setChecked(await refresh());
-      setRefreshFailed(false);
+      const { updated, missing } = await refresh();
+      if (signal.aborted) return false;
+      setChecked(updated);
+      setUnverified(missing);
+      return !missing.length && !updated.some(item => names.includes(item.name) && voteBlocked(item));
     } catch {
-      setRefreshFailed(true);
+      if (!signal.aborted) setUnverified(names);
+      return false;
     }
   }
   const ready = editing && vote.problem === null && vote.names.length > 0;
@@ -122,6 +135,8 @@ function VoteFlow(props: VotePageProps & {
   const tooFew = names.length < minimum;
   const shareOver = editing && overCap(vote.form.entries, rules);
   function change(next: string[]) {
+    // An earlier directory read can still finish after the first selection.
+    if (next.length && !checked) setChecked(validators);
     onAction("vote");
     const selected = new Set(next);
     for (const name of vote.names) if (!selected.has(name)) vote.toggle(name, false);
@@ -145,7 +160,7 @@ function VoteFlow(props: VotePageProps & {
     <dl className="validator-metrics vt-summary">
       <div><dt>Voting balance</dt>
         <dd title={!wallet?.hideBalances && view && wallet ? formatAmount(wallet.net, view.balance) : undefined}>
-          {wallet?.hideBalances ? "••••" : wallet && view && !identity.validator
+          {wallet?.hideBalances ? "••••" : wallet && view && identity.canVote
             ? Amount.format(view.balance, wallet.net.token.decimals, { maxFraction: 2, grouping: true }) : "—"}
           {" "}<small>{props.operations.ticker}</small>
         </dd>
@@ -171,7 +186,7 @@ function VoteFlow(props: VotePageProps & {
           {shareRange(editing ? vote.form.entries : identity.vote)}</dd>
       </div>
     </dl>
-    {!allowed && (identity.validator ? <p>{copy.validatorCannotVote}</p>
+    {!allowed && (!identity.canVote ? <p>{copy.validatorCannotVote}</p>
       : <details className="vt-view-only"><summary>{safeText(props.walletName)} is view-only · Choose a signing wallet</summary>
         {props.signingPrompt ?? <p>Select a wallet that can sign to change its vote.</p>}
       </details>)}
@@ -179,7 +194,7 @@ function VoteFlow(props: VotePageProps & {
     <ValidatorTable directory={wallet?.data.validators ?? []} candidates={validators}
       net={wallet?.net} current={identity.vote} hideBalances={wallet?.hideBalances}
       choice={{ names, maximum: rules.maxEntries, change: allowed ? change : undefined,
-        warning: allowed && <VoteAlert flagged={flagged} remove={remove} /> }}
+        warning: allowed && <VoteAlert validators={validators} flagged={flagged} remove={() => remove(flagged)} /> }}
       actions={allowed && actions} />
     <div className="vt-context">
       <p>From <strong>{safeText(props.walletName)}</strong> · Choose {minimum}–{rules.maxEntries} validators. {copy.voteHelp}</p>
@@ -192,7 +207,8 @@ function VoteFlow(props: VotePageProps & {
   </div>;
   if (!allowed) return page;
   return <WalletOperationFlow {...props} title={copy.voteTitle} form={vote.form} ready={ready}
-    voteTable={{ validators, replacesVote: identity.vote.length > 0, flagged, remove, refused, recheck, refreshFailed }}>
+    voteTable={{ validators, replacesVote: identity.vote.length > 0, refused, recheck,
+      flagged: verifiedFlags, remove: () => remove(verifiedFlags), refreshFailed: unverified.length > 0 }}>
     {page}
   </WalletOperationFlow>;
 }

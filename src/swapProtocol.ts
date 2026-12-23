@@ -35,7 +35,7 @@ export type SwapRequest = typeof SWAP_TESTNET & Readonly<{
 );
 export type SwapResult =
   | { offerId: string; offerFile: string }
-  | { offerId: string; transactionId: string; status: "submitted" | "unknown" };
+  | { offerId: string; transactionId: string; status: "submitted" | "unknown" | "refused" };
 type Refusal = "rejected" | "stale" | "locked" | "unavailable" | "unsupported";
 type Action = (assertCurrent: () => void) => Promise<SwapResult>;
 
@@ -88,15 +88,17 @@ function validate(r: SwapRequest, requestId: string) {
   }
 }
 
-function checkedResult(request: SwapRequest, result: unknown): SwapResult {
+function checkedResult(request: SwapRequest, result: unknown): SwapResult | { error: Refusal } {
   if (request.method === "signSwapOffer") {
     fields(result, ["offerId", "offerFile"]);
     check(id(result.offerId) && file(result.offerFile));
     return { offerId: result.offerId, offerFile: result.offerFile };
   }
   fields(result, ["offerId", "transactionId", "status"]);
-  check(request.method === "takeSwapOffer" && result.offerId === request.payload.offerId &&
-    id(result.transactionId) && (result.status === "submitted" || result.status === "unknown"));
+  check(request.method === "takeSwapOffer" && result.offerId === request.payload.offerId && id(result.transactionId));
+  // Swap v1 has a rejection reply and only two receipt statuses.
+  if (result.status === "refused") return { error: "rejected" };
+  check(result.status === "submitted" || result.status === "unknown");
   return { offerId: result.offerId, transactionId: result.transactionId, status: result.status };
 }
 

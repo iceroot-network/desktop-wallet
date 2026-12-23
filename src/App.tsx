@@ -4,7 +4,7 @@ import type { FormEvent, KeyboardEvent } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, Bell, Check,
   ChevronDown, ChevronRight, ChevronUp, CircleHelp, CodeXml, Copy, Download, FileKey, Flame,
-  Gauge, Globe2, IdCard, KeyRound, Layers3, LayoutDashboard, Lock, Megaphone, Menu, Network as NetworkIcon,
+  Gauge, Globe2, IdCard, KeyRound, Layers3, LayoutDashboard, LayoutGrid, List, Lock, Megaphone, Menu, Network as NetworkIcon,
   PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Server, Settings2, ShieldCheck, Tag, Trash2,
   Users, Vote, Wallet2, WalletMinimal, X, Moon, Palette, Sun, WifiOff
 } from "lucide-react";
@@ -21,6 +21,7 @@ import {
   removeProfileVault,
   renameLockedProfile,
   resetAllProfiles,
+  resetNeedsRecovery,
   saveAppTheme,
   saveUnlockedProfile,
   unlockProfileVault,
@@ -46,7 +47,7 @@ import { calendarTooltip, formatCalendarDate, readCalendarMode, writeCalendarMod
 import { WalletVoteSplit } from "./WalletVoteSplit";
 import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./WalletPages";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
-import { WalletGovernance } from "./GovernancePage";
+import { ValidatorVotingHint, WalletGovernance } from "./GovernancePage";
 import { ValidatorProfile } from "./ValidatorProfile";
 import { ValidatorDashboard } from "./ValidatorDashboard";
 import { ownValidator } from "./validator";
@@ -66,8 +67,8 @@ import { APP_VERSION } from "./appVersion";
 import { canOpenPages } from "./openPage";
 import { checkForUpdate, openDownloadsReporting, openReleaseAssetReporting, primaryInstaller, type UpdateStatus, type VerifiedRelease } from "./updateCheck";
 import { ConnectionNotes } from "./NetworkPicker";
-import { accountDetails, heartwoodOf } from "./heartwoodNetwork";
-import type { PickedNetwork } from "./networks";
+import { accountDetails, canVote, heartwoodOf } from "./heartwoodNetwork";
+import type { PickedNetwork, SelectableNetwork } from "./networks";
 import { WalletScopePicker, scopedWalletId, type WalletScope } from "./WalletScopePicker";
 import { createConnection } from "./connection";
 import { askedOnLock, subscribeOnLock, useOnLock } from "./onLock";
@@ -81,6 +82,7 @@ import { AssetPage } from "./AssetPage";
 import { walletOperations } from "./walletOperations";
 import { forgetUnresolved } from "./shared/wallet-ops/transferSession";
 import { WalletActionFlow } from "./WalletFlows";
+import { RecipientSession } from "./recipientNames";
 import type { WalletAction, WalletChange, SetupStep } from "./WalletFlows";
 import { ShowPhraseFlow } from "./ShowPhraseFlow";
 import { LocalDataRecovery, OrphanKeystores } from "./LocalDataRecovery";
@@ -204,7 +206,7 @@ type AppAction =
   | WalletAction
   | LocalDataAction
   | { kind: "appearance" }
-  | { kind: "network" }
+  | { kind: "network"; choice?: SelectableNetwork }
   | { kind: "showPhrase"; wallet: WalletReference }
   | { kind: "track" }
   | { kind: "changePassword" }
@@ -222,6 +224,7 @@ export default function App() {
   const [walletSetup, setWalletSetup] = useState<{ mode: "create" | "import" } | null>(null);
   const [ready, setReady] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
   const [orphanCount, setOrphanCount] = useState(0);
   const [showOrphans, setShowOrphans] = useState(false);
   const [persisting, setPersisting] = useState(false);
@@ -339,7 +342,8 @@ export default function App() {
   }, []);
   useEffect(() => {
     loadProfileIndex().then(saved => { loadSucceeded.current = true; setProfileIndex(saved); }).catch(error => {
-      setStorageError(`Could not load local wallet data: ${String(error)}`);
+      if (resetNeedsRecovery(error)) setResetError(error.message);
+      else setStorageError(`Could not load local wallet data: ${String(error)}`);
       setLoadFailed(true);
     }).finally(() => setReady(true));
   }, []);
@@ -748,13 +752,14 @@ export default function App() {
   function chooseWallet(id: string) {
     updateState(current => ({ ...current, selectedWalletId: id }));
   }
-  function openWallet(id: string, destination: "walletDetail" | "send" = "walletDetail") {
+  function openWallet(id: string, destination: "walletDetail" | "walletVote" | "send" = "walletDetail") {
     if (persisting || deletingNow.current || !activeProfile) return;
     const wallet = activeProfile.wallets.find(wallet => wallet.id === id);
     if (!wallet || (destination === "send" && wallet.kind !== "phrase")) return;
     chooseWallet(id);
     setOpenedWallet({ profileId: activeProfile.id, walletId: id });
-    navigate(destination, id);
+    navigate(destination === "walletVote" ? "walletDetail" : destination, id);
+    if (destination === "walletVote") setWalletTab("governance");
   }
   function openRowFlow(next: RowFlow) {
     rowFlow.current = { action: next, walletId: next.wallet.id };
@@ -805,8 +810,19 @@ export default function App() {
     if (change.kind === "reset") {
       await flushPendingSaves();
       lockAll();
-      forgetUnresolved();
-      const empty = await resetAllProfiles({ profileId: activeProfile.id, password: change.password, confirmReset: true });
+      let empty: ProfileIndex;
+      try {
+        empty = await resetAllProfiles({ profileId: activeProfile.id, password: change.password, confirmReset: true });
+        // Only a full reset clears every pending send. Profiles can share a sending address.
+        forgetUnresolved();
+      } catch (error) {
+        if (!resetNeedsRecovery(error)) throw error;
+        // The native session is locked. Never offer Start over or reuse a stale chooser.
+        empty = emptyProfileIndex;
+        loadSucceeded.current = false;
+        setResetError(error.message);
+        setLoadFailed(true);
+      }
       lastPersistedProfile.current = null;
       latestUnlocked.current = null;
       sessionEpoch.current += 1;
@@ -864,7 +880,6 @@ export default function App() {
       });
       const gone = new Set(outcome.deleted);
       if (gone.size) {
-        forgetUnresolved();
         setData(current => current && { ...current, wallets: current.wallets.filter(wallet => !gone.has(wallet.ref.id)), unreadable: current.unreadable.filter(item => !gone.has(item.ref.id)) });
       }
       return outcome;
@@ -1076,6 +1091,12 @@ export default function App() {
     setToast("Profile upgraded");
   }
 
+  if (resetError) return <div className="load-failure" data-theme={profileIndex.theme}><Brand />
+    <div className="load-failure-card">
+      <p role="alert">{resetError}</p>
+      <button className="button button-primary" onClick={() => window.location.reload()}>Try again</button>
+    </div>
+  </div>;
   if (loadFailed) return <LocalDataRecovery theme={profileIndex.theme} error={storageError} />;
   if (!ready) return <div className="boot-screen" data-theme={profileIndex.theme}><Brand /><div className="loading-state"><div className="spinner" />Opening your wallet…</div></div>;
 
@@ -1119,7 +1140,7 @@ export default function App() {
 
   if (!activeProfile && showOrphans) return <OrphanKeystores theme={profileIndex.theme} onClose={() => setShowOrphans(false)} />;
   if (!activeProfile) return creatingProfile
-    ? <Onboarding theme={profileIndex.theme} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
+    ? <Onboarding devMode={devMode} onToggleDevMode={toggleDevMode} theme={profileIndex.theme} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
     : <ProfileChooser
       key={promptEpoch}
       theme={profileIndex.theme}
@@ -1133,7 +1154,6 @@ export default function App() {
         setProfileIndex(next);
       }}
       onRemove={async (id, auth: RemoveProfileAuth) => {
-        forgetUnresolved();
         const next = await removeProfileVault(id, auth);
         setProfileIndex(next);
       }}
@@ -1203,7 +1223,7 @@ export default function App() {
     <button className="network-select" type="button" onClick={() => setNetworkMenu(!networkMenu)} aria-expanded={networkMenu} aria-label={`${networkLabel}, choose network`} title="Choose network">
       <span className="network-avatar"><Globe2 size={18} /></span><span><strong>IceRoot</strong><small>{networkLabel}</small></span><ChevronDown size={15} />
     </button>
-    {networkMenu && <NetworkOptions current={activeProfile.network} name={chainName} onChoose={() => setAction({ kind: "network" })} onClose={() => setNetworkMenu(false)} />}
+    {networkMenu && <NetworkOptions devMode={devMode} current={activeProfile.network} name={chainName} onChoose={choice => setAction({ kind: "network", choice })} onClose={() => setNetworkMenu(false)} />}
     <div className="sidebar-nav" data-more-above={navMore.above || undefined} data-more-below={navMore.below || undefined}>
       <nav id="wallet-navigation-items" ref={setNavList} aria-label="Main navigation" onScroll={event => { followNavHint(event); readNavMore(); }} onKeyDown={moveInNav}>
         {navSections.map(section => {
@@ -1261,7 +1281,7 @@ export default function App() {
 
   const notes = <ConnectionNotes setting={activeProfile.network} name={chainName ?? undefined} />;
 
-  return <div className="app-shell" data-theme={state.theme}>
+  return <RecipientSession network={net} profile={activeProfile.id}><div className="app-shell" data-theme={state.theme}>
     <WalletBackdrop backgroundId={backgroundPreview?.backgroundId ?? state.backgroundId} motion={backgroundPreview?.backgroundMotion ?? state.backgroundMotion} />
     {sidebar}
     {navHint && <span className="nav-hint" style={{ top: navHint.top, left: navHint.left }} aria-hidden="true">{navHint.label}</span>}
@@ -1338,7 +1358,7 @@ export default function App() {
             </div>
             {titles[page].sub && <p>{page === "burn" ? `Burning permanently removes ${ticker} from circulation.` : titles[page].sub}</p>}
           </div>
-          {page === "overview" && <HeadingNetworkButton current={activeProfile.network} name={chainName} onChoose={() => setAction({ kind: "network" })} />}
+          {page === "overview" && <HeadingNetworkButton devMode={devMode} current={activeProfile.network} name={chainName} onChoose={choice => setAction({ kind: "network", choice })} />}
           {page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}
           {page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}
           {page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}
@@ -1347,7 +1367,7 @@ export default function App() {
         {networkError && <IdentityBanner name={networkNoun(networkLabel)} error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => { setPinNote(""); setConfirmingIdentity(true); }} onKeep={() => setConfirmingIdentity(false)}
           note={pinNote} busy={pinning} onPin={pinNewIdentity} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
-        {action?.kind === "network" ? <NetworkFlow current={activeProfile.network} currentName={chainName} pinned={activeProfile.network.nethash !== undefined || activeProfile.network.chainId !== undefined} onSwitch={switchNetwork} onExit={() => setAction(null)} />
+        {action?.kind === "network" ? <NetworkFlow key={`${devMode}:${action.choice}`} devMode={devMode} initialChoice={action.choice} current={activeProfile.network} currentName={chainName} pinned={activeProfile.network.nethash !== undefined || activeProfile.network.chainId !== undefined} onSwitch={switchNetwork} onExit={() => setAction(null)} />
           : action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={activeProfile.backgroundId} backgroundMotion={activeProfile.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} />
           : action?.kind === "changePassword" ? <ChangePasswordFlow profileName={state.profileName} onChangePassword={(oldPw, newPw) => changeProfilePassword(activeProfile.id, oldPw, newPw)} onExit={() => setAction(null)} />
           : action?.kind === "exportData" ? <ExportMetadataFlow profileName={state.profileName} onVerify={password => verifyProfilePassword(activeProfile.id, password)} onExport={() => { downloadProfileMetadata(activeProfile); closeLocalData(); }} onExit={closeLocalData} />
@@ -1435,7 +1455,7 @@ export default function App() {
       </div>
     </div>
     {toast && <div className="toast" role="status"><Check size={16} />{typeof toast === "string" ? toast : alertToast(toast.alerts, toast.hidden || state.hideBalances)}</div>}
-  </div>;
+  </div></RecipientSession>;
 }
 
 /** Password-gated confirmation for exporting an unencrypted JSON copy of the active profile's metadata. */
@@ -1613,20 +1633,42 @@ function walletTabLabel(tab: WalletTab, kind: WalletReference["kind"]): string {
   return tab[0].toUpperCase() + tab.slice(1);
 }
 
-function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, networkName, data, net, state, selected, calendar, onSetup, onSelect, onCopy, onRename, onDelete, onShowPhrase, onNavigate, onManageAsset }: { tab: WalletTab; onTab: (item: WalletTab) => void; onSaveIcon: SaveIcon; detail: boolean; isValidator: boolean; profileId: string; networkName: string; data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; calendar: CalendarMode; onSetup: (step?: SetupStep) => void; onSelect: (id: string) => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onShowPhrase: (profile: Profile) => void; onNavigate: (page: Page) => void; onManageAsset?: (id: string) => void }) {
+function WalletBalance({ value }: { value: string }) {
+  // Keep the formatted string intact, including grouping, fractional precision and the native ticker.
+  const units = /^[0-9,]+(?=\.| )/.exec(value)?.[0];
+  return <em>{units ? <><b>{units}</b>{value.slice(units.length)}</> : value}</em>;
+}
+
+function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, networkName, data, net, state, selected, calendar, onSetup, onSelect, onCopy, onRename, onDelete, onShowPhrase, onNavigate, onManageAsset }: { tab: WalletTab; onTab: (item: WalletTab) => void; onSaveIcon: SaveIcon; detail: boolean; isValidator: boolean; profileId: string; networkName: string; data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; calendar: CalendarMode; onSetup: (step?: SetupStep) => void; onSelect: (id: string, destination?: "walletVote") => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onShowPhrase: (profile: Profile) => void; onNavigate: (page: Page) => void; onManageAsset?: (id: string) => void }) {
   const [showMore, setShowMore] = useState(false);
+  const [layout, setLayout] = useState<"grid" | "list">(() => {
+    try { return readSetting("walletLayout") === "list" ? "list" : "grid"; }
+    catch { return "grid"; }
+  });
+  function chooseLayout(next: "grid" | "list") {
+    setLayout(next);
+    try { writeSetting("walletLayout", next); }
+    catch { /* The current view still works when device preferences cannot be saved. */ }
+  }
   const proposalReason = useId();
   const offered = usePhraseOffer(profileId, detail && selected ? [selected] : []);
   const held = new Set(state.profiles.filter(profile => profile.kind === "phrase").map(profile => profile.id));
+  const accounts = new Map(data?.wallets.map(row => [row.ref.id, row]));
+  const unreadable = new Set(data?.unreadable.map(item => item.ref.id));
   const displayBalance = (id?: string) => {
     if (state.hideBalances) return "••••";
     if (!net || !data) return "Balance unavailable";
-    if (id && data.unreadable.some(item => item.ref.id === id)) return "Not an address of this network";
+    if (id) {
+      if (unreadable.has(id)) return "Not an address of this network";
+      const row = accounts.get(id);
+      return row ? formatAmount(net, row.balance) : "No wallet balance";
+    }
     // The total counts the wallets from a recovery phrase only, as the Overview does: a tracked address is not the holder's money.
-    const wallets = id ? data.wallets.filter(wallet => wallet.ref.id === id) : data.wallets.filter(wallet => held.has(wallet.ref.id));
+    const wallets = data.wallets.filter(wallet => held.has(wallet.ref.id));
     return wallets.length ? formatAmount(net, wallets.reduce((total, wallet) => total + wallet.balance, 0n)) : "No wallet balance";
   };
-  const account = data?.wallets.find(row => row.ref.id === selected?.id);
+  const account = selected && accounts.get(selected.id);
+  const voteUnavailable = account && accountDetails(account.info)?.voteUnavailable;
   const registeredName = net && account && !state.hideBalances ? accountDetails(account.info)?.registeredName : undefined;
   const readable = !data || !!account;
   const canSign = selected?.kind === "phrase";
@@ -1644,12 +1686,13 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
             <button className="icon-button" onClick={() => onCopy(selected.address, "Address reference copied")} aria-label="Copy address reference"><Copy size={15} /></button>
           </div>
           <div className="wallet-band-balance"><small>Available balance</small><strong>{displayBalance(selected.id)}</strong></div>
+          {canSign && net && data && account && <ValidatorVotingHint data={data} info={account.info} />}
         </div>
         <div className="wallet-band-actions">
           {canSign && readable && <button onClick={() => onNavigate("send")}><ArrowUpRight size={16} /> Send</button>}
           {readable && <button onClick={() => onNavigate("receive")}><ArrowDownLeft size={16} /> Receive</button>}
-          {canSign && net && account && !account.info.validatorName &&
-            <button onClick={() => onNavigate("vote")}><Vote size={16} />{account.info.vote.length ? "Change Vote" : "Start voting"}</button>}
+          {canSign && net && account && canVote(account.info) &&
+            <button onClick={() => onNavigate("vote")}><Vote size={16} />{voteUnavailable ? "Vote" : account.info.vote.length ? "Change Vote" : "Start voting"}</button>}
           {readable && <button onClick={() => onNavigate("names")}><Tag size={16} /> Names</button>}
           {readable && <button aria-label="More wallet actions" aria-expanded={showMore} aria-controls="wallet-actions"
             onClick={() => setShowMore(value => !value)}>More <ChevronDown size={15} /></button>}
@@ -1689,7 +1732,7 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
             <button className="text-link" onClick={() => onNavigate("governance")}>Open Validators <ArrowRight size={14} /></button>
           </div>
           {selected.kind !== "phrase" && <p>A tracked wallet cannot vote.</p>}
-          {account ? <WalletVoteSplit entries={account.info.vote} />
+          {account ? voteUnavailable ? <p>Vote status unavailable</p> : <WalletVoteSplit entries={account.info.vote} />
             : <p>{data ? "Select a wallet that can be read on this network." : "Connect to read this wallet's vote."}</p>}
         </section>}
       </div>
@@ -1720,17 +1763,39 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
       </div>
     </section>
     <section className="wallet-index-card">
-      <div className="wallet-index-heading"><h2>My wallets</h2><span>{state.profiles.length}</span></div>
-      {state.profiles.length ? <div className="wallet-card-grid">
-        {state.profiles.map(wallet => <div key={wallet.id} className="wallet-card-item">
-          <EditableIcon name={wallet.name} value={wallet.icon} theme={state.theme} onSave={value => onSaveIcon(wallet.id, value)} />
-          <button className="wallet-card" onClick={() => onSelect(wallet.id)}>
-            <span className="wallet-card-copy">
-              <strong>{wallet.name}</strong><small>{KIND_LABEL[wallet.kind]}</small><em>{displayBalance(wallet.id)}</em>
-            </span>
-            <ChevronRight size={18} />
-          </button>
-        </div>)}
+      <div className="wallet-index-heading">
+        <h2>My wallets</h2><span>{state.profiles.length}</span>
+        {state.profiles.length > 0 && <div className="wallet-layout" role="group" aria-label="Wallets layout">
+          <button type="button" className="icon-button" aria-label="Grid view" title="Grid view" aria-pressed={layout === "grid"} onClick={() => chooseLayout("grid")}><LayoutGrid size={17} /></button>
+          <button type="button" className="icon-button" aria-label="List view" title="List view" aria-pressed={layout === "list"} onClick={() => chooseLayout("list")}><List size={18} /></button>
+        </div>}
+      </div>
+      {state.profiles.length ? <div className={layout === "grid" ? "wallet-card-grid" : "wallet-card-list"}>
+        {state.profiles.map(wallet => {
+          const balance = displayBalance(wallet.id);
+          const info = net && accounts.get(wallet.id)?.info;
+          const votes = info && !accountDetails(info)?.voteUnavailable ? info.vote.length : null;
+          const status = votes === null ? "Vote status unavailable" : votes === 0 ? "Not voting"
+            : `Voting for ${votes} ${votes === 1 ? "validator" : "validators"}`;
+          return <div key={wallet.id} className="wallet-card-item">
+            <EditableIcon name={wallet.name} value={wallet.icon} theme={state.theme} onSave={value => onSaveIcon(wallet.id, value)} />
+            <button type="button" className="wallet-card" onClick={() => onSelect(wallet.id)}
+              aria-label={`${wallet.name} · ${KIND_LABEL[wallet.kind]} · ${balance}`}>
+              <span className="wallet-card-copy">
+                <strong>{wallet.name}</strong><small>{KIND_LABEL[wallet.kind]}</small>
+                <WalletBalance value={balance} />
+              </span>
+              <ChevronRight size={18} aria-hidden="true" />
+            </button>
+            {votes ? <button type="button" className="wallet-vote-status" aria-label={`${status} · ${wallet.name}`}
+              onClick={() => onSelect(wallet.id, "walletVote")}>
+              <Vote size={15} aria-hidden="true" />{status}<ArrowRight size={14} aria-hidden="true" />
+            </button> : <span className="wallet-vote-status">{status}</span>}
+          </div>;
+        })}
+        <button type="button" className="wallet-create" onClick={() => onSetup("create")}>
+          <span><Plus size={19} aria-hidden="true" /></span>Create wallet
+        </button>
       </div> : <div className="wallet-card-empty">
         <span className="wallet-avatar large"><Wallet2 size={22} /></span>
         <div><strong>No wallets yet</strong><p>Create a wallet or import a recovery phrase with the buttons above.</p></div>
@@ -1783,6 +1848,7 @@ const DEVICE_RESETS: Readonly<Record<DeviceSetting, SettingReset>> = {
   lockOnSleep: { label: "Lock on sleep or screen lock", value: "On" },
   calendar: { label: "Calendar", value: "ISO" },
   contactLayout: { label: "Contacts layout", value: "Grid" },
+  walletLayout: { label: "Wallets layout", value: "Grid" },
 };
 
 function PersonalProfile({ state, onChange, onAppearance, onSwitchProfile }: {

@@ -112,6 +112,41 @@ test("the wallet's data loads from the node: the balance of a funded account and
   expect(data.height).toBe(BigInt(RECORDED.status.current_block_identifier.index));
 });
 
+test("a complete allocation or explicit empty vote needs no extra account read", async () => {
+  const entries = Array.from({ length: 20 }, (_, i) => ({ validator: "maple" + String.fromCharCode(97 + i), basisPoints: 500 }));
+  const split = entries.map(({ validator, basisPoints }, i) => i % 2 ? { validator, basis_points: basisPoints } : { name: validator, basisPoints });
+  for (const vote of [[], split]) {
+    const { post, calls } = replay({ "/account/details": { ...RECORDED.details, address: FUNDED_ADDRESS, vote } });
+    const { net } = await openHeartwood(setting, post);
+    const info = await net.accounts.get(FUNDED_ADDRESS);
+    expect(accountDetails(info)?.voteUnavailable).toBe(false);
+    expect(info.vote).toEqual(vote.length ? entries : []);
+    expect(calls.filter(call => call.route === "/account/details")).toHaveLength(1);
+  }
+});
+
+test("unavailable votes leave readable entries and the balance intact", async () => {
+  const entry = { validator: "maple", basis_points: 10_000 };
+  const half = { validator: "elm", basis_points: 5_000 };
+  for (const fields of [
+    {}, { vote: null }, { vote: "invalid" }, { vote: [], address: "different" },
+    { vote: [null] }, { vote: [entry, {}] }, { vote: [entry, { ...half, basis_points: 0 }] },
+    { vote: [{ ...entry, validator: "invalid name" }] }, { vote: [half, half] },
+    { vote: [half] }, { vote: [entry, half] },
+    { vote: [{ ...entry, name: "elm" }] }, { vote: [{ ...entry, basisPoints: 500 }] },
+    { vote: [{ validator: null, name: "elm", basisPoints: 10_000 }] },
+  ]) {
+    const { post } = replay({ "/account/details": { address: FUNDED_ADDRESS, ...fields } });
+    const { net } = await openHeartwood(setting, post);
+    const info = await net.accounts.get(FUNDED_ADDRESS);
+    expect(accountDetails(info)?.voteUnavailable).toBe(true);
+    expect(info.balances[0].amount).toBe(BigInt(RECORDED.balance.balances[0].value));
+    if (Array.isArray(fields.vote) && fields.vote[0] === entry) {
+      expect(info.vote[0]).toEqual({ validator: "maple", basisPoints: 10_000 });
+    }
+  }
+});
+
 test("validator directory status comes from the registration regardless of the ranking cutoff", async () => {
   const [first, second] = RECORDED.validators.validators;
   const listed = [

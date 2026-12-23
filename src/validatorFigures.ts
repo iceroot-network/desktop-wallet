@@ -43,6 +43,11 @@ export function utcDayLabel(dayStart: number): string {
 /** One UTC day as a closed range of milliseconds, as the indexer's `min_time_ms` and `max_time_ms` take it. */
 export type DayRange = { readonly start: number; readonly end: number };
 
+/** Count both endpoint days without materializing the registration history. */
+export function utcDayCount(fromMs: number, toMs: number): number {
+  return Math.max(0, (utcDayStart(toMs) - utcDayStart(fromMs)) / UTC_DAY_MS + 1);
+}
+
 /** The UTC days from the one that holds `fromMs` to the one that holds `toMs`, newest first. */
 export function daysBetween(fromMs: number, toMs: number): DayRange[] {
   const days: DayRange[] = [];

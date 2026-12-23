@@ -7,6 +7,7 @@ import type { Network, ValidatorInfo } from "./chainTypes";
 import { ValidatorDashboard } from "./ValidatorDashboard";
 import { ChainError } from "./shared/wallet-ops/heartwood";
 import recorded from "./test/validator-answers.json";
+import { addressFor } from "./test/addresses";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
 import {
   ReadQueue, readFinalizedHeight, readMissedSlots, readReliability, readRewardTiers, readRounds, readSeat, readSharing, readTerms, readValidatorRecord, readVoters,
@@ -57,6 +58,7 @@ function reads(overrides: Partial<ValidatorReads> = {}): ValidatorReads {
       const inside = BLOCKS.filter(block => block.timeMs >= (query.minTimeMs ?? 0) && block.timeMs <= (query.maxTimeMs ?? Infinity));
       return {
         blocks: inside.slice(query.offset, query.offset + query.limit).map(block => ({ height: block.height, timeMs: block.timeMs, round: 3, reward: 1_800_000_000_000_000_000n, fees: 5_000_000_000_000_000n, received: 1_625_000_000_000_000_000n })),
+        nextOffset: query.offset + query.limit < inside.length ? query.offset + query.limit : null,
         total: inside.length, stamp,
       };
     },
@@ -245,7 +247,7 @@ test("rewards: each block with its reward, fees and what was received, and the s
   await screen.findByText(/^Counted 2 UTC days/);
   const totals = Object.fromEntries([...document.querySelectorAll(".validator-totals > div")].map(box => [box.querySelector("dt")?.textContent, box.querySelector("dd")?.textContent]));
   expect(totals).toEqual({ "Today (UTC)": "48.75 ROOT", "Last 7 days": "48.75 ROOT", "Last 30 days": "48.75 ROOT", "Since registration": "48.75 ROOT" });
-  expect(document.body.textContent).toContain("Received is what reached this account after donations. A jailed validator's block reward is withheld; only fees are paid.");
+  expect(document.body.textContent).toContain("Received is what reached this account after Development and Ecosystem Funding and the burned part of the fees. A jailed validator's block reward is withheld; only fees are paid.");
   expect(screen.getByText(/^Counted from 2026-12-10 to block 600\./)).toBeTruthy();
 });
 
@@ -265,7 +267,7 @@ test("rewards: paging goes to the next 25 blocks and the focus returns to the he
 });
 
 test("rewards: a network that pays no block reward yet says an empty list is normal", async () => {
-  show(reads({ rewardTiers: async () => [0n, 0n], rewardBlocks: async () => ({ blocks: [], total: 0, stamp: { height: 600, timeMs: TIP } }) }));
+  show(reads({ rewardTiers: async () => [0n, 0n], rewardBlocks: async () => ({ blocks: [], total: 0, nextOffset: null, stamp: { height: 600, timeMs: TIP } }) }));
   open("Rewards");
   expect((await screen.findByRole("note")).textContent).toContain("Block rewards are not active yet on this network");
   await screen.findByText("No blocks yet. A validator forges blocks once it holds a seat.");
@@ -284,6 +286,41 @@ test("rewards: a failure while counting is shown with Retry, and the totals say 
   const alert = await screen.findByText(/The totals could not be counted|The network is unavailable/);
   fireEvent.click(within(alert.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Retry" }));
   await screen.findByText(/^Counted 2 UTC days/);
+});
+
+test("rewards: an incomplete day offers Retry and only the corrected total is shown", async () => {
+  const base = reads();
+  let incomplete = true;
+  show(reads({ rewardBlocks: async (address, query) => {
+    const page = await base.rewardBlocks(address, query);
+    if (query.minTimeMs === undefined || !incomplete) return page;
+    incomplete = false;
+    return { ...page, blocks: page.blocks.slice(1) };
+  } }));
+  open("Rewards");
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toMatch(/The totals could not be counted/);
+  expect(document.querySelector(".validator-totals")?.textContent).not.toContain("ROOT");
+  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+  await screen.findByText(/^Counted 2 UTC days/);
+  expect(document.querySelector(".validator-totals")?.textContent).toContain("48.75 ROOT");
+});
+
+test("rewards: leaving while the head is loading does not start the next read", async () => {
+  const base = reads();
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const finalizedHeight = vi.fn(base.finalizedHeight);
+  const rewardBlocks = vi.fn<ValidatorReads["rewardBlocks"]>(async (address, query) => {
+    if (query.limit === 1) await waiting;
+    return base.rewardBlocks(address, query);
+  });
+  const view = show(reads({ finalizedHeight, rewardBlocks }));
+  open("Rewards");
+  await waitFor(() => expect(rewardBlocks.mock.calls.some(([, query]) => query.limit === 1)).toBe(true));
+  view.unmount();
+  await act(async () => release());
+  expect(finalizedHeight).not.toHaveBeenCalled();
 });
 
 test("rewards: since registration counts further back on request, 60 days at a time", async () => {
@@ -374,6 +411,29 @@ test("voters: the count, the weights and a voter that does not count, in words",
   expect(document.body.textContent).not.toContain("2.35%");
 });
 
+test("voters: next and previous page through weights from heaviest to lightest", async () => {
+  const voters = Array.from({ length: 31 }, (_, i) => ({
+    address: addressFor("voter-" + i), balance: String(31 - i), weight: String(31 - i), basis_points: 10000, counts: true,
+  }));
+  const offsets: number[] = [];
+  show(reads({ voters: async (_address, offset, limit) => {
+    offsets.push(offset);
+    return readVoters({ block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP,
+      total_count: voters.length, voters: voters.slice(offset, offset + limit) });
+  } }));
+  open("Voters");
+  const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
+  await screen.findByText(voters[0].address);
+  expect(button("Previous").disabled).toBe(true);
+  fireEvent.click(button("Next"));
+  await screen.findByText(voters[25].address);
+  expect(screen.queryByText(voters[0].address)).toBeNull();
+  expect(button("Next").disabled).toBe(true);
+  fireEvent.click(button("Previous"));
+  await screen.findByText(voters[0].address);
+  expect(offsets).toEqual([0, 25, 0]);
+});
+
 test("voters: none yet is said in words", async () => {
   show(reads({ voters: async () => readVoters({ block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP, total_count: 0, voters: [] }) }));
   open("Voters");
@@ -416,13 +476,89 @@ test("sharing: terms in force, intervals, and a shortfall in words with an icon,
   expect(document.body.textContent).toContain("1 of 1 closed intervals show a shortfall.");
   const table = screen.getByRole("table", { name: "Sharing intervals, newest first" });
   const rows = within(table).getAllByRole("row").slice(1).map(row => [...row.querySelectorAll("th, td")].map(cell => cell.textContent));
-  expect(rows[0]).toEqual(["2026-12-09 to 2026-12-09", "Closed", "5.32 ROOT", "1.064 ROOT", "1.064 ROOT", "0.3394 ROOT", "0.7246 ROOT", "31.89%"]);
+  expect(rows[0]).toEqual(["2026-12-09 to 2026-12-09", "Closed", `20% · Daily ${term.payout_address}`, "5.32 ROOT", "1.064 ROOT", "1.064 ROOT", "0.3394 ROOT", "0.7246 ROOT", "31.89%"]);
   expect(rows[1]![1]).toBe("Settling");
   const flag = document.querySelector(".validator-flags li")!;
   expect(flag.textContent).toContain("Voters were paid 0.7246 ROOT less than the declared share");
   expect(flag.querySelector("svg")).not.toBeNull();
   expect(document.querySelectorAll(".validator-flags li")).toHaveLength(1);
   expect(document.body.textContent).toContain("does not rank or judge");
+});
+
+const P1 = "tice1yqsjygeyy5nzw2pf9g4jctfw9ucrzv3nxs6nvdec8yark0pa8clsftulu6";
+const P2 = "tice1qqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sfws6vj";
+const declaration = (height: number, bp: number, days: number, payout: string, effectiveFromMs: number) => ({ block_identifier: { index: height, hash: "6".repeat(64) }, timestamp: 1, transaction_identifier: { hash: "7".repeat(64) }, share_basis_points: bp, interval_days: days, payout_address: payout, effective_from_ms: effectiveFromMs, effective_from_seconds: 0 });
+const termsAnswer = (inForce: ReturnType<typeof declaration>, timeline: ReturnType<typeof declaration>[]) => readTerms({ block_identifier: { index: 600, hash: "1".repeat(64) }, timestamp: TIP, in_force: inForce, terms: timeline, total_count: timeline.length });
+const interval = (day: number, terms: { bp: number; days: number; payout: string }, state: "closed" | "settling" = "closed") => ({
+  start_seconds: 1, end_seconds: 2, start_ms: Date.UTC(2026, 11, day), end_ms: Date.UTC(2026, 11, day + 1), state, terms: { share_basis_points: terms.bp, interval_days: terms.days, payout_address: terms.payout },
+  pool: "100", owed: "20", expected: "20", credited: "20", shortfall: "0", paid_total: "0", ratio_ppm: 1_000_000, ...(state === "closed" ? { shows_shortfall: false } : {}), snapshots: 1,
+});
+
+test("sharing: a declaration that never takes force is marked, not shown with an 'in force from' date", async () => {
+  const weekly = declaration(28_447, 9800, 7, P1, Date.UTC(2026, 11, 18, 18));
+  const daily = declaration(33_850, 9500, 1, P1, Date.UTC(2026, 11, 16, 18));
+  show(reads({ terms: async () => termsAnswer(daily, [weekly, daily]) }));
+  open("Sharing");
+  await screen.findByText("95% shared with voters");
+  const table = screen.getByRole("table", { name: "Declared terms, oldest first" });
+  const rows = within(table).getAllByRole("row").slice(1).map(row => [...row.querySelectorAll("th, td")].map(cell => cell.textContent));
+  expect(rows[0]![0]).toBe("28447");
+  expect(rows[0]![4]).toBe("Never in force: replaced by the declaration at height 33850");
+  expect(rows[1]![4]).toBe("2026-12-16 18:00:00 UTC");
+  expect(table.textContent).not.toContain("2026-12-18");
+});
+
+test("sharing: running interval retains the weekly payout after a daily declaration takes effect", async () => {
+  const week = declaration(30, 2000, 7, "Weekly sample", Date.UTC(2026, 11, 4, 18));
+  const daily = declaration(40, 1500, 1, "Daily sample", Date.UTC(2026, 11, 7, 18));
+  show(reads({ terms: async () => termsAnswer(daily, [week, daily]) }));
+  open("Sharing");
+  const running = within(await screen.findByRole("region", { name: "Running interval" }));
+  expect(running.getByText("Weekly sample")).toBeTruthy();
+  expect(running.getByText("20%")).toBeTruthy();
+  expect(running.getByText("Weekly")).toBeTruthy();
+  expect(running.getByText(/2026-12-04 18:00:00 UTC/)).toBeTruthy();
+  expect(running.getByText(/2026-12-11 18:00:00 UTC/)).toBeTruthy();
+  const current = within(screen.getByRole("region", { name: "Current declaration" }));
+  expect(current.getByText("Daily sample")).toBeTruthy();
+  expect(current.getByText("15% shared with voters")).toBeTruthy();
+  expect(current.getByText("Daily")).toBeTruthy();
+  expect(await screen.findByText(/Nothing measured yet/)).toBeTruthy();
+  expect(screen.queryByRole("table", { name: "Sharing intervals, newest first" })).toBeNull();
+});
+
+test("sharing: each interval shows its own share, length and payout address, and a settling one paid from another address says so", async () => {
+  const weekly = { bp: 2000, days: 7, payout: P1 };
+  const dailyTerms = { bp: 1500, days: 1, payout: P2 };
+  const sharing = { block_identifier: { index: 600, hash: "1".repeat(64) }, timestamp: TIP, total_count: 2, intervals: [interval(11, dailyTerms, "settling"), interval(4, weekly, "settling")],
+    summary: { closed_intervals: 0, intervals_with_shortfall: 0, expected: "0", credited: "0", shortfall: "0", ratio_ppm: 1_000_000 } };
+  show(reads({ terms: async () => termsAnswer(declaration(40, 1500, 1, P2, Date.UTC(2026, 11, 7)), [declaration(30, 2000, 7, P1, Date.UTC(2026, 11, 4)), declaration(40, 1500, 1, P2, Date.UTC(2026, 11, 7))]), sharing: async () => readSharing(sharing) }));
+  open("Sharing");
+  const table = await screen.findByRole("table", { name: "Sharing intervals, newest first" });
+  const rows = within(table).getAllByRole("row").slice(1).map(row => [...row.querySelectorAll("th, td")].map(cell => cell.textContent));
+  expect(rows.map(row => row[2])).toEqual([`15% · Daily ${P2}`, `20% · Weekly ${P1}`]);
+  expect(document.body.textContent).toContain("A settling period is paid from the address of its own terms");
+});
+
+test("sharing: every interval of the window can be reached, ten at a time, with a pager and a count", async () => {
+  const terms = { bp: 2000, days: 1, payout: P1 };
+  const answer = (offset: number, limit: number) => readSharing({
+    block_identifier: { index: 600, hash: "1".repeat(64) }, timestamp: TIP, total_count: 30,
+    intervals: Array.from({ length: Math.min(limit, 30 - offset) }, (_, at) => interval(30 - (offset + at), terms)),
+    summary: { closed_intervals: 29, intervals_with_shortfall: 3, expected: "1", credited: "1", shortfall: "0", ratio_ppm: 900_000 },
+  });
+  const sharing = vi.fn(async (_address: string, offset: number, limit: number) => answer(offset, limit));
+  show(reads({ sharing }));
+  open("Sharing");
+  await screen.findByText("Periods 1 to 10 of 30 in the last 30 days.");
+  expect(sharing).toHaveBeenLastCalledWith(expect.any(String), 0, 10);
+  expect(screen.getByText("Page 1 of 3")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Older" }));
+  await screen.findByText("Periods 11 to 20 of 30 in the last 30 days.");
+  expect(sharing).toHaveBeenLastCalledWith(expect.any(String), 10, 10);
+  fireEvent.click(screen.getByRole("button", { name: "Older" }));
+  await screen.findByText("Periods 21 to 30 of 30 in the last 30 days.");
+  expect((screen.getByRole("button", { name: "Older" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
 test("the section buttons are toggles and only the section shown reads", async () => {

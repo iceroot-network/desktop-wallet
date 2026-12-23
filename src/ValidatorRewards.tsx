@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { CalendarMode } from "./calendar";
 import { formatCalendarTime } from "./calendar";
 import type { Network } from "./chainTypes";
-import { rewardsActive, utcDayLabel, daysBetween } from "./validatorFigures";
+import { rewardsActive, utcDayCount, utcDayLabel } from "./validatorFigures";
 import { countDays, daysBack, sinceRegistration, windowTotal, type DayTotal } from "./validatorTotals";
 import type { ValidatorReads, ValidatorRecord } from "./validatorReads";
 import { ReadAt, ReadStatus, failure, money, useQueueBusy, useRead } from "./validatorUi";
@@ -49,23 +49,32 @@ export function RewardsSection(props: {
   useEffect(() => { setTotals(null); setTotalsError(null); setDepth(FIRST_DAYS); }, [address]);
   useEffect(() => {
     let stopped = false;
+    const cancelled = () => stopped;
     setTotalsError(null);
     void (async () => {
-      const head = await reads.rewardBlocks(address, { offset: 0, limit: 1 });
+      const head = await reads.rewardBlocks(address, { offset: 0, limit: 1 }, cancelled);
+      if (stopped) return;
       const tipTimeMs = head.stamp.timeMs;
-      const finalized = (await reads.finalizedHeight()) ?? Math.max(1, head.stamp.height - 100);
-      const finalTimeMs = await reads.blockTime(Math.max(1, Math.min(finalized, head.stamp.height)));
-      const registeredMs = await reads.blockTime(Math.max(1, record.registrationHeight));
-      const available = daysBetween(registeredMs, tipTimeMs).length;
+      const finalized = (await reads.finalizedHeight(cancelled)) ?? Math.max(1, head.stamp.height - 100);
+      if (stopped) return;
+      const finalTimeMs = await reads.blockTime(Math.max(1, Math.min(finalized, head.stamp.height)), cancelled);
+      if (stopped) return;
+      const registeredMs = await reads.blockTime(Math.max(1, record.registrationHeight), cancelled);
+      if (stopped) return;
+      const available = utcDayCount(registeredMs, tipTimeMs);
       const target = Math.max(1, Math.min(depth, available));
       const days = daysBack(tipTimeMs, target);
-      if (!stopped) setTotals(current => ({ tipTimeMs, tipHeight: head.stamp.height, registeredMs, target, counted: current?.counted ?? new Map(), running: true }));
+      setTotals(current => ({ tipTimeMs, tipHeight: head.stamp.height, registeredMs, target, counted: current?.counted ?? new Map(), running: true }));
       await countDays(reads, address, days, {
-        key: props.cacheKey, tipTimeMs, finalTimeMs, stopped: () => stopped,
+        key: props.cacheKey, tipTimeMs, finalTimeMs, stopped: cancelled,
         onDay: counted => { if (!stopped) setTotals({ tipTimeMs, tipHeight: head.stamp.height, registeredMs, target, counted: new Map(counted), running: true }); },
       });
       if (!stopped) setTotals(current => current && { ...current, running: false });
-    })().catch(error => { if (!stopped) setTotalsError(failure(error, "The totals could not be counted")); });
+    })().catch(error => {
+      if (stopped) return;
+      setTotals(null);
+      setTotalsError(failure(error, "The totals could not be counted"));
+    });
     return () => { stopped = true; };
     // The run is wanted again after an address, a depth, a press of "Retry" or a tick of five minutes.
   }, [address, depth, again, props.tick, reads, record.registrationHeight, props.cacheKey]);
@@ -105,7 +114,7 @@ export function RewardsSection(props: {
         <td className="num">{money(net, block.reward, privacy)}</td><td className="num">{money(net, block.fees, privacy)}</td><td className="num">{money(net, block.received, privacy)}</td>
       </tr>)}</tbody>
     </table>}
-    <p className="flow-note">Received is what reached this account after donations. A jailed validator's block reward is withheld; only fees are paid.</p>
+    <p className="flow-note">Received is what reached this account after Development and Ecosystem Funding and the burned part of the fees. A jailed validator's block reward is withheld; only fees are paid.</p>
     {page1 && <div className="flow-actions">
       <button type="button" className="button button-ghost" disabled={page === 1} onClick={() => setPage(page - 1)}>Newer</button>
       <span>Page {page} of {lastPage}</span>

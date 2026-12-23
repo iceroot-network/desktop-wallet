@@ -18,8 +18,16 @@ export function pickerLead(choices = networkChoices(PRESET_ENDPOINTS)): string {
   const presets = choices.filter(choice => choice.id !== "custom");
   const available = presets.filter(choice => choice.available).map(choice => choice.name);
   const waiting = presets.filter(choice => !choice.available).map(choice => choice.name);
-  const first = available.length === 0 ? "Enter the address of a node." : available.length === 1 ? `Choose ${available[0]} or enter a custom node address.` : `Choose ${joinedOr(available)}, or enter a custom node address.`;
-  return waiting.length === 0 ? first : `${first} ${joined(waiting)} will be selectable when ${waiting.length === 1 ? "it launches" : "they launch"}.`;
+  const custom = choices.some(choice => choice.id === "custom");
+  let first: string;
+  if (!custom && choices.some(choice => choice.id === "testnet" && choice.available)) {
+    first = "Testnet is selected by default and recommended for most users. Devnet is for developers. Select “Check connection” to continue.";
+  } else if (!custom) {
+    first = available.length ? "Choose " + joinedOr(available) + "." : "";
+  } else {
+    first = available.length === 0 ? "Enter the address of a node." : available.length === 1 ? "Choose " + available[0] + " or enter a custom node address." : "Choose " + joinedOr(available) + ", or enter a custom node address.";
+  }
+  return waiting.length === 0 ? first : `${first} ${joined(waiting)} will be selectable when ${waiting.length === 1 ? "it launches" : "they launch"}.`.trim();
 }
 
 /** The networks the picker lists that are not live yet, as a sentence ("Mainnet is not live yet."), or an empty text when all are. */

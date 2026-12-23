@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ChartPie, ChevronDown, Coins, Globe2, Hash, WalletMinimal } from "lucide-react";
 import type { VoteEntry } from "./chainTypes";
-import { walletCopy as copy } from "./shared/wallet-ops/copy";
+import { bytes, walletCopy as copy } from "./shared/wallet-ops/copy";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
 import type { Review } from "./shared/wallet-ops/transferSession";
 import { ValidatorBadge } from "./ValidatorBadge";
 import type { VoteCandidate } from "./validatorReads";
+import { voteUnavailableMessage } from "./voteAttestation";
 import { safeText } from "./walletData";
 import { formatShare } from "./WalletPages";
 import { VoteRing, voteSlices } from "./WalletVoteSplit";
@@ -16,7 +17,7 @@ export type VoteContext = {
   replacesVote: boolean;
   flagged: readonly string[];
   remove: () => void;
-  recheck: () => Promise<void>;
+  recheck: (signal: AbortSignal) => Promise<boolean>;
   refreshFailed: boolean;
   refused: (validator: unknown, names: readonly string[]) => Promise<string>;
 };
@@ -24,29 +25,43 @@ export type VoteContext = {
 type VoteReviewProps = Pick<VoteContext, "validators" | "replacesVote" | "flagged" | "remove" | "refreshFailed"> & {
   review: Extract<Review, { kind: "transaction" }>;
   refusal?: string;
+  checkAgain: () => void;
 };
 
-export function VoteAlert({ flagged, remove, refusal }: Pick<VoteReviewProps, "flagged" | "remove" | "refusal">) {
+export function VoteAlert({ validators, flagged, remove, refusal }: Pick<VoteReviewProps, "validators" | "flagged" | "remove" | "refusal">) {
   const alert = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (refusal) alert.current?.scrollIntoView?.({ block: "nearest" });
   }, [refusal]);
   if (!flagged.length) return null;
+  const offline = new Set(validators.filter(item => item.voteOffline).map(item => item.name));
+  const unavailable = flagged.filter(name => offline.has(name));
+  const missing = flagged.filter(name => !offline.has(name));
   return <div className="vote-alert" role="alert" ref={alert}>
-    <span>{refusal || <>No recent attestation for <strong>{flagged.map(safeText).join(", ")}</strong>. The network may refuse this vote.</>}</span>
+    <span>{refusal || <>
+      {unavailable.length > 0 && voteUnavailableMessage(unavailable.map(safeText))}
+      {unavailable.length > 0 && missing.length > 0 && " "}
+      {missing.length > 0 && <>No recent attestation for <strong>{missing.map(safeText).join(", ")}</strong>. The network may refuse this vote.</>}
+    </>}</span>
     <button type="button" className="button button-secondary" onClick={remove}>Remove flagged validators</button>
   </div>;
 }
 
-export function VoteReview({ review, validators, replacesVote, flagged, remove, refusal, refreshFailed }: VoteReviewProps) {
+export function VoteReview({ review, validators, replacesVote, flagged, remove, refusal, refreshFailed, checkAgain }: VoteReviewProps) {
   const [expanded, setExpanded] = useState(false);
   const [highlight, setHighlight] = useState<string | null>(null);
   const listId = useId();
+  const warnings = useRef<HTMLDivElement>(null);
+  const needsCheck = refreshFailed || flagged.length > 0;
+  useEffect(() => {
+    // The final check can stop signing while the expanded review is scrolled down.
+    if (needsCheck && !refusal) warnings.current?.scrollIntoView?.({ block: "center" });
+  }, [needsCheck, refusal]);
   const { preview, shown } = review;
   // The vote operation has already checked these entries against the selection.
   // Keep the native draft order and exact shares, even when the picker was sorted differently.
   const { entries } = preview.operation as { entries: readonly VoteEntry[] };
-  const addresses = new Map(validators.map(({ name, address }) => [name, address]));
+  const byName = new Map(validators.map(item => [item.name, item]));
   const slices = voteSlices(entries);
   const shares = entries.map(entry => entry.basisPoints);
   const low = Math.min(...shares);
@@ -62,7 +77,7 @@ export function VoteReview({ review, validators, replacesVote, flagged, remove, 
         <button className="vote-breakdown-toggle" type="button" aria-expanded={expanded} aria-controls={listId}
           onClick={() => { setExpanded(!expanded); setHighlight(null); }}>
           <span className="vote-stack" aria-hidden="true">
-            {slices.slice(0, 5).map(({ validator }) => <ValidatorBadge key={validator} address={addresses.get(validator) ?? validator} />)}
+            {slices.slice(0, 5).map(({ validator }) => <ValidatorBadge key={validator} address={byName.get(validator)?.address ?? validator} />)}
           </span>
           {expanded ? "Hide validators" : `View all ${entries.length} validators`}
           <ChevronDown size={15} aria-hidden="true" />
@@ -75,16 +90,22 @@ export function VoteReview({ review, validators, replacesVote, flagged, remove, 
       </div>
     </div>
 
-    {refreshFailed && !refusal && <p role="status">Could not refresh validator attestations. The last available list is shown.</p>}
-    <VoteAlert flagged={flagged} remove={remove} refusal={refusal} />
+    {needsCheck && <div ref={warnings}>
+      {refreshFailed && !refusal && <div className="vote-alert" role="alert">
+        <span>Could not verify every selected validator. Check again before signing.</span>
+        <button type="button" className="button button-secondary" onClick={checkAgain}>Check again</button>
+      </div>}
+      <VoteAlert validators={validators} flagged={flagged} remove={remove} refusal={refusal} />
+    </div>}
     <div id={listId} hidden={!expanded} className="vote-breakdown" role="region" aria-label="Validator shares and addresses"
       tabIndex={0} onMouseLeave={() => setHighlight(null)}>
       {expanded && <ul>{slices.map(slice => {
-        const address = addresses.get(slice.validator);
+        const candidate = byName.get(slice.validator);
+        const address = candidate?.address;
         return <li key={slice.validator} className={highlight === slice.validator ? "highlighted" : ""}
           onMouseEnter={() => setHighlight(slice.validator)}>
           <ValidatorBadge address={address ?? slice.validator} />
-          <strong>{slice.name}{flagged.includes(slice.validator) && <span className="vote-unconfirmed"> · No attestation</span>}</strong>
+          <strong>{slice.name}{flagged.includes(slice.validator) && <span className="vote-unconfirmed"> · {candidate?.voteOffline ? "Vote unavailable" : "No attestation"}</span>}</strong>
           <code>{address ? safeText(address) : "Address unavailable"}</code>
           <span>{slice.percent}</span>
           <small>{slice.basisPoints} basis points</small>
@@ -95,7 +116,7 @@ export function VoteReview({ review, validators, replacesVote, flagged, remove, 
     <dl className="vote-facts">
       <div><dt><WalletMinimal aria-hidden="true" />From</dt><dd><code>{safeText(preview.sender)}</code></dd></div>
       <div><dt><Globe2 aria-hidden="true" />Network</dt><dd>{safeText(preview.network)} · Chain {preview.chainId}</dd></div>
-      {preview.memo && <div><dt>Memo</dt><dd>{safeText(preview.memo)}</dd></div>}
+      {preview.memo && <div><dt>Memo</dt><dd>{safeText(preview.memo)}<small>{bytes(preview.memo)} bytes, shown exactly as signed</small></dd></div>}
       <div><dt><Hash aria-hidden="true" />Transaction ID</dt><dd><code>{preview.id}</code></dd></div>
     </dl>
     <div className="vote-footnote">

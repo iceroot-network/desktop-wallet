@@ -1,21 +1,24 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Copy } from "lucide-react";
 import { afterPaint } from "./afterPaint";
+import { requireNoPending } from "./chainReads";
 import { Flow } from "./Flow";
 import { subscribeLocks } from "./keys";
 import { useOnLock } from "./onLock";
 import type { FillMax } from "./MaxAmount";
 import { prepareAssetMax, type AssetMax } from "./maxTransfer";
 import { PqError, pqErrorText } from "./pqKeys";
-import { MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
-import { walletCopy as copy } from "./shared/wallet-ops/copy";
+import type { TransferEntry } from "./pqSend";
+import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED, needsDifferentMember } from "./pqSentences";
+import { LOOK_ALIKE_CONFIRM } from "./shared/wallet-ops/assetText";
+import { bytes, walletCopy as copy } from "./shared/wallet-ops/copy";
 import { exactAmount, permissionRows, type OperationForm, type ReviewRow } from "./shared/wallet-ops/pqOperations";
 import { stateText } from "./shared/wallet-ops/pqSend";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { VoteReview, type VoteContext } from "./VoteReview";
 import { RecipientAddress, type RecipientNames } from "./recipientNames";
 import { WatchStopped } from "./WatchStopped";
-import { memoTooLong, type DraftRequest, type Review, type TransferSession } from "./shared/wallet-ops/transferSession";
+import { memoTooLong, type DraftRequest, type Review, type Sent, type TransferSession } from "./shared/wallet-ops/transferSession";
 import { operationMessage, safeText } from "./walletData";
 import type { WalletOperations } from "./walletOperations";
 import "./wallet-flows.css";
@@ -43,16 +46,17 @@ export type OperationScreenProps = {
  * page builds the request from what was typed (`make` throws the sentence that names the wrong field), and `key` is
  * the one text of everything typed, so that a preview is signed only for the form it was made from.
  */
-export type RequestForm = { readonly kind: "request"; readonly key: string; readonly make: () => DraftRequest };
+export type RequestForm = { readonly kind: "request"; readonly key: string; readonly make: (entries: readonly TransferEntry[]) => DraftRequest };
 
 type FlowProps = OperationScreenProps & {
   title: string; form: OperationForm | RequestForm; ready: boolean;
   children: ReactNode | ((onMax: FillMax, busy: boolean) => ReactNode);
   assetMax?: AssetMax;
+  assetFeeCheck?: (fee: bigint) => Promise<void>;
   recipientNames?: RecipientNames;
   /** The wallet's balance of the network's coin in base units, when the page read it: the review then states the balance after the fee and the debit. */
   balance?: bigint | null;
-  /** What the result says in place of "N <coin> left the account" (a flow that moves no ROOT, a lock, a swap). */
+  /** What the result says in place of "N <coin> left the account" after inclusion. */
   sentSummary?: (total: string) => string;
   /** Optional extra action rendered on the sent receipt (for example, opening the newly created asset's authority view). */
   sentAction?: (sent: { readonly id: string; readonly after?: readonly ReviewRow[] }) => ReactNode;
@@ -119,7 +123,20 @@ function doneWord(label: string): string {
   }
 }
 
-function OperationPane({ operations, walletName, title, form, ready, children, assetMax, recipientNames, onExit, onActivity, session, signal, locked, lockedWarning, balance, privateMode, sentSummary, sentAction, voteTable }: FlowProps & {
+type ReceiptAmount = { readonly value: string; readonly symbol: string; readonly label: string };
+
+function receiptText(sent: Sent, amount: ReceiptAmount | undefined, waiting: boolean, summary: FlowProps["sentSummary"]): string {
+  if (amount) {
+    const shown = `${amount.value} ${safeText(amount.symbol)}`;
+    const action = doneWord(amount.label);
+    const result = waiting ? `If included, ${shown} will be ${action}` : `${shown} ${action}`;
+    return `${result}. Network fee: ${sent.fee} ${sent.ticker}.`;
+  }
+  if (waiting) return `If included, ${sent.total} ${sent.ticker} will leave the account, fee included.`;
+  return summary ? summary(sent.total) : copy.totalPaid(sent.total, sent.ticker);
+}
+
+function OperationPane({ operations, walletName, title, form, ready, children, assetMax, assetFeeCheck, recipientNames, onExit, onActivity, session, signal, locked, lockedWarning, balance, privateMode, sentSummary, sentAction, voteTable }: FlowProps & {
   session: TransferSession; signal: AbortSignal; locked: boolean; lockedWarning: string;
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
@@ -134,9 +151,15 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
   const starting = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const sentAmount = useRef<{ readonly value: string; readonly symbol: string; readonly label: string } | undefined>(undefined);
+  const sentAmount = useRef<ReceiptAmount | undefined>(undefined);
   const busy = view.busy || opening || checkingVote || checkingMax || checkingNames;
   const flagged = !!voteTable?.flagged.length;
+  const signBlocked = flagged || !!voteTable?.refreshFailed || !!recipientNames?.blocked;
+  // An asset on this review reads like the network's coin: the holder ticks that the asset ids were compared before signing.
+  const lookAlike = view.review?.kind === "transaction" ? view.review.details.lookAlike : undefined;
+  const [lookAlikeSeenFor, setLookAlikeSeenFor] = useState<string | null>(null);
+  const reviewId = view.review?.kind === "transaction" ? view.review.preview.id : null;
+  const lookAlikeOpen = lookAlike !== undefined && !view.kept && lookAlikeSeenFor !== reviewId;
   // Keep quotes and unchecked balance changes on Details, away from the signing controls.
   const stage = checkingMax ? 0 : steps.findIndex(step => step.id === view.stage);
   const askNow = useOnLock(stage === 2 || view.kept || (stage === 1 && view.busy) ? "keep" : "stay");
@@ -168,6 +191,18 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
     }
   }
 
+  async function checkHolder(reviewedNonce?: string) {
+    setCheckingNames(true);
+    const record = await operations.accountNonces();
+    if (signal.aborted) return;
+    operations.requireIdentity();
+    requireNoPending(record, "Give the permission");
+    if (reviewedNonce !== undefined && record.nonce.toString() !== reviewedNonce) {
+      throw new Error("The holder’s account changed. Review the permission again.");
+    }
+    setCheckingNames(false);
+  }
+
   async function prepare(fillMax = false) {
     if (starting.current || busy || (!ready && !fillMax)) return;
     if (fillMax && (!assetMax || form.kind !== "asset-transfer")) return;
@@ -177,7 +212,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
       operations.requireIdentity();
       if (voteTable) {
         setCheckingVote(true);
-        await voteTable.recheck();
+        await voteTable.recheck(signal);
         if (signal.aborted) return;
         setCheckingVote(false);
       }
@@ -201,8 +236,13 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
         setLegacyPasswordNeeded(false);
       }
       if (signal.aborted) return;
+      if (permission) {
+        await checkHolder();
+        if (signal.aborted) return;
+      }
       let draftForm = form;
-      if (form.kind === "asset-transfer" && recipientNames && !fillMax) {
+      let requestEntries: readonly TransferEntry[] = [];
+      if (recipientNames && !fillMax) {
         setCheckingNames(true);
         const entries = await recipientNames.prepare(() => !signal.aborted);
         if (signal.aborted) return;
@@ -211,15 +251,18 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
           return;
         }
         operations.requireIdentity();
-        draftForm = { ...form, entries };
+        if (form.kind === "asset-transfer") draftForm = { ...form, entries };
+        else requestEntries = entries;
         setCheckingNames(false);
       }
       if (draftForm.kind === "asset-transfer" && assetMax && (fillMax || assetMax.quote)) {
         setCheckingMax(true);
         const notice = await prepareAssetMax(draftForm, session, assetMax, fillMax, signal);
         if (!signal.aborted) setMessage(notice);
+      } else if (draftForm.kind === "request") {
+        await session.prepareRequest(draftForm.key, draftForm.make(requestEntries));
       } else {
-        await (draftForm.kind === "request" ? session.prepareRequest(draftForm.key, draftForm.make()) : session.prepareOperation(draftForm));
+        await session.prepareOperation(draftForm, draftForm.kind === "asset-transfer" ? assetFeeCheck : undefined);
       }
     } catch (error) {
       if (!signal.aborted && mounted.current) setMessage(pqErrorText(error, "The wallet could not prepare this operation."));
@@ -229,12 +272,34 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
     }
   }
 
+  async function checkVoteAgain() {
+    if (!voteTable || starting.current || busy || view.kept) return;
+    starting.current = true;
+    setCheckingVote(true);
+    try {
+      await voteTable.recheck(signal);
+    } finally {
+      starting.current = false;
+      if (!signal.aborted) setCheckingVote(false);
+    }
+  }
+
   async function confirm() {
-    if (starting.current || busy || flagged || (!view.kept && recipientNames?.blocked)) return;
+    if (starting.current || busy || lookAlikeOpen || (view.kept ? flagged : signBlocked)) return;
     starting.current = true;
     setMessage("");
     try {
       operations.requireIdentity();
+      if (!view.kept && voteTable) {
+        setCheckingVote(true);
+        const allowed = await voteTable.recheck(signal);
+        if (signal.aborted || !allowed) return;
+        operations.requireIdentity();
+      }
+      if (view.review?.kind === "permission") {
+        await checkHolder(view.review.preview.holderNonce);
+        if (signal.aborted) return;
+      }
       if (!view.kept && recipientNames) {
         setCheckingNames(true);
         const unchanged = await recipientNames.verify(() => !signal.aborted);
@@ -249,11 +314,12 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
       if (view.kept) void session.resend();
       else void (form.kind === "request" ? session.confirmRequest(form.key) : session.confirmOperation(form));
     } catch (error) {
+      if (signal.aborted) return;
       askNow("stay");
       setMessage(pqErrorText(error, "The network could not be confirmed."));
     } finally {
       starting.current = false;
-      if (!signal.aborted) setCheckingNames(false);
+      if (!signal.aborted) { setCheckingNames(false); setCheckingVote(false); }
     }
   }
 
@@ -261,6 +327,11 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
     try { await navigator.clipboard.writeText(value); setCopied(message); }
     catch { setCopied(copy.copyUnavailable); }
   }
+
+  // An earlier send of this wallet that got no answer may already be in the pool: until it is settled the details and the review say so,
+  // as the Send page does. A permission signed off-chain sends nothing.
+  const unsettled = view.unknown && !sent && !permission;
+  const shownMessage = keepUncertainty(message || (view.error && !(flagged && view.kept) ? view.error : ""), unsettled);
 
   const contents = <>
     {stage === 0 && <form onSubmit={event => { event.preventDefault(); void prepare(); }}>
@@ -274,7 +345,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
     </form>}
     {!checkingMax && view.review && <fieldset className="flow-form transaction-fields" disabled={busy}>
       {voteTable && view.review.kind === "transaction" && view.review.preview.kind === "vote" && view.review.details.rows.length > 0
-        ? <VoteReview review={view.review} {...voteTable} refusal={view.kept ? view.error : undefined}
+        ? <VoteReview review={view.review} {...voteTable} checkAgain={checkVoteAgain} refusal={view.kept ? view.error : undefined}
             remove={async () => {
               if (view.kept) await session.cancelSend();
               else await session.editDetails();
@@ -282,12 +353,16 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
             }} />
         : <OperationReview review={view.review} balance={privateMode ? null : balance ?? null} recipients={recipientNames?.reviewed} />}
       {!view.kept && recipientNames?.warning}
-      {view.kept
+      {lookAlike !== undefined && !view.kept && <label className="operation-choice"><input type="checkbox" checked={!lookAlikeOpen} onChange={event => setLookAlikeSeenFor(event.target.checked ? reviewId : null)} /><span>{LOOK_ALIKE_CONFIRM}</span></label>}
+      {view.kept && !view.unknown && view.review.kind === "transaction" && view.review.preview.kind === "multisig-register" && needsDifferentMember(view.error)
+        ? <div className="flow-actions"><button className="button button-primary" onClick={() => void session.cancelSend()}>Edit members</button></div>
+        : view.kept
         ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>{copy.doNotSend}</button><button className="button button-primary" disabled={flagged} onClick={confirm}>{copy.sendAgain}</button></div>
-        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" disabled={flagged || recipientNames?.blocked} onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
+        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" disabled={signBlocked || lookAlikeOpen} onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
     </fieldset>}
     {sent && <div className="flow-result">
-      <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code><p>{sentAmount.current ? `${sentAmount.current.value} ${safeText(sentAmount.current.symbol)} ${doneWord(sentAmount.current.label)}. Network fee: ${sent.total} ${sent.ticker}.` : sentSummary ? sentSummary(sent.total) : copy.totalPaid(sent.total, sent.ticker)}</p>
+      <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code>
+        <p>{receiptText(sent, sentAmount.current, view.txState.kind === "waiting", sentSummary)}</p>
         {view.watchStopped && <WatchStopped onAgain={() => session.checkAgain()} />}
         {sent.after && sent.after.length > 0 && <dl className="flow-facts" aria-label="What the transaction made">{sent.after.map(row => <div key={row.label}><dt>{safeText(row.label)}</dt><dd>{row.mono ? <code>{safeText(row.value)}</code> : safeText(row.value)}{row.note && <small>{safeText(row.note)}</small>}</dd></div>)}</dl>}</div>
       <div className="flow-actions">
@@ -307,8 +382,8 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
       </div>
     </div>}
     {copied && <p role="status">{copied}</p>}
-    {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : checkingNames ? "Checking registered names…" : checkingMax ? "Checking balances and fee…" : view.status || "Opening the wallet…"}</p>}
-    {(message || (view.error && !(flagged && view.kept))) && <p className="flow-error" role="alert">{operationMessage(message || view.error, privateMode)}</p>}
+    {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : checkingNames ? (permission ? "Checking the holder’s account…" : "Checking registered names…") : checkingMax ? "Checking balances and fee…" : view.status || "Opening the wallet…"}</p>}
+    {shownMessage && <p className="flow-error" role="alert">{operationMessage(shownMessage, privateMode)}</p>}
   </>;
   if (voteTable && stage === 0) return contents;
   return <Flow title={title} steps={steps} current={stage} outcome={stage === 2 ? "success" : undefined}
@@ -333,6 +408,15 @@ function OperationReview({ review, balance, recipients }: { review: Review; bala
   const rows = (review.kind === "permission" ? permissionRows(review.preview) : review.details.rows).map(row => shownRow(row, amount));
   const ticker = nativeTicker(review.preview);
   const isNonRootAsset = Boolean(amount && !amount.native);
+  // Drafts can sort distributions. Bind each label to its verified full address, consuming repeated outputs in order.
+  const labels = new Map<string, string[]>();
+  for (const row of recipients ?? []) {
+    if (!row.address) continue;
+    const key = row.address.toLowerCase();
+    const names = labels.get(key) ?? [];
+    names.push(row.name);
+    labels.set(key, names);
+  }
   return <div className="transfer-review">
     {amount && <div className="transfer-total"><span className="eyebrow">{amount.label}</span><strong>{amount.value} {safeText(amount.symbol)}</strong></div>}
     <p className="flow-intro">{copy.reviewIntro}</p>
@@ -342,15 +426,13 @@ function OperationReview({ review, balance, recipients }: { review: Review; bala
         <div><dt>Transaction id</dt><dd><code>{transaction.preview.id}</code></dd></div>
         <div><dt>From</dt><dd><code>{safeText(transaction.preview.sender)}</code></dd></div>
       </>}
-      {rows.map((row, index) => {
-        // Asset transfers start with the asset id, then one row per preview output in order.
-        const recipient = recipients?.[index - 1];
-        const name = recipient?.address === row.value ? recipient.name : undefined;
+      {rows.map(row => {
+        const name = row.mono ? labels.get(row.value.toLowerCase())?.shift() : undefined;
         return <div key={row.label}><dt>{safeText(row.label)}</dt><dd>{row.mono
           ? <RecipientAddress name={name} address={safeText(row.value)} /> : safeText(row.value)}{row.note && <small>{safeText(row.note)}</small>}</dd></div>;
       })}
       {transaction && <>
-        <div><dt>Memo</dt><dd>{safeText(transaction.preview.memo) || "No memo"}</dd></div>
+        <div><dt>Memo</dt><dd>{safeText(transaction.preview.memo) || "No memo"}{transaction.preview.memo !== "" && <small>{bytes(transaction.preview.memo)} bytes, shown exactly as signed</small>}</dd></div>
         <div><dt>Fee</dt><dd>{transaction.shown.fee} {ticker}
           {transaction.preview.kind === "name-register" && <small>Includes the name registration surcharge.</small>}
           {transaction.preview.kind === "name-claim" && <small>Includes the name claim surcharge.</small>}

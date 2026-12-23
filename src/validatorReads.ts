@@ -7,7 +7,9 @@
 // one gets HTTP 503 at once). Every read of the page therefore goes through one queue, one request at a time, and a
 // busy or rate-limited answer is tried again after 2, 4 and 8 seconds.
 
+import { readUnits } from "./amount";
 import { ask } from "./chainReads";
+import { accountAllowsVoting } from "./heartwood";
 import { ChainError } from "./shared/wallet-ops/heartwood";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 
@@ -19,7 +21,7 @@ const rec = (value: unknown, what: string): Json => (isRecord(value) ? value : b
 const list = (value: unknown, what: string): unknown[] => (Array.isArray(value) ? value : bad(what));
 const text = (value: unknown, what: string): string => (typeof value === "string" ? value : bad(what));
 const count = (value: unknown, what: string): number => (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : bad(what));
-const units = (value: unknown, what: string): bigint => (typeof value === "string" && /^(0|[1-9][0-9]{0,40})$/.test(value) ? BigInt(value) : bad(what));
+const units = (value: unknown, what: string): bigint => readUnits(value) ?? bad(what);
 const flag = (value: unknown, what: string): boolean => (typeof value === "boolean" ? value : bad(what));
 const address = (value: unknown, what: string): string => (typeof value === "string" && value.length > 0 && value.length < 200 ? value : bad(what));
 const hash = (value: unknown, what: string): string => (typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : bad(what));
@@ -72,7 +74,10 @@ export class ReadQueue {
   run<T>(read: () => Promise<T>, cancelled: () => boolean = () => false): Promise<T> {
     const result = this.#tail.then(async () => {
       for (let attempt = 0; ; attempt += 1) {
-        if (cancelled()) throw new ChainError("unavailable", "The read was cancelled.", { cancelled: true });
+        if (cancelled()) {
+          this.#setBusy(false);
+          throw new ChainError("unavailable", "The read was cancelled.", { cancelled: true });
+        }
         this.#running += 1;
         this.maxRunning = Math.max(this.maxRunning, this.#running);
         try {
@@ -111,6 +116,9 @@ export type ValidatorRecord = {
   readonly stamp: Stamp;
 };
 
+/** The attestation member that holds the node's exact build stamp, for example `v0.2.0-testnet.1` (api.md 4.14: shown when present, else `software_version`). It names a build, not a key. */
+const BUILD_STAMP = "release";
+
 /** `/validator` of the relay: the validator by its address. */
 export function readValidatorRecord(answer: Json): ValidatorRecord {
   const item = rec(answer["validator"], "validator");
@@ -125,7 +133,7 @@ export function readValidatorRecord(answer: Json): ValidatorRecord {
     name: text(item["name"], "name"), address: address(item["address"], "address"),
     status: status === "active" ? "active" : status === "resigned_temporary" ? "resigned-temporary" : "resigned-permanent",
     registrationHeight: count(item["registration_height"], "registration_height"), ranking,
-    softwareVersion: attestation !== null && typeof attestation["software_version"] === "string" ? attestation["software_version"] : null,
+    softwareVersion: attestation === null ? null : typeof attestation[BUILD_STAMP] === "string" && attestation[BUILD_STAMP] !== "" ? attestation[BUILD_STAMP] : typeof attestation["software_version"] === "string" ? attestation["software_version"] : null,
     stamp: stampOf(answer),
   };
 }
@@ -155,7 +163,23 @@ export function readSeat(answer: Json): SeatState | null {
   };
 }
 
-export type VoteCandidate = { name: string; address: string; noAttestation?: boolean };
+/** Read voting eligibility and the current vote from the same account snapshot. */
+export async function readVotingIdentity(reader: HeartwoodReader, address: string) {
+  const details = await ask(reader, "relay", "/account/details", { account_identifier: { address } });
+  if (details["address"] !== address) bad("address");
+  if (details["name"] != null && !/^[a-z]{1,20}$/.test(text(details["name"], "name"))) bad("name");
+  units(details["mempool_nonce"], "mempool_nonce");
+  const vote = list(details["vote"] ?? [], "vote").map(entry => {
+    const item = rec(entry, "vote[]");
+    const validator = text(item["validator"], "validator");
+    const basisPoints = count(item["basis_points"], "basis_points");
+    if (!/^[a-z]{1,20}$/.test(validator) || basisPoints > 10_000) bad("vote[]");
+    return { validator, basisPoints };
+  });
+  return { vote, canVote: accountAllowsVoting(details, address) };
+}
+
+export type VoteCandidate = { name: string; address: string; voteOffline?: boolean; noAttestation?: boolean };
 
 /** The page size of the voting list read: the relay's largest. */
 const VOTING_PAGE = 100;
@@ -173,8 +197,8 @@ function endlessList(why: string, details: Json = {}): never {
  * `MAX_VOTING` validators are each refused, so a relay cannot keep the read going (at most 21 pages are asked for). The
  * first entry of each name is kept.
  *
- * The relay shows attestations for the current and previous rounds. A rank inside the seat limit need not be an actual
- * seat when finality is enforced.
+ * Use the receiving relay's verdict for each validator (api.md 4.14). Its pool can count activity outside
+ * the displayed attestation window. Only fall back to seat and attestation data without a boolean verdict.
  */
 export async function readVotingValidators(reader: HeartwoodReader): Promise<VoteCandidate[]> {
   const candidates: VoteCandidate[] = [];
@@ -197,6 +221,11 @@ export async function readVotingValidators(reader: HeartwoodReader): Promise<Vot
       if (!/^[a-z]{1,20}$/.test(name)) bad("validator name");
       const candidate: VoteCandidate = { name, address: address(item["address"], "validator address") };
       candidates.push(candidate);
+      const offline = item["vote_offline"];
+      if (typeof offline === "boolean") {
+        candidate.voteOffline = offline;
+        continue;
+      }
       const ranking = isRecord(item["ranking"]) ? item["ranking"] : {};
       const round = ranking["round"];
       const attested = isRecord(item["attestation"]) ? item["attestation"]["round"] : null;
@@ -237,7 +266,7 @@ export type RewardBlock = {
   /** What reached the validator's account: the reward less donations, plus the fees less the burned part. */
   readonly received: bigint;
 };
-export type RewardPage = { readonly blocks: readonly RewardBlock[]; readonly total: number; readonly stamp: Stamp };
+export type RewardPage = { readonly blocks: readonly RewardBlock[]; readonly total: number; readonly nextOffset: number | null; readonly stamp: Stamp };
 
 /** `/search/blocks` of the indexer, for one producer. */
 export function readRewardPage(answer: Json, producer: string): RewardPage {
@@ -249,7 +278,8 @@ export function readRewardPage(answer: Json, producer: string): RewardPage {
       reward: units(item["reward"], "reward"), fees: units(item["total_fee"], "total_fee"), received: units(item["forger_payout"], "forger_payout"),
     };
   });
-  return { blocks, total: count(answer["total_count"], "total_count"), stamp: stampOf(answer) };
+  const nextOffset = answer["next_offset"] == null ? null : count(answer["next_offset"], "next_offset");
+  return { blocks, total: count(answer["total_count"], "total_count"), nextOffset, stamp: stampOf(answer) };
 }
 
 export type ReliabilityWindow = { readonly days: number; readonly produced: number; readonly missed: number; readonly seatedSeconds: number; readonly ppm: number | null; readonly reason: string | null };
@@ -305,18 +335,60 @@ function readTermsEntry(value: unknown, what: string): Terms {
     declaredAt: blockId(item["block_identifier"], "block_identifier").height, effectiveFromMs: count(item["effective_from_ms"], "effective_from_ms"),
   };
 }
-/** `/validator/terms` of the indexer: the terms in force and the timeline, oldest first. */
-export function readTerms(answer: Json): { readonly inForce: Terms | null; readonly timeline: readonly Terms[]; readonly stamp: Stamp } {
-  return {
-    inForce: answer["in_force"] == null ? null : readTermsEntry(answer["in_force"], "in_force"),
-    timeline: list(answer["terms"], "terms").map(entry => readTermsEntry(entry, "terms[]")),
-    stamp: stampOf(answer),
-  };
+type RunningInterval = { readonly startMs: number; readonly endMs: number; readonly terms: Terms };
+
+/** Replay the indexer's interval cursor at the terms snapshot (indexer.md 6.1–6.2).
+ * Skip whole periods between changes. A declaration inside a period waits for its end. */
+function runningInterval(timeline: readonly Terms[], current: Terms | null, stamp: Stamp): RunningInterval | "unknown" | null {
+  const day = 86_400_000;
+  if (timeline.some((entry, i) => (entry.intervalDays !== 1 && entry.intervalDays !== 7) || entry.shareBasisPoints > 10_000 ||
+    entry.declaredAt > stamp.height || (i > 0 && entry.declaredAt < timeline[i - 1]!.declaredAt))) return "unknown";
+  const replaced = replacedBy(timeline);
+  const active = timeline.filter((entry, i) => replaced[i] === null && entry.effectiveFromMs <= stamp.timeMs);
+  const latest = active.at(-1);
+  if (!latest) return current ? "unknown" : null;
+  if (!current || current.declaredAt !== latest.declaredAt || current.effectiveFromMs !== latest.effectiveFromMs ||
+      current.intervalDays !== latest.intervalDays || current.shareBasisPoints !== latest.shareBasisPoints ||
+      current.payoutAddress !== latest.payoutAddress) return "unknown";
+
+  let terms = active[0]!;
+  let startMs = terms.effectiveFromMs;
+  for (const next of active.slice(1)) {
+    const length = terms.intervalDays * day;
+    const periods = Math.max(0, Math.ceil((next.effectiveFromMs - startMs) / length));
+    const boundary = startMs + periods * length;
+    if (boundary > stamp.timeMs) break;
+    startMs = boundary;
+    terms = next;
+  }
+  const length = terms.intervalDays * day;
+  startMs += Math.floor((stamp.timeMs - startMs) / length) * length;
+  const endMs = startMs + length;
+  return Number.isFinite(new Date(endMs).getTime()) ? { startMs, endMs, terms } : "unknown";
+}
+
+/** The measurement endpoint only reports ended periods. Never infer the open one from a partial history. */
+export function readTerms(answer: Json) {
+  const inForce = answer["in_force"] == null ? null : readTermsEntry(answer["in_force"], "in_force");
+  const timeline = list(answer["terms"], "terms").map(entry => readTermsEntry(entry, "terms[]"));
+  const stamp = stampOf(answer);
+  const complete = answer["total_count"] === timeline.length && answer["next_offset"] == null;
+  const running: RunningInterval | "unknown" | null = complete ? runningInterval(timeline, inForce, stamp) : "unknown";
+  return { inForce, timeline, stamp, running } as const;
+}
+
+/**
+ * For each declaration of a timeline (oldest first, in block order), the height of the declaration that keeps it from ever
+ * taking force, or null when it does take force (indexer.md 6.1: the terms in force at a time are those of the latest
+ * declaration with `effective_from` at or before it, so a declaration is never in force when a later one takes effect no later than it).
+ */
+export function replacedBy(timeline: readonly Terms[]): readonly (number | null)[] {
+  return timeline.map((entry, at) => timeline.slice(at + 1).find(later => later.effectiveFromMs <= entry.effectiveFromMs)?.declaredAt ?? null);
 }
 
 export type SharingInterval = {
   readonly startMs: number; readonly endMs: number; readonly state: "settling" | "closed";
-  readonly shareBasisPoints: number; readonly pool: bigint; readonly owed: bigint; readonly expected: bigint; readonly credited: bigint; readonly shortfall: bigint;
+  readonly shareBasisPoints: number; readonly intervalDays: number; readonly payoutAddress: string; readonly pool: bigint; readonly owed: bigint; readonly expected: bigint; readonly credited: bigint; readonly shortfall: bigint;
   readonly ratioPpm: number; readonly showsShortfall: boolean;
 };
 export type SharingSummary = { readonly closed: number; readonly withShortfall: number; readonly ratioPpm: number };
@@ -330,6 +402,7 @@ export function readSharing(answer: Json): { readonly intervals: readonly Sharin
     const ratio = count(item["ratio_ppm"], "ratio_ppm");
     return {
       startMs: count(item["start_ms"], "start_ms"), endMs: count(item["end_ms"], "end_ms"), state, shareBasisPoints: count(terms["share_basis_points"], "share_basis_points"),
+      intervalDays: count(terms["interval_days"], "interval_days"), payoutAddress: address(terms["payout_address"], "payout_address"),
       pool: units(item["pool"], "pool"), owed: units(item["owed"], "owed"), expected: units(item["expected"], "expected"), credited: units(item["credited"], "credited"), shortfall: units(item["shortfall"], "shortfall"),
       ratioPpm: ratio, showsShortfall: item["shows_shortfall"] === true,
     };
@@ -363,39 +436,40 @@ export interface ValidatorReads {
   record(address: string): Promise<ValidatorRecord>;
   seat(address: string): Promise<SeatState | null>;
   rewardTiers(): Promise<readonly bigint[]>;
-  finalizedHeight(): Promise<number | null>;
+  finalizedHeight(cancelled?: () => boolean): Promise<number | null>;
   /** The time of a block, for the day a validator registered. */
-  blockTime(height: number): Promise<number>;
-  rewardBlocks(address: string, query: { readonly offset: number; readonly limit: number; readonly minTimeMs?: number; readonly maxTimeMs?: number }): Promise<RewardPage>;
+  blockTime(height: number, cancelled?: () => boolean): Promise<number>;
+  rewardBlocks(address: string, query: { readonly offset: number; readonly limit: number; readonly minTimeMs?: number; readonly maxTimeMs?: number }, cancelled?: () => boolean): Promise<RewardPage>;
   reliability(address: string): Promise<{ readonly windows: readonly ReliabilityWindow[]; readonly stamp: Stamp }>;
   missedSlots(address: string, offset: number, limit: number): Promise<{ readonly slots: readonly MissedSlot[]; readonly total: number; readonly stamp: Stamp }>;
   rounds(address: string, offset: number, limit: number): Promise<{ readonly rounds: readonly RoundEntry[]; readonly total: number; readonly stamp: Stamp }>;
   voters(address: string, offset: number, limit: number): Promise<{ readonly voters: readonly Voter[]; readonly total: number; readonly stamp: Stamp }>;
-  terms(address: string): Promise<{ readonly inForce: Terms | null; readonly timeline: readonly Terms[]; readonly stamp: Stamp }>;
-  sharing(address: string): Promise<{ readonly intervals: readonly SharingInterval[]; readonly summary: SharingSummary; readonly total: number; readonly stamp: Stamp }>;
+  terms(address: string): Promise<ReturnType<typeof readTerms>>;
+  sharing(address: string, offset: number, limit: number): Promise<{ readonly intervals: readonly SharingInterval[]; readonly summary: SharingSummary; readonly total: number; readonly stamp: Stamp }>;
 }
 
 /** The reads over a reader, each queued on `queue`. `cancelled` stops a read that has not started. */
 export function validatorReads(reader: HeartwoodReader, queue: ReadQueue = sharedQueue): ValidatorReads {
   const who = (value: string) => ({ validator_identifier: { address: value } });
-  const via = <T,>(to: "relay" | "indexer", route: string, extra: Json, read: (answer: Json) => T): Promise<T> => queue.run(async () => read(await ask(reader, to, route, extra)));
+  const via = <T,>(to: "relay" | "indexer", route: string, extra: Json, read: (answer: Json) => T, cancelled?: () => boolean): Promise<T> =>
+    queue.run(async () => read(await ask(reader, to, route, extra)), cancelled);
   return {
     queue,
     record: value => via("relay", "/validator", who(value), readValidatorRecord),
     seat: value => via("relay", "/finality/validator", who(value), readSeat),
     rewardTiers: () => via("relay", "/network/configuration", {}, readRewardTiers),
-    finalizedHeight: () => via("relay", "/network/status", {}, readFinalizedHeight),
-    blockTime: height => via("relay", "/block", { block_identifier: { index: height } }, answer => count(rec(answer["block"], "block")["timestamp"], "timestamp")),
-    rewardBlocks: (value, query) => via("indexer", "/search/blocks", {
+    finalizedHeight: cancelled => via("relay", "/network/status", {}, readFinalizedHeight, cancelled),
+    blockTime: (height, cancelled) => via("relay", "/block", { block_identifier: { index: height } }, answer => count(rec(answer["block"], "block")["timestamp"], "timestamp"), cancelled),
+    rewardBlocks: (value, query, cancelled) => via("indexer", "/search/blocks", {
       ...who(value), offset: query.offset, limit: query.limit,
       ...(query.minTimeMs === undefined ? {} : { min_time_ms: query.minTimeMs }), ...(query.maxTimeMs === undefined ? {} : { max_time_ms: query.maxTimeMs }),
-    }, answer => readRewardPage(answer, value)),
+    }, answer => readRewardPage(answer, value), cancelled),
     reliability: value => via("indexer", "/validator/reliability", { ...who(value), windows: [30, 90, 365] }, readReliability),
     missedSlots: (value, offset, limit) => via("indexer", "/search/missed-slots", { ...who(value), offset, limit }, readMissedSlots),
     rounds: (value, offset, limit) => via("indexer", "/validator/rounds", { ...who(value), offset, limit }, readRounds),
     voters: (value, offset, limit) => via("relay", "/validator/voters", { ...who(value), offset, limit }, readVoters),
     terms: value => via("indexer", "/validator/terms", { ...who(value), limit: 100 }, readTerms),
-    sharing: value => via("indexer", "/validator/sharing", { ...who(value), window_days: 30, limit: 10 }, readSharing),
+    sharing: (value, offset, limit) => via("indexer", "/validator/sharing", { ...who(value), window_days: 30, offset, limit }, readSharing),
   };
 }
 

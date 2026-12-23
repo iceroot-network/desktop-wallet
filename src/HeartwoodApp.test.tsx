@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Network } from "./chainTypes";
 import App from "./App";
+import { writeSetting } from "./deviceSettings";
 import { openHeartwood } from "./heartwoodNetwork";
 import type { WalletReference } from "./storage";
 import { FUNDED_ADDRESS, INDEXER_BASE, RECORDED, RELAY_BASE, replay, withFinality } from "./test/heartwoodReplay";
@@ -36,6 +37,7 @@ async function openProfile() {
 }
 
 beforeEach(() => {
+  writeSetting("devMode", "0");
   testVault.reset();
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   for (const store of Object.values(stores)) store.mockResolvedValue(undefined);
@@ -124,7 +126,40 @@ test("the first connection pins the genesis hash and the chain id in the profile
   expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({ kind: "custom", relay: RELAY_BASE }));
 });
 
-test("the network can be changed without a restart: Select network opens the picker with Custom as the current choice", async () => {
+test("a saved custom profile stays connected while Settings defaults to Testnet", async () => {
+  await open();
+  const calls = mocks.open.mock.calls.length;
+  for (const button of screen.getAllByRole("button", { name: "Devnet, choose network" })) {
+    fireEvent.click(button);
+    const options = within(screen.getByRole("group", { name: "Networks" }));
+    expect(options.queryByRole("button", { name: /Enter the address of a node/ })).toBeNull();
+    fireEvent.click(options.getByRole("button", { name: /Connected network/ }));
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Select network/ }));
+  expect((await screen.findByRole("radio", { name: /^Testnet/ })).getAttribute("aria-checked")).toBe("true");
+  expect(screen.queryByRole("radio", { name: /^Custom/ })).toBeNull();
+  expect(testVault.currentProfile("profile")!.network).toMatchObject(network);
+  expect(mocks.open).toHaveBeenCalledTimes(calls);
+});
+
+test("turning Dev mode off discards custom entry without switching the profile", async () => {
+  await open();
+  const calls = mocks.open.mock.calls.length;
+  fireEvent.click(screen.getByRole("switch", { name: "Dev mode" }));
+  fireEvent.click(screen.getAllByRole("button", { name: "Devnet, choose network" })[0]!);
+  fireEvent.click(within(screen.getByRole("group", { name: "Networks" })).getByRole("button", { name: /Enter the address of a node/ }));
+  await screen.findByLabelText(/^Node address/);
+  fireEvent.click(screen.getByRole("switch", { name: "Dev mode" }));
+  expect(screen.queryByLabelText(/^Node address/)).toBeNull();
+  expect(screen.queryByRole("radio", { name: /^Custom/ })).toBeNull();
+  expect(screen.getByRole("radio", { name: /^Testnet/ }).getAttribute("aria-checked")).toBe("true");
+  expect(testVault.currentProfile("profile")!.network).toMatchObject(network);
+  expect(mocks.open).toHaveBeenCalledTimes(calls);
+});
+
+test("Dev mode enables editing a saved custom node without a restart", async () => {
+  writeSetting("devMode", "1");
   await open();
   fireEvent.click(screen.getAllByRole("button", { name: "Devnet, choose network" })[0]!);
   fireEvent.click(within(screen.getByRole("group", { name: "Networks" })).getByRole("button", { name: /Custom/ }));
@@ -133,4 +168,15 @@ test("the network can be changed without a restart: Select network opens the pic
   expect((screen.getByLabelText(/^Indexer address/) as HTMLInputElement).value).toBe("127.0.0.1:28670");
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Cancel" })); });
   await screen.findByRole("heading", { name: "Overview" });
+});
+
+test.each(["Testnet", "Devnet"])("choosing %s opens its radio without switching the active connection", async choice => {
+  await open();
+  const calls = mocks.open.mock.calls.length;
+  fireEvent.click(screen.getAllByRole("button", { name: "Devnet, choose network" })[0]!);
+  const options = within(screen.getByRole("group", { name: "Networks" }));
+  fireEvent.click(options.getByRole("button", { name: choice === "Testnet" ? /Public test network/ : /Development network/ }));
+  const picker = within(await screen.findByRole("radiogroup", { name: "Select network" }));
+  expect(picker.getByRole("radio", { name: new RegExp("^" + choice) }).getAttribute("aria-checked")).toBe("true");
+  expect(mocks.open).toHaveBeenCalledTimes(calls);
 });

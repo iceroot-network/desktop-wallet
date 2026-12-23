@@ -132,6 +132,11 @@ export function accountDetails(info: AccountInfo): AccountState | null {
   return found ?? null;
 }
 
+/** Older account views have only the validator name. */
+export function canVote(info: AccountInfo): boolean {
+  return accountDetails(info)?.canVote ?? !info.validatorName;
+}
+
 function txRecord(entry: HistoryEntry): TxRecord {
   const record = {
     id: entry.id,
@@ -147,6 +152,9 @@ function txRecord(entry: HistoryEntry): TxRecord {
     version: 1,
     details: entry.type === "TRANSFER"
       ? { kind: "transfer", recipients: entry.payments.map(payment => ({ address: payment.address, amount: payment.amount })) }
+      : entry.type === "BURN" && entry.amount !== undefined ? { kind: "burn", amount: entry.amount }
+      : entry.type === "GENESIS_ISSUE" && entry.amount !== undefined ? { kind: "genesis", amount: entry.amount }
+      : entry.resignation ? { kind: "resign-validator", resignation: entry.resignation }
       : { kind: "other", typeGroup: 0, typeId: 0, typeName: entry.type },
     typeName: entry.type,
     finalized: entry.finalized,
@@ -162,7 +170,7 @@ export function recordCredit(record: TxRecord): { readonly reward: bigint; reado
   return value ?? null;
 }
 
-/** The custom native asset carried by a non-ROOT transfer record, or null for ROOT. */
+/** The custom native asset carried by a non-ROOT transfer or burn, or null for ROOT. */
 export function recordAsset(record: TxRecord): { readonly id: string; readonly symbol: string; readonly decimals: number } | null {
   const value = (record as unknown as { asset?: { readonly id: string; readonly symbol: string; readonly decimals: number } }).asset;
   return value ?? null;
@@ -238,7 +246,7 @@ function buildNetwork(state: HeartwoodState, setting: HeartwoodSetting): Network
         const limit = Math.min(options.limit ?? 100, 100);
         const number = Math.max(1, options.page ?? 1);
         const result = await reader.validators((number - 1) * limit, limit);
-        return page(result.validators.map(validatorInfo), number, limit, result.total, result.nextOffset);
+        return { ...page(result.validators.map(validatorInfo), number, limit, result.total, result.nextOffset), block: result.block };
       },
     },
     get height() { return BigInt(state.status.height); },

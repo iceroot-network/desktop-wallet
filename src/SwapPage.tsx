@@ -8,13 +8,14 @@ import { ArrowRight, Copy, FilePenLine, FileSearch, Link2 } from "lucide-react";
 import { SwapConnect } from "./SwapConnect";
 import { subscribeLocks } from "./keys";
 import { assetUnits, exactAmount } from "./shared/wallet-ops/pqOperations";
+import { LOOK_ALIKE_CONFIRM, lookAlikeWarning, valueText } from "./shared/wallet-ops/assetText";
 import { closeLink, openLink, previewChainProblem, readDraft, releaseDraft } from "./shared/wallet-ops/pqSend";
 import type { PqLink, TrustedChain } from "./shared/wallet-ops/pqSend";
 import { offerExpiryProblem, parseOfferSummary, ROOT_ASSET_ID, rootRef, swapTakerRequest, type AssetRef, type OfferSummary } from "./assetOps";
-import { readAccountRecord, readAssetInfo } from "./chainReads";
+import { readAccountRecord, readAssetInfo, requireNoPending } from "./chainReads";
 import { pqErrorText } from "./pqKeys";
 import { refuseOfferShort } from "./requestGuards";
-import { AssetSelect, Facts, Field, Loading, Memo, Note, RequestFlow, Section, Unavailable, useHeldAssets, useRelease, type DataProps } from "./requestKit";
+import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RequestFlow, Section, Unavailable, useHeldAssets, useRelease, type DataProps } from "./requestKit";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
 import { operationMessage } from "./walletData";
 import "./wallet-flows.css";
@@ -100,6 +101,7 @@ function MakeOffer(props: DataProps) {
   const [review, setReview] = useState<Review | null>(null);
   const [file, setFile] = useState("");
   const [copied, setCopied] = useState("");
+  const [lookAlikeSeen, setLookAlikeSeen] = useState(false);
   const held = useRef<{ draft: number | null; link: number | null }>({ draft: null, link: null });
 
   async function dispose() {
@@ -156,6 +158,7 @@ function MakeOffer(props: DataProps) {
       // An offer of more than the account holds is refused here, before anything is drafted.
       await refuseOfferShort(query => operations.read(query), wallet.address, give, BigInt(giveUnits));
       const record = await operations.read(reader => readAccountRecord(reader, wallet.address));
+      requireNoPending(record, "Make the offer");
       const freshHeight = BigInt(record.height) > liveHeight ? BigInt(record.height) : liveHeight;
       const freshExpiryProblem = offerExpiryProblem(expiry, freshHeight);
       if (freshExpiryProblem) throw new Error(freshExpiryProblem);
@@ -175,6 +178,7 @@ function MakeOffer(props: DataProps) {
       if (shown.kind !== "offer" || shown.maker !== wallet.address || shown.give?.asset !== terms.give.asset || shown.give?.amount !== terms.give.amount
         || shown.want?.asset !== terms.want.asset || shown.want?.amount !== terms.want.amount || shown.expiryHeight !== terms.expiryHeight || shown.makerNonce !== terms.makerNonce
         || !/^[0-9a-f]{64}$/.test(shown.id)) throw new Error("The preview shows a different offer. Nothing was signed.");
+      setLookAlikeSeen(false);
       setReview({ draft: made.draft, link, terms, id: shown.id, carry: record.authentication.state === "none", names: { [give.id]: give, [want.id]: want } });
     } catch (reason) { await dispose(); setProblem(pqErrorText(reason, "The offer could not be prepared.")); } finally { setBusy(false); }
   }
@@ -214,7 +218,9 @@ function MakeOffer(props: DataProps) {
   }
 
   if (review) {
-    const side = (item: { asset: string; amount: string }) => { const asset = review.names[item.asset]!; return `${exactAmount(BigInt(item.amount), asset.decimals)} ${safe(asset.symbol)}`; };
+    const ticker = operations.ticker;
+    const side = (item: { asset: string; amount: string }) => { const asset = review.names[item.asset]!; return valueText(asset, ticker, exactAmount(BigInt(item.amount), asset.decimals)); };
+    const lookAlike = lookAlikeWarning([review.names[review.terms.give.asset]!, review.names[review.terms.want.asset]!], ticker);
     const cancel = () => { void dispose(); setReview(null); };
     return <Section title="Review the offer">
       <p className="flow-intro">{copy.reviewIntro}</p>
@@ -223,16 +229,18 @@ function MakeOffer(props: DataProps) {
         { label: "Maker", value: wallet.address, mono: true },
         { label: "You give", value: side(review.terms.give), note: `Asset id ${review.terms.give.asset}` },
         { label: "You want", value: side(review.terms.want), note: `Asset id ${review.terms.want.asset}` },
+        ...(lookAlike === null ? [] : [{ label: "Check the asset", value: lookAlike }]),
         { label: "Expiry block", value: String(review.terms.expiryHeight), note: "First block that excludes the offer" },
         { label: "Last possible fill block", value: String(review.terms.expiryHeight - 1) },
         { label: "Your account's nonce", value: review.terms.makerNonce, note: "The offer works only while this account sends nothing else." },
         { label: "Offer id", value: review.id, mono: true },
         { label: "Fee", value: "None: the taker pays the fee" },
       ]} />
+      {lookAlike !== null && <Confirm checked={lookAlikeSeen} onChange={setLookAlikeSeen}>{LOOK_ALIKE_CONFIRM}</Confirm>}
       <Note>Signing writes the offer into a file you share. Nothing is sent to the network and you pay no fee.</Note>
       <div className="flow-actions">
         <button className="button button-secondary" type="button" disabled={busy} onClick={cancel}>{copy.edit}</button>
-        <button className="button button-primary" type="button" disabled={busy} onClick={() => void sign(review)}>Sign the offer</button>
+        <button className="button button-primary" type="button" disabled={busy || (lookAlike !== null && !lookAlikeSeen)} onClick={() => void sign(review)}>Sign the offer</button>
       </div>
       {problem && <p className="flow-error" role="alert">{operationMessage(problem, props.privateMode)}</p>}
     </Section>;
@@ -244,7 +252,10 @@ function MakeOffer(props: DataProps) {
       {error && <Loading error={error} />}
       <div className="swap-terms">
         <div>
-          <AssetSelect assets={assets} value={give.id} onChange={setGiveId} label="You give" />
+          <AssetSelect assets={assets} value={give.id} label="You give" onChange={id => {
+            setGiveId(id);
+            if (wantPick === id) { setWantPick(OTHER); setWantOther(""); }
+          }} />
           <Field label={`Amount you give in ${safe(give.symbol)}`} value={giveAmount} onChange={setGiveAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />
           <Facts label="The asset you give" rows={[{ label: "Asset id", value: give.id, mono: true }]} />
         </div>
@@ -316,13 +327,15 @@ function TakeReview({ taken, ...props }: DataProps & { taken: Taken }) {
   const expired = knownHeight !== undefined && knownHeight + 1n >= BigInt(offer.expiryHeight);
   const open = knownHeight !== undefined && !expired;
   const mine = offer.maker === props.operations.wallet().address;
-  const line = (side: { asset: string; amount: string }) => { const asset = names[side.asset]!; return `${exactAmount(BigInt(side.amount), asset.decimals)} ${safe(asset.symbol)}`; };
+  const line = (side: { asset: string; amount: string }) => { const asset = names[side.asset]!; return valueText(asset, props.operations.ticker, exactAmount(BigInt(side.amount), asset.decimals)); };
+  const lookAlike = lookAlikeWarning([names[offer.give.asset]!, names[offer.want.asset]!], props.operations.ticker);
   return <RequestFlow {...props} title="Take the offer" form={{ id: offer.id, memo }} ready={open && !mine}
     make={() => swapTakerRequest(props.operations.platform, taken.file, offer, names, memo, props.operations.ticker)}>
     <Facts label="The offer" rows={[
       { label: "Maker", value: offer.maker, mono: true },
       { label: "You get", value: line(offer.give), note: `Asset id ${offer.give.asset}` },
       { label: "You pay", value: line(offer.want), note: `Asset id ${offer.want.asset}` },
+      ...(lookAlike === null ? [] : [{ label: "Check the asset", value: lookAlike }]),
       { label: "Expiry block", value: String(offer.expiryHeight), note: `First block that excludes the offer; last possible fill block is ${offer.expiryHeight - 1}.` },
       { label: "Offer id", value: offer.id, mono: true },
     ]} />

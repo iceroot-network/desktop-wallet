@@ -46,6 +46,8 @@ export type WalletData = {
   readonly unreadable: readonly { readonly ref: WalletRef; readonly problem: string }[];
   /** Every registered validator, in rank order. */
   readonly validators: readonly ValidatorInfo[];
+  /** Present only when all pages form a complete snapshot at one block. */
+  readonly directoryBlock?: string;
   /** The node's last block when the data was read. */
   readonly height: bigint;
 };
@@ -87,8 +89,8 @@ export async function loadWalletData(net: Network, refs: readonly WalletRef[], o
   const wallets = await readingWallets;
   const [first] = await firstPage;
   if (first.status === "rejected") throw first.reason;
-  const validators = await readDirectory(net, first.value);
-  return { wallets, unreadable, validators, height };
+  const directory = await readDirectory(net, first.value);
+  return { wallets, unreadable, ...directory, height };
 }
 
 /** The page size of the directory read: the node API's largest, as the SDK's own reader asks. */
@@ -108,15 +110,21 @@ async function directoryPage(net: Network, page: number): Promise<Page<Validator
  * Both refusals are `BadResponse`, so a relay cannot keep the read going: every page adds a name,
  * so at most 2,001 pages are asked for.
  */
-async function readDirectory(net: Network, first: Page<ValidatorInfo>): Promise<ValidatorInfo[]> {
+async function readDirectory(net: Network, first: Page<ValidatorInfo>) {
+  let directoryBlock = first.block;
   const byName = new Map<string, ValidatorInfo>();
   for (let page = 1; ; page += 1) {
     const listing = page === 1 ? first : await directoryPage(net, page);
     if (listing.items.length > DIRECTORY_PAGE) throw new BadResponse(`a page of validators has more than ${DIRECTORY_PAGE} items`, { reason: "page-too-long", page });
+    if (listing.block !== first.block || listing.total !== first.total || listing.totalIsEstimate) directoryBlock = undefined;
     const before = byName.size;
     for (const item of listing.items) if (!byName.has(item.name)) byName.set(item.name, item);
     if (byName.size > MAX_DIRECTORY) throw new BadResponse(`the node lists more than ${MAX_DIRECTORY} validators`, { reason: "too-many", limit: MAX_DIRECTORY });
-    if (!listing.hasNext || byName.size === before) return [...byName.values()];
+    if (byName.size - before !== listing.items.length) directoryBlock = undefined;
+    if (!listing.hasNext || byName.size === before) {
+      if (listing.hasNext || BigInt(byName.size) !== first.total) directoryBlock = undefined;
+      return { validators: [...byName.values()], directoryBlock };
+    }
   }
 }
 
@@ -126,24 +134,27 @@ export async function historyOf(net: Network, address: string, page = 1): Promis
   return { records: listing.items, hasNext: listing.hasNext, skipped: listing.skipped ?? 0 };
 }
 
-/** An amount of the network's coin with its ticker, such as "1,250.5 ROOT" ("tROOT" on the test network). */
+/** A displayed amount or sum of the network's coin with its ticker, such as "1,250.5 ROOT" ("tROOT" on the test network). */
 export function formatAmount(net: Network, units: bigint): string {
-  return `${Amount.format(units, net.token.decimals, { grouping: true })} ${nativeTicker(net)}`;
+  return `${Amount.formatTotal(units, net.token.decimals, { grouping: true })} ${nativeTicker(net)}`;
 }
 
 /**
  * Text from the chain or the node, made safe to show: a memo, a validator's name, an address in a
  * record, a node's message. Control characters, line and paragraph separators, bidirectional
- * formatting and other invisible format characters, every space but the ASCII space and every
- * space of a run of two or more ASCII spaces are written as `\uXXXX`, and a backslash as `\\`, as
+ * formatting and other invisible format characters (also the letters and marks that are drawn as nothing,
+ * such as the Hangul fillers and the variation selectors, the braille blank, and unassigned, private-use and
+ * surrogate code points), every space but the ASCII space and every
+ * space of a run of two or more ASCII spaces are written as `\u{XXXX}` (the code point in hexadecimal, at least four digits, with the closing brace), and a backslash as `\\`, as
  * the SDK writes the lines of `draft.summary`. React already escapes HTML; this stops text that
  * reorders, splits or pads what the holder reads, such as a memo with U+202E that shows an address
  * backwards, or a run of blank space that pushes text out of sight.
  */
 export function safeText(text: string): string {
   // The same characters as the SDK's own escaping of `draft.summary.lines`.
-  const escape = (char: string) => `\\u${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}`;
-  return text.replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Bidi_Control}]|(?! )\p{Zs}| {2,}/gu, (match) =>
+  // Every escape ends with a brace, so a code point above U+FFFF and a short one followed by a digit never read the same.
+  const escape = (char: string) => `\\u{${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}}`;
+  return text.replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Bidi_Control}\p{Default_Ignorable_Code_Point}\p{Cn}\p{Co}\p{Cs}\u2800]|(?! )\p{Zs}| {2,}/gu, (match) =>
     match === "\\" ? "\\\\" : match.startsWith(" ") ? escape(" ").repeat(match.length) : escape(match));
 }
 

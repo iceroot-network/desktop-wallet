@@ -285,6 +285,46 @@ test("a moved wallet whose history shows nothing new is read once more at the ne
   expect(alerts[0].map(alert => alert.key)).toEqual([`${"ab".repeat(32)}:w1`]);
 });
 
+test("a history read under way for the state is not restarted by each later wallet read, so its answer still alerts", async () => {
+  const { reader: alerting, history, alerts } = reader();
+  history.pages.set(MAIN, [sent, funding]);
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(1);
+  history.pages.set(MAIN, [arrived(), sent, funding]);
+  history.state.held = true;
+  for (let block = 0; block < 5; block += 1) { alerting.update(moved(1n), [MAIN_TARGET()]); await flush(); }
+  expect(history.count(MAIN)).toBe(2);
+  expect(alerts).toEqual([]);
+  history.release();
+  await flush();
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0].map(alert => alert.key)).toEqual([`${"ab".repeat(32)}:w1`]);
+  // A state that moves again while a read is under way is read afresh.
+  history.state.held = true;
+  alerting.update(moved(2n), [MAIN_TARGET()]);
+  await flush();
+  alerting.update(moved(3n), [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(4);
+});
+
+test("a first history read under way is not restarted by each wallet read, and a failed read is tried again at the next one", async () => {
+  const { reader: alerting, history } = reader();
+  history.pages.set(MAIN, [sent, funding]);
+  history.state.held = true;
+  for (let block = 0; block < 4; block += 1) { alerting.update(read, [MAIN_TARGET()]); await flush(); }
+  expect(history.count(MAIN)).toBe(1);
+  history.failing.set(MAIN, new Error("slow link"));
+  history.release();
+  await flush();
+  history.failing.delete(MAIN);
+  history.state.held = false;
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(2);
+});
+
 test("more transfers than one page holds between two reads all alert, each once, and the pages stop at the newest one seen", async () => {
   const { reader: alerting, history, alerts } = reader();
   history.state.pageSize = 25;

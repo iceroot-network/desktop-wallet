@@ -4,6 +4,7 @@
 // transaction. Reads only: nothing here signs or sends. Each answer is read by shape and refused when it does not fit
 // (a `ChainError`), as the shared reader does.
 
+import { readUnits } from './amount';
 import { ChainError, postRead } from './shared/wallet-ops/heartwood';
 import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
 
@@ -15,7 +16,7 @@ const rec = (value: unknown, what: string): Json => (isRecord(value) ? value : b
 const list = (value: unknown, what: string): unknown[] => (Array.isArray(value) ? value : bad(what));
 const text = (value: unknown, what: string): string => (typeof value === 'string' ? value : bad(what));
 const count = (value: unknown, what: string): number => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : bad(what));
-const units = (value: unknown, what: string): bigint => (typeof value === 'string' && /^(0|[1-9][0-9]{0,40})$/.test(value) ? BigInt(value) : bad(what));
+const units = (value: unknown, what: string): bigint => readUnits(value) ?? bad(what);
 const hash = (value: unknown, what: string): string => (typeof value === 'string' && /^[0-9a-f]{64}$/.test(value) ? value : bad(what));
 
 /** One request to the relay or to the indexer, named by the network the reader already knows. */
@@ -41,6 +42,10 @@ export type AssetRelease = {
   /** A hash lock's expiry is at least this many blocks away, or null when the network states none. */
   readonly minLockBlocks: number | null;
   readonly burnMinimum: bigint | null;
+  /** What registering a name adds to the network fee, in base units (the minimum fee times the bytes the network adds), or null when the network states no fee schedule. */
+  readonly nameRegisterSurcharge: bigint | null;
+  /** The same for claiming a name. */
+  readonly nameClaimSurcharge: bigint | null;
   /** The slots of one round (the active validators), or null when the network states none: a time lock opens only after the end of the current round. */
   readonly roundSlots: number | null;
 };
@@ -54,12 +59,22 @@ export async function readRelease(reader: HeartwoodReader): Promise<AssetRelease
   const optionalUnits = (value: unknown) => (typeof value === 'string' && /^[0-9]{1,40}$/.test(value) ? BigInt(value) : typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : null);
   const blockTime = typeof milestone['blockTime'] === 'number' && milestone['blockTime'] >= 1 ? milestone['blockTime'] : 8;
   const minLock = optionalUnits(milestone['htlc.minLockBlocks']);
+  // The surcharge is what the network adds for the kind of transaction: its minimum fee times the bytes it counts for it.
+  // A schedule that lists no such bytes adds nothing; no schedule at all is unknown, never zero.
+  const minFee = optionalUnits(milestone['dynamicFees.minFee']);
+  const addon = milestone['dynamicFees.addonBytes'];
+  const surcharge = (key: string): bigint | null => {
+    if (minFee === null || !isRecord(addon)) return null;
+    const bytes = addon[key] === undefined ? 0n : optionalUnits(addon[key]);
+    return bytes === null ? null : minFee * bytes;
+  };
   return {
     assets: flag('assets'), timeLocks: flag('time_locks'), htlc: flag('htlc'), swaps: flag('swaps'),
     epochUnix: count(answer['epoch_unix'], 'epoch_unix'), blockTime,
     minEntryWholeUnits: optionalUnits(milestone['timeLocks.minEntryWholeUnits']),
     minLockBlocks: minLock === null ? null : Number(minLock),
     burnMinimum: optionalUnits(milestone['burn.minimumAmount']),
+    nameRegisterSurcharge: surcharge('nameRegister'), nameClaimSurcharge: surcharge('nameClaim'),
     roundSlots: typeof milestone['activeValidators'] === 'number' && Number.isSafeInteger(milestone['activeValidators']) && milestone['activeValidators'] >= 1 ? milestone['activeValidators'] : null,
   };
 }
@@ -85,6 +100,11 @@ export type AccountRecord = {
   /** The record as the plugin reads it to make the signer: the address and the authentication, as the node wrote them. */
   readonly signerJson: string;
 };
+
+/** Offers and name permissions both depend on the holder's confirmed nonce. */
+export function requireNoPending(record: Pick<AccountRecord, 'nonce' | 'mempoolNonce'>, action: 'Make the offer' | 'Give the permission') {
+  if (record.mempoolNonce !== record.nonce) throw new Error(`You have a transaction waiting to confirm. ${action} once it is in a block.`);
+}
 
 /** The account's record: nonces and how it authenticates (`/account/details`). */
 export async function readAccountRecord(reader: HeartwoodReader, address: string): Promise<AccountRecord> {
@@ -177,14 +197,18 @@ async function readAssetListFrom(reader: HeartwoodReader, filter: Json, from = 0
   let total = from;
   for (let page = 0; page < 3; page += 1) {
     const answer = await ask(reader, 'relay', '/asset/list', { ...filter, offset, limit: 100 });
-    const before = found.length;
-    for (const item of list(answer['assets'], 'assets')) found.push(readAsset(item));
-    total = typeof answer['total_count'] === 'number' && Number.isSafeInteger(answer['total_count'])
-      ? Math.max(answer['total_count'], from + found.length) : from + found.length;
-    const following = answer['next_offset'];
-    if (typeof following !== 'number' || following <= offset || found.length === before) { next = null; break; }
-    offset = following;
-    next = following;
+    const entries = list(answer['assets'], 'assets');
+    const end = offset + entries.length;
+    const reported = answer['total_count'] === undefined ? end : count(answer['total_count'], 'total_count');
+    if (entries.length > 100 || !Number.isSafeInteger(end) || reported < end) bad('assets');
+    if (page > 0 && reported !== total) bad('total_count');
+    total = reported;
+    // An incomplete list must continue at the first unread asset.
+    next = end < total ? end : null;
+    if ((answer['next_offset'] ?? null) !== next || (next !== null && entries.length === 0)) bad('next_offset');
+    for (const item of entries) found.push(readAsset(item));
+    if (next === null) break;
+    offset = next;
   }
   return { assets: found, next, total };
 }
@@ -265,15 +289,24 @@ export type AccountLock = {
 /** Some of the open locks of an account, from `offset` on: up to three pages of a hundred. `next` is where the rest starts (null when there is no more), `total` how many the node counts. */
 export type AccountLocks = { readonly locks: AccountLock[]; readonly next: number | null; readonly total: number };
 
-export async function readAccountLocksFrom(reader: HeartwoodReader, address: string, filter: { role?: LockRole; kind?: LockKind } = {}, from = 0): Promise<AccountLocks> {
+export async function readAccountLocksFrom(reader: HeartwoodReader, address: string, filter: { role?: LockRole; kind?: LockKind } = {}, from = 0, beforePage?: () => void): Promise<AccountLocks> {
   const found: AccountLock[] = [];
   let offset = from;
   let next: number | null = null;
   let total = from;
   for (let page = 0; page < 3; page += 1) {
+    beforePage?.();
     const answer = await ask(reader, 'relay', '/account/locks', { account_identifier: { address }, ...filter, offset, limit: 100 });
-    const before = found.length;
-    for (const entry of list(answer['locks'], 'locks')) {
+    const entries = list(answer['locks'], 'locks');
+    const end = offset + entries.length;
+    const reported = answer['total_count'] === undefined ? end : count(answer['total_count'], 'total_count');
+    if (entries.length > 100 || !Number.isSafeInteger(end) || (entries.length > 0 && reported < end)) bad('locks');
+    if (page > 0 && reported !== total) bad('total_count');
+    total = reported;
+    // The relay must supply the next contiguous offset exactly when more locks remain.
+    next = end < total ? end : null;
+    if ((answer['next_offset'] ?? null) !== next || (next !== null && entries.length === 0)) bad('next_offset');
+    for (const entry of entries) {
       const item = rec(entry, 'locks[]');
       const kind = text(item['kind'], 'kind');
       const role = text(item['role'], 'role');
@@ -283,11 +316,8 @@ export async function readAccountLocksFrom(reader: HeartwoodReader, address: str
         sender: text(item['sender'], 'sender'), recipient: text(item['recipient'], 'recipient'), claimableNow: item['claimable_now'] === true,
       });
     }
-    total = typeof answer['total_count'] === 'number' && Number.isSafeInteger(answer['total_count']) ? Math.max(answer['total_count'], from + found.length) : from + found.length;
-    const following = answer['next_offset'];
-    if (typeof following !== 'number' || following <= offset || found.length === before) { next = null; break; }
-    offset = following;
-    next = following;
+    if (next === null) break;
+    offset = next;
   }
   return { locks: found, next, total };
 }
@@ -322,7 +352,10 @@ export async function readLock(reader: HeartwoodReader, id: string): Promise<Loc
   const optional = <T,>(value: unknown, read: (item: unknown) => T): T | null => (value == null ? null : read(value));
   return {
     id: hash(lock['lock_id'], 'lock_id'), kind, state,
-    unlockSlot: optional(lock['unlock_slot'], value => count(value, 'unlock_slot')),
+    unlockSlot: optional(lock['unlock_slot'], value => {
+      const slot = count(value, 'unlock_slot');
+      return slot <= 0xffffffff ? slot : bad('unlock_slot');
+    }),
     hashLock: optional(lock['hash_lock'], value => hash(value, 'hash_lock')),
     expiryHeight: optional(lock['expiry_height'], value => count(value, 'expiry_height')),
     expiryFinal: typeof lock['expiry_final'] === 'boolean' ? lock['expiry_final'] : null,

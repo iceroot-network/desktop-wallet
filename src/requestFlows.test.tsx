@@ -1,16 +1,23 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
 import { BurnAsset, CreateAsset, ExitAsset, ManageAsset, MyAssets } from "./AssetTools";
 import { ChainError } from "./shared/wallet-ops/heartwood";
+import { TransferSession } from "./shared/wallet-ops/transferSession";
 import { AccountKeysPage } from "./AccountKeysPage";
+import * as keys from "./pqKeys";
 import { LocksPage } from "./LocksPage";
 import { SwapPage } from "./SwapPage";
 import { ShareDeclareFlow, ValidatorUpdateFlow } from "./ValidatorKeyFlows";
 import { FUNDED_ADDRESS } from "./test/heartwoodReplay";
-import { pin, testOperationScreen } from "./test/operationScreen";
+import { pin, testOperationScreen, transactionId } from "./test/operationScreen";
 import type { AccountOperations } from "./walletOperations";
 import type { DataProps } from "./requestKit";
+
+vi.mock("@tauri-apps/api/core", async original => ({
+  ...await original<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn(),
+}));
 
 afterEach(cleanup);
 
@@ -58,8 +65,22 @@ test.each([["burn", BurnAsset], ["asset-exit", ExitAsset]] as const)("%s respect
   expect(screen.getByText("ROOT balance after").nextElementSibling?.textContent).toBe("4.999999999999999 ROOT");
 });
 
-test("burning an asset is reviewed with its fee and the ROOT balance after, then sent", async () => {
+test.each([
+  [false, "In block 12. Not final yet."],
+  [true, "In block 12, and final."],
+  [null, "In block 12. Not final: this network has no finality."],
+] as const)("a reviewed asset burn only reads as completed once included (%s)", async (finalized, status) => {
   const { props, command } = account({ kind: "burn", operation: { asset: GOLD.id, amount: "50" } });
+  let include!: () => void;
+  const inBlock = new Promise<void>(resolve => { include = resolve; });
+  const history = async () => {
+    await inBlock;
+    return { entries: [{ id: transactionId, height: 12, finalized }], nextOffset: null };
+  };
+  vi.spyOn(props.operations, "session").mockImplementation(onSent => new TransferSession({
+    platform: props.operations.platform, pin, profileId: "profile", wallet: { address: FUNDED_ADDRESS },
+    keyHandle: () => 2, addressCheck: () => null, reader: { history }, onSent,
+  }));
   render(<BurnAsset {...props} asset={GOLD} />);
   fireEvent.change(screen.getByLabelText("Amount in GOLD"), { target: { value: "0.5" } });
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
@@ -71,8 +92,15 @@ test("burning an asset is reviewed with its fee and the ROOT balance after, then
   expect(review.getByText("ROOT balance after").nextElementSibling?.textContent).toBe("4.999999999999999 ROOT");
   expect(command).toHaveBeenCalledWith("id_draft_burn_asset", { link: 3, key: 2, asset: GOLD.id, amount: "50", memo: null });
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
-  // The receipt says a burn was a burn, not a transfer.
-  expect(await screen.findByText("0.5 GOLD burned. Network fee: 0.000000000000001 ROOT.")).toBeTruthy();
+  const pending = "If included, 0.5 GOLD will be burned. Network fee: 0.000000000000001 ROOT.";
+  const included = "0.5 GOLD burned. Network fee: 0.000000000000001 ROOT.";
+  expect(await screen.findByText("Sent to the network. Waiting for a block to include it.")).toBeTruthy();
+  expect(screen.getByText(pending)).toBeTruthy();
+  expect(screen.queryByText(included)).toBeNull();
+  include();
+  expect(await screen.findByText(status)).toBeTruthy();
+  expect(screen.getByText(included)).toBeTruthy();
+  expect(screen.queryByText(pending)).toBeNull();
 });
 
 test("a burn of more than the account holds is refused on the details, before any draft or signature", async () => {
@@ -120,7 +148,46 @@ test("an exit needs its destination before it can be reviewed, and writes it as 
   expect(command).toHaveBeenCalledWith("id_draft_asset_exit", { link: 3, key: 2, asset: GOLD.id, amount: "100", memo: "elsewhere:addr" });
   expect(within(screen.getByLabelText("What you sign")).getByText("Destination (the memo)")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
-  expect(await screen.findByText("1 GOLD taken out of this network. Network fee: 0.000000000000001 ROOT.")).toBeTruthy();
+  expect(await screen.findByText("If included, 1 GOLD will be taken out of this network. Network fee: 0.000000000000001 ROOT.")).toBeTruthy();
+});
+
+test("asset creation explains invalid fields before review and clears each error on correction", () => {
+  const { props, command } = account({});
+  render(<CreateAsset {...props} />);
+  const name = screen.getByLabelText("Asset name") as HTMLInputElement;
+  const symbol = screen.getByLabelText("Symbol") as HTMLInputElement;
+  const review = screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement;
+  const type = (input: HTMLElement, value: string) => fireEvent.change(input, { target: { value } });
+  type(screen.getByLabelText("Whole supply"), "100");
+  expect(screen.queryByRole("alert")).toBeNull();
+  type(name, "\u00e9".repeat(16));
+  for (const value of ["gold", "GO-LD", "G\u00d6LD", "ABCDEFGHIJKLM"]) {
+    type(symbol, value);
+    expect(symbol.value).toBe(value);
+    expect(symbol.getAttribute("aria-invalid")).toBe("true");
+    expect(symbol.getAttribute("aria-describedby")).toBe(screen.getByText(/1 to 12.*A-Z.*0-9/).id);
+    expect(review.disabled).toBe(true);
+  }
+  type(name, "\u00e9".repeat(17));
+  expect(name.getAttribute("aria-describedby")).toBe(screen.getByText(/1 to 32 UTF-8 bytes/).id);
+  expect(screen.getAllByRole("alert")).toHaveLength(2);
+  type(symbol, "A0123456789Z");
+  expect(symbol.hasAttribute("aria-invalid")).toBe(false);
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+  expect(review.disabled).toBe(true);
+  fireEvent.click(review);
+  expect(command).not.toHaveBeenCalledWith("id_draft_asset_create", expect.anything());
+  type(name, "\u00e9".repeat(16));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(name.hasAttribute("aria-describedby")).toBe(false);
+  expect(review.disabled).toBe(false);
+  type(name, "A".repeat(33));
+  expect(review.disabled).toBe(true);
+  type(name, "A".repeat(32));
+  type(symbol, "0");
+  expect(review.disabled).toBe(false);
+  type(symbol, "");
+  expect(review.disabled).toBe(true);
 });
 
 test("making an asset asks for a name, a symbol and a supply, and names the document problem", async () => {
@@ -137,6 +204,34 @@ test("making an asset asks for a name, a symbol and a supply, and names the docu
   fireEvent.change(screen.getByLabelText("Document address"), { target: { value: "http://example.org/a.json" } });
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect(review.disabled).toBe(true);
+});
+
+test("initial distribution keeps the visible row number and clears corrected field errors", () => {
+  const { props, command } = account({});
+  props.operations.addressCheck = text => text === "sample-two" ? null : "That address is not valid.";
+  render(<CreateAsset {...props} />);
+  const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fill("Asset name", "Gold");
+  fill("Symbol", "GLD");
+  fill("Whole supply", "100");
+  fill("Decimals", "2");
+  const add = screen.getByRole("button", { name: "Add recipient" });
+  fireEvent.click(add);
+  fireEvent.click(add);
+  const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+  fill("Recipient 2 address", "bad-address");
+  fill("Amount for recipient 2", "1");
+  expect(screen.getByRole("alert").textContent).toBe("Recipient 2: That address is not valid.");
+  expect(review.disabled).toBe(true);
+  fill("Recipient 2 address", "sample-two");
+  fill("Amount for recipient 2", "1.234");
+  expect(screen.getByRole("alert").textContent).toBe("Recipient 2: Enter an amount with up to 2 decimal places.");
+  expect(screen.getByLabelText("Amount for recipient 2").getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
+  expect(review.disabled).toBe(true);
+  fill("Decimals", "3");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(review.disabled).toBe(false);
+  expect(command.mock.calls.some(([key]) => key === "id_draft_asset_create")).toBe(false);
 });
 
 test("creating an asset displays the 256-recipient capacity through 65 and 256 rows and stops at 256", () => {
@@ -160,8 +255,8 @@ const wireLock = (over: Record<string, unknown>) => ({
   currency: { symbol: "GOLD", decimals: 2, metadata: { asset_id: GOLD.id } }, claimable_now: false, ...over,
 });
 
-function lockReader(locks: Record<string, unknown>[], detail: Record<string, unknown> = {}, statusHeight = 40) {
-  const relay = { epoch_unix: 1_700_000_000, seedbed: { assets: true, time_locks: true, htlc: true, swaps: true }, milestone: { blockTime: 8 } };
+function lockReader(locks: Record<string, unknown>[], detail: Record<string, unknown> = {}, statusHeight = 40, milestone: Record<string, unknown> = { blockTime: 8 }) {
+  const relay = { epoch_unix: 1_700_000_000, seedbed: { assets: true, time_locks: true, htlc: true, swaps: true }, milestone };
   return {
     networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
     status: async () => ({ height: statusHeight, hash: "b".repeat(64), timestampMs: 1_700_000_000_000, synced: true, chainId: 27668, genesisHash: "a".repeat(64), finalizedHeight: statusHeight }),
@@ -191,6 +286,45 @@ test("an empty wallet shows one lock inbox with both ways to start a payment", a
   expect(screen.getByRole("button", { name: "Lock until a time", description: /can’t take it back/ })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Lock with a hash", description: /secret/ }));
   expect(await screen.findByLabelText("Expiry block")).toBeTruthy();
+});
+
+test.each([
+  [{ blockTime: 8, "timeLocks.minEntryWholeUnits": 1 }, "Each amount must be at least 1 ROOT."],
+  [{ blockTime: 8, "timeLocks.minEntryWholeUnits": "25" }, "Each amount must be at least 25 ROOT."],
+  [{ blockTime: 8 }, "This network states no smallest amount."],
+])("the time lock form states the smallest amount before anything is filled in (%j)", async (milestone, sentence) => {
+  const reader = lockReader([], {}, 40, milestone);
+  const made = account({}, { reader });
+  vi.spyOn(made.props.operations, "read").mockImplementation((async (query: (r: never) => Promise<unknown>) => query(reader as never)) as never);
+  render(<LocksPage {...made.props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Lock until a time" }));
+  expect(await screen.findByText(sentence)).toBeTruthy();
+  expect((screen.getByLabelText("Amount in ROOT") as HTMLInputElement).value).toBe("");
+});
+
+test("hash lock expiry hint includes the next block and tracks changes to the tip", async () => {
+  const reader = lockReader([], {}, 40, { blockTime: 8, "htlc.minLockBlocks": 900 });
+  const { props } = account({}, { reader });
+  vi.spyOn(props.operations, "read").mockImplementation((async (query: (r: never) => Promise<unknown>) => query(reader as never)) as never);
+  const view = render(<LocksPage {...props} height={40n} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Lock with a hash", description: /secret/ }));
+  await screen.findByText(/Earliest expiry: block 941\./);
+  view.rerender(<LocksPage {...props} height={41n} />);
+  expect(screen.getByText(/Earliest expiry: block 942\./)).toBeTruthy();
+  view.rerender(<LocksPage {...props} height={undefined} />);
+  expect(screen.queryByText(/Earliest expiry:/)).toBeNull();
+  expect(screen.getByText(/Choose a block well in the future/)).toBeTruthy();
+});
+
+test("the smallest time lock amount follows the chosen asset", async () => {
+  const reader = lockReader([], {}, 40, { blockTime: 8, "timeLocks.minEntryWholeUnits": 3 });
+  const made = account({}, { reader });
+  vi.spyOn(made.props.operations, "read").mockImplementation((async (query: (r: never) => Promise<unknown>) => query(reader as never)) as never);
+  render(<LocksPage {...made.props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Lock until a time" }));
+  expect(await screen.findByText("Each amount must be at least 3 ROOT.")).toBeTruthy();
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: GOLD.id } });
+  expect(await screen.findByText("Each amount must be at least 3 GOLD.")).toBeTruthy();
 });
 
 test("time-lock scheduling rejects skipped local hours, offers both UTC offsets for repeated hours, and supports explicit UTC mode", async () => {
@@ -326,6 +460,43 @@ test("a rejected swap offer hides the balance and keeps the proposed amount visi
   expect(command).not.toHaveBeenCalled();
 });
 
+test("taking an offer for an asset named like the coin tells it from the coin and waits for the holder's tick before signing", async () => {
+  const FAKE = { id: "cc".repeat(32), symbol: "ROOT", decimals: 18 };
+  const MAKER = "tice1t570a4fs7epum2rqszxp76xtpuza7s6xsv433rgyt787mg7qw5aspxxkr5";
+  const offer = { id: "dc".repeat(32), maker: MAKER, give: { asset: FAKE.id, amount: "1000000000000000000000" }, want: { asset: GOLD.id, amount: "500" }, expiryHeight: 99, makerNonce: "3" };
+  const reader = {
+    ...lockReader([]),
+    post: async (base: string, route: string, body: Record<string, unknown>) => {
+      if (route === "/asset") {
+        const asset = body["asset_id"] === FAKE.id ? FAKE : GOLD;
+        return { asset: { currency: { symbol: asset.symbol, decimals: asset.decimals, metadata: { asset_id: asset.id } }, supply: "1" } };
+      }
+      return lockReader([]).post(base, route, body);
+    },
+  };
+  const made = account({ kind: "swap", operation: { offer } }, { reader });
+  vi.spyOn(made.props.operations, "pin").mockReturnValue(pin);
+  const origCmd = made.command.getMockImplementation();
+  made.command.mockImplementation((async (name: string, args: Record<string, unknown>) => name === "id_offer_read" ? JSON.stringify(offer) : origCmd?.(name, args)) as never);
+  render(<SwapPage {...made.props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Take an offer" }));
+  fireEvent.change(await screen.findByLabelText("Offer file"), { target: { value: JSON.stringify(offer) } });
+  fireEvent.click(screen.getByRole("button", { name: "Read the offer" }));
+  const facts = within(await screen.findByLabelText("The offer"));
+  expect(facts.getByText("You get").nextElementSibling?.textContent).toContain("1000 ROOT (asset cccc\u2026cccc, named by its creator)");
+  expect(facts.getByText("Check the asset").nextElementSibling?.textContent).toContain("This is not the network's coin");
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const sign = await screen.findByRole("button", { name: "Sign and send" }) as HTMLButtonElement;
+  const review = within(screen.getByLabelText("What you sign"));
+  expect(review.getByText("You get").nextElementSibling?.textContent).toContain("1000 ROOT (asset cccc\u2026cccc, named by its creator)");
+  expect(review.getByText("Check the asset")).toBeTruthy();
+  expect(sign.disabled).toBe(true);
+  fireEvent.click(sign);
+  expect(made.command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+  fireEvent.click(screen.getByRole("checkbox", { name: /I checked the asset ids/ }));
+  expect(sign.disabled).toBe(false);
+});
+
 test("making a swap offer fails closed without a live height, refreshes before review and signing, and invalidates aged drafts", async () => {
   // 1. Missing live height refuses before drafting.
   const offlineReader = { ...lockReader([]), status: async () => { throw new Error("offline"); } };
@@ -411,6 +582,61 @@ test("making a swap offer fails closed without a live height, refreshes before r
   expect(screen.queryByRole("button", { name: "Sign the offer" })).toBeNull();
 });
 
+test("giving the selected want asset restores an empty asset id field", async () => {
+  const made = account({}, { reader: lockReader([]) });
+  vi.spyOn(made.props.operations, "pin").mockReturnValue(pin);
+  render(<SwapPage {...made.props} height={40n} />);
+  fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
+  const want = screen.getByLabelText<HTMLSelectElement>("You want");
+  await within(want).findByRole("option", { name: /GOLD/ });
+  fireEvent.change(screen.getByLabelText("Asset id you want"), { target: { value: "ab".repeat(32) } });
+  fireEvent.change(want, { target: { value: GOLD.id } });
+  fireEvent.change(screen.getByLabelText("You give"), { target: { value: GOLD.id } });
+  expect(want.selectedOptions[0].textContent).toContain("Another asset");
+  expect(screen.getByLabelText<HTMLInputElement>("Asset id you want").value).toBe("");
+  fireEvent.change(screen.getByLabelText("Amount you give in GOLD"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("Amount you want"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "50" } });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review the offer" }).disabled).toBe(true);
+});
+
+test("making a swap offer is refused while the account has a transaction waiting, and drafts nothing", async () => {
+  let pending = "2";
+  const reader = {
+    ...lockReader([]),
+    post: async (base: string, route: string, body: Record<string, unknown>) => {
+      if (route === "/account/details") return { address: FUNDED_ADDRESS, nonce: "1", mempool_nonce: pending, block_identifier: { index: 40, hash: "b".repeat(64) }, authentication: { state: "none" } };
+      return lockReader([]).post(base, route, body);
+    },
+  };
+  const made = account({}, { reader });
+  vi.spyOn(made.props.operations, "pin").mockReturnValue(pin);
+  const origCmd = made.command.getMockImplementation();
+  made.command.mockImplementation((async (name: string, args: Record<string, unknown>) => {
+    if (name === "id_draft_offer") {
+      const terms = JSON.parse(String(args["terms"]));
+      return { draft: 7, preview: JSON.stringify({ kind: "offer", id: "ef".repeat(32), maker: FUNDED_ADDRESS, give: terms.give, want: terms.want, expiryHeight: terms.expiryHeight, makerNonce: terms.makerNonce, chainId: pin.chainId, genesisHash: pin.genesisHash, network: "devnet" }) };
+    }
+    return origCmd ? origCmd(name, args) : undefined;
+  }) as never);
+  render(<SwapPage {...made.props} height={40n} />);
+  fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
+  await within(screen.getByLabelText("You want")).findByRole("option", { name: /GOLD/ });
+  fireEvent.change(screen.getByLabelText("Amount you give in ROOT"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("You want"), { target: { value: GOLD.id } });
+  fireEvent.change(screen.getByLabelText("Amount you want"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "50" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/transaction waiting to confirm\. Make the offer once it is in a block/);
+  expect(made.command).not.toHaveBeenCalledWith("id_draft_offer", expect.anything());
+  expect(screen.queryByRole("button", { name: "Sign the offer" })).toBeNull();
+  // Once the pending transaction is in a block, the same form reaches the review.
+  pending = "1";
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  await screen.findByRole("button", { name: "Sign the offer" });
+  expect(made.command).toHaveBeenCalledWith("id_draft_offer", expect.anything());
+});
+
 test("a time lock that is not open yet is refused before it is reviewed, and one that is open is reviewed", async () => {
   lockPage([wireLock({})]);
   fireEvent.click(await screen.findByLabelText(`Claim 5 GOLD from lock ${LOCK.slice(0, 8)}`));
@@ -464,9 +690,131 @@ test("a hash lock is taken back only once its expiry is final", async () => {
   await waitFor(() => expect((screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement).disabled).toBe(false));
 });
 
+const KEY_CHANGE_CASES = [
+  { action: "Add a second key", kind: "second-key-register", command: "id_draft_second_key_register", target: "" },
+  { action: "Replace the account key", kind: "key-rotate", command: "id_draft_key_rotate", target: "account" },
+  { action: "Replace the second key", kind: "key-rotate", command: "id_draft_key_rotate", target: "second" },
+  { action: "Change the consensus key", kind: "validator-update", command: "id_draft_validator_update", target: "consensus" },
+  { action: "Change the node key", kind: "validator-update", command: "id_draft_validator_update", target: "node" },
+] as const;
+
+const holderId = "5c".repeat(32);
+const held = { handle: 12, address: "tice1holder", publicKey: "ab".repeat(1952) };
+
+async function chooseKey(change: typeof KEY_CHANGE_CASES[number], shownId = holderId, savedKey: string | null = held.publicKey, opened = held) {
+  const { action, kind, target } = change;
+  const operation = kind === "second-key-register" ? { keyId: shownId }
+    : kind === "key-rotate" ? { target, newKeyId: shownId } : { slot: target, keyId: shownId };
+  const authentication = target === "second"
+    ? { state: "key_and_second", key_id: "bb".repeat(32), second_key_id: "cc".repeat(32) }
+    : { state: "key", key_id: "bb".repeat(32) };
+  const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => ({
+    address: FUNDED_ADDRESS, nonce: "3", mempool_nonce: "3", block_identifier: { index: 40 }, authentication,
+  }) };
+  const wallet = { id: "w2", name: "Key holder", address: held.address, publicKey: savedKey ?? undefined };
+  const { props, command } = account({ kind, operation }, { reader, peers: [{ wallet, open: true }] });
+  const open = vi.spyOn(keys, "pqKeyFor").mockImplementation(id => id === wallet.id ? opened : undefined);
+  vi.mocked(invoke).mockReset().mockResolvedValue(holderId);
+  onTestFinished(() => { open.mockRestore(); vi.mocked(invoke).mockReset(); });
+  const { rerender } = render(kind === "validator-update" ? <ValidatorUpdateFlow {...props} /> : <AccountKeysPage {...props} />);
+  if (kind === "validator-update") {
+    fireEvent.change(screen.getByLabelText("Key to change"), { target: { value: target } });
+  } else {
+    fireEvent.click(await screen.findByRole("button", { name: action }));
+  }
+  fireEvent.change(screen.getByLabelText(/Wallet that holds/), { target: { value: wallet.id } });
+  fireEvent.click(screen.getByRole("checkbox", { name: /I understand/ }));
+  const review = () => fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  return { command, review, open, wallet, rerender, props };
+}
+
+test.each(KEY_CHANGE_CASES)("$action refuses a different key ID and releases the draft", async change => {
+  const { command, review } = await chooseKey(change, "6d".repeat(32));
+  review();
+  expect((await screen.findByRole("alert")).textContent).toContain("The preview shows different transaction details. Nothing was signed.");
+  expect(command).toHaveBeenCalledWith(change.command, expect.anything());
+  expect(command).toHaveBeenCalledWith("id_draft_release", expect.anything());
+  expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
+test.each(KEY_CHANGE_CASES)("$action reviews only the key of the selected wallet", async change => {
+  const { command, review, wallet } = await chooseKey(change);
+  review();
+  await screen.findByRole("button", { name: "Sign and send" });
+  const details = within(screen.getByLabelText("What you sign"));
+  expect(details.getByText(holderId)).toBeTruthy();
+  expect(details.getByText(wallet.name)).toBeTruthy();
+  expect(details.getByText(wallet.address)).toBeTruthy();
+  expect(invoke).toHaveBeenCalledWith("account_key_id", { publicKey: held.publicKey });
+  const fields = change.kind === "second-key-register" ? { secondKey: held.handle }
+    : change.kind === "key-rotate" ? { target: change.target, newKey: held.handle } : { slot: change.target, newKey: held.handle };
+  expect(command).toHaveBeenCalledWith(change.command, { ...fields, link: 3, key: 2, memo: null });
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
+test("a key choice can be checked again after the local ID lookup failed", async () => {
+  const { command, review } = await chooseKey(KEY_CHANGE_CASES[0]);
+  vi.mocked(invoke).mockRejectedValueOnce(new Error("internal failure"));
+  review();
+  expect((await screen.findByRole("alert")).textContent).toContain("This wallet’s key could not be checked.");
+  expect(command).not.toHaveBeenCalledWith("id_draft_second_key_register", expect.anything());
+  expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+  review();
+  expect(await screen.findByRole("button", { name: "Sign and send" })).toBeTruthy();
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
+test("a key choice with only a saved address uses the matching open key", async () => {
+  const { review } = await chooseKey(KEY_CHANGE_CASES[1], holderId, null);
+  review();
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(invoke).toHaveBeenCalledWith("account_key_id", { publicKey: held.publicKey });
+  expect(within(screen.getByLabelText("What you sign")).getByText(holderId)).toBeTruthy();
+});
+
+test.each([
+  { name: "different public key", opened: { ...held, publicKey: "dc".repeat(1952) }, saved: held.publicKey },
+  { name: "different address", opened: { ...held, address: "tice1other" }, saved: null },
+])("a key choice refuses an open wallet with a $name", async ({ opened, saved }) => {
+  const { command, review } = await chooseKey(KEY_CHANGE_CASES[0], holderId, saved, opened);
+  review();
+  expect((await screen.findByRole("alert")).textContent).toContain("This wallet’s key could not be checked.");
+  expect(invoke).not.toHaveBeenCalled();
+  expect(command).not.toHaveBeenCalledWith("id_draft_second_key_register", expect.anything());
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
+test("a key choice released during the identity lookup cannot start a draft", async () => {
+  const { command, review, open } = await chooseKey(KEY_CHANGE_CASES[3]);
+  vi.mocked(invoke).mockImplementationOnce(async () => {
+    open.mockReturnValue(undefined);
+    return holderId;
+  });
+  review();
+  expect((await screen.findByRole("alert")).textContent).toContain("This wallet’s key could not be checked.");
+  expect(command).not.toHaveBeenCalledWith("id_draft_validator_update", expect.anything());
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
+test("a key choice changed under the same wallet ID requires a new review", async () => {
+  const { command, review, wallet, rerender, props } = await chooseKey(KEY_CHANGE_CASES[2]);
+  review();
+  const sign = await screen.findByRole("button", { name: "Sign and send" });
+  wallet.publicKey = "cd".repeat(1952);
+  rerender(<AccountKeysPage {...props} />);
+  fireEvent.click(sign);
+  expect((await screen.findByRole("alert")).textContent).toContain("The details changed after the preview.");
+  expect(command).toHaveBeenCalledWith("id_draft_release", expect.anything());
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
 test("the key pages offer a second key, a new key and a multisig, and ask to unlock the other wallets first", async () => {
   const reader = { networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
     post: async () => ({ address: FUNDED_ADDRESS, nonce: "1", mempool_nonce: "1", block_identifier: { index: 5, hash: "c".repeat(64) }, authentication: { state: "none" } }) };
+  vi.mocked(invoke).mockResolvedValueOnce("ab".repeat(32)).mockResolvedValueOnce("cd".repeat(32));
+  onTestFinished(() => { vi.mocked(invoke).mockReset(); });
   const other = { id: "w2", name: "Second wallet", kind: "phrase", address: "tice1second", createdAt: "", publicKey: "cd".repeat(8) };
   const self = { id: "w1", name: "Devnet wallet", kind: "phrase", address: FUNDED_ADDRESS, createdAt: "", publicKey: "ab".repeat(8) };
   const { props } = account({}, { peers: [{ wallet: self, open: true }, { wallet: other, open: false }] });
@@ -477,8 +825,116 @@ test("the key pages offer a second key, a new key and a multisig, and ask to unl
   await waitFor(() => expect(props.operations.unlockPeer).toHaveBeenCalledWith(other));
   fireEvent.click(screen.getByRole("button", { name: "Make this account multisig" }));
   const review = await screen.findByRole("button", { name: "Review transaction" }) as HTMLButtonElement;
-  // One member is not a multisig, and nothing is reviewed without the confirmation.
+  const own = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Member Devnet wallet" });
+  expect(own.checked).toBe(false);
+  expect(own.disabled).toBe(true);
+  expect(invoke).toHaveBeenCalledWith("account_key_id", { publicKey: other.publicKey });
+  expect(screen.getByText("This is already a key of this account.")).toBeTruthy();
+  expect(screen.getByDisplayValue("Choose members first")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("Member Second wallet"));
+  fireEvent.click(screen.getByLabelText(/I understand that with fewer/));
   expect(review.disabled).toBe(true);
+});
+
+test("a fresh account cannot choose a member whose key ID could not be read", async () => {
+  const peers = ["Missing", "Malformed", "Available"].map((name, index) => ({
+    wallet: { id: name, name, address: name, publicKey: String(index + 1).repeat(3904) }, open: true,
+  }));
+  vi.mocked(invoke).mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValueOnce("bad").mockResolvedValueOnce("cd".repeat(32));
+  onTestFinished(() => { vi.mocked(invoke).mockReset(); });
+  const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => ({
+    address: FUNDED_ADDRESS, nonce: "0", mempool_nonce: "0", block_identifier: { index: 40 }, authentication: { state: "none" },
+  }) };
+  const { props, command } = account({}, { peers, reader });
+  render(<AccountKeysPage {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Make this account multisig" }));
+  for (const { wallet } of peers) {
+    const option = await screen.findByRole<HTMLInputElement>("checkbox", { name: `Member ${wallet.name}` });
+    expect(option.disabled).toBe(wallet.name !== "Available");
+  }
+  expect(screen.getAllByText("This wallet’s key could not be checked.")).toHaveLength(2);
+  expect(command.mock.calls.map(([name]) => name)).not.toContain("id_draft_multisig_register");
+});
+
+async function chooseMembers(reads: Fake["reader"] = {}, reversePreview = false) {
+  const authentication = { state: "key_and_second", key_id: "bb".repeat(32), second_key_id: "cc".repeat(32) };
+  const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => ({
+    address: FUNDED_ADDRESS, nonce: "3", mempool_nonce: "3", block_identifier: { index: 40 }, authentication,
+  }) };
+  const peers = ["Original", "Current", "Second", "Spare"].map((name, index) => {
+    const byte = ["aa", "bb", "cc", "dd"][index];
+    vi.mocked(invoke).mockResolvedValueOnce(byte.repeat(32));
+    return { wallet: { id: `w${index + 1}`, name, address: index === 0 ? FUNDED_ADDRESS : `tice1${name}`, publicKey: byte.repeat(1952) }, open: true };
+  });
+  onTestFinished(() => { vi.mocked(invoke).mockReset(); });
+  const operation = { threshold: 2, memberCount: 2, members: ["aa".repeat(32), "dd".repeat(32)] };
+  if (reversePreview) operation.members.reverse();
+  const { props, command } = account({ kind: "multisig-register", operation }, { reader: { ...reader, ...reads }, peers });
+  render(<AccountKeysPage {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Make this account multisig" }));
+  const original = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Member Original" });
+  expect(original.checked).toBe(false);
+  expect(original.disabled).toBe(false);
+  for (const name of ["Current", "Second"]) {
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: `Member ${name}` }).disabled).toBe(true);
+  }
+  for (const { wallet } of peers) expect(invoke).toHaveBeenCalledWith("account_key_id", { publicKey: wallet.publicKey });
+  fireEvent.click(original);
+  fireEvent.click(screen.getByLabelText("Member Spare"));
+  fireEvent.click(screen.getByLabelText(/I understand that with fewer/));
+  return { command, authentication };
+}
+
+test("the multisig form refuses a preview whose member order differs from the chosen keys", async () => {
+  const { command } = await chooseMembers({}, true);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/preview shows different transaction details/);
+  expect(command).toHaveBeenCalledWith("id_draft_release", expect.anything());
+  expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+  expect(command.mock.calls.some(([name]) => name === "id_draft_sign" || name === "id_signed_submit")).toBe(false);
+});
+
+test("the multisig form stops when the fresh second key identity is missing", async () => {
+  const { command, authentication } = await chooseMembers();
+  Reflect.deleteProperty(authentication, "second_key_id");
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/full signing requirements/);
+  expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+  expect(command.mock.calls.some(([name]) => name === "id_draft_sign")).toBe(false);
+});
+
+test.each(["available", "unavailable"])("a multisig review checks member IDs against the latest account keys with the balance %s", async balance => {
+  const reads = balance === "unavailable" ? { account: async () => { throw new Error("Balance unavailable"); } } : {};
+  const { command, authentication } = await chooseMembers(reads);
+  authentication.second_key_id = "dd".repeat(32);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/already holds a key of this account/);
+  expect(command).toHaveBeenCalledWith("id_draft_release", expect.anything());
+  expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+});
+
+test.each([
+  ["key_equals_account_key", "This is already a key of this account."],
+  ["key_in_use", "The network already knows this key."],
+  ["key_is_validator_key", "A validator already uses this key."],
+])("a replaced key can join a multisig and a refused member gets a new review (%s)", async (refusal, reason) => {
+  const { command } = await chooseMembers();
+  const answer = command.getMockImplementation();
+  command.mockImplementation(async (name, args) => {
+    if (name === "id_signed_submit") throw keys.toPqError({ code: "NotSent", details: { refusal } }, "send");
+    return answer?.(name, args);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const sign = await screen.findByRole("button", { name: "Sign and send" });
+  expect(screen.getByText("Member 1").nextElementSibling?.textContent).toContain("Original");
+  expect(screen.getByText("Member 2").nextElementSibling?.textContent).toContain("Spare");
+  fireEvent.click(sign);
+  const message = (await screen.findByRole("alert")).textContent;
+  expect(message).toContain(reason);
+  expect(message).toContain("review again");
+  expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Edit members" }));
+  expect(await screen.findByLabelText("Member Spare")).toBeTruthy();
 });
 
 test("a validator key change and the reward share are desktop pages with their own refusals", async () => {
@@ -498,6 +954,130 @@ test("a validator key change and the reward share are desktop pages with their o
   render(<ValidatorUpdateFlow {...none.props} />);
   expect(screen.getByText("No other wallet is unlocked. Unlock it under Account keys first.")).toBeTruthy();
   expect((screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("the reward share review says when the terms take effect, with an estimate from the network's epoch, and that the validator pays the voters", async () => {
+  const post = async (_base: string, route: string) => { if (route === "/network/configuration") return { epoch_unix: 1_767_225_600, milestone: {}, seedbed: {} }; throw new Error(route); };
+  const reader = { networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined, post };
+  vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 11, 18, 12));
+  const { props } = account({ kind: "share-declare", operation: { shareBasisPoints: 2550, intervalDays: 7, payout: FUNDED_ADDRESS } }, { reader });
+  render(<ShareDeclareFlow {...props} />);
+  expect(screen.getByText(/Declaring only records the terms\..*you must send the voters' payments yourself/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Share for voters (percent)"), { target: { value: "25.5" } });
+  // The epoch is read once the page shows: the review waits for it only by the time it is asked for.
+  await new Promise(resolve => setTimeout(resolve, 0));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  const meaning = within(screen.getByLabelText("What you sign")).getByText("What it means").nextElementSibling?.textContent ?? "";
+  expect(meaning).toContain("(estimated: 2026-12-24 00:00:00 UTC)");
+  expect(meaning).toContain("7-day schedule");
+  expect(meaning).toContain("The network does not pay the voters");
+  expect(meaning).not.toContain("From the next payout round");
+  vi.restoreAllMocks();
+});
+
+const PAYOUT_ELSEWHERE = "tice1" + "p".repeat(38);
+const VOTING_WARNING = /This address votes for your validator\. If it earns a voter share, payments to itself won.t count toward distribution\. Consider choosing a different payout address\./;
+
+/** A reader whose accounts answer as the given table says: the validator's own name and who votes for it. */
+function payoutReader(votes: Record<string, string[]>, fail = false) {
+  const accountIdentity = vi.fn(async (address: string) => {
+    if (fail) throw new Error("node unreachable");
+    return { name: address === FUNDED_ADDRESS ? "alder" : null, validator: false, nonce: 0n, vote: (votes[address] ?? []).map(validator => ({ validator, basisPoints: 10_000 })) };
+  });
+  return { accountIdentity };
+}
+
+async function declareTo(payout: string, reader: Record<string, unknown>) {
+  const made = account({ kind: "share-declare", operation: { shareBasisPoints: 2550, intervalDays: 7, payout } }, { reader });
+  render(<ShareDeclareFlow {...made.props} />);
+  fireEvent.change(screen.getByLabelText("Share for voters (percent)"), { target: { value: "25.5" } });
+  fireEvent.change(screen.getByLabelText("Paid from address"), { target: { value: payout } });
+  return made;
+}
+
+const paidFromRow = () => within(screen.getByLabelText("What you sign")).getByText("Paid from").parentElement!;
+
+test("a payout address that votes for the validator is warned about near the field and on the review, and the declaration stays available", async () => {
+  const reader = payoutReader({ [PAYOUT_ELSEWHERE]: ["alder"] });
+  const { command } = await declareTo(PAYOUT_ELSEWHERE, reader);
+  expect((await screen.findByRole("status")).textContent).toMatch(VOTING_WARNING);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const send = await screen.findByRole<HTMLButtonElement>("button", { name: "Sign and send" });
+  expect(send.disabled).toBe(false);
+  expect(paidFromRow().textContent).toMatch(VOTING_WARNING);
+  expect(command).toHaveBeenCalledWith("id_draft_share_declare", expect.objectContaining({ payout: PAYOUT_ELSEWHERE }));
+});
+
+test("a payout address that votes for another validator, or for none, gets no warning", async () => {
+  const reader = payoutReader({ [PAYOUT_ELSEWHERE]: ["maple"] });
+  await declareTo(PAYOUT_ELSEWHERE, reader);
+  await waitFor(() => expect(reader.accountIdentity).toHaveBeenCalledWith(PAYOUT_ELSEWHERE));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(screen.queryByText(VOTING_WARNING)).toBeNull();
+  expect(screen.queryByText(/could not be checked/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(paidFromRow().textContent).not.toMatch(/votes for your validator|could not be checked/);
+});
+
+test("the warning follows the address typed: it goes away when a voting address is replaced by one that does not vote", async () => {
+  const reader = payoutReader({ [PAYOUT_ELSEWHERE]: ["alder"] });
+  await declareTo(PAYOUT_ELSEWHERE, reader);
+  expect((await screen.findByRole("status")).textContent).toMatch(VOTING_WARNING);
+  const reads = reader.accountIdentity.mock.calls.length;
+  fireEvent.change(screen.getByLabelText("Paid from address"), { target: { value: FUNDED_ADDRESS } });
+  expect(screen.queryByText(VOTING_WARNING)).toBeNull();
+  // The validator's own account does not vote, so it is not read for a vote.
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(reader.accountIdentity.mock.calls.length).toBe(reads);
+});
+
+test("when the vote of the payout address cannot be read, the page says so and keeps the declaration available", async () => {
+  const reader = payoutReader({}, true);
+  await declareTo(PAYOUT_ELSEWHERE, reader);
+  expect((await screen.findByRole("status")).textContent).toMatch(/could not be checked/);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const send = await screen.findByRole<HTMLButtonElement>("button", { name: "Sign and send" });
+  expect(send.disabled).toBe(false);
+  expect(paidFromRow().textContent).toMatch(/could not be checked/);
+});
+
+test("the default payout address (the validator's own account) shows no warning and reads no vote", async () => {
+  const reader = payoutReader({});
+  const made = account({ kind: "share-declare", operation: { shareBasisPoints: 2550, intervalDays: 7, payout: FUNDED_ADDRESS } }, { reader });
+  render(<ShareDeclareFlow {...made.props} />);
+  fireEvent.change(screen.getByLabelText("Share for voters (percent)"), { target: { value: "25.5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(reader.accountIdentity).not.toHaveBeenCalled();
+  expect(screen.queryByText(/votes for your validator|could not be checked/)).toBeNull();
+});
+
+test("issuance history keeps the previous rows and offers a retry after a stalled page", async () => {
+  let stalled = true;
+  const reader = {
+    networkName: "devnet", target: { relay: "relay", indexer: "indexer" },
+    post: async (_base: string, route: string, body: Record<string, unknown>) => {
+      if (route !== "/asset/list") throw new Error(route);
+      if (!("creator" in body)) return { assets: [], total_count: 0 };
+      const offset = Number(body["offset"]);
+      if (offset === 3 && stalled) return { assets: [], total_count: 4, next_offset: 3 };
+      const currency = { symbol: "AAA", decimals: 0, metadata: { asset_id: String(offset + 1).repeat(64) } };
+      return { assets: [{ currency, supply: "1" }], total_count: 4, next_offset: offset < 3 ? offset + 1 : null };
+    },
+  };
+  const { props } = account({}, { reader });
+  render(<MyAssets {...props} onOpen={vi.fn()} />);
+  const more = await screen.findByRole("button", { name: "Show more issued assets" });
+  fireEvent.click(more);
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: "Manage AAA" })).toHaveLength(3);
+  stalled = false;
+  fireEvent.click(more);
+  await vi.waitFor(() => expect(screen.getAllByRole("button", { name: "Manage AAA" })).toHaveLength(4));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Show more issued assets" })).toBeNull();
 });
 
 test("the list of assets a wallet made is labeled Issuance history, falls back clearly when authority discovery is unsupported, and supports known-ID opening", async () => {
@@ -584,6 +1164,96 @@ test("when a node supports /asset/list holder and pending filters, MyAssets page
   render(<MyAssets {...props} onOpen={onOpen} />);
   expect(await screen.findByText("No pending authority offers for this wallet.")).toBeTruthy();
   expect(await screen.findByText("This wallet holds no discovered asset authorities.")).toBeTruthy();
+});
+
+test("asset distribution rechecks names, matches the sorted review and blocks a changed holder before signing", async () => {
+  const first = "sample-first", last = "sample-last";
+  const { props, command } = account({
+    kind: "asset-create",
+    operation: { name: "Gold", symbol: "GLD", decimals: 2, supply: "10000", metadata: null,
+      distribution: [{ address: first, amount: "300" }, { address: last, amount: "200" }], creatorRemainder: "9500" },
+  });
+  const original = command.getMockImplementation()!;
+  command.mockImplementation(async (key, args) => {
+    const result = await original(key, args);
+    return key === "id_draft_asset_create" && result && typeof result === "object" ? { ...result, createdAsset: GOLD.id } : result;
+  });
+  const resolveName = vi.fn(async () => last);
+  Object.assign(props.operations, { resolveName, addressCheck: (value: string) => value.startsWith("sample-") ? null : "Invalid address." });
+  render(<CreateAsset {...props} />);
+  const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fill("Asset name", "Gold"); fill("Symbol", "GLD"); fill("Decimals", "2"); fill("Whole supply", "100");
+  const add = screen.getByRole("button", { name: "Add recipient" });
+  fireEvent.click(add); fireEvent.click(add); fireEvent.click(add);
+  fill("Recipient 2 address", "Orchard"); fill("Amount for recipient 2", "2");
+  fill("Recipient 3 address", first); fill("Amount for recipient 3", "3");
+  const review = screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement;
+  expect(review.disabled).toBe(true);
+  await screen.findByText(last);
+  fireEvent.click(review);
+  const facts = await screen.findByLabelText("What you sign");
+  expect(within(facts).getByText(last).closest("dd")?.textContent).toContain("orchard");
+  expect(within(facts).getByText(first).closest("dd")?.textContent).not.toContain("orchard");
+  const args = command.mock.calls.find(call => call[0] === "id_draft_asset_create")![1];
+  expect(JSON.parse(String(args["spec"])).distribution).toEqual([{ address: last, amount: "200" }, { address: first, amount: "300" }]);
+  expect(resolveName).toHaveBeenCalledTimes(2);
+  resolveName.mockResolvedValue("sample-moved");
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  expect(await screen.findByText("The registered owner of orchard has changed.")).toBeTruthy();
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+  expect((screen.getByRole("button", { name: "Sign and send" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test.each(["hash", "time", "authority"])("%s resolves a name again for review and requires acknowledgement if it moved", async mode => {
+  const first = "sample-first", holder = "sample-last", asset = "0".repeat(64);
+  const authority = mode === "authority";
+  const reader = authority ? {
+    networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
+    post: async () => ({ asset: { currency: { symbol: "GOLD", decimals: 2, metadata: { asset_id: GOLD.id } }, name: "Gold", supply: "1000",
+      authorities: { asset: { holder: FUNDED_ADDRESS, pending: null } }, created: { creator: FUNDED_ADDRESS } } }),
+  } : lockReader([]);
+  const details = authority ? { kind: "authority-propose", operation: { asset: GOLD.id, role: 0, holder } }
+    : mode === "hash" ? { kind: "htlc-lock", operation: { asset, recipient: holder, amount: "1000000000000000000", hashLock: "b".repeat(64), expiryHeight: 941 } }
+    : { kind: "time-lock-transfer", operation: { asset, entries: [] } };
+  const { props, command } = account(details, { reader });
+  const original = command.getMockImplementation()!;
+  command.mockImplementation(async (key, args) => {
+    if (key === "id_draft_time_lock_transfer") {
+      const entries = JSON.parse(String(args["entries"]));
+      return { draft: 9, escrowIds: ["dd".repeat(32)], preview: JSON.stringify({
+        id: "cc".repeat(32), kind: "time-lock-transfer", sender: FUNDED_ADDRESS, fee: "1000", feeFloor: "1000", nonce: "1",
+        memo: "", chainId: pin.chainId, genesisHash: pin.genesisHash, network: "devnet", operation: { asset, entries },
+      }) };
+    }
+    return original(key, args);
+  });
+  const resolveName = vi.fn(async () => holder).mockResolvedValueOnce(first);
+  Object.assign(props.operations, { resolveName, addressCheck: (text: string) => text.startsWith("sample-") ? null : "Invalid address." });
+  render(authority ? <ManageAsset {...props} id={GOLD.id} /> : <LocksPage {...props} />);
+  const name = authority ? "Offer the authority to another account" : mode === "hash" ? "Lock with a hash" : "Lock until a time";
+  fireEvent.click(await screen.findByRole("button", { name }));
+  const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fill(authority ? "New holder address" : "Recipient address", "Orchard");
+  if (!authority) fill("Amount in ROOT", "1");
+  if (mode === "hash") {
+    fireEvent.click(screen.getByRole("button", { name: "I have a hash" }));
+    fill("Hash lock", "b".repeat(64));
+    fill("Expiry block", "941");
+  } else if (mode === "time") {
+    fireEvent.click(screen.getByRole("button", { name: "UTC" }));
+    fill("Opens at (UTC)", new Date(Date.now() + 86400000).toISOString().slice(0, 16));
+  }
+  await screen.findByText(first);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const facts = await screen.findByLabelText("What you sign");
+  expect(within(facts).getByText(holder).closest("dd")?.textContent).toContain("orchard");
+  expect(resolveName).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("The registered owner of orchard has changed.")).toBeTruthy();
+  const sign = screen.getByRole<HTMLButtonElement>("button", { name: "Sign and send" });
+  expect(sign.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox", { name: /I checked the new address/ }));
+  expect(sign.disabled).toBe(false);
+  expect(command.mock.calls.some(([key]) => key === "id_draft_sign")).toBe(false);
 });
 
 test("creating an asset offers direct Manage asset authority navigation on the sent receipt", async () => {

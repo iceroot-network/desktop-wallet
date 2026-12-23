@@ -26,6 +26,7 @@ import { describe, expect, test } from "vitest";
 
 /** The parts of Node's `fs`, `child_process`, `crypto`, `process` and `path` modules used here (the project has no Node types). */
 interface NodeFs {
+  promises: { readFile(path: URL): Promise<Uint8Array> };
   readFileSync(path: URL): Uint8Array;
   readFileSync(path: URL, encoding: "utf8"): string;
   existsSync(path: URL): boolean;
@@ -412,33 +413,8 @@ const listAt = (value: unknown, ...path: string[]): string[] => {
 
 /** Printable ASCII, the only characters of a file pinned as its lines. */
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
-/**
- * The build script, held here whole: it runs at compile time, before any other check could. Beside tauri-build's default
- * build it holds one Windows-only function, which prints the two link arguments that give the test programs the Common
- * Controls version 6 manifest dependency of the native dialog (see the build script's own comment).
- */
-const BUILD_RS = [
-  "fn main() {",
-  "    common_controls_for_tests();",
-  "    tauri_build::build()",
-  "}",
-  "",
-  "// On Windows the wallet's native confirmation dialog needs Common Controls version 6, which an",
-  "// application gets from its manifest. The app's own manifest comes from tauri_build and reaches the",
-  "// program only; a test program has none, and fails to start with 0xC0000139 once it links the dialog.",
-  "// So the test programs carry the same dependency: the linker writes a manifest of it, with no file.",
-  "#[cfg(not(unix))]",
-  "fn common_controls_for_tests() {",
-  "    if std::env::var(\"CARGO_CFG_TARGET_ENV\").as_deref() == Ok(\"msvc\") {",
-  "        println!(\"cargo:rustc-link-arg-tests=/MANIFEST:EMBED\");",
-  "        println!(\"cargo:rustc-link-arg-tests=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\");",
-  "    }",
-  "}",
-  "",
-  "#[cfg(unix)]",
-  "fn common_controls_for_tests() {}",
-  "",
-];
+/** Pin the entire build script independently of the JSON pins. */
+const BUILD_RS = ["fn main() {", "    tauri_build::build()", "}", ""];
 /** The app's Rust sources: the build script, the library and the binary that calls its run(). */
 const APP_SOURCES = ["src-tauri/build.rs", "src-tauri/src/lib.rs", "src-tauri/src/main.rs"];
 /** The one finding a source may carry: main.rs clearing a variable before the runtime reads it. */
@@ -654,9 +630,16 @@ function contentDigest(bytes: Uint8Array): string {
  * SHA-256 of the sorted lines `path digest`, one per file. Any edit to any file of it, an added or a removed
  * file, moves the digest, so a change of that code is a reviewed change of the pins file.
  */
-function vendoredTree(paths: readonly string[], digestOf: (path: string) => string): { root: string; files: number; digest: string } {
+async function vendoredTree(paths: readonly string[], readBytes: (path: string) => Promise<Uint8Array>) {
   const files = paths.filter(path => path.startsWith(`${VENDORED_ROOT}/`)).sort();
-  return { root: VENDORED_ROOT, files: files.length, digest: sha256(files.map(path => `${path} ${digestOf(path)}\n`).join("")) };
+  // Bound simultaneous reads on a fresh checkout. Promise.all preserves the sorted order.
+  const lines: string[] = [];
+  const batchSize = 8;
+  for (let start = 0; start < files.length; start += batchSize) {
+    const batch = files.slice(start, start + batchSize);
+    lines.push(...await Promise.all(batch.map(async path => `${path} ${contentDigest(await readBytes(path))}\n`)));
+  }
+  return { root: VENDORED_ROOT, files: files.length, digest: sha256(lines.join("")) };
 }
 
 /** Every path the pins file pins whole, by lines, value or digest. */
@@ -1604,7 +1587,7 @@ function capabilityProblems(file: string, capability: unknown): string[] {
 // Only the pinned platform proxy and session notification dependencies are allowed.
 const PLATFORM_DEPENDENCIES = new Map([
   [`[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]`, 'rightkit-power = "=0.1.0"'],
-  [`[target.'cfg(target_os = "linux")'.dependencies]`, 'gio = "=0.18.4"'],
+  [`[target.'cfg(target_os = "linux")'.dependencies]`, 'gio = "=0.22.11"'],
   [`[target.'cfg(target_os = "macos")'.dependencies]`, 'system-configuration = "=0.8.0"'],
   [`[target.'cfg(target_os = "windows")'.dependencies]`, 'windows = { version = "=0.62.2", features = ["Foundation", "Networking_Connectivity"] }'],
 ]);
@@ -1613,10 +1596,11 @@ const CARGO_TABLES = ["package", "lib", "build-dependencies", "dependencies", "d
  * The SDK's Tauri plugin and the crates it builds on, vendored in this repository so that it builds on its
  * own: no path outside the repository, no git dependency. The tree is pinned whole by `pins.vendored`
  * (`vendoredTree`), the lock lists its crates in `pins.cargoLock.local`, and its sources are not read as the
- * app's. The only path dependencies are the plugin and its two Heartwood verification crates, and the ONLY `[patch.crates-io]`
+ * app's. The only path dependencies are the plugin, its SDK bindings and two Heartwood crates, and the ONLY `[patch.crates-io]`
  * entries are the node's twelve signature-deciding crates, each at its vendored copy.
  */
 const VENDORED_DEPENDENCIES: Record<string, string> = {
+  "iceroot-sdk-bindings": `../${VENDORED_ROOT}/crates/iceroot-sdk-bindings`,
   "tauri-plugin-iceroot": `../${VENDORED_ROOT}/crates/tauri-plugin-iceroot`,
   "heartwood-crypto": `../${VENDORED_ROOT}/vendor/heartwood/packages/crypto`,
   "heartwood-primitives": `../${VENDORED_ROOT}/vendor/heartwood/packages/primitives`,
@@ -1628,7 +1612,7 @@ const VENDORED_PATCHES: Record<string, string> = {
 };
 const CARGO_DEPENDENCY_TABLES = ["dependencies", "build-dependencies", "dev-dependencies"];
 const CARGO_PACKAGE_KEYS = ["name", "version", "description", "authors", "edition", "license", "rust-version"];
-/** tauri's default features (tauri-2.12.4 Cargo.toml); `devtools`, `test`, `unstable`, `isolation` and the rest stay off. */
+/** tauri's default features (tauri-2.13.1 Cargo.toml); `devtools`, `test`, `unstable`, `isolation` and the rest stay off. */
 const TAURI_FEATURES = ["common-controls-v6", "compression", "dbus", "dynamic-acl", "wry", "x11"];
 /** tauri's `test` feature (an empty feature: it adds no crate), for the dev-dependency of the native flow tests. */
 const TAURI_TEST_FEATURE = "test";
@@ -2544,18 +2528,10 @@ describe("the Rust sources", () => {
     expect(rustFindings(['use std::fs::{self, File};\nfn f(p: &str) { let _ = File::open(p); }'])).toEqual([]);
   });
 
-  test("build.rs runs tauri-build's default build, and beside it only the two link arguments of the Windows test manifest", () => {
-    // `tauri_build::build()` is `try_build(Attributes::default())` (tauri-build-2.7.3 src/lib.rs:634-635).
-    // `try_build` with `capabilities_path_pattern` replaces the `./capabilities/**/*` glob, `plugin()`
-    // adds an inlined plugin whose manifest replaces a crate's of the same name (src/acl.rs:408-483),
-    // and `codegen()` writes a context of its own. Any statement beside the call can print
-    // `cargo:rustc-env=TAURI_CONFIG=...`, which `generate_context!` merges over the configuration
-    // (tauri-codegen-2.7.3 src/lib.rs:85-89), or rewrite the files it reads from `OUT_DIR`. The file is
-    // held here whole, whatever the pins say. Its one other function prints `cargo:rustc-link-arg-tests`
-    // twice, on a Windows MSVC build only: `/MANIFEST:EMBED` and a `/MANIFESTDEPENDENCY` on Common Controls
-    // 6.0.0.0, which the test programs need to start once the dialog's `TaskDialogIndirect` is linked in.
-    // `-tests` reaches integration tests only, never the program or the library, which carry tauri-build's
-    // manifest (tauri-build-2.7.3 src/lib.rs:795-830, which links its resource into binaries only).
+  test("build.rs only runs the default Tauri build", () => {
+    // Extra statements could override TAURI_CONFIG or replace files used by generate_context!.
+    // tauri-build 2.8.1 links the Windows manifest to all targets, including integration tests.
+    // A second manifest would conflict with the Common Controls 6 resource from Tauri.
     expect(read("src-tauri/build.rs")).toBe(BUILD_RS.join("\n"));
     expect(read("src-tauri/build.rs")).toBe(pins.text["src-tauri/build.rs"].join("\n"));
   });
@@ -3164,7 +3140,8 @@ describe("the tree, and the structural rules", () => {
     expect(trackedPaths.filter(path => path.length > 240 || path.split("/").some(invalidOnWindows))).toEqual([]);
   });
 
-  test("the tracked native, CI and build-tool files are exactly the pinned sets", () => {
+  // On Windows the first full SDK read on a new checkout can take more than five seconds.
+  test("the tracked native, CI and build-tool files are exactly the pinned sets", { timeout: 30_000 }, async () => {
     /** Tracked paths with a segment that matches `pattern`. */
     const named = (pattern: RegExp) => ownPaths.filter(path => path.split("/").some(segment => pattern.test(segment)));
     const t = pins.tree;
@@ -3196,7 +3173,29 @@ describe("the tree, and the structural rules", () => {
     const vendoredPaths = trackedPaths.filter(path => path.startsWith(`${VENDORED_ROOT}/`));
     expect(vendoredPaths.filter(path => path.split("/").some(segment => /^(cargo\.lock|\.cargo|rust-toolchain(\.toml)?|tauri(\.[^/]*)?\.(json5?|toml)|vite(st)?\.(config|workspace)(\.|$)|[jt]sconfig(\.[^/]*)?\.json|\.npmrc|\.gitattributes|\.gitmodules|\.github|capabilities|package\.json)$/i.test(segment)))).toEqual([]);
     expect(vendoredPaths.filter(path => !/\.(rs|toml|md|txt|json|jsonl|bin|sha256)$|\/(LICENSE[-\w]*|NOTICE|SOURCE|COPYRIGHT)$/i.test(path))).toEqual([]);
-    expect(vendoredTree(trackedPaths, path => contentDigest(fs.readFileSync(at(path))))).toEqual(pins.vendored);
+    expect(await vendoredTree(trackedPaths, path => fs.promises.readFile(at(path)))).toEqual(pins.vendored);
+
+    // More than two batches, including a short final batch. A failed read must fail the check.
+    const paths = Array.from({ length: 19 }, (_, i) => `${VENDORED_ROOT}/file-${i}.rs`);
+    const bytes = (path: string) => new TextEncoder().encode(`${path}\r\n`);
+    const expected = [...paths].sort().map(path => `${path} ${contentDigest(bytes(path))}\n`).join("");
+    let active = 0, peak = 0;
+    const seen: string[] = [];
+    const tree = await vendoredTree(["not-vendored.rs", ...paths.reverse()], async path => {
+      seen.push(path);
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      active--;
+      return bytes(path);
+    });
+    expect(seen.sort()).toEqual(paths.sort());
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(8);
+    expect(tree).toEqual({ root: VENDORED_ROOT, files: paths.length, digest: sha256(expected) });
+    await expect(vendoredTree(paths, async path => {
+      if (path === paths[10]) throw new Error("Unreadable SDK file");
+      return bytes(path);
+    })).rejects.toThrow("Unreadable SDK file");
   });
 
   test("only the pinned .cargo/config.toml is accepted: an edited copy, a second .cargo file or a config elsewhere is refused", () => {
@@ -3450,8 +3449,8 @@ describe("the tree, and the structural rules", () => {
       ["tauri devtools", cargo('tauri = { version = "=2.11.6", features = [] }', 'tauri = { version = "=2.11.6", features = ["devtools"] }')],
       ["tauri-build codegen", cargo('tauri-build = { version = "=2.6.3", features = [] }', 'tauri-build = { version = "=2.6.3", features = ["codegen"] }')],
       ["autobins", cargo('rust-version = "1.88"', 'rust-version = "1.88"\nautobins = false')],
-      ["another Linux dependency", cargo('tempfile = "3"', `tempfile = "3"\n\n[target.'cfg(target_os = "linux")'.dependencies]\ngio = "=0.18.4"\nextra = "1"`)],
-      ["an unpinned GIO version", cargo('tempfile = "3"', `tempfile = "3"\n\n[target.'cfg(target_os = "linux")'.dependencies]\ngio = "0.18"`)],
+      ["another Linux dependency", cargo('tempfile = "3"', `tempfile = "3"\n\n[target.'cfg(target_os = "linux")'.dependencies]\ngio = "=0.22.11"\nextra = "1"`)],
+      ["an unpinned GIO version", cargo('tempfile = "3"', `tempfile = "3"\n\n[target.'cfg(target_os = "linux")'.dependencies]\ngio = "0.22"`)],
       ["a target table", cargo('tempfile = "3"', 'tempfile = "3"\n\n[target.\'cfg(windows)\'.dependencies]\nwindows = "0.61"')],
       ["a dotted key", cargo('tempfile = "3"', 'tempfile = "3"\nextra.path = "../extra"')],
       ["[lib] path", cargo('crate-type = ["staticlib", "cdylib", "rlib"]', 'crate-type = ["staticlib", "cdylib", "rlib"]\npath = "tests/x.rs"')],

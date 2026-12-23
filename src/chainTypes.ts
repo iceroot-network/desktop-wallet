@@ -16,6 +16,8 @@ export type AssetId = string & { readonly __assetId: true };
 
 /** One page of a listing. */
 export interface Page<T> {
+  /** Block identity when the listing can be matched to another read at the same tip. */
+  readonly block?: string;
   /** The items of this page, in the node's order. */
   readonly items: readonly T[];
   /** The page number, starting at 1. */
@@ -76,6 +78,7 @@ export type TxDetails =
   | { readonly kind: "transfer"; readonly recipients: readonly Payment[] }
   | { readonly kind: "vote"; readonly entries: readonly VoteEntry[] }
   | { readonly kind: "burn"; readonly amount: BaseUnits }
+  | { readonly kind: "genesis"; readonly amount: BaseUnits }
   | { readonly kind: "register-second-key"; readonly publicKey: Hex }
   | { readonly kind: "register-validator"; readonly name: string }
   | { readonly kind: "resign-validator"; readonly resignation: "temporary" | "permanent" | "revoke" }

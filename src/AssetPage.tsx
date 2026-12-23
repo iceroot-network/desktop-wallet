@@ -11,6 +11,10 @@ import { memoTooLong } from "./shared/wallet-ops/transferSession";
 import { MaxAmount, MultipleMax, type MaxQuote } from "./MaxAmount";
 import { useOperationRead } from "./useOperationRead";
 import { RecipientHint, useRecipientNames } from "./recipientNames";
+import { RecipientImport } from "./RecipientImport";
+import { filled } from "./recipientList";
+import { recipientAmount } from "./assetOps";
+import { checkAssetFee } from "./maxTransfer";
 import { OperationMemo, WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
 import { BurnAsset, CreateAsset, ExitAsset, ManageAsset, MyAssets } from "./AssetTools";
 import type { HeldAsset } from "./requestKit";
@@ -151,23 +155,42 @@ function AssetTransfer(props: OperationScreenProps & { operations: AssetOperatio
   };
   const refreshMax = () => { if (max) update("refresh", ""); };
   const multiple = recipients.rows.length > 1;
+  const amountProblems = recipients.rows.map((row, index) => multiple && row.amount.trim()
+    ? recipientAmount(row.amount, asset.decimals, index).problem : null);
   const amountId = useId();
   return <WalletOperationFlow {...props} title={copy.sendAsset(asset.symbol)} form={{ ...form, entries: names.payments }}
-    recipientNames={names.named ? names : undefined} ready={recipients.ready && names.ready && !memoTooLong(form.memo)}
+    recipientNames={names.named ? names : undefined} ready={recipients.ready && names.ready && !amountProblems.some(Boolean) && !memoTooLong(form.memo)}
+    assetFeeCheck={fee => checkAssetFee(operations, fee)}
     assetMax={multiple ? undefined : { quote: max, operations, update, height, balance: assetBalance }}>
     {(onMax, busy) => <>
       {!privateMode && <p className="flow-note">{copy.assetBalance(max && max !== "refresh" ? form.entries[0].amount : exactAmount(assetBalance, asset.decimals), asset.symbol)}</p>}
       <p className="flow-note">Fee is paid in {operations.ticker}.</p>
       <dl className="flow-facts"><div><dt>Asset id</dt><dd><code>{asset.id}</code></dd></div></dl>
       {multiple && <MultipleMax />}
+      {operations.addressCheck && <RecipientImport rows={recipients.rows} limit={TRANSFER_LIMITS.maxRecipients} decimals={asset.decimals}
+        resolve={operations.resolveName} check={operations.addressCheck} onAdd={incoming => {
+          refreshMax();
+          // The shared form batches functional updates. Keep manual rows and reuse the first empty slot.
+          let kept = recipients.rows.length;
+          for (let i = kept - 1; i >= 0; i--) {
+            if (!filled(recipients.rows[i]) && kept > 1) { recipients.remove(i); kept--; }
+          }
+          const reuse = !recipients.rows.some(filled);
+          incoming.forEach((row, index) => {
+            if (index || !reuse) recipients.add();
+            recipients.change((reuse ? 0 : kept) + index, row);
+          });
+        }} />}
       {recipients.rows.map((row, index) => {
         const suffix = multiple ? ` ${index + 1}` : "";
         const id = `${amountId}-${index}`;
         const resolved = names.rows[index];
-        const amount = <input id={id} value={row.amount} onChange={event => {
-          setMax(null);
-          recipients.change(index, { amount: event.target.value });
-        }} inputMode="decimal" autoComplete="off" />;
+        const problem = amountProblems[index];
+        const amount = <input id={id} value={row.amount} aria-invalid={problem ? true : undefined}
+          aria-describedby={problem ? `${id}-error` : undefined} onChange={event => {
+            setMax(null);
+            recipients.change(index, { amount: event.target.value });
+          }} inputMode="decimal" autoComplete="off" />;
         return <fieldset className="operation-recipient" key={index}>
           <legend>{copy.recipient(suffix)}</legend>
           <div className="field">
@@ -184,6 +207,7 @@ function AssetTransfer(props: OperationScreenProps & { operations: AssetOperatio
             {multiple ? amount : <MaxAmount quote={max} ticker={operations.ticker} asset disabled={!names.ready || memoTooLong(form.memo) || busy}
               recipient={resolved.address} memo={form.memo} height={height} balance={assetBalance}
               unlocked={operations.isUnlocked()} privateMode={privateMode} onMax={onMax}>{amount}</MaxAmount>}
+            {problem && <p className="flow-error" role="alert" id={`${id}-error`}>{problem}</p>}
           </div>
           {multiple && <button type="button" className="button button-secondary" onClick={() => {
             if (index === 0) setMax(null);

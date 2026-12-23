@@ -66,13 +66,22 @@ test("Activity escapes a listed transaction id as safeText does", async () => {
   const { container } = render(<WalletActivity net={net} data={data} selectedWalletId="wallet" onSelectWallet={() => {}} />);
   await screen.findAllByText(/confirmed in block \d+/);
   const shown = within(container.querySelectorAll("details")[0]).getByText("Transaction").nextElementSibling;
-  // U+202E as its six-character escape: a backslash, the letter u and 202E.
-  expect(shown?.textContent).toBe(`${head}\\u202E${tail}`);
+  // U+202E as its escape: a backslash, the letter u and 202E in braces.
+  expect(shown?.textContent).toBe(`${head}\\u{202E}${tail}`);
   expect(shown?.querySelector("code")?.textContent).toBe(safeText(id));
 });
 
 /** The amount the portfolio card shows. */
 const portfolioAmount = () => document.querySelector(".portfolio-copy h2")?.textContent;
+
+test("the overview displays an exact portfolio sum above one account's u128 limit", async () => {
+  const [first, second] = recordedAddresses();
+  const { net } = await recordedNetwork({ balances: { [first]: (1n << 128n) - 1n, [second]: 1n } });
+  const data = await loadWalletData(net, [first, second].map((address, index) => ({ id: String(index), name: `Wallet ${index}`, address })));
+  render(<WalletOverview net={net} data={data} selectedWalletId="0" onSelectWallet={vi.fn()}
+    onWallets={vi.fn()} onOpenWallet={vi.fn()} onGovernance={vi.fn()} />);
+  expect(portfolioAmount()).toBe(`340,282,366,920,938,463,463.374607431768211456 ${net.token.symbol}`);
+});
 
 test("the overview excludes tracked balances, previews only the scoped wallet and opens it explicitly", async () => {
   const [first, second] = recordedAddresses();
@@ -311,13 +320,16 @@ test("an expanded custom asset transfer shows each recipient's amount in that as
   const transaction = container.querySelectorAll("details")[0];
   const rows = [...transaction.querySelectorAll("dl > div")].map(div => [div.querySelector("dt")!.textContent, div.querySelector("dd")!.textContent] as const);
   const amountsOf = (label: string) => rows.filter(([name]) => name === label).map(([, value]) => value);
-  expect(amountsOf(other)).toEqual(["50 SWP"]);
+  const named = "(asset cdcd…cdcd, named by its creator)";
+  expect(amountsOf(other)).toEqual([`50 SWP ${named}`]);
   // The sender's own address also names the "Sender" row: only the recipient row is an amount.
-  expect(amountsOf(address)).toContain("0.25 SWP");
+  expect(amountsOf(address)).toContain(`0.25 SWP ${named}`);
   expect(amountsOf("Asset")).toEqual([assetId]);
   // The network fee stays in the network coin.
   expect(amountsOf("Fee")).toEqual([formatAmount(net, 9_875_000_000_000n)]);
-  expect(transaction.querySelector("summary")?.textContent).toContain("50.25 SWP");
+  expect(transaction.querySelector("summary")?.textContent).toContain(`50.25 SWP ${named}`);
+  // An ordinary symbol raises no warning.
+  expect(amountsOf("Check the asset")).toEqual([]);
 });
 
 test("selecting another account clears the rows of the previous one at once and never recomputes them with the new address", async () => {
@@ -388,4 +400,32 @@ test("the portfolio scope menu hands the focus back to its button on Escape and 
   fireEvent.pointerDown(elsewhere);
   expect(screen.queryByRole("group", { name: "Wallets" })).toBeNull();
   expect(document.activeElement).toBe(elsewhere);
+});
+
+test("a received asset named like the coin never reads like the coin in a collapsed row, and its row says to check it", async () => {
+  const [address, other] = recordedAddresses();
+  const { net } = await recordedNetwork();
+  const forAccount = net.history.forAccount.bind(net.history);
+  const fakeId = "cc".repeat(32);
+  vi.spyOn(net.history, "forAccount").mockImplementation(async (...args) => {
+    const page = await forAccount(...args);
+    const [first, ...rest] = page.items;
+    const coin = { ...first, sender: other, direction: "received" as const, details: { kind: "transfer" as const, recipients: [{ address, amount: 500_000_000_000_000_000_000n }] } };
+    const fake = { ...coin, id: "ab".repeat(32), asset: { id: fakeId, symbol: "ROOT", decimals: 18 } };
+    return { ...page, items: [coin, fake, ...rest] };
+  });
+  const wallet: WalletReference = { id: "wallet", name: "Watched", kind: "watch", address, createdAt: "2026-01-01" };
+  const data = await loadWalletData(net, [wallet]);
+  const { container } = render(<WalletActivity net={net} data={data} selectedWalletId="wallet" onSelectWallet={() => {}} />);
+  await screen.findAllByText(/confirmed in block \d+/);
+  const [coinRow, fakeRow] = [...container.querySelectorAll("details")];
+  const amount = (row: Element) => row.querySelector("summary .tx-amount")?.textContent;
+  const factsOf = (row: Element) => [...row.querySelectorAll("dl > div")].map(div => [div.querySelector("dt")!.textContent, div.querySelector("dd")!.textContent] as const);
+  expect(amount(coinRow)).toBe(formatAmount(net, 500_000_000_000_000_000_000n));
+  expect(amount(fakeRow)).toBe("500 ROOT (asset cccc…cccc, named by its creator)");
+  expect(amount(fakeRow)).not.toBe(amount(coinRow));
+  expect(factsOf(coinRow).some(([name]) => name === "Check the asset")).toBe(false);
+  const warning = factsOf(fakeRow).find(([name]) => name === "Check the asset");
+  expect(warning?.[1]).toContain("This is not the network's coin");
+  expect(warning?.[1]).toContain("cccc…cccc");
 });

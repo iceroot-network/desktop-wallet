@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { testnetNetwork } from "./networks";
+import { defaultNetwork } from "./network";
 import { NetworkPicker } from "./NetworkPicker";
 import { ChainError } from "./heartwood";
 import { RECORDED, replay } from "./test/heartwoodReplay";
@@ -9,21 +11,33 @@ afterEach(() => { cleanup(); vi.unstubAllEnvs(); });
 
 const field = (name: RegExp) => screen.getByLabelText<HTMLInputElement>(name);
 
-test("offers disabled Mainnet, selectable Testnet and Devnet, and selected Custom", () => {
-  render(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} post={replay().post} />);
+test.each([false, true])("Testnet is the default with Dev mode set to %s", devMode => {
+  const { post, calls } = replay();
+  render(<NetworkPicker devMode={devMode} confirmLabel="Use" onConfirm={vi.fn()} post={post} />);
   const choices = within(screen.getByRole("radiogroup", { name: "Select network" }));
-  expect(choices.getByRole<HTMLButtonElement>("radio", { name: /Mainnet\s*Not live yet/ }).disabled).toBe(true);
-  expect(choices.getByRole<HTMLButtonElement>("radio", { name: /Testnet\s*Public test network/ }).disabled).toBe(false);
+  expect(choices.getByRole<HTMLButtonElement>("radio", { name: /^Mainnet/ }).disabled).toBe(true);
+  expect(choices.getByRole("radio", { name: /^Testnet/ }).getAttribute("aria-checked")).toBe("true");
   expect(choices.getByRole<HTMLButtonElement>("radio", { name: /^Devnet/ }).disabled).toBe(false);
-  expect(choices.getByRole("radio", { name: /Custom/ }).getAttribute("aria-checked")).toBe("true");
-  expect(choices.queryByRole("radio", { name: /Legacy devnet/ })).toBeNull();
-  expect(field(/^Node address/).value).toBe("127.0.0.1:27669");
+  expect(Boolean(choices.queryByRole("radio", { name: /^Custom/ }))).toBe(devMode);
+  expect(screen.queryByLabelText(/^Node address/)).toBeNull();
+  expect(defaultNetwork).toEqual(testnetNetwork());
+  expect(defaultNetwork.kind).toBe("testnet");
+  expect(calls).toEqual([]);
+});
+
+test("a saved custom node or stale menu choice cannot open address entry without Dev mode", () => {
+  const initial = { kind: "custom", relay: "https://example.org/api" };
+  render(<NetworkPicker initial={initial} initialChoice="custom" confirmLabel="Use" onConfirm={vi.fn()} post={replay().post} />);
+  expect(screen.getByRole("radio", { name: /^Testnet/ }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.queryByRole("radio", { name: /^Custom/ })).toBeNull();
+  expect(screen.queryByLabelText(/^Node address/)).toBeNull();
+  expect(screen.queryByLabelText(/^Indexer address/)).toBeNull();
 });
 
 test("a custom node is read before it is confirmed: name, chain id, height, finality and the indexer", async () => {
   const onConfirm = vi.fn();
   const { post, calls } = replay();
-  render(<NetworkPicker confirmLabel="Use this network" onConfirm={onConfirm} post={post} />);
+  render(<NetworkPicker devMode initialChoice="custom" confirmLabel="Use this network" onConfirm={onConfirm} post={post} />);
   fireEvent.change(field(/^Node address/), { target: { value: "127.0.0.1:27669" } });
   fireEvent.change(field(/^Indexer address/), { target: { value: "127.0.0.1:28670" } });
   fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
@@ -46,14 +60,14 @@ test("a custom node is read before it is confirmed: name, chain id, height, fina
 
 test("the indexer defaults to the node's next port", async () => {
   const { post, calls } = replay();
-  render(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} post={post} />);
+  render(<NetworkPicker devMode initialChoice="custom" confirmLabel="Use" onConfirm={vi.fn()} post={post} />);
   fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
   await screen.findByRole("status", { name: "The node" });
   expect(calls.find(call => call.route === "/indexer/status")?.base).toBe("http://127.0.0.1:27670/api");
 });
 
 test("a plain-http node that is not on this machine is flagged as not encrypted", async () => {
-  render(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} post={replay().post} />);
+  render(<NetworkPicker devMode initialChoice="custom" confirmLabel="Use" onConfirm={vi.fn()} post={replay().post} />);
   fireEvent.change(field(/^Node address/), { target: { value: "nas.example.org:27669" } });
   fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
   expect((await screen.findByText("This connection is not encrypted.")).closest("[role=alert]")).not.toBeNull();
@@ -61,7 +75,7 @@ test("a plain-http node that is not on this machine is flagged as not encrypted"
 
 test("an address that is not host:port is refused with a sentence before anything is sent", () => {
   const { post, calls } = replay();
-  render(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} post={post} />);
+  render(<NetworkPicker devMode initialChoice="custom" confirmLabel="Use" onConfirm={vi.fn()} post={post} />);
   fireEvent.change(field(/^Node address/), { target: { value: "not an address" } });
   fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
   return screen.findByRole("alert").then(alert => {
@@ -78,7 +92,7 @@ test("a node that does not answer is an error, and cannot be confirmed", async (
 });
 
 test("an indexer that cannot be read blocks the confirmation, and editing an address clears what was read", async () => {
-  render(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} post={replay({ "/indexer/status": new ChainError("unavailable", "down") }).post} />);
+  render(<NetworkPicker devMode initialChoice="custom" confirmLabel="Use" onConfirm={vi.fn()} post={replay({ "/indexer/status": new ChainError("unavailable", "down") }).post} />);
   fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
   await screen.findByText(/The indexer did not answer. History and blocks need it./);
   expect(screen.getByRole<HTMLButtonElement>("button", { name: /Use/ }).disabled).toBe(true);
@@ -87,8 +101,8 @@ test("an indexer that cannot be read blocks the confirmation, and editing an add
   expect(screen.getByRole("button", { name: "Check connection" })).toBeTruthy();
 });
 
-test("the picker lists exactly Mainnet, Testnet, Devnet and Custom", () => {
-  render(<NetworkPicker confirmLabel="Review" onConfirm={vi.fn()} post={replay().post} />);
+test("with Dev mode the picker lists exactly Mainnet, Testnet, Devnet and Custom", () => {
+  render(<NetworkPicker devMode confirmLabel="Review" onConfirm={vi.fn()} post={replay().post} />);
   const choices = within(screen.getByRole("radiogroup", { name: "Select network" }));
   expect(choices.getAllByRole("radio").map(choice => choice.querySelector("strong")?.textContent)).toEqual(["Mainnet", "Testnet", "Devnet", "Custom"]);
   expect(choices.queryByRole("radio", { name: /Legacy devnet/ })).toBeNull();
@@ -113,6 +127,23 @@ test("Devnet checks the preset DNS endpoints and reopens on the saved preset", a
   expect(screen.getByRole("radio", { name: /^Devnet/ }).getAttribute("aria-checked")).toBe("true");
 });
 
+test("checking the default accepts the matching Testnet only after confirmation", async () => {
+  const { post, calls } = replay({
+    "/network/configuration": { ...RECORDED.configuration, chain_id: 17668, hrp: "tice" },
+    "/network/status": { ...RECORDED.status, metadata: { ...RECORDED.status.metadata, chain_id: 17668 } },
+    "/indexer/status": { ...RECORDED.indexerStatus, chain_id: 17668 },
+  });
+  const onConfirm = vi.fn();
+  render(<NetworkPicker confirmLabel="Use" onConfirm={onConfirm} post={post} />);
+  fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
+  await screen.findByRole("status", { name: "The node" });
+  expect(calls.find(call => call.route === "/network/configuration")?.base).toBe(defaultNetwork.relay);
+  expect(calls.find(call => call.route === "/indexer/status")?.base).toBe(defaultNetwork.indexer);
+  expect(onConfirm).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Use" }));
+  expect(onConfirm).toHaveBeenCalledWith(defaultNetwork, expect.objectContaining({ config: expect.objectContaining({ chainId: 17668 }) }));
+});
+
 test("Testnet is selectable and checks the preset DNS endpoints, which answer for chain 17668 only", async () => {
   const wrong = replay();
   const view = render(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} post={wrong.post} />);
@@ -135,7 +166,7 @@ test("a node that could not be read keeps the choice: Try again checks it again,
   let failure: ChainError | null = down;
   const answers = replay();
   const post = vi.fn(async (base: string, route: string, body: unknown) => { if (failure) throw failure; return answers.post(base, route, body); });
-  render(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} post={post} />);
+  render(<NetworkPicker devMode initialChoice="custom" confirmLabel="Use" onConfirm={vi.fn()} post={post} />);
   fireEvent.change(field(/^Node address/), { target: { value: "127.0.0.1:27680" } });
   fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
   expect((await screen.findByRole("alert")).textContent).toBe("The wallet could not reach the node. Try again in a moment.");
@@ -153,7 +184,7 @@ test("a node that could not be read keeps the choice: Try again checks it again,
 test("Continue without a connection hands the unread choice on, only when the caller offers it and only after the node could not be read", async () => {
   const down = new ChainError("unavailable", "The wallet could not reach the node. Try again in a moment.", { reason: "unreachable" });
   const onOffline = vi.fn();
-  const { rerender } = render(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} onOffline={onOffline} post={replay({ "/network/list": down }).post} />);
+  const { rerender } = render(<NetworkPicker devMode initialChoice="custom" confirmLabel="Use" onConfirm={vi.fn()} onOffline={onOffline} post={replay({ "/network/list": down }).post} />);
   expect(screen.queryByRole("button", { name: "Continue without a connection" })).toBeNull();
   fireEvent.change(field(/^Node address/), { target: { value: "127.0.0.1:27680" } });
   fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
@@ -170,20 +201,20 @@ test("Continue without a connection hands the unread choice on, only when the ca
   fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
   expect(screen.queryByRole("button", { name: "Continue without a connection" })).toBeNull();
   // Without the callback the picker has no such button at all.
-  rerender(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} post={replay({ "/network/list": down }).post} />);
+  rerender(<NetworkPicker devMode initialChoice="custom" confirmLabel="Use" onConfirm={vi.fn()} post={replay({ "/network/list": down }).post} />);
   fireEvent.change(field(/^Node address/), { target: { value: "127.0.0.1:27682" } });
   fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
   await screen.findByRole("alert");
   expect(screen.queryByRole("button", { name: "Continue without a connection" })).toBeNull();
 });
 
-test("the network choices work as one radio group: arrow keys move the choice and its focus, skipping Mainnet, and only the chosen one is a tab stop", () => {
-  render(<NetworkPicker confirmLabel="Use" onConfirm={vi.fn()} post={replay().post} />);
+test.each([false, true])("arrow keys skip unavailable and hidden choices with Dev mode set to %s", devMode => {
+  render(<NetworkPicker devMode={devMode} confirmLabel="Use" onConfirm={vi.fn()} post={replay().post} />);
   const radios = () => within(screen.getByRole("radiogroup", { name: "Select network" })).getAllByRole("radio");
   const checked = () => radios().find(radio => radio.getAttribute("aria-checked") === "true")!;
   const names = () => radios().map(radio => radio.querySelector("strong")!.textContent);
   expect(names()).toContain("Mainnet");
-  expect(checked().querySelector("strong")!.textContent).toBe("Custom");
+  expect(checked().querySelector("strong")!.textContent).toBe("Testnet");
   expect(radios().filter(radio => radio.tabIndex === 0)).toEqual([checked()]);
   checked().focus();
   const visit: string[] = [];
@@ -195,7 +226,7 @@ test("the network choices work as one radio group: arrow keys move the choice an
   }
   // It wraps around and never lands on the unavailable Mainnet.
   expect(visit).not.toContain("Mainnet");
-  expect(new Set(visit).size).toBe(3);
+  expect(visit).toEqual(devMode ? ["Devnet", "Custom", "Testnet", "Devnet"] : ["Devnet", "Testnet", "Devnet", "Testnet"]);
   fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
   const back = checked().querySelector("strong")!.textContent;
   expect(back).not.toBe("Mainnet");

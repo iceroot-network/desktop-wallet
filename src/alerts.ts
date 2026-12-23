@@ -212,6 +212,8 @@ export function createAlertReader(read: (address: string, page: number) => Promi
     state: string | null;
     /** A moved state whose read found no new record: read once more, then kept. */
     retried: string | null;
+    /** The state a history read is under way for, until its answer or failure arrives: the same state is not read again meanwhile. */
+    scanning: string | null;
     seen: Set<string> | null;
     /** The failure of this wallet's newest read, numbered in the order failures happened. */
     failure: { readonly message: string; readonly order: number } | null;
@@ -239,12 +241,14 @@ export function createAlertReader(read: (address: string, page: number) => Promi
    * read, which is made for a lagging indexer and leaves the wallet's state as it is.
    */
   function scan(entry: Followed, state: string, late: number) {
+    entry.scanning = state;
     void entry.reads.run(async () => {
       const outcome = await readBack(entry).then(records => ({ records }), (error: unknown) => ({ error }));
       try { await gate.settled(); } catch { throw REFUSED; }
       if ("error" in outcome) throw outcome.error;
       return outcome.records;
     }, records => {
+      entry.scanning = null;
       // Oldest first, so the seen set drops the oldest ids when it is full.
       const confirmed = records.filter(record => record.block !== undefined).reverse();
       const before = entry.seen;
@@ -267,6 +271,7 @@ export function createAlertReader(read: (address: string, page: number) => Promi
         entry.timer = setTimeout(() => { entry.timer = null; if (!stopped && followed.get(entry.target.address) === entry) scan(entry, state, late + 1); }, CATCH_UP_MS[late]);
       }
     }, error => {
+      entry.scanning = null;
       if (error === REFUSED) { stop(); return; }
       entry.failure = { message: errorText(error, "The history could not be read"), order: ++failures };
       report();
@@ -294,10 +299,12 @@ export function createAlertReader(read: (address: string, page: number) => Promi
         const target = wanted.get(view.ref.address);
         if (!target) continue;
         const state = `${view.balance}:${view.info.nonce}`;
-        const entry = followed.get(target.address) ?? { target, state: null, retried: null, seen: null, failure: null, reads: newestOnly(), timer: null };
+        const entry = followed.get(target.address) ?? { target, state: null, retried: null, scanning: null, seen: null, failure: null, reads: newestOnly(), timer: null };
         entry.target = target;
         followed.set(target.address, entry);
         if (entry.seen && entry.state === state) continue;
+        // A read for this very state is still under way: restarting it at every block would drop its answer each time.
+        if (entry.scanning === state) continue;
         unschedule(entry);
         scan(entry, state, 0);
       }

@@ -3,7 +3,7 @@ import { ArrowRight } from "lucide-react";
 import { errorText, isNodeFailure } from "./network";
 import { nodePost, type Post } from "./heartwood";
 import { lookAtNode, type NodeLook } from "./heartwoodNetwork";
-import { DEFAULT_DEVNET_RELAY_PORT, PRESET_ENDPOINTS, connectionNotes, customNetwork, devnetNetwork, indexerOf, isDevnetSetting, networkChoices, testnetNetwork, type PickedNetwork } from "./networks";
+import { DEFAULT_DEVNET_RELAY_PORT, connectionNotes, customNetwork, devnetNetwork, indexerOf, isDevnetSetting, testnetNetwork, visibleNetworkChoices, type PickedNetwork, type SelectableNetwork } from "./networks";
 import { hostPort } from "./shared/wallet-ops/networks";
 import "./network-picker.css";
 
@@ -28,7 +28,7 @@ export function NodeSummary({ look }: { look: NodeLook }) {
 }
 
 /**
- * Select network: Devnet, Custom, or the Mainnet and Testnet placeholders. Before the holder
+ * Testnet is preselected for a new profile. Custom entry requires Dev mode. Before the holder
  * confirms, the wallet reads the node's configuration and status and shows the network name, the
  * chain id and the current height; a Custom network is confirmed once, here. Nothing is saved by
  * this component: `onConfirm` hands the choice to the caller, which stores it and pins the chain on
@@ -39,21 +39,23 @@ export function NodeSummary({ look }: { look: NodeLook }) {
  * choice on as it is, unread: the profile keeps it without a pin, and the wallet pins the node's identity
  * the first time it reaches it (lifecycle.ts, `connectProfile`).
  */
-export function NetworkPicker({ initial, confirmLabel, onConfirm, onOffline, post = nodePost }: {
+export function NetworkPicker({ devMode = false, initial, initialChoice, confirmLabel, onConfirm, onOffline, post = nodePost }: {
+  devMode?: boolean;
+  initialChoice?: SelectableNetwork;
   initial?: { readonly kind: string; readonly relay: string; readonly indexer?: string } | null;
   confirmLabel: string;
   onConfirm: (picked: PickedNetwork, look: NodeLook | null) => void | Promise<void>;
   onOffline?: (picked: PickedNetwork) => void;
   post?: Post;
 }) {
-  const choices = networkChoices(PRESET_ENDPOINTS);
+  const choices = visibleNetworkChoices(devMode);
   const radios = useRef(new Map<string, HTMLButtonElement>());
-  const [choice, setChoice] = useState<"testnet" | "devnet" | "custom">(() => {
-    if (initial?.kind === "testnet" && PRESET_ENDPOINTS.testnet) return "testnet";
-    if (initial && isDevnetSetting(initial)) return "devnet";
-    return "custom";
+  const [choice, setChoice] = useState<SelectableNetwork>(() => {
+    if (initialChoice) return choices.some(option => option.id === initialChoice && option.available) ? initialChoice : "testnet";
+    if (initial?.kind === "custom" && isDevnetSetting(initial)) return "devnet";
+    return devMode && initial?.kind === "custom" ? "custom" : "testnet";
   });
-  const isCustomInitial = initial?.kind === "custom" && !isDevnetSetting(initial);
+  const isCustomInitial = devMode && initial?.kind === "custom" && !isDevnetSetting(initial);
   const [relayText, setRelayText] = useState(isCustomInitial ? hostPort(initial.relay) : `127.0.0.1:${DEFAULT_DEVNET_RELAY_PORT}`);
   const [indexerText, setIndexerText] = useState(isCustomInitial && initial.indexer ? hostPort(initial.indexer) : "");
   const [busy, setBusy] = useState(false);
@@ -89,6 +91,7 @@ export function NetworkPicker({ initial, confirmLabel, onConfirm, onOffline, pos
   }
   function choose(id: string) {
     if (id !== "testnet" && id !== "devnet" && id !== "custom") return;
+    if (!choices.some(option => option.id === id && option.available)) return;
     if (id === "custom" && choice !== "custom") setIndexerText("");
     setChoice(id); setSeen(null); setUnread(null); setError("");
   }

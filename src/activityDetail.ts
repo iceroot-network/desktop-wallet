@@ -5,9 +5,10 @@
 
 import { ask, slotTime } from './chainReads';
 import type { AssetRelease } from './chainReads';
+import { lookAlikeWarning, valueText } from './shared/wallet-ops/assetText';
 import { exactAmount } from './shared/wallet-ops/pqOperations';
 import { transactionFinality, type HeartwoodReader } from './shared/wallet-ops/heartwood';
-import { formatCalendarDate, readCalendarMode, type CalendarMode } from './calendar';
+import { formatCalendarDate, parseTimestamp, readCalendarMode, type CalendarMode } from './calendar';
 import { paidBlockHeights, readPayoutSources, type PayoutSource } from './blockPayout';
 
 type Json = Record<string, unknown>;
@@ -44,11 +45,16 @@ const LABELS: Readonly<Record<string, string>> = {
   HTLC_CLAIM: 'Hash lock claimed', HTLC_REFUND: 'Hash lock refunded', SWAP: 'Swap', SECOND_KEY_REGISTER: 'Second key registered',
   KEY_ROTATE: 'Key replaced', MULTISIG_REGISTER: 'Multisig registered', VALIDATOR_REGISTER: 'Validator registered', VALIDATOR_RESIGN: 'Validator resigned',
   VALIDATOR_UPDATE: 'Validator key changed', SHARE_DECLARE: 'Reward share declared', EVIDENCE: 'Finality evidence',
-  BLOCK_REWARD: 'Block reward', BLOCK_FEE_SHARE: 'Fee share', BLOCK_PAYOUT: 'Block payout', BLOCK_DONATION: 'Block donation',
+  BLOCK_REWARD: 'Block reward', BLOCK_FEE_SHARE: 'Fee share', BLOCK_PAYOUT: 'Block payout', BLOCK_DONATION: 'Protocol-level funding',
 };
 
 /** The words for an operation's name; an unknown name is written out in plain letters. */
-export function typeLabel(type: string): string {
+export function typeLabel(type: string, resignation?: unknown): string {
+  if (type === 'VALIDATOR_RESIGN') {
+    if (resignation === 'revoke') return 'Resignation revoked';
+    if (resignation === 'temporary') return 'Validator resigned for now';
+    if (resignation === 'permanent') return 'Validator resigned for good';
+  }
   const known = LABELS[type.toUpperCase()];
   if (known) return known;
   const words = type.toLowerCase().split('_').filter(Boolean).map(part => part[0]!.toUpperCase() + part.slice(1)).join(' ');
@@ -56,17 +62,22 @@ export function typeLabel(type: string): string {
 }
 
 type Currency = { readonly id: string; readonly symbol: string; readonly decimals: number };
+function assetDecimals(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 18;
+}
+
 function currencyOf(value: unknown, ticker: string): Currency | null {
   const currency = asRecord(value);
   const id = asRecord(currency['metadata'])['asset_id'];
   if (typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id)) return null;
   const decimals = currency['decimals'];
-  return typeof decimals === 'number' && Number.isInteger(decimals) && decimals >= 0 && decimals <= 18
+  return assetDecimals(decimals)
     ? { id, symbol: id === ROOT_ASSET ? ticker : asText(currency['symbol'], '?'), decimals } : null;
 }
 
 const unitsOf = (value: unknown): bigint | null => (typeof value === 'string' && /^-?(0|[1-9][0-9]{0,40})$/.test(value) ? BigInt(value) : null);
-const show = (amount: bigint, currency: Currency | null): string => (currency ? `${exactAmount(amount, currency.decimals)} ${currency.symbol}` : `${amount} base units`);
+/** An amount: the coin with its ticker alone, any other asset with its short id and the words "named by its creator" (so a made asset never reads like the coin). */
+const show = (amount: bigint, currency: Currency | null): string => (currency ? valueText(currency, currency.symbol, exactAmount(amount, currency.decimals)) : `${amount} base units`);
 const shortId = (value: string): string => (value.length > 24 ? `${value.slice(0, 12)}…${value.slice(-8)}` : value);
 const keyShort = (value: unknown): string => (typeof value === 'string' && value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : asText(value, '?'));
 
@@ -87,9 +98,11 @@ function operationsOf(transaction: Json, ticker: string): Op[] {
  * offers it), when the network's clock is known; otherwise the slot number. The time is always UTC, and says so.
  */
 export function unlockText(slot: unknown, release: Pick<AssetRelease, 'epochUnix' | 'blockTime'> | undefined, calendar: CalendarMode = readCalendarMode()): string {
-  if (typeof slot !== 'number' || !Number.isSafeInteger(slot)) return '?';
-  if (!release) return `slot ${slot}`;
-  const opens = new Date(slotTime(slot, release) * 1000);
+  if (typeof slot !== 'number' || !Number.isSafeInteger(slot) || slot < 0) return '?';
+  // A block header holds a u32 count of seconds since the network epoch.
+  if (!release || !Number.isInteger(release.blockTime) || release.blockTime < 1 || slot > Math.floor(0xffffffff / release.blockTime)) return `slot ${slot}`;
+  const opens = parseTimestamp(slotTime(slot, release) * 1000);
+  if (!opens) return `slot ${slot}`;
   return `${formatCalendarDate(opens, calendar)} ${opens.toISOString().slice(11, 16)} UTC`;
 }
 
@@ -116,7 +129,7 @@ function describeBlockCredit(found: Json, transaction: Json, viewer: string, tic
   const lines: ActivityLine[] = [{ label: 'Block', value: String(block['index']) }];
   const paidFor = source === 'fee_share' ? 'your share of the fees of its transactions' : source === 'block_reward' ? 'your share of the block reward' : 'your share of the block reward and the fees of its transactions';
   lines.push({ label: 'Paid by', value: reward.length > 0 ? `the network, at the end of the block: ${paidFor}` : 'the network, at the end of the block' });
-  if (reward.length > 0 && donation.length > 0) lines.push({ label: 'Donation', value: show(total(donation), currency) });
+  if (reward.length > 0 && donation.length > 0) lines.push({ label: typeLabel('BLOCK_DONATION'), value: show(total(donation), currency) });
   const finalized = typeof found['finalized'] === 'boolean' ? found['finalized'] : null;
   const timestamp = typeof found['timestamp'] === 'number' ? found['timestamp'] : undefined;
   return {
@@ -159,7 +172,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
   const debited = ops.filter(op => op.amount !== null && op.amount < 0n);
   const mineIn = credited.filter(op => op.address === viewer);
   const sum = (entries: readonly Op[], sign = 1n) => entries.reduce((total, op) => total + (op.amount ?? 0n) * sign, 0n);
-  let headline = typeLabel(type);
+  let headline = typeLabel(type, body['kind']);
   let direction: ActivityRow['direction'] = mine ? 'sent' : mineIn.length > 0 ? 'received' : 'other';
   let assetId: string | undefined;
   const recordAssetId = (value: unknown) => {
@@ -185,6 +198,14 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
       });
       break;
     }
+    case 'GENESIS_ISSUE': {
+      const allocations = mineIn.filter(op => op.type === 'GENESIS_ISSUE');
+      if (allocations.length) {
+        const currency = allocations[0].currency ?? { id: ROOT_ASSET, symbol: ticker, decimals: 18 };
+        headline = `Genesis issue · ${show(sum(allocations), currency)}`;
+      }
+      break;
+    }
     case 'BURN': {
       const amount = unitsOf(body['amount']);
       const currency = ops.find(op => op.currency)?.currency ?? { id: ROOT_ASSET, symbol: ticker, decimals: 18 };
@@ -203,17 +224,18 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
     case 'ASSET_CREATE': {
       const created = ops.find(op => op.currency)?.currency;
       const symbol = asText(body['symbol'], created?.symbol ?? '?');
-      const decimals = typeof body['decimals'] === 'number' ? body['decimals'] : created?.decimals ?? 0;
+      const decimals = body['decimals'] === undefined ? created?.decimals : body['decimals'];
+      const quantity = (units: bigint) => assetDecimals(decimals) ? `${exactAmount(units, decimals)} ${symbol}` : show(units, null);
       headline = `Asset created · ${symbol}`;
       line('Name', asText(body['name']));
       if (created) { line('Asset id', created.id, true); recordAssetId(created.id); }
       const supply = unitsOf(body['supply']);
-      if (supply !== null) line('Supply', `${exactAmount(supply, decimals)} ${symbol}`);
+      if (supply !== null) line('Supply', quantity(supply));
       const distribution = asList(body['distribution']);
       for (const entry of distribution) {
         const record = asRecord(entry);
         const amount = unitsOf(record['amount']);
-        account('Given to', asText(record['recipient']), ` · ${amount === null ? '?' : `${exactAmount(amount, decimals)} ${symbol}`}`);
+        account('Given to', asText(record['recipient']), ` · ${amount === null ? '?' : quantity(amount)}`);
       }
       const metadata = asRecord(body['metadata']);
       if (typeof metadata['uri'] === 'string') line('Metadata', asText(metadata['uri']));
@@ -328,12 +350,14 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
       break;
     }
     case 'VALIDATOR_REGISTER': headline = `Validator registered${typeof body['name'] === 'string' && body['name'] ? ` · ${asText(body['name'])}` : ''}`; break;
-    case 'VALIDATOR_RESIGN': headline = `Validator resigned${typeof body['kind'] === 'string' ? ` · ${asText(body['kind'])}` : ''}`; break;
     case 'VALIDATOR_UPDATE': headline = 'Validator key changed'; break;
     case 'SHARE_DECLARE': headline = 'Reward share declared'; break;
     default: break;
   }
   if (!mine && sender) { if (!lines.some(entry => entry.label === 'From')) account('From', sender); }
+  // An asset on the row whose symbol equals or resembles the coin's ticker is said not to be the coin.
+  const lookAlike = lookAlikeWarning(ops.flatMap(op => (op.currency ? [op.currency] : [])), ticker);
+  if (lookAlike !== null) line('Check the asset', lookAlike);
   const timestamp = typeof found['timestamp'] === 'number' ? found['timestamp'] : undefined;
   return {
     id, height: block['index'] as number, type, sender, fee, memo: asText(meta['memo']), finalized, headline, direction, lines,

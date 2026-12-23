@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { ROOT_REF, authorityRequest, burnAssetRequest, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, soonestUnlock, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
 import { incomingLockRowsFrom } from "./activityRows";
+import { readAccountLocksFrom, readCreatedAssetsFrom } from "./chainReads";
 import { describeTransaction } from "./activityDetail";
 import { PreSignRefusal, guarded } from "./requestGuards";
 import { ChainError, type HeartwoodReader } from "./shared/wallet-ops/heartwood";
@@ -189,14 +190,14 @@ test("a time lock and a hash lock are described to the account they are for, as 
   const release = { epochUnix: 1_700_000_000, blockTime: 8 };
   const debit = { type: "TIME_LOCK_TRANSFER", account: { address: FIRST }, amount: { value: "-30", currency: { symbol: "TNY", decimals: 0, metadata: { asset_id: TNY.id } } }, metadata: { lock_id: LOCK } };
   const timeLock = describeTransaction(txItem("TIME_LOCK_TRANSFER", { asset_id: TNY.id, entries: [{ recipient: OWN, amount: "20", unlock_slot: 5_000 }, { recipient: FIRST, amount: "10", unlock_slot: 5_000 }] }, FIRST, [debit]), OWN, release)!;
-  expect(timeLock.headline).toBe("Time lock received · 20 TNY");
+  expect(timeLock.headline).toBe("Time lock received · 20 TNY (asset eeee…eeee, named by its creator)");
   expect(timeLock.direction).toBe("received");
   expect(timeLock.lines.filter(line => line.label.startsWith("To")).map(line => line.value)).toEqual([expect.stringContaining(OWN)]);
   const hash = describeTransaction(txItem("HTLC_LOCK", { asset_id: TNY.id, recipient: OWN, amount: "8", hash_lock: "bb".repeat(32), expiry_height: 900 }, FIRST, [{ ...debit, amount: { ...debit.amount, value: "-8" } }]), OWN, release)!;
-  expect(hash.headline).toBe("Hash lock received · 8 TNY");
+  expect(hash.headline).toBe("Hash lock received · 8 TNY (asset eeee…eeee, named by its creator)");
   expect(hash.direction).toBe("received");
   // The sender still reads their own lock as before.
-  expect(describeTransaction(txItem("HTLC_LOCK", { asset_id: TNY.id, recipient: OWN, amount: "8", hash_lock: "bb".repeat(32), expiry_height: 900 }, FIRST, [{ ...debit, amount: { ...debit.amount, value: "-8" } }]), FIRST, release)!.headline).toBe("Hash lock · 8 TNY");
+  expect(describeTransaction(txItem("HTLC_LOCK", { asset_id: TNY.id, recipient: OWN, amount: "8", hash_lock: "bb".repeat(32), expiry_height: 900 }, FIRST, [{ ...debit, amount: { ...debit.amount, value: "-8" } }]), FIRST, release)!.headline).toBe("Hash lock · 8 TNY (asset eeee…eeee, named by its creator)");
 });
 
 test("the open locks sent to an account are traced to the transactions that opened them, newest first and once each", async () => {
@@ -219,7 +220,7 @@ test("the open locks sent to an account are traced to the transactions that open
   });
   const rows = await incomingLockRowsFrom(reader, OWN);
   expect(rows.map(row => row.id)).toEqual([third, LOCK]);
-  expect(rows.map(row => row.headline)).toEqual(["Hash lock received · 5 TNY", "Time lock received · 10 TNY"]);
+  expect(rows.map(row => row.headline)).toEqual(["Hash lock received · 5 TNY (asset eeee…eeee, named by its creator)", "Time lock received · 10 TNY (asset eeee…eeee, named by its creator)"]);
   expect(search).toHaveBeenCalledTimes(2);
   expect((await incomingLockRowsFrom(reader, OWN, 1)).map(row => row.id)).toEqual([third]);
 });
@@ -245,20 +246,80 @@ function lockHistory(total: number, opening = (index: number) => index) {
     const item = txItem("TIME_LOCK_TRANSFER", { asset_id: TNY.id, entries: [{ recipient: OWN, amount: "10", unlock_slot: 5000 }] });
     return { transactions: [{ ...item, transaction: { ...item.transaction, transaction_identifier: body["transaction_identifier"] } }] };
   });
+  const detail = vi.fn((body: Record<string, unknown>) => {
+    const hash = lockHash(opening(parseInt(String(body["lock_id"]), 16)));
+    return { lock: { lock_id: body["lock_id"], kind: "time-lock", state: "open", created: { transaction_identifier: { hash } } } };
+  });
   const reader = chain({ root: 0n, tny: 0n }, {
     "/account/locks": body => {
       expect(body["role"]).toBe("recipient");
       const offset = Number(body["offset"]), end = offset + Number(body["limit"]);
-      return { locks: locks.slice(offset, end), total_count: total, next_offset: end < total ? end : null };
+      return { locks: locks.slice(offset, end), total_count: locks.length, next_offset: end < locks.length ? end : null };
     },
-    "/lock": body => {
-      const hash = lockHash(opening(parseInt(String(body["lock_id"]), 16)));
-      return { lock: { lock_id: body["lock_id"], kind: "time-lock", state: "open", created: { transaction_identifier: { hash } } } };
-    },
+    "/lock": detail,
     "/search/transactions": search,
   });
-  return { reader, search };
+  return { reader, search, detail, locks };
 }
+
+const listedAsset = (index: number) => ({
+  currency: { symbol: "TNY", decimals: 0, metadata: { asset_id: lockHash(index + 1) } },
+  supply: "1",
+});
+
+test.each([
+  { count: 1, total_count: 3, next_offset: 1 },
+  { count: 0, total_count: 3, next_offset: 2 },
+  { count: 1, total_count: 3, next_offset: 3 },
+  { count: 1, total_count: 3, next_offset: null },
+  { count: 1, total_count: 3, next_offset: "2" },
+  { count: 1, total_count: 4, next_offset: 2 },
+  { count: 2, total_count: 3, next_offset: 3 },
+])("asset and lock lists reject incomplete or inconsistent continuations %o", async ({ count, total_count, next_offset }) => {
+  const locks = lockHistory(3).locks;
+  const page = (offset: unknown, key: "assets" | "locks") => {
+    const rows = key === "assets" ? [0, 1, 2].map(listedAsset) : locks;
+    if (offset === 0) return { [key]: rows.slice(0, 1), total_count: 3, next_offset: 1 };
+    expect(offset).toBe(1);
+    return { [key]: rows.slice(1, 1 + count), total_count, next_offset };
+  };
+  const reader = chain({ root: 0n, tny: 0n }, {
+    "/asset/list": body => page(body["offset"], "assets"),
+    "/account/locks": body => page(body["offset"], "locks"),
+  });
+  await expect(readAccountLocksFrom(reader, OWN)).rejects.toMatchObject({ code: "bad-answer" });
+  await expect(readCreatedAssetsFrom(reader, OWN)).rejects.toMatchObject({ code: "bad-answer" });
+});
+
+test("asset lists preserve a short page cursor and resume after the third page", async () => {
+  const reader = chain({ root: 0n, tny: 0n }, {
+    "/asset/list": body => {
+      const offset = Number(body["offset"]);
+      return { assets: [listedAsset(offset)], total_count: 4, next_offset: offset < 3 ? offset + 1 : null };
+    },
+  });
+  const first = await readCreatedAssetsFrom(reader, OWN);
+  expect(first.assets).toHaveLength(3);
+  expect(first.next).toBe(3);
+  const last = await readCreatedAssetsFrom(reader, OWN, first.next!);
+  expect(last.assets.map(asset => asset.id)).toEqual([lockHash(4)]);
+  expect(last.next).toBeNull();
+  expect(last.total).toBe(4);
+});
+
+test("Activity reuses the openings of 48 locks across five blocks and drops a transfer once its last lock is claimed", async () => {
+  const { reader, search, detail, locks } = lockHistory(48, index => Math.ceil(index / 16));
+  const ids = async () => (await incomingLockRowsFrom(reader, OWN)).map(row => row.id);
+  for (let block = 0; block < 5; block++) expect(await ids()).toEqual([3, 2, 1].map(lockHash));
+  expect(detail).toHaveBeenCalledTimes(48);
+  expect(search).toHaveBeenCalledTimes(3);
+  locks.splice(-15);
+  expect(await ids()).toEqual([3, 2, 1].map(lockHash));
+  locks.pop();
+  expect(await ids()).toEqual([2, 1].map(lockHash));
+  expect(detail).toHaveBeenCalledTimes(48);
+  expect(search).toHaveBeenCalledTimes(3);
+});
 
 test.each([300, 301, 305, 420])("Activity starts with the ten newest of %i incoming locks", async total => {
   const { reader } = lockHistory(total);
@@ -279,4 +340,50 @@ test("two locks on opposite sides of a 100-lock boundary have one Activity row",
   const rows = await incomingLockRowsFrom(reader, OWN);
   expect(rows.map(row => row.id)).toEqual([305, 304, 303, 302, 300, 299, 298, 297, 296, 295].map(lockHash));
   expect(search).toHaveBeenCalledTimes(10);
+});
+
+test.each([
+  { count: 1, total_count: 4, next_offset: null },
+  { count: 1, total_count: 4, next_offset: 2 },
+  { count: 1, total_count: 1, next_offset: 1 },
+  { count: 0, total_count: 1, next_offset: 0 },
+  { count: 101, total_count: 101, next_offset: null },
+])("Activity rejects inconsistent lock pages before following their totals %o", async ({ count, total_count, next_offset }) => {
+  const { locks } = lockHistory(count);
+  const list = vi.fn(() => ({ locks: locks.map(lock => ({ ...lock, sender: OWN })), total_count, next_offset }));
+  const reader = chain({ root: 0n, tny: 0n }, { "/account/locks": list });
+  await expect(incomingLockRowsFrom(reader, OWN)).rejects.toMatchObject({ code: "bad-answer" });
+  expect(list).toHaveBeenCalledTimes(1);
+});
+
+test("Activity stops a long lock search without presenting a partial result", async () => {
+  const { locks, detail, search } = lockHistory(63);
+  // One lock per page. Only the newest lock contributes a row.
+  const list = vi.fn((body: Record<string, unknown>) => {
+    const offset = Number(body["offset"]);
+    const last = offset === locks.length - 1;
+    return { locks: [last ? locks[offset] : { ...locks[offset], sender: OWN }], total_count: locks.length, next_offset: last ? null : offset + 1 };
+  });
+  const reader = chain({ root: 0n, tny: 0n }, { "/account/locks": list, "/lock": detail, "/search/transactions": search });
+  await expect(incomingLockRowsFrom(reader, OWN)).rejects.toMatchObject({ code: "unavailable" });
+  expect(list).toHaveBeenCalledTimes(60);
+  expect(search).toHaveBeenCalledTimes(1);
+});
+
+test("Activity stops incoming lock reads between pages and before looking up a transaction", async () => {
+  const { locks, detail, search } = lockHistory(1);
+  let stopped = false;
+  const list = vi.fn(() => { stopped = true; return { locks, total_count: 2, next_offset: 1 }; });
+  const paged = chain({ root: 0n, tny: 0n }, { "/account/locks": list });
+  await expect(incomingLockRowsFrom(paged, OWN, 10, "ROOT", paged, () => stopped)).rejects.toMatchObject({ name: "AbortError" });
+  expect(list).toHaveBeenCalledTimes(1);
+
+  stopped = false;
+  const reader = chain({ root: 0n, tny: 0n }, {
+    "/account/locks": () => ({ locks }),
+    "/lock": body => { stopped = true; return detail(body); },
+    "/search/transactions": search,
+  });
+  await expect(incomingLockRowsFrom(reader, OWN, 10, "ROOT", reader, () => stopped)).rejects.toMatchObject({ name: "AbortError" });
+  expect(search).not.toHaveBeenCalled();
 });

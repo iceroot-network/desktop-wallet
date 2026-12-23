@@ -1,6 +1,9 @@
-import { expect, test } from "vitest";
-import { openHeartwood } from "./heartwoodNetwork";
+import { afterEach, expect, test, vi } from "vitest";
+import { canVote, openHeartwood } from "./heartwoodNetwork";
 import { FUNDED_ADDRESS, INDEXER_BASE, RECORDED, RELAY_BASE, replay } from "./test/heartwoodReplay";
+import { MISSING_SIGNERS } from "./accountSigner";
+import { lockAll } from "./keys";
+import { validatorPlatform } from "./test/validatorPlatform";
 import { walletOperations } from "./walletOperations";
 
 const setting = {
@@ -23,6 +26,61 @@ test("the adapter loads asset balances and identity on the saved connection", as
   for (const call of calls.filter(call => call.route.startsWith("/account/"))) {
     expect(call).toMatchObject({ base: RELAY_BASE, body: { network_identifier: { network: "devnet" }, account_identifier: { address: wallet.address } } });
   }
+});
+
+function votingRelay(details: unknown) {
+  return replay({
+    "/network/configuration": {
+      ...RECORDED.configuration,
+      milestone: { ...RECORDED.configuration.milestone, vote: { minEntries: 2, maxEntries: 3, maxBasisPointsPerValidator: 5000 } },
+    },
+    "/validator/list": { validators: [], next_offset: null },
+    "/account/details": details,
+  });
+}
+
+test.each([
+  { scenario: "ordinary named account", ever: false, validator: null, allowed: true },
+  { scenario: "active", ever: true, validator: { status: "active" }, allowed: false },
+  { scenario: "temporary", ever: true, validator: { status: "resigned_temporary" }, allowed: false },
+  { scenario: "permanent", ever: true, validator: { status: "resigned_permanent" }, allowed: true },
+  { scenario: "missing record", ever: true, validator: null, allowed: false },
+  { scenario: "missing status", ever: true, validator: {}, allowed: false },
+  { scenario: "missing history", ever: undefined, validator: { status: "resigned_permanent" }, allowed: false },
+  { scenario: "conflicting name", ever: true, validator: { status: "resigned_permanent", name: "another" }, allowed: false },
+  { scenario: "unknown status", ever: true, validator: { status: "unknown" }, allowed: false },
+  { scenario: "conflicting history", ever: false, validator: { status: "resigned_permanent" }, allowed: false },
+])("wallet shortcuts and voting agree for $scenario without losing validator history", async ({ ever, validator, allowed }) => {
+  const { post, calls } = votingRelay({
+    ...RECORDED.details, name: "alder", ever_validator: ever, validator,
+    vote: [{ validator: "birch", basis_points: 5000 }, { validator: "cedar", basis_points: 5000 }],
+  });
+  const { net } = await openHeartwood(setting, post);
+  const operations = walletOperations(net, setting, "profile", wallet);
+  const info = await net.accounts.get(wallet.address);
+  expect(canVote(info)).toBe(allowed);
+  if (ever) expect(info.validatorName).toBe(validator?.name ?? "alder");
+  expect((await operations.identity()).validator).toBe(ever === true);
+  const before = calls.length;
+  const options = await operations.votingOptions();
+  expect(options.identity.canVote).toBe(allowed);
+  expect(options.identity.vote).toEqual(info.vote);
+  expect(calls.slice(before).filter(call => call.route === "/account/details")).toHaveLength(1);
+});
+
+test("voting rejects a mismatched account or malformed vote and reads fresh data on retry", async () => {
+  const details = {
+    ...RECORDED.details, ever_validator: true, validator: { name: "alder", status: "resigned_permanent" },
+  };
+  let response: unknown = { ...details, address: "other-account" };
+  const { post } = votingRelay(() => response);
+  const { net } = await openHeartwood(setting, post);
+  const operations = walletOperations(net, setting, "profile", wallet);
+  await expect(operations.votingOptions()).rejects.toMatchObject({ code: "bad-answer", details: { what: "address" } });
+  response = { ...details, vote: [{ validator: "birch", basis_points: 10001 }] };
+  await expect(operations.votingOptions()).rejects.toMatchObject({ code: "bad-answer", details: { what: "vote[]" } });
+  response = details;
+  expect((await operations.votingOptions()).identity.canVote).toBe(true);
 });
 
 test("the adapter blocks operations without a pin or with another chain", async () => {
@@ -67,4 +125,56 @@ test("invalid names and unconfirmed connections cannot send lookup requests", as
   await expect(walletOperations(net, { ...setting, nethash: undefined }, "profile", wallet).resolveName("alice")).rejects.toThrow(/Confirm/);
   await expect(walletOperations(net, { ...setting, chainId: "1" }, "profile", wallet).resolveName("alice")).rejects.toThrow(/confirmed chain/);
   expect(calls.some(call => call.route === "/name")).toBe(false);
+});
+
+const native = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true, invoke: native.invoke }));
+afterEach(() => { lockAll(); native.invoke.mockReset(); });
+
+const passphrase = "v".repeat(8);
+const registration = { name: "alder", heldName: null, passphrase, again: passphrase };
+
+async function validatorAccount(state = "key_and_second", missing = false) {
+  const made = validatorPlatform({ genesisHash: setting.nethash });
+  native.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+    const name = command.replace("plugin:iceroot|", "");
+    if (name === "vault_unlock_wallet") return { key: 2, address: wallet.address, publicKey: "cd".repeat(8) };
+    if (name === "id_account_signer") {
+      if (missing) throw { code: "BuildRefused", details: { problem: "missing-signers" } };
+      return { key: 42, address: wallet.address, members: [0, 1], state };
+    }
+    return made.command(name, args);
+  });
+  const authentication = state === "none" ? { state } : { state, key_id: "a".repeat(64), second_key_id: "b".repeat(64) };
+  const { post } = replay({ "/account/details": { ...RECORDED.details, authentication } });
+  const { net } = await openHeartwood(setting, post);
+  const operations = walletOperations(net, setting, "profile", { ...wallet, kind: "phrase" });
+  await operations.unlock(() => true);
+  return { ...made, session: operations.validatorSession(() => {}) };
+}
+
+test.each(["register", "temporary", "permanent", "revoke"] as const)("validator %s uses the account signer when a second key is set", async kind => {
+  const { session, command } = await validatorAccount();
+  if (kind === "register") await session.prepareRegistration(registration);
+  else await session.prepareResignation(kind);
+  expect(command).toHaveBeenCalledWith(kind === "register" ? "id_draft_validator_register_files" : "id_draft_validator_resign", expect.objectContaining({ key: 42 }));
+  expect(session.view.stage).toBe("review");
+  await session.close();
+});
+
+test("validator registration uses the original key when none is on record", async () => {
+  const { session, command } = await validatorAccount("none");
+  await session.prepareRegistration(registration);
+  expect(command).toHaveBeenCalledWith("id_draft_validator_register_files", expect.objectContaining({ key: 2 }));
+  await session.close();
+});
+
+test("missing account keys stop registration before making or saving validator keys", async () => {
+  const { session, log } = await validatorAccount("key_and_second", true);
+  await session.prepareRegistration(registration);
+  expect(session.view.error).toContain(MISSING_SIGNERS);
+  expect(log).not.toContain("id_validator_keys_new");
+  expect(log).not.toContain("id_validator_keys_save");
+  expect(log).not.toContain("id_draft_sign");
+  await session.close();
 });

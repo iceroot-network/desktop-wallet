@@ -8,6 +8,7 @@ import { afterPaint } from "./afterPaint";
 import { errorText } from "./network";
 import { pqErrorText } from "./pqKeys";
 import { watchAddress } from "./keys";
+import { useSavedAddress } from "./recipientNames";
 import type { AlertRule, Contact, WalletReference } from "./storage";
 import "./wallet-flows.css";
 
@@ -60,6 +61,7 @@ export function WalletActionFlow({ action, onSave, onExit, onWallet, net, theme,
   const destructive = !isSetup && !isContact && !isRename;
   const finalStep = isSetup ? 2 : 1;
   const completed = step === finalStep;
+  const destination = useSavedAddress(net, !completed && (isContact || (isSetup && mode === "watch" && step === 1)) ? address : "");
   const title = isSetup ? "Add a wallet" : isContact ? (action.contact ? "Edit contact" : "Add contact") : isRename ? "Rename wallet" : action.kind === "removeContact" ? "Remove contact" : "Clear local data";
   const selectedName = action.kind === "removeContact" ? action.contact.name : "All profiles";
   const resultTitle = isSetup ? "Address saved." : isContact ? "Contact saved." : isRename ? "Wallet renamed." : "Contact removed.";
@@ -76,7 +78,7 @@ export function WalletActionFlow({ action, onSave, onExit, onWallet, net, theme,
   }
 
   async function save(event?: FormEvent) {
-    event?.preventDefault(); if (busy || completed) return;
+    event?.preventDefault(); if (busy || completed || destination.blocked) return;
     let change: WalletChange;
     setError("");
     try {
@@ -87,12 +89,12 @@ export function WalletActionFlow({ action, onSave, onExit, onWallet, net, theme,
       switch (action.kind) {
         case "setup": {
           if (!name.trim() || mode !== "watch") return;
-          change = { kind: "addWallet", wallet: { id: crypto.randomUUID(), name: name.trim(), createdAt: new Date().toISOString(), kind: "watch", address: watchAddress(net!, address) } };
+          change = { kind: "addWallet", wallet: { id: crypto.randomUUID(), name: name.trim(), createdAt: new Date().toISOString(), kind: "watch", address: watchAddress(net!, destination.address) } };
           break;
         }
         case "contact":
           if (!name.trim()) return;
-          change = { kind: "saveContact", contact: { id: action.contact?.id ?? crypto.randomUUID(), name: name.trim(), address: watchAddress(net!, address), note: note.trim(), ...(contactIcon ? { icon: contactIcon } : {}) } };
+          change = { kind: "saveContact", contact: { id: action.contact?.id ?? crypto.randomUUID(), name: name.trim(), address: watchAddress(net!, destination.address), note: note.trim(), ...(contactIcon ? { icon: contactIcon } : {}) } };
           break;
         case "renameWallet":
           if (!name.trim()) return;
@@ -144,10 +146,15 @@ export function WalletActionFlow({ action, onSave, onExit, onWallet, net, theme,
           disabled={busy} onSave={setContactIcon} />}
         <label className="field"><span>{isContact ? "Name" : "Wallet name"}</span><input required maxLength={80} value={name} disabled={busy} onChange={event => setName(event.target.value)} placeholder={isContact ? "Contact name" : "e.g. Northern account"} /></label>
       </div>
-      {(isContact || (isSetup && mode === "watch")) && <label className="field"><span>Address</span><input className="mono-input" required maxLength={200} value={address} disabled={busy} onChange={event => setAddress(event.target.value)} placeholder="Paste an address" autoComplete="off" spellCheck={false} /><small>Checked against the connected network before it is saved.</small></label>}
+      {(isContact || (isSetup && mode === "watch")) && <>
+        <label className="field"><span>Address</span><input className="mono-input" required maxLength={200} value={address} disabled={busy}
+          onChange={event => { setAddress(event.target.value); setError(""); }} placeholder="Enter an address or registered name"
+          aria-describedby={destination.hintId} autoComplete="off" autoCapitalize="none" spellCheck={false} /><small>Checked against the connected network before it is saved.</small></label>
+        {destination.hint}
+      </>}
       {isContact && <label className="field"><span>Note <em>optional</em></span><textarea maxLength={400} rows={3} value={note} disabled={busy} onChange={event => setNote(event.target.value)} placeholder="A reminder for yourself" /></label>}
       {error && <p className="flow-error" role="alert">{error}</p>}
-      <div className="flow-actions"><button type="button" className="button button-ghost" disabled={busy} onClick={() => isSetup ? setStep(0) : onExit()}>{isSetup ? "Back" : "Cancel"}</button><button type="submit" className="button button-primary" disabled={busy || !name.trim()}>{busy ? "Saving…" : isContact ? "Save contact" : isRename ? "Save name" : mode === "watch" ? "Save address" : "Save wallet"}<ArrowRight size={16} /></button></div>
+      <div className="flow-actions"><button type="button" className="button button-ghost" disabled={busy} onClick={() => isSetup ? setStep(0) : onExit()}>{isSetup ? "Back" : "Cancel"}</button><button type="submit" className="button button-primary" disabled={busy || !name.trim() || destination.blocked}>{busy ? "Saving…" : isContact ? "Save contact" : isRename ? "Save name" : mode === "watch" ? "Save address" : "Save wallet"}<ArrowRight size={16} /></button></div>
     </form>}
   </Flow>;
 }

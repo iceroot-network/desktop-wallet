@@ -2,10 +2,11 @@
 // this profile that is open), and declare how its rewards are shared. Desktop only: the phone and browser wallets have
 // no validator function. Each goes through the wallet's own review and signing.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { shareDeclareRequest, validatorUpdateRequest, type ValidatorSlot } from "./assetOps";
-import { pqKeyFor } from "./pqKeys";
-import { Confirm, Field, Memo, Note, RequestFlow, type DataProps } from "./requestKit";
+import { useKeyChoice } from "./keyChoice";
+import { Confirm, Field, Memo, Note, RequestFlow, useRelease, type DataProps } from "./requestKit";
+import { estimatedActivationMs, payoutVoteSentence, readPayoutVote, shareDeclareMeaning, type PayoutVote } from "./shareDeclareText";
 
 /**
  * Changing a validator key from the wallet is OFF for now. The flow below takes the new key from another unlocked wallet
@@ -17,15 +18,12 @@ export const VALIDATOR_KEY_CHANGE_AVAILABLE = false;
 export const VALIDATOR_KEY_CHANGE_OFF_TEXT = "Changing a validator key from the wallet is not available yet. Your validator keeps its current keys.";
 
 export function ValidatorUpdateFlow(props: DataProps) {
-  const self = props.operations.wallet();
-  const open = props.operations.peers().filter(item => item.open && item.wallet.id !== self.id).map(item => item.wallet);
+  const { open, selection, chosen, setChosen, requireKey } = useKeyChoice(props.operations);
   const [slot, setSlot] = useState<ValidatorSlot>("consensus");
-  const [chosen, setChosen] = useState("");
   const [understood, setUnderstood] = useState(false);
   const [memo, setMemo] = useState("");
-  const wallet = open.find(item => item.id === chosen);
-  return <RequestFlow {...props} title="Change a key of your validator" form={{ slot, chosen, understood, memo }} ready={!!wallet && understood}
-    make={() => { const key = wallet && pqKeyFor(wallet.id); if (!wallet || !key) throw new Error("Unlock the wallet that holds the new key."); return validatorUpdateRequest(props.operations.platform, slot, key.handle, wallet, memo); }}>
+  return <RequestFlow {...props} title="Change a key of your validator" form={{ slot, selection, understood, memo }} ready={!!selection && understood}
+    make={() => validatorUpdateRequest(props.operations.platform, slot, requireKey("Unlock the wallet that holds the new key."), memo)}>
     <Note>A validator has two keys: the consensus key that signs blocks and the node key that names the node to its peers. Choose the key to change and the wallet that holds the new one. The new key must come from a wallet that has never been used on the network: a key that an account already uses is refused.</Note>
     <label className="field"><span>Key to change</span>
       <select value={slot} onChange={event => setSlot(event.target.value as ValidatorSlot)}>
@@ -52,9 +50,42 @@ export function ShareDeclareFlow(props: DataProps) {
   const [days, setDays] = useState(7);
   const [payout, setPayout] = useState(self.address);
   const [memo, setMemo] = useState("");
+  const { release } = useRelease(props.operations);
+  // Whether the account typed under "Paid from address" currently votes for this validator: a non-blocking warning, read for the address typed.
+  const typed = payout.trim();
+  const payoutValid = typed !== "" && props.operations.addressCheck(typed) === null;
+  const [voteRead, setVoteRead] = useState<{ readonly payout: string; readonly answer: PayoutVote } | null>(null);
+  useEffect(() => {
+    if (!payoutValid || typed === self.address) return;
+    let active = true;
+    props.operations.read(reader => readPayoutVote(reader, self.address, typed)).then(
+      answer => { if (active) setVoteRead({ payout: typed, answer }); },
+      () => { if (active) setVoteRead({ payout: typed, answer: "unchecked" }); },
+    );
+    return () => { active = false; };
+  }, [props.operations, self.address, typed, payoutValid]);
+  const voteNote = payoutValid && voteRead?.payout === typed ? payoutVoteSentence(voteRead.answer) : null;
   return <RequestFlow {...props} title="Declare how your validator shares its rewards" form={{ share, days, payout, memo }} ready={share.trim() !== "" && payout.trim() !== ""}
-    make={() => shareDeclareRequest(props.operations.platform, share, days, payout, memo, props.operations.addressCheck)}>
+    make={() => {
+      const request = shareDeclareRequest(props.operations.platform, share, days, payout, memo, props.operations.addressCheck);
+      // The review reads the vote again, so the sentence on it is as fresh as the review itself; until that read has answered, it says it could not be checked.
+      let reviewVote: PayoutVote = payout.trim() === self.address ? "no-vote" : "unchecked";
+      const estimate = estimatedActivationMs(Date.now(), days, release?.epochUnix ?? null);
+      // The review says when the terms take effect and that the voters' payments are the validator's own to send.
+      return { ...request,
+        precheck: async (reader, address) => {
+          await request.precheck?.(reader, address);
+          reviewVote = await readPayoutVote(reader, address, payout.trim());
+        },
+        check: (preview, extras) => {
+          const review = request.check(preview, extras);
+          const warning = payoutVoteSentence(reviewVote);
+          return { ...review, rows: review.rows.map(row => row.label === "What it means" ? { ...row, value: shareDeclareMeaning(days, estimate) }
+            : row.label === "Paid from" && warning ? { ...row, note: warning } : row) };
+        } };
+    }}>
     <Note>A validator may pay a share of what it earns to the accounts that vote for it. Choose the share, how often it is paid and the address it is paid from.</Note>
+    <Note>Declaring only records the terms. They take effect at an interval start at least 24 hours after the transaction is in a block, and you must send the voters' payments yourself, from the address you choose, which must hold the funds.</Note>
     <Field label="Share for voters (percent)" value={share} onChange={setShare} maxLength={6} inputMode="decimal" placeholder="0" />
     <label className="field"><span>Paid every</span>
       <select value={days} onChange={event => setDays(Number(event.target.value))}>
@@ -63,6 +94,7 @@ export function ShareDeclareFlow(props: DataProps) {
       </select>
     </label>
     <Field label="Paid from address" value={payout} onChange={setPayout} mono />
+    {voteNote && <p className="flow-note" role="status">{voteNote}</p>}
     <Memo memo={memo} onChange={setMemo} />
   </RequestFlow>;
 }

@@ -7,6 +7,7 @@ import type { Network, ValidatorInfo, ValidatorStatus } from "./chainTypes";
 import { heartwoodOf } from "./heartwoodNetwork";
 import { InfoDialog } from "./InfoDialog";
 import type { VoteCandidate } from "./validatorReads";
+import { voteUnavailableMessage } from "./voteAttestation";
 import type { VoteEntry } from "./shared/wallet-ops/pqOperations";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { formatAmount, safeText, STATUS_WORDS, uptime } from "./walletData";
@@ -14,8 +15,20 @@ import "./validator-table.css";
 
 type Candidate = VoteCandidate;
 type Row = Candidate & { info?: ValidatorInfo };
+
+function voteNotice(candidate: Candidate) {
+  if (candidate.voteOffline) {
+    return { label: "Vote unavailable", accessibleLabel: "Vote unavailable", description: voteUnavailableMessage([safeText(candidate.name)]) };
+  }
+  if (candidate.voteOffline === undefined && candidate.noAttestation) {
+    return { label: "No attestation", accessibleLabel: "No recent attestation", description: "No recent attestation. The network may refuse a vote for this validator." };
+  }
+  return null;
+}
+
 type SortKey = "rank" | "name" | "status" | "weight" | "blocks" | "production" | "voters" | "relative";
-type Filter = "all" | ValidatorStatus;
+type Filter = "all" | "seated" | ValidatorStatus;
+export type Seating = { seated: ReadonlySet<string>; standby: ReadonlySet<string> };
 type Choice = {
   names: readonly string[];
   change?: (names: string[]) => void;
@@ -24,6 +37,7 @@ type Choice = {
 };
 type Props = {
   directory: readonly ValidatorInfo[];
+  seating?: Seating | null;
   net?: Network;
   /** When editing, the relay's voting list alone determines who may be selected. */
   candidates?: readonly Candidate[];
@@ -68,9 +82,10 @@ function Production({ info }: { info: ValidatorInfo }) {
 
 const relativeLabel = "Vote weight as a percentage of the largest vote weight in the directory";
 
-export function ValidatorTable({ directory, net, candidates, current, choice, hideBalances, actions }: Props) {
+export function ValidatorTable({ directory, seating, net, candidates, current, choice, hideBalances, actions }: Props) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<Filter>("all");
+  const [requestedFilter, setFilter] = useState<Filter>("all");
+  const filter = !choice && !seating && (requestedFilter === "seated" || requestedFilter === "standby") ? "all" : requestedFilter;
   const [onlySelected, setOnlySelected] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; descending: boolean }>({ key: "rank", descending: false });
   const [compact, setCompact] = useState(!choice);
@@ -115,15 +130,16 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
     return (candidates ?? directory).map((candidate: Candidate) => {
       const { name, address } = candidate;
       const info = lookup.get(name);
-      return { name, address, noAttestation: candidate.noAttestation, info: info?.address === address ? info : undefined };
+      return { name, address, voteOffline: candidate.voteOffline, noAttestation: candidate.noAttestation, info: info?.address === address ? info : undefined };
     });
   }, [directory, candidates]);
   const selected = useMemo(() => new Set(choice?.names), [choice?.names]);
   const needle = query.trim().toLowerCase();
   const filtered = useMemo(() => {
+    const members = !choice && (filter === "seated" || filter === "standby") ? seating?.[filter] : undefined;
     const list = rows.filter(row =>
       (!onlySelected || selected.has(row.name)) &&
-      (filter === "all" || filter === row.info?.status) &&
+      (members ? members.has(row.address) : filter === "all" || filter === row.info?.status) &&
       (!needle || row.name.toLowerCase().includes(needle) || row.address.toLowerCase().includes(needle)));
     // Rank is optional. Unknown values stay last in both directions.
     if ((sort.key === "weight" || sort.key === "relative") && hideBalances) return list;
@@ -133,7 +149,7 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
       if (left == null || right == null) return Number(left == null) - Number(right == null);
       return (left === right ? 0 : left < right ? -1 : 1) * (sort.descending ? -1 : 1);
     });
-  }, [rows, filter, needle, selected, onlySelected, sort, hideBalances]);
+  }, [rows, filter, needle, selected, onlySelected, sort, hideBalances, choice, seating]);
   // The status reports activeValidators in force at the tip, including after a milestone change.
   const seats = net && heartwoodOf(net)?.status.seats;
   const size = seats || Math.max(rows.length, 1);
@@ -150,6 +166,7 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
   const full = !!choice && selected.size >= choice.maximum;
   const pageNumbers = pages(page, pageCount);
   const active = detail && rows.find(row => row.name === detail.name && row.address === detail.address);
+  const activeNotice = active && voteNotice(active);
   const currentShare = current?.find(entry => entry.validator === active?.name)?.basisPoints;
   const displayWeight = (info?: ValidatorInfo) => hideBalances ? "••••" : info && net ? formatAmount(net, info.voteWeight) : "—";
 
@@ -178,9 +195,9 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
     setFilter(value);
     setPage(1);
   }
-  function tab(text: string, value: Filter, count: number, picked = false) {
+  function tab(text: string, value: Filter, count: number | undefined, picked = false) {
     return <button type="button" aria-pressed={picked ? onlySelected : !onlySelected && filter === value}
-      onClick={() => chooseFilter(value, picked)}>{text}<small>{count}</small></button>;
+      disabled={count === undefined} onClick={() => chooseFilter(value, picked)}>{text} <small>{count ?? "—"}</small></button>;
   }
   function heading(key: SortKey, title: string) {
     const disabled = (key === "weight" || key === "relative") && hideBalances;
@@ -204,7 +221,8 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
           {tab("All validators", "all", rows.length)}
           {choice ? tab("Selected", "all", selected.size, true) : <>
             {tab("Registered", "active", rows.filter(row => row.info?.status === "active").length)}
-            {tab("Standby", "standby", rows.filter(row => row.info?.status === "standby").length)}
+            {tab("Seated", "seated", seating?.seated.size)}
+            {tab("Standby", "standby", seating?.standby.size)}
           </>}
         </div>
         <div className="vt-search-tools">
@@ -218,7 +236,9 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
           <label className="vt-filter"><ListFilter size={16} aria-hidden="true" />
             <select aria-label="Filter validators by status" value={filter} onChange={event => chooseFilter(event.target.value as Filter, onlySelected)}>
               <option value="all">Filters</option>
-              {Object.entries(STATUS_WORDS).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
+              {!choice && <option value="seated" disabled={!seating}>Seated</option>}
+              {Object.entries(STATUS_WORDS).map(([status, label]) => choice && status === "standby" ? null :
+                <option key={status} value={status} disabled={status === "standby" && !seating}>{label}</option>)}
             </select>
           </label>
           <button type="button" className="vt-density" aria-label="Compact rows" title="Compact rows" aria-pressed={compact}
@@ -238,10 +258,11 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
       <tbody>{shown.map(row => {
         const { name, address, info } = row;
         const picked = selected.has(name);
+        const notice = voteNotice(row);
         const boundary = !!seats && info?.rank === seats;
         return <tr key={address + name} className={picked ? "vt-picked" : undefined}
           data-seat-line={boundary && sort.key === "rank" ? sort.descending ? "above" : "below" : undefined}>
-          {canSelect && <td className="vt-check"><input aria-label={`${safeText(name)} · ${safeText(address)}${row.noAttestation ? " · No recent attestation" : ""}`} type="checkbox"
+          {canSelect && <td className="vt-check"><input aria-label={`${safeText(name)} · ${safeText(address)}${notice ? ` · ${notice.accessibleLabel}` : ""}`} type="checkbox"
             checked={picked} disabled={full && !picked} onChange={() => toggle([row], picked)} /></td>}
           <td className="vt-rank">{info?.rank ?? "—"}{boundary &&
             <small title="Rank at the network’s seat limit. Actual seats can differ.">Seat line</small>}</td>
@@ -251,8 +272,8 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
             <span><strong>{safeText(name)}</strong><code>{safeText(shortAddress(address))}</code></span>
             <ChevronRight className="vt-chevron" size={16} aria-hidden="true" />
           </button></th>
-          <td className="vt-status">{row.noAttestation
-            ? <span className="vote-unconfirmed" title="No recent attestation. The network may refuse a vote for this validator.">No attestation</span>
+          <td className="vt-status">{notice
+            ? <span className="vote-unconfirmed" title={notice.description}>{notice.label}</span>
             : <span data-status={info?.status}>{info ? STATUS_WORDS[info.status] : "—"}</span>}</td>
           <td className="vt-weight" title={displayWeight(info)}>{hideBalances ? "••••" : info && net
             ? Amount.format(info.voteWeight, net.token.decimals, { grouping: true, maxFraction: 2 }) : "—"}</td>
@@ -287,7 +308,7 @@ export function ValidatorTable({ directory, net, candidates, current, choice, hi
         }}><Copy size={17} /></button>
       </div>
       {copyMessage && <p role="status">{copyMessage}</p>}
-      {active.noAttestation && <p className="vote-unconfirmed">No recent attestation. The network may refuse a vote for this validator.</p>}
+      {activeNotice && <p className="vote-unconfirmed">{activeNotice.description}</p>}
       <dl>{active.info && <>
         <div><dt>Status</dt><dd>{STATUS_WORDS[active.info.status]}</dd></div>
         <div><dt>Rank</dt><dd>{active.info.rank ?? "No rank"}</dd></div>

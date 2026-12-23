@@ -18,7 +18,23 @@ export const CHAINS = {
   mainnet: { chainId: "1", network: "mainnet" },
 } as const;
 
-export function testOperationScreen(details: Record<string, unknown>, chain: keyof typeof CHAINS = "devnet") {
+/** What the network's configuration says by default: the testnet's fee schedule and smallest time lock. */
+export const TEST_MILESTONE: Record<string, unknown> = {
+  blockTime: 8, activeValidators: 53, "dynamicFees.minFee": "31250000000000", "dynamicFees.addonBytes": { nameRegister: 4_000_000, nameClaim: 4_000_000 }, "timeLocks.minEntryWholeUnits": 1,
+};
+
+/** A reader that answers only the network's configuration, with the given milestone. */
+export function configurationReader(milestone: Record<string, unknown> = TEST_MILESTONE) {
+  return {
+    networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
+    post: async (_base: string, route: string) => {
+      if (route === "/network/configuration") return { epoch_unix: 1_700_000_000, seedbed: { assets: true, time_locks: true, htlc: true, swaps: true }, milestone };
+      throw new Error(route);
+    },
+  };
+}
+
+export function testOperationScreen(details: Record<string, unknown>, chain: keyof typeof CHAINS = "devnet", milestone: Record<string, unknown> = TEST_MILESTONE) {
   const pin = { chainId: CHAINS[chain].chainId, genesisHash: "2".repeat(64) };
   const network = { ...pin, network: CHAINS[chain].network };
   const command = vi.fn(async (name: string, args: Record<string, unknown>) => {
@@ -42,12 +58,14 @@ export function testOperationScreen(details: Record<string, unknown>, chain: key
     props: {
       operations: {
         ticker: nativeTicker(pin), isUnlocked: () => true,
+        read: async <T>(query: (reader: never) => Promise<T>) => query(configurationReader(milestone) as never),
         unlock: vi.fn(),
         requireIdentity: vi.fn(),
         burnMinimum: (): bigint | null => null,
         balance: vi.fn(async () => 1_000_000_000_000_000_000n),
         assetBalances: vi.fn(),
         identity: vi.fn(),
+        accountNonces: vi.fn(async () => ({ nonce: 1n, mempoolNonce: 1n })),
         votingOptions: vi.fn(),
         votingValidators: vi.fn(async (): Promise<VoteCandidate[]> => []),
         session: (onSent: () => void, onVoteRefusal?: VoteRefusal) => new TransferSession({

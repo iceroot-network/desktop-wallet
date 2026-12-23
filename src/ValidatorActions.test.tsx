@@ -1,17 +1,23 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
+import { MISSING_SIGNERS } from "./accountSigner";
 import { lockAll } from "./keys";
 import { PUBLIC_PAGES } from "./publicPages";
 import { ValidatorActions, type ValidatorActionsProps } from "./ValidatorActions";
+import { testOperationScreen } from "./test/operationScreen";
+import { wslDriveMount } from "./validatorOps";
 import { ValidatorSession } from "./validatorSession";
+import { PqError } from "./pqKeys";
+import { MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
+import { forgetUnresolved, holdUnresolved, unresolvedSend } from "./shared/wallet-ops/transferSession";
 import { CONSENSUS_ID, FILES, FUNDED_ADDRESS, NODE_ID, NODE_ID_KEY, ROOT, WINDOWS_FILES, notSent, pin, validatorPlatform } from "./test/validatorPlatform";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); forgetUnresolved(); });
 
 const none = { name: null, vote: [], validator: false, nonce: 0n };
 
-function screenFor(options: { identity?: object; platform?: Parameters<typeof validatorPlatform>[0]; props?: Partial<ValidatorActionsProps>; balance?: bigint } = {}) {
+function screenFor(options: { keyHandle?: () => Promise<number | undefined>; identity?: object; platform?: Parameters<typeof validatorPlatform>[0]; props?: Partial<ValidatorActionsProps>; balance?: bigint } = {}) {
   const made = validatorPlatform(options.platform);
   const balance = options.balance ?? 1_000n * ROOT;
   const operations = {
@@ -19,7 +25,7 @@ function screenFor(options: { identity?: object; platform?: Parameters<typeof va
     session: vi.fn(), balance: async () => balance,
     identity: vi.fn(async () => ({ ...none, ...options.identity })),
     validatorSession: (onSent: () => void) => new ValidatorSession({
-      platform: made.platform, profileId: "profile", wallet: { address: FUNDED_ADDRESS }, keyHandle: () => 2, pin,
+      platform: made.platform, profileId: "profile", wallet: { address: FUNDED_ADDRESS }, keyHandle: options.keyHandle ?? (async () => 2), pin,
       balance: async () => balance, reader: null, onSent,
     }),
   } as unknown as ValidatorActionsProps["operations"];
@@ -83,6 +89,13 @@ test("an account that is already a validator is told so and cannot register agai
   screenFor({ identity: { name: "alder", validator: true }, status: undefined } as never);
   await screen.findByRole("button", { name: "Resign as a validator for now" });
   expect(screen.queryByRole("button", { name: "Register as a validator" })).toBeNull();
+});
+
+test("registration tells the holder which wallets to unlock before creating files", async () => {
+  const { log } = screenFor({ keyHandle: async () => { throw new Error(MISSING_SIGNERS); } });
+  await startRegistration();
+  expect((await screen.findByRole("alert")).textContent).toContain(MISSING_SIGNERS);
+  expect(log).not.toContain("id_validator_keys_save");
 });
 
 test("an account with too little ROOT cannot register and is told the amounts", async () => {
@@ -250,7 +263,18 @@ test("confirming saves the files first, then signs, then sends, and shows where 
   expect(document.querySelector(".validator-next-steps")?.textContent).toContain("heartwood config node-key --network testnet --keystore alder-node.key");
   const instructions = document.querySelector(".validator-next-steps")?.textContent;
   expect(instructions).toContain("remoteAccess");
-  expect(instructions).toContain("P2P port and node ID");
+  const local = screen.getByText("Forger and relay on the same computer", { selector: "summary" });
+  fireEvent.click(local);
+  expect(local.closest("details")?.open).toBe(true);
+  expect(local.closest("details")?.querySelector("pre")?.textContent).not.toMatch(/ssh|scp|<user>@/);
+  expect(local.closest("details")?.textContent).toContain("Keep the forger’s validators.json");
+  const remote = screen.getByText("Forger and relay on separate computers", { selector: "summary" });
+  expect(remote.closest("details")?.textContent).toContain("heartwood-validator-keys/1");
+  expect(instructions).toContain("127.0.0.1");
+  expect(instructions).toContain(NODE_ID);
+  expect(instructions).toContain("--show-node-id");
+  expect(instructions).toMatch(/new node ID.*relays/i);
+  expect(instructions).toMatch(/relay and the forger.*0600.*0700.*--passphrase-file.*reboot/i);
   expect(instructions).toContain("heartwood-validator-keys/1");
   expect(instructions).toContain(`"address": "${FUNDED_ADDRESS}"`);
   expect(instructions).toContain("mode 0600");
@@ -281,7 +305,9 @@ test("on Windows the files are saved, and the next steps copy each file to its L
     await screen.findByText(/Your key files/);
     expect(log.indexOf("id_validator_keys_save")).toBeLessThan(log.indexOf("id_draft_sign"));
     const steps = document.querySelector(".validator-next-steps")?.textContent ?? "";
-    expect(steps).toContain("The node runs on Linux");
+    expect(steps).toContain("WSL");
+    const relative = WINDOWS_FILES.consensusFile.slice(3).replaceAll("\\", "/");
+    expect(steps).toContain(wslDriveMount("C") + "/" + relative);
     expect(steps).toContain('scp "C:\\Users\\tymt\\iceroot-validator-keys\\alder-consensus.key" <user>@<forger-host>:.config/heartwood/testnet/alder-consensus.key');
     expect(steps).toContain('scp "C:\\Users\\tymt\\iceroot-validator-keys\\alder-node.key" <user>@<relay-host>:.config/heartwood/testnet/alder-node.key');
     expect(steps).toContain("chmod 600 ~/.config/heartwood/testnet/alder-node.key");
@@ -339,6 +365,18 @@ test.each([
   expect(log).not.toContain("id_validator_keys_new");
 });
 
+test("a temporarily resigned validator is offered both to revoke and to resign for good, and resigning for good signs a permanent resignation", async () => {
+  const { log, command } = screenFor({ identity: asValidator, props: { status: "resigned-temporary" } });
+  await screen.findByRole("button", { name: "Revoke the resignation" });
+  expect(screen.queryByRole("button", { name: "Resign as a validator for now" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Resign as a validator for good" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const review = within(await screen.findByLabelText("What you sign"));
+  expect(review.getByText("What happens").nextElementSibling?.textContent).toMatch(/resignation is permanent/);
+  expect(command).toHaveBeenCalledWith("id_draft_validator_resign", { link: 3, key: 2, kind: "permanent" });
+  expect(log).not.toContain("id_draft_sign");
+});
+
 test("a validator that resigned for good has nothing to resign or revoke", async () => {
   screenFor({ identity: asValidator, props: { status: "resigned-permanent" } });
   await screen.findByText(/resigned for good/);
@@ -363,6 +401,26 @@ test("the node's refusal of an early revoke is worded", async () => {
 
 const accountOperations = {} as unknown as NonNullable<ValidatorActionsProps["account"]>;
 
+test("permanent resignation still allows a reward share declaration", async () => {
+  const account = {
+    ...testOperationScreen({ kind: "share-declare" }).props.operations,
+    wallet: () => ({ address: FUNDED_ADDRESS }), addressCheck: () => null,
+    read: async () => null, pin: () => null,
+  } as unknown as NonNullable<ValidatorActionsProps["account"]>;
+  const { log } = screenFor({ identity: asValidator, props: { status: "resigned-permanent", account } });
+  await screen.findByText("Permanent resignation cannot be undone. Reward sharing is still available.");
+  expect(screen.queryByRole("button", { name: /Resign as a validator|Revoke the resignation|Change a validator key/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Declare the reward share" }));
+  expect(await screen.findByLabelText("Share for voters (percent)")).toBeTruthy();
+  expect(log).not.toContain("id_draft_sign");
+});
+
+test("a tracked permanently resigned validator cannot declare a share", async () => {
+  screenFor({ identity: asValidator, props: { status: "resigned-permanent", account: accountOperations, canSign: false } });
+  await screen.findByText(/tracked only/);
+  expect(screen.queryByRole("button", { name: "Declare the reward share" })).toBeNull();
+});
+
 test("changing a validator key is not offered; the plain sentence stands in its place, and register, resign and revoke remain", async () => {
   screenFor({ identity: asValidator, props: { status: "active", account: accountOperations } });
   await screen.findByRole("button", { name: "Resign as a validator for now" });
@@ -378,4 +436,53 @@ test("changing a validator key is not offered; the plain sentence stands in its 
   screenFor({ identity: none, props: { account: accountOperations } });
   expect((await registerButton()).disabled).toBe(true);
   expect(screen.queryByRole("button", { name: /Change a validator key/ })).toBeNull();
+});
+
+// ---- an earlier send that is not settled ---------------------------------------------------------------------
+
+test("a validator operation opened while an earlier send of the wallet is unsettled shows the warning on the details and on the review, and an admitted send clears it", async () => {
+  holdUnresolved(FUNDED_ADDRESS, "ee".repeat(32), pin);
+  const { log } = screenFor({ identity: asValidator, props: { status: "active" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Resign as a validator for now" }));
+  expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  await screen.findByRole("button", { name: "View activity" });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBeUndefined();
+  expect(log).toContain("id_signed_submit");
+});
+
+test("a validator operation without an unsettled send shows no warning", async () => {
+  screenFor({ identity: asValidator, props: { status: "active" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Resign as a validator for now" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("after a send that got no answer and Do not send, the next review of a validator operation still shows the warning", async () => {
+  screenFor({ identity: asValidator, props: { status: "active" }, platform: { overrides: { id_signed_submit: () => { throw new PqError("Timeout", "no answer"); } } } });
+  fireEvent.click(await screen.findByRole("button", { name: "Resign as a validator for now" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Do not send" }));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED));
+  fireEvent.click(await screen.findByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
+});
+
+test("a refused retry while an earlier send is unsettled keeps the tracked id and the sentence", async () => {
+  holdUnresolved(FUNDED_ADDRESS, "ee".repeat(32), pin);
+  screenFor({ identity: asValidator, props: { status: "active" }, platform: { overrides: { id_signed_submit: () => { throw notSent("bad_nonce"); } } } });
+  fireEvent.click(await screen.findByRole("button", { name: "Resign as a validator for now" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(MAY_HAVE_BEEN_RECEIVED));
+  expect(screen.getByRole("alert").textContent).not.toContain("Nothing was sent");
+  expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBe("ee".repeat(32));
 });

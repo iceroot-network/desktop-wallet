@@ -19,6 +19,8 @@ import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED, sentenceFor } from "./pqSenten
 import { MaxAmount, MultipleMax, type MaxQuote } from "./MaxAmount";
 import { checkedFee, MAX_CHANGED } from "./maxTransfer";
 import { RecipientAddress, RecipientHint, useRecipientNames, type RecipientNames } from "./recipientNames";
+import { RecipientImport } from "./RecipientImport";
+import { filled } from "./recipientList";
 import { clearSendForm, saveSendForm, savedSendForm } from "./sendForm";
 import { watchFinality } from "./shared/wallet-ops/finalityWatch";
 import { WatchStopped } from "./WatchStopped";
@@ -93,12 +95,19 @@ type Review = {
   /** `formKey` of the form the preview was made from. */
   readonly form: string;
   readonly memo: string;
-  /** Display text (ROOT) per amount: each payment's, the fee, the floor and the total leaving the account. */
-  readonly shown: { readonly payments: readonly string[]; readonly sum: string; readonly fee: string; readonly floor: string; readonly total: string };
+  /** Display amounts from the verified transfer preview. */
+  readonly shown: {
+    readonly payments: readonly string[];
+    readonly sum: string;
+    readonly fee: string;
+    readonly floor: string;
+    readonly required: string;
+    readonly netDebit: string;
+  };
 };
 
 /** The transaction that went to the network, and where it stands. */
-type Sent = { readonly id: string; readonly address: string; readonly total: string };
+type Sent = { readonly id: string; readonly address: string; readonly netDebit: string };
 
 /**
  * A transfer of ROOT with a post-quantum key (Details, Review, Result). The key never reaches this page:
@@ -398,15 +407,24 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
           return;
         }
       }
-      // The sums are added as whole numbers of base units and written by the SDK.
-      const sum = made.preview.operation.outputs.reduce((total, line) => total + BigInt(line.amount), 0n);
-      const [payments, paid, fee, floor, leaving] = await Promise.all([
+      // All outputs must be funded before the sender receives any credits back.
+      let sum = 0n;
+      let returned = 0n;
+      for (const line of made.preview.operation.outputs) {
+        const amount = BigInt(line.amount);
+        sum += amount;
+        if (line.address === made.preview.sender) returned += amount;
+      }
+      const requiredUnits = sum + BigInt(made.preview.fee);
+      const requiredText = formatBaseUnits(requiredUnits.toString());
+      const [payments, paid, fee, floor, required, netDebit] = await Promise.all([
         Promise.all(made.preview.operation.outputs.map(line => formatBaseUnits(line.amount))),
-        formatBaseUnits(sum.toString()), formatBaseUnits(made.preview.fee), formatBaseUnits(made.preview.feeFloor), formatBaseUnits((sum + BigInt(made.preview.fee)).toString())
+        formatBaseUnits(sum.toString()), formatBaseUnits(made.preview.fee), formatBaseUnits(made.preview.feeFloor),
+        requiredText, returned === 0n ? requiredText : formatBaseUnits((requiredUnits - returned).toString()),
       ]);
       if (!stillOpen()) return;
       pendingDraft = undefined;
-      setReview({ draft: made.draft, preview: made.preview, outputs, form, memo: memo.trim(), shown: { payments, sum: paid, fee, floor, total: leaving } });
+      setReview({ draft: made.draft, preview: made.preview, outputs, form, memo: memo.trim(), shown: { payments, sum: paid, fee, floor, required, netDebit } });
       if (unknownNow.current) setError(MAY_HAVE_BEEN_RECEIVED);
     } catch (reason) {
       if (refresh && !stillOpen()) return;
@@ -471,7 +489,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
       signed.current = null;
       settleUnresolved(selected!.address, undefined, chain);
       setReview(null); setKept(false); setUnknown(false);
-      setSent({ id, address: selected!.address, total: from.shown.total });
+      setSent({ id, address: selected!.address, netDebit: from.shown.netDebit });
       setTxState({ kind: "waiting" });
       void onChanged().catch(() => undefined);
     } catch (reason) {
@@ -480,7 +498,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
         await releaseSigned(handle); signed.current = null;
         settleUnresolved(selected!.address, undefined, chain);
         setReview(null); setKept(false); setUnknown(false);
-        setSent({ id, address: selected!.address, total: from.shown.total });
+        setSent({ id, address: selected!.address, netDebit: from.shown.netDebit });
         setTxState({ kind: "waiting" });
         void onChanged().catch(() => undefined);
       } else if (sendNeedsNewDraft(reason)) {
@@ -489,7 +507,8 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
         await dropReview(null);
         // A refusal of the nonce can be the answer to an earlier try that was admitted: the uncertainty stays.
         const maybeSent = unknown || sendOutcomeUnknown(reason);
-        if (maybeSent) holdUnresolved(selected!.address, id, chain);
+        // Only a try that got no answer is kept; a refusal that is final for this transaction leaves the send the wallet was tracking where it is.
+        if (sendOutcomeUnknown(reason)) holdUnresolved(selected!.address, id, chain);
         setUnknown(maybeSent);
         setError(keepUncertainty(pqErrorText(reason, "The network did not take the transaction.", symbol), maybeSent));
       } else {
@@ -497,7 +516,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
         // not come may follow an admission, so the screen then says to look at the activity.
         // A later failed try never erases that an earlier one got no answer: the uncertainty stays until it is settled.
         const stillUnknown = unknown || sendOutcomeUnknown(reason);
-        if (stillUnknown) holdUnresolved(selected!.address, id, chain);
+        if (sendOutcomeUnknown(reason)) holdUnresolved(selected!.address, id, chain);
         setKept(true); setUnknown(stillUnknown);
         setError(keepUncertainty(pqErrorText(reason, "The transaction could not be sent.", symbol), unknown));
       }
@@ -558,6 +577,12 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
           </div>
         </> : <div className="flow-recipients">
           <MultipleMax />
+          <RecipientImport rows={rows} limit={TRANSFER_LIMITS.maxRecipients} decimals={net.token.decimals}
+            resolve={operations?.resolveName} check={text => addressProblem(net, text)} onAdd={incoming => {
+              editing();
+              const added = incoming.map(row => ({ ...entry(), ...row }));
+              setRows(before => [...before.filter(filled), ...added]);
+            }} />
           {rows.map((row, index) => <div className="flow-recipient" key={row.id}>
             <div className="flow-recipient-heading">
               <span>Recipient {index + 1}</span>
@@ -594,11 +619,12 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
           <div><dt>Transaction id</dt><dd><code>{review.preview.id}</code></dd></div>
           <div><dt>From</dt><dd><code>{review.preview.sender}</code></dd></div>
           {review.preview.operation.outputs.map((line, index) => <div key={index}><dt>{review.preview.operation.outputs.length === 1 ? "To" : `To (${index + 1})`}</dt><dd><RecipientAddress name={recipients.named ? recipients.reviewed?.[index]?.name : undefined} address={safeText(line.address)} /><small>{review.shown.payments[index]} {symbol} · {line.amount} base units</small></dd></div>)}
-          <div><dt>Memo</dt><dd>{review.preview.memo === "" ? "No memo" : safeText(review.preview.memo)}</dd></div>
-          <div><dt>Fee</dt><dd>{review.shown.fee} {symbol}<small>The network's fee floor ({review.shown.floor} {symbol}); this wallet pays the floor.</small></dd></div>
+          <div><dt>Memo</dt><dd>{review.preview.memo === "" ? "No memo" : safeText(review.preview.memo)}{review.preview.memo !== "" && <small>{bytes(review.preview.memo)} bytes, shown exactly as signed</small>}</dd></div>
+          <div><dt>Network fee</dt><dd>{review.shown.fee} {symbol}<small>The network's fee floor ({review.shown.floor} {symbol}); this wallet pays the floor.</small></dd></div>
           <div><dt>Nonce</dt><dd>{review.preview.nonce}</dd></div>
           <div><dt>Network</dt><dd>{safeText(review.preview.network)} · chain {review.preview.chainId}</dd></div>
-          <div><dt>Total leaving the account</dt><dd>{review.shown.total} {symbol}</dd></div>
+          <div><dt>Required balance</dt><dd>{review.shown.required} {symbol}</dd></div>
+          <div><dt>Net debit</dt><dd>{review.shown.netDebit} {symbol}</dd></div>
         </dl>
         {!kept && recipients.named && recipients.warning}
         {kept
@@ -609,7 +635,9 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
         <h3>{stateText(txState)}</h3>
         <code>{sent.id}</code>
         {watchStopped && <WatchStopped onAgain={() => setWatchRound(round => round + 1)} />}
-        <p>{sent.total} {symbol} left the account, fee included.</p>
+        <p>{txState.kind === "waiting"
+          ? `If included, ${sent.netDebit} ${symbol} will leave the account, fee included.`
+          : `${sent.netDebit} ${symbol} left the account, fee included.`}</p>
         <div className="flow-actions">
           <button className="button button-secondary" onClick={() => copy(sent.id, "Transaction id copied")}><Copy size={16} /> Copy id</button>
           {onActivity && <button className="button button-secondary" onClick={onActivity}>View activity <ArrowRight size={16} /></button>}

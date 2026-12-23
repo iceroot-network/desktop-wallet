@@ -13,6 +13,7 @@
 
 import type { Network } from "./chainTypes";
 import { isIceRootError, type IceRootError } from "./iceRootErrors";
+import { testnetNetwork } from "./networks";
 import { openHeartwood } from "./heartwoodNetwork";
 import { ChainError } from "./heartwood";
 
@@ -40,8 +41,8 @@ function rateLimitText(error: unknown): string {
  */
 export type NetworkSetting = { readonly kind: "testnet" | "custom"; readonly relay: string; readonly indexer?: string; readonly nethash?: string; readonly chainId?: string };
 
-/** The network shown where no profile is open yet: a node on this computer at the development relay port. Nothing connects to it until a profile names it. */
-export const defaultNetwork: NetworkSetting = { kind: "custom", relay: "http://127.0.0.1:27669/api" };
+/** The public preset shown before a profile opens. Existing profiles keep their saved network. */
+export const defaultNetwork: NetworkSetting = testnetNetwork()!;
 
 /**
  * How long one node request waits: written out because `NODE_REQUEST_SECONDS` in src-tauri/src/lib.rs stays at

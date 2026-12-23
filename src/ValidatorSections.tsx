@@ -3,7 +3,7 @@ import { TriangleAlert } from "lucide-react";
 import { formatCalendarDate, formatCalendarTime, type CalendarMode } from "./calendar";
 import type { Network } from "./chainTypes";
 import { basisPointsText, ppmText, reliabilityReasonText } from "./validatorFigures";
-import type { ReliabilityWindow, RoundEntry, ValidatorReads, ValidatorRecord } from "./validatorReads";
+import { replacedBy, type ReliabilityWindow, type RoundEntry, type ValidatorReads, type ValidatorRecord } from "./validatorReads";
 import { HIDDEN, ReadAt, ReadStatus, durationText, failure, money, useQueueBusy, useRead } from "./validatorUi";
 import { safeText } from "./walletData";
 
@@ -17,11 +17,13 @@ function useHeadingFocus(page: number) {
   return heading;
 }
 
-function Pager({ page, last, onPage }: { page: number; last: number; onPage: (page: number) => void }) {
+function Pager({ page, last, onPage, chronological = true }: {
+  page: number; last: number; onPage: (page: number) => void; chronological?: boolean;
+}) {
   return <div className="flow-actions">
-    <button type="button" className="button button-ghost" disabled={page === 1} onClick={() => onPage(page - 1)}>Newer</button>
+    <button type="button" className="button button-ghost" disabled={page === 1} onClick={() => onPage(page - 1)}>{chronological ? "Newer" : "Previous"}</button>
     <span>Page {page} of {last}</span>
-    <button type="button" className="button button-ghost" disabled={page >= last} onClick={() => onPage(page + 1)}>Older</button>
+    <button type="button" className="button button-ghost" disabled={page >= last} onClick={() => onPage(page + 1)}>{chronological ? "Older" : "Next"}</button>
   </div>;
 }
 
@@ -176,12 +178,14 @@ export function VotersSection(props: SectionProps) {
         <td>{voter.counts ? "Yes" : "No: this account's balance is above the weight limit"}</td>
       </tr>)}</tbody>
     </table>}
-    {data && data.total > VOTERS_PAGE && <Pager page={page} last={Math.max(1, Math.ceil(data.total / VOTERS_PAGE))} onPage={setPage} />}
+    {data && data.total > VOTERS_PAGE && <Pager chronological={false} page={page} last={Math.max(1, Math.ceil(data.total / VOTERS_PAGE))} onPage={setPage} />}
     {data && <ReadAt stamp={data.stamp} appHeight={appHeight} calendar={calendar} />}
   </div>;
 }
 
 // ---- sharing --------------------------------------------------------------------------------------
+
+const SHARING_PAGE = 10;
 
 /** The interval of a declared term in words. */
 export function intervalWord(days: number): string {
@@ -194,41 +198,62 @@ export function SharingSection(props: SectionProps & { onProfile: () => void }) 
   const address = record.address;
   const busy = useQueueBusy(reads.queue);
   const terms = useRead(() => reads.terms(address), address, props.refresh, "The sharing terms could not be read");
-  const sharing = useRead(() => reads.sharing(address), address, props.refresh, "The sharing measurement could not be read");
+  const [page, setPage] = useState(1);
+  const heading = useHeadingFocus(page);
+  const sharing = useRead(() => reads.sharing(address, (page - 1) * SHARING_PAGE, SHARING_PAGE), `${address}:${page}`, page === 1 ? props.refresh : 0, "The sharing measurement could not be read");
   const declared = terms.state.status === "ready" ? terms.state.data : null;
+  const running = declared?.running;
   const measured = sharing.state.status === "ready" ? sharing.state.data : null;
+  const replaced = declared ? replacedBy(declared.timeline) : [];
+  const elsewhere = declared?.inForce && measured ? measured.intervals.some(interval => interval.state === "settling" && interval.payoutAddress !== declared.inForce!.payoutAddress) : false;
   return <div className="validator-section">
-    <h3>Sharing</h3>
+    <h3 tabIndex={-1} ref={heading}>Sharing</h3>
     <ReadStatus state={terms.state} retry={terms.retry} reading="Reading the terms…" busyNow={busy} />
     {declared && declared.timeline.length === 0 && <p className="flow-note">No sharing terms declared. <button type="button" className="text-link" onClick={props.onProfile}>Open validator profile to declare the reward share</button></p>}
-    {declared && declared.inForce && <dl className="flow-facts">
-      <div><dt>Shared with voters</dt><dd>{basisPointsText(declared.inForce.shareBasisPoints)} shared with voters</dd></div>
-      <div><dt>Payout interval</dt><dd>{intervalWord(declared.inForce.intervalDays)}</dd></div>
-      <div><dt>Payout address</dt><dd><code>{safeText(declared.inForce.payoutAddress)}</code></dd></div>
-      <div><dt>Declared at height</dt><dd>{declared.inForce.declaredAt}</dd></div>
-      <div><dt>In force from</dt><dd>{formatCalendarTime(declared.inForce.effectiveFromMs, calendar)}</dd></div>
-    </dl>}
+    {(running || declared?.inForce) && <div className="validator-terms">
+      {running && <section aria-label="Running interval">
+        <h4>Running interval</h4>
+        {running === "unknown" ? <p className="flow-note">The running interval could not be verified.</p> : <dl className="flow-facts">
+          <div><dt>Shared with voters</dt><dd>{basisPointsText(running.terms.shareBasisPoints)}</dd></div>
+          <div><dt>Payout interval</dt><dd>{intervalWord(running.terms.intervalDays)}</dd></div>
+          <div><dt>Payout address</dt><dd><code>{safeText(running.terms.payoutAddress)}</code></dd></div>
+          <div><dt>Period</dt><dd>{formatCalendarTime(running.startMs, calendar)} to {formatCalendarTime(running.endMs, calendar)}</dd></div>
+        </dl>}
+      </section>}
+      {declared && declared.inForce && <section aria-label="Current declaration">
+        <h4>Current declaration</h4>
+        <dl className="flow-facts">
+          <div><dt>Shared with voters</dt><dd>{basisPointsText(declared.inForce.shareBasisPoints)} shared with voters</dd></div>
+          <div><dt>Payout interval</dt><dd>{intervalWord(declared.inForce.intervalDays)}</dd></div>
+          <div><dt>Payout address</dt><dd><code>{safeText(declared.inForce.payoutAddress)}</code></dd></div>
+          <div><dt>In force from</dt><dd>{formatCalendarTime(declared.inForce.effectiveFromMs, calendar)}</dd></div>
+          <div><dt>Declared at height</dt><dd>{declared.inForce.declaredAt}</dd></div>
+        </dl>
+      </section>}
+    </div>}
     {declared && declared.timeline.length > 0 && !declared.inForce && <p className="flow-note">The declared terms are not in force yet.</p>}
     {declared && (declared.timeline.length > 1 || (declared.timeline.length === 1 && !declared.inForce)) && <table className="validator-table">
       <caption>Declared terms, oldest first</caption>
       <thead><tr><th scope="col">Declared at height</th><th scope="col" className="num">Share</th><th scope="col">Payout interval</th><th scope="col">Payout address</th><th scope="col">In force from</th></tr></thead>
-      <tbody>{declared.timeline.map(entry => <tr key={`${entry.declaredAt}-${entry.effectiveFromMs}`}>
-        <th scope="row">{entry.declaredAt}</th><td className="num">{basisPointsText(entry.shareBasisPoints)}</td><td>{intervalWord(entry.intervalDays)}</td><td><code>{safeText(entry.payoutAddress)}</code></td><td>{formatCalendarTime(entry.effectiveFromMs, calendar)}</td>
+      <tbody>{declared.timeline.map((entry, at) => <tr key={`${entry.declaredAt}-${entry.effectiveFromMs}`}>
+        <th scope="row">{entry.declaredAt}</th><td className="num">{basisPointsText(entry.shareBasisPoints)}</td><td>{intervalWord(entry.intervalDays)}</td><td><code>{safeText(entry.payoutAddress)}</code></td>
+        <td>{replaced[at] == null ? formatCalendarTime(entry.effectiveFromMs, calendar) : `Never in force: replaced by the declaration at height ${replaced[at]}`}</td>
       </tr>)}</tbody>
     </table>}
     <h4>What the voters were paid</h4>
     <ReadStatus state={sharing.state} retry={sharing.retry} reading="Reading the measurement…" busyNow={busy} />
-    {measured && measured.intervals.length === 0 && <p className="flow-note">Nothing measured yet. An interval is measured once it has ended.</p>}
+    {measured && measured.intervals.length === 0 && <p className="flow-note">{page === 1 ? "Nothing measured yet. An interval is measured once it has ended." : "No periods on this page."}</p>}
     {measured && measured.intervals.length > 0 && <>
       {measured.summary.closed === 0
         ? <p>No interval is closed yet, so there is no measured payout ratio.</p>
         : <p>Measured payout ratio, last 30 days: <strong>{ppmText(measured.summary.ratioPpm)}</strong>. {measured.summary.withShortfall} of {measured.summary.closed} closed intervals show a shortfall.</p>}
       <table className="validator-table">
         <caption>Sharing intervals, newest first</caption>
-        <thead><tr><th scope="col">Period</th><th scope="col">State</th><th scope="col" className="num">Pool</th><th scope="col" className="num">Owed</th><th scope="col" className="num">Expected by voters</th><th scope="col" className="num">Paid to voters</th><th scope="col" className="num">Shortfall</th><th scope="col" className="num">Measured ratio</th></tr></thead>
+        <thead><tr><th scope="col">Period</th><th scope="col">State</th><th scope="col">Terms of the period</th><th scope="col" className="num">Pool</th><th scope="col" className="num">Owed</th><th scope="col" className="num">Expected by voters</th><th scope="col" className="num">Paid to voters</th><th scope="col" className="num">Shortfall</th><th scope="col" className="num">Measured ratio</th></tr></thead>
         <tbody>{measured.intervals.map(interval => <tr key={interval.startMs}>
           <th scope="row">{formatCalendarDate(interval.startMs, calendar)} to {formatCalendarDate(interval.endMs - 1, calendar)}</th>
           <td>{interval.state === "closed" ? "Closed" : "Settling"}</td>
+          <td>{basisPointsText(interval.shareBasisPoints)} · {intervalWord(interval.intervalDays)} <code>{safeText(interval.payoutAddress)}</code></td>
           <td className="num">{money(net, interval.pool, privacy)}</td><td className="num">{money(net, interval.owed, privacy)}</td>
           <td className="num">{money(net, interval.expected, privacy)}</td><td className="num">{money(net, interval.credited, privacy)}</td>
           <td className="num">{money(net, interval.shortfall, privacy)}</td><td className="num">{ppmText(interval.ratioPpm)}</td>
@@ -237,8 +262,11 @@ export function SharingSection(props: SectionProps & { onProfile: () => void }) 
       <ul className="validator-flags">{measured.intervals.filter(interval => interval.state === "closed" && interval.showsShortfall).map(interval => <li key={interval.startMs}>
         <TriangleAlert size={15} aria-hidden="true" /> <span>{formatCalendarDate(interval.startMs, calendar)}: {privacy ? "Voters were paid less than the declared share" : `Voters were paid ${money(net, interval.shortfall, false)} less than the declared share`}</span>
       </li>)}</ul>
+      {measured.total > SHARING_PAGE && <p className="flow-note">Periods {(page - 1) * SHARING_PAGE + 1} to {(page - 1) * SHARING_PAGE + measured.intervals.length} of {measured.total} in the last 30 days.</p>}
+      {elsewhere && <p className="flow-note">A settling period is paid from the address of its own terms, shown in the table, and that is not the address in force now.</p>}
       <p className="flow-note">A period is settling until it has ended and the same length of time has passed after it, which is when voters' payouts are counted. The indexer measures; it does not rank or judge.</p>
     </>}
+    {measured && measured.total > SHARING_PAGE && <Pager page={page} last={Math.max(1, Math.ceil(measured.total / SHARING_PAGE))} onPage={setPage} />}
     {measured && <ReadAt stamp={measured.stamp} appHeight={appHeight} calendar={calendar} />}
   </div>;
 }

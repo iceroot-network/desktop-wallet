@@ -177,6 +177,21 @@ test("a wrong password shows no word, empties the field and stays on the passwor
   expect(shownWords()).toEqual(phrase.split(" "));
 });
 
+test("a lock during an unused keystore reveal discards the reply without opening a profile", async () => {
+  const revealOrphan = vi.fn(async (_password: string) => {
+    lockAll();
+    return PHRASE.split(" ");
+  });
+  render(<ShowPhraseFlow profileId="old" wallet={{ id: "w1", name: "an unused keystore" }} revealOrphan={revealOrphan} onExit={() => {}} />);
+  fireEvent.change(screen.getByLabelText(/^Keystore password/), { target: { value: PASSWORD } });
+  fireEvent.click(screen.getByRole("button", { name: "Show recovery phrase" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("The wallet locked");
+  expect(revealOrphan).toHaveBeenCalledExactlyOnceWith(PASSWORD);
+  expect(opened.started).toBe(0);
+  expect(card()).toBeNull();
+  expect(shownWords()).toEqual([]);
+});
+
 /** The step that folds away after a step change (Flow.tsx), kept for a moment and hidden from screen readers. */
 const foldingStep = () => document.querySelector(".flow-panel-content.is-leaving");
 

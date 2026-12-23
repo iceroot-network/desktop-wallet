@@ -11,6 +11,7 @@ import { Flow } from "./Flow";
 import type { ProfileSummary } from "./storage";
 import { ConsentDocumentButton } from "./ConsentDocument";
 import { APP_VERSION } from "./appVersion";
+import { visibleNetworkChoices } from "./networks";
 import { pickerLead } from "./networkText";
 import { lockCount, MIN_PASSWORD_CHARS } from "./keys";
 import { passwordProblem, pqErrorText } from "./pqKeys";
@@ -273,11 +274,15 @@ export function ProfileChooser({
 }
 
 export function Onboarding({
+  devMode = false,
+  onToggleDevMode,
   theme,
   banner,
   onFinish,
   onBack,
 }: {
+  devMode?: boolean;
+  onToggleDevMode?: () => void;
   theme: "light" | "dark";
   banner?: ReactNode;
   onFinish: (profileName: string, network: NetworkSetting, avatarId: string, backgroundId: string, backgroundMotion: boolean, password: string) => Promise<void>;
@@ -370,9 +375,15 @@ export function Onboarding({
           <div className="profile-flow-actions"><button className="button button-ghost" onClick={() => changeStep(0)}><ArrowLeft size={16} /> Back</button><button className="button button-primary" onClick={() => changeStep(2)}>Continue <ArrowRight size={16} /></button></div>
         </>}
         {step === 2 && <>
-          <h2>Select network.</h2>
-          <p className="profile-flow-lead">{pickerLead()}</p>
-          <NetworkPicker initial={network} confirmLabel="Continue" onConfirm={picked => { setNetwork({ ...picked }); setUnread(false); changeStep(3); }} onOffline={picked => { setNetwork({ ...picked }); setUnread(true); changeStep(3); }} />
+          <div className="profile-network-heading">
+            <h2>Select network.</h2>
+            {onToggleDevMode && <button type="button" className="profile-network-mode" role="switch" aria-checked={devMode}
+              onClick={() => { setNetwork(null); setUnread(false); onToggleDevMode(); }}>
+              Dev mode<span className={devMode ? "toggle on" : "toggle"} aria-hidden="true"><span /></span>
+            </button>}
+          </div>
+          <p className="profile-flow-lead">{pickerLead(visibleNetworkChoices(devMode))}</p>
+          <NetworkPicker key={String(devMode)} devMode={devMode} initial={network} confirmLabel="Continue" onConfirm={picked => { setNetwork({ ...picked }); setUnread(false); changeStep(3); }} onOffline={picked => { setNetwork({ ...picked }); setUnread(true); changeStep(3); }} />
           <div className="profile-flow-actions"><button className="button button-ghost" onClick={() => changeStep(1)}><ArrowLeft size={16} /> Back</button></div>
         </>}
         {step === 3 && <form onSubmit={finish}>

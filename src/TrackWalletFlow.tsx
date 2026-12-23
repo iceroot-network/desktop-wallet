@@ -10,6 +10,7 @@ import { ArrowRight, ArrowRightLeft, Bell, Eye, Wallet } from "lucide-react";
 import type { Network } from "./chainTypes";
 import { Flow } from "./Flow";
 import { watchAddress } from "./keys";
+import { useSavedAddress } from "./recipientNames";
 import { errorText } from "./network";
 import { AlertSettings } from "./NotificationsPage";
 import type { WalletReference } from "./storage";
@@ -20,6 +21,7 @@ export function TrackWalletFlow({ net, wallets, onSave, onExit }: { net: Network
   const [name, setName] = useState("");
   const [address, setAddress] = useState("");
   const [checked, setChecked] = useState("");
+  const destination = useSavedAddress(net, step === 1 ? address : "");
   const [error, setError] = useState("");
   // The flow's ids, so the settings are named by the last step's heading instead of a second one.
   const flowId = useId();
@@ -28,8 +30,8 @@ export function TrackWalletFlow({ net, wallets, onSave, onExit }: { net: Network
     event.preventDefault(); setError("");
     try {
       if (!net) throw new Error("Connect to the network first.");
-      if (!name.trim()) return;
-      const canonical = watchAddress(net, address);
+      if (!name.trim() || destination.blocked) return;
+      const canonical = watchAddress(net, destination.address);
       if (wallets.some(wallet => wallet.address === canonical)) throw new Error("This address is already a wallet of this profile.");
       setChecked(canonical); setStep(2);
     } catch (reason) { setError(errorText(reason, "Your changes could not be saved")); }
@@ -54,10 +56,13 @@ export function TrackWalletFlow({ net, wallets, onSave, onExit }: { net: Network
       <div className="flow-actions"><button type="button" className="button button-primary" onClick={() => setStep(1)}>Continue <ArrowRight size={16} /></button></div>
     </div> : step === 1 ? <form className="flow-form" onSubmit={check}>
       <label className="field"><span>Wallet name</span><input required maxLength={80} value={name} onChange={event => setName(event.target.value)} placeholder="e.g. Savings" /></label>
-      <label className="field"><span>Address</span><input className="mono-input" required maxLength={200} value={address} onChange={event => setAddress(event.target.value)} placeholder="Paste an address" autoComplete="off" spellCheck={false} /><small>IceRoot checks the address against the connected network before you continue.</small></label>
+      <label className="field"><span>Address</span><input className="mono-input" required maxLength={200} value={address}
+        onChange={event => { setAddress(event.target.value); setError(""); }} placeholder="Enter an address or registered name"
+        aria-describedby={destination.hintId} autoComplete="off" autoCapitalize="none" spellCheck={false} /><small>IceRoot checks the address against the connected network before you continue.</small></label>
+      {destination.hint}
       {error && <p className="flow-error" role="alert">{error}</p>}
-      <div className="flow-actions"><button type="button" className="button button-ghost" onClick={() => setStep(0)}>Back</button><button type="submit" className="button button-primary" disabled={!name.trim()}>Continue <ArrowRight size={16} /></button></div>
-    </form> : net ? <AlertSettings net={net} labelledBy={`${flowId}-alerts`} onSave={rule => onSave({ id: crypto.randomUUID(), name: name.trim(), kind: "watch", address: checked, createdAt: new Date().toISOString(), alerts: rule })} onCancel={onExit} />
+      <div className="flow-actions"><button type="button" className="button button-ghost" onClick={() => setStep(0)}>Back</button><button type="submit" className="button button-primary" disabled={!name.trim() || destination.blocked}>Continue <ArrowRight size={16} /></button></div>
+    </form> : net ? <AlertSettings net={net} labelledBy={`${flowId}-alerts`} onSave={rule => onSave({ id: crypto.randomUUID(), name: name.trim(), kind: "watch", address: watchAddress(net, checked), createdAt: new Date().toISOString(), alerts: rule })} onCancel={onExit} />
       : <div className="flow-form"><p className="flow-note">Connect to the network first.</p></div>}
   </Flow></div>;
 }

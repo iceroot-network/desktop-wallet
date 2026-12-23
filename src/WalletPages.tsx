@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Activity, ArrowDown, ArrowDownLeft, ArrowRight, ArrowRightLeft, ArrowUp, ArrowUpDown, ArrowUpRight, AtSign,
   BadgeCheck, Check, ChevronLeft, ChevronRight, ChevronsUpDown, CircleMinus, Coins, Copy, Flame, Globe2, HandCoins, KeyRound, Layers,
   ListFilter, LockKeyhole, LockKeyholeOpen, Search, Server, ShieldCheck, Vote, WalletMinimal } from "lucide-react";
@@ -9,11 +9,13 @@ import { WalletIcon } from "./WalletIcon";
 import { IceLandscape } from "./Illustrations";
 import { errorText } from "./network";
 import { accountDetails, heartwoodOf, recordAsset, recordCredit, recordFinality } from "./heartwoodNetwork";
+import { lookAlikeWarning, NATIVE_ASSET_ID, valueText } from "./shared/wallet-ops/assetText";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { QrCode } from "./QrCode";
 import { TEST_ROOT_URL, isTestNetwork } from "./testRoot";
 import { canOpenPages, openPublicPage } from "./openPage";
+import { useOperationRead } from "./useOperationRead";
 import { activityRowsOf, incomingLockRows } from "./activityRows";
 import { typeLabel, type ActivityLine, type ActivityRow } from "./activityDetail";
 import { activityAddress, useActivityNames } from "./activityNames";
@@ -69,6 +71,7 @@ export function WalletPanel<F>({ heading, walletId, body, ...props }: WalletPage
  */
 export function CurrentVote({ view, validators }: { view: WalletView | undefined; validators: readonly ValidatorInfo[] }) {
   if (!view) return <p>Select a wallet that can be read on this network.</p>;
+  if (accountDetails(view.info)?.voteUnavailable) return <p>Vote status unavailable</p>;
   return <VoteEntries entries={view.info.vote} validators={validators} />;
 }
 
@@ -295,6 +298,7 @@ function activityType(record: TxRecord, row?: ActivityRow) {
   switch (record.details.kind) {
     case "transfer": return "TRANSFER";
     case "burn": return "BURN";
+    case "genesis": return "GENESIS_ISSUE";
     case "vote": return "VOTE";
     case "register-validator": return "VALIDATOR_REGISTER";
     case "resign-validator": return "VALIDATOR_RESIGN";
@@ -340,11 +344,12 @@ function activityItem(record: TxRecord, own: string | undefined, row: ActivityRo
   const credit = recordCredit(record);
   const type = activityType(record, row);
   const registration = type === "VALIDATOR_REGISTER";
-  const kind = safeText(typeLabel(type));
+  const resignation = details.kind === "resign-validator" ? details.resignation : undefined;
+  const kind = safeText(typeLabel(type, resignation));
   let units: bigint | undefined;
   let party: { prefix: string; text: string; address: string } | undefined;
   if (credit) units = credit.reward > 0n ? credit.reward : credit.donation;
-  if (details.kind === "burn") units = BigInt(details.amount);
+  if (details.kind === "burn" || details.kind === "genesis") units = BigInt(details.amount);
   // The recorded fee includes the registration surcharge.
   if (registration) units = record.fee;
   if (details.kind === "transfer" && details.recipients.length) {
@@ -363,7 +368,8 @@ function activityItem(record: TxRecord, own: string | undefined, row: ActivityRo
   const final = !block || credit ? "" : finality === null ? notFinalText(net) : finality ? "Final." : "Not final yet.";
   const status = block ? `confirmed in block ${block.height}${final ? ` · ${final}` : ""}` : "pending";
   const state = !block ? "Pending" : credit ? "Confirmed" : finality ? "Final" : "Not final";
-  return { record, kind, direction, credit, registration, party, units, time, state, status, ...activitySymbol(type, direction) };
+  const symbol = resignation === "revoke" ? { Icon: BadgeCheck, tone: "validator" } : activitySymbol(type, direction);
+  return { record, kind, direction, credit, registration, party, units, time, state, status, ...symbol };
 }
 
 const dayMonth = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
@@ -418,10 +424,20 @@ function compareRows(a: ActivityItem, b: ActivityItem, column: ActivitySort) {
   }
 }
 
-/** An amount a transfer moved: in the transferred asset and its precision, or in the network coin for a plain transfer. */
+/**
+ * An amount a transfer moved: in the transferred asset and its precision, or in the network coin for a plain transfer. An
+ * asset other than the coin carries its short id and the words "named by its creator", so it never reads like the coin.
+ */
 function transferredAmount(net: Network, record: TxRecord, units: bigint): string {
   const asset = recordAsset(record);
-  return asset ? `${exactAmount(units, asset.decimals)} ${safeText(asset.symbol)}` : formatAmount(net, units);
+  if (!asset || asset.id === NATIVE_ASSET_ID) return formatAmount(net, units);
+  return valueText({ id: asset.id, symbol: safeText(asset.symbol) }, nativeTicker(net), exactAmount(units, asset.decimals));
+}
+
+/** The sentence for a transferred asset whose symbol equals or resembles the coin's ticker; null for the coin and for any other asset. */
+function transferredLookAlike(net: Network, record: TxRecord): string | null {
+  const asset = recordAsset(record);
+  return asset ? lookAlikeWarning([{ id: asset.id, symbol: safeText(asset.symbol) }], nativeTicker(net)) : null;
 }
 
 const DIRECTION: Record<string, string> = { sent: "Sent", received: "Received", "to-self": "To yourself", other: "Other" };
@@ -454,13 +470,14 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
   // Every kind of transaction in words (activityRows.ts); the list reads without it.
   const [words, setWords] = useState<ReadonlyMap<string, ActivityRow>>(() => new Map());
   // The locks others opened for this address that are not claimed yet: the indexer lists no history of them (activityRows.ts).
-  const [incoming, setIncoming] = useState<readonly ActivityRow[]>([]);
-  useEffect(() => {
-    let cancelled = false;
-    if (address && !props.compact && page === 1) void incomingLockRows(props.net, address).then(rows => { if (!cancelled) setIncoming(rows); }, () => { if (!cancelled) setIncoming([]); });
-    else setIncoming([]);
-    return () => { cancelled = true; };
-  }, [props.net, address, props.data.height, page, retry, props.compact]);
+  const lockWarning = "Some incoming locks could not be checked. Please try again.";
+  const readIncoming = useCallback(async (stopped: () => boolean) => {
+    const net = props.net;
+    const rows = address && !props.compact && page === 1 ? await incomingLockRows(net, address, 10, stopped) : [];
+    return { net, rows };
+  }, [props.net, address, props.compact, page, retry]);
+  const locks = useOperationRead(readIncoming, lockWarning, props.data.height, { discardOnError: true });
+  const incoming = !locks.error && locks.value?.net === props.net ? locks.value.rows : [];
   useEffect(() => {
     let cancelled = false;
     if (address) void activityRowsOf(props.net, address, page).then(rows => { if (!cancelled) setWords(rows); }, () => { if (!cancelled) setWords(new Map()); });
@@ -620,6 +637,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
                 {!props.hideBalances && words.get(record.id) && record.details.kind !== "transfer" && words.get(record.id)!.lines.map((line, index) => <div key={`word-${index}`}><dt>{safeText(line.label)}</dt><dd>{detail(record.id, line)}</dd></div>)}
                 {record.details.kind === "transfer" && record.details.recipients.map((recipient, index) => <div key={index}><dt>{account(record.id, recipient.address)}</dt><dd>{props.hideBalances ? hidden : transferredAmount(props.net, record, BigInt(recipient.amount))}</dd></div>)}
                 {record.details.kind === "transfer" && recordAsset(record) && <div><dt>Asset</dt><dd><code>{safeText(recordAsset(record)!.id)}</code></dd></div>}
+                {record.details.kind === "transfer" && transferredLookAlike(props.net, record) !== null && <div><dt>Check the asset</dt><dd>{transferredLookAlike(props.net, record)}</dd></div>}
                 {record.details.kind === "vote" && <div><dt>Vote</dt><dd>{record.details.entries.length ? `${record.details.entries.length} validators` : "Withdrawn"}</dd></div>}
               </dl>
               {props.onManageAsset && words.get(record.id)?.assetId && <div className="flow-actions">
@@ -629,6 +647,9 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
           </div>)}
       </div>}
       {skipped > 0 && <p className="wt-message" role="status">{entriesNotShown(skipped)}</p>}
+      {!props.hideBalances && !props.compact && page === 1 && locks.error && <p className="wt-message" role="alert">
+        {lockWarning} <button type="button" className="text-link" onClick={locks.retry}>Retry</button>
+      </p>}
       {!props.hideBalances && !props.compact && page === 1 && incoming.length > 0 && <div className="wt-locks">
         <h3>Locks sent to you, not claimed yet</h3>
         {incoming.map(row => <details className="tx-detail" key={`lock-${row.id}`} onToggle={event => toggle(row.id, event.currentTarget.open)}>

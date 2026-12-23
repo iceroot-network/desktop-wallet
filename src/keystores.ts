@@ -9,6 +9,7 @@
 // its export hold none. The browser preview has no app data directory: it keeps keystores in this
 // module's memory until the page reloads, and the create step says so.
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { lockSettled, revealed, secret, toPqError } from "./pqKeys";
 
 /** The longest keystore text accepted: `MAX_KEYSTORE_CHARS` in lib.rs. */
 export const MAX_KEYSTORE_CHARS = 1024;
@@ -73,6 +74,21 @@ export type OrphanKeystore = { profileId: string; walletId: string };
 /** The keystore files no saved wallet names. None in the browser preview, which keeps no files. */
 export async function listOrphanKeystores(): Promise<OrphanKeystore[]> {
   return isTauri() ? command<OrphanKeystore[]>("list_orphan_keystores") : [];
+}
+
+/** The host checks again that no saved wallet uses this keystore before opening it. */
+export async function revealOrphanPhrase(profileId: string, walletId: string, password: string): Promise<readonly string[]> {
+  if (!isTauri()) throw new Error("Only the desktop app keeps keystore files.");
+  await lockSettled();
+  const encoded = secret(password);
+  try {
+    const bytes = await invoke<number[]>("reveal_orphan_keystore_phrase", { profileId, walletId, password: encoded });
+    return revealed(bytes).split(" ");
+  } catch (reason) {
+    throw toPqError(reason);
+  } finally {
+    encoded.fill(0);
+  }
 }
 
 /**

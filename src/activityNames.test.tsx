@@ -65,7 +65,7 @@ test.each(["full", "embedded", "compact"])("%s history labels each party, keeps 
   expect(sent.querySelector("dd .wt-registered-name")?.textContent).toBe("myname");
   expect([...sent.querySelectorAll("dt > code")].map(node => node.textContent)).toEqual([first, second]);
   expect([...sent.querySelectorAll("dt > .wt-registered-name")].map(node => node.textContent)).toEqual(["genesisbr", "cedar"]);
-  expect(sent.querySelector("summary .tx-amount")?.textContent).toBe("10 PAX");
+  expect(sent.querySelector("summary .tx-amount")?.textContent).toBe("10 PAX (asset cdcd…cdcd, named by its creator)");
   fireEvent.click(within(sent).getByRole("button", { name: "Copy address " + second }));
   expect(await within(sent).findByText("Address copied")).toBeTruthy();
   fireEvent.click(received.querySelector("summary")!);
@@ -115,6 +115,49 @@ test("account fields in a lock and asset distribution get labels, while metadata
   expect(requests).toEqual([sender, first].map(address => "POST /account/details " + address));
 });
 
+test("Activity shows the first incoming locks while a single refresh catches up with later blocks", async () => {
+  const { props, incoming } = await activity();
+  const lock = describeTransaction({
+    block_identifier: { index: 20 },
+    transaction: { transaction_identifier: { hash: "e".repeat(64) }, metadata: {
+      type_name: "TIME_LOCK_TRANSFER", sender, body: { entries: [{ recipient: me, amount: "15", unlock_slot: 90 }] },
+    } },
+  }, me)!;
+  let finish!: () => void, refresh!: () => void;
+  incoming.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve([lock]); }))
+    .mockReturnValueOnce(new Promise(resolve => { refresh = () => resolve([]); }));
+  const page = (height: bigint) => <WalletActivity {...props} data={{ ...props.data, height }} />;
+  const view = render(page(1n));
+  for (const height of [2n, 3n, 4n]) await act(async () => { view.rerender(page(height)); });
+  expect(incoming).toHaveBeenCalledOnce();
+  await act(async () => finish());
+  expect(incoming).toHaveBeenCalledTimes(2);
+  expect(view.container.querySelector(".wt-locks summary")?.textContent).toContain(lock.headline);
+  await act(async () => refresh());
+  expect(view.container.querySelector(".wt-locks")).toBeNull();
+  expect(incoming).toHaveBeenCalledTimes(2);
+});
+
+test("an expanded transfer keeps all 256 recipient names across blocks and refreshes each once after five minutes", async () => {
+  const { props: { net, data } } = await activity();
+  const addresses = Array.from({ length: 256 }, (_, i) => addressFor("recipient" + i));
+  const start = Date.now();
+  const now = vi.spyOn(Date, "now").mockReturnValue(start);
+  const read = vi.spyOn(heartwoodOf(net)!.reader, "registeredName").mockResolvedValue("pine");
+  const view = renderHook(height => useActivityNames(net, { ...data, height }, addresses), { initialProps: 1n });
+  await waitFor(() => expect(view.result.current.get(addresses[255])).toBe("pine"));
+  for (const seconds of [8, 32, 60, 240]) {
+    now.mockReturnValue(start + seconds * 1000);
+    await act(async () => { view.rerender(BigInt(seconds)); });
+    expect(read).toHaveBeenCalledTimes(256);
+  }
+  read.mockResolvedValue("cedar");
+  now.mockReturnValue(start + 301_000);
+  view.rerender(301n);
+  await waitFor(() => expect(view.result.current.get(addresses[255])).toBe("cedar"));
+  expect(read.mock.calls.flat()).toEqual([...addresses, ...addresses]);
+});
+
 test("batched reads share positive and negative results, expire and skip malformed addresses", async () => {
   const { props: { net, data } } = await activity();
   const addresses = Array.from({ length: 10 }, (_, i) => addressFor("row" + i));
@@ -134,7 +177,7 @@ test("batched reads share positive and negative results, expire and skip malform
   name = "current";
   await act(async () => { view.rerender(3n); });
   expect(read).toHaveBeenCalledTimes(10);
-  const later = Date.now() + 31_000;
+  const later = Date.now() + 301_000;
   vi.spyOn(Date, "now").mockReturnValue(later);
   view.rerender(4n);
   await waitFor(() => expect(view.result.current.get(addresses[0])).toBe("current"));
@@ -166,12 +209,64 @@ test("a slow response cannot cross connections, failures fall back to addresses 
 
 test("the connection cache evicts the oldest lookup and keeps recent addresses across pages", async () => {
   const { props: { net, data } } = await activity();
-  const entries = Array.from({ length: 129 }, (_, i) => addressFor("entry" + i));
+  const entries = Array.from({ length: 513 }, (_, i) => addressFor("entry" + i));
   const read = vi.spyOn(heartwoodOf(net)!.reader, "registeredName").mockResolvedValue("cedar");
   const view = renderHook(addresses => useActivityNames(net, data, addresses), { initialProps: entries });
-  await waitFor(() => expect(view.result.current.get(entries[128])).toBe("cedar"));
-  expect(read).toHaveBeenCalledTimes(129);
-  view.rerender([entries[0], entries[128]]);
-  await waitFor(() => expect(read).toHaveBeenCalledTimes(130));
+  await waitFor(() => expect(view.result.current.get(entries[512])).toBe("cedar"));
+  expect(read).toHaveBeenCalledTimes(513);
+  view.rerender([entries[0], entries[512]]);
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(514));
   expect(read).toHaveBeenLastCalledWith(entries[0]);
+});
+
+test("Activity retries an incomplete lock search without reloading ordinary history", async () => {
+  const { props, incoming, history, words } = await activity();
+  incoming.mockRejectedValueOnce(new Error("untrusted upstream text"));
+  render(<WalletActivity {...props} />);
+  const warning = await screen.findByRole("alert");
+  expect(warning.textContent).toContain("Some incoming locks could not be checked. Please try again.");
+  expect(warning.textContent).not.toContain("untrusted upstream text");
+  expect((await screen.findAllByText(memo)).length).toBeGreaterThan(0);
+  fireEvent.click(within(warning).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(incoming).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(history).toHaveBeenCalledOnce();
+  expect(words).toHaveBeenCalledOnce();
+});
+
+test("Activity cancels the lock search on leaving the page", async () => {
+  const { props, incoming } = await activity();
+  let finish!: () => void;
+  incoming.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve([]); }));
+  const view = render(<WalletActivity {...props} />);
+  await screen.findAllByText(memo);
+  const stopped = incoming.mock.calls[0]![3]!;
+  expect(stopped()).toBe(false);
+  view.unmount();
+  expect(stopped()).toBe(true);
+  await act(async () => finish());
+});
+
+test("a lock retry keeps earlier unverified locks hidden until a new response arrives", async () => {
+  const { props, incoming } = await activity();
+  const lock = describeTransaction({
+    block_identifier: { index: 20 },
+    transaction: { transaction_identifier: { hash: "e".repeat(64) }, metadata: {
+      type_name: "TIME_LOCK_TRANSFER", sender, body: { entries: [{ recipient: me, amount: "15", unlock_slot: 90 }] },
+    } },
+  }, me)!;
+  let finish!: () => void;
+  incoming.mockResolvedValueOnce([lock]).mockRejectedValueOnce(new Error("incomplete"))
+    .mockReturnValueOnce(new Promise(resolve => { finish = () => resolve([]); }));
+  const page = (height: bigint) => <WalletActivity {...props} data={{ ...props.data, height }} />;
+  const view = render(page(1n));
+  await screen.findByText("Locks sent to you, not claimed yet");
+  view.rerender(page(2n));
+  const warning = await screen.findByRole("alert");
+  fireEvent.click(within(warning).getByRole("button", { name: "Retry" }));
+  expect(incoming).toHaveBeenCalledTimes(3);
+  expect(view.container.querySelector(".wt-locks")).toBeNull();
+  await act(async () => finish());
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(view.container.querySelector(".wt-locks")).toBeNull();
 });

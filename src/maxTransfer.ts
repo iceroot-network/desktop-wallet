@@ -12,6 +12,13 @@ export function checkedFee({ fee, feeFloor }: { fee: string; feeFloor: string })
   return BigInt(fee);
 }
 
+/** A transfer of another asset spends only the network fee in the native coin. */
+export async function checkAssetFee(operations: Pick<AccountOperations, "balance" | "ticker">, fee: bigint) {
+  if (await operations.balance() < fee) {
+    throw new Error(`You need at least the network fee in ${operations.ticker} to send this asset.`);
+  }
+}
+
 export type AssetMax = {
   quote: MaxQuote;
   height?: bigint;
@@ -39,9 +46,8 @@ export async function prepareAssetMax(form: Extract<OperationForm, { kind: "asse
     if (signal.aborted) return "";
     if (review?.kind !== "transaction") throw new Error(session.view.error || "The network fee could not be verified.");
     const fee = checkedFee(review.preview);
-    const root = await operations.balance();
+    await checkAssetFee(operations, fee);
     if (signal.aborted) return "";
-    if (root <= fee) throw new Error(`You need more ${operations.ticker} than the network fee to use Max.`);
     update({ fee: review.preview.fee, height: max.height, balance: max.balance }, amount);
     if (fill) return "";
     if (!quote || quote === "refresh" || quote.fee !== review.preview.fee || amount !== form.entries[0].amount) return MAX_CHANGED;

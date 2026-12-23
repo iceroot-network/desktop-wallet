@@ -17,6 +17,8 @@ export type BridgeOptions = {
   /** The default funded public address mock keys answer with, so balances and history are the node's own. */
   readonly address: string;
   readonly portal?: boolean;
+  /** The first submit of a signed transaction gets no answer (a timeout); the transaction is not recorded as sent. */
+  readonly unansweredSend?: boolean;
   /** Include a second signing wallet, a tracked wallet and a contact for offline transfer tests. */
   readonly transfer?: { other: string; tracked: string; contact: string };
   /** Seed a signing wallet and return this plugin error for votes that include the named validator. */
@@ -69,6 +71,7 @@ function source(options: BridgeOptions) {
   const drafts = new Map<number, MockTransaction>();
   const signed = new Map<number, MockTransaction>();
   let counter = 0;
+  let unanswered = false;
   const next = () => (counter += 1);
   const fail = (code: string, message = code) => Promise.reject({ code, message, details: {} });
   const kind = (value: unknown) => Array.isArray(value) ? (value.every(item => typeof item === "number") ? "bytes" : "array") : value === null ? "null" : typeof value;
@@ -575,6 +578,7 @@ function source(options: BridgeOptions) {
     "plugin:iceroot|id_signed_submit": args => {
       const held = signed.get(Number(args.signed));
       if (!held) return fail("KeyReleased");
+      if (options.unansweredSend && !unanswered) { unanswered = true; return fail("Timeout", "no answer"); }
       const refusal = options.voteRefusal;
       if (refusal && "entries" in held && held.entries.some(entry => entry.validator === refusal.validator)) {
         return Promise.reject(refusal.error);

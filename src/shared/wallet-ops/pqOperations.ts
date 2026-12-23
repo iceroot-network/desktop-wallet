@@ -28,6 +28,8 @@ export type OperationReview = {
   readonly rootDebit: bigint;
   /** Rows to show once the transaction is sent (the id a new asset got, the ids of the locks it opened). */
   readonly after?: readonly ReviewRow[];
+  /** Set when an asset on this review reads like the network's own coin: the sentence the holder confirms before signing. */
+  readonly lookAlike?: string;
 };
 
 const unsigned = /^(0|[1-9][0-9]{0,38})$/;

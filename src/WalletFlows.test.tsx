@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { heartwoodOf } from "./heartwoodNetwork";
+import { RecipientSession } from "./recipientNames";
 import { WalletActionFlow, type WalletAction, type WalletChange } from "./WalletFlows";
 import { lockAll } from "./keys";
 import { askedOnLock } from "./onLock";
@@ -10,6 +12,85 @@ afterEach(() => { cleanup(); lockAll(); });
 
 /** The wallet-opening props every render needs: a wallet with a key is made by CreateWallet.tsx, not here. */
 const noWallet = () => {};
+
+test.each(["add", "edit", "watch"])("%s saves the displayed holder address, never a name binding", async mode => {
+  const [first, holder] = recordedAddresses();
+  const { net, requests } = await recordedNetwork({ overrides: { "/name": { name: { name: "orchard", holder } } } });
+  const action: WalletAction = mode === "watch" ? { kind: "setup", initial: "watch" }
+    : { kind: "contact", contact: mode === "edit" ? { id: "saved", address: first, name: "Store", note: "Existing" } : undefined };
+  const onSave = vi.fn(async (_change: WalletChange) => {});
+  render(<WalletActionFlow action={action} net={net} onSave={onSave} onExit={noWallet} onWallet={noWallet} />);
+  fireEvent.change(screen.getByLabelText(mode === "watch" ? "Wallet name" : "Name"), { target: { value: "Store" } });
+  fireEvent.change(screen.getByLabelText(/^Address/), { target: { value: " Orchard " } });
+  const save = screen.getByRole("button", { name: mode === "watch" ? "Save address" : "Save contact" }) as HTMLButtonElement;
+  expect(save.disabled).toBe(true);
+  expect(await screen.findByText(holder)).toBeTruthy();
+  fireEvent.click(save);
+  await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+  const change = onSave.mock.calls[0][0];
+  expect(change).toMatchObject(mode === "watch" ? { kind: "addWallet", wallet: { name: "Store", address: holder, kind: "watch" } }
+    : { kind: "saveContact", contact: { name: "Store", address: holder, ...(mode === "edit" ? { id: "saved", note: "Existing" } : {}) } });
+  expect(JSON.stringify(change)).not.toMatch(/orchard/i);
+  expect(requests.filter(route => route === "POST /name")).toHaveLength(1);
+});
+
+test("a second lookup warns about an owner change across forms until lock or profile change", async () => {
+  const [first, second] = recordedAddresses();
+  const { net } = await recordedNetwork();
+  const resolve = vi.spyOn(heartwoodOf(net)!.reader, "resolveName").mockResolvedValue(first);
+  const contact = (key: number, profile = "primary") => <RecipientSession network={net} profile={profile}>
+    <WalletActionFlow key={key} action={{ kind: "contact" }} net={net} onSave={vi.fn()} onExit={noWallet} onWallet={noWallet} />
+  </RecipientSession>;
+  const enter = () => fireEvent.change(screen.getByLabelText(/^Address/), { target: { value: "Orchard" } });
+  const { rerender } = render(contact(1));
+  enter();
+  await screen.findByText(first);
+  resolve.mockResolvedValue(second);
+  rerender(contact(2));
+  enter();
+  const warning = await screen.findByRole("alert");
+  expect(warning.textContent).toContain("The registered owner of orchard has changed.");
+  expect(within(warning).getByText(first)).toBeTruthy();
+  expect(within(warning).getByText(second)).toBeTruthy();
+  act(() => lockAll());
+  resolve.mockResolvedValue(first);
+  rerender(contact(3));
+  enter();
+  await screen.findByText(first);
+  expect(screen.queryByRole("alert")).toBeNull();
+  resolve.mockResolvedValue(second);
+  rerender(contact(4, "another"));
+  enter();
+  await screen.findByText(second);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("contact lookup failures block saving and a late answer cannot replace the edited address", async () => {
+  const [first, second] = recordedAddresses();
+  const { net } = await recordedNetwork();
+  let finish!: (holder: string) => void;
+  const pending = new Promise<string>(resolve => { finish = resolve; });
+  const lookup = vi.spyOn(heartwoodOf(net)!.reader, "resolveName")
+    .mockRejectedValueOnce(new Error()).mockResolvedValueOnce(null).mockReturnValueOnce(pending);
+  const save = vi.fn();
+  render(<WalletActionFlow action={{ kind: "contact" }} net={net} onSave={save} onExit={noWallet} onWallet={noWallet} />);
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Shop" } });
+  const field = screen.getByLabelText(/^Address/);
+  const submit = screen.getByRole<HTMLButtonElement>("button", { name: "Save contact" });
+  fireEvent.change(field, { target: { value: "orchard" } });
+  expect((await screen.findByRole("alert")).textContent).toContain("Could not check orchard.");
+  expect(submit.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("No registered name found for orchard.");
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(lookup).toHaveBeenCalledTimes(3));
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(field, { target: { value: second } });
+  await act(async () => { finish(first); await pending; });
+  expect(screen.queryByText(first)).toBeNull();
+  fireEvent.click(submit);
+  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ contact: expect.objectContaining({ address: second }) })));
+});
 
 test("choosing an avatar on a new contact updates only the draft until Save contact", async () => {
   const { net } = await recordedNetwork();

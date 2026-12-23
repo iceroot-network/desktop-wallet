@@ -1,12 +1,13 @@
 import { expect, test } from "vitest";
+import { PqError } from "./shared/wallet-ops/errors";
 import {
   ROOT_REF, assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, htlcClaimRequest, htlcLockRequest, htlcRefundRequest,
-  CLAIM_MAX, keyRotateRequest, METADATA_UNCHANGED, metadataProblem, metadataUnchangedProblem, offerExpiryProblem, multisigRequest, parseOfferSummary, positiveUnits, secondKeyRequest, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest,
+  CLAIM_MAX, keyRotateRequest, METADATA_UNCHANGED, metadataProblem, metadataUnchangedProblem, offerExpiryProblem, multisigRequest, parseOfferSummary, positiveUnits, secondKeyRequest, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest, validatorUpdateRequest,
   type AssetRef,
 } from "./assetOps";
 import { ChainError, type HeartwoodReader } from "./shared/wallet-ops/heartwood";
-import { readAccountRecord, readRelease, slotAt, slotTime } from "./chainReads";
-import { describeTransaction, typeLabel } from "./activityDetail";
+import { readAccountRecord, readLock, readRelease, slotAt, slotTime } from "./chainReads";
+import { describeTransaction, typeLabel, unlockText } from "./activityDetail";
 import type { WalletPlatform } from "./shared/wallet-ops/platform";
 import type { DraftRequest } from "./shared/wallet-ops/transferSession";
 
@@ -60,6 +61,41 @@ test("an exit needs a destination, never takes ROOT, and shows the destination a
   expect(() => assetExitRequest(platform, ROOT_REF, "5", "x")).toThrow(/ROOT cannot leave/);
   const shown = await review(assetExitRequest(platform, GLD, "5", "0xdead on elsewhere"));
   expect(JSON.stringify(shown.rows)).toContain("0xdead on elsewhere");
+});
+
+const assetFields = { name: "Silver", symbol: "SLV", decimals: "2", supply: "1", metadataUri: "", metadataHash: "", distribution: [] };
+
+test.each([
+  ["bad-address", "1", "That address is not valid."],
+  [FIRST, "1.234", "Enter an amount with up to 2 decimal places."],
+  [FIRST, "0", "The amount must be more than zero."],
+  [FIRST, "9".repeat(40), "The amount is too large."],
+])("distribution errors preserve the visible row after a blank entry (%#)", (recipient, amount, message) => {
+  const { platform, asked } = plugin({});
+  const distribution = [{ recipient: " ", amount: "" }, { recipient, amount }];
+  expect(() => assetCreateRequest(platform, { ...assetFields, distribution }, "", okAddress))
+    .toThrow("Recipient 2: " + message);
+  expect(asked).toHaveLength(0);
+});
+
+test.each(["", " ", "gold", "GO-LD", "G\u00d6LD", "A B", " GOLD", "GOLD ", "ABCDEFGHIJKLM"])("asset creation rejects symbol %j before drafting", symbol => {
+  const { platform, asked } = plugin({});
+  expect(() => assetCreateRequest(platform, { ...assetFields, symbol }, "", okAddress)).toThrow(/1 to 12.*A-Z.*0-9/);
+  expect(asked).toHaveLength(0);
+});
+
+test.each(["", "   ", "A".repeat(33), "\u00e9".repeat(17), "\u00e9".repeat(16) + "A"])("asset creation rejects an invalid UTF-8 byte count for %j", name => {
+  const { platform, asked } = plugin({});
+  expect(() => assetCreateRequest(platform, { ...assetFields, name }, "", okAddress)).toThrow(/1 to 32 UTF-8 bytes/);
+  expect(asked).toHaveLength(0);
+});
+
+test.each([["A", "0"], ["A".repeat(32), "A0123456789Z"], ["\u00e9".repeat(16), "GOLD9"]])("asset creation preserves valid fields %s and %s", async (name, symbol) => {
+  const operation = { name, symbol, decimals: 2, supply: "100", metadata: null, distribution: [], creatorRemainder: "100" };
+  const { platform, asked } = plugin({ kind: "asset-create", operation }, { createdAsset: "cc".repeat(32) });
+  const shown = await review(assetCreateRequest(platform, { ...assetFields, name, symbol }, "", okAddress));
+  expect(JSON.parse(asked.find(call => call.name === "id_draft_asset_create")!.args["spec"] as string)).toMatchObject({ name, symbol });
+  expect(shown.title).toContain(symbol);
 });
 
 test("an asset is made from what was typed and refused when the preview differs", async () => {
@@ -194,6 +230,53 @@ test("the four authority steps are four different transactions", async () => {
   expect(() => authorityRequest(plugin({}).platform, "propose", GLD, "nonsense", "", okAddress)).toThrow();
 });
 
+function refusingLock(details: Record<string, unknown>) {
+  const commands: string[] = [];
+  const error = new PqError("BuildRefused", "The transfer could not be put together.", details);
+  const platform: WalletPlatform = {
+    lockSettled: async () => undefined,
+    command: async name => { commands.push(name); throw error; },
+  };
+  return { platform, commands, error };
+}
+
+test.each([
+  [GLD, "0.5", "50", "100", "1 GLD"],
+  [{ ...ROOT_REF, symbol: "tROOT" }, "0.5", "500000000000000000", "1000000000000000000", "1 tROOT"],
+  [{ ...GLD, decimals: 0 }, "1", "1", "2", "2 GLD"],
+] as const)("time lock refusal identifies the affected recipient and asset (%#)", async (asset, amount, units, minimum, expected) => {
+  const { platform, commands } = refusingLock({ problem: "time-lock-entry-below-minimum", amount: units, minimum });
+  const entries = ["3", amount, amount].map(value => ({ recipient: FIRST, amount: value, unlockSlot: 99 }));
+  await expect(review(timeLockTransferRequest(platform, asset, entries, "", undefined, okAddress)))
+    .rejects.toThrow("Recipient 2: Enter at least " + expected + ".");
+  expect(commands).toEqual(["id_check_time_lock_minimum"]);
+});
+
+test("hash lock refusal uses the fresh minimum from the plugin before drafting", async () => {
+  const { platform, commands } = refusingLock({ problem: "htlc-expiry-too-soon", expiry: 941, earliest: "948" });
+  const observed: bigint[] = [];
+  const request = htlcLockRequest(platform, GLD, FIRST, "1", LOCK, 941, "", okAddress, block => observed.push(block));
+  await expect(review(request)).rejects.toThrow("Enter block 948 or later.");
+  expect(observed).toEqual([948n]);
+  expect(commands).toEqual(["id_check_htlc_expiry"]);
+});
+
+test.each([
+  { problem: "htlc-expiry-too-soon", expiry: 940, earliest: "unknown" },
+  { problem: "htlc-expiry-too-soon", expiry: 940, earliest: "940" },
+  { problem: "htlc-expiry-too-soon", expiry: 940, earliest: "4294967296" },
+  { problem: "other" },
+])("hash lock refusal preserves unverified errors (%#)", async details => {
+  const { platform, error } = refusingLock(details);
+  await expect(review(htlcLockRequest(platform, GLD, FIRST, "1", LOCK, 940, "", okAddress))).rejects.toBe(error);
+});
+
+test("time lock refusal never guesses a recipient from inconsistent details", async () => {
+  const { platform, error } = refusingLock({ problem: "time-lock-entry-below-minimum", amount: "1", minimum: "100" });
+  const entries = [{ recipient: FIRST, amount: "0.5", unlockSlot: 99 }];
+  await expect(review(timeLockTransferRequest(platform, GLD, entries, "", undefined, okAddress))).rejects.toBe(error);
+});
+
 test("time locks count their slots from the epoch and refuse a past or empty entry", async () => {
   const release = { epochUnix: 1_000, blockTime: 8 };
   expect(slotAt(1_080, release)).toBe(10);
@@ -254,19 +337,113 @@ test("taking a swap shows what is given and got in the names of the assets", asy
   const shown = await review(swapTakerRequest(platform, offerFile, offer, { [GLD.id]: GLD }, ""));
   expect(asked.map(call => call.name)).toContain("id_check_offer_expiry");
   expect(asked.find(call => call.name === "id_draft_swap")!.args["offerFile"]).toBe(offerFile);
-  expect(JSON.stringify(shown.rows)).toContain("5 GLD");
-  expect(JSON.stringify(shown.rows)).toContain("1 ROOT");
+  expect(JSON.stringify(shown.rows)).toContain("5 GLD (asset eeee\u2026eeee, named by its creator)");
+  expect(shown.rows.find(row => row.label === "You pay")!.value).toBe("1 ROOT");
+  expect(shown.lookAlike).toBeUndefined();
+  expect(shown.rows.some(row => row.label === "Check the asset")).toBe(false);
 });
 
-test("key operations take other wallets' keys, show their key ids, and need two to five different members", async () => {
+test("a swap side that is an asset named like the coin reads differently from the coin and needs the holder's confirmation", async () => {
+  const FAKE_ROOT: AssetRef = { id: "cc".repeat(32), symbol: "ROOT", decimals: 18 };
+  const offerFile = JSON.stringify({ id: "dc".repeat(32), maker: FIRST, give: { asset: FAKE_ROOT.id, amount: "1000000000000000000000" }, want: { asset: GLD.id, amount: "500" }, expiryHeight: 99, makerNonce: "3" });
+  const offer = parseOfferSummary(offerFile);
+  const { platform } = plugin({ kind: "swap", operation: { offer: { id: offer.id, maker: FIRST, give: offer.give, want: offer.want, expiryHeight: 99, makerNonce: "3" } } });
+  const real = parseOfferSummary(JSON.stringify({ ...JSON.parse(offerFile), give: { asset: ROOT_REF.id, amount: "1000000000000000000000" } }));
+  const realPlugin = plugin({ kind: "swap", operation: { offer: { id: real.id, maker: FIRST, give: real.give, want: real.want, expiryHeight: 99, makerNonce: "3" } } });
+  const names = { [GLD.id]: GLD, [FAKE_ROOT.id]: FAKE_ROOT };
+  const fake = await review(swapTakerRequest(platform, offerFile, offer, names, ""));
+  const coin = await review(swapTakerRequest(realPlugin.platform, "file", real, names, ""));
+  const get = (shown: { rows: readonly { label: string; value: string }[] }) => shown.rows.find(row => row.label === "You get")!.value;
+  expect(get(coin)).toBe("1000 ROOT");
+  expect(get(fake)).toBe("1000 ROOT (asset cccc\u2026cccc, named by its creator)");
+  expect(get(fake)).not.toBe(get(coin));
+  expect(coin.lookAlike).toBeUndefined();
+  expect(fake.lookAlike).toContain("This is not the network's coin");
+  expect(fake.rows.find(row => row.label === "Check the asset")!.value).toBe(fake.lookAlike);
+  expect(fake.rows.find(row => row.label === "You get")!.note).toContain(FAKE_ROOT.id);
+  // On the test network the coin is tROOT; an asset named TROOT, R00T or ROOT is flagged there too.
+  for (const symbol of ["TROOT", "R00T", "ROOT", "TR00T1"]) {
+    const look = { ...FAKE_ROOT, symbol };
+    const shown = await review(swapTakerRequest(platform, offerFile, offer, { [GLD.id]: GLD, [look.id]: look }, "", "tROOT"));
+    expect(shown.lookAlike).toBeDefined();
+    expect(get(shown)).toContain(`${symbol} (asset cccc\u2026cccc, named by its creator)`);
+  }
+});
+
+const freshKey = {
+  name: "Wallet 2", address: FIRST, handle: 12,
+  readId: async () => "8e".repeat(32), isCurrent: () => true,
+};
+
+test("key changes check the requested slot and ID field even when another field contains the right ID", async () => {
+  const keyId = await freshKey.readId();
+  const rotation = (operation: unknown) => keyRotateRequest(plugin({ kind: "key-rotate", operation }).platform, "second", freshKey, "");
+  const update = (operation: unknown) => validatorUpdateRequest(plugin({ kind: "validator-update", operation }).platform, "node", freshKey, "");
+  for (const request of [
+    rotation({ target: "account", newKeyId: keyId }),
+    rotation({ target: "second", keyId }),
+    update({ slot: "consensus", keyId }),
+    update({ slot: "node", newKeyId: keyId }),
+    secondKeyRequest(plugin({ kind: "second-key-register", operation: { newKeyId: keyId } }).platform, freshKey, ""),
+  ]) {
+    await expect(review(request)).rejects.toThrow(/preview shows different transaction details/);
+  }
+});
+
+test("an unavailable or malformed expected key ID stops a key change before a draft", async () => {
+  for (const id of [null, "", "0".repeat(63), "AB".repeat(32), "zz".repeat(32)]) {
+    const { platform, asked } = plugin({ kind: "second-key-register", operation: { keyId: id } });
+    const request = secondKeyRequest(platform, { ...freshKey, readId: async () => id }, "");
+    await expect(review(request)).rejects.toThrow(/key could not be checked/);
+    expect(asked).toHaveLength(0);
+  }
+});
+
+test("a failed key lookup cannot reuse a previously checked ID", async () => {
+  let expected: string | null = await freshKey.readId();
+  const { platform } = plugin({ kind: "second-key-register", operation: { keyId: expected } });
+  const request = secondKeyRequest(platform, { ...freshKey, readId: async () => expected }, "");
+  const made = await request.build(link, 9);
+  expect(request.check(made.preview, made).rows).toContainEqual(expect.objectContaining({ value: expected }));
+  expected = null;
+  await expect(request.build(link, 9)).rejects.toThrow(/key could not be checked/);
+  expect(() => request.check(made.preview, made)).toThrow(/preview shows different transaction details/);
+});
+
+test("releasing the selected key while building invalidates the pending preview", async () => {
+  const keyId = await freshKey.readId();
+  const { platform } = plugin({ kind: "key-rotate", operation: { target: "account", newKeyId: keyId } });
+  let current = true;
+  const request = keyRotateRequest(platform, "account", { ...freshKey, isCurrent: () => current }, "");
+  const made = await request.build(link, 9);
+  current = false;
+  expect(() => request.check(made.preview, made)).toThrow(/preview shows different transaction details/);
+});
+
+test("multisig checks the IDs of two to five different members in order", async () => {
   const holder = { name: "Wallet 2", address: FIRST };
-  const second = plugin({ kind: "second-key-register", operation: { keyId: "8e".repeat(32), scheme: 2 } });
-  expect(secondKeyRequest(second.platform, 12, holder, "").memo).toBe("");
-  const rotate = plugin({ kind: "key-rotate", operation: { target: "second", keyId: "9d".repeat(32), scheme: 2 } });
-  expect(keyRotateRequest(rotate.platform, "second", 12, holder, "").memo).toBe("");
-  const members = [{ ...holder, publicKey: "7f".repeat(32) }, { name: "Wallet 3", address: OWN, publicKey: "8e".repeat(32) }];
-  const multi = plugin({ kind: "multisig-register", operation: { threshold: 2, memberCount: 2, members: ["7f".repeat(32), "8e".repeat(32)] } });
-  expect(JSON.stringify((await review(multisigRequest(multi.platform, 2, members, ""))).rows)).toContain("can never be moved");
+  const members = [
+    { ...holder, publicKey: "11".repeat(1952), keyId: "7f".repeat(32) },
+    { name: "Wallet 3", address: OWN, publicKey: "22".repeat(1952), keyId: "8e".repeat(32) },
+  ];
+  const operation = { threshold: 2, memberCount: 2, members: members.map(member => member.keyId) };
+  const multi = plugin({ kind: "multisig-register", operation });
+  const request = multisigRequest(multi.platform, 2, members, "");
+  const account = { address: OWN, nonce: "4", mempool_nonce: "4", block_identifier: { index: 20 },
+    authentication: { state: "key", key_id: "bc".repeat(32) } };
+  await request.precheck!(reader({ "/account/details": account }), OWN);
+  expect(JSON.stringify((await review(request)).rows)).toContain("can never be moved");
+  expect(multi.asked[0].args["members"]).toBe(JSON.stringify(members.map(m => m.publicKey)));
+  for (const shown of [
+    [members[1].keyId, members[0].keyId],
+    [members[0].keyId, "cd".repeat(32)],
+    [members[0].keyId, members[0].keyId],
+  ]) {
+    operation.members = shown;
+    await expect(review(request)).rejects.toThrow(/preview shows different transaction details/);
+  }
+  expect(() => multisigRequest(multi.platform, 2, [members[0], { ...members[1], keyId: members[0].keyId }], "")).toThrow();
+  expect(() => multisigRequest(multi.platform, 2, [members[0], { ...members[1], keyId: "" }], "")).toThrow();
   expect(() => multisigRequest(multi.platform, 2, [members[0]!, { ...members[1]!, publicKey: members[0]!.publicKey }], "")).toThrow(/different key/);
   expect(() => multisigRequest(multi.platform, 3, members, "")).toThrow();
   expect(() => multisigRequest(multi.platform, 1, members.slice(0, 1), "")).toThrow();
@@ -287,6 +464,19 @@ test("the release facts come from the network configuration and default to off",
   const off = await readRelease(reader({ "/network/configuration": { epoch_unix: 1 } }));
   expect(off).toMatchObject({ assets: false, timeLocks: false, htlc: false, swaps: false, minEntryWholeUnits: null, minLockBlocks: null, blockTime: 8 });
   await expect(readRelease(reader({ "/network/configuration": { seedbed: {} } }))).rejects.toThrow();
+});
+
+test("the name fees are the network's minimum fee times the bytes it adds for the name, and unknown when it states none", async () => {
+  const configuration = (milestone: Record<string, unknown>) => reader({ "/network/configuration": { seedbed: {}, epoch_unix: 1, milestone } });
+  const listed = await readRelease(configuration({ "dynamicFees.minFee": "31250000000000", "dynamicFees.addonBytes": { nameRegister: 4_000_000, nameClaim: 2_000_000 } }));
+  expect(listed.nameRegisterSurcharge).toBe(125_000_000_000_000_000_000n);
+  expect(listed.nameClaimSurcharge).toBe(62_500_000_000_000_000_000n);
+  // A schedule that lists no such name adds nothing; no schedule at all is not a fee of zero.
+  const unlisted = await readRelease(configuration({ "dynamicFees.minFee": "31250000000000", "dynamicFees.addonBytes": { nameClaim: 4_000_000 } }));
+  expect(unlisted).toMatchObject({ nameRegisterSurcharge: 0n, nameClaimSurcharge: 125_000_000_000_000_000_000n });
+  for (const milestone of [{}, { "dynamicFees.addonBytes": { nameRegister: 4_000_000 } }, { "dynamicFees.minFee": "31250000000000" }, { "dynamicFees.minFee": "31250000000000", "dynamicFees.addonBytes": [] }]) {
+    expect(await readRelease(configuration(milestone))).toMatchObject({ nameRegisterSurcharge: null, nameClaimSurcharge: null });
+  }
 });
 
 test("the account record names how the account signs and refuses another address", async () => {
@@ -370,8 +560,7 @@ test("an offer fails closed without a height, enforces the exclusive tip+1 bound
   expect(offerExpiryProblem("122", undefined)).toMatch(/current block height is unavailable/i);
 });
 
-test("the opening time of a lock follows the chosen display calendar and always says UTC", async () => {
-  const { unlockText } = await import("./activityDetail");
+test("the opening time of a lock follows the chosen display calendar and always says UTC", () => {
   const release = { epochUnix: 0, blockTime: 10 };
   // 2026-12-11 15:00 UTC; in IFC that day is Dec-09 (day 345 of the year; December starts on day 337).
   const slot = Date.UTC(2026, 11, 11, 15, 0) / 1000 / 10;
@@ -391,4 +580,38 @@ test("a document change that names the document the asset already has is told ap
   expect(metadataUnchangedProblem(current, "", "")).toBeNull();
   expect(metadataUnchangedProblem(current, "https://example.org/a.json", "")).toBeNull();
   expect(metadataUnchangedProblem(null, "https://example.org/a.json", "ab".repeat(32))).toBeNull();
+});
+
+test("only display a lock date within the network clock and calendar ranges", () => {
+  const release = { epochUnix: 1_700_000_000, blockTime: 8 };
+  const last = Math.floor(0xffffffff / release.blockTime);
+  expect(unlockText(last, release)).toContain(" UTC");
+  expect(unlockText(last + 1, release)).toBe(`slot ${last + 1}`);
+  expect(unlockText(5, { ...release, epochUnix: Number.MAX_SAFE_INTEGER })).toBe("slot 5");
+  expect(unlockText(-1, release)).toBe("?");
+});
+
+test("a lock detail accepts the last unsigned slot but rejects an oversized one", async () => {
+  const detail = (slot: number) => readLock(reader({
+    "/lock": { lock: { lock_id: LOCK, kind: "time-lock", state: "open", unlock_slot: slot } },
+  }), LOCK);
+  expect((await detail(0xffffffff)).unlockSlot).toBe(0xffffffff);
+  await expect(detail(0x100000000)).rejects.toBeInstanceOf(ChainError);
+});
+
+test("asset creation keeps supply and distribution in base units when the precision cannot be trusted", () => {
+  const amounts = (decimals: unknown, operations: unknown[] = []) => {
+    const row = describeTransaction(item("ASSET_CREATE", {
+      symbol: "GLD", decimals, supply: "1", distribution: [{ recipient: FIRST, amount: "1" }],
+    }, operations), OWN)!;
+    return row.lines.filter(line => line.label === "Supply" || line.label === "Given to").map(line => line.value);
+  };
+  for (const invalid of [19, -1, 1.5, "2", null, undefined]) {
+    expect(amounts(invalid)).toEqual(["1 base units", `${FIRST} · 1 base units`]);
+  }
+  expect(amounts(0)).toEqual(["1 GLD", `${FIRST} · 1 GLD`]);
+  expect(amounts(18)).toEqual(["0.000000000000000001 GLD", `${FIRST} · 0.000000000000000001 GLD`]);
+  const issued = [{ amount: { currency: { symbol: "GLD", decimals: 2, metadata: { asset_id: GLD.id } } } }];
+  expect(amounts(undefined, issued)[0]).toBe("0.01 GLD");
+  expect(amounts(19, issued)[0]).toBe("1 base units");
 });

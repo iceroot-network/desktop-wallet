@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { forgetUnresolved, holdUnresolved, unresolvedSend } from "./shared/wallet-ops/transferSession";
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Network, WatchEvent } from "./chainTypes";
@@ -19,7 +20,8 @@ import { anyOpen, lockAll, subscribeLocks } from "./keys";
 import { useOnLock } from "./onLock";
 import { holdKey, isHeld } from "./test/openKey";
 import type { NetworkSetting } from "./network";
-import { PqError } from "./pqKeys";
+import { accountDetails } from "./heartwoodNetwork";
+import { PqError, toPqError } from "./pqKeys";
 import { parseUserProfile, type UserProfile, type WalletReference } from "./storage";
 import { formatAmount, loadWalletData } from "./walletData";
 import { blockEvent, recordedAddresses, recordedNetwork, switchableNetwork } from "./test/replay";
@@ -114,7 +116,7 @@ beforeEach(async () => {
   for (const store of Object.values(stores)) store.mockResolvedValue(undefined);
   stores.load.mockResolvedValue(null);
 });
-afterEach(() => { operationsOf.fake = null; cleanup(); testVault.reset(); vi.unstubAllEnvs(); vi.clearAllMocks(); vi.unstubAllGlobals(); persist.on = false; lockAll(); });
+afterEach(() => { operationsOf.fake = null; cleanup(); forgetUnresolved(); testVault.reset(); vi.unstubAllEnvs(); vi.clearAllMocks(); vi.unstubAllGlobals(); persist.on = false; lockAll(); });
 
 test("shows only the load error when the local wallet data is refused", async () => {
   testVault.mocks.loadIndex.mockRejectedValue(new Error("Invalid wallet reference. Existing data was not changed."));
@@ -826,6 +828,8 @@ test("Profile shows the selected wallet's validator, and nothing while a failed 
   heldIsValidator(live, validator.name);
   report(blockEvent());
   const detail = await openWalletActions("Main");
+  expect(await detail.findByText("Validators vote from a separate wallet.")).toBeTruthy();
+  expect(detail.queryByRole("button", { name: "Start voting" })).toBeNull();
   expect(await detail.findByRole("button", { name: "Validator dashboard" })).toBeTruthy();
   fireEvent.click(detail.getByRole("button", { name: "Validator profile" }));
   await screen.findByRole("heading", { name: "Validator profile", level: 1 });
@@ -853,7 +857,7 @@ test("registering a validator from the app shows the node's commands with the ch
   const [held] = recordedAddresses();
   const platform = validatorPlatform({ network: "testnet" });
   const session = (onSent: () => void) => new ValidatorSession({
-    platform: platform.platform, profileId: "profile", wallet: { address: held }, keyHandle: () => 2, pin: validatorPin,
+    platform: platform.platform, profileId: "profile", wallet: { address: held }, keyHandle: async () => 2, pin: validatorPin,
     balance: async () => 1_000n * 10n ** 18n, reader: null, onSent,
   });
   const operations = {
@@ -949,14 +953,15 @@ test.each([
   const entries = [{ validator: "alder", basisPoints: 5000 }, { validator: "balsam", basisPoints: 5000 }];
   const get = net.accounts.get.bind(net.accounts);
   // The initially selected tracked wallet has the opposite state.
-  vi.spyOn(net.accounts, "get").mockImplementation(async address => ({
-    ...await get(address), vote: (address === held) === voted ? entries : [],
-  }));
+  vi.spyOn(net.accounts, "get").mockImplementation(async address => {
+    const info = await get(address);
+    return { ...info, vote: (address === held) === voted ? entries : [], heartwood: { ...accountDetails(info), voteUnavailable: false } };
+  });
   const { props, command } = testOperationScreen({});
   props.operations.votingOptions.mockResolvedValue({
     rules: { minEntries: 2, maxEntries: 3, maxBasisPointsPerValidator: 5000 },
     validators: entries.map(({ validator }) => ({ name: validator, address: `address of ${validator}` })),
-    identity: { vote: voted ? entries : [], validator: false, nonce: 1n, name: null },
+    identity: { vote: voted ? entries : [], canVote: true },
   });
   operationsOf.fake = () => props.operations;
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
@@ -1170,7 +1175,12 @@ function groupItems(name: string): (string | null)[] {
 function heldIsValidator(on: Network, name: string) {
   const [held] = recordedAddresses();
   const get = on.accounts.get.bind(on.accounts);
-  vi.spyOn(on.accounts, "get").mockImplementation(async address => { const info = await get(address); return address === held ? { ...info, validatorName: name } : info; });
+  vi.spyOn(on.accounts, "get").mockImplementation(async address => {
+    const info = await get(address);
+    if (address !== held) return info;
+    const heartwood = { ...accountDetails(info), validatorName: name, everValidator: true, canVote: false };
+    return { ...info, validatorName: name, heartwood };
+  });
   const list = on.validators.list.bind(on.validators);
   vi.spyOn(on.validators, "list").mockImplementation(async options => { const page = await list(options); return { ...page, items: page.items.map(each => each.name === name ? { ...each, address: held } : each) }; });
 }
@@ -1899,7 +1909,44 @@ test("a wallet removal whose keystore is removed while the identity is pinned ke
   expect(later.filter(profile => profile.network.nethash !== net.chain.nethash)).toEqual([]);
 });
 
+const warningChain = { chainId: "1", genesisHash: "ab".repeat(32) };
+
+test.each(["remove", "reset"])("a rejected %s password preserves the pending send warning", async action => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  const [address] = recordedAddresses();
+  render(<App />);
+  if (action === "reset") {
+    await unlockFromChooser("Test profile");
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Clear all data/ }));
+  } else {
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Test profile" }));
+  }
+  holdUnresolved(address, "pending", warningChain);
+  fireEvent.change(await screen.findByLabelText(/^Profile password/), { target: { value: TEST_PASSWORD + "x" } });
+  fireEvent.click(screen.getByRole("button", { name: action === "reset" ? "Clear local data" : "Remove profile" }));
+  await screen.findByText(/That password did not unlock this profile/);
+  expect(testVault.currentProfile("profile")).toBeTruthy();
+  expect(unresolvedSend(address, warningChain)).toBe("pending");
+});
+
+test("removing one profile preserves a pending send at an address shared with another profile", async () => {
+  const first = testVault.currentProfile("profile")!;
+  testVault.seed({ theme: "dark", userProfiles: [first, { ...first, id: "other", name: "Other profile" }] });
+  const [address] = recordedAddresses();
+  holdUnresolved(address, "pending", warningChain);
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove Test profile" }));
+  fireEvent.change(await screen.findByLabelText(/^Profile password/), { target: { value: TEST_PASSWORD } });
+  fireEvent.click(screen.getByRole("button", { name: "Remove profile" }));
+  await vi.waitFor(() => expect(testVault.currentProfile("profile")).toBeUndefined());
+  expect(testVault.currentProfile("other")!.wallets[0].address).toBe(address);
+  expect(unresolvedSend(address, warningChain)).toBe("pending");
+});
+
 test("clearing all data requires the profile password and resets all vaults via profile_reset_all", async () => {
+  const [address] = recordedAddresses();
+  holdUnresolved(address, "pending", warningChain);
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
   await unlockFromChooser("Test profile");
@@ -1910,6 +1957,7 @@ test("clearing all data requires the profile password and resets all vaults via 
   fireEvent.click(screen.getByRole("button", { name: "Clear local data" }));
   await screen.findByRole("heading", { name: "Welcome to IceRoot" });
   expect(testVault.mocks.resetAll).toHaveBeenCalledWith({ profileId: "profile", password: TEST_PASSWORD, confirmReset: true });
+  expect(unresolvedSend(address, warningChain)).toBeUndefined();
 });
 
 test("removing a locked profile requires its password and removes its vault via profile_remove", async () => {
@@ -2056,6 +2104,49 @@ test("a keystore that cannot be sealed leaves no wallet in metadata, and retryin
   await screen.findByText("Wallet created");
   expect(testVault.mocks.sealNew).toHaveBeenCalledTimes(2);
   expect(new Set(savedWallets().map(wallet => wallet.id))).toEqual(new Set([testVault.mocks.sealNew.mock.calls[1][1]]));
+});
+
+test("a reset rolled back before removal keeps the profile open for a password retry", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  testVault.mocks.resetAll.mockRejectedValueOnce(toPqError({ code: "ResetFailed" }));
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Clear all data/ }));
+  const field = await screen.findByLabelText<HTMLInputElement>(/^Profile password/);
+  fireEvent.change(field, { target: { value: TEST_PASSWORD } });
+  fireEvent.click(screen.getByRole("button", { name: "Clear local data" }));
+  await screen.findByText("Could not clear wallet data. Your files were kept. Please try again.");
+  expect(field.value).toBe("");
+  expect(testVault.currentProfile("profile")).toBeTruthy();
+  fireEvent.change(field, { target: { value: TEST_PASSWORD } });
+  fireEvent.click(screen.getByRole("button", { name: "Clear local data" }));
+  await screen.findByRole("heading", { name: "Welcome to IceRoot" });
+  expect(testVault.mocks.resetAll).toHaveBeenCalledTimes(2);
+});
+
+test.each(["confirm", "startup"])("unfinished reset cleanup blocks wallet use and Start over at %s", async phase => {
+  const pending = toPqError({ code: "ResetCleanupPending" });
+  if (phase === "startup") testVault.mocks.loadIndex.mockRejectedValue(pending);
+  else {
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    testVault.mocks.resetAll.mockRejectedValueOnce(pending);
+  }
+  render(<App />);
+  if (phase === "confirm") {
+    await unlockFromChooser("Test profile");
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Clear all data/ }));
+    fireEvent.change(await screen.findByLabelText(/^Profile password/), { target: { value: TEST_PASSWORD } });
+    fireEvent.click(screen.getByRole("button", { name: "Clear local data" }));
+  }
+  const warning = await screen.findByText("Some wallet files could not be removed. Close any app using them and reopen IceRoot Wallet to finish clearing data.");
+  expect(warning.getAttribute("role")).toBe("alert");
+  expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Clear local data" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Welcome to IceRoot" })).toBeNull();
 });
 
 test("clearing all data stops with everything in place when reset fails", async () => {
@@ -2538,6 +2629,14 @@ test("Hide name and Hide balances are independent profile preferences shared by 
   await vi.waitFor(() => expect(testVault.currentProfile("profile")).toMatchObject({ hideName: true, hideBalances: true }));
   expect(walletGreeting().textContent).not.toContain(amount);
   expect(walletGreeting().textContent).toContain("••••");
+  const cards = document.querySelectorAll(".wallet-card");
+  expect(cards.length).toBeGreaterThan(0);
+  for (const card of Array.from(cards)) {
+    expect(card.querySelector("em")?.textContent).toBe("••••");
+    expect(card.getAttribute("aria-label")).toContain("••••");
+    expect(card.getAttribute("aria-label")).not.toContain(amount);
+    expect(card.querySelector("em b")).toBeNull();
+  }
   fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   const settings = within(screen.getByRole("main"));
   const hideName = settings.getByRole("switch", { name: "Hide name" });
@@ -2550,6 +2649,109 @@ test("Hide name and Hide balances are independent profile preferences shared by 
   expect(walletGreeting().textContent).toContain("••••");
   expect(menuSwitch("Hide name").getAttribute("aria-checked")).toBe("false");
   expect(menuSwitch("Hide balances").getAttribute("aria-checked")).toBe("true");
+});
+
+test("wallet cards preserve the full balance and emphasize only the whole units in both layouts", async () => {
+  loadHeldProfile();
+  const [held, tracked] = recordedAddresses();
+  const amount = 725684301000000000001n;
+  const { net: funded } = await recordedNetwork({ balances: { [held]: amount, [tracked]: 0n } });
+  mocks.open.mockResolvedValue({ net: funded, nethash: funded.chain.nethash });
+  try {
+    render(<App />);
+    await unlockFromChooser("Test profile");
+    await screen.findByText(/^Read at block/, { selector: ".connection-note" });
+    fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+    for (const view of ["Grid view", "List view"]) {
+      fireEvent.click(screen.getByRole("button", { name: view }));
+      for (const [name, value] of [["Main", amount], ["Tracked", 0n]] as const) {
+        const card = screen.getByText(name, { selector: ".wallet-card strong" }).closest("button")!;
+        expect(card.querySelector("em")?.textContent).toBe(formatAmount(funded, value));
+        expect(card.querySelector("em b")?.textContent).toBe(value === 0n ? "0" : "725");
+        expect(card.getAttribute("aria-label")).toContain(formatAmount(funded, value));
+      }
+    }
+  } finally {
+    localStorage.removeItem(DEVICE_SETTINGS.walletLayout);
+  }
+});
+
+test.each(["grid", "list"])("the final action in the %s layout opens the existing create flow", async layout => {
+  loadHeldProfile();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  try {
+    localStorage.setItem(DEVICE_SETTINGS.walletLayout, layout);
+    render(<App />);
+    await unlockFromChooser("Test profile");
+    fireEvent.click(await screen.findByRole("button", { name: "Wallets" }));
+    const index = document.querySelector<HTMLElement>(".wallet-card-" + layout)!;
+    const create = within(index).getByRole("button", { name: "Create wallet" });
+    expect(index.lastElementChild).toBe(create);
+    expect(index.querySelectorAll(".wallet-card")).toHaveLength(2);
+    expect(within(walletGreeting()).getByRole("button", { name: "Create wallet" })).toBeTruthy();
+    fireEvent.click(create);
+    expect(await screen.findByRole("heading", { name: "Save your recovery phrase" })).toBeTruthy();
+  } finally {
+    localStorage.removeItem(DEVICE_SETTINGS.walletLayout);
+  }
+});
+
+test("the wallet index remembers its layout separately and opens the selected vote allocation", async () => {
+  loadHeldProfile("tracked");
+  const [held] = recordedAddresses();
+  const split = Array.from({ length: 20 }, (_, i) => ({ validator: "maple" + String.fromCharCode(97 + i), basisPoints: 500 }));
+  const get = net.accounts.get.bind(net.accounts);
+  const reads = vi.spyOn(net.accounts, "get").mockImplementation(async address => {
+    const info = await get(address);
+    return { ...info, vote: address === held ? split : [], heartwood: { ...accountDetails(info), voteUnavailable: false } };
+  });
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  try {
+    localStorage.setItem(DEVICE_SETTINGS.contactLayout, "list");
+    render(<App />);
+    await unlockFromChooser("Test profile");
+    await screen.findByText(/^Read at block/, { selector: ".connection-note" });
+    fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+    const count = reads.mock.calls.length;
+    expect(screen.getByRole("button", { name: "Grid view" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Not voting")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "List view" }));
+    expect(document.querySelectorAll(".wallet-card-list .wallet-card")).toHaveLength(2);
+    expect(localStorage.getItem(DEVICE_SETTINGS.walletLayout)).toBe("list");
+    expect(reads).toHaveBeenCalledTimes(count);
+    fireEvent.click(screen.getByRole("button", { name: /Voting for 20 validators/ }));
+    const allocation = within(await screen.findByRole("list", { name: "Vote allocation" }));
+    for (const entry of split) expect(allocation.getByText(entry.validator)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Voting" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "My wallets" }));
+    expect(screen.getByRole("button", { name: "List view" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Grid view" }));
+    expect(localStorage.getItem(DEVICE_SETTINGS.contactLayout)).toBe("list");
+    expect(document.querySelectorAll(".wallet-card-grid .wallet-card")).toHaveLength(2);
+  } finally {
+    localStorage.removeItem(DEVICE_SETTINGS.walletLayout);
+    localStorage.removeItem(DEVICE_SETTINGS.contactLayout);
+  }
+});
+
+test("the wallet index never calls missing vote data an empty vote", async () => {
+  loadHeldProfile();
+  const [held] = recordedAddresses();
+  const { net: unknown } = await recordedNetwork({ overrides: { "/account/details": { address: held, ever_validator: false } } });
+  mocks.open.mockResolvedValue({ net: unknown, nethash: unknown.chain.nethash });
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  await screen.findByText(/^Read at block/, { selector: ".connection-note" });
+  fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+  expect(screen.getAllByText("Vote status unavailable")).toHaveLength(2);
+  expect(screen.queryByText("Not voting")).toBeNull();
+  fireEvent.click(screen.getByText("Main", { selector: ".wallet-card strong" }));
+  const detail = within(screen.getByRole("main"));
+  expect(detail.getByRole("button", { name: "Vote" })).toBeTruthy();
+  expect(detail.queryByRole("button", { name: /^(Start voting|Change Vote)$/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Voting" }));
+  expect(screen.getByText("Vote status unavailable")).toBeTruthy();
+  expect(screen.queryByText("This wallet does not vote.")).toBeNull();
 });
 
 test("My wallets Total balance counts the recovery-phrase wallet only, not the tracked address, and says so", async () => {
@@ -2783,6 +2985,20 @@ test("Delete wallet on a tracked line opens Delete this wallet, deletes that wal
   expect(stores.remove.mock.calls).toEqual([["profile", "watched"]]);
   expect(list.queryByRole("heading", { name: /^Watched/ })).toBeNull();
   expect(lastSavedWallets()).toEqual([["main", "Main"], ["spare", "Spare"]]);
+});
+
+test("deleting one wallet preserves pending send warnings for other wallets and networks", async () => {
+  const [main, spare] = loadSettingsProfile();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const list = await openSettings();
+  const otherChain = { ...warningChain, genesisHash: "cd".repeat(32) };
+  holdUnresolved(main.address, "pending", warningChain);
+  holdUnresolved(spare.address, "other network", otherChain);
+  fireEvent.click(list.getByRole("button", { name: "Delete wallet, Spare" }));
+  await confirmDeletion();
+  expect(lastSavedWallets()).toEqual([["main", "Main"], ["watched", "Watched"]]);
+  expect(unresolvedSend(main.address, warningChain)).toBe("pending");
+  expect(unresolvedSend(spare.address, otherChain)).toBe("other network");
 });
 
 test("Delete wallet on a nested line deletes that address only, and deleting the line in use moves it to the first wallet left", async () => {
@@ -3327,6 +3543,19 @@ test.each([false, true])("a legacy v2 upgrade updates the chooser even if interr
   fireEvent.click(within(document.querySelector(".wallet-popover") as HTMLElement).getByRole("button", { name: /Switch profile/ }));
   await screen.findByText("Old Profile");
   expect(screen.queryByText("Upgrade needed")).toBeNull();
+});
+
+test("an auto-save refused after a disk change explains how to reopen the profile and leaves the saved preference alone", async () => {
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  render(<App />);
+  await unlockFromChooser();
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  testVault.mocks.save.mockRejectedValueOnce(toPqError({ code: "VaultChanged" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Hide balances" }));
+  await screen.findByText("Could not save local wallet data: The wallet data changed in another window. Lock and open this profile again.");
+  const attempted = testVault.lastSavedProfile()!;
+  expect(attempted.hideBalances).toBe(true);
+  expect(testVault.currentProfile(attempted.id)?.hideBalances).toBe(false);
 });
 
 test("manual Lock profile flushes pending queued vault saves before locking", async () => {

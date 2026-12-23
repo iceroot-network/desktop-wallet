@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { PqError } from "./pqKeys";
+import { PqError, toPqError } from "./pqKeys";
 import type { ProfileSummary, UserProfile } from "./storage";
 
 const vaultMocks = vi.hoisted(() => ({
@@ -102,6 +102,27 @@ test("validates the new profile password on Step 0 and Cancel leaves disk untouc
   expect(onComplete).not.toHaveBeenCalled();
 });
 
+test.each([
+  ["UpgradeAuthenticationFailed", "Enter the password you used when you first tried to upgrade this profile."],
+  ["UpgradeConflict", "The saved vault does not match this profile. Both copies were kept."],
+])("an interrupted upgrade reports %s without completing or retaining either input", async (code, message) => {
+  vaultMocks.beginProfileMigration.mockRejectedValueOnce(toPqError({ code }));
+  const onComplete = vi.fn();
+  render(<MigrateProfileFlow theme="dark" profile={SUMMARY} onComplete={onComplete} onCancel={() => {}} />);
+  const password = await screen.findByLabelText<HTMLInputElement>(/^Profile password/);
+  const confirm = screen.getByLabelText<HTMLInputElement>(/^Confirm profile password/);
+  for (const field of [password, confirm]) {
+    fireEvent.change(field, { target: { value: "synthetic-upgrade-input" } });
+  }
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Set profile password" }));
+
+  await screen.findByText(message);
+  expect(password.value).toBe("");
+  expect(confirm.value).toBe("");
+  expect(onComplete).not.toHaveBeenCalled();
+});
+
 test("auto-match fast path completes immediately when no remaining legacy wallets exist and clears password inputs", async () => {
   vaultMocks.beginProfileMigration.mockResolvedValueOnce({
     profile: PROFILE,
@@ -136,6 +157,7 @@ test("Step 1 upgrades individual legacy wallets, reports wrong old passwords, cl
     remainingLegacyWalletIds: ["w2"],
   });
   vaultMocks.migrateLegacyWallet
+    .mockRejectedValueOnce(toPqError({ code: "WrongPassword", message: "That password did not open this wallet." }))
     .mockRejectedValueOnce(new PqError("WrongPasswordOrCorrupt", "The password is wrong, or this keystore is damaged."))
     .mockResolvedValueOnce({ remainingLegacyWalletIds: [] });
 
@@ -158,6 +180,11 @@ test("Step 1 upgrades individual legacy wallets, reports wrong old passwords, cl
   // Wrong old password clears input and shows alert
   fireEvent.change(oldPassField, { target: { value: "wrong-old-pass" } });
   fireEvent.click(screen.getByRole("button", { name: "Update wallet" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("That password did not open this wallet.");
+  expect(oldPassField.value).toBe("");
+
+  fireEvent.change(oldPassField, { target: { value: "another-old-pass" } });
+  fireEvent.click(screen.getByRole("button", { name: "Update wallet" }));
   await vi.waitFor(() => expect(screen.getByRole("alert").textContent).toBe("The password is wrong, or this keystore is damaged."));
   expect(oldPassField.value).toBe("");
 
@@ -168,7 +195,7 @@ test("Step 1 upgrades individual legacy wallets, reports wrong old passwords, cl
     profile: PROFILE,
     legacyPasswordWalletIds: [],
   }));
-  expect(vaultMocks.migrateLegacyWallet).toHaveBeenNthCalledWith(2, "legacy-profile", "w2", "reserve-old-pass-123");
+  expect(vaultMocks.migrateLegacyWallet).toHaveBeenNthCalledWith(3, "legacy-profile", "w2", "reserve-old-pass-123");
 });
 
 test("Skip for now completes migration carrying remaining legacy wallet IDs for lazy upgrade on first use", async () => {

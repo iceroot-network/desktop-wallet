@@ -310,26 +310,38 @@ export async function removeProfileVault(
   throw new PqError("ProfileNotFound", "That profile was not found.");
 }
 
+export function resetNeedsRecovery(error: unknown): error is PqError {
+  return error instanceof PqError && (error.code === "ResetCleanupPending" || error.code === "ResetRestorePending");
+}
+
 export async function resetAllProfiles(auth: {
   readonly profileId?: string;
   readonly password?: string;
   readonly confirmReset: boolean;
 }): Promise<ProfileIndex> {
-  if (isTauri()) {
-    const next = parseProfileIndex(await vaultInvoke("profile_reset_all", {
-      profileId: auth.profileId ?? null,
-      password: auth.password !== undefined ? secret(auth.password) : null,
-      confirmReset: auth.confirmReset,
-    }));
-    vaultUnlocked = false;
-    activeVaultId = null;
-    return next;
-  }
   if (!auth.confirmReset) throw new PqError("InvalidArgument", "Reset confirmation is required.");
-  if (auth.profileId && previewVaults.has(auth.profileId)) {
-    const entry = previewVaults.get(auth.profileId)!;
-    if (entry.password !== auth.password) throw new PqError("WrongPassword", "That password did not unlock this profile.");
+  if (!auth.profileId || !auth.password) throw new PqError("InvalidArgument", "Enter your profile password to clear all data.");
+  if (isTauri()) {
+    try {
+      const next = parseProfileIndex(await vaultInvoke("profile_reset_all", {
+        profileId: auth.profileId,
+        password: secret(auth.password),
+        confirmReset: true,
+      }));
+      vaultUnlocked = false;
+      activeVaultId = null;
+      return next;
+    } catch (error) {
+      if (resetNeedsRecovery(error)) {
+        vaultUnlocked = false;
+        activeVaultId = null;
+      }
+      throw error;
+    }
   }
+  const entry = previewVaults.get(auth.profileId);
+  if (!entry) throw new PqError("ProfileNotFound", "That profile was not found.");
+  if (entry.password !== auth.password) throw new PqError("WrongPassword", "That password did not unlock this profile.");
   previewVaults.clear();
   previewLegacy.clear();
   previewTheme = "dark";

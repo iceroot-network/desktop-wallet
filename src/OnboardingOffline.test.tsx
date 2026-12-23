@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { testnetNetwork } from "./networks";
 import { Onboarding } from "./ProfileScreens";
 
 // A first start with no connection: the picker's reads all fail as a node that cannot be reached.
@@ -17,6 +18,10 @@ test("with no connection a new profile can still be created with a password, wit
   fireEvent.click(screen.getByRole("button", { name: /^Continue$/ }));
   fireEvent.click(await screen.findByRole("button", { name: /^Continue$/ }));
   await screen.findByRole("heading", { name: "Select network." });
+  expect(screen.getByRole("radio", { name: /^Testnet/ }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.queryByRole("radio", { name: /^Custom/ })).toBeNull();
+  expect(screen.queryByText(/enter a custom node address/i)).toBeNull();
+  expect(screen.getByText(/Testnet is selected by default and recommended for most users/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
   expect((await screen.findByRole("alert")).textContent).toBe("The wallet could not reach the node. Try again in a moment.");
   fireEvent.click(screen.getByRole("button", { name: "Continue without a connection" }));
@@ -28,6 +33,6 @@ test("with no connection a new profile can still be created with a password, wit
   fireEvent.click(screen.getByRole("button", { name: /Create profile/ }));
   await vi.waitFor(() => expect(onFinish).toHaveBeenCalledTimes(1));
   // No chain id and no genesis hash: the wallet pins them on its first contact with the node.
-  expect(onFinish.mock.calls[0]![1]).toEqual({ kind: "custom", relay: "http://127.0.0.1:27669/api" });
+  expect(onFinish.mock.calls[0]![1]).toEqual(testnetNetwork());
   expect(onFinish.mock.calls[0]![5]).toBe("offline profile passphrase");
 });

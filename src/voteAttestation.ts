@@ -4,6 +4,15 @@ import type { WalletPlatform } from "./shared/wallet-ops/platform";
 import type { Phase } from "./pqSentences";
 import type { VoteCandidate } from "./validatorReads";
 
+export function voteBlocked(candidate: VoteCandidate): boolean {
+  return candidate.voteOffline ?? !!candidate.noAttestation;
+}
+
+export function voteUnavailableMessage(names: readonly string[]): string {
+  const target = names.length === 1 ? "the validator" : "the validators";
+  return `The relay would reject this vote for ${names.join(", ")}. Remove ${target} or try again later.`;
+}
+
 export type VoteRefusal = (validator: unknown) => Promise<string>;
 
 /** Supply the vote's context before the shared session turns an error into text.
@@ -42,6 +51,6 @@ export function refusedVote(validator: unknown, names: readonly string[], candid
       addressProblemFor(validator, validator.startsWith("tice") ? "tice" : "ice") === null) {
     return { flagged: [], message: offlineVoteMessage([validator]) };
   }
-  const flagged = names.filter(name => selected.some(item => item.name === name && item.noAttestation));
+  const flagged = names.filter(name => selected.some(item => item.name === name && voteBlocked(item)));
   return { flagged, message: offlineVoteMessage(flagged) };
 }

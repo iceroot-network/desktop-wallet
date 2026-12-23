@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { openHeartwood } from "./heartwoodNetwork";
 import { SWAP_TESTNET } from "./swapProtocol";
-import { loadReceipt, saveReceipt, trackReceipt, type SwapReceipt } from "./swapReceipt";
+import { clearReceipt, loadReceipt, saveReceipt, trackReceipt, type SwapReceipt } from "./swapReceipt";
 import { addressFor } from "./test/addresses";
 import { INDEXER_BASE, RECORDED, RELAY_BASE, replay, type Call } from "./test/heartwoodReplay";
 import { walletOperations } from "./walletOperations";
@@ -54,6 +54,20 @@ test("save and load use the encrypted profile, selected wallet and previous tran
   expect(await loadReceipt(ops)).toEqual(receipt);
   const load = ["swap_receipt", { profileId: "profile", taker, receipt: null, previous: null }];
   expect(invoke.mock.calls.map(([name, args]) => [name, args])).toEqual([load, ["swap_receipt", { profileId: "profile", taker, receipt, previous }], load]);
+});
+
+test("clearing a refused take checks the wallet, chain, transaction ID and confirmation", async () => {
+  const { ops } = await fixture();
+  const invoke = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(receipt);
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+  await expect(clearReceipt(ops, { ...receipt, taker: other.taker })).rejects.toThrow();
+  await expect(clearReceipt(ops, { ...receipt, chainId: 27668 })).rejects.toThrow();
+  expect(invoke).not.toHaveBeenCalled();
+  await clearReceipt(ops, receipt);
+  expect(invoke.mock.calls[0].slice(0, 2)).toEqual(["swap_receipt", {
+    profileId: "profile", taker, receipt: null, previous: receipt.transactionId, clear: true,
+  }]);
+  await expect(clearReceipt(ops, receipt)).rejects.toThrow(/clear/);
 });
 
 test("stale, wrong-chain, malformed or unreadable receipts fail closed", async () => {
