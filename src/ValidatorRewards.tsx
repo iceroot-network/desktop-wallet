@@ -114,7 +114,7 @@ export function RewardsSection(props: {
         <td className="num">{money(net, block.reward, privacy)}</td><td className="num">{money(net, block.fees, privacy)}</td><td className="num">{money(net, block.received, privacy)}</td>
       </tr>)}</tbody>
     </table>}
-    <p className="flow-note">Received is what reached this account after donations. A jailed validator's block reward is withheld; only fees are paid.</p>
+    <p className="flow-note">Received is what reached this account after Development and Ecosystem Funding and the burned part of the fees. A jailed validator's block reward is withheld; only fees are paid.</p>
     {page1 && <div className="flow-actions">
       <button type="button" className="button button-ghost" disabled={page === 1} onClick={() => setPage(page - 1)}>Newer</button>
       <span>Page {page} of {lastPage}</span>

@@ -45,7 +45,7 @@ const LABELS: Readonly<Record<string, string>> = {
   HTLC_CLAIM: 'Hash lock claimed', HTLC_REFUND: 'Hash lock refunded', SWAP: 'Swap', SECOND_KEY_REGISTER: 'Second key registered',
   KEY_ROTATE: 'Key replaced', MULTISIG_REGISTER: 'Multisig registered', VALIDATOR_REGISTER: 'Validator registered', VALIDATOR_RESIGN: 'Validator resigned',
   VALIDATOR_UPDATE: 'Validator key changed', SHARE_DECLARE: 'Reward share declared', EVIDENCE: 'Finality evidence',
-  BLOCK_REWARD: 'Block reward', BLOCK_FEE_SHARE: 'Fee share', BLOCK_PAYOUT: 'Block payout', BLOCK_DONATION: 'Block donation',
+  BLOCK_REWARD: 'Block reward', BLOCK_FEE_SHARE: 'Fee share', BLOCK_PAYOUT: 'Block payout', BLOCK_DONATION: 'Protocol-level funding',
 };
 
 /** The words for an operation's name; an unknown name is written out in plain letters. */
@@ -129,7 +129,7 @@ function describeBlockCredit(found: Json, transaction: Json, viewer: string, tic
   const lines: ActivityLine[] = [{ label: 'Block', value: String(block['index']) }];
   const paidFor = source === 'fee_share' ? 'your share of the fees of its transactions' : source === 'block_reward' ? 'your share of the block reward' : 'your share of the block reward and the fees of its transactions';
   lines.push({ label: 'Paid by', value: reward.length > 0 ? `the network, at the end of the block: ${paidFor}` : 'the network, at the end of the block' });
-  if (reward.length > 0 && donation.length > 0) lines.push({ label: 'Donation', value: show(total(donation), currency) });
+  if (reward.length > 0 && donation.length > 0) lines.push({ label: typeLabel('BLOCK_DONATION'), value: show(total(donation), currency) });
   const finalized = typeof found['finalized'] === 'boolean' ? found['finalized'] : null;
   const timestamp = typeof found['timestamp'] === 'number' ? found['timestamp'] : undefined;
   return {

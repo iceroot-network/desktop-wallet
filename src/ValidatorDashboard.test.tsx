@@ -247,7 +247,7 @@ test("rewards: each block with its reward, fees and what was received, and the s
   await screen.findByText(/^Counted 2 UTC days/);
   const totals = Object.fromEntries([...document.querySelectorAll(".validator-totals > div")].map(box => [box.querySelector("dt")?.textContent, box.querySelector("dd")?.textContent]));
   expect(totals).toEqual({ "Today (UTC)": "48.75 ROOT", "Last 7 days": "48.75 ROOT", "Last 30 days": "48.75 ROOT", "Since registration": "48.75 ROOT" });
-  expect(document.body.textContent).toContain("Received is what reached this account after donations. A jailed validator's block reward is withheld; only fees are paid.");
+  expect(document.body.textContent).toContain("Received is what reached this account after Development and Ecosystem Funding and the burned part of the fees. A jailed validator's block reward is withheld; only fees are paid.");
   expect(screen.getByText(/^Counted from 2026-12-10 to block 600\./)).toBeTruthy();
 });
 

@@ -61,6 +61,7 @@ Time-locked entries use slot times, eight seconds per slot from genesis, so miss
 - **Fee rule.** The minimum fee is size-based plus a per-operation surcharge: `minimum fee = (addonBytes[type] + ceil(size / 2)) × minFee`, where `size` is the transaction's size in bytes. How this fee prices ML-DSA signatures and public keys, and so the fee of a typical transfer, will be published in the Heartwood Core specification. `minFee` and `addonBytes` are network parameters that the wallet reads from the node instead of hard-coding them.
 - **Burn fees.** Burning ROOT has a zero fee and a minimum of 0.02 ROOT. Burning any other asset pays the ordinary ROOT fee and has no minimum.
 - **Fee split.** Every fee, surcharges included, is divided the same way: 90% is burned and the rest goes to the forging validator.
+- **Block reward split.** The forging validator receives 90% of the block reward, the Development Fund 5% and the Ecosystem Fund 5%. The node and its API call the two fund payments `donations`. The funds receive nothing from fees.
 
 ### Second key, native multisig and key rotation
 

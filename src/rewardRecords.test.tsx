@@ -64,6 +64,21 @@ test("the history of a validator reads block credits as entries and loses no tra
   expect(transfers.every(entry => entry.sender !== "" && entry.fee > 0n && !entry.credit)).toBe(true);
 });
 
+test("activity labels protocol funding separately from a producer payout", () => {
+  const account = { address: "recipient" };
+  const funding = { type: "DONATION", account, amount: { value: "1000000000000000000" } };
+  const reward = { type: "REWARD", account, amount: { value: "2000000000000000000" } };
+  const describe = (operations: typeof funding[]) => describeTransaction({
+    block_identifier: { index: 1 },
+    transaction: { transaction_identifier: { hash: "ab".repeat(32) }, metadata: { kind: "block" }, operations },
+  }, account.address);
+
+  expect(describe([funding])).toMatchObject({ type: BLOCK_DONATION, headline: "Protocol-level funding · 1 ROOT" });
+  const mixed = describe([funding, reward]);
+  expect(mixed?.headline).toBe("Block payout · 2 ROOT");
+  expect(mixed?.lines).toContainEqual({ label: "Protocol-level funding", value: "1 ROOT" });
+});
+
 test("a donation recipient reads its share as a block donation, not the producer payout", () => {
   const { entries, skipped } = readHistory(clone(recipient), RECIPIENT);
   expect(skipped).toBe(0);
