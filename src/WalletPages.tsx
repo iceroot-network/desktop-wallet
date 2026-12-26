@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useCallback, useState, type CSSProperties, type ReactNode } from "react";
 import { Activity, ArrowDown, ArrowDownLeft, ArrowRight, ArrowRightLeft, ArrowUp, ArrowUpDown, ArrowUpRight, AtSign,
   BadgeCheck, Check, ChevronLeft, ChevronRight, ChevronsUpDown, CircleMinus, Coins, Copy, Flame, Globe2, HandCoins, KeyRound, Layers,
   ListFilter, LockKeyhole, LockKeyholeOpen, Search, Server, ShieldCheck, Vote, WalletMinimal } from "lucide-react";
@@ -7,7 +7,6 @@ import type { Network, TxRecord, ValidatorInfo, VoteEntry } from "./chainTypes";
 import { ValidatorBadge } from "./ValidatorBadge";
 import { WalletIcon } from "./WalletIcon";
 import { IceLandscape } from "./Illustrations";
-import { errorText } from "./network";
 import { accountDetails, heartwoodOf, recordAsset, recordCredit, recordFinality } from "./heartwoodNetwork";
 import { lookAlikeWarning, NATIVE_ASSET_ID, valueText } from "./shared/wallet-ops/assetText";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
@@ -448,51 +447,40 @@ const DIRECTION: Record<string, string> = { sent: "Sent", received: "Received", 
  * comes from the node, so its text (memo, addresses) is shown through `safeText`.
  */
 export function WalletActivity(props: WalletPageProps & { compact?: boolean; embedded?: boolean; onManageAsset?: (id: string) => void }) {
-  const address = walletFor(props)?.ref.address;
+  const wallet = walletFor(props)?.ref;
+  const address = wallet?.address;
   return <section className={props.compact ? "wt-history wt-compact panel" : "wt-history"}>
     <div className={props.compact ? "panel-head" : "wt-activity-heading"}>
       <h2 className={props.compact ? undefined : "wt-sr"}>{props.compact ? "Recent activity" : "Activity"}</h2>
       <WalletSelect {...props} />
     </div>
-    <ActivityRows key={`${props.net.chain.nethash}:${address ?? ""}`} {...props} address={address} />
+    <ActivityRows key={`${props.net.chain.nethash}:${wallet?.id ?? ""}:${address ?? ""}`} {...props} address={address} />
   </section>;
 }
 
 function ActivityRows(props: WalletPageProps & { address: string | undefined; compact?: boolean; embedded?: boolean; onManageAsset?: (id: string) => void }) {
   const { address } = props;
   const [page, setPage] = useState(1);
-  const [loaded, setLoaded] = useState<{ page: number; records: readonly TxRecord[]; hasNext: boolean; skipped: number } | null>(null);
-  const [error, setError] = useState("");
-  const current = loaded?.page === page ? loaded : null;
+  const [retry, setRetry] = useState(0);
+  const readHistory = useCallback(async () => address ? historyOf(props.net, address, page) : null,
+    [props.net, address, page, retry]);
+  const options = { discardOnError: true, resetOnChange: true };
+  const { value: current, error } = useOperationRead(readHistory, "The history could not be read", props.data.height, options);
   const records = current?.records ?? null;
   const hasNext = current?.hasNext ?? false;
   const skipped = current?.skipped ?? 0;
-  const [retry, setRetry] = useState(0);
-  // Every kind of transaction in words (activityRows.ts); the list reads without it.
-  const [words, setWords] = useState<ReadonlyMap<string, ActivityRow>>(() => new Map());
-  // The locks others opened for this address that are not claimed yet: the indexer lists no history of them (activityRows.ts).
+  // Every kind of transaction in words (activityRows.ts). The list reads without it.
+  const readWords = useCallback(async () => address ? activityRowsOf(props.net, address, page) : null,
+    [props.net, address, page, retry]);
+  const details = useOperationRead(readWords, "", props.data.height, options);
+  const words = details.value ?? new Map<string, ActivityRow>();
+  // The indexer does not list incoming locks in the account history.
   const lockWarning = "Some incoming locks could not be checked. Please try again.";
-  const readIncoming = useCallback(async (stopped: () => boolean) => {
-    const net = props.net;
-    const rows = address && !props.compact && page === 1 ? await incomingLockRows(net, address, 10, stopped) : [];
-    return { net, rows };
-  }, [props.net, address, props.compact, page, retry]);
-  const locks = useOperationRead(readIncoming, lockWarning, props.data.height, { discardOnError: true });
-  const incoming = !locks.error && locks.value?.net === props.net ? locks.value.rows : [];
-  useEffect(() => {
-    let cancelled = false;
-    if (address) void activityRowsOf(props.net, address, page).then(rows => { if (!cancelled) setWords(rows); }, () => { if (!cancelled) setWords(new Map()); });
-    return () => { cancelled = true; };
-  }, [props.net, address, props.data.height, page, retry]);
-  useEffect(() => {
-    let cancelled = false; setError("");
-    if (address) {
-      void historyOf(props.net, address, page).then(
-        result => { if (!cancelled) { setLoaded({ page, records: result.records, hasNext: result.hasNext, skipped: result.skipped }); } },
-        reason => { if (!cancelled) { setLoaded(null); setError(errorText(reason, "The history could not be read")); } });
-    }
-    return () => { cancelled = true; };
-  }, [props.net, address, props.data.height, page, retry]);
+  const readIncoming = useCallback(async (stopped: () => boolean) =>
+    address && !props.compact && page === 1 ? incomingLockRows(props.net, address, 10, stopped) : [],
+  [props.net, address, props.compact, page, retry]);
+  const locks = useOperationRead(readIncoming, lockWarning, props.data.height, options);
+  const incoming = locks.value ?? [];
   const [direction, setDirection] = useState("all");
   const [query, setQuery] = useState("");
   const [filterOpen, setFilterOpen] = useState(false);

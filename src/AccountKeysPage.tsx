@@ -3,7 +3,8 @@
 // changes who can move the funds, so each shows what it means, asks for an explicit confirmation, and goes through the
 // wallet's own review and signing. The plugin makes the keys' proofs and the signer; this page never sees a key.
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
+import { useOperationRead } from "./useOperationRead";
 import { ChevronRight, KeyRound, KeySquare, RefreshCw, ShieldCheck, ShieldAlert, Users, WalletMinimal, type LucideIcon } from "lucide-react";
 import "./account-keys.css";
 import { isAccountKey, keyRotateRequest, multisigRequest, requireMultisigAccount, secondKeyRequest } from "./assetOps";
@@ -49,8 +50,10 @@ export function AccountKeysPage(props: DataProps) {
 function KeysHome({ onView, ...props }: DataProps & { onView: (view: View) => void }) {
   const { operations } = props;
   const wallet = operations.wallet();
-  const [tick, setTick] = useState(0);
-  const { data, error } = useChain(operations, [wallet.address, props.height, props.revision, tick], reader => readAccountRecord(reader, wallet.address), "The account could not be read.");
+  const readAccount = useCallback(() => operations.read(reader => readAccountRecord(reader, wallet.address)),
+    [operations, wallet.id, wallet.address, props.revision]);
+  const { value: data, error, retry: refreshAccount } = useOperationRead(readAccount, "The account could not be read.",
+    props.height, { discardOnError: true, resetOnChange: true });
   const others = operations.peers().filter(item => item.wallet.id !== wallet.id);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -62,7 +65,7 @@ function KeysHome({ onView, ...props }: DataProps & { onView: (view: View) => vo
     setBusy(true);
     try { await operations.unlockPeer(item); setNotes(before => ({ ...before, [item.id]: "" })); }
     catch (reason) { setNotes(before => ({ ...before, [item.id]: pqErrorText(reason, "The wallet could not be unlocked.") })); }
-    finally { setBusy(false); setTick(value => value + 1); }
+    finally { setBusy(false); refreshAccount(); }
   }
   async function useKeys() {
     setBusy(true); setSigning("");

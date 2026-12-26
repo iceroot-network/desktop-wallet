@@ -10,6 +10,49 @@ import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/re
 
 afterEach(cleanup);
 
+test("slow Activity keeps the first reply and reads again once for several blocks", async () => {
+  const { net } = await recordedNetwork();
+  const [address] = recordedHistories();
+  const data = await loadWalletData(net, [{ id: "wallet", name: "Sample", address }]);
+  const page = await net.history.forAccount(address);
+  let first!: () => void, last!: () => void;
+  const initial = new Promise<void>(resolve => { first = resolve; });
+  const following = new Promise<void>(resolve => { last = resolve; });
+  const history = vi.spyOn(net.history, "forAccount")
+    .mockImplementationOnce(async () => { await initial; return page; })
+    .mockImplementation(async () => { await following; return { ...page, items: [], hasNext: false }; });
+  const element = (height: bigint) => <WalletActivity net={net} data={{ ...data, height }} selectedWalletId="wallet"
+    onSelectWallet={() => {}} compact />;
+  const view = render(element(10n));
+  for (const height of [11n, 12n, 13n]) view.rerender(element(height));
+  try {
+    await act(async () => { first(); });
+    expect(screen.getAllByText(/confirmed in block \d+/).length).toBeGreaterThan(0);
+    expect(history).toHaveBeenCalledTimes(2);
+  } finally { await act(async () => { last(); }); }
+  expect(screen.getByText("No transactions yet.")).toBeTruthy();
+});
+
+test("slow Activity drops a response from a replaced connection to the same chain", async () => {
+  const { net } = await recordedNetwork();
+  const { net: replacement } = await recordedNetwork();
+  const [address] = recordedHistories();
+  const data = await loadWalletData(net, [{ id: "wallet", name: "Sample", address }]);
+  const page = await net.history.forAccount(address);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(net.history, "forAccount").mockImplementation(async () => { await pending; return page; });
+  vi.spyOn(replacement.history, "forAccount").mockResolvedValue({ ...page, items: [], hasNext: false });
+  const element = (source: typeof net) => <WalletActivity net={source} data={data} selectedWalletId="wallet"
+    onSelectWallet={() => {}} compact />;
+  const view = render(element(net));
+  view.rerender(element(replacement));
+  expect(await screen.findByText("No transactions yet.")).toBeTruthy();
+  await act(async () => { release(); });
+  expect(screen.getByText("No transactions yet.")).toBeTruthy();
+  expect(screen.queryByText(/confirmed in block/)).toBeNull();
+});
+
 test("Activity marks every transaction in a block as not final", async () => {
   const { net } = await recordedNetwork();
   const [address] = recordedHistories();

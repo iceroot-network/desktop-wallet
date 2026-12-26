@@ -1060,6 +1060,39 @@ test.each(["locks", "assets"] as const)("expanded %s retain their depth and neve
   }
 });
 
+test.each(["keys", "locks", "assets"] as const)("slow %s lists show the first reply and coalesce later blocks", async kind => {
+  const reader = lockReader([]);
+  const base = reader.post;
+  const counts = new Map<string, number>();
+  let first!: () => void, second!: () => void;
+  const start = new Promise<void>(resolve => { first = resolve; });
+  const finish = new Promise<void>(resolve => { second = resolve; });
+  const post = async (target: string, route: string, body: Record<string, unknown>) => {
+    if (route === "/network/configuration") return base(target, route, body);
+    const group = route === "/asset/list"
+      ? ("creator" in body ? "created" : "holder" in body ? "held" : "pending")
+      : String(body["role"] ?? "keys");
+    const count = (counts.get(group) ?? 0) + 1;
+    counts.set(group, count);
+    await (count === 1 ? start : finish);
+    return route === "/asset/list" ? { assets: [], total_count: 0 } : base(target, route, body);
+  };
+  const { props } = account({}, { reader: { ...reader, post } });
+  const element = (height: bigint) => kind === "locks" ? <LocksPage {...props} height={height} />
+    : kind === "assets" ? <MyAssets {...props} height={height} onOpen={vi.fn()} />
+    : <AccountKeysPage {...props} height={height} />;
+  const view = render(element(40n));
+  for (const height of [41n, 42n, 43n]) view.rerender(element(height));
+  const ready = { keys: "Single-key signing", locks: "No open locks yet", assets: "This wallet has not made an asset." };
+  try {
+    await act(async () => { first(); });
+    expect(screen.getByText(ready[kind])).toBeTruthy();
+  } finally { await act(async () => { second(); }); }
+  const lists = kind === "keys" ? 1 : kind === "locks" ? 2 : 3;
+  expect([...counts.values()]).toEqual(Array(lists).fill(2));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("locks beyond the first 300 are reached with Show more, and the screen says how many are shown of how many", async () => {
   const hex = (index: number) => index.toString(16).padStart(4, "0").repeat(16);
   const rows = Array.from({ length: 305 }, (_, index) => wireLock({ lock_id: hex(index), kind: "time-lock", role: "recipient", claimable_now: true }));
@@ -1216,6 +1249,34 @@ test("a key choice changed under the same wallet ID requires a new review", asyn
   fireEvent.click(sign);
   expect((await screen.findByRole("alert")).textContent).toContain("The details changed after the preview.");
   expect(command).toHaveBeenCalledWith("id_draft_release", expect.anything());
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
+test.each(["success", "failure"])("peer unlock refresh keeps the current key actions until the same account answers (%s)", async result => {
+  const reader = lockReader([]);
+  const original = reader.post;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let reads = 0;
+  reader.post = async (target, route, body) => {
+    if (route === "/account/details" && ++reads === 2) {
+      await pending;
+      if (result === "failure") throw new Error("Read failed");
+    }
+    return original(target, route, body);
+  };
+  const peer = { id: "second", name: "Other wallet", kind: "phrase", address: "tice1peer" };
+  const { props, command } = account({}, { reader, peers: [{ wallet: peer, open: false }] });
+  render(<AccountKeysPage {...props} />);
+  const action = { name: "Make this account multisig" };
+  await screen.findByRole("button", action);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Unlock Other wallet" })); });
+  expect(reads).toBe(2);
+  const available = screen.queryByRole("button", action) !== null;
+  await act(async () => { release(); });
+  expect(!!screen.queryByRole("button", action)).toBe(result === "success");
+  expect(!!screen.queryByRole("alert")).toBe(result === "failure");
+  expect(available).toBe(true);
   expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
 });
 
