@@ -254,6 +254,31 @@ test("a new connection cannot borrow seats from the previous directory", async (
   await screen.findByRole("button", { name: "Seated 0" });
 });
 
+test("an incomplete directory clears prior rows and seats until a retry succeeds", async () => {
+  const { page } = await directoryPage(roster);
+  const { rerender } = render(page);
+  await screen.findByRole("button", { name: "Standby 7" });
+  let finish!: () => void;
+  const retry = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+  const unavailable: WalletData = { ...page.props.data, validators: [], directoryBlock: undefined, directoryUnavailable: true };
+  rerender(<WalletGovernance {...page.props} data={unavailable} retryDirectory={retry} />);
+  for (const label of ["All validators", "Registered", "Seated", "Standby"]) expect(metric(label)).toBe("—");
+  expect(screen.queryByRole("table")).toBeNull();
+  expect(screen.queryByText("Seat data unavailable.")).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain("Could not load all validators. Check your connection and try again.");
+  const button = screen.getByRole<HTMLButtonElement>("button", { name: "Retry" });
+  fireEvent.click(button);
+  expect(button.disabled).toBe(true);
+  fireEvent.click(button);
+  expect(retry).toHaveBeenCalledTimes(1);
+  await act(async () => finish());
+  expect(button.disabled).toBe(false);
+  rerender(page);
+  await screen.findByRole("button", { name: "Standby 7" });
+  expect(metric("All validators")).toBe("60");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("mixed directory pages cannot be combined with a roster", async () => {
   const parts = [
     { ...listing, validators: listed.slice(0, 2), total_count: 3, next_offset: 2 },

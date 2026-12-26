@@ -6,9 +6,10 @@ import { accountDetails, canVote, heartwoodOf } from "./heartwoodNetwork";
 import { CurrentVote, WalletSelect, type WalletPageProps } from "./WalletPages";
 import type { WalletReference } from "./storage";
 import { ValidatorTable, type Seating } from "./ValidatorTable";
+import { DirectoryError } from "./validatorUi";
 
 export function ValidatorVotingHint({ data, info }: { data: WalletPageProps["data"]; info: AccountInfo }) {
-  if (!info.validatorName || canVote(info)) return null;
+  if (data.directoryUnavailable || !info.validatorName || canVote(info)) return null;
   if (data.validators.some(item => item.address === info.address && item.status === "resigned-permanent")) return null;
   return <p className="flow-note">Validators vote from a separate wallet.</p>;
 }
@@ -16,7 +17,8 @@ export function ValidatorVotingHint({ data, info }: { data: WalletPageProps["dat
 /** A rank at the cutoff does not prove that the validator holds a seat this round. */
 function useSeating({ net, data }: WalletPageProps) {
   const reader = heartwoodOf(net)?.reader;
-  const { directoryBlock, validators } = data;
+  const { validators } = data;
+  const directoryBlock = data.directoryUnavailable ? undefined : data.directoryBlock;
   const [result, setResult] = useState<{
     reader: typeof reader; validators: typeof validators; block: string; seating: Seating | null;
   }>();
@@ -65,17 +67,19 @@ export function WalletGovernance(props: WalletPageProps & { selected: WalletRefe
   const registered = validators.filter(validator => validator.status === "active").length;
   return <div className="vt-page">
     <dl className="validator-metrics" aria-busy={pending}>
-      <div><dt>All validators</dt><dd>{validators.length}</dd></div>
-      <div><dt>Registered</dt><dd>{registered}</dd></div>
+      <div><dt>All validators</dt><dd>{data.directoryUnavailable ? "—" : validators.length}</dd></div>
+      <div><dt>Registered</dt><dd>{data.directoryUnavailable ? "—" : registered}</dd></div>
       <div><dt>Seated</dt><dd>{seating?.seated.size ?? "—"}</dd></div>
       <div><dt>Standby</dt><dd className="vt-seat-count">{seating?.standby.size ?? "—"}<span className="spinner" aria-hidden="true" /></dd></div>
     </dl>
-    {seating === null && <p className="flow-note" role="status">Seat data unavailable.</p>}
-    {selected?.kind === "phrase" && view && onVote && <ValidatorVotingHint data={data} info={view.info} />}
-    <ValidatorTable key={props.selectedWalletId} net={net} directory={validators} seating={seating} current={vote}
-      hideBalances={props.hideBalances}
-      actions={selected?.kind === "phrase" && view && canVote(view.info) && onVote &&
-        <button type="button" className="button button-primary" onClick={onVote}>Go to voting <ArrowRight size={16} /></button>} />
+    {data.directoryUnavailable ? <DirectoryError retry={props.retryDirectory} /> : <>
+      {seating === null && <p className="flow-note" role="status">Seat data unavailable.</p>}
+      {selected?.kind === "phrase" && view && onVote && <ValidatorVotingHint data={data} info={view.info} />}
+      <ValidatorTable key={props.selectedWalletId} net={net} directory={validators} seating={seating} current={vote}
+        hideBalances={props.hideBalances}
+        actions={selected?.kind === "phrase" && view && canVote(view.info) && onVote &&
+          <button type="button" className="button button-primary" onClick={onVote}>Go to voting <ArrowRight size={16} /></button>} />
+    </>}
     {!props.directoryOnly && <section className="panel vt-current">
       <div className="panel-head"><h2>This wallet's vote</h2>
         {vote && <span className="wt-badge">{vote.length} {vote.length === 1 ? "validator" : "validators"}</span>}<WalletSelect {...props} /></div>

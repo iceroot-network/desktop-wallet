@@ -383,7 +383,9 @@ export default function App() {
   const selectedView = data?.wallets.find(wallet => wallet.ref.id === selected?.id);
   const isValidator = data !== null && selectedView !== undefined && ownValidator(selectedView.info, data.validators) !== undefined;
   // A refresh can remove a validator from the directory while its dashboard is open.
-  useEffect(() => { if (page === "validatorDashboard" && data !== null && !isValidator) setPage("validatorProfile"); }, [page, data, isValidator]);
+  useEffect(() => {
+    if (page === "validatorDashboard" && data !== null && !data.directoryUnavailable && !isValidator) setPage("validatorProfile");
+  }, [page, data, isValidator]);
   const { more: navMore, onScroll: readNavMore } = useNavMore(navList, [devMode, sidebarLabels, compactWindow, sidebarOpen]);
   // The page opens at its top, and the sidebar scrolls the open page's item into view.
   useEffect(() => { if (contentArea.current) contentArea.current.scrollTop = 0; }, [page]);
@@ -1165,6 +1167,7 @@ export default function App() {
     selectedWalletId: selected?.id ?? "",
     fixedWallet: inWallet,
     onSelectWallet: openWallet,
+    retryDirectory: refreshData,
     hideBalances: state.hideBalances,
     heldIds: new Set(signingWallets.map(profile => profile.id)),
     calendar,

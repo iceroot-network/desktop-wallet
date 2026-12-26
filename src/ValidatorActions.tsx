@@ -32,6 +32,7 @@ export type ValidatorActionsProps = {
   canSign: boolean;
   /** The status of this account's validator as the network's list shows it, if it is listed. */
   status: ValidatorStatus | undefined;
+  directoryUnavailable?: boolean;
   /** The names of the validators the wallet has listed. */
   takenNames: ReadonlySet<string>;
   balance: bigint | null;
@@ -72,6 +73,8 @@ function WalletValidatorActions(props: ValidatorActionsProps) {
     return own === "update" && VALIDATOR_KEY_CHANGE_AVAILABLE ? <ValidatorUpdateFlow {...data} /> : <ShareDeclareFlow {...data} />;
   }
   if (action) return <ValidatorFlow {...props} action={action} heldName={value?.name ?? null} onExit={close} />;
+  // Keep an open session mounted, including its receipt or an unanswered send.
+  if (props.directoryUnavailable) return null;
   const body = () => {
     if (error) return <><p role="alert">{error}</p><button className="button button-secondary" onClick={retry}>Try again</button></>;
     if (!value) return <p role="status">Reading from the network…</p>;
@@ -222,7 +225,7 @@ function ValidatorFlow(props: ValidatorActionsProps & { action: Action; heldName
   return active && <ValidatorPane key={active.id} {...props} {...active} locked={locked} />;
 }
 
-function ValidatorPane({ operations, walletName, address, action, heldName, onExit, onActivity, onVote, takenNames, session, signal, locked, hideBalances }: ValidatorActionsProps & {
+function ValidatorPane({ operations, walletName, address, action, heldName, onExit, onActivity, onVote, takenNames, directoryUnavailable, session, signal, locked, hideBalances }: ValidatorActionsProps & {
   action: Action; heldName: string | null; onExit: () => void; session: ValidatorSession; signal: AbortSignal; locked: boolean;
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
@@ -244,7 +247,7 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
   const filesKept = view.files !== null;
   const passBad = registering && !filesKept ? passphraseProblem(passphrase) : null;
   const mismatch = registering && !filesKept && again !== "" && again !== passphrase ? "The two passphrases are not the same." : null;
-  const ready = !registering || (typed !== "" && nameBad === null && (filesKept || (passBad === null && passphrase === again)));
+  const ready = !directoryUnavailable && (!registering || (typed !== "" && nameBad === null && (filesKept || (passBad === null && passphrase === again))));
   const formKey = registering ? JSON.stringify([typed, heldName === null ? typed : null]) : action;
   const returnToDetails = () => { setMessage(""); void session.editDetails(); };
 
@@ -276,6 +279,7 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
   }
 
   function confirm() {
+    if (directoryUnavailable) return;
     setMessage("");
     try {
       operations.requireIdentity();
@@ -334,8 +338,8 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
     {view.review && <fieldset className="flow-form transaction-fields" disabled={busy}>
       <Review review={view.review} address={address} hideBalances={hideBalances} />
       {view.kept
-        ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>Do not send</button><button className="button button-primary" onClick={confirm}>Send again</button></div>
-        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>Edit details</button><button className="button button-primary" onClick={confirm}>{registering ? "Save the key files, sign and send" : "Sign and send"}</button></div>}
+        ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>Do not send</button><button className="button button-primary" disabled={directoryUnavailable} onClick={confirm}>Send again</button></div>
+        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>Edit details</button><button className="button button-primary" disabled={directoryUnavailable} onClick={confirm}>{registering ? "Save the key files, sign and send" : "Sign and send"}</button></div>}
     </fieldset>}
     {view.sent && <div className="flow-result">
       <div role="status"><h3>{stateText(view.txState)}</h3><code>{view.sent.id}</code>{view.watchStopped && <WatchStopped onAgain={() => session.checkAgain()} />}</div>

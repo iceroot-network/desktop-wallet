@@ -8,7 +8,7 @@
 //
 // Desktop and tests alike: the transport is a parameter of `HeartwoodReader`.
 
-import type { AccountInfo, AssetId, Network, Page, TxRecord, ValidatorInfo } from "./chainTypes";
+import type { AccountInfo, AssetId, Network, Page, PageOptions, TxRecord, ValidatorDirectoryPage, ValidatorInfo } from "./chainTypes";
 import { ChainError, HeartwoodReader, ROOT_TOKEN, nodePost, type AccountState, type ChainConfiguration, type HistoryEntry, type Post, type RelayStatus, type ValidatorEntry } from "./heartwood";
 import { NetworkMismatch } from "./iceRootErrors";
 import { indexerOf, PRESET_ENDPOINTS, type NodeBase } from "./networks";
@@ -242,11 +242,12 @@ function buildNetwork(state: HeartwoodState, setting: HeartwoodSetting): Network
       },
     },
     validators: {
-      list: async (options: { page?: number; limit?: number } = {}) => {
+      list: async (options: PageOptions & { offset?: number } = {}): Promise<ValidatorDirectoryPage> => {
         const limit = Math.min(options.limit ?? 100, 100);
         const number = Math.max(1, options.page ?? 1);
-        const result = await reader.validators((number - 1) * limit, limit);
-        return { ...page(result.validators.map(validatorInfo), number, limit, result.total, result.nextOffset), block: result.block };
+        const result = await reader.validators(options.offset ?? (number - 1) * limit, limit);
+        const listing = page(result.validators.map(validatorInfo), number, limit, result.total, result.nextOffset);
+        return { ...listing, block: result.block, nextOffset: result.nextOffset };
       },
     },
     get height() { return BigInt(state.status.height); },

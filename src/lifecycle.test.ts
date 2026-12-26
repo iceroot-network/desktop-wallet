@@ -4,7 +4,8 @@ import { NetworkMismatch } from "./iceRootErrors";
 import { ChainError, type Post } from "./heartwood";
 import { openHeartwood } from "./heartwoodNetwork";
 import { NodeUnavailable, RateLimited, Timeout } from "./test/chainErrors";
-import { connectProfile, followWallets, identityChecked, identitySettled, keepConnecting, newestOnly, reconnectDelay, retriesConnect, startInactivityLock } from "./lifecycle";
+import { connectProfile, followWallets, identityChecked, identitySettled, keepConnecting, newestOnly, readWallets, reconnectDelay, retriesConnect, startInactivityLock } from "./lifecycle";
+import { RECORDED } from "./test/heartwoodReplay";
 import { anyOpen, lockAll, lockCount } from "./keys";
 import { holdKey } from "./test/openKey";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
@@ -33,6 +34,48 @@ afterEach(() => { lockAll(); vi.useRealTimers(); opened.failures = []; opened.ca
 function anotherChain(pinned: string): NetworkMismatch {
   return new NetworkMismatch(`another network: network hash ${net.chain.nethash}, expected ${pinned}`, { reason: "nethash", expected: pinned, actual: net.chain.nethash });
 }
+
+test("a repeated directory page keeps verified accounts and a refresh restores the complete list", async () => {
+  const [address] = recordedAddresses();
+  const refs = [{ id: "one", name: "One", address }];
+  const page = RECORDED.validators;
+  let complete = false;
+  const { net: local } = await recordedNetwork({ balances: { [address]: 37n }, overrides: {
+    "/validator/list": () => complete ? { ...page, total_count: page.validators.length, next_offset: null } : page,
+  } });
+  const check = vi.spyOn(local.node, "configuration");
+  const data = await readWallets(local, refs);
+  expect(data.wallets[0].balance).toBe(37n);
+  expect(data.validators).toEqual([]);
+  expect(data.directoryBlock).toBeUndefined();
+  expect(data.directoryUnavailable).toBe(true);
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(identityChecked(local)).toBe(true);
+  complete = true;
+  const refreshed = await readWallets(local, refs);
+  expect(refreshed.directoryUnavailable).toBeUndefined();
+  expect(refreshed.validators).toHaveLength(page.validators.length);
+  expect(check).toHaveBeenCalledTimes(1);
+});
+
+test("a malformed directory cannot bypass a failed network identity check", async () => {
+  const { net: local } = await recordedNetwork({ overrides: {
+    "/validator/list": { ...RECORDED.validators, next_offset: "invalid" },
+  } });
+  const mismatch = anotherChain("pinned");
+  vi.spyOn(local.node, "configuration").mockRejectedValue(mismatch);
+  await expect(readWallets(local, [])).rejects.toBe(mismatch);
+  expect(identityChecked(local)).toBe(false);
+  await expect(identitySettled(local)).rejects.toBe(mismatch);
+});
+
+test("directory transport failures still use the normal retry and identity path", async () => {
+  const { net: local } = await recordedNetwork();
+  const failure = new ChainError("unavailable", "offline");
+  vi.spyOn(local.validators, "list").mockRejectedValueOnce(failure);
+  await expect(readWallets(local, [])).rejects.toBe(failure);
+  expect(identityChecked(local)).toBe(false);
+});
 
 test("pins the chain identity on first contact, before the network is handed out", async () => {
   const pin = vi.fn(async (_nethash: string) => {});

@@ -11,9 +11,9 @@
 // than the older copy in the SDK's browser wallet guide.
 
 import { heartwoodOf } from "./heartwoodNetwork";
-import { addressProblemFor } from "./heartwood";
+import { addressProblemFor, ChainError } from "./heartwood";
 import { Amount } from "./amount";
-import type { AccountInfo, Network, Page, TxRecord, ValidatorInfo, ValidatorStatus } from "./chainTypes";
+import type { AccountInfo, Network, TxRecord, ValidatorDirectoryPage, ValidatorInfo, ValidatorStatus } from "./chainTypes";
 import { BadResponse } from "./iceRootErrors";
 
 import { nativeTicker } from "./shared/wallet-ops/ticker";
@@ -46,6 +46,8 @@ export type WalletData = {
   readonly unreadable: readonly { readonly ref: WalletRef; readonly problem: string }[];
   /** Every registered validator, in rank order. */
   readonly validators: readonly ValidatorInfo[];
+  /** A refused directory has no usable entries. A complete, empty directory has no flag. */
+  readonly directoryUnavailable?: true;
   /** Present only when all pages form a complete snapshot at one block. */
   readonly directoryBlock?: string;
   /** The node's last block when the data was read. */
@@ -57,7 +59,11 @@ export type WalletData = {
  * network (a devnet that was reset with another address format) is listed in `unreadable`
  * instead of failing the whole read.
  */
-export async function loadWalletData(net: Network, refs: readonly WalletRef[], options: { readonly afterWatch?: boolean } = {}): Promise<WalletData> {
+export async function loadWalletData(net: Network, refs: readonly WalletRef[], options: {
+  readonly afterWatch?: boolean;
+  /** The lifecycle can retain accounts after a directory refusal by rechecking the chain identity. */
+  readonly onDirectoryError?: (error: BadResponse | ChainError) => void;
+} = {}): Promise<WalletData> {
   // Reads the node's status: the height the pages show ("Read at block N"), which `net.rules` and
   // the fees of the next draft follow. After a `net.watch` block event the watch's poll has just
   // refreshed the network, so its height stands; every other read asks the node.
@@ -85,12 +91,19 @@ export async function loadWalletData(net: Network, refs: readonly WalletRef[], o
   );
   // Overlap the first directory page with the accounts. Observe an early page failure immediately,
   // but keep account errors first and never request further pages if an account failed.
-  const firstPage = Promise.allSettled([directoryPage(net, 1)]);
+  const firstPage = Promise.allSettled([net.validators.list({ page: 1, limit: DIRECTORY_PAGE, offset: 0 })]);
   const wallets = await readingWallets;
   const [first] = await firstPage;
-  if (first.status === "rejected") throw first.reason;
-  const directory = await readDirectory(net, first.value);
-  return { wallets, unreadable, ...directory, height };
+  try {
+    if (first.status === "rejected") throw first.reason;
+    const directory = await readDirectory(net, first.value);
+    return { wallets, unreadable, ...directory, height };
+  } catch (error) {
+    // Connection, identity and account failures must still go through the normal failure path.
+    if (!options.onDirectoryError || !(error instanceof BadResponse || (error instanceof ChainError && error.code === "bad-answer"))) throw error;
+    options.onDirectoryError(error);
+    return { wallets, unreadable, height, validators: [], directoryUnavailable: true };
+  }
 }
 
 /** The page size of the directory read: the node API's largest, as the SDK's own reader asks. */
@@ -98,33 +111,34 @@ const DIRECTORY_PAGE = 100;
 /** The most validators the directory read takes: as many as the SDK's vote snapshot reads. */
 const MAX_DIRECTORY = 2_000;
 
-async function directoryPage(net: Network, page: number): Promise<Page<ValidatorInfo>> {
-  return net.validators.list({ page, limit: DIRECTORY_PAGE });
-}
-
-/**
- * Every registered validator in the order the node lists them, with each guard of the SDK's own
- * every-page reader (`allPages`): a page with more items than asked for is refused
- * (`page-too-long`), the first entry of each name is kept, the read ends at the last page or at a
- * page that adds no new name, and more than `MAX_DIRECTORY` validators are refused (`too-many`).
- * Both refusals are `BadResponse`, so a relay cannot keep the read going: every page adds a name,
- * so at most 2,001 pages are asked for.
- */
-async function readDirectory(net: Network, first: Page<ValidatorInfo>) {
+/** Accept a contiguous list of distinct validators. Only a single block can also verify seats. */
+async function readDirectory(net: Network, first: ValidatorDirectoryPage) {
   let directoryBlock = first.block;
-  const byName = new Map<string, ValidatorInfo>();
+  const names = new Set<string>();
+  const validators: ValidatorInfo[] = [];
+  let listing = first;
   for (let page = 1; ; page += 1) {
-    const listing = page === 1 ? first : await directoryPage(net, page);
     if (listing.items.length > DIRECTORY_PAGE) throw new BadResponse(`a page of validators has more than ${DIRECTORY_PAGE} items`, { reason: "page-too-long", page });
-    if (listing.block !== first.block || listing.total !== first.total || listing.totalIsEstimate) directoryBlock = undefined;
-    const before = byName.size;
-    for (const item of listing.items) if (!byName.has(item.name)) byName.set(item.name, item);
-    if (byName.size > MAX_DIRECTORY) throw new BadResponse(`the node lists more than ${MAX_DIRECTORY} validators`, { reason: "too-many", limit: MAX_DIRECTORY });
-    if (byName.size - before !== listing.items.length) directoryBlock = undefined;
-    if (!listing.hasNext || byName.size === before) {
-      if (listing.hasNext || BigInt(byName.size) !== first.total) directoryBlock = undefined;
-      return { validators: [...byName.values()], directoryBlock };
+    if (listing.total > BigInt(MAX_DIRECTORY)) throw new BadResponse(`the node lists more than ${MAX_DIRECTORY} validators`, { reason: "too-many", limit: MAX_DIRECTORY });
+    if (listing.block !== first.block) directoryBlock = undefined;
+    const end = validators.length + listing.items.length;
+    if (listing.page !== page || listing.totalIsEstimate || listing.total !== first.total || BigInt(end) > first.total) {
+      throw new BadResponse("inconsistent validator count", { reason: "total", page });
     }
+    for (const item of listing.items) {
+      if (!item.name.trim() || names.has(item.name)) throw new BadResponse("invalid validator name in directory", { reason: "name", page });
+      names.add(item.name);
+      validators.push(item);
+    }
+    // A continuation must start at the first unread row. Each request consumes at least one
+    // entry of the bounded total, except for the valid empty directory.
+    const next = listing.nextOffset;
+    const more = BigInt(end) < first.total;
+    if (listing.hasNext !== more || (more && !listing.items.length) || next !== (more ? end : null)) {
+      throw new BadResponse("incomplete validator directory", { reason: "continuation", page });
+    }
+    if (next === null) return { validators, directoryBlock };
+    listing = await net.validators.list({ page: page + 1, limit: DIRECTORY_PAGE, offset: next });
   }
 }
 

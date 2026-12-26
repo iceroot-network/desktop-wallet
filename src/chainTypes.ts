@@ -40,6 +40,11 @@ export interface PageOptions {
   readonly limit?: number;
 }
 
+/** A relay may return fewer validators than requested. Resume at the offset it supplied. */
+export interface ValidatorDirectoryPage extends Page<ValidatorInfo> {
+  readonly nextOffset: number | null;
+}
+
 /** A balance of one asset. */
 export interface Balance {
   readonly asset: AssetId;
@@ -201,7 +206,7 @@ export interface Network {
   readonly rules: { readonly maxAmount: bigint };
   readonly accounts: { get(address: string): Promise<AccountInfo> };
   readonly history: { forAccount(address: string, options?: PageOptions): Promise<Page<TxRecord>> };
-  readonly validators: { list(options?: PageOptions): Promise<Page<ValidatorInfo>> };
+  readonly validators: { list(options?: PageOptions & { readonly offset?: number }): Promise<ValidatorDirectoryPage> };
   /** The height of the node's last block, as last read. */
   readonly height: bigint;
   /** Reads the node's status, and follows its height. */

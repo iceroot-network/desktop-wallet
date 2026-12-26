@@ -54,6 +54,13 @@ function show(given: WalletData, selected: WalletReference | null = ref, hideBal
 /** The facts shown, as [label, value] pairs in order. */
 const facts = () => [...document.querySelectorAll("dl.flow-facts > div")].map(row => [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent]);
 
+test.each([true, false])("a missing directory does not infer registration from the account name (%s)", named => {
+  show({ ...(named ? asValidator({}) : withInfo({ validatorName: undefined })), validators: [], directoryUnavailable: true });
+  expect(screen.getByRole("alert").textContent).toContain("Could not load all validators.");
+  expect(screen.queryByText("Not registered")).toBeNull();
+  expect(screen.queryByText(/does not show it under/)).toBeNull();
+});
+
 test("the account's own validator, as the network lists it under the account's address", () => {
   const address = data.wallets[0].info.address;
   const status: ValidatorStatus = "active";

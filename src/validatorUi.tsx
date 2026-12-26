@@ -9,6 +9,24 @@ import { blocksBehind } from "./validatorFigures";
 import { isBusy, isNotFound, type ReadQueue, type Stamp } from "./validatorReads";
 import { formatAmount } from "./walletData";
 
+/** Reuse the wallet refresh so a retry checks the network identity and the accounts as well. */
+export function DirectoryError({ retry }: { retry?: () => Promise<void> }) {
+  const [pending, setPending] = useState(false);
+  async function reload() {
+    if (!retry || pending) return;
+    setPending(true);
+    try {
+      await retry();
+    } finally {
+      setPending(false);
+    }
+  }
+  return <div className="error-banner" role="alert">
+    <span>Could not load all validators. Check your connection and try again.</span>
+    {retry && <button type="button" className="button button-secondary" disabled={pending} aria-busy={pending} onClick={reload}>Retry</button>}
+  </div>;
+}
+
 export type ReadState<T> =
   | { readonly status: "loading" }
   | { readonly status: "ready"; readonly data: T }

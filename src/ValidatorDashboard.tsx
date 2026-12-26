@@ -8,7 +8,7 @@ import { RewardsSection } from "./ValidatorRewards";
 import { ppmText, reliabilityReasonText, seatText } from "./validatorFigures";
 import { validatorReads, type SeatState, type ValidatorReads, type ValidatorRecord } from "./validatorReads";
 import { ProductionSection, RoundsSection, SharingSection, VotersSection } from "./ValidatorSections";
-import { HIDDEN, ReadAt, ReadStatus, money, useQueueBusy, useRead, type ReadState } from "./validatorUi";
+import { DirectoryError, HIDDEN, ReadAt, ReadStatus, money, useQueueBusy, useRead, type ReadState } from "./validatorUi";
 import { STATUS_WORDS, safeText } from "./walletData";
 import { WalletSelect, type WalletPageProps } from "./WalletPages";
 import "./validator-dashboard.css";
@@ -116,6 +116,7 @@ export function ValidatorDashboard(props: WalletPageProps & { selected: WalletRe
   let body;
   if (!selected) body = <p className="flow-note">No wallet yet, so there is no validator to show. Create, import or track a wallet first.</p>;
   else if (!view) body = <p className="flow-note">Select a wallet that can be read on this network.</p>;
+  else if (data.directoryUnavailable) body = <DirectoryError retry={props.retryDirectory} />;
   else if (!own) body = <p className="flow-note">This wallet's account is not a validator. <button type="button" className="text-link" onClick={props.onProfile}>Open validator profile</button></p>;
   else if (!reads) body = <p className="flow-note">Connect to the confirmed network to read this validator.</p>;
   else body = <Body key={`${net.chain.nethash}:${selected.id}:${own.address}`} {...props} address={own.address} reads={reads} cacheKey={props.cacheKey ?? `${heartwoodOf(net)?.config.genesisHash ?? "network"}:${own.address}`} />;

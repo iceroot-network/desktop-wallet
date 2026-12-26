@@ -72,6 +72,12 @@ function reads(overrides: Partial<ValidatorReads> = {}): ValidatorReads {
   return { ...base, ...overrides };
 }
 
+test("a refused directory does not mark an existing validator as unregistered", () => {
+  show(null, { data: { ...asValidator(), validators: [], directoryUnavailable: true } });
+  expect(screen.getByRole("alert").textContent).toContain("Could not load all validators.");
+  expect(screen.queryByText(/account is not a validator/)).toBeNull();
+});
+
 function show(given: ValidatorReads | null, options: { data?: WalletData; hideBalances?: boolean; selected?: WalletReference | null; onProfile?: () => void } = {}) {
   const view = options.data ?? asValidator();
   const selected = options.selected === undefined ? ref : options.selected;

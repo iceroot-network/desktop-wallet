@@ -19,7 +19,8 @@ async function openProfile(page: Page) {
     "/network/list": recorded.list, "/network/configuration": recorded.configuration,
     "/network/status": recorded.status, "/indexer/status": recorded.indexerStatus,
     "/account/balance": recorded.balance, "/account/details": recorded.details,
-    "/search/transactions": recorded.history, "/search/blocks": recorded.blocks, "/validator/list": recorded.validators,
+    "/search/transactions": recorded.history, "/search/blocks": recorded.blocks,
+    "/validator/list": { ...recorded.validators, total_count: recorded.validators.validators.length, next_offset: null },
   };
   await page.route("**/api/**", route => {
     const request = route.request();

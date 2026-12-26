@@ -27,7 +27,7 @@ async function serveRecorded(page: Page, vote: { validator: string; basis_points
       ? { ...heartwood.details, address: listed.address, validator: { name: listed.name, status: "active" }, ever_validator: true } : { ...heartwood.details, vote },
     "/search/transactions": () => heartwood.history,
     "/search/blocks": () => heartwood.blocks,
-    "/validator/list": () => heartwood.validators,
+    "/validator/list": () => ({ ...heartwood.validators, total_count: heartwood.validators.validators.length, next_offset: null }),
     "/validator": () => ({ ...validators.seated.record, validator: { ...validators.seated.record.validator, name: listed.name, address: listed.address } }),
     "/finality/validator": () => validators.seated.seat,
   };
@@ -37,12 +37,14 @@ async function serveRecorded(page: Page, vote: { validator: string; basis_points
     const path = new URL(request.url()).pathname.replace(/^.*\/api/, "");
     const answer = table[path];
     if (!answer) return route.fulfill({ status: 404, headers: cors, body: "{}" });
-    return route.fulfill({ status: 200, headers: { ...cors, "content-type": "application/json" }, body: JSON.stringify(overrides[path] ?? answer(request.postDataJSON() ?? {})) });
+    const reply = overrides[path] ?? answer;
+    const value = typeof reply === "function" ? reply(request.postDataJSON() ?? {}) : reply;
+    return route.fulfill({ status: 200, headers: { ...cors, "content-type": "application/json" }, body: JSON.stringify(value) });
   });
 }
 
-async function openWallet(page: Page) {
-  await serveRecorded(page);
+async function openWallet(page: Page, overrides: Record<string, unknown> = {}) {
+  await serveRecorded(page, [], overrides);
   await startProfile(page);
   await checkNode(page, "127.0.0.1:27669", "127.0.0.1:28670");
   await finishProfileAndTrack(page, listed.address);
@@ -52,6 +54,36 @@ async function openWallet(page: Page) {
 }
 
 const destinations = ["Overview", "Wallets", "Contacts", "Validators"];
+
+test("an incomplete validator list keeps the wallet available and Retry follows short pages", async ({ page }) => {
+  let complete = false;
+  const offsets: number[] = [];
+  await openWallet(page, { "/validator/list": ({ offset }: { offset: number }) => {
+    offsets.push(offset);
+    const rows = heartwood.validators.validators;
+    const row = complete ? rows[offset] : rows[0];
+    return { ...heartwood.validators, validators: row ? [row] : [], total_count: rows.length, next_offset: offset === 0 ? 1 : null };
+  } });
+  const warning = page.getByText("Could not load all validators. Check your connection and try again.");
+  await openWalletAction(page, "Validator profile");
+  await expect(warning).toBeVisible();
+  await expect(page.getByText("Not registered")).toHaveCount(0);
+  await openPage(page, "Validators");
+  await expect(warning).toBeVisible();
+  const table = page.getByRole("table", { name: "Validator directory" });
+  await expect(table).toHaveCount(0);
+  await expect(page.locator(".validator-metrics dd")).toHaveText(["—", "—", "—", "—"]);
+  complete = true;
+  offsets.length = 0;
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(warning).toHaveCount(0);
+  await expect(table.locator("tbody tr")).toHaveCount(2);
+  await expect(page.locator(".validator-metrics dd").first()).toHaveText("2");
+  expect(offsets.slice(0, 2)).toEqual([0, 1]);
+  await openWalletAction(page, "Validator dashboard");
+  await expect(page.getByRole("heading", { name: "Validator", level: 1 })).toBeVisible();
+});
+
 const menuItems = (page: Page) => page.locator("nav[aria-label='Main navigation'] button")
   .evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label")));
 

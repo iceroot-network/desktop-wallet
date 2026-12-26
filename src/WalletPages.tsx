@@ -29,7 +29,7 @@ import "./transfer-pages.css";
 
 /** What every page of a connected profile reads: the network, the wallet data and the selection. */
 /** `heldIds`: the wallets from a recovery phrase. The portfolio total counts only these; Receive also shows tracked addresses with a view-only note. */
-export type WalletPageProps = { fixedWallet?: boolean; net: Network; data: WalletData; selectedWalletId: string; onSelectWallet: (id: string) => void; hideBalances?: boolean; heldIds?: ReadonlySet<string>; calendar?: CalendarMode };
+export type WalletPageProps = { fixedWallet?: boolean; net: Network; data: WalletData; selectedWalletId: string; onSelectWallet: (id: string) => void; retryDirectory?: () => Promise<void>; hideBalances?: boolean; heldIds?: ReadonlySet<string>; calendar?: CalendarMode };
 
 const walletFor = (props: WalletPageProps) => props.data.wallets.find(wallet => wallet.ref.id === props.selectedWalletId);
 const hidden = "••••";

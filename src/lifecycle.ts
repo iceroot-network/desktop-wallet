@@ -186,7 +186,10 @@ export function identitySettled(net: Network): Promise<void> {
 export async function readWallets(net: Network, refs: readonly WalletRef[], options: { readonly afterWatch?: boolean } = {}): Promise<WalletData> {
   let data: WalletData;
   try {
-    data = await loadWalletData(net, refs, options);
+    data = await loadWalletData(net, refs, {
+      ...options,
+      onDirectoryError: error => countFailure(net, error),
+    });
   } catch (error) {
     countFailure(net, error);
     throw error;

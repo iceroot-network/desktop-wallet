@@ -345,6 +345,32 @@ test("the node's refusal of a taken name is worded", async () => {
 
 const asValidator = { name: "alder", validator: true };
 
+test("a refused directory hides registration until the list can be checked", async () => {
+  const { props, rerender } = screenFor({ props: { directoryUnavailable: true } });
+  await act(async () => {});
+  expect(screen.queryByRole("button", { name: "Register as a validator" })).toBeNull();
+  rerender(<ValidatorActions {...props} directoryUnavailable={false} />);
+  expect(await registerButton()).toBeTruthy();
+});
+
+test("a directory failure during review blocks signing without losing the review or a subsequent receipt", async () => {
+  const { props, rerender, log } = screenFor({ identity: asValidator, props: { status: "active" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Resign as a validator for now" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Review transaction" }));
+  const sign = await screen.findByRole<HTMLButtonElement>("button", { name: "Sign and send" });
+  rerender(<ValidatorActions {...props} directoryUnavailable />);
+  expect(sign.disabled).toBe(true);
+  fireEvent.click(sign);
+  expect(log).not.toContain("id_draft_sign");
+  rerender(<ValidatorActions {...props} />);
+  expect(sign.disabled).toBe(false);
+  fireEvent.click(sign);
+  await screen.findByRole("button", { name: "Done" });
+  rerender(<ValidatorActions {...props} directoryUnavailable />);
+  expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
+  expect(log.filter(item => item === "id_signed_submit")).toHaveLength(1);
+});
+
 test.each([
   ["active", "Resign as a validator for now", "temporary", /106 blocks/],
   ["active", "Resign as a validator for good", "permanent", /keeps forging until another validator replaces it.*resignation is permanent/],

@@ -105,11 +105,22 @@ test("a followed funded account shows balance, history, newest blocks and valida
   await openPage(page, "Validators");
   const entries: { name: string; address: string }[] = [];
   const limit = 100;
-  for (let offset = 0; offset < 2_000; offset += limit) {
+  let total: number | undefined;
+  for (let offset = 0; offset < 2_000;) {
     const listing = await ask(request, net.relay, "/validator/list", { offset, limit });
+    total ??= listing.total_count;
+    expect(listing.total_count).toBe(total);
+    expect(listing.total_count).toBeLessThanOrEqual(2_000);
+    expect(listing.validators.length).toBeLessThanOrEqual(limit);
     entries.push(...listing.validators);
-    if (listing.validators.length < limit || entries.length >= listing.total_count) break;
+    if (listing.next_offset == null) break;
+    expect(listing.next_offset).toBeGreaterThan(offset);
+    expect(listing.next_offset).toBe(entries.length);
+    expect(listing.next_offset).toBeLessThan(listing.total_count);
+    offset = listing.next_offset;
   }
+  expect(entries).toHaveLength(total!);
+  expect(new Set(entries.map(entry => entry.name)).size).toBe(entries.length);
   expect(entries.length).toBeGreaterThan(0);
   const table = page.getByRole("table", { name: "Validator directory" });
   await expect(table).toBeVisible();

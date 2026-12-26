@@ -568,7 +568,8 @@ export class HeartwoodReader {
     // Older relays can still supply registration data without a usable block identifier.
     let block: string | undefined;
     try { block = directoryBlock(answer); } catch { /* Leave seat information unavailable. */ }
-    return { block, validators, total: count(answer["total_count"], "total_count"), nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null };
+    const nextOffset = answer["next_offset"] == null ? null : count(answer["next_offset"], "next_offset");
+    return { block, validators, total: count(answer["total_count"], "total_count"), nextOffset };
   }
 
   /** The actual seat holders at the directory's block, including any awaiting replacement. */

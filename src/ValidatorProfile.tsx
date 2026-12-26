@@ -3,6 +3,7 @@ import { ArrowRight, BookOpen, ExternalLink, Server } from "lucide-react";
 import { openPublicPage } from "./openPage";
 import { PUBLIC_PAGES } from "./publicPages";
 import { ownValidator } from "./validator";
+import { DirectoryError } from "./validatorUi";
 import { STATUS_WORDS, formatAmount, safeText } from "./walletData";
 import { WalletSelect, type WalletPageProps } from "./WalletPages";
 import { ValidatorActions, type ValidatorActionsProps } from "./ValidatorActions";
@@ -60,6 +61,7 @@ export function ValidatorProfile(props: WalletPageProps & { selected: WalletRefe
   let body: ReactNode;
   if (!selected) body = <p className="flow-note">No wallet yet, so there is no validator to show. Create, import or track a wallet first.</p>;
   else if (!view) body = <p className="flow-note">Select a wallet that can be read on this network.</p>;
+  else if (data.directoryUnavailable) body = <DirectoryError retry={props.retryDirectory} />;
   else if (view.info.validatorName === undefined) body = <ValidatorIntro />;
   else if (!own) body = <p className="flow-note">{`This account has the validator name ${safeText(view.info.validatorName)}, but the network's validator list does not show it under this account's address.`}</p>;
   else body = <dl className="flow-facts validator-profile-facts">
@@ -73,11 +75,11 @@ export function ValidatorProfile(props: WalletPageProps & { selected: WalletRefe
   const { actions } = props;
   return <div className="validator-profile"><section className="panel validator-profile-summary">
     <div className="panel-head"><h2><Server aria-hidden="true" size={18} />This wallet's validator</h2>
-      {selected && view && view.info.validatorName === undefined && <span className="validator-unregistered">Not registered</span>}
+      {selected && view && !data.directoryUnavailable && view.info.validatorName === undefined && <span className="validator-unregistered">Not registered</span>}
       <WalletSelect {...props} /></div>
     <div className="panel-body">{body}</div>
   </section>
   {actions && selected && view && <ValidatorActions key={selected.id} {...actions} walletName={selected.name} address={selected.address}
-    status={own?.status} takenNames={new Set(data.validators.map(validator => validator.name))} balance={view.balance} hideBalances={props.hideBalances} height={data.height} />}
+    status={own?.status} directoryUnavailable={data.directoryUnavailable} takenNames={new Set(data.validators.map(validator => validator.name))} balance={view.balance} hideBalances={props.hideBalances} height={data.height} />}
   </div>;
 }

@@ -21,7 +21,7 @@ async function openSend(page: Page, withAsset = false, resolve?: (name: string) 
     "/network/list": recorded.list, "/network/configuration": recorded.configuration,
     "/network/status": recorded.status, "/indexer/status": recorded.indexerStatus,
     "/search/transactions": recorded.history, "/search/blocks": recorded.blocks,
-    "/validator/list": recorded.validators,
+    "/validator/list": { ...recorded.validators, total_count: recorded.validators.validators.length, next_offset: null },
   };
   await page.route("**/api/**", async route => {
     const request = route.request();

@@ -18,7 +18,7 @@ test("reads each wallet's balance in base units and every page of validators", a
     expect(typeof wallet.balance).toBe("bigint");
     expect(wallet.balance).toBe(wallet.info.balances.find(balance => balance.asset === net.token.assetId)?.amount ?? 0n);
   }
-  // The recorded directory lists two validators; the read ends at the page that adds no new name.
+  // The default replay serves the two recorded validators as a complete directory.
   expect(data.validators.map(validator => validator.name)).toEqual(RECORDED.validators.validators.map(validator => validator.name));
   expect(requests).toContain("POST /validator/list");
   expect(data.height).toBe(BigInt(RECORDED.status.current_block_identifier.index));
@@ -111,72 +111,86 @@ test("reads each balance under the network's own token asset id, not a fixed nam
   }
 });
 
-/**
- * The directory read of `loadWalletData` from a relay that answers each page with
- * `pages(page)`: those names, each on an entry of the recorded directory whose `voters`
- * numbers the entries served, so a test can tell which entry of a name was kept. The relay
- * serves at most 50 pages, so a read that does not end fails at once. Gives what the read
- * returned or threw, and the options of each page it asked for.
- */
-async function readDirectoryFrom(pages: (page: number) => { readonly names: readonly string[]; readonly hasNext: boolean }) {
-  const [entry] = (await net.validators.list({ page: 1, limit: 100 })).items;
-  const asked: unknown[] = [];
-  let served = 0n;
-  const list = vi.spyOn(net.validators, "list").mockImplementation(async (options = {}) => {
-    asked.push(options);
-    if (asked.length > 50) throw new Error("the relay serves at most 50 pages");
-    const page = options.page ?? 1;
-    const { names, hasNext } = pages(page);
-    const items = names.map(name => { served += 1n; return { ...entry, name, voters: served }; });
-    return { items, page, pageCount: page, total: served, totalIsEstimate: false, hasNext };
-  });
-  try {
-    return { data: await loadWalletData(net, []), error: undefined, asked };
-  } catch (error) {
-    return { data: undefined, error, asked };
-  } finally {
-    list.mockRestore();
-  }
+/** Drive the real network adapter with pages that can be smaller than the requested limit. */
+function directory(pages: (offset: number) => { names: string[]; total: number; next: unknown }) {
+  const offsets: number[] = [];
+  const list = ({ body }: { body: { offset: number; limit: number } }) => {
+    offsets.push(body.offset);
+    if (body.limit !== 100 || offsets.length > 25) throw new Error("Unexpected directory request");
+    const { names, total, next } = pages(body.offset);
+    return {
+      ...RECORDED.validators, total_count: total, next_offset: next,
+      validators: names.map(name => ({ ...RECORDED.validators.validators[0], name, address: "test-" + name })),
+    };
+  };
+  return { offsets, open: async () => (await recordedNetwork({ overrides: { "/validator/list": list } })).net };
 }
 
-/** An error's code and details when it is the SDK's `BadResponse`, or the error itself. */
-const refusal = (error: unknown) => (error instanceof BadResponse ? { code: error.code, details: error.details } : error);
+test("follows the returned offset and keeps the relay order across uneven directory pages", async () => {
+  const names = ["pine", "birch", "fir", "ash", "oak"];
+  const { offsets, open } = directory(offset => {
+    const next = offset === 0 ? 2 : offset === 2 ? 3 : null;
+    return { names: names.slice(offset, next ?? names.length), total: names.length, next };
+  });
+  const data = await loadWalletData(await open(), []);
+  expect(data.validators.map(row => row.name)).toEqual(names);
+  expect(offsets).toEqual([0, 2, 3]);
+});
 
-/** `count` new validator names, numbered from `from`. */
+test("a verified empty directory is a complete list", async () => {
+  const { open, offsets } = directory(() => ({ names: [], total: 0, next: null }));
+  const data = await loadWalletData(await open(), []);
+  expect(data.validators).toEqual([]);
+  expect(data.directoryUnavailable).toBeUndefined();
+  expect(offsets).toEqual([0]);
+});
+
+test.each([
+  { reason: "repeated page", names: ["a", "b"], total: 5, next: 4 },
+  { reason: "overlapping page", names: ["b", "c"], total: 5, next: 4 },
+  { reason: "duplicate on the last page", names: ["c", "d", "d"], total: 5, next: null },
+  { reason: "empty continuation", names: [], total: 5, next: 3 },
+  { reason: "short final page", names: ["c"], total: 5, next: null },
+  { reason: "more results than declared", names: ["c", "d", "e", "f"], total: 5, next: null },
+  { reason: "total changes", names: ["c"], total: 3, next: null },
+  { reason: "cursor goes backwards", names: ["c"], total: 5, next: 1 },
+  { reason: "cursor stalls", names: ["c"], total: 5, next: 2 },
+  { reason: "cursor skips an entry", names: ["c"], total: 5, next: 4 },
+  { reason: "cursor after the last entry", names: ["c", "d", "e"], total: 5, next: 5 },
+])("refuses the whole directory on an inconsistent response ($reason)", async second => {
+  const { open, offsets } = directory(offset => offset === 0 ? { names: ["a", "b"], total: 5, next: 2 } : second);
+  await expect(loadWalletData(await open(), [])).rejects.toBeInstanceOf(BadResponse);
+  expect(offsets).toEqual([0, 2]);
+});
+
+test.each(["1", -1, 1.5, Number.MAX_SAFE_INTEGER + 1, false])("rejects a malformed final cursor %s", async next => {
+  const { open, offsets } = directory(() => ({ names: ["a"], total: 1, next }));
+  await expect(loadWalletData(await open(), [])).rejects.toMatchObject({ code: "bad-answer" });
+  expect(offsets).toEqual([0]);
+});
+
 const newNames = (count: number, from: number) => Array.from({ length: count }, (_, index) => `validator-${from + index}`);
 
-test("ends the validator directory read at a page that adds no new name, though the relay says a next page exists", async () => {
-  // Every page holds the same two validators and says that a next page exists.
-  const { data, error, asked } = await readDirectoryFrom(() => ({ names: ["alpha", "beta"], hasNext: true }));
-  expect(error).toBeUndefined();
-  expect(data?.validators.map(validator => validator.name)).toEqual(["alpha", "beta"]);
-  expect(asked).toEqual([{ page: 1, limit: 100 }, { page: 2, limit: 100 }]);
+test("refuses a page longer than the requested limit, including on a later page", async () => {
+  const { open, offsets } = directory(offset => offset === 0
+    ? { names: ["a"], total: 102, next: 1 }
+    : { names: newNames(101, offset), total: 102, next: null });
+  await expect(loadWalletData(await open(), [])).rejects.toMatchObject({ code: "BadResponse", details: { reason: "page-too-long", page: 2 } });
+  expect(offsets).toEqual([0, 1]);
 });
 
-test("keeps the first entry of each validator name, in the order the node lists them", async () => {
-  const { data, error } = await readDirectoryFrom(page => (page === 1 ? { names: ["alpha", "beta", "alpha"], hasNext: true } : { names: ["beta", "gamma"], hasNext: false }));
-  expect(error).toBeUndefined();
-  // Served in this order: alpha 1, beta 2, alpha 3, beta 4, gamma 5.
-  expect(data?.validators.map(validator => [validator.name, validator.voters])).toEqual([["alpha", 1n], ["beta", 2n], ["gamma", 5n]]);
-});
-
-test("refuses a page of validators with more items than the read asked for", async () => {
-  const { error, asked } = await readDirectoryFrom(page => (page === 1 ? { names: newNames(100, 1), hasNext: true } : { names: newNames(101, 101), hasNext: false }));
-  expect(refusal(error)).toEqual({ code: "BadResponse", details: { reason: "page-too-long", page: 2 } });
-  expect(asked).toHaveLength(2);
-});
-
-test("refuses a directory of more than 2,000 validators, and reads one of 2,000", async () => {
-  // 21 pages of 100 new names.
-  const tooMany = await readDirectoryFrom(page => ({ names: newNames(100, (page - 1) * 100 + 1), hasNext: page < 21 }));
-  expect(refusal(tooMany.error)).toEqual({ code: "BadResponse", details: { reason: "too-many", limit: 2_000 } });
-  expect(tooMany.asked).toHaveLength(21);
-  // 2,000 names are read; a 2,001st is refused.
-  const full = await readDirectoryFrom(page => ({ names: newNames(100, (page - 1) * 100 + 1), hasNext: page < 20 }));
-  expect(full.error).toBeUndefined();
-  expect(full.data?.validators).toHaveLength(2_000);
-  const oneMore = await readDirectoryFrom(page => (page <= 20 ? { names: newNames(100, (page - 1) * 100 + 1), hasNext: true } : { names: newNames(1, 2_001), hasNext: false }));
-  expect(refusal(oneMore.error)).toEqual({ code: "BadResponse", details: { reason: "too-many", limit: 2_000 } });
+test("accepts 2,000 validators and stops before requesting more than the directory limit", async () => {
+  const pages = (total: number) => directory(offset => ({
+    names: newNames(100, offset), total, next: offset + 100 < total ? offset + 100 : null,
+  }));
+  const full = pages(2_000);
+  expect((await loadWalletData(await full.open(), [])).validators).toHaveLength(2_000);
+  expect(full.offsets).toHaveLength(20);
+  for (const total of [2_001, 2_100]) {
+    const tooMany = pages(total);
+    await expect(loadWalletData(await tooMany.open(), [])).rejects.toMatchObject({ code: "BadResponse", details: { reason: "too-many", limit: 2_000 } });
+    expect(tooMany.offsets).toEqual([0]);
+  }
 });
 
 test("asks the node for its height, unless the watch has just read it", async () => {
