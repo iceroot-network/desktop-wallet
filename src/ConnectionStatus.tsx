@@ -26,12 +26,12 @@ function BlockHeight({ text }: { text: string }) {
   return <span className="connection-block">block {text}<span className="dev-tag">dev</span></span>;
 }
 
-/** The topbar chip. The topbar sits on the dark app frame in both themes, so the row resolves the dark tokens. */
+/** The chip and the block height share the top bar's theme. */
 export function ConnectionRow({ snapshot, showBlock, onOpen }: { snapshot: ConnectionSnapshot; showBlock: boolean; onOpen: () => void }) {
   const copy = connectionStates[snapshot.state];
   const block = showBlock ? blockHeightText(snapshot) : null;
   // Only the chip is live, so a moving block height is never announced.
-  return <div className="connection-row" data-theme="dark">
+  return <div className="connection-row">
     <span aria-live="polite" aria-atomic="true"><button type="button" className="connection-chip" data-tone={copy.tone} onClick={onOpen} title={copy.meaning}>
       <ConnectionIcon state={snapshot.state} size={13} />
       <span className="connection-sr">Connection status: </span>{copy.label}

@@ -130,6 +130,19 @@ test("shows only the load error when the local wallet data is refused", async ()
   expect(testVault.mocks.saveTheme).not.toHaveBeenCalled();
 });
 
+test("the connection status follows the top bar theme in both directions", async () => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  const theme = async () => (await screen.findByRole("button", { name: /^Connection status: ?Live$/ }))
+    .closest("[data-theme]")?.getAttribute("data-theme");
+  expect(await theme()).toBe("dark");
+  fireEvent.click(screen.getByRole("button", { name: "Use light theme" }));
+  expect(await theme()).toBe("light");
+  fireEvent.click(screen.getByRole("button", { name: "Use dark theme" }));
+  expect(await theme()).toBe("dark");
+});
+
 test("opens a profile, pins the devnet identity and shows the balance the node reports", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);

@@ -13,6 +13,7 @@
 .connection-chip::before { background: currentColor; opacity: .1; }
 .connection-chip::after { border: 1px solid currentColor; opacity: .3; }
 .connection-chip:hover::before { opacity: .17; }
+[data-theme="light"] .connection-chip:hover::before { opacity: .14; }
 .connection-icon { flex: none; color: var(--connection-icon); }
 .connection-dot { position: relative; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--connection-icon); }
 .connection-dot.is-pulsing::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: inherit; animation: connection-pulse 1.8s ease-out infinite; }
