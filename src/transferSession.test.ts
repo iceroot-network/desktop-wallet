@@ -13,7 +13,7 @@ const pin = { chainId: "27668", genesisHash: "2".repeat(64) };
 const entries = [{ recipient: RECIPIENT, amount: "1" }];
 
 let submits: (() => Promise<unknown>)[] = [];
-function session(reader: ConstructorParameters<typeof TransferSession>[0]["reader"] = null): TransferSession {
+function session(reader: ConstructorParameters<typeof TransferSession>[0]["reader"] = null, keyHandle = () => 2): TransferSession {
   const network = { ...pin, network: "devnet" };
   const command = vi.fn(async (name: string, args: Record<string, unknown>) => {
     switch (name) {
@@ -30,7 +30,7 @@ function session(reader: ConstructorParameters<typeof TransferSession>[0]["reade
     }
   });
   const platform: WalletPlatform = { command: async <T>(name: string, args: Record<string, unknown>) => await command(name, args) as T, lockSettled: vi.fn(async () => {}) };
-  return new TransferSession({ platform, pin, profileId: "profile", wallet: { address: ADDRESS }, keyHandle: () => 2, addressCheck: () => null, reader });
+  return new TransferSession({ platform, pin, profileId: "profile", wallet: { address: ADDRESS }, keyHandle, addressCheck: () => null, reader });
 }
 const timeout = () => Promise.reject(new PqError("Timeout", "no answer"));
 async function sendWithNoAnswer(): Promise<TransferSession> {
@@ -51,6 +51,53 @@ test("an entry kept by a host's own send screen makes a new session start unknow
   holdUnresolved(ADDRESS, ID, pin);
   expect(unresolvedSend(ADDRESS, pin)).toBe(ID);
   expect(session().view.unknown).toBe(true);
+});
+
+test.each(["included", "waiting", "unavailable", "replaced", "closed", "elsewhere"] as const)(
+  "a previous submission is checked before drafting another transfer (%s)", async state => {
+    const earlier = "d".repeat(64), newer = "c".repeat(64);
+    const history = vi.fn(async () => {
+      if (state === "unavailable") throw new Error("Private read details");
+      if (state === "replaced") holdUnresolved(ADDRESS, newer, pin);
+      const entries = state === "waiting" ? [] : [{ id: earlier, height: 4, finalized: false }];
+      return { entries, total: entries.length, nextOffset: null };
+    });
+    const key = vi.fn(() => 2);
+    const one = session({ history }, key);
+    holdUnresolved(ADDRESS, earlier, state === "elsewhere" ? { ...pin, genesisHash: "3".repeat(64) } : pin);
+    const reading = one.prepare(entries, "");
+    if (state === "closed") await one.close();
+    await reading;
+    const allowed = state === "waiting" || state === "elsewhere";
+    expect(history).toHaveBeenCalledTimes(state === "elsewhere" ? 0 : 1);
+    expect(key).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    expect(one.view.stage).toBe(allowed ? "review" : "details");
+    expect(one.view.error).not.toContain("Private read details");
+    if (state === "included") {
+      expect(one.view.error).toContain("This transaction is already in a block.");
+      expect(unresolvedSend(ADDRESS, pin)).toBeUndefined();
+      await one.prepare(entries, "");
+      expect(one.view.stage).toBe("review");
+      expect(history).toHaveBeenCalledTimes(1);
+    } else if (state !== "elsewhere") {
+      expect(unresolvedSend(ADDRESS, pin)).toBe(state === "replaced" ? newer : earlier);
+      if (state !== "closed") expect(one.view.unknown).toBe(true);
+    }
+    await one.close();
+  },
+);
+
+test("a previous submission stays separate from retrying the same signed transfer", async () => {
+  const history = vi.fn(async () => ({ entries: [], total: 0, nextOffset: null }));
+  const one = session({ history });
+  submits = [timeout, timeout];
+  await one.prepare(entries, "");
+  await one.confirm(entries, "");
+  await one.resend();
+  expect(history).not.toHaveBeenCalled();
+  expect(one.view.kept).toBe(true);
+  expect(unresolvedSend(ADDRESS, pin)).toBe(ID);
+  await one.close();
 });
 
 test("a send with no answer stays unsettled after the session closes: the next session starts unknown", async () => {

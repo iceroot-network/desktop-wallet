@@ -20,7 +20,7 @@ import {
 } from "./shared/wallet-ops/pqSend";
 import type { PqLink, StateReader, TransactionPreview, TrustedChain, TxState } from "./shared/wallet-ops/pqSend";
 import { watchFinality } from "./shared/wallet-ops/finalityWatch";
-import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
+import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED, sentenceFor } from "./shared/wallet-ops/pqSentences";
 import { holdUnresolved, settleUnresolved, unresolvedSend } from "./shared/wallet-ops/transferSession";
 import type { WalletPlatform } from "./shared/wallet-ops/platform";
 import {
@@ -154,8 +154,23 @@ export class ValidatorSession {
   }
 
   async #context() {
-    const { pin } = this.#deps;
+    const { pin, wallet, reader } = this.#deps;
     if (pin === null) throw new Error("This network's chain is not confirmed yet. Confirm the network first.");
+    const earlier = unresolvedSend(wallet.address, pin);
+    if (earlier && reader) {
+      const state = await transactionState(reader, wallet.address, earlier).catch(() => null);
+      if (this.#closed) throw new Error("closed");
+      if (!state || unresolvedSend(wallet.address, pin) !== earlier) {
+        this.#set({ unknown: true });
+        throw new Error(MAY_HAVE_BEEN_RECEIVED);
+      }
+      if (state.kind !== "waiting") {
+        settleUnresolved(wallet.address, earlier, pin);
+        this.#set({ unknown: false });
+        throw new Error(sentenceFor("NotSent", { refusal: "already_confirmed" }, "send")!);
+      }
+      this.#set({ unknown: true });
+    }
     const key = await this.#deps.keyHandle();
     if (this.#closed) throw new Error("closed");
     if (key === undefined) throw new PqError("KeyReleased", "The wallet is locked. Enter its password again.");

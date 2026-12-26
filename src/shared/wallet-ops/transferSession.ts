@@ -16,7 +16,7 @@ import {
 } from './pqSend.ts';
 import type { DraftExtras, PqLink, StateReader, TransactionPreview, TransferEntry, TrustedChain, TxState } from './pqSend.ts';
 import { watchFinality } from './finalityWatch.ts';
-import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from './pqSentences.ts';
+import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED, sentenceFor } from './pqSentences.ts';
 import type { WalletPlatform } from './platform.ts';
 import { exactAmount, requestOperation, requestPermission, signNamePermission, transferRows } from './pqOperations.ts';
 import type { Asset, OperationForm, OperationReview, PermissionPreview, ReviewRow } from './pqOperations.ts';
@@ -178,13 +178,29 @@ export class TransferSession {
   }
 
   /** Builds a draft natively and keeps it only if its preview was checked and can be shown. */
-  #prepare(form: string, memo: string, build: (context: DraftContext, hold: (draft: number) => void) => Promise<TransactionReview | PermissionReview>, checkFee?: FeeCheck): Promise<void> {
+  #prepare(form: string, memo: string, build: (context: DraftContext, hold: (draft: number) => void) => Promise<TransactionReview | PermissionReview>, checkFee?: FeeCheck, localPermission = false): Promise<void> {
     return this.#step(async () => {
       let draft: number | null = null;
       try {
         if (memoTooLong(memo)) throw new Error(memoLimitText);
-        const { pin } = this.#deps;
+        const { pin, reader, wallet } = this.#deps;
         if (pin === null) throw new Error("This network's chain is not confirmed yet. Confirm the network first.");
+        // A local permission never submits a transaction. Check earlier sends before any new network draft.
+        const earlier = !localPermission && reader ? this.#pending() : undefined;
+        if (earlier && reader) {
+          const state = await transactionState(reader, wallet.address, earlier).catch(() => null);
+          if (this.#closed) return;
+          if (!state || this.#pending() !== earlier) {
+            this.#set({ unknown: true, error: MAY_HAVE_BEEN_RECEIVED });
+            return;
+          }
+          if (state.kind !== 'waiting') {
+            this.#savePending(undefined);
+            this.#set({ unknown: false, error: sentenceFor('NotSent', { refusal: 'already_confirmed' }, 'send')! });
+            return;
+          }
+          this.#set({ unknown: true });
+        }
         const key = await this.#deps.keyHandle();
         if (this.#closed) return;
         if (key === undefined) throw new PqError('KeyReleased', 'The wallet is locked. Enter its password again.');
@@ -230,7 +246,8 @@ export class TransferSession {
    */
   async transferFee(recipient: string, memo: string, asset?: Asset, signal?: AbortSignal): Promise<bigint> {
     if (this.#closed || signal?.aborted) throw new Error('Transfer cancelled.');
-    const probe = new TransferSession(this.#deps);
+    // A fee estimate cannot be sent and must not consume the earlier transaction's warning.
+    const probe = new TransferSession({ ...this.#deps, reader: null });
     const cancel = () => { void probe.close(); };
     signal?.addEventListener('abort', cancel, { once: true });
     const entries = [{ recipient: recipient.trim() || this.#deps.wallet.address, amount: exactAmount(1n, asset?.decimals ?? 18) }];
@@ -285,7 +302,7 @@ export class TransferSession {
         return this.#transaction(draft, preview, { ...details, amount: { label: 'BURN AMOUNT', value: burned, symbol: this.#ticker, native: true } }, burned);
       }
       return this.#transaction(draft, preview, details);
-    }, checkFee);
+    }, checkFee, form.kind === 'name-authorization');
   }
 
   /** Prepares a transaction of the host's own (`DraftRequest`); `form` is the one text of everything the holder typed. */

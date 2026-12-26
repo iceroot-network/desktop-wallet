@@ -416,6 +416,38 @@ describe("an earlier send that got no answer", () => {
     expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBeUndefined();
   });
 
+  test.each(["registration", "resignation", "waiting", "unavailable", "replaced", "closed"] as const)(
+    "a previous submission is checked before a validator operation (%s)", async mode => {
+      const newer = "1".repeat(64);
+      const keyHandle = vi.fn(async () => 2);
+      const history = vi.fn(async () => {
+        if (mode === "unavailable") throw new Error("Private read details");
+        if (mode === "replaced") holdUnresolved(FUNDED_ADDRESS, newer, pin);
+        const entries = mode === "waiting" ? [] : [{ id: EARLIER, height: 2, finalized: true }];
+        return { entries, total: entries.length, nextOffset: null };
+      });
+      holdUnresolved(FUNDED_ADDRESS, EARLIER, pin);
+      const { session, log } = open({}, { reader: { history }, keyHandle });
+      const result = mode === "registration" ? session.prepareRegistration(form) : session.prepareResignation("temporary");
+      if (mode === "closed") await session.close();
+      await result;
+      expect(history).toHaveBeenCalledTimes(1);
+      expect(keyHandle).toHaveBeenCalledTimes(mode === "waiting" ? 1 : 0);
+      if (mode !== "waiting") expect(log).toEqual([]);
+      expect(session.view.stage).toBe(mode === "waiting" ? "review" : "details");
+      expect(session.view.error).not.toContain("Private read details");
+      if (mode === "registration" || mode === "resignation") {
+        expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBeUndefined();
+        expect(session.view.error).toContain("This transaction is already in a block.");
+        expect(session.view.unknown).toBe(false);
+      } else {
+        expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBe(mode === "replaced" ? newer : EARLIER);
+        expect(session.view.unknown).toBe(true);
+      }
+      await session.close();
+    },
+  );
+
   test("a wallet without an earlier send starts without the warning", () => {
     expect(open().session.view.unknown).toBe(false);
   });
