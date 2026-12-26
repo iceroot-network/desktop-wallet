@@ -301,22 +301,36 @@ export async function readAssetExits(reader: HeartwoodReader, id: string): Promi
 
 export type LockKind = 'time-lock' | 'htlc';
 export type LockRole = 'sender' | 'recipient';
-export type AccountLock = {
-  readonly id: string;
-  readonly kind: LockKind;
-  readonly role: LockRole;
+type LockTerms = {
   readonly asset: { readonly id: string; readonly symbol: string; readonly decimals: number };
   readonly amount: bigint;
   readonly sender: string;
   readonly recipient: string;
+};
+
+export type AccountLock = LockTerms & {
+  readonly id: string;
+  readonly kind: LockKind;
+  readonly role: LockRole;
   readonly claimableNow: boolean;
 };
+
+function lockTerms(item: Json): LockTerms {
+  const asset = readCurrency(item['currency']);
+  const amount = units(item['amount'], 'amount');
+  const sender = text(item['sender'], 'sender');
+  const recipient = text(item['recipient'], 'recipient');
+  if (!sender || !recipient || !amount) bad('lock');
+  if (asset.id === '0'.repeat(64) && (asset.symbol !== 'ROOT' || asset.decimals !== 18)) bad('currency');
+  return { asset, amount, sender, recipient };
+}
 
 /** Some of the open locks of an account, from `offset` on: up to three pages of a hundred. `next` is where the rest starts (null when there is no more), `total` how many the node counts. */
 export type AccountLocks = { readonly locks: AccountLock[]; readonly next: number | null; readonly total: number };
 
 export async function readAccountLocksFrom(reader: HeartwoodReader, address: string, filter: { role?: LockRole; kind?: LockKind } = {}, from = 0, beforePage?: () => void): Promise<AccountLocks> {
   const found: AccountLock[] = [];
+  const seen = new Set<string>();
   let offset = from;
   let next: number | null = null;
   let total = from;
@@ -338,10 +352,14 @@ export async function readAccountLocksFrom(reader: HeartwoodReader, address: str
       const role = text(item['role'], 'role');
       if ((kind !== 'time-lock' && kind !== 'htlc') || (role !== 'sender' && role !== 'recipient')) bad('lock');
       if (role === 'recipient' && kind === 'htlc' && typeof item['claimable_now'] !== 'boolean') bad('claimable_now');
-      found.push({
-        id: hash(item['lock_id'], 'lock_id'), kind, role, asset: readCurrency(item['currency']), amount: units(item['amount'], 'amount'),
-        sender: text(item['sender'], 'sender'), recipient: text(item['recipient'], 'recipient'), claimableNow: item['claimable_now'] === true,
-      });
+      if ((filter.kind && kind !== filter.kind) || (filter.role && role !== filter.role)) bad('lock');
+      const id = hash(item['lock_id'], 'lock_id');
+      const terms = lockTerms(item);
+      // A transfer to the same account is listed once for each role.
+      const key = role + id;
+      if (terms[role] !== address || seen.has(key) || (item['state'] !== undefined && item['state'] !== 'open')) bad('lock');
+      seen.add(key);
+      found.push({ ...terms, id, kind, role, claimableNow: item['claimable_now'] === true });
     }
     if (next === null) break;
     offset = next;
@@ -355,6 +373,8 @@ export async function readAccountLocks(reader: HeartwoodReader, address: string,
 }
 
 export type LockDetail = {
+  /** Older history records can identify a transaction without enough data to authorize a lock action. */
+  readonly terms: LockTerms | null;
   readonly id: string;
   readonly kind: LockKind;
   readonly state: 'open' | 'claimed' | 'refunded';
@@ -373,12 +393,15 @@ export type LockDetail = {
 export async function readLock(reader: HeartwoodReader, id: string): Promise<LockDetail> {
   const answer = await ask(reader, 'relay', '/lock', { lock_id: id });
   const lock = rec(answer['lock'], 'lock');
+  if (hash(lock['lock_id'], 'lock_id') !== id) bad('lock_id');
   const kind = text(lock['kind'], 'kind');
   const state = text(lock['state'], 'state');
   if ((kind !== 'time-lock' && kind !== 'htlc') || (state !== 'open' && state !== 'claimed' && state !== 'refunded')) bad('lock');
   const optional = <T,>(value: unknown, read: (item: unknown) => T): T | null => (value == null ? null : read(value));
   return {
-    id: hash(lock['lock_id'], 'lock_id'), kind, state,
+    id, kind, state,
+    terms: lock['currency'] == null || lock['amount'] == null || lock['sender'] == null || lock['recipient'] == null
+      ? null : lockTerms(lock),
     unlockSlot: optional(lock['unlock_slot'], value => {
       const slot = count(value, 'unlock_slot');
       return slot <= 0xffffffff ? slot : bad('unlock_slot');

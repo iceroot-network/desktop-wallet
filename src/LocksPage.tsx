@@ -7,7 +7,7 @@ import { useCallback, useRef, useState } from "react";
 import { ArrowRight, CalendarClock, Inbox, KeyRound } from "lucide-react";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import { useOperationRead } from "./useOperationRead";
-import { CLAIM_MAX, EXPIRED_HASH_LOCK, UNVERIFIED_LOCK, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, shownAsset, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
+import { CLAIM_MAX, EXPIRED_HASH_LOCK, UNVERIFIED_LOCK, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, shownAsset, timeLockClaimRequest, timeLockTransferRequest, verifiedHashLock, type AssetRef } from "./assetOps";
 import { unlockText } from "./activityDetail";
 import { readAccountLocksFrom, readLock, slotAt, type AccountLock, type AssetRelease } from "./chainReads";
 import { pqCommand, pqErrorText } from "./pqKeys";
@@ -24,7 +24,7 @@ type View =
   | { kind: "home" }
   | { kind: "time-lock" }
   | { kind: "htlc-lock" }
-  | { kind: "claim"; locks: readonly AccountLock[] }
+  | { kind: "claim"; locks: readonly AccountLock[]; visible: number }
   | { kind: "htlc-claim"; lock: AccountLock }
   | { kind: "htlc-refund"; lock: AccountLock };
 
@@ -43,7 +43,7 @@ export function LocksPage(props: DataProps) {
   switch (view.kind) {
     case "time-lock": return <TimeLockFlow {...data} />;
     case "htlc-lock": return <HtlcLockFlow {...data} />;
-    case "claim": return <TimeLockClaimFlow {...data} locks={view.locks} />;
+    case "claim": return <TimeLockClaimFlow {...data} locks={view.locks} visible={view.visible} />;
     case "htlc-claim": return <HtlcClaimFlow {...data} lock={view.lock} />;
     case "htlc-refund": return <HtlcRefundFlow {...data} lock={view.lock} />;
     default: return <LocksHome {...data} onView={setView} />;
@@ -123,7 +123,7 @@ function LocksHome({ onView, ...props }: DataProps & { onView: (view: View) => v
           </div>
           <label className="operation-choice"><input type="checkbox" aria-label={`Claim ${shownAmount(lock)} from lock ${lock.id.slice(0, 8)}`} checked={chosen.includes(lock.id)} onChange={event => setChosen(before => event.target.checked ? [...before, lock.id] : before.filter(id => id !== lock.id))} /><span>Claim</span></label>
         </li>)}</ul>}
-        {timeLocks.length > 0 && <button className="button button-primary" disabled={picked.length === 0 || !oneAsset || picked.length > CLAIM_MAX} onClick={() => onView({ kind: "claim", locks: picked })}>Claim the chosen locks</button>}
+        {timeLocks.length > 0 && <button className="button button-primary" disabled={picked.length === 0 || !oneAsset || picked.length > CLAIM_MAX} onClick={() => onView({ kind: "claim", locks: picked, visible: timeLocks.length })}>Claim the chosen locks</button>}
         {picked.length > 0 && !oneAsset && <Note>Claim the locks of one asset at a time.</Note>}
         {picked.length > CLAIM_MAX && <Note>One claim takes at most {CLAIM_MAX} locks: you chose {picked.length}. Untick some and claim the rest in another step.</Note>}
       </Section>
@@ -242,12 +242,12 @@ function TimeLockFlow(props: DataProps) {
   </RequestFlow>;
 }
 
-function TimeLockClaimFlow({ locks, ...props }: DataProps & { locks: readonly AccountLock[] }) {
+function TimeLockClaimFlow({ locks, visible, ...props }: DataProps & { locks: readonly AccountLock[]; visible: number }) {
   const [memo, setMemo] = useState("");
   const asset = refOf(locks[0]!);
   const ids = locks.map(lock => lock.id);
   return <RequestFlow {...props} title={`Claim locked ${safe(asset.symbol)}`} form={{ ids, memo }} ready={locks.every(lock => lock.claimableNow)}
-    make={() => timeLockClaimRequest(props.operations.platform, asset, ids, memo)}>
+    make={() => timeLockClaimRequest(props.operations.platform, asset, ids, memo, { locks, visible })}>
     <Facts label="Locks to claim" rows={locks.map(lock => ({ label: lockLine(lock), value: lock.id, mono: true, note: lock.claimableNow ? "Ready to claim" : "Not open yet: the network refuses it until its time" }))} />
     {!locks.every(lock => lock.claimableNow) && <p className="flow-error" role="alert">A lock in this list is not open yet. Claim it once its time has come: the network refuses it before.</p>}
     <Memo memo={memo} onChange={setMemo} />
@@ -331,15 +331,22 @@ function HtlcLockFlow(props: DataProps) {
   </RequestFlow>;
 }
 
+function useHashLock(props: DataProps, lock: AccountLock, role: "sender" | "recipient") {
+  const { operations } = props;
+  const address = operations.wallet().address;
+  const read = useCallback(() => operations.read(reader => readLock(reader, lock.id)), [operations, lock]);
+  const detail = useOperationRead(read, UNVERIFIED_LOCK, props.height, { discardOnError: true, resetOnChange: true });
+  const verified = detail.value !== null && verifiedHashLock(detail.value, address, role, lock.asset, lock);
+  return { detail, verified };
+}
+
 function HtlcClaimFlow({ lock, ...props }: DataProps & { lock: AccountLock }) {
   const [secret, setSecret] = useState("");
   const [memo, setMemo] = useState("");
-  const read = useCallback(() => props.operations.read(reader => readLock(reader, lock.id)), [props.operations, lock.id]);
-  const detail = useOperationRead(read, UNVERIFIED_LOCK, props.height, { discardOnError: true, resetOnChange: true });
-  const verified = detail.value?.kind === "htlc" && detail.value.state === "open" && detail.value.expiryFinal !== null;
+  const { detail, verified } = useHashLock(props, lock, "recipient");
   const expired = verified && detail.value?.expiryFinal === true;
   return <RequestFlow {...props} title={`Claim a hash lock of ${safe(lock.asset.symbol)}`} form={{ id: lock.id, secret, memo }} ready={verified && !expired && /^[0-9a-fA-F]{64}$/.test(secret.trim())}
-    make={() => htlcClaimRequest(props.operations.platform, refOf(lock), lock.id, secret, memo)}>
+    make={() => htlcClaimRequest(props.operations.platform, refOf(lock), lock.id, secret, memo, lock)}>
     <Facts label="The lock" rows={[
       { label: "Amount", value: lockLine(lock) }, { label: "Asset id", value: lock.asset.id, mono: true }, { label: "Lock id", value: lock.id, mono: true }, { label: "From", value: lock.sender, mono: true },
       ...(verified && detail.value?.expiryHeight != null ? [{ label: "Claim before block", value: String(detail.value.expiryHeight) }] : []),
@@ -354,14 +361,15 @@ function HtlcClaimFlow({ lock, ...props }: DataProps & { lock: AccountLock }) {
 
 function HtlcRefundFlow({ lock, ...props }: DataProps & { lock: AccountLock }) {
   const [memo, setMemo] = useState("");
-  const detail = useChain(props.operations, [lock.id, props.height], reader => readLock(reader, lock.id), "The lock could not be read.");
-  const final = detail.data?.expiryFinal;
-  return <RequestFlow {...props} title={`Take back a hash lock of ${safe(lock.asset.symbol)}`} form={{ id: lock.id, memo }} ready={final !== false}
-    make={() => htlcRefundRequest(props.operations.platform, refOf(lock), lock.id, memo)}>
+  const { detail, verified } = useHashLock(props, lock, "sender");
+  const final = verified ? detail.value?.expiryFinal : null;
+  return <RequestFlow {...props} title={`Take back a hash lock of ${safe(lock.asset.symbol)}`} form={{ id: lock.id, memo }} ready={final === true}
+    make={() => htlcRefundRequest(props.operations.platform, refOf(lock), lock.id, memo, lock)}>
     <Facts label="The lock" rows={[
       { label: "Amount", value: lockLine(lock) }, { label: "Asset id", value: lock.asset.id, mono: true }, { label: "Lock id", value: lock.id, mono: true }, { label: "To", value: lock.recipient, mono: true },
-      ...(detail.data?.expiryHeight != null ? [{ label: "Expires at block", value: String(detail.data.expiryHeight) }] : []),
+      ...(verified && detail.value?.expiryHeight != null ? [{ label: "Expires at block", value: String(detail.value.expiryHeight) }] : []),
     ]} />
+    {!verified && <Loading error={detail.error || detail.value ? UNVERIFIED_LOCK : ""} />}
     <Note>{final === false ? "The expiry is not final yet. The network refuses a refund until it is." : "The units come back to you once the expiry is final."}</Note>
     <Memo memo={memo} onChange={setMemo} />
   </RequestFlow>;

@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { ROOT_REF, authorityRequest, burnAssetRequest, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, soonestUnlock, swapTakerRequest, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
 import { incomingLockRowsFrom } from "./activityRows";
-import { readAccountLocksFrom, readCreatedAssetsFrom } from "./chainReads";
+import { readAccountLocksFrom, readCreatedAssetsFrom, readLock } from "./chainReads";
 import { describeTransaction } from "./activityDetail";
 import { PreSignRefusal, guarded } from "./requestGuards";
 import { ChainError, type HeartwoodReader } from "./shared/wallet-ops/heartwood";
@@ -211,6 +211,100 @@ test("a burn can still defer to the node when its balance read fails", async () 
   expect(() => request.check(made.preview, made)).not.toThrow();
 });
 
+const lockTerms = {
+  lock_id: LOCK, sender: FIRST, recipient: OWN, amount: "10", kind: "htlc", role: "recipient", claimable_now: true,
+  currency: { symbol: TNY.symbol, decimals: TNY.decimals, metadata: { asset_id: TNY.id } },
+};
+
+test("lock results must belong to the requested account, role, kind and item", async () => {
+  const own = { ...lockTerms, sender: OWN };
+  const rows = [own, { ...own, role: "sender" }];
+  const reader = chain({ root: ROOT(1), tny: 0n }, {
+    "/account/locks": () => ({ locks: rows }),
+    "/lock": () => ({ lock: { ...lockTerms, state: "open", expiry_final: false } }),
+  });
+  expect((await readAccountLocksFrom(reader, OWN)).locks.map(lock => lock.role)).toEqual(["recipient", "sender"]);
+  await expect(readAccountLocksFrom(reader, OWN, { role: "recipient" })).rejects.toBeInstanceOf(ChainError);
+  await expect(readAccountLocksFrom(reader, FIRST)).rejects.toBeInstanceOf(ChainError);
+  await expect(readAccountLocksFrom(reader, OWN, { kind: "time-lock" })).rejects.toBeInstanceOf(ChainError);
+  expect((await readLock(reader, LOCK)).id).toBe(LOCK);
+  await expect(readLock(reader, "ab".repeat(32))).rejects.toBeInstanceOf(ChainError);
+});
+
+test("hash lock actions stop on unverified terms at review and before another signature", async () => {
+  const original = { ...lockTerms, state: "open", expiry_final: false, expiry_height: 90 };
+  let detail: Record<string, unknown> = original;
+  const reader = chain({ root: ROOT(1), tny: 0n }, {
+    "/account/locks": () => ({ locks: [lockTerms] }),
+    "/lock": () => ({ lock: detail }),
+  });
+  const selection = (await readAccountLocksFrom(reader, OWN)).locks[0]!;
+  const { platform, asked } = plugin({ kind: "htlc-claim", operation: { asset: TNY.id, lockId: LOCK, secret: "a5".repeat(32) } });
+  const request = guarded(htlcClaimRequest(platform, TNY, LOCK, "a5".repeat(32), "", selection), readOn(reader), OWN);
+  for (const change of [
+    { lock_id: "aa".repeat(32) }, { sender: OWN }, { recipient: FIRST }, { amount: "11" },
+    { sender: undefined }, { amount: undefined }, { currency: undefined },
+    { currency: { ...original.currency, decimals: 1 } }, { currency: { ...original.currency, symbol: "OTHER" } },
+    { currency: { ...original.currency, metadata: { asset_id: "ab".repeat(32) } } },
+  ]) {
+    detail = { ...original, ...change };
+    expect(await refusal(request.build(link, 9))).toContain("Could not verify this lock.");
+  }
+  expect(asked).toEqual([]);
+  detail = original;
+  await request.build(link, 9);
+  detail = { ...original, recipient: FIRST };
+  expect(await refusal(request.verifyBalance!())).toContain("Could not verify this lock.");
+  expect(asked).toEqual(["id_draft_htlc_claim"]);
+});
+
+test("a refund needs the verified sender and final expiry for each new approval", async () => {
+  const original = { ...lockTerms, role: "sender", sender: OWN, recipient: FIRST, state: "open", expiry_final: true, expiry_height: 40 };
+  let detail: Record<string, unknown> = original;
+  const reader = chain({ root: ROOT(1), tny: 0n }, { "/lock": () => ({ lock: detail }) });
+  const { platform, asked } = plugin({ kind: "htlc-refund", operation: { asset: TNY.id, lockId: LOCK } });
+  const request = guarded(htlcRefundRequest(platform, TNY, LOCK, ""), readOn(reader), OWN);
+  detail = { ...original, sender: FIRST };
+  expect(await refusal(request.build(link, 9))).toContain("Could not verify this lock.");
+  detail = { ...original, expiry_final: undefined };
+  expect(await refusal(request.build(link, 9))).toContain("Could not verify this lock.");
+  expect(asked).toEqual([]);
+  detail = original;
+  await request.build(link, 9);
+  detail = { ...original, expiry_final: false };
+  expect(await refusal(request.verifyBalance!())).toContain("The expiry is not final yet.");
+  expect(asked).toEqual(["id_draft_htlc_refund"]);
+});
+
+test("a time-lock claim rechecks all selected rows in bounded pages", async () => {
+  const initial = Array.from({ length: 256 }, (_, i) => ({
+    ...lockTerms, kind: "time-lock", lock_id: i.toString(16).padStart(64, "0"),
+  }));
+  let rows = initial;
+  const offsets: number[] = [];
+  const reader = chain({ root: ROOT(1), tny: 0n }, {
+    "/account/locks": body => {
+      const offset = Number(body["offset"]);
+      offsets.push(offset);
+      const end = offset + 100;
+      return { locks: rows.slice(offset, end), total_count: rows.length, next_offset: end < rows.length ? end : null };
+    },
+  });
+  const locks = (await readAccountLocksFrom(reader, OWN)).locks;
+  const ids = locks.map(lock => lock.id);
+  const { platform, asked } = plugin({ kind: "time-lock-claim", operation: { asset: TNY.id, ids } });
+  const request = guarded(timeLockClaimRequest(platform, TNY, ids, "", { locks, visible: rows.length }), readOn(reader), OWN);
+  offsets.length = 0;
+  await request.build(link, 9);
+  await request.verifyBalance!();
+  expect(offsets).toEqual([0, 100, 200, 0, 100, 200]);
+  for (const change of [{ amount: "11" }, { recipient: FIRST }, { claimable_now: false }, { lock_id: ids[0]! }]) {
+    rows = initial.map((item, i) => i === 255 ? { ...item, ...change } : item);
+    expect(await refusal(request.verifyBalance!())).toContain("Could not verify this lock.");
+  }
+  expect(asked).toEqual(["id_draft_time_lock_claim"]);
+});
+
 test("a hash lock with final expiry is refused at review and before a new signature", async () => {
   const { platform, asked } = plugin({ kind: "htlc-claim", operation: { asset: TNY.id, lockId: LOCK, secret: "a5".repeat(32) } });
   const item = {
@@ -230,7 +324,7 @@ test("a hash lock with final expiry is refused at review and before a new signat
 });
 
 test("a claim of a lock that is not there, is closed or is of the other kind is refused before it is drafted", async () => {
-  const lock = (state: string, kind = "htlc") => ({ lock: { lock_id: LOCK, kind, state, expiry_final: false } });
+  const lock = (state: string, kind = "htlc") => ({ lock: { ...lockTerms, kind, state, expiry_height: 99, expiry_final: false } });
   const missing = () => { throw new ChainError("refused", "The node refused the request.", { status: 404, nodeCode: "lock_not_found" }); };
   const claim = () => htlcClaimRequest(plugin({}).platform, TNY, LOCK, "a5".repeat(32), "");
   const refuse = (route: (body: Record<string, unknown>) => unknown) => refusal(guarded(claim(), readOn(chain({ root: ROOT(1), tny: 0n }, { "/lock": route })), OWN).build(link, 9));
@@ -241,11 +335,12 @@ test("a claim of a lock that is not there, is closed or is of the other kind is 
   const fine = guarded(htlcClaimRequest(open.platform, TNY, LOCK, "a5".repeat(32), ""), readOn(chain({ root: ROOT(1), tny: 0n }, { "/lock": () => lock("open") })), OWN);
   await fine.build(link, 9);
   expect(open.asked).toEqual(["id_draft_htlc_claim"]);
-  // A node that cannot answer the read leaves the judgment to the network.
   const dark = plugin({ kind: "htlc-refund", operation: { asset: TNY.id, lockId: LOCK } });
-  await guarded(htlcRefundRequest(dark.platform, TNY, LOCK, ""), readOn(chain({ root: ROOT(1), tny: 0n })), OWN).build(link, 9);
-  expect(dark.asked).toEqual(["id_draft_htlc_refund"]);
-  expect(await refusal(guarded(timeLockClaimRequest(plugin({}).platform, TNY, [LOCK], ""), readOn(chain({ root: ROOT(1), tny: 0n }, { "/lock": () => lock("refunded", "time-lock") })), OWN).build(link, 9))).toMatch(/not open any more/);
+  const unavailable = guarded(htlcRefundRequest(dark.platform, TNY, LOCK, ""), readOn(chain({ root: ROOT(1), tny: 0n })), OWN);
+  expect(await refusal(unavailable.build(link, 9))).toContain("Could not verify this lock.");
+  expect(dark.asked).toEqual([]);
+  const closed = readOn(chain({ root: ROOT(1), tny: 0n }, { "/account/locks": () => ({ locks: [] }) }));
+  expect(await refusal(guarded(timeLockClaimRequest(plugin({}).platform, TNY, [LOCK], ""), closed, OWN).build(link, 9))).toMatch(/not open any more/);
 });
 
 test("the authority is accepted only by the account it was offered to, and changed only by its holder", async () => {

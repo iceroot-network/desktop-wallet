@@ -14,8 +14,8 @@ import type { TransactionPreview } from './shared/wallet-ops/pqSend';
 import type { WalletPlatform } from './shared/wallet-ops/platform';
 import { unlockText } from './activityDetail';
 import { sentenceFor } from './pqSentences';
-import { readAccountRecord, readAssetInfo, readLock, readOfferMaker } from './chainReads';
-import type { AccountRecord, AssetRelease } from './chainReads';
+import { readAccountLocksFrom, readAccountRecord, readAssetInfo, readLock, readOfferMaker } from './chainReads';
+import type { AccountLock, AccountRecord, AssetRelease, LockDetail, LockRole } from './chainReads';
 import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
 import { PreSignRefusal } from './requestGuards';
 import type { GuardedRequest } from './requestGuards';
@@ -68,19 +68,70 @@ export const EXPIRED_HASH_LOCK = 'This hash lock has expired.';
 export const UNVERIFIED_LOCK = 'Could not verify this lock. Please try again.';
 const NO_OPEN_LOCK = 'This lock is not open any more: it was claimed or taken back, or it never existed.';
 
-/** Throws a `PreSignRefusal` when the lock `id` is not an open lock of `kind` (a time lock is claimed one way, a hash lock another). */
-async function requireOpenLock(reader: HeartwoodReader, id: string, kind: 'time-lock' | 'htlc', action: 'claim' | 'refund' = 'claim'): Promise<void> {
+// The API names the native asset ROOT, while the list shows the connected network's ticker.
+function sameAsset(raw: AssetRef, shown: AssetRef) {
+  return raw.id === shown.id && raw.decimals === shown.decimals && (raw.id === ROOT_ASSET_ID || raw.symbol === shown.symbol);
+}
+
+export function sameLockTerms(raw: NonNullable<LockDetail['terms']>, selected: AccountLock) {
+  return sameAsset(raw.asset, selected.asset) && raw.amount === selected.amount &&
+    raw.sender === selected.sender && raw.recipient === selected.recipient;
+}
+
+/** The wallet offers a claim to the selected recipient and a refund to the original sender. */
+export function verifiedHashLock(
+  lock: LockDetail, address: string, role: LockRole, asset: AssetRef, selected?: AccountLock,
+): boolean {
+  return lock.state === 'open' && lock.kind === 'htlc' && lock.expiryFinal !== null &&
+    lock.expiryHeight !== null && lock.expiryHeight > 0 && lock.expiryHeight <= 0xffff_ffff &&
+    lock.terms !== null && lock.terms[role] === address && sameAsset(lock.terms.asset, asset) &&
+    (!selected || (selected.id === lock.id && selected.role === role && selected.kind === lock.kind && sameLockTerms(lock.terms, selected)));
+}
+
+async function requireHashLock(
+  reader: HeartwoodReader, id: string, address: string, role: LockRole, asset: AssetRef, selected?: AccountLock,
+): Promise<void> {
   let lock;
   try { lock = await readLock(reader, id); } catch (reason) {
-    if (lockNotFound(reason)) throw new PreSignRefusal(NO_OPEN_LOCK);
-    if (kind === 'htlc' && action === 'claim') throw new PreSignRefusal(UNVERIFIED_LOCK);
-    throw reason;
+    throw new PreSignRefusal(lockNotFound(reason) ? NO_OPEN_LOCK : UNVERIFIED_LOCK);
   }
   if (lock.state !== 'open') throw new PreSignRefusal(NO_OPEN_LOCK);
-  if (lock.kind !== kind) throw new PreSignRefusal('This lock is of the other kind: a time lock and a hash lock are claimed differently.');
-  if (kind === 'htlc' && action === 'claim') {
-    if (lock.expiryFinal === null) throw new PreSignRefusal(UNVERIFIED_LOCK);
-    if (lock.expiryFinal) throw new PreSignRefusal(EXPIRED_HASH_LOCK);
+  if (lock.kind !== 'htlc') throw new PreSignRefusal('This lock is of the other kind: a time lock and a hash lock are claimed differently.');
+  if (!verifiedHashLock(lock, address, role, asset, selected)) throw new PreSignRefusal(UNVERIFIED_LOCK);
+  if (role === 'recipient' && lock.expiryFinal) throw new PreSignRefusal(EXPIRED_HASH_LOCK);
+  if (role === 'sender' && !lock.expiryFinal) throw new PreSignRefusal('The expiry is not final yet. The network refuses a refund until it is.');
+}
+
+type TimeSelection = { readonly locks: readonly AccountLock[]; readonly visible: number };
+
+/** Recheck the displayed range in pages. A full claim should not need 256 separate reads at each step. */
+async function requireTimeLocks(
+  reader: HeartwoodReader, address: string, asset: AssetRef, ids: readonly string[], selected?: TimeSelection,
+) {
+  const found = new Map<string, AccountLock>();
+  const batches = Math.ceil((selected?.visible ?? ids.length) / 300);
+  let offset = 0;
+  let total: number | undefined;
+  for (let batch = 0; batch < batches; batch += 1) {
+    const page = await readAccountLocksFrom(reader, address, { role: 'recipient', kind: 'time-lock' }, offset)
+      .catch(() => { throw new PreSignRefusal(UNVERIFIED_LOCK); });
+    if (total !== undefined && page.total !== total) throw new PreSignRefusal(UNVERIFIED_LOCK);
+    total = page.total;
+    for (const lock of page.locks) {
+      if (found.has(lock.id)) throw new PreSignRefusal(UNVERIFIED_LOCK);
+      found.set(lock.id, lock);
+    }
+    if (page.next === null || ids.every(id => found.has(id))) break;
+    offset = page.next;
+  }
+  if (total === 0) throw new PreSignRefusal(NO_OPEN_LOCK);
+  for (const [index, id] of ids.entries()) {
+    const current = found.get(id);
+    const row = selected?.locks[index];
+    if (!current?.claimableNow || !sameAsset(current.asset, asset) ||
+      (selected && (!row || row.id !== id || row.kind !== 'time-lock' || row.role !== 'recipient' || !sameLockTerms(current, row)))) {
+      throw new PreSignRefusal(UNVERIFIED_LOCK);
+    }
   }
 }
 
@@ -396,7 +447,7 @@ export function timeLockTransferRequest(platform: WalletPlatform, asset: AssetRe
 /** The most locks one claim can name (the protocol's limit of 256 ids). */
 export const CLAIM_MAX = 256;
 
-export function timeLockClaimRequest(platform: WalletPlatform, asset: AssetRef, ids: readonly string[], memo: string): GuardedRequest {
+export function timeLockClaimRequest(platform: WalletPlatform, asset: AssetRef, ids: readonly string[], memo: string, selected?: TimeSelection): GuardedRequest {
   if (ids.length < 1) throw new Error('Choose at least one lock to claim.');
   if (ids.length > CLAIM_MAX) throw new Error(`One claim takes at most ${CLAIM_MAX} locks. Choose fewer and claim the rest in another step.`);
   if (!ids.every(isId) || new Set(ids).size !== ids.length) throw new Error('A lock id is 64 digits, 0 to 9 and a to f, and is named once.');
@@ -408,7 +459,7 @@ export function timeLockClaimRequest(platform: WalletPlatform, asset: AssetRef, 
       rows: [...assetRows(asset), ...ids.map((id, index) => ({ label: ids.length === 1 ? 'Lock id' : `Lock id (${index + 1})`, value: id, mono: true })),
         { label: 'What it means', value: 'The units of each lock are paid to you. A lock whose time has not come is refused by the network.' }],
     };
-  }, undefined, { precheck: async reader => { for (const id of ids) await requireOpenLock(reader, id, 'time-lock'); } });
+  }, undefined, { requireBalance: true, precheck: (reader, address) => requireTimeLocks(reader, address, asset, ids, selected) });
 }
 
 // ---- hash locks ------------------------------------------------------------------------------------------
@@ -450,7 +501,7 @@ export function htlcLockRequest(platform: WalletPlatform, asset: AssetRef, recip
   }, { requireBalance: true, spends: [{ asset, amount: BigInt(amount) }] });
 }
 
-export function htlcClaimRequest(platform: WalletPlatform, asset: AssetRef, lockId: string, secret: string, memo: string): GuardedRequest {
+export function htlcClaimRequest(platform: WalletPlatform, asset: AssetRef, lockId: string, secret: string, memo: string, selected?: AccountLock): GuardedRequest {
   const id = lockId.trim().toLowerCase(); const hex = secret.trim().toLowerCase();
   if (!isId(id)) throw new Error('A lock id is 64 digits, 0 to 9 and a to f.');
   if (!isId(hex)) throw new Error('The secret is 64 digits, 0 to 9 and a to f.');
@@ -461,10 +512,10 @@ export function htlcClaimRequest(platform: WalletPlatform, asset: AssetRef, lock
       rows: [...assetRows(asset), { label: 'Lock id', value: id, mono: true },
         { label: 'What it means', value: 'The units are paid to you. Claiming writes the secret into the transaction, and then everybody can read it.' }],
     };
-  }, undefined, { requireBalance: true, precheck: reader => requireOpenLock(reader, id, 'htlc') });
+  }, undefined, { requireBalance: true, precheck: (reader, address) => requireHashLock(reader, id, address, 'recipient', asset, selected) });
 }
 
-export function htlcRefundRequest(platform: WalletPlatform, asset: AssetRef, lockId: string, memo: string): GuardedRequest {
+export function htlcRefundRequest(platform: WalletPlatform, asset: AssetRef, lockId: string, memo: string, selected?: AccountLock): GuardedRequest {
   const id = lockId.trim().toLowerCase();
   if (!isId(id)) throw new Error('A lock id is 64 digits, 0 to 9 and a to f.');
   return build(platform, 'id_draft_htlc_refund', { asset: asset.id, lockId: id }, memo, 'htlc-refund', (op) => {
@@ -474,7 +525,7 @@ export function htlcRefundRequest(platform: WalletPlatform, asset: AssetRef, loc
       rows: [...assetRows(asset), { label: 'Lock id', value: id, mono: true },
         { label: 'What it means', value: 'The units come back to you. The network allows it only once the expiry block is final, and refuses it before.' }],
     };
-  }, undefined, { precheck: reader => requireOpenLock(reader, id, 'htlc', 'refund') });
+  }, undefined, { requireBalance: true, precheck: (reader, address) => requireHashLock(reader, id, address, 'sender', asset, selected) });
 }
 
 // ---- swaps ---------------------------------------------------------------------------------------------

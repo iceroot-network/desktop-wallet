@@ -253,7 +253,9 @@ test("creating an asset displays the 256-recipient capacity through 65 and 256 r
 }, 20_000);
 
 const wireLock = (over: Record<string, unknown>) => ({
-  lock_id: LOCK, kind: "time-lock", role: "recipient", sender: "tice1sender", recipient: FUNDED_ADDRESS, amount: "500",
+  lock_id: LOCK, kind: "time-lock", role: "recipient", amount: "500",
+  sender: over["role"] === "sender" ? FUNDED_ADDRESS : "tice1sender",
+  recipient: over["role"] === "sender" ? "tice1recipient" : FUNDED_ADDRESS,
   currency: { symbol: "GOLD", decimals: 2, metadata: { asset_id: GOLD.id } }, claimable_now: false, ...over,
 });
 
@@ -266,7 +268,7 @@ function lockReader(locks: Record<string, unknown>[], detail: Record<string, unk
     post: async (_base: string, route: string, body: Record<string, unknown>) => {
       if (route === "/network/configuration") return relay;
       if (route === "/account/locks") return { locks: locks.filter(lock => lock["role"] === body["role"]) };
-      if (route === "/lock") return { lock: { lock_id: LOCK, kind: "htlc", state: "open", ...detail } };
+      if (route === "/lock") return { lock: { ...locks.find(row => row["lock_id"] === body["lock_id"]), lock_id: LOCK, kind: "htlc", state: "open", ...detail } };
       if (route === "/account/details") return { address: FUNDED_ADDRESS, nonce: "1", mempool_nonce: "1", block_identifier: { index: statusHeight, hash: "b".repeat(64) }, authentication: { state: "none" } };
       throw new Error(route);
     },
@@ -1151,6 +1153,17 @@ test("a hash lock with final expiry stops an open claim, but the tip alone does 
   view.rerender(<LocksPage {...props} height={41n} />);
   expect(await screen.findByText("This hash lock has expired.")).toBeTruthy();
   expect(button().disabled).toBe(true);
+  expect(command).not.toHaveBeenCalled();
+});
+
+test.each(["sender", "recipient"] as const)("a changed lock cannot authorize a %s action", async role => {
+  const row = wireLock({ kind: "htlc", role, claimable_now: true });
+  const { command } = lockPage([row], { amount: "501", expiry_height: 90, expiry_final: role === "sender" });
+  const action = role === "sender" ? "Take back" : "Claim";
+  fireEvent.click(await screen.findByRole("button", { name: `${action} hash lock ${LOCK.slice(0, 8)}` }));
+  if (role === "recipient") fireEvent.change(screen.getByLabelText("Secret"), { target: { value: "a5".repeat(32) } });
+  expect(await screen.findByText("Could not verify this lock. Please try again.")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement).disabled).toBe(true);
   expect(command).not.toHaveBeenCalled();
 });
 
