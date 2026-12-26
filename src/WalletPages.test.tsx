@@ -317,6 +317,54 @@ test.each(["iso", "ifc"] as const)("Activity shows other years in the collapsed 
   } finally { vi.useRealTimers(); }
 });
 
+test.each(["available", "retry", "empty"] as const)("private Activity shows only incoming lock status when %s", async mode => {
+  const { net } = await recordedNetwork();
+  const [address, sender] = recordedAddresses();
+  const data = await loadWalletData(net, [{ id: "w", name: "Main", address }]);
+  const read = vi.spyOn(activityRows, "incomingLockRows");
+  if (mode === "retry") read.mockRejectedValueOnce(new Error("Read failed"));
+  read.mockResolvedValue(mode === "empty" ? [] : [{
+    id: "sample-lock", type: "TIME_LOCK", headline: "Incoming 25 OAK", sender, height: 731, fee: 0n,
+    memo: "Lock note", finalized: null, direction: "received", lines: [],
+  }]);
+  const page = (hideBalances: boolean, compact = false) =>
+    <WalletActivity net={net} data={data} selectedWalletId="w" onSelectWallet={() => {}} hideBalances={hideBalances} compact={compact} />;
+  try {
+    const { container, rerender } = render(page(true));
+    await act(async () => {});
+    const heading = () => screen.queryByRole("heading", { name: "Incoming locks" });
+    if (mode === "empty") {
+      expect(read).toHaveBeenCalled();
+      expect(heading()).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      return;
+    }
+    if (mode === "retry") {
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("Some incoming locks could not be checked.");
+      expect(heading()).toBeTruthy();
+      fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+      await act(async () => {});
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole("alert")).toBeNull();
+    }
+    expect(heading()).toBeTruthy();
+    expect(container.querySelector(".wt-locks")?.textContent).toBe("Incoming locks");
+    expect(container.querySelector(".wt-locks [title], .wt-locks details")).toBeNull();
+    rerender(page(false));
+    const row = await screen.findByText(/Incoming 25 OAK/);
+    expect(row.textContent).toContain("731");
+    expect(container.querySelector(".wt-locks [title]")?.getAttribute("title")).toBe(sender);
+    rerender(page(true));
+    expect(container.querySelector(".wt-locks")?.textContent).toBe("Incoming locks");
+    expect(screen.queryByText("Lock note")).toBeNull();
+    rerender(page(true, true));
+    expect(heading()).toBeNull();
+  } finally {
+    read.mockRestore();
+  }
+});
+
 test("privacy mode leaves the amount out of a collapsed row", async () => {
   const { net } = await recordedNetwork();
   const [address] = recordedHistories();

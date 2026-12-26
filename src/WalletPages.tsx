@@ -649,12 +649,12 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
           </div>)}
       </div>}
       {skipped > 0 && <p className="wt-message" role="status">{entriesNotShown(skipped)}</p>}
-      {!props.hideBalances && !props.compact && page === 1 && locks.error && <p className="wt-message" role="alert">
-        {lockWarning} <button type="button" className="text-link" onClick={locks.retry}>Retry</button>
-      </p>}
-      {!props.hideBalances && !props.compact && page === 1 && incoming.length > 0 && <div className="wt-locks">
-        <h3>Locks sent to you, not claimed yet</h3>
-        {incoming.map(row => <details className="tx-detail" key={`lock-${row.id}`} onToggle={event => toggle(row.id, event.currentTarget.open)}>
+      {!props.compact && page === 1 && (locks.error || incoming.length > 0) && <div className="wt-locks">
+        {props.hideBalances ? <h3>Incoming locks</h3> : !locks.error && <h3>Locks sent to you, not claimed yet</h3>}
+        {locks.error && <p className="wt-message" role="alert">
+          {lockWarning} <button type="button" className="text-link" onClick={locks.retry}>Retry</button>
+        </p>}
+        {!props.hideBalances && incoming.map(row => <details className="tx-detail" key={`lock-${row.id}`} onToggle={event => toggle(row.id, event.currentTarget.open)}>
           <summary>{safeText(row.headline)} · Received <span title={safeText(row.sender)}>from {label(row.sender)}{shortAddress(safeText(row.sender))}</span> · confirmed in block {row.height}</summary>
           <dl className="tx-facts">
             <div><dt>Transaction</dt><dd><code>{safeText(row.id)}</code></dd></div>
