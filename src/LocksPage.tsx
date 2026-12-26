@@ -7,9 +7,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, CalendarClock, Inbox, KeyRound } from "lucide-react";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import { useOperationRead } from "./useOperationRead";
-import { CLAIM_MAX, EXPIRED_HASH_LOCK, UNVERIFIED_LOCK, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, sameLockTerms, shownAsset, timeLockClaimRequest, timeLockTransferRequest, verifiedHashLock, type AssetRef } from "./assetOps";
+import { CLAIM_MAX, EXPIRED_HASH_LOCK, LOCK_CLOCK_ERROR, OLD_BLOCK_WARNING, UNVERIFIED_LOCK, readLockClock, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, sameLockTerms, shownAsset, timeLockClaimRequest, timeLockTransferRequest, verifiedHashLock, type AssetRef } from "./assetOps";
 import { unlockText } from "./activityDetail";
-import { readAccountLocksFrom, readLock, readTimeLockPage, slotAt, type AccountLock, type AssetRelease, type LockDetail } from "./chainReads";
+import { readAccountLocksFrom, readLock, readRelease, readTimeLockPage, slotAt, type AccountLock, type AssetRelease, type LockDetail } from "./chainReads";
 import { pqCommand, pqErrorText } from "./pqKeys";
 import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RecipientField, RequestFlow, Section, Unavailable, useHeldAssets, useListReader, usePagedList, useRelease, type DataProps } from "./requestKit";
 import { useRecipientNames } from "./recipientNames";
@@ -251,7 +251,13 @@ type TimeLockRow = { readonly recipient: string; readonly amount: string; readon
 
 function TimeLockFlow(props: DataProps) {
   const { assets, asset, selectAsset, error } = useHeldAssets(props);
-  const { release, error: releaseError } = useRelease(props.operations);
+  const readClock = useCallback(() => props.operations.read(async reader => {
+    const release = await readRelease(reader);
+    if (!release.blockTimeKnown) throw new Error(LOCK_CLOCK_ERROR);
+    return { parameters: release, age: await readLockClock(reader) };
+  }), [props.operations]);
+  const clock = useOperationRead(readClock, LOCK_CLOCK_ERROR, undefined, { discardOnError: true, resetOnChange: true });
+  const release = clock.value?.parameters;
   const [zone, setZone] = useState<TimeInputZone>("local");
   const [rows, setRows] = useState<TimeLockRow[]>([{ recipient: "", amount: "", when: toLocalInput(Date.now() + 3_600_000) }]);
   const [memo, setMemo] = useState("");
@@ -282,10 +288,12 @@ function TimeLockFlow(props: DataProps) {
   return <RequestFlow {...props} title="Lock until a time" form={{ assetId: asset.id, zone, rows, memo }} ready={!!release && rows.every(rowReady)}
     recipients={names} make={entries => timeLockTransferRequest(props.operations.platform, asset, entries.map((entry, index) => ({ ...entry, unlockSlot: slotOf(rows[index]) })), memo, release ?? undefined, props.operations.addressCheck)}>
     <Note>The network holds each payment until the recipient claims it. Funds leave your balance when you send the transaction. <strong>You can’t take them back.</strong> You pay the fee in {props.operations.ticker}.</Note>
-    {(error || releaseError) && <Loading error={error || releaseError} />}
+    {error && <Loading error={error} />}
     <AssetSelect assets={assets} value={asset.id} onChange={selectAsset} />
     <Facts label="The asset" rows={[{ label: "Asset id", value: asset.id, mono: true }]} />
     {release && <Note>{release.minEntryWholeUnits === null ? copy.lockMinimumNone : copy.lockMinimum(release.minEntryWholeUnits.toString(), safe(asset.symbol))}</Note>}
+    {clock.error && <p className="flow-error" role="alert">{LOCK_CLOCK_ERROR} <button type="button" className="text-link" onClick={clock.retry}>Retry</button></p>}
+    {clock.value?.age === "old" && <p className="flow-note" role="status">{OLD_BLOCK_WARNING}</p>}
     <div className="flow-actions lock-source" role="group" aria-label="Time input zone">
       <button type="button" className="button button-secondary" aria-pressed={zone === "local"} onClick={() => switchZone("local")}>Local time</button>
       <button type="button" className="button button-secondary" aria-pressed={zone === "utc"} onClick={() => switchZone("utc")}>UTC</button>

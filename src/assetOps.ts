@@ -394,6 +394,26 @@ export function soonestUnlock(release: (Pick<AssetRelease, 'epochUnix' | 'blockT
   return { slot, minutes: Math.max(1, Math.ceil((release.epochUnix + slot * release.blockTime - now / 1000) / 60)) };
 }
 
+export const LOCK_CLOCK_ERROR = 'Could not verify the time. Check your device clock and network connection.';
+export const OLD_BLOCK_WARNING = 'The latest block is more than two minutes old. Check the opening time before signing.';
+
+/** An older block may reflect a pause in production. Never shift a chosen opening to compensate. */
+export async function readLockClock(reader: HeartwoodReader): Promise<'current' | 'old'> {
+  const tolerance = 120_000;
+  let tip;
+  try {
+    tip = await reader.status();
+  } catch {
+    throw new PreSignRefusal(LOCK_CLOCK_ERROR);
+  }
+  const now = Date.now();
+  if (tip?.synced !== true || !Number.isSafeInteger(tip.timestampMs) || tip.timestampMs <= 0 ||
+      !Number.isSafeInteger(now) || now <= 0 || tip.timestampMs - now > tolerance) {
+    throw new PreSignRefusal(LOCK_CLOCK_ERROR);
+  }
+  return now - tip.timestampMs > tolerance ? 'old' : 'current';
+}
+
 export type LockEntryForm = { readonly recipient: string; readonly amount: string; readonly unlockSlot: number };
 
 /** A transfer whose entries open at a time each: the units are held until then and the recipient claims them. */
@@ -411,6 +431,7 @@ export function timeLockTransferRequest(platform: WalletPlatform, asset: AssetRe
   const json = JSON.stringify(wire);
   const sum = wire.reduce((total, entry) => total + BigInt(entry.amount), 0n);
   const root = asset.id === ROOT_ASSET_ID;
+  let clock: 'current' | 'old' | undefined;
   return build(platform, 'id_draft_time_lock_transfer', { asset: asset.id, entries: json }, memo, 'time-lock-transfer', (op, _preview, extras) => {
     const shown = Array.isArray(op['entries']) ? op['entries'] as Operation[] : [];
     need(op['asset'] === asset.id && shown.length === wire.length
@@ -423,7 +444,8 @@ export function timeLockTransferRequest(platform: WalletPlatform, asset: AssetRe
       rows: [...assetRows(asset), ...wire.map((entry, index) => ({
         label: wire.length === 1 ? 'To' : `To (${index + 1})`, value: entry.address, mono: true,
         note: `${exactAmount(BigInt(entry.amount), asset.decimals)} ${asset.symbol} · ${amountNote(entry.amount)} · opens ${unlockText(entry.unlockSlot, release)} (slot ${entry.unlockSlot})`,
-      })), { label: 'What it means', value: 'The units leave your balance now and are held by the network. The recipient claims each entry once its time has come; you cannot take it back.' }],
+      })), { label: 'What it means', value: 'The units leave your balance now and are held by the network. The recipient claims each entry once its time has come; you cannot take it back.',
+        ...(clock === 'old' ? { note: OLD_BLOCK_WARNING } : {}) }],
       after: ids.map((id, index) => ({ label: ids.length === 1 ? 'Lock id' : `Lock id (${index + 1})`, value: id, mono: true, note: 'The recipient claims with this id.' })),
     };
   }, async (link, key) => {
@@ -441,7 +463,15 @@ export function timeLockTransferRequest(platform: WalletPlatform, asset: AssetRe
       const message = `Recipient ${index + 1}: Enter at least ${exactAmount(limit, asset.decimals)} ${safe(asset.symbol)}.`;
       throw new PqError(error.code, message, error.details);
     }
-  }, { requireBalance: true, spends: [{ asset, amount: sum }] });
+  }, {
+    requireBalance: true, spends: [{ asset, amount: sum }],
+    precheck: async reader => {
+      const previous = clock;
+      clock = await readLockClock(reader);
+      // A new warning after review must be seen before a fresh confirmation.
+      if (previous === 'current' && clock === 'old') throw new PreSignRefusal(OLD_BLOCK_WARNING);
+    },
+  });
 }
 
 /** The most locks one claim can name (the protocol's limit of 256 ids). */

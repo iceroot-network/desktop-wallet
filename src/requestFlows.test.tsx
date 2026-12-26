@@ -582,6 +582,42 @@ test.each(["link", "draft", "sign"] as const)("a late offer %s cannot replace or
   expect(calls("id_offer_sign")).toHaveLength(stage === "sign" ? 1 : 0);
 });
 
+test.each(["ahead", "unavailable", "missing interval", "old"] as const)("time lock form preserves the chosen time while checking the block (%s)", async state => {
+  const milestone = { blockTime: state === "missing interval" ? 0 : 8 };
+  const reader = lockReader([], {}, 40, milestone);
+  const original = reader.status;
+  let fixed = false;
+  reader.status = async () => {
+    if (!fixed && state === "unavailable") throw new Error("offline");
+    return { ...await original(), timestampMs: Date.now() + (fixed ? 0 : state === "old" ? -3_600_000 : 3_300_000) };
+  };
+  const { props, command } = account({}, { reader });
+  render(<LocksPage {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Lock until a time" }));
+  const error = "Could not verify the time. Check your device clock and network connection.";
+  const warning = "The latest block is more than two minutes old. Check the opening time before signing.";
+  const notice = await screen.findByText(state === "old" ? warning : error, { exact: false });
+  expect(notice.closest(state === "old" ? '[role="status"]' : '[role="alert"]')).toBeTruthy();
+  const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+  fireEvent.change(screen.getByLabelText("Recipient address"), { target: { value: FUNDED_ADDRESS } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT"), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "UTC" }));
+  const input = screen.getByLabelText<HTMLInputElement>("Opens at (UTC)");
+  const time = new Date(Date.now() + 86_400_000).toISOString().slice(0, 16);
+  fireEvent.change(input, { target: { value: time } });
+  expect(review.disabled).toBe(state !== "old");
+  expect(command).not.toHaveBeenCalledWith("id_draft_time_lock_transfer", expect.anything());
+  if (state !== "old") {
+    fixed = true;
+    milestone.blockTime = 8;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(review.disabled).toBe(false));
+    expect(screen.queryByText(error, { exact: false })).toBeNull();
+  }
+  expect(input.value).toBe(time);
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
 test("the smallest time lock amount follows the chosen asset", async () => {
   const reader = lockReader([], {}, 40, { blockTime: 8, "timeLocks.minEntryWholeUnits": 3 });
   const made = account({}, { reader });

@@ -32,6 +32,7 @@ function chain(balances: { root: bigint; tny: bigint }, routes: Record<string, (
   return {
     networkName: "devnet",
     target: { relay: { id: "relay" }, indexer: { id: "indexer" } },
+    status: async () => ({ synced: true, timestampMs: Date.now() }),
     account: async () => ({ balance: balances.root }),
     assetBalances: async () => (balances.tny > 0n ? [{ ...TNY, balance: balances.tny }] : []),
     post: async (_base: unknown, route: string, body: Record<string, unknown>) => {
@@ -169,6 +170,63 @@ test("a verified holding must agree on the selected units and have one balance",
     vi.spyOn(reader, "assetBalances").mockResolvedValue(rows);
     expect(await refusal(refuseOfferShort(readOn(reader), OWN, TNY, 10n))).toContain("Could not read the asset balances.");
   }
+});
+
+test.each([120_001, 55 * 60_000, 86_400_000, "missing", "unsynced", "invalid", "failed"] as const)(
+  "time lock checks the latest block before drafting and before a new signature (%s)", async fault => {
+    const reader = chain({ root: ROOT(1), tny: 10n });
+    const now = Date.parse("2028-01-01T12:00Z");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const entries = [{ address: FIRST, amount: "1", unlockSlot: 50_000_000 }];
+    const { platform, asked } = plugin({ kind: "time-lock-transfer", operation: { asset: TNY.id, entries } }, { escrowIds: [LOCK] });
+    const request = () => guarded(timeLockTransferRequest(platform, TNY,
+      [{ recipient: FIRST, amount: "1", unlockSlot: entries[0]!.unlockSlot }], "", undefined, okAddress), readOn(reader), OWN);
+    const sentence = "Could not verify the time. Check your device clock and network connection.";
+    try {
+      const normal = reader.status;
+      const broken = async () => {
+        if (fault === "failed") throw new Error("unavailable");
+        const timestampMs = fault === "invalid" ? 0 : fault === "missing" ? undefined : now + (typeof fault === "number" ? fault : 0);
+        return { ...await normal(), synced: fault !== "unsynced", timestampMs } as Awaited<ReturnType<typeof normal>>;
+      };
+      reader.status = broken;
+      expect(await refusal(request().build(link, 9))).toContain(sentence);
+      expect(asked).toEqual([]);
+      reader.status = normal;
+      const current = request();
+      const draft = await current.build(link, 9);
+      current.check(draft.preview, draft);
+      reader.status = broken;
+      expect(await refusal(current.verifyBalance!())).toContain(sentence);
+      reader.status = normal;
+      await current.verifyBalance!();
+      expect(asked.filter(name => name === "id_draft_time_lock_transfer")).toHaveLength(1);
+    } finally { clock.mockRestore(); }
+  },
+);
+
+test.each([-120_001, -120_000, 0, 120_000])("time lock keeps the selected slot and warns only for an older block at %i ms", async delta => {
+  const now = Date.parse("2028-01-01T12:00Z");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const reader = chain({ root: ROOT(1), tny: 10n });
+  const normal = reader.status;
+  let difference = delta;
+  reader.status = async () => ({ ...await normal(), timestampMs: now + difference });
+  const entries = [{ address: FIRST, amount: "1", unlockSlot: 50_000_000 }];
+  const { platform } = plugin({ kind: "time-lock-transfer", operation: { asset: TNY.id, entries } }, { escrowIds: [LOCK] });
+  const warning = "The latest block is more than two minutes old. Check the opening time before signing.";
+  try {
+    const request = guarded(timeLockTransferRequest(platform, TNY,
+      [{ recipient: FIRST, amount: "1", unlockSlot: 50_000_000 }], "", undefined, okAddress), readOn(reader), OWN);
+    const draft = await request.build(link, 9);
+    const review = request.check(draft.preview, draft);
+    expect(review.rows.some(row => row.note === warning)).toBe(delta < -120_000);
+    expect(review.rows.some(row => row.note?.includes("slot 50000000"))).toBe(true);
+    await request.verifyBalance!();
+    difference = -180_000;
+    if (delta >= -120_000) expect(await refusal(request.verifyBalance!())).toContain(warning);
+    await request.verifyBalance!();
+  } finally { clock.mockRestore(); }
 });
 
 test("a time lock rechecks the sum and the reviewed fee before a new signature", async () => {
