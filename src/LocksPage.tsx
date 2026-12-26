@@ -375,7 +375,10 @@ function HtlcLockFlow(props: DataProps) {
     finally { if (making.current === mine) setBusy(false); }
   }
   const copiedNow = copied !== null && copied.hash === hash ? copied.text : "";
-  const expiryHeight = /^\d+$/.test(expiry.trim()) ? Number(expiry) : 0;
+  const digits = /^\d+$/.test(expiry);
+  const expiryHeight = digits ? Number(expiry) : 0;
+  const expiryProblem = !expiry ? null : !digits ? "Enter the block number using digits only."
+    : expiry.length > 10 || expiryHeight < 1 || expiryHeight > 0xffff_ffff ? "Enter a valid expiry block." : null;
   // The pool evaluates a new lock at the next block.
   const distance = release?.minLockBlocks;
   const estimate = props.height !== undefined && distance != null && Number.isSafeInteger(distance) && distance >= 0
@@ -383,7 +386,7 @@ function HtlcLockFlow(props: DataProps) {
   // The precheck can see a newer block before the page refreshes.
   const [checked, setChecked] = useState<{ height: bigint | undefined; block: bigint } | null>(null);
   const earliest = checked && checked.height === props.height ? checked.block : estimate;
-  const ready = recipient.trim() !== "" && amount.trim() !== "" && expiryHeight > 0 && /^[0-9a-fA-F]{64}$/.test(hash.trim()) && (mode === "paste" || savedHash === hash.trim());
+  const ready = recipient.trim() !== "" && amount.trim() !== "" && !expiryProblem && expiryHeight > 0 && /^[0-9a-fA-F]{64}$/.test(hash.trim()) && (mode === "paste" || savedHash === hash.trim());
   const names = useRecipientNames([{ recipient, amount }], props.operations.resolveName, props.operations.addressCheck);
   return <RequestFlow {...props} title="Lock with a hash" form={{ assetId: asset.id, recipient, amount, expiry, hash, memo }} ready={ready}
     recipients={names} make={entries => htlcLockRequest(props.operations.platform, asset, entries[0].recipient, amount, hash, expiryHeight, memo,
@@ -394,9 +397,10 @@ function HtlcLockFlow(props: DataProps) {
     <Facts label="The asset" rows={[{ label: "Asset id", value: asset.id, mono: true }]} />
     <RecipientField label={copy.recipientAddress("")} value={recipient} onChange={setRecipient} names={names} />
     <Field label={copy.amountIn(safe(asset.symbol))} value={amount} onChange={setAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />
-    <Field label="Expiry block" value={expiry} onChange={setExpiry} inputMode="numeric" maxLength={10} />
-    <Note>{props.height !== undefined && earliest === estimate ? `Current block: ${props.height.toLocaleString("en")}. ` : ""}{earliest !== null && earliest <= 0xffff_ffffn
-      ? `Earliest expiry: block ${earliest.toLocaleString("en")}.` : "Choose a block well in the future."}</Note>
+    {/* Leave room for an invalid extra digit so the browser cannot turn a long entry into a valid prefix. */}
+    <Field label="Expiry block" value={expiry} onChange={setExpiry} inputMode="numeric" problem={expiryProblem} />
+    <Note>{props.height !== undefined && earliest === estimate ? `Current block: ${props.height}. ` : ""}{earliest !== null && earliest <= 0xffff_ffffn
+      ? `Earliest expiry: block ${earliest}.` : "Choose a block well in the future."}</Note>
     <div className="flow-actions lock-source" role="group" aria-label="Hash lock source">
       <button type="button" className="button button-secondary" aria-pressed={mode === "new"} onClick={() => restart("new")}>New secret</button>
       <button type="button" className="button button-secondary" aria-pressed={mode === "paste"} onClick={() => restart("paste")}>I have a hash</button>

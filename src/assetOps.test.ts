@@ -252,6 +252,12 @@ test.each([
   expect(commands).toEqual(["id_check_time_lock_minimum"]);
 });
 
+test("a hash lock refusal gives a minimum the expiry field can accept", async () => {
+  const { platform } = refusingLock({ problem: "htlc-expiry-too-soon", expiry: 146300, earliest: "146301" });
+  const request = htlcLockRequest(platform, GLD, FIRST, "1", LOCK, 146300, "", okAddress);
+  await expect(review(request)).rejects.toThrow("Enter block 146301 or later.");
+});
+
 test("hash lock refusal uses the fresh minimum from the plugin before drafting", async () => {
   const { platform, commands } = refusingLock({ problem: "htlc-expiry-too-soon", expiry: 941, earliest: "948" });
   const observed: bigint[] = [];

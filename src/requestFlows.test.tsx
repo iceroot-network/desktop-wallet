@@ -306,6 +306,38 @@ test.each([
   expect((screen.getByLabelText("Amount in ROOT") as HTMLInputElement).value).toBe("");
 });
 
+test("a hash lock suggests an expiry in the same digits that the field accepts", async () => {
+  const reader = lockReader([], {}, 145400, { blockTime: 8, "htlc.minLockBlocks": 900 });
+  const { props } = account({}, { reader });
+  render(<LocksPage {...props} height={145400n} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Lock with a hash" }));
+  expect(await screen.findByText(/Current block: 145400\. Earliest expiry: block 146301\./)).toBeTruthy();
+});
+
+test("a hash lock explains invalid expiry input without changing it or preparing a draft", async () => {
+  const { command } = await fillAssetForm("hash");
+  const field = screen.getByLabelText<HTMLInputElement>("Expiry block");
+  const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+  expect(review.disabled).toBe(false);
+  expect(field.maxLength).toBeGreaterThan(10);
+  for (const value of ["146,500", "146.500", "146 500", " 146500", "146500 ", "+146500", "1e5", "0", "4294967296", "10000000001"]) {
+    fireEvent.change(field, { target: { value } });
+    const text = /^\d+$/.test(value) ? "Enter a valid expiry block." : "Enter the block number using digits only.";
+    const problem = screen.getByText(text);
+    expect(problem.getAttribute("role")).toBe("alert");
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(field.getAttribute("aria-describedby")).toBe(problem.id);
+    expect(field.value).toBe(value);
+    expect(review.disabled).toBe(true);
+  }
+  for (const value of ["", "146500", "4294967295"]) {
+    fireEvent.change(field, { target: { value } });
+    expect(field.hasAttribute("aria-invalid")).toBe(false);
+    expect(review.disabled).toBe(!value);
+  }
+  expect(command).not.toHaveBeenCalled();
+});
+
 test("hash lock expiry hint includes the next block and tracks changes to the tip", async () => {
   const reader = lockReader([], {}, 40, { blockTime: 8, "htlc.minLockBlocks": 900 });
   const { props } = account({}, { reader });

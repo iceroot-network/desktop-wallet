@@ -496,7 +496,7 @@ export function htlcLockRequest(platform: WalletPlatform, asset: AssetRef, recip
       const block = Number(earliest);
       if (block <= expiryHeight || block > 0xffff_ffff) throw error;
       onEarliest?.(BigInt(block));
-      throw new PqError(error.code, `Enter block ${block.toLocaleString('en')} or later.`, error.details);
+      throw new PqError(error.code, `Enter block ${block} or later.`, error.details);
     }
   }, { requireBalance: true, spends: [{ asset, amount: BigInt(amount) }] });
 }
