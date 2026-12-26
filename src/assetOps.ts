@@ -527,6 +527,7 @@ const sideRows = (label: string, side: { asset: string; amount: string }, names:
 };
 
 const OFFER_UNVERIFIED = 'Could not verify the offer. Please try again.';
+export const OFFER_EXPIRED = 'This offer has expired.';
 
 /** The offer summary lists member numbers. Match them to the account's current requirements. */
 function matchesMaker(offer: OfferSummary, maker: AccountRecord): boolean {
@@ -542,11 +543,13 @@ function matchesMaker(offer: OfferSummary, maker: AccountRecord): boolean {
       (index === 0 || member > signers[index - 1]!));
 }
 
-async function requireOfferMaker(reader: HeartwoodReader, offer: OfferSummary, asset: AssetRef | undefined): Promise<void> {
+async function requireOfferMaker(reader: HeartwoodReader, offer: OfferSummary, asset: AssetRef | undefined, expired?: () => boolean): Promise<void> {
   if (!asset || asset.id !== offer.give.asset) throw new PreSignRefusal(OFFER_UNVERIFIED);
   const { record, available } = await readOfferMaker(reader, offer.maker, asset).catch(() => {
     throw new PreSignRefusal(OFFER_UNVERIFIED);
   });
+  // The expiry block itself cannot include the swap. Either fresh observation may have moved ahead.
+  if (record.height + 1 >= offer.expiryHeight || expired?.()) throw new PreSignRefusal(OFFER_EXPIRED);
   if (record.nonce.toString() !== offer.makerNonce) {
     throw new PreSignRefusal('The maker nonce has changed. Ask for a new offer.');
   }
@@ -559,7 +562,10 @@ async function requireOfferMaker(reader: HeartwoodReader, offer: OfferSummary, a
 }
 
 /** The taker's side of a swap: this account takes the maker's offer file. `ticker` is what the network's own coin is shown as. */
-export function swapTakerRequest(platform: WalletPlatform, offerFile: string, offer: OfferSummary, names: Readonly<Record<string, AssetRef>>, memo: string, ticker: string = ROOT_REF.symbol): GuardedRequest {
+export function swapTakerRequest(
+  platform: WalletPlatform, offerFile: string, offer: OfferSummary, names: Readonly<Record<string, AssetRef>>,
+  memo: string, ticker: string = ROOT_REF.symbol, expired?: () => boolean,
+): GuardedRequest {
   return build(platform, 'id_draft_swap', { offerFile }, memo, 'swap', (op) => {
     const shown = (op['offer'] ?? {}) as Operation;
     const give = (shown['give'] ?? {}) as Operation; const want = (shown['want'] ?? {}) as Operation;
@@ -581,7 +587,7 @@ export function swapTakerRequest(platform: WalletPlatform, offerFile: string, of
   }, {
     spends: [{ asset: named(names, offer.want.asset, ticker), amount: BigInt(offer.want.amount) }],
     requireBalance: true,
-    verifyOffer: reader => requireOfferMaker(reader, offer, offer.give.asset === ROOT_ASSET_ID ? ROOT_REF : names[offer.give.asset]),
+    verifyOffer: reader => requireOfferMaker(reader, offer, offer.give.asset === ROOT_ASSET_ID ? ROOT_REF : names[offer.give.asset], expired),
   });
 }
 

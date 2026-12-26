@@ -752,6 +752,36 @@ for (const phase of ["review", "signing"]) {
   });
 }
 
+test.each(["reader", "page", "both"] as const)("manual offer expiry at confirmation uses the latest height from the %s", async source => {
+  const { live, review, calls, view, props } = await manualOffer();
+  live.height = 48;
+  review();
+  const sign = await screen.findByRole("button", { name: "Sign and send" });
+  if (source !== "page") live.height = 49;
+  if (source !== "reader") view.rerender(<SwapPage {...props} height={49n} />);
+  fireEvent.click(sign);
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("This offer has expired.");
+  expect(alert.textContent).toContain("Nothing was signed.");
+  expect(calls()).not.toContain("id_draft_sign");
+  expect(calls()).not.toContain("id_signed_submit");
+});
+
+test("manual offer expiry allows the last eligible block and refuses an unverified tip", async () => {
+  const { live, review, calls } = await manualOffer();
+  review();
+  const sign = await screen.findByRole("button", { name: "Sign and send" });
+  live.synced = false;
+  fireEvent.click(sign);
+  expect((await screen.findByRole("alert")).textContent).toContain("Could not verify the offer.");
+  expect(calls()).not.toContain("id_draft_sign");
+  live.synced = true;
+  live.height = 48;
+  fireEvent.click(sign);
+  await waitFor(() => expect(calls()).toContain("id_draft_sign"));
+  expect(calls().filter(name => name === "id_draft_sign")).toHaveLength(1);
+});
+
 test("taking an offer for an asset named like the coin tells it from the coin and waits for the holder's tick before signing", async () => {
   const FAKE = { id: "cc".repeat(32), symbol: "ROOT", decimals: 18 };
   const MAKER = "tice1t570a4fs7epum2rqszxp76xtpuza7s6xsv433rgyt787mg7qw5aspxxkr5";

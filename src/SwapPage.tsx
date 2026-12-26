@@ -3,7 +3,7 @@
 // first cancels it. A taker pastes an offer file, reads what it says, and signs the swap that takes it, which moves both
 // sides in one step. The plugin builds, previews and signs both; this page checks every preview against the form.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowRight, Copy, FilePenLine, FileSearch, Link2 } from "lucide-react";
 import { SwapConnect } from "./SwapConnect";
 import { subscribeLocks } from "./keys";
@@ -11,7 +11,7 @@ import { assetUnits, exactAmount } from "./shared/wallet-ops/pqOperations";
 import { LOOK_ALIKE_CONFIRM, lookAlikeWarning, valueText } from "./shared/wallet-ops/assetText";
 import { closeLink, openLink, previewChainProblem, readDraft, releaseDraft } from "./shared/wallet-ops/pqSend";
 import type { PqLink, TrustedChain } from "./shared/wallet-ops/pqSend";
-import { offerExpiryProblem, parseOfferSummary, ROOT_ASSET_ID, rootRef, swapTakerRequest, type AssetRef, type OfferSummary } from "./assetOps";
+import { OFFER_EXPIRED, offerExpiryProblem, parseOfferSummary, ROOT_ASSET_ID, rootRef, swapTakerRequest, type AssetRef, type OfferSummary } from "./assetOps";
 import { readAccountRecord, readAssetInfo, requireNoPending } from "./chainReads";
 import { pqErrorText } from "./pqKeys";
 import { PreSignRefusal, refuseOfferShort } from "./requestGuards";
@@ -375,12 +375,15 @@ function TakeReview({ taken, ...props }: DataProps & { taken: Taken }) {
     ? (props.height > taken.readHeight ? props.height : taken.readHeight)
     : (props.height ?? taken.readHeight);
   const expired = knownHeight !== undefined && knownHeight + 1n >= BigInt(offer.expiryHeight);
+  // The review holds its original request while the page continues to receive new heights.
+  const expiredOnPage = useRef(expired);
+  useLayoutEffect(() => { expiredOnPage.current = expired; }, [expired]);
   const open = knownHeight !== undefined && !expired;
   const mine = offer.maker === props.operations.wallet().address;
   const line = (side: { asset: string; amount: string }) => { const asset = names[side.asset]!; return valueText(asset, props.operations.ticker, exactAmount(BigInt(side.amount), asset.decimals)); };
   const lookAlike = lookAlikeWarning([names[offer.give.asset]!, names[offer.want.asset]!], props.operations.ticker);
   return <RequestFlow {...props} title="Take the offer" form={{ id: offer.id, memo }} ready={open && !mine}
-    make={() => swapTakerRequest(props.operations.platform, taken.file, offer, names, memo, props.operations.ticker)}>
+    make={() => swapTakerRequest(props.operations.platform, taken.file, offer, names, memo, props.operations.ticker, () => expiredOnPage.current)}>
     <Facts label="The offer" rows={[
       { label: "Maker", value: offer.maker, mono: true },
       { label: "You get", value: line(offer.give), note: `Asset id ${offer.give.asset}` },
@@ -391,7 +394,7 @@ function TakeReview({ taken, ...props }: DataProps & { taken: Taken }) {
     ]} />
     {mine && <p className="flow-error" role="alert">This is your own offer. You cannot take it.</p>}
     {knownHeight === undefined && <p className="flow-error" role="alert">The current block height is unavailable. Wait for the network to sync before taking an offer.</p>}
-    {expired && <p className="flow-error" role="alert">This offer has expired.</p>}
+    {expired && <p className="flow-error" role="alert">{OFFER_EXPIRED}</p>}
     <Memo memo={memo} onChange={setMemo} />
   </RequestFlow>;
 }
