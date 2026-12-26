@@ -85,6 +85,8 @@ type Review = {
   readonly terms: { give: { asset: string; amount: string }; want: { asset: string; amount: string }; expiryHeight: number; makerNonce: string };
 };
 
+type OfferAttempt = { draft: number | null; link: number | null };
+
 function MakeOffer(props: DataProps) {
   const { operations } = props;
   const wallet = operations.wallet();
@@ -102,11 +104,13 @@ function MakeOffer(props: DataProps) {
   const [file, setFile] = useState("");
   const [copied, setCopied] = useState("");
   const [lookAlikeSeen, setLookAlikeSeen] = useState(false);
-  const held = useRef<{ draft: number | null; link: number | null }>({ draft: null, link: null });
+  // An operation owns its handles until a lock, cancellation or navigation detaches it.
+  const held = useRef<OfferAttempt | null>(null);
 
   async function dispose() {
+    if (!held.current) return;
     const { draft, link } = held.current;
-    held.current = { draft: null, link: null };
+    held.current = null;
     if (draft !== null) await releaseDraft(operations.platform, draft);
     if (link !== null) await closeLink(operations.platform, link);
   }
@@ -139,16 +143,22 @@ function MakeOffer(props: DataProps) {
   }
 
   async function prepare() {
+    if (held.current) return;
+    const attempt: OfferAttempt = { draft: null, link: null };
+    held.current = attempt;
+    const active = () => held.current === attempt;
     setBusy(true); setProblem("");
     try {
       operations.requireIdentity();
-      if (!operations.isUnlocked()) await operations.unlock(() => true);
+      if (!operations.isUnlocked()) await operations.unlock(active);
+      if (!active()) return;
       const pin = operations.pin();
       if (pin === null) throw new Error("This network's chain is not confirmed yet. Confirm the network first.");
       if (!isId(wantId)) throw new Error("Choose the asset you want, or enter its id (64 digits, 0 to 9 and a to f).");
       if (wantId === give.id) throw new Error("Give and want must be two different assets.");
       const matches = assets.filter(item => item.id === wantId);
       const want = matches[0] ?? await operations.read(reader => readAssetInfo(reader, wantId));
+      if (!active()) return;
       const picked = wanted.picked;
       if (matches.length > 1 || (picked && (want.symbol !== picked.symbol || want.decimals !== picked.decimals))) {
         throw new PreSignRefusal(copy.assetsError);
@@ -157,25 +167,36 @@ function MakeOffer(props: DataProps) {
       const wantUnits = assetUnits(wantAmount.trim(), want.decimals);
       if (BigInt(giveUnits) === 0n || BigInt(wantUnits) === 0n) throw new Error("Both amounts must be more than zero.");
       const liveHeight = await readLiveHeight();
+      if (!active()) return;
       const expiryProblem = offerExpiryProblem(expiry, liveHeight);
       if (expiryProblem) throw new Error(expiryProblem);
       // An offer of more than the account holds is refused here, before anything is drafted.
       await refuseOfferShort(query => operations.read(query), wallet.address, give, BigInt(giveUnits));
+      if (!active()) return;
       const record = await operations.read(reader => readAccountRecord(reader, wallet.address));
+      if (!active()) return;
       requireNoPending(record, "Make the offer");
       const freshHeight = BigInt(record.height) > liveHeight ? BigInt(record.height) : liveHeight;
       const freshExpiryProblem = offerExpiryProblem(expiry, freshHeight);
       if (freshExpiryProblem) throw new Error(freshExpiryProblem);
       const terms = { give: { asset: give.id, amount: giveUnits }, want: { asset: want.id, amount: wantUnits }, expiryHeight: Number(expiry), makerNonce: record.nonce.toString() };
-      await dispose();
       // The account's current record says which keys sign the offer (a rotated, second-key or multisig account is not signed by this wallet's own key alone).
       const key = await operations.signingKey(record);
+      if (!active()) return;
       if (key === undefined) throw new Error("The wallet is locked. Review again to continue.");
       const link = await openLink(operations.platform, operations.profileId);
-      held.current.link = link.link;
+      if (!active()) return closeLink(operations.platform, link.link);
+      attempt.link = link.link;
       const made = await readDraft<{ kind: string; id: string; maker: string; give: { asset: string; amount: string }; want: { asset: string; amount: string }; expiryHeight: number; makerNonce: string } & TrustedChain>(
-        operations.platform, "id_draft_offer", { link: link.link, key, terms: JSON.stringify(terms) });
-      held.current.draft = made.draft;
+        {
+          command: (name, args, phase) => operations.platform.command(name, args, phase),
+          lockSettled: async () => {
+            await operations.platform.lockSettled();
+            if (!active()) throw new Error("The wallet is locked. Review again to continue.");
+          },
+        }, "id_draft_offer", { link: link.link, key, terms: JSON.stringify(terms) });
+      if (!active()) return releaseDraft(operations.platform, made.draft);
+      attempt.draft = made.draft;
       const shown = made.preview;
       const why = previewChainProblem(shown, pin, link);
       if (why) throw new Error(`${why} Nothing was signed.`);
@@ -184,32 +205,51 @@ function MakeOffer(props: DataProps) {
         || !/^[0-9a-f]{64}$/.test(shown.id)) throw new Error("The preview shows a different offer. Nothing was signed.");
       setLookAlikeSeen(false);
       setReview({ draft: made.draft, link, terms, id: shown.id, carry: record.authentication.state === "none", names: { [give.id]: give, [want.id]: want } });
-    } catch (reason) { await dispose(); setProblem(pqErrorText(reason, "The offer could not be prepared.")); } finally { setBusy(false); }
+      setBusy(false);
+    } catch (reason) {
+      if (!active()) return;
+      setProblem(pqErrorText(reason, "The offer could not be prepared."));
+      setBusy(false);
+      await dispose();
+    }
   }
 
   async function sign(current: Review) {
+    const attempt = held.current;
+    if (!attempt || attempt.draft !== current.draft || attempt.link !== current.link.link || busy) return;
+    const active = () => held.current === attempt;
     setBusy(true); setProblem("");
     try {
       await operations.platform.lockSettled();
+      if (!active()) return;
       const { asset, amount } = current.terms.give;
       await refuseOfferShort(query => operations.read(query), wallet.address, current.names[asset]!, BigInt(amount));
+      if (!active()) return;
       const liveHeight = await readLiveHeight();
+      if (!active()) return;
       const expiryProblem = offerExpiryProblem(String(current.terms.expiryHeight), liveHeight);
       if (expiryProblem) throw new Error(expiryProblem);
-      if (held.current.draft !== current.draft || held.current.link !== current.link.link) return;
       operations.requireIdentity();
       const made = await operations.platform.command<{ offer: string }>("id_offer_sign", { draft: current.draft, carryKey: current.carry });
+      if (!active()) return;
       // The draft is spent. The file must read as the offer that was shown.
-      held.current.draft = null;
+      attempt.draft = null;
       const read = parseOfferSummary(await operations.platform.command<string>("id_offer_read", { link: current.link.link, offerFile: made.offer }));
+      if (!active()) return;
       if (read.id !== current.id || read.maker !== wallet.address || read.give.asset !== current.terms.give.asset || read.give.amount !== current.terms.give.amount
         || read.want.asset !== current.terms.want.asset || read.want.amount !== current.terms.want.amount || read.expiryHeight !== current.terms.expiryHeight || read.makerNonce !== current.terms.makerNonce) {
         throw new Error("The signed offer is not the one that was shown. Do not share it.");
       }
       setFile(made.offer);
-      setReview(null);
-      await dispose();
-    } catch (reason) { await dispose(); setReview(null); setProblem(pqErrorText(reason, "The offer could not be signed.")); } finally { setBusy(false); }
+    } catch (reason) {
+      if (active()) setProblem(pqErrorText(reason, "The offer could not be signed."));
+    } finally {
+      if (active()) {
+        setReview(null);
+        setBusy(false);
+        await dispose();
+      }
+    }
   }
 
   if (file) {

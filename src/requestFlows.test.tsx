@@ -7,6 +7,7 @@ import { ChainError } from "./shared/wallet-ops/heartwood";
 import { TransferSession } from "./shared/wallet-ops/transferSession";
 import { AccountKeysPage } from "./AccountKeysPage";
 import * as keys from "./pqKeys";
+import { lockAll } from "./keys";
 import { LocksPage } from "./LocksPage";
 import { SwapPage } from "./SwapPage";
 import { ShareDeclareFlow, ValidatorUpdateFlow } from "./ValidatorKeyFlows";
@@ -324,7 +325,7 @@ async function fillAssetForm(flow: "time" | "hash" | "offer") {
   const { props, command } = account(details, { reader });
   vi.spyOn(props.operations, "pin").mockReturnValue(pin);
   const Page = flow === "offer" ? SwapPage : LocksPage;
-  const { rerender } = render(<Page {...props} />);
+  const { rerender, unmount } = render(<Page {...props} />);
   const name = flow === "offer" ? "Make an offer" : flow === "hash" ? "Lock with a hash" : "Lock until a time";
   fireEvent.click(await screen.findByRole("button", { name }));
   const selector = screen.getByLabelText<HTMLSelectElement>(flow === "offer" ? "You give" : "Asset");
@@ -349,7 +350,7 @@ async function fillAssetForm(flow: "time" | "hash" | "offer") {
     }
   }
   const review = () => fireEvent.click(screen.getByRole("button", { name: flow === "offer" ? "Review the offer" : "Review transaction" }));
-  return { assetBalances, command, selector, amount, review, refresh: (height: bigint) => rerender(<Page {...props} height={height} />) };
+  return { assetBalances, command, selector, amount, review, unmount, operations: props.operations, refresh: (height: bigint) => rerender(<Page {...props} height={height} />) };
 }
 
 test.each(["time", "hash", "offer"] as const)("%s keeps the selected asset when the holding disappears", async flow => {
@@ -437,6 +438,71 @@ test.each(["hash", "offer"] as const)("%s rechecks the reviewed asset before sig
   fireEvent.click(sign);
   expect(await screen.findByText(/holds 1\.24 GOLD.*1\.25 GOLD.*Nothing was signed/)).toBeTruthy();
   expect(command.mock.calls.some(([name]) => name === "id_offer_sign" || name === "id_draft_sign")).toBe(false);
+});
+
+async function delayedOffer(stage: "key" | "link" | "settle" | "draft" | "sign") {
+  const form = await fillAssetForm("offer");
+  const { command, operations } = form;
+  let resume!: () => void;
+  const pending = new Promise<void>(resolve => { resume = resolve; });
+  const pause = vi.fn(() => pending);
+  if (stage === "key") vi.spyOn(operations, "signingKey").mockImplementationOnce(async () => { await pause(); return 2; });
+  if (stage === "settle") vi.mocked(operations.platform.lockSettled).mockImplementationOnce(pause);
+  const original = command.getMockImplementation()!;
+  let links = 0;
+  command.mockImplementation(async (name, args) => {
+    if (name === "id_link_open") {
+      const link = ++links;
+      if (stage === "link" && link === 1) await pause();
+      const opened = await original(name, args);
+      if (!opened || typeof opened !== "object" || !("link" in opened)) throw new Error("Expected a test link.");
+      return { ...opened, link };
+    }
+    if (name === "id_draft_offer") {
+      if (stage === "draft" && args["link"] === 1) await pause();
+      return { draft: 10 + Number(args["link"]), preview: JSON.stringify({
+        ...pin, network: "devnet", ...JSON.parse(String(args["terms"])), kind: "offer", id: transactionId, maker: FUNDED_ADDRESS,
+      }) };
+    }
+    if (name === "id_offer_sign") {
+      await pause();
+      throw new Error("Earlier offer failed");
+    }
+    return original(name, args);
+  });
+  form.review();
+  if (stage === "sign") fireEvent.click(await screen.findByRole("button", { name: "Sign the offer" }));
+  await waitFor(() => expect(pause).toHaveBeenCalledTimes(1));
+  const calls = (type: string) => command.mock.calls.filter(([name]) => name === type).map(([, args]) => args);
+  return { ...form, calls, finish: () => act(async () => { resume(); await pending; }) };
+}
+
+test.each(["key", "link", "settle", "draft"] as const)("leaving an offer during %s releases only the resources it opened", async stage => {
+  const { calls, unmount, finish } = await delayedOffer(stage);
+  unmount();
+  await finish();
+  expect(calls("id_link_open")).toHaveLength(stage === "key" ? 0 : 1);
+  expect(calls("id_link_close")).toEqual(stage === "key" ? [] : [{ link: 1 }]);
+  expect(calls("id_draft_offer")).toHaveLength(stage === "draft" ? 1 : 0);
+  expect(calls("id_draft_release")).toEqual(stage === "draft" ? [{ draft: 11 }] : []);
+  expect(calls("id_offer_sign")).toEqual([]);
+});
+
+test.each(["link", "draft", "sign"] as const)("a late offer %s cannot replace or dispose of a new review after a lock", async stage => {
+  const { calls, review, finish, unmount } = await delayedOffer(stage);
+  act(() => lockAll());
+  expect(screen.queryByRole("button", { name: "Sign the offer" })).toBeNull();
+  review();
+  await screen.findByRole("button", { name: "Sign the offer" });
+  await finish();
+  expect(screen.getByRole("button", { name: "Sign the offer" })).toBeTruthy();
+  expect(screen.queryByText(/Earlier offer failed/)).toBeNull();
+  expect(calls("id_link_close")).toEqual([{ link: 1 }]);
+  expect(calls("id_draft_release")).toEqual(stage === "link" ? [] : [{ draft: 11 }]);
+  unmount();
+  expect(calls("id_draft_release").at(-1)).toEqual({ draft: 12 });
+  await waitFor(() => expect(calls("id_link_close")).toEqual([{ link: 1 }, { link: 2 }]));
+  expect(calls("id_offer_sign")).toHaveLength(stage === "sign" ? 1 : 0);
 });
 
 test("the smallest time lock amount follows the chosen asset", async () => {
