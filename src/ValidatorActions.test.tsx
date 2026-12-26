@@ -5,7 +5,7 @@ import { MISSING_SIGNERS } from "./accountSigner";
 import { lockAll } from "./keys";
 import { PUBLIC_PAGES } from "./publicPages";
 import { ValidatorActions, type ValidatorActionsProps } from "./ValidatorActions";
-import { testOperationScreen } from "./test/operationScreen";
+import { configurationReader, testOperationScreen } from "./test/operationScreen";
 import { wslDriveMount } from "./validatorOps";
 import { ValidatorSession } from "./validatorSession";
 import { PqError } from "./pqKeys";
@@ -426,6 +426,41 @@ test("the node's refusal of an early revoke is worded", async () => {
 // ---- the key change is off for now -------------------------------------------------------------------------
 
 const accountOperations = {} as unknown as NonNullable<ValidatorActionsProps["account"]>;
+
+test.each([true, false])("share declaration respects the balance preference when funded is %s", async funded => {
+  const balance = funded ? 5n * ROOT : 300n;
+  const base = testOperationScreen({ kind: "share-declare", operation: { shareBasisPoints: 2550, intervalDays: 7, payout: FUNDED_ADDRESS } });
+  const reader = { ...configurationReader(), account: async () => ({ balance }) };
+  const account = {
+    ...base.props.operations,
+    platform: { command: base.command, lockSettled: vi.fn() },
+    read: async (run: (source: typeof reader) => Promise<unknown>) => run(reader),
+    wallet: () => ({ address: FUNDED_ADDRESS }), pin: () => null, peers: () => [], addressCheck: () => null,
+  } as unknown as NonNullable<ValidatorActionsProps["account"]>;
+  const { props, rerender } = screenFor({ identity: asValidator, balance, props: { status: "active", account, hideBalances: true } });
+  fireEvent.click(await screen.findByRole("button", { name: "Declare the reward share" }));
+  fireEvent.change(screen.getByLabelText("Share for voters (percent)"), { target: { value: "25.5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  if (funded) {
+    const review = within(await screen.findByLabelText("What you sign"));
+    expect(review.queryByText(/balance after/i)).toBeNull();
+    expect(review.getByText("Share for voters").nextElementSibling?.textContent).toContain("25.5 percent");
+    expect(review.getByText("Fee")).toBeTruthy();
+    expect(review.getByText("Paid from").nextElementSibling?.textContent).toContain(FUNDED_ADDRESS);
+    rerender(<ValidatorActions {...props} hideBalances={false} />);
+    expect(review.getByText(/balance after/i)).toBeTruthy();
+    rerender(<ValidatorActions {...props} />);
+    expect(review.queryByText(/balance after/i)).toBeNull();
+  } else {
+    const error = await screen.findByRole("alert");
+    expect(error.textContent).toContain("holds •••• ROOT");
+    expect(error.textContent).toContain("network fee");
+    rerender(<ValidatorActions {...props} hideBalances={false} />);
+    expect(error.textContent).toContain("holds 0.0000000000000003 ROOT");
+    expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+  }
+  expect(base.command.mock.calls.some(([name]) => name === "id_draft_sign" || name === "id_signed_submit")).toBe(false);
+});
 
 test("permanent resignation still allows a reward share declaration", async () => {
   const account = {

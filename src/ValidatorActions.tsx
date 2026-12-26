@@ -69,7 +69,10 @@ function WalletValidatorActions(props: ValidatorActionsProps) {
   const closeOwn = () => { setOwn(null); retry(); props.onChanged(); };
   if (own && props.account) {
     if (own === "portal") return <PortalSignIn operations={props.account} onExit={() => setOwn(null)} />;
-    const data = { operations: props.account, walletName: props.walletName, height: props.height, onExit: closeOwn, onActivity: props.onActivity, onChanged: props.onChanged };
+    const data = {
+      operations: props.account, walletName: props.walletName, height: props.height, privateMode: props.hideBalances,
+      onExit: closeOwn, onActivity: props.onActivity, onChanged: props.onChanged,
+    };
     return own === "update" && VALIDATOR_KEY_CHANGE_AVAILABLE ? <ValidatorUpdateFlow {...data} /> : <ShareDeclareFlow {...data} />;
   }
   if (action) return <ValidatorFlow {...props} action={action} heldName={value?.name ?? null} onExit={close} />;
