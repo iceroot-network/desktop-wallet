@@ -1121,6 +1121,39 @@ test("locks beyond the first 300 are reached with Show more, and the screen says
   expect(screen.queryByRole("button", { name: "Show more locks" })).toBeNull();
 });
 
+test("a hash lock with final expiry cannot be opened for a claim", async () => {
+  const { command } = lockPage([wireLock({ kind: "htlc", claimable_now: false })]);
+  const claim = await screen.findByRole("button", { name: `Claim hash lock ${LOCK.slice(0, 8)}` });
+  expect((claim as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText("This hash lock has expired.")).toBeTruthy();
+  fireEvent.click(claim);
+  expect(screen.queryByLabelText("Secret")).toBeNull();
+  expect(command).not.toHaveBeenCalled();
+});
+
+test("a hash lock with final expiry stops an open claim, but the tip alone does not", async () => {
+  const detail = { expiry_height: 36, expiry_final: false };
+  const claimable = wireLock({ kind: "htlc", claimable_now: true });
+  const reader = lockReader([claimable], { ...claimable, ...detail });
+  const base = reader.post;
+  reader.post = async (target, route, body) => {
+    const result = await base(target, route, body);
+    if ("lock" in result && result.lock) return { lock: { ...result.lock, ...detail } };
+    return result;
+  };
+  const { props, command } = account({}, { reader });
+  const view = render(<LocksPage {...props} height={40n} />);
+  fireEvent.click(await screen.findByRole("button", { name: `Claim hash lock ${LOCK.slice(0, 8)}` }));
+  fireEvent.change(screen.getByLabelText("Secret"), { target: { value: "a5".repeat(32) } });
+  const button = () => screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement;
+  await waitFor(() => expect(button().disabled).toBe(false));
+  detail.expiry_final = true;
+  view.rerender(<LocksPage {...props} height={41n} />);
+  expect(await screen.findByText("This hash lock has expired.")).toBeTruthy();
+  expect(button().disabled).toBe(true);
+  expect(command).not.toHaveBeenCalled();
+});
+
 test("a hash lock is taken back only once its expiry is final", async () => {
   lockPage([wireLock({ kind: "htlc", role: "sender" })], { expiry_height: 90, expiry_final: false });
   fireEvent.click(await screen.findByRole("button", { name: `Take back hash lock ${LOCK.slice(0, 8)}` }));

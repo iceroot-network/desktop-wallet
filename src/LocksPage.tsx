@@ -6,7 +6,8 @@
 import { useCallback, useRef, useState } from "react";
 import { ArrowRight, CalendarClock, Inbox, KeyRound } from "lucide-react";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
-import { CLAIM_MAX, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, shownAsset, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
+import { useOperationRead } from "./useOperationRead";
+import { CLAIM_MAX, EXPIRED_HASH_LOCK, UNVERIFIED_LOCK, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, shownAsset, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
 import { unlockText } from "./activityDetail";
 import { readAccountLocksFrom, readLock, slotAt, type AccountLock, type AssetRelease } from "./chainReads";
 import { pqCommand, pqErrorText } from "./pqKeys";
@@ -130,7 +131,8 @@ function LocksHome({ onView, ...props }: DataProps & { onView: (view: View) => v
         {incoming.data && !incoming.error && hashLocks.length === 0 && <Note>No hash locks to claim.</Note>}
         {hashLocks.length > 0 && <ul className="operation-assets">{hashLocks.map(lock => <li key={lock.id}>
           <div><strong>{shownAmount(lock)}</strong><code>Asset {lock.asset.id}</code><code>Lock {lock.id}</code><small>From {props.privateMode ? "••••" : lock.sender}</small></div>
-          <button className="button button-secondary" aria-label={`Claim hash lock ${lock.id.slice(0, 8)}`} onClick={() => onView({ kind: "htlc-claim", lock })}>Claim</button>
+          {!lock.claimableNow && <small>{EXPIRED_HASH_LOCK}</small>}
+          <button className="button button-secondary" disabled={!lock.claimableNow} aria-label={`Claim hash lock ${lock.id.slice(0, 8)}`} onClick={() => onView({ kind: "htlc-claim", lock })}>Claim</button>
         </li>)}</ul>}
         <MoreLocks list={incoming} />
       </Section>
@@ -332,13 +334,18 @@ function HtlcLockFlow(props: DataProps) {
 function HtlcClaimFlow({ lock, ...props }: DataProps & { lock: AccountLock }) {
   const [secret, setSecret] = useState("");
   const [memo, setMemo] = useState("");
-  const detail = useChain(props.operations, [lock.id], reader => readLock(reader, lock.id), "The lock could not be read.");
-  return <RequestFlow {...props} title={`Claim a hash lock of ${safe(lock.asset.symbol)}`} form={{ id: lock.id, secret, memo }} ready={/^[0-9a-fA-F]{64}$/.test(secret.trim())}
+  const read = useCallback(() => props.operations.read(reader => readLock(reader, lock.id)), [props.operations, lock.id]);
+  const detail = useOperationRead(read, UNVERIFIED_LOCK, props.height, { discardOnError: true, resetOnChange: true });
+  const verified = detail.value?.kind === "htlc" && detail.value.state === "open" && detail.value.expiryFinal !== null;
+  const expired = verified && detail.value?.expiryFinal === true;
+  return <RequestFlow {...props} title={`Claim a hash lock of ${safe(lock.asset.symbol)}`} form={{ id: lock.id, secret, memo }} ready={verified && !expired && /^[0-9a-fA-F]{64}$/.test(secret.trim())}
     make={() => htlcClaimRequest(props.operations.platform, refOf(lock), lock.id, secret, memo)}>
     <Facts label="The lock" rows={[
       { label: "Amount", value: lockLine(lock) }, { label: "Asset id", value: lock.asset.id, mono: true }, { label: "Lock id", value: lock.id, mono: true }, { label: "From", value: lock.sender, mono: true },
-      ...(detail.data?.expiryHeight != null ? [{ label: "Claim before block", value: String(detail.data.expiryHeight) }] : []),
+      ...(verified && detail.value?.expiryHeight != null ? [{ label: "Claim before block", value: String(detail.value.expiryHeight) }] : []),
     ]} />
+    {expired && <p className="flow-error" role="alert">{EXPIRED_HASH_LOCK}</p>}
+    {!verified && <Loading error={detail.error || detail.value ? UNVERIFIED_LOCK : ""} />}
     <Note>Claiming writes the secret into the transaction, and then everybody can read it.</Note>
     <Field label="Secret" value={secret} onChange={setSecret} mono maxLength={64} />
     <Memo memo={memo} onChange={setMemo} />

@@ -211,8 +211,26 @@ test("a burn can still defer to the node when its balance read fails", async () 
   expect(() => request.check(made.preview, made)).not.toThrow();
 });
 
+test("a hash lock with final expiry is refused at review and before a new signature", async () => {
+  const { platform, asked } = plugin({ kind: "htlc-claim", operation: { asset: TNY.id, lockId: LOCK, secret: "a5".repeat(32) } });
+  const item = {
+    lock_id: LOCK, state: "open", kind: "htlc", sender: FIRST, recipient: OWN, amount: "10",
+    currency: { symbol: TNY.symbol, decimals: TNY.decimals, metadata: { asset_id: TNY.id } }, expiry_height: 40, expiry_final: true,
+  };
+  const request = guarded(htlcClaimRequest(platform, TNY, LOCK, "a5".repeat(32), ""),
+    readOn(chain({ root: ROOT(1), tny: 0n }, { "/lock": () => ({ lock: item }) })), OWN);
+  expect(await refusal(request.build(link, 9))).toContain("This hash lock has expired.");
+  expect(asked).toEqual([]);
+  item.expiry_final = false;
+  await request.build(link, 9);
+  expect(asked).toEqual(["id_draft_htlc_claim"]);
+  item.expiry_final = true;
+  expect(await refusal(request.verifyBalance!())).toContain("This hash lock has expired.");
+  expect(asked).toEqual(["id_draft_htlc_claim"]);
+});
+
 test("a claim of a lock that is not there, is closed or is of the other kind is refused before it is drafted", async () => {
-  const lock = (state: string, kind = "htlc") => ({ lock: { lock_id: LOCK, kind, state } });
+  const lock = (state: string, kind = "htlc") => ({ lock: { lock_id: LOCK, kind, state, expiry_final: false } });
   const missing = () => { throw new ChainError("refused", "The node refused the request.", { status: 404, nodeCode: "lock_not_found" }); };
   const claim = () => htlcClaimRequest(plugin({}).platform, TNY, LOCK, "a5".repeat(32), "");
   const refuse = (route: (body: Record<string, unknown>) => unknown) => refusal(guarded(claim(), readOn(chain({ root: ROOT(1), tny: 0n }, { "/lock": route })), OWN).build(link, 9));

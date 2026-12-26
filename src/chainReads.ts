@@ -337,6 +337,7 @@ export async function readAccountLocksFrom(reader: HeartwoodReader, address: str
       const kind = text(item['kind'], 'kind');
       const role = text(item['role'], 'role');
       if ((kind !== 'time-lock' && kind !== 'htlc') || (role !== 'sender' && role !== 'recipient')) bad('lock');
+      if (role === 'recipient' && kind === 'htlc' && typeof item['claimable_now'] !== 'boolean') bad('claimable_now');
       found.push({
         id: hash(item['lock_id'], 'lock_id'), kind, role, asset: readCurrency(item['currency']), amount: units(item['amount'], 'amount'),
         sender: text(item['sender'], 'sender'), recipient: text(item['recipient'], 'recipient'), claimableNow: item['claimable_now'] === true,

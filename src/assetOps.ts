@@ -64,17 +64,24 @@ function lockNotFound(reason: unknown): boolean {
   return code === 'refused' && details?.['status'] === 404 && details['nodeCode'] === 'lock_not_found';
 }
 
+export const EXPIRED_HASH_LOCK = 'This hash lock has expired.';
+export const UNVERIFIED_LOCK = 'Could not verify this lock. Please try again.';
 const NO_OPEN_LOCK = 'This lock is not open any more: it was claimed or taken back, or it never existed.';
 
 /** Throws a `PreSignRefusal` when the lock `id` is not an open lock of `kind` (a time lock is claimed one way, a hash lock another). */
-async function requireOpenLock(reader: HeartwoodReader, id: string, kind: 'time-lock' | 'htlc'): Promise<void> {
+async function requireOpenLock(reader: HeartwoodReader, id: string, kind: 'time-lock' | 'htlc', action: 'claim' | 'refund' = 'claim'): Promise<void> {
   let lock;
   try { lock = await readLock(reader, id); } catch (reason) {
     if (lockNotFound(reason)) throw new PreSignRefusal(NO_OPEN_LOCK);
+    if (kind === 'htlc' && action === 'claim') throw new PreSignRefusal(UNVERIFIED_LOCK);
     throw reason;
   }
   if (lock.state !== 'open') throw new PreSignRefusal(NO_OPEN_LOCK);
   if (lock.kind !== kind) throw new PreSignRefusal('This lock is of the other kind: a time lock and a hash lock are claimed differently.');
+  if (kind === 'htlc' && action === 'claim') {
+    if (lock.expiryFinal === null) throw new PreSignRefusal(UNVERIFIED_LOCK);
+    if (lock.expiryFinal) throw new PreSignRefusal(EXPIRED_HASH_LOCK);
+  }
 }
 
 export const assetRows = (asset: AssetRef): ReviewRow[] => [
@@ -454,7 +461,7 @@ export function htlcClaimRequest(platform: WalletPlatform, asset: AssetRef, lock
       rows: [...assetRows(asset), { label: 'Lock id', value: id, mono: true },
         { label: 'What it means', value: 'The units are paid to you. Claiming writes the secret into the transaction, and then everybody can read it.' }],
     };
-  }, undefined, { precheck: reader => requireOpenLock(reader, id, 'htlc') });
+  }, undefined, { requireBalance: true, precheck: reader => requireOpenLock(reader, id, 'htlc') });
 }
 
 export function htlcRefundRequest(platform: WalletPlatform, asset: AssetRef, lockId: string, memo: string): GuardedRequest {
@@ -467,7 +474,7 @@ export function htlcRefundRequest(platform: WalletPlatform, asset: AssetRef, loc
       rows: [...assetRows(asset), { label: 'Lock id', value: id, mono: true },
         { label: 'What it means', value: 'The units come back to you. The network allows it only once the expiry block is final, and refuses it before.' }],
     };
-  }, undefined, { precheck: reader => requireOpenLock(reader, id, 'htlc') });
+  }, undefined, { precheck: reader => requireOpenLock(reader, id, 'htlc', 'refund') });
 }
 
 // ---- swaps ---------------------------------------------------------------------------------------------
