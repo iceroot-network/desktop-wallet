@@ -270,7 +270,7 @@ function MakeOffer(props: DataProps) {
     const side = (item: { asset: string; amount: string }) => { const asset = review.names[item.asset]!; return valueText(asset, ticker, exactAmount(BigInt(item.amount), asset.decimals)); };
     const lookAlike = lookAlikeWarning([review.names[review.terms.give.asset]!, review.names[review.terms.want.asset]!], ticker);
     const cancel = () => { void dispose(); setReview(null); };
-    return <Section title="Review the offer">
+    return <Section title="Review the offer" focusTitle>
       <p className="flow-intro">{copy.reviewIntro}</p>
       <Facts label={copy.reviewLabel} rows={[
         { label: "Operation", value: "Offer a swap (signed, not sent)" },

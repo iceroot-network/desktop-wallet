@@ -198,10 +198,16 @@ export function Unavailable({ title, what, onExit }: { title: string; what: stri
 }
 
 /** A page's frame: a title with a way back, and what the page holds. */
-export function Section({ title, onExit, children, aside }: { title: string; onExit?: () => void; children: ReactNode; aside?: ReactNode }) {
+export function Section({ title, onExit, children, aside, focusTitle = false }: {
+  title: string; onExit?: () => void; children: ReactNode; aside?: ReactNode; focusTitle?: boolean;
+}) {
   useFlowReturn(onExit, !!onExit && !aside);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (focusTitle) heading.current?.focus({ preventScroll: true });
+  }, [focusTitle]);
   return <section className="panel">
-    <div className="panel-head"><h2>{title}</h2>{aside ?? (onExit && <button className="button button-secondary" onClick={onExit}>{copy.back}</button>)}</div>
+    <div className="panel-head"><h2 ref={heading} tabIndex={focusTitle ? -1 : undefined}>{title}</h2>{aside ?? (onExit && <button className="button button-secondary" onClick={onExit}>{copy.back}</button>)}</div>
     <div className="panel-body operation-panel">{children}</div>
   </section>;
 }

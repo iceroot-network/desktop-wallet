@@ -513,6 +513,19 @@ async function delayedOffer(stage: "key" | "link" | "settle" | "draft" | "sign")
   return { ...form, calls, finish: () => act(async () => { resume(); await pending; }) };
 }
 
+test.each(["link", "draft"] as const)("the offer review heading receives focus once after a delayed %s", async stage => {
+  const { calls, finish, refresh } = await delayedOffer(stage);
+  await finish();
+  const title = await screen.findByRole("heading", { name: "Review the offer" });
+  await waitFor(() => expect(document.activeElement).toBe(title));
+  expect(title.tabIndex).toBe(-1);
+  const edit = screen.getByRole("button", { name: "Edit details" });
+  edit.focus();
+  refresh(41n);
+  expect(document.activeElement).toBe(edit);
+  expect(calls("id_offer_sign")).toHaveLength(0);
+});
+
 test.each(["link", "draft"] as const)("offer fields stay fixed until the %s is ready", async stage => {
   const { amount, calls, finish } = await delayedOffer(stage);
   const labels = ["You give", amount, "You want", "Amount you want", "Expiry block"];
