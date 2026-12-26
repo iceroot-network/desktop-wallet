@@ -374,12 +374,13 @@ function activityItem(record: TxRecord, own: string | undefined, row: ActivityRo
 
 const dayMonth = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 
-function shortDate(date: Date, calendar: CalendarMode | undefined) {
+function shortDate(date: Date, calendar: CalendarMode | undefined, currentYear: number) {
+  const year = date.getUTCFullYear() === currentYear ? "" : ` ${date.getUTCFullYear()}`;
   const clock = date.toISOString().slice(11, 16);
-  if (calendar !== "ifc") return `${dayMonth.format(date)}, ${clock}`;
+  if (calendar !== "ifc") return `${dayMonth.format(date)}${year}, ${clock}`;
   const fixed = gregorianToIfc(date);
   const label = fixed.kind === "regular" ? `${fixed.day} ${fixed.month}` : fixed.kind === "leap-day" ? "Leap Day" : "Year Day";
-  return `${label}, ${clock}`;
+  return `${label}${year}, ${clock}`;
 }
 
 export function TableSearch({ label, value, onChange }: { label: string; value: string; onChange: (text: string) => void }) {
@@ -499,6 +500,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
   const [showVote, setShowVote] = useState(false);
   const [sort, setSort] = useState<{ key: ActivitySort; desc: boolean }>({ key: "date", desc: true });
   const wallet = walletFor(props);
+  const currentYear = new Date().getUTCFullYear();
   const data = (props.compact ? records?.slice(0, 5) : records)?.map(record => activityItem(record, address, words.get(record.id), props.net)) ?? [];
   const [expanded, setExpanded] = useState(() => new Set<string>());
   const toggle = (id: string, open: boolean) => setExpanded(previous => {
@@ -599,7 +601,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
         </div>
         {shown.map(({ record, kind, time, direction: flow, units, party, state, status: description, credit, registration, Icon, tone }) =>
           <div className="wt-entry" key={record.id}>
-            <span className="wt-when">{time ? <time dateTime={time.toISOString()}>{shortDate(time, props.calendar)}</time> :
+            <span className="wt-when">{time ? <time dateTime={time.toISOString()}>{shortDate(time, props.calendar, currentYear)}</time> :
               record.block ? `Block ${record.block.height.toLocaleString("en")}` : "—"}</span>
             <span className="wt-state" data-state={state} aria-hidden="true">
               {state === "Not final" ? <span><span className="wt-confirmed">Confirmed</span><small>Not final</small></span> : state}

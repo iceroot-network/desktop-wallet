@@ -289,6 +289,34 @@ test("a collapsed transfer row shows the amount in ROOT and the other party, sho
   expect(checked).toBeGreaterThan(0);
 });
 
+test.each(["iso", "ifc"] as const)("Activity shows other years in the collapsed %s date", async calendar => {
+  const { net } = await recordedNetwork();
+  const [address] = recordedHistories();
+  const wallet = { id: "wallet", name: "Sample", address };
+  const data = await loadWalletData(net, [wallet]);
+  const page = await net.history.forAccount(address);
+  const record = page.items.find(item => item.block);
+  if (!record?.block) throw new Error("A confirmed row is required.");
+  const block = record.block;
+  const times = ["2029-01-01T00:05Z", "2028-12-31T23:55Z", "2028-06-17T12:34Z", "2028-01-01T00:05Z"];
+  const items = times.map((time, index) => ({
+    ...record, id: String(index + 1).repeat(64),
+    block: { ...block, time: { chain: 1n, unix: BigInt(Date.parse(time) / 1000) } },
+  }));
+  vi.spyOn(net.history, "forAccount").mockResolvedValue({ ...page, items, hasNext: false });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2029-01-01T00:10Z"));
+    const { container } = render(<WalletActivity net={net} data={data} selectedWalletId="wallet" onSelectWallet={() => {}}
+      calendar={calendar} compact={calendar === "ifc"} />);
+    await screen.findAllByText(/confirmed in block \d+/);
+    const labels = [...container.querySelectorAll(".wt-when time")].map(element => element.textContent);
+    expect(labels).toEqual(calendar === "iso"
+      ? ["1 Jan, 00:05", "31 Dec 2028, 23:55", "17 Jun 2028, 12:34", "1 Jan 2028, 00:05"]
+      : ["1 Jan, 00:05", "Year Day 2028, 23:55", "Leap Day 2028, 12:34", "1 Jan 2028, 00:05"]);
+  } finally { vi.useRealTimers(); }
+});
+
 test("privacy mode leaves the amount out of a collapsed row", async () => {
   const { net } = await recordedNetwork();
   const [address] = recordedHistories();
