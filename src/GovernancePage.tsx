@@ -52,7 +52,8 @@ function useSeating({ net, data }: WalletPageProps) {
   }, [previous]);
   if (!available) return { validators, seating: null, pending: false };
   if (ready) return { validators, seating: sameNetwork.seating, pending: false };
-  return { validators: previous?.validators ?? validators, seating: previous?.seating, pending: true };
+  // A null result keeps the warning in place during a retry without holding back the new directory.
+  return { validators: previous?.validators ?? validators, seating: sameNetwork?.seating, pending: true };
 }
 
 /** Read-only network directory. Registered and seated are different on this network. */

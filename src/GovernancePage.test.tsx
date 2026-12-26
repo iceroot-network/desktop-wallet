@@ -223,6 +223,29 @@ test("a failed refresh discards the last roster and ignores late responses", asy
   expect(metric("Seated")).toBe("1");
 });
 
+test("an unavailable seat notice stays in place while the same connection retries", async () => {
+  const { advance, data, rerender } = await changingSeats();
+  await advance("missing")(listed[2]);
+  const notice = screen.getByText("Seat data unavailable.");
+  const retry = advance("retry", data.validators.slice(0, 1));
+  expect(screen.getByText("Seat data unavailable.")).toBe(notice);
+  expect(metric("All validators")).toBe("1");
+  expect(metric("Seated")).toBe("—");
+  expect(metric("Standby")).toBe("—");
+  await retry(listed[2]);
+  expect(screen.getByText("Seat data unavailable.")).toBe(notice);
+  await advance("recovered")(listed[1]);
+  expect(screen.queryByText("Seat data unavailable.")).toBeNull();
+  expect(metric("Seated")).toBe("1");
+
+  await advance("missing-again")(listed[2]);
+  expect(screen.getByText("Seat data unavailable.")).toBeTruthy();
+  const other = await directoryPage(roster);
+  rerender(other.page);
+  expect(screen.queryByText("Seat data unavailable.")).toBeNull();
+  await screen.findByRole("button", { name: "Seated 53" });
+});
+
 test("a new connection cannot borrow seats from the previous directory", async () => {
   const { rerender } = await changingSeats();
   const other = await directoryPage({ ...roster, validators: [], seats: 0 });
