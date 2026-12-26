@@ -21,38 +21,46 @@ const MOST_PER_SLICE = 900;
 const MAX_DAY_READS = 1024;
 type RangeTotal = Omit<DayTotal, "dayStart">;
 
-function badCount(): never {
-  throw new ChainError("bad-answer", "The node's answer was not in the expected form.", { what: "total_count" });
+function badPage(what = "total_count"): never {
+  throw new ChainError("bad-answer", "The node's answer was not in the expected form.", { what });
 }
 
 /** The blocks of one time range, summed. A range with more blocks than `MOST_PER_SLICE` is read as two halves. */
 export async function countRange(reads: ValidatorReads, address: string, startMs: number, endMs: number, stopped: () => boolean = () => false): Promise<RangeTotal> {
   let remaining = MAX_DAY_READS;
+  const countedHeights = new Set<number>();
   async function read(minTimeMs: number, maxTimeMs: number, offset: number): Promise<RewardPage> {
     if (stopped()) throw new Error("stopped");
-    if (remaining-- === 0) badCount();
+    if (remaining-- === 0) badPage();
     const page = await reads.rewardBlocks(address, { offset, limit: PAGE, minTimeMs, maxTimeMs }, stopped);
     if (stopped()) throw new Error("stopped");
     const end = offset + page.blocks.length;
-    if (page.total > MAX_DAY_READS * PAGE || page.blocks.length > PAGE || end > page.total) badCount();
-    if (end < page.total ? end === offset || page.nextOffset !== end : page.nextOffset !== null) badCount();
+    if (page.total > MAX_DAY_READS * PAGE || page.blocks.length > PAGE || end > page.total) badPage();
+    if (end < page.total ? end === offset || page.nextOffset !== end : page.nextOffset !== null) badPage();
+    // A range that will be split is read again in its two halves. Only counted pages share the set.
+    const heights = page.total > MOST_PER_SLICE ? new Set<number>() : countedHeights;
+    for (const block of page.blocks) {
+      if (block.timeMs < minTimeMs || block.timeMs > maxTimeMs) badPage("timestamp");
+      if (heights.has(block.height)) badPage("block_identifier");
+      heights.add(block.height);
+    }
     return page;
   }
 
   async function count(start: number, end: number): Promise<RangeTotal> {
     const first = await read(start, end, 0);
     if (first.total > MOST_PER_SLICE) {
-      if (start >= end) badCount();
+      if (start >= end) badPage();
       const middle = start + Math.floor((end - start) / 2);
       const left = await count(start, middle);
       const right = await count(middle + 1, end);
-      if (left.blocks + right.blocks !== first.total) badCount();
+      if (left.blocks + right.blocks !== first.total) badPage();
       return { received: left.received + right.received, reward: left.reward + right.reward, fees: left.fees + right.fees, blocks: first.total };
     }
     const blocks = [...first.blocks];
     while (blocks.length < first.total) {
       const page = await read(start, end, blocks.length);
-      if (page.total !== first.total) badCount();
+      if (page.total !== first.total) badPage();
       blocks.push(...page.blocks);
     }
     return { received: sumUnits(blocks.map(block => block.received)), reward: sumUnits(blocks.map(block => block.reward)), fees: sumUnits(blocks.map(block => block.fees)), blocks: blocks.length };

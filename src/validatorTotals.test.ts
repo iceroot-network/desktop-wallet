@@ -95,6 +95,47 @@ test.each([2, 150, 901])("missing entries or inconsistent totals prevent caching
   expect(cache.get("k", DAY0)).toBeUndefined();
 });
 
+test.each([
+  { size: 2, where: "on one page" },
+  { size: 101, where: "across pages" },
+  { size: 960, where: "across split ranges" },
+])("a repeated reward height $where prevents caching and can be retried", async ({ size }) => {
+  const good = everyBlock(DAY0, DAY0 + (size - 1) * 90_000, 90_000, () => 1n);
+  const duplicate = { ...good[0]!, height: good[size - 1]!.height };
+  const { reads } = indexerOf([duplicate, ...good.slice(1)]);
+  const cache = new DayCache();
+  const tip = DAY0 + UTC_DAY_MS;
+  const options = { key: "k", tipTimeMs: tip, finalTimeMs: tip, cache };
+  const days = daysBetween(DAY0, DAY0);
+  await expect(countDays(reads, "v", days, options)).rejects.toMatchObject({ code: "bad-answer" });
+  expect(cache.get("k", DAY0)).toBeUndefined();
+
+  const corrected = indexerOf(good);
+  await countDays(corrected.reads, "v", days, options);
+  expect(cache.get("k", DAY0)).toMatchObject({ blocks: size, received: BigInt(size) });
+  const calls = corrected.asked.calls;
+  await countDays(corrected.reads, "v", days, options);
+  expect(corrected.asked.calls).toBe(calls);
+});
+
+test.each([-1, UTC_DAY_MS])("a reward timestamp outside the requested day (%i ms) prevents caching", async offset => {
+  const tip = DAY0 + UTC_DAY_MS;
+  const { reads } = indexerOf(everyBlock(DAY0, tip - 1, UTC_DAY_MS - 1));
+  const cache = new DayCache();
+  const options = { key: "k", tipTimeMs: tip, finalTimeMs: tip, cache };
+  const read = reads.rewardBlocks;
+  reads.rewardBlocks = async (...args) => {
+    const page = await read(...args);
+    return { ...page, blocks: page.blocks.map(block => ({ ...block, timeMs: DAY0 + offset })) };
+  };
+  const days = daysBetween(DAY0, DAY0);
+  await expect(countDays(reads, "v", days, options)).rejects.toMatchObject({ code: "bad-answer" });
+  expect(cache.get("k", DAY0)).toBeUndefined();
+  reads.rewardBlocks = read;
+  await countDays(reads, "v", days, options);
+  expect(cache.get("k", DAY0)?.blocks).toBe(2);
+});
+
 test("days are counted newest first, one request after the other, and the finalized ones are kept", async () => {
   const tip = DAY0 + 2 * UTC_DAY_MS + 3_600_000;
   const { reads, asked } = indexerOf(everyBlock(DAY0, tip, 424_000));

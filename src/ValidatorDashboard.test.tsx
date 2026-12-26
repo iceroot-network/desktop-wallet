@@ -294,14 +294,21 @@ test("rewards: a failure while counting is shown with Retry, and the totals say 
   await screen.findByText(/^Counted 2 UTC days/);
 });
 
-test("rewards: an incomplete day offers Retry and only the corrected total is shown", async () => {
+test.each(["missing block", "repeated height", "wrong day"])("rewards: Retry corrects a day with a %s", async problem => {
   const base = reads();
   let incomplete = true;
   show(reads({ rewardBlocks: async (address, query) => {
     const page = await base.rewardBlocks(address, query);
     if (query.minTimeMs === undefined || !incomplete) return page;
     incomplete = false;
-    return { ...page, blocks: page.blocks.slice(1) };
+    if (problem === "missing block") return { ...page, blocks: page.blocks.slice(1) };
+    const blocks = page.blocks.map((block, index) => {
+      if (index !== 0) return block;
+      return problem === "repeated height"
+        ? { ...block, height: page.blocks[1]!.height }
+        : { ...block, timeMs: query.minTimeMs! - 1 };
+    });
+    return { ...page, blocks };
   } }));
   open("Rewards");
   const alert = await screen.findByRole("alert");
