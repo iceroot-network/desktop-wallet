@@ -152,7 +152,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); lockAll(); vi.unstubAllEnvs(); vi.useRealTimers(); });
 
 function mount(wallet: WalletReference = WALLET, signer?: () => Promise<number | undefined>) {
-  return render(<PqSendFlow profileId="profile" selected={wallet} contacts={[]} privateMode={false} net={net} setting={SETTING} signer={signer} onChanged={onChanged} onExit={() => {}} />);
+  return render(<PqSendFlow profileId="profile" selected={wallet} contacts={[]} privateMode={false} net={net} setting={SETTING} operations={sendProps().operations} signer={signer} onChanged={onChanged} onExit={() => {}} />);
 }
 const fill = (recipient: string, amount: string) => {
   fireEvent.change(screen.getByLabelText("Recipient address"), { target: { value: recipient } });
@@ -445,7 +445,8 @@ test("a computed amount belongs to its sender and a manual amount cancels Max", 
   fill(FIRST, "2");
   fireEvent.click(button("Review transaction"));
   expect(within(await findReview()).getByText(/2 ROOT · 2000000000000000000 base units/)).toBeTruthy();
-  expect(props.operations.balance).toHaveBeenCalledTimes(2);
+  // Two Max quotes and a fresh check for the typed amount.
+  expect(props.operations.balance).toHaveBeenCalledTimes(3);
 });
 
 test("Send identifies a single saved contact only for an exact address when balances are visible", () => {
@@ -489,6 +490,68 @@ test("the review shows the id, the operation, the sender, every recipient and am
   // Nothing was signed or sent to reach the review.
   expect(named("id_draft_sign")).toHaveLength(0);
   expect(named("id_signed_submit")).toHaveLength(0);
+});
+
+test.each(["short", "error", "negative", "overflow", "missing"] as const)("manual payment stops at review on a %s balance", async failure => {
+  const props = sendProps();
+  const required = 10n ** 18n + BigInt(FLOOR);
+  const read = props.operations.balance;
+  if (failure === "error") read.mockRejectedValue(new Error("Private account data"));
+  else read.mockResolvedValue(failure === "short" ? required - 1n : failure === "negative" ? -1n : 1n << 128n);
+  render(<PqSendFlow {...props} privateMode balance={required} operations={failure === "missing" ? undefined : props.operations} />);
+  fill(FIRST, "1");
+  fireEvent.click(button("Review transaction"));
+  expect((await screen.findByRole("alert")).textContent).toBe(failure === "short"
+    ? "The account does not hold enough ROOT for this amount and the fee."
+    : "The available balance could not be checked.");
+  expect(screen.queryByLabelText("What you sign")).toBeNull();
+  expect(drafts.size).toBe(0);
+  expect(named("id_draft_sign")).toHaveLength(0);
+  expect(readAmount()).toBe("1");
+});
+
+test("manual payment funds all recipients before any credits to the sender", async () => {
+  const props = sendProps();
+  props.operations.balance.mockResolvedValue(10n ** 18n + BigInt(FLOOR));
+  render(<PqSendFlow {...props} />);
+  fireEvent.click(button("Multiple recipients"));
+  [[OWN, "1"], [FIRST, "0.000000000000000001"]].forEach(([address, amount], index) => {
+    fireEvent.change(screen.getByLabelText(`Recipient ${index + 1}`), { target: { value: address } });
+    fireEvent.change(screen.getByLabelText(`Amount in ROOT for recipient ${index + 1}`), { target: { value: amount } });
+  });
+  fireEvent.click(button("Review transaction"));
+  expect((await screen.findByRole("alert")).textContent).toBe("The account does not hold enough ROOT for this amount and the fee.");
+  expect(drafts.size).toBe(0);
+  expect(named("id_draft_sign")).toHaveLength(0);
+});
+
+test.each(["exact", "short", "error", "lock"] as const)("manual payment rechecks the balance before signing with %s funds", async mode => {
+  const props = sendProps();
+  const required = 10n ** 18n + BigInt(FLOOR);
+  const read = props.operations.balance.mockResolvedValueOnce(required);
+  if (mode === "error") read.mockRejectedValueOnce(new Error("Private account data"));
+  else if (mode === "lock") read.mockImplementationOnce(async () => { lockAll(); return required; });
+  else read.mockResolvedValueOnce(mode === "exact" ? required : required - 1n);
+  render(<PqSendFlow {...props} privateMode />);
+  fill(FIRST, "1");
+  fireEvent.click(button("Review transaction"));
+  await findReview();
+  fireEvent.click(button("Sign and send"));
+  if (mode === "exact") {
+    await screen.findByText(/Sent to the network/);
+    expect(named("id_draft_sign")).toHaveLength(1);
+    expect(named("id_signed_submit")).toHaveLength(1);
+  } else {
+    expect((await screen.findByRole("alert")).textContent).toBe(mode === "error"
+      ? "The available balance could not be checked."
+      : mode === "lock" ? "The wallet or connection changed. Review the transfer again."
+      : "The account does not hold enough ROOT for this amount and the fee.");
+    expect(named("id_draft_sign")).toHaveLength(0);
+    expect(named("id_signed_submit")).toHaveLength(0);
+    expect(readAmount()).toBe("1");
+  }
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(drafts.size).toBe(0);
 });
 
 test("a self-payment requires the full amount and fee but only debits the fee", async () => {
@@ -566,23 +629,34 @@ test("an account signed by other keys than its own (a rotation, a second key, a 
   expect(named("id_draft_transfer")[0]!.args["key"]).toBe(77);
 });
 
-test("the draft is made from base units the SDK parsed, in the order of the form, at the floor the plugin read", async () => {
-  mount();
+test.each(["funded", "over limit"] as const)("the draft preserves parsed base units and output order (%s)", async mode => {
+  const props = sendProps();
+  const maximum = (1n << 128n) - 1n;
+  props.operations.balance.mockResolvedValue(maximum);
+  render(<PqSendFlow {...props} />);
+  // The largest single amount can be parsed, but cannot also fund another output and a fee.
+  const amount = mode === "funded" ? maximum - BigInt(FLOOR) - 1n : maximum;
+  const decimal = format(String(amount));
   fireEvent.click(screen.getByRole("button", { name: "Multiple recipients" }));
   fireEvent.change(screen.getByLabelText("Recipient 1"), { target: { value: FIRST } });
   fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 1"), { target: { value: "0.000000000000000001" } });
   fireEvent.change(screen.getByLabelText("Recipient 2"), { target: { value: SECOND } });
-  fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 2"), { target: { value: "340282366920938463463.374607431768211455" } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 2"), { target: { value: decimal } });
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
-  const facts = within(await findReview());
-  // One base unit and the largest amount the chain holds, each through the SDK's parser.
-  expect(named("id_amount_parse").map(call => call.args["text"])).toEqual(["0.000000000000000001", "340282366920938463463.374607431768211455"]);
+  if (mode === "over limit") {
+    expect((await screen.findByRole("alert")).textContent).toBe("The account does not hold enough ROOT for this amount and the fee.");
+    expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+    expect(drafts.size).toBe(0);
+  } else {
+    const facts = within(await findReview());
+    expect(facts.getByText("0.000000000000000001 ROOT · 1 base units")).toBeTruthy();
+    expect(facts.getByText(`${decimal} ROOT · ${amount} base units`)).toBeTruthy();
+  }
+  expect(named("id_amount_parse").map(call => call.args["text"])).toEqual(["0.000000000000000001", decimal]);
   const sent = named("id_draft_transfer");
   expect(sent).toHaveLength(1);
-  expect(JSON.parse(sent[0]!.args["outputs"] as string)).toEqual([{ address: FIRST, amount: "1" }, { address: SECOND, amount: "340282366920938463463374607431768211455" }]);
+  expect(JSON.parse(sent[0]!.args["outputs"] as string)).toEqual([{ address: FIRST, amount: "1" }, { address: SECOND, amount: amount.toString() }]);
   expect(sent[0]!.args["memo"]).toBeNull();
-  expect(facts.getByText("0.000000000000000001 ROOT · 1 base units")).toBeTruthy();
-  expect(facts.getByText("340282366920938463463.374607431768211455 ROOT · 340282366920938463463374607431768211455 base units")).toBeTruthy();
 });
 
 test("while the profile vault is unlocked, the key opens natively via vault_unlock_wallet with no password prompt", async () => {
@@ -1068,6 +1142,7 @@ test("Do not send and Edit details settle nothing: the earlier send stays unsett
   await findReview();
   fireEvent.click(screen.getByRole("button", { name: "Edit details" }));
   await waitFor(() => expect(screen.queryByLabelText("What you sign")).toBeNull());
+  expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
   expect(unresolvedSend(OWN, CHAIN)).toBe(id);
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   await findReview();

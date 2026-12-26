@@ -16,6 +16,7 @@ import {
   type Output, type PqLink, type TransferEntry, type TransferPreview, type TxState
 } from "./pqSend";
 import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED, sentenceFor } from "./pqSentences";
+import { sentenceFor as nativeSentenceFor } from "./shared/wallet-ops/pqSentences";
 import { MaxAmount, MultipleMax, type MaxQuote } from "./MaxAmount";
 import { checkedFee, MAX_CHANGED } from "./maxTransfer";
 import { RecipientAddress, RecipientHint, useRecipientNames, type RecipientNames } from "./recipientNames";
@@ -92,6 +93,7 @@ type Review = {
   readonly draft: number;
   readonly preview: TransferPreview;
   readonly outputs: readonly Output[];
+  readonly requiredUnits: bigint;
   /** `formKey` of the form the preview was made from. */
   readonly form: string;
   readonly memo: string;
@@ -165,6 +167,8 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   const passwordField = useRef<HTMLInputElement>(null);
   const working = useRef(false);
   const mounted = useRef(false);
+  const accountNow = useRef(operations);
+  accountNow.current = operations;
   const link = useRef<PqLink | null>(null);
   const signed = useRef<number | null>(null);
   // The network's coin as the wallet writes it ("tROOT" on the test network): decided by the chain, never by the node's own word for its token.
@@ -304,9 +308,28 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     try { await run(); } finally { working.current = false; if (mounted.current) setBusy(false); }
   }
 
+  async function spendableBalance(quoting = false): Promise<bigint> {
+    const unavailable = "The available balance could not be checked.";
+    let amount: bigint | undefined;
+    try { amount = await operations?.balance(); }
+    catch {
+      // An account read may include private details. Only show a fixed message.
+      throw new Error(quoting ? "Balance unavailable." : unavailable);
+    }
+    if (typeof amount !== "bigint" || amount < 0n || amount >= 1n << 128n) throw new Error(unavailable);
+    return amount;
+  }
+
+  function requireFunds(available: bigint, required: bigint) {
+    if (available < required) {
+      const message = nativeSentenceFor("NotSent", { refusal: "insufficient_balance" }, "send")!;
+      throw new Error(message.replace("ROOT", symbol));
+    }
+  }
+
   const prepare = (fillMax = false, refresh?: AbortSignal) => step(async () => {
     const beforeLock = lockCount();
-    const stillOpen = () => mounted.current && lockCount() === beforeLock && identityChecked(net)
+    const stillOpen = () => mounted.current && lockCount() === beforeLock && identityChecked(net) && operations === accountNow.current
       && (!refresh || (!refresh.aborted && !working.current));
     const useMax = mode === "single" && (fillMax || max !== null);
     if (!refresh) setPicker(null);
@@ -388,12 +411,11 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
       if (!stillOpen()) return;
       const problem = previewProblem(made.preview, outputs, memo, selected.address, pin, link.current, symbol);
       if (problem) throw new Error(`${problem} Nothing was signed.`);
+      const networkFee = checkedFee(made.preview);
+      const spendable = await spendableBalance(useMax);
+      if (!stillOpen()) return;
       if (useMax) {
-        if (!operations) throw new Error("The available balance could not be checked.");
-        const fee = checkedFee(made.preview);
-        const spendable = await operations.balance();
-        if (!stillOpen()) return;
-        const amount = spendable - fee;
+        const amount = spendable - networkFee;
         if (amount <= 0n) throw new Error("The available balance does not cover the network fee and a transfer.");
         // Review uses a new draft for the actual payment. Never advance with an amount
         // that changed after the user pressed Review, even if the new fee is lower.
@@ -415,7 +437,8 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
         sum += amount;
         if (line.address === made.preview.sender) returned += amount;
       }
-      const requiredUnits = sum + BigInt(made.preview.fee);
+      const requiredUnits = sum + networkFee;
+      requireFunds(spendable, requiredUnits);
       const requiredText = formatBaseUnits(requiredUnits.toString());
       const [payments, paid, fee, floor, required, netDebit] = await Promise.all([
         Promise.all(made.preview.operation.outputs.map(line => formatBaseUnits(line.amount))),
@@ -424,7 +447,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
       ]);
       if (!stillOpen()) return;
       pendingDraft = undefined;
-      setReview({ draft: made.draft, preview: made.preview, outputs, form, memo: memo.trim(), shown: { payments, sum: paid, fee, floor, required, netDebit } });
+      setReview({ draft: made.draft, preview: made.preview, outputs, requiredUnits, form, memo: memo.trim(), shown: { payments, sum: paid, fee, floor, required, netDebit } });
       if (unknownNow.current) setError(MAY_HAVE_BEEN_RECEIVED);
     } catch (reason) {
       if (refresh && !stillOpen()) return;
@@ -448,14 +471,25 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     }
     const problem = previewProblem(review.preview, review.outputs, review.memo, selected.address, trustedChain(setting), link.current, symbol);
     if (problem) { await dropReview(review); setError(`${problem} Nothing was signed.`); return; }
+    const before = lockCount();
+    const active = () => mounted.current && before === lockCount() && identityChecked(net) && operations === accountNow.current;
+    const changed = "The wallet or connection changed. Review the transfer again.";
+    try {
+      if (!active()) throw new Error(changed);
+      const available = await spendableBalance();
+      if (!active()) throw new Error(changed);
+      requireFunds(available, review.requiredUnits);
+    } catch (reason) {
+      await dropReview(review);
+      setError(keepUncertainty(pqErrorText(reason, changed, symbol), unknownNow.current));
+      return;
+    }
     if (recipients.named) {
-      const before = lockCount();
-      const active = () => mounted.current && before === lockCount() && identityChecked(net);
       setStatus("Checking registered names…");
       const unchanged = await recipients.verify(active);
       if (!active()) {
         await dropReview(review);
-        setError("The wallet or connection changed. Review the transfer again.");
+        setError(keepUncertainty(changed, unknownNow.current));
         return;
       }
       if (!unchanged) { refreshMax(); return; }
@@ -629,7 +663,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
         {!kept && recipients.named && recipients.warning}
         {kept
           ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void cancelSend()}>Do not send</button><button className="button button-primary" onClick={() => void resend()}>Send again</button></div>
-          : <div className="flow-actions"><button className="button button-secondary" onClick={() => { void dropReview(review); setError(""); }}>Edit details</button><button className="button button-primary" disabled={recipients.named && recipients.blocked} onClick={() => void confirm()}>Sign and send</button></div>}
+          : <div className="flow-actions"><button className="button button-secondary" onClick={() => { void dropReview(review); setError(unknown ? MAY_HAVE_BEEN_RECEIVED : ""); }}>Edit details</button><button className="button button-primary" disabled={recipients.named && recipients.blocked} onClick={() => void confirm()}>Sign and send</button></div>}
       </div>}
       {stage === 2 && sent && <div className="flow-result send-result" role="status">
         <h3>{stateText(txState)}</h3>
