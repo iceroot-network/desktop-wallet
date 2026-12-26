@@ -421,6 +421,82 @@ test("an indexer that lags by several reads still alerts, whatever the balance a
   } finally { vi.useRealTimers(); }
 });
 
+async function waitingForHistory() {
+  const result = reader();
+  const { reader: alerting, history } = result;
+  history.pages.set(MAIN, [sent, funding]);
+  for (const data of [read, moved(1n), moved(1n)]) {
+    alerting.update(data, [MAIN_TARGET()]);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(history.count(MAIN)).toBe(3);
+  return result;
+}
+
+test.each(CATCH_UP_MS.map((_, index) => index))("a failed delayed read at wait %i can recover on the next wallet update", async index => {
+  vi.useFakeTimers();
+  try {
+    const { reader: alerting, history, alerts, errors } = await waitingForHistory();
+    for (const wait of CATCH_UP_MS.slice(0, index)) await vi.advanceTimersByTimeAsync(wait);
+    history.failing.set(MAIN, new NodeUnavailable("temporary"));
+    await vi.advanceTimersByTimeAsync(CATCH_UP_MS[index]);
+    expect(errors.at(-1)?.walletId).toBe("w1");
+    history.failing.clear();
+    history.pages.set(MAIN, [arrived(), sent, funding]);
+    alerting.update(moved(1n), [MAIN_TARGET()]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(alerts.flat().map(alert => alert.key)).toEqual([`${arrived().id}:w1`]);
+    expect(errors.at(-1)).toBeNull();
+    await vi.runAllTimersAsync();
+    expect(history.count(MAIN)).toBe(5 + index);
+    alerting.stop();
+  } finally { vi.useRealTimers(); }
+});
+
+test("a failed delayed read uses only the remaining waits without a wallet update", async () => {
+  vi.useFakeTimers();
+  try {
+    const { reader: alerting, history, alerts, errors } = await waitingForHistory();
+    history.failing.set(MAIN, new NodeUnavailable("temporary"));
+    await vi.advanceTimersByTimeAsync(CATCH_UP_MS[0]);
+    expect(errors.at(-1)?.walletId).toBe("w1");
+    history.failing.clear();
+    await vi.advanceTimersByTimeAsync(CATCH_UP_MS[1] - 1);
+    expect(history.count(MAIN)).toBe(4);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(errors.at(-1)).toBeNull();
+    history.pages.set(MAIN, [arrived(), sent, funding]);
+    await vi.advanceTimersByTimeAsync(CATCH_UP_MS[2]);
+    expect(alerts.flat().map(alert => alert.key)).toEqual([`${arrived().id}:w1`]);
+    expect(history.count(MAIN)).toBe(6);
+    expect(vi.getTimerCount()).toBe(0);
+    alerting.stop();
+  } finally { vi.useRealTimers(); }
+});
+
+test("a failed delayed read waits for a checked wallet before trying an unchecked connection", async () => {
+  vi.useFakeTimers();
+  try {
+    const { reader: alerting, history, alerts, errors, identity } = await waitingForHistory();
+    history.failing.set(MAIN, new NodeUnavailable("temporary"));
+    await vi.advanceTimersByTimeAsync(CATCH_UP_MS[0]);
+    identity.state.checked = false;
+    history.failing.clear();
+    history.pages.set(MAIN, [arrived(), sent, funding]);
+    await vi.advanceTimersByTimeAsync(CATCH_UP_MS[1]);
+    alerting.update(moved(1n), [MAIN_TARGET()]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(history.count(MAIN)).toBe(4);
+    expect(errors.at(-1)?.walletId).toBe("w1");
+    identity.state.checked = true;
+    alerting.update(moved(1n), [MAIN_TARGET()]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(alerts.flat()).toHaveLength(1);
+    expect(errors.at(-1)).toBeNull();
+    alerting.stop();
+  } finally { vi.useRealTimers(); }
+});
+
 test("a wallet whose rule is removed is no longer read, and a read under way is dropped", async () => {
   const { reader: alerting, history, alerts } = reader();
   alerting.update(read, [MAIN_TARGET()]);

@@ -217,6 +217,8 @@ export function createAlertReader(read: (address: string, page: number) => Promi
     seen: Set<string> | null;
     /** Fallback only if the initial page budget ended without any confirmed record. */
     floor: bigint | null;
+    /** A delayed lookup to resume at the next checked wallet update, without resetting its budget. */
+    retry: { state: string; late: number; height: bigint } | null;
     /** The failure of this wallet's newest read, numbered in the order failures happened. */
     failure: { readonly message: string; readonly order: number } | null;
     readonly reads: ReturnType<typeof newestOnly>;
@@ -237,12 +239,22 @@ export function createAlertReader(read: (address: string, page: number) => Promi
   };
   const unschedule = (entry: Followed) => { if (entry.timer !== null) { clearTimeout(entry.timer); entry.timer = null; } };
   const stop = () => { stopped = true; for (const entry of followed.values()) { entry.reads.stop(); unschedule(entry); } followed.clear(); };
+  function schedule(entry: Followed, state: string, late: number, height: bigint) {
+    if (late >= CATCH_UP_MS.length || stopped || followed.get(entry.target.address) !== entry) return;
+    entry.timer = setTimeout(() => {
+      entry.timer = null;
+      if (stopped || followed.get(entry.target.address) !== entry) return;
+      if (gate.checked()) scan(entry, state, late + 1, height);
+      else entry.retry = { state, late: late + 1, height };
+    }, CATCH_UP_MS[late]);
+  }
   /**
    * Reads the newest history of a followed wallet, page after page back to a transfer already seen, and alerts on
    * each confirmed transfer not seen before. `late` is the number of waits of `CATCH_UP_MS` that came before this
    * read, which is made for a lagging indexer and leaves the wallet's state as it is.
    */
   function scan(entry: Followed, state: string, late: number, height: bigint) {
+    entry.retry = null;
     entry.scanning = state;
     void entry.reads.run(async () => {
       const outcome = await readBack(entry).catch((error: unknown) => ({ error }));
@@ -270,12 +282,14 @@ export function createAlertReader(read: (address: string, page: number) => Promi
       const alerts = fresh.flatMap(record => transferAlert(record, entry.target) ?? []);
       if (alerts.length) handlers.onAlerts(alerts);
       // Nothing new after the state moved and was read twice: the indexer may still lag, so read again later.
-      if (settledEmpty && late < CATCH_UP_MS.length) {
-        entry.timer = setTimeout(() => { entry.timer = null; if (!stopped && followed.get(entry.target.address) === entry) scan(entry, state, late + 1, height); }, CATCH_UP_MS[late]);
-      }
+      if (settledEmpty) schedule(entry, state, late, height);
     }, error => {
       entry.scanning = null;
       if (error === REFUSED) { stop(); return; }
+      if (late > 0) {
+        entry.retry = { state, late, height };
+        schedule(entry, state, late, height);
+      }
       entry.failure = { message: errorText(error, "The history could not be read"), order: ++failures };
       report();
     });
@@ -311,14 +325,15 @@ export function createAlertReader(read: (address: string, page: number) => Promi
         const target = wanted.get(view.ref.address);
         if (!target) continue;
         const state = `${view.balance}:${view.info.nonce}`;
-        const entry = followed.get(target.address) ?? { target, state: null, retried: null, scanning: null, seen: null, floor: null, failure: null, reads: newestOnly(), timer: null };
+        const entry = followed.get(target.address) ?? { target, state: null, retried: null, scanning: null, seen: null, floor: null, retry: null, failure: null, reads: newestOnly(), timer: null };
         entry.target = target;
         followed.set(target.address, entry);
-        if (entry.seen && entry.state === state) continue;
+        const retry = entry.retry?.state === state ? entry.retry : null;
+        if (entry.seen && entry.state === state && !retry) continue;
         // A read for this very state is still under way: restarting it at every block would drop its answer each time.
         if (entry.scanning === state) continue;
         unschedule(entry);
-        scan(entry, state, 0, data.height);
+        scan(entry, state, retry?.late ?? 0, retry?.height ?? data.height);
       }
     },
     stop,
