@@ -14,8 +14,8 @@ import type { PqLink, TrustedChain } from "./shared/wallet-ops/pqSend";
 import { offerExpiryProblem, parseOfferSummary, ROOT_ASSET_ID, rootRef, swapTakerRequest, type AssetRef, type OfferSummary } from "./assetOps";
 import { readAccountRecord, readAssetInfo, requireNoPending } from "./chainReads";
 import { pqErrorText } from "./pqKeys";
-import { refuseOfferShort } from "./requestGuards";
-import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RequestFlow, Section, Unavailable, useHeldAssets, useRelease, type DataProps } from "./requestKit";
+import { PreSignRefusal, refuseOfferShort } from "./requestGuards";
+import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RequestFlow, Section, Unavailable, useAssetChoice, useHeldAssets, useRelease, type DataProps } from "./requestKit";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
 import { operationMessage } from "./walletData";
 import "./wallet-flows.css";
@@ -88,11 +88,11 @@ type Review = {
 function MakeOffer(props: DataProps) {
   const { operations } = props;
   const wallet = operations.wallet();
-  const { assets, error } = useHeldAssets(props);
+  const { assets, asset: give, selectAsset, error } = useHeldAssets(props);
   const { release } = useRelease(operations);
-  const [giveId, setGiveId] = useState(ROOT_ASSET_ID);
   const [giveAmount, setGiveAmount] = useState("");
-  const [wantPick, setWantPick] = useState(OTHER);
+  const wanted = useAssetChoice(assets.filter(item => item.id !== give.id));
+  const wantPick = wanted.picked?.id ?? OTHER;
   const [wantOther, setWantOther] = useState("");
   const [wantAmount, setWantAmount] = useState("");
   const [expiry, setExpiry] = useState("");
@@ -127,7 +127,6 @@ function MakeOffer(props: DataProps) {
     }
   }, [review, busy, props.height]);
 
-  const give = assets.find(item => item.id === giveId) ?? assets[0]!;
   const wantId = wantPick === OTHER ? wantOther.trim().toLowerCase() : wantPick;
 
   async function readLiveHeight(): Promise<bigint> {
@@ -148,7 +147,12 @@ function MakeOffer(props: DataProps) {
       if (pin === null) throw new Error("This network's chain is not confirmed yet. Confirm the network first.");
       if (!isId(wantId)) throw new Error("Choose the asset you want, or enter its id (64 digits, 0 to 9 and a to f).");
       if (wantId === give.id) throw new Error("Give and want must be two different assets.");
-      const want: AssetRef = wantId === ROOT_ASSET_ID ? rootRef(operations.ticker) : assets.find(item => item.id === wantId) ?? await operations.read(reader => readAssetInfo(reader, wantId));
+      const matches = assets.filter(item => item.id === wantId);
+      const want = matches[0] ?? await operations.read(reader => readAssetInfo(reader, wantId));
+      const picked = wanted.picked;
+      if (matches.length > 1 || (picked && (want.symbol !== picked.symbol || want.decimals !== picked.decimals))) {
+        throw new PreSignRefusal(copy.assetsError);
+      }
       const giveUnits = assetUnits(giveAmount.trim(), give.decimals);
       const wantUnits = assetUnits(wantAmount.trim(), want.decimals);
       if (BigInt(giveUnits) === 0n || BigInt(wantUnits) === 0n) throw new Error("Both amounts must be more than zero.");
@@ -187,9 +191,13 @@ function MakeOffer(props: DataProps) {
     setBusy(true); setProblem("");
     try {
       await operations.platform.lockSettled();
+      const { asset, amount } = current.terms.give;
+      await refuseOfferShort(query => operations.read(query), wallet.address, current.names[asset]!, BigInt(amount));
       const liveHeight = await readLiveHeight();
       const expiryProblem = offerExpiryProblem(String(current.terms.expiryHeight), liveHeight);
       if (expiryProblem) throw new Error(expiryProblem);
+      if (held.current.draft !== current.draft || held.current.link !== current.link.link) return;
+      operations.requireIdentity();
       const made = await operations.platform.command<{ offer: string }>("id_offer_sign", { draft: current.draft, carryKey: current.carry });
       // The draft is spent. The file must read as the offer that was shown.
       held.current.draft = null;
@@ -253,17 +261,17 @@ function MakeOffer(props: DataProps) {
       <div className="swap-terms">
         <div>
           <AssetSelect assets={assets} value={give.id} label="You give" onChange={id => {
-            setGiveId(id);
-            if (wantPick === id) { setWantPick(OTHER); setWantOther(""); }
+            selectAsset(id);
+            if (wantPick === id) { wanted.select(null); setWantOther(""); }
           }} />
           <Field label={`Amount you give in ${safe(give.symbol)}`} value={giveAmount} onChange={setGiveAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />
           <Facts label="The asset you give" rows={[{ label: "Asset id", value: give.id, mono: true }]} />
         </div>
         <div>
           <label className="field"><span>You want</span>
-            <select value={wantPick} onChange={event => setWantPick(event.target.value)}>
+            <select value={wantPick} onChange={event => wanted.select(event.target.value === OTHER ? null : event.target.value)}>
               <option value={OTHER}>Another asset (enter its id)</option>
-              {assets.filter(item => item.id !== give.id).map(item => <option key={item.id} value={item.id}>{safe(item.symbol)}{item.id === ROOT_ASSET_ID ? "" : ` · ${item.id.slice(0, 8)}…`}</option>)}
+              {wanted.options.map(item => <option key={item.id} value={item.id}>{safe(item.symbol)}{item.id === ROOT_ASSET_ID ? "" : ` · ${item.id.slice(0, 8)}…`}</option>)}
             </select>
           </label>
           <Field label="Amount you want" value={wantAmount} onChange={setWantAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />

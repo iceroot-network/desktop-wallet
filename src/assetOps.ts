@@ -18,7 +18,7 @@ import { readAccountRecord, readAssetInfo, readLock } from './chainReads';
 import type { AccountRecord, AssetRelease } from './chainReads';
 import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
 import { PreSignRefusal } from './requestGuards';
-import type { GuardedRequest, Spend } from './requestGuards';
+import type { GuardedRequest } from './requestGuards';
 
 export const ROOT_ASSET_ID = '0'.repeat(64);
 export type AssetRef = { readonly id: string; readonly symbol: string; readonly decimals: number };
@@ -87,7 +87,7 @@ function build(
   platform: WalletPlatform, command: string, args: Record<string, unknown>, memo: string, kind: string,
   verify: (operation: Operation, preview: TransactionPreview, extras: { createdAsset?: string; escrowIds?: readonly string[] }) => OperationReview,
   before?: (link: number, key: number) => Promise<void>,
-  guards: { readonly spends?: readonly Spend[]; readonly precheck?: GuardedRequest['precheck'] } = {},
+  guards: Pick<GuardedRequest, 'spends' | 'precheck' | 'requireBalance'> = {},
 ): GuardedRequest {
   const text = memo.trim();
   return {
@@ -383,7 +383,7 @@ export function timeLockTransferRequest(platform: WalletPlatform, asset: AssetRe
       const message = `Recipient ${index + 1}: Enter at least ${exactAmount(limit, asset.decimals)} ${safe(asset.symbol)}.`;
       throw new PqError(error.code, message, error.details);
     }
-  }, { spends: [{ asset, amount: sum }] });
+  }, { requireBalance: true, spends: [{ asset, amount: sum }] });
 }
 
 /** The most locks one claim can name (the protocol's limit of 256 ids). */
@@ -440,7 +440,7 @@ export function htlcLockRequest(platform: WalletPlatform, asset: AssetRef, recip
       onEarliest?.(BigInt(block));
       throw new PqError(error.code, `Enter block ${block.toLocaleString('en')} or later.`, error.details);
     }
-  }, { spends: [{ asset, amount: BigInt(amount) }] });
+  }, { requireBalance: true, spends: [{ asset, amount: BigInt(amount) }] });
 }
 
 export function htlcClaimRequest(platform: WalletPlatform, asset: AssetRef, lockId: string, secret: string, memo: string): GuardedRequest {

@@ -18,7 +18,8 @@ import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { VoteReview, type VoteContext } from "./VoteReview";
 import { RecipientAddress, type RecipientNames } from "./recipientNames";
 import { WatchStopped } from "./WatchStopped";
-import { memoTooLong, type DraftRequest, type Review, type Sent, type TransferSession } from "./shared/wallet-ops/transferSession";
+import { memoTooLong, type Review, type Sent, type TransferSession } from "./shared/wallet-ops/transferSession";
+import type { CheckedRequest } from "./requestGuards";
 import { operationMessage, safeText } from "./walletData";
 import type { WalletOperations } from "./walletOperations";
 import "./wallet-flows.css";
@@ -46,7 +47,7 @@ export type OperationScreenProps = {
  * page builds the request from what was typed (`make` throws the sentence that names the wrong field), and `key` is
  * the one text of everything typed, so that a preview is signed only for the form it was made from.
  */
-export type RequestForm = { readonly kind: "request"; readonly key: string; readonly make: (entries: readonly TransferEntry[]) => DraftRequest };
+export type RequestForm = { readonly kind: "request"; readonly key: string; readonly make: (entries: readonly TransferEntry[]) => CheckedRequest };
 
 type FlowProps = OperationScreenProps & {
   title: string; form: OperationForm | RequestForm; ready: boolean;
@@ -142,6 +143,8 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
   const view = useSyncExternalStore(session.subscribe, () => session.view);
   const [opening, setOpening] = useState(false);
   const [checkingMax, setCheckingMax] = useState(false);
+  const [checkingBalance, setCheckingBalance] = useState(false);
+  const verifyBalance = useRef<CheckedRequest["verifyBalance"]>(undefined);
   const [checkingVote, setCheckingVote] = useState(false);
   const [checkingNames, setCheckingNames] = useState(false);
   const [legacyPasswordNeeded, setLegacyPasswordNeeded] = useState(false);
@@ -152,7 +155,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const sentAmount = useRef<ReceiptAmount | undefined>(undefined);
-  const busy = view.busy || opening || checkingVote || checkingMax || checkingNames;
+  const busy = view.busy || opening || checkingVote || checkingMax || checkingBalance || checkingNames;
   const flagged = !!voteTable?.flagged.length;
   const signBlocked = flagged || !!voteTable?.refreshFailed || !!recipientNames?.blocked;
   // An asset on this review reads like the network's coin: the holder ticks that the asset ids were compared before signing.
@@ -260,7 +263,9 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
         const notice = await prepareAssetMax(draftForm, session, assetMax, fillMax, signal);
         if (!signal.aborted) setMessage(notice);
       } else if (draftForm.kind === "request") {
-        await session.prepareRequest(draftForm.key, draftForm.make(requestEntries));
+        const request = draftForm.make(requestEntries);
+        verifyBalance.current = request.verifyBalance;
+        await session.prepareRequest(draftForm.key, request);
       } else {
         await session.prepareOperation(draftForm, draftForm.kind === "asset-transfer" ? assetFeeCheck : undefined);
       }
@@ -300,6 +305,13 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
         await checkHolder(view.review.preview.holderNonce);
         if (signal.aborted) return;
       }
+      if (!view.kept && form.kind === "request" && verifyBalance.current) {
+        setCheckingBalance(true);
+        await verifyBalance.current();
+        if (signal.aborted) return;
+        operations.requireIdentity();
+        setCheckingBalance(false);
+      }
       if (!view.kept && recipientNames) {
         setCheckingNames(true);
         const unchanged = await recipientNames.verify(() => !signal.aborted);
@@ -319,7 +331,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
       setMessage(pqErrorText(error, "The network could not be confirmed."));
     } finally {
       starting.current = false;
-      if (!signal.aborted) { setCheckingNames(false); setCheckingVote(false); }
+      if (!signal.aborted) { setCheckingNames(false); setCheckingVote(false); setCheckingBalance(false); }
     }
   }
 
@@ -382,7 +394,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
       </div>
     </div>}
     {copied && <p role="status">{copied}</p>}
-    {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : checkingNames ? (permission ? "Checking the holder’s account…" : "Checking registered names…") : checkingMax ? "Checking balances and fee…" : view.status || "Opening the wallet…"}</p>}
+    {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : checkingNames ? (permission ? "Checking the holder’s account…" : "Checking registered names…") : checkingMax || checkingBalance ? "Checking balances and fee…" : view.status || "Opening the wallet…"}</p>}
     {shownMessage && <p className="flow-error" role="alert">{operationMessage(shownMessage, privateMode)}</p>}
   </>;
   if (voteTable && stage === 0) return contents;

@@ -316,6 +316,129 @@ test("hash lock expiry hint includes the next block and tracks changes to the ti
   expect(screen.getByText(/Choose a block well in the future/)).toBeTruthy();
 });
 
+async function fillAssetForm(flow: "time" | "hash" | "offer") {
+  const assetBalances = vi.fn(async () => [GOLD]);
+  const reader = { ...lockReader([]), assetBalances };
+  const hash = "b".repeat(64);
+  const details = { kind: "htlc-lock", operation: { asset: GOLD.id, recipient: FUNDED_ADDRESS, amount: "125", hashLock: hash, expiryHeight: 941 } };
+  const { props, command } = account(details, { reader });
+  vi.spyOn(props.operations, "pin").mockReturnValue(pin);
+  const Page = flow === "offer" ? SwapPage : LocksPage;
+  const { rerender } = render(<Page {...props} />);
+  const name = flow === "offer" ? "Make an offer" : flow === "hash" ? "Lock with a hash" : "Lock until a time";
+  fireEvent.click(await screen.findByRole("button", { name }));
+  const selector = screen.getByLabelText<HTMLSelectElement>(flow === "offer" ? "You give" : "Asset");
+  await within(selector).findByRole("option", { name: /GOLD/ });
+  fireEvent.change(selector, { target: { value: GOLD.id } });
+  const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const amount = flow === "offer" ? "Amount you give in GOLD" : "Amount in GOLD";
+  fill(amount, "1.25");
+  if (flow === "offer") {
+    fill("You want", "0".repeat(64));
+    fill("Amount you want", "2");
+    fill("Expiry block", "60");
+  } else {
+    fill("Recipient address", FUNDED_ADDRESS);
+    if (flow === "hash") {
+      fireEvent.click(screen.getByRole("button", { name: "I have a hash" }));
+      fill("Hash lock", hash);
+      fill("Expiry block", "941");
+    } else {
+      fireEvent.click(screen.getByRole("button", { name: "UTC" }));
+      fill("Opens at (UTC)", new Date(Date.now() + 86400000).toISOString().slice(0, 16));
+    }
+  }
+  const review = () => fireEvent.click(screen.getByRole("button", { name: flow === "offer" ? "Review the offer" : "Review transaction" }));
+  return { assetBalances, command, selector, amount, review, refresh: (height: bigint) => rerender(<Page {...props} height={height} />) };
+}
+
+test.each(["time", "hash", "offer"] as const)("%s keeps the selected asset when the holding disappears", async flow => {
+  const { assetBalances, command, selector, amount, review, refresh } = await fillAssetForm(flow);
+  const next = { ...GOLD, id: "c".repeat(64), symbol: "SILVER" };
+  assetBalances.mockResolvedValue([next]);
+  refresh(41n);
+  await within(selector).findByRole("option", { name: /SILVER/ });
+  expect(selector.value).toBe(GOLD.id);
+  expect(screen.getByLabelText<HTMLInputElement>(amount).value).toBe("1.25");
+  review();
+  expect(await screen.findByText(/holds 0 GOLD.*1\.25 GOLD.*Nothing was signed/)).toBeTruthy();
+  expect(command.mock.calls.some(([name]) => name.startsWith("id_draft_") || name === "id_offer_sign")).toBe(false);
+
+  assetBalances.mockResolvedValue([GOLD]);
+  refresh(42n);
+  await waitFor(() => expect(within(selector).queryByRole("option", { name: /SILVER/ })).toBeNull());
+  expect(within(selector).getAllByRole("option", { name: /GOLD/ })).toHaveLength(1);
+  expect(selector.value).toBe(GOLD.id);
+  fireEvent.change(selector, { target: { value: "0".repeat(64) } });
+  expect(screen.getByLabelText<HTMLInputElement>(amount.replace("GOLD", "ROOT")).value).toBe("1.25");
+  if (flow === "offer") expect(screen.getByLabelText("Asset id you want")).toBeTruthy();
+});
+
+test("an offer keeps the wanted asset even when the maker no longer holds it", async () => {
+  const assetBalances = vi.fn(async () => [GOLD]);
+  const { props } = account({}, { reader: { ...lockReader([]), assetBalances } });
+  const { rerender } = render(<SwapPage {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
+  const want = screen.getByLabelText<HTMLSelectElement>("You want");
+  await within(want).findByRole("option", { name: /GOLD/ });
+  fireEvent.change(want, { target: { value: GOLD.id } });
+  assetBalances.mockResolvedValue([]);
+  rerender(<SwapPage {...props} height={41n} />);
+  await waitFor(() => expect(within(screen.getByLabelText("You give")).queryByRole("option", { name: /GOLD/ })).toBeNull());
+  expect(want.value).toBe(GOLD.id);
+  expect(screen.queryByLabelText("Asset id you want")).toBeNull();
+  fireEvent.change(want, { target: { value: "other" } });
+  expect(screen.getByLabelText("Asset id you want")).toBeTruthy();
+});
+
+test.each([{ decimals: 3 }, { symbol: "PINE" }])("an offer refuses a changed requested denomination %o", async change => {
+  const assetBalances = vi.fn(async () => [GOLD]);
+  const { props, command } = account({}, { reader: { ...lockReader([]), assetBalances } });
+  vi.spyOn(props.operations, "pin").mockReturnValue(pin);
+  const { rerender } = render(<SwapPage {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
+  const want = screen.getByLabelText<HTMLSelectElement>("You want");
+  await within(want).findByRole("option", { name: /GOLD/ });
+  fireEvent.change(want, { target: { value: GOLD.id } });
+  fireEvent.change(screen.getByLabelText("Amount you give in ROOT"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("Amount you want"), { target: { value: "1.25" } });
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "60" } });
+  const marker = { ...GOLD, id: "d".repeat(64), symbol: "ELM" };
+  assetBalances.mockResolvedValue([{ ...GOLD, ...change }, marker]);
+  rerender(<SwapPage {...props} height={41n} />);
+  await within(want).findByRole("option", { name: /ELM/ });
+  expect(want.selectedOptions[0]!.textContent).toContain("GOLD");
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  expect(await screen.findByText(/Could not read the asset balances\. Nothing was signed\./)).toBeTruthy();
+  expect(command).not.toHaveBeenCalled();
+});
+
+test.each(["hash", "offer"] as const)("%s stops if the selected asset cannot be checked before review", async flow => {
+  const { assetBalances, command, review } = await fillAssetForm(flow);
+  assetBalances.mockRejectedValue(new Error("offline"));
+  review();
+  expect(await screen.findByText(/Could not read the asset balances\. Nothing was signed\./)).toBeTruthy();
+  expect(command.mock.calls.some(([name]) => name.startsWith("id_draft_"))).toBe(false);
+});
+
+test.each(["hash", "offer"] as const)("%s rechecks the reviewed asset before signing", async flow => {
+  const { command, assetBalances, review } = await fillAssetForm(flow);
+  const original = command.getMockImplementation()!;
+  command.mockImplementation(async (name, args) => {
+    if (name !== "id_draft_offer") return original(name, args);
+    return { draft: 7, preview: JSON.stringify({
+      ...JSON.parse(String(args["terms"])), kind: "offer", id: transactionId, maker: FUNDED_ADDRESS,
+      chainId: pin.chainId, genesisHash: pin.genesisHash, network: "devnet",
+    }) };
+  });
+  review();
+  const sign = await screen.findByRole("button", { name: flow === "offer" ? "Sign the offer" : "Sign and send" });
+  assetBalances.mockResolvedValue([{ ...GOLD, balance: 124n }]);
+  fireEvent.click(sign);
+  expect(await screen.findByText(/holds 1\.24 GOLD.*1\.25 GOLD.*Nothing was signed/)).toBeTruthy();
+  expect(command.mock.calls.some(([name]) => name === "id_offer_sign" || name === "id_draft_sign")).toBe(false);
+});
+
 test("the smallest time lock amount follows the chosen asset", async () => {
   const reader = lockReader([], {}, 40, { blockTime: 8, "timeLocks.minEntryWholeUnits": 3 });
   const made = account({}, { reader });

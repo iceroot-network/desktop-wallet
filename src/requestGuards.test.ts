@@ -95,6 +95,35 @@ test("a swap that pays more than the account holds is refused", async () => {
   expect(await refusal(guarded(request, readOn(chain({ root: ROOT(100), tny: 10n })), OWN).build(link, 9))).toMatch(/holds 10 TNY, which is less than the 11 TNY/);
 });
 
+test("a verified holding must agree on the selected units and have one balance", async () => {
+  const { refuseOfferShort } = await import("./requestGuards");
+  const asset = { ...TNY, balance: 11n };
+  for (const rows of [[{ ...asset, decimals: 1 }], [{ ...asset, symbol: "NEW" }], [asset, asset]]) {
+    const reader = chain({ root: ROOT(5), tny: 10n });
+    vi.spyOn(reader, "assetBalances").mockResolvedValue(rows);
+    expect(await refusal(refuseOfferShort(readOn(reader), OWN, TNY, 10n))).toContain("Could not read the asset balances.");
+  }
+});
+
+test("a time lock rechecks the sum and the reviewed fee before a new signature", async () => {
+  const when = Math.ceil(Date.now() / 8000) + 500;
+  const entries = [{ address: FIRST, amount: "4", unlockSlot: when }, { address: OWN, amount: "6", unlockSlot: when }];
+  const { platform } = plugin({ kind: "time-lock-transfer", operation: { asset: TNY.id, entries } }, { escrowIds: [LOCK, "ab".repeat(32)] });
+  const balances = { root: 1000n, tny: 10n };
+  const request = guarded(timeLockTransferRequest(platform, TNY,
+    entries.map(({ address, amount, unlockSlot }) => ({ recipient: address, amount, unlockSlot })), "", undefined, okAddress),
+    readOn(chain(balances)), OWN);
+  const made = await request.build(link, 9);
+  request.check(made.preview, made);
+  balances.tny = 9n;
+  expect(await refusal(request.verifyBalance!())).toMatch(/holds 9 TNY.*10 TNY/);
+  balances.tny = 10n;
+  balances.root = 999n;
+  expect(await refusal(request.verifyBalance!())).toContain("does not cover the network fee");
+  balances.root = 1000n;
+  await request.verifyBalance!();
+});
+
 test("ROOT that cannot pay the fee on top of the ROOT moved is refused after the draft, before it is shown", async () => {
   // 1000 base units of fee: a balance of 600 cannot pay even a burn of an asset, and 5 ROOT cannot pay 5 ROOT and the fee.
   const { platform } = plugin({ kind: "burn", operation: { asset: TNY.id, amount: "1" } });
@@ -107,7 +136,7 @@ test("ROOT that cannot pay the fee on top of the ROOT moved is refused after the
   expect(() => edge.check(built.preview, built)).toThrow(/holds 5 ROOT, which does not cover 5 ROOT and the network fee of 0.000000000000001 ROOT/);
 });
 
-test("a read that fails refuses nothing: the node decides", async () => {
+test("a burn can still defer to the node when its balance read fails", async () => {
   const { platform, asked } = plugin({ kind: "burn", operation: { asset: TNY.id, amount: "11" } });
   const broken = { account: async () => { throw new ChainError("unavailable", "down"); }, assetBalances: async () => [] } as unknown as HeartwoodReader;
   const request = guarded(burnAssetRequest(platform, TNY, "11", ""), readOn(broken), OWN);
@@ -225,16 +254,17 @@ test("the open locks sent to an account are traced to the transactions that open
   expect((await incomingLockRowsFrom(reader, OWN, 1)).map(row => row.id)).toEqual([third]);
 });
 
-test("an offer that gives more than the maker holds is refused before it is drafted, and a read that fails refuses nothing", async () => {
+test("an offer requires a verified balance covering the full amount", async () => {
   const { refuseOfferShort } = await import("./requestGuards");
   const reader = chain({ root: ROOT(5), tny: 10n });
   expect(await refusal(refuseOfferShort(readOn(reader), OWN, TNY, 11n))).toBe("This account holds 10 TNY, which is less than the 11 TNY the offer gives. Nothing was signed.");
   expect(await refusal(refuseOfferShort(readOn(reader), OWN, { id: "dd".repeat(32), symbol: "NEW", decimals: 0 }, 1n))).toMatch(/holds 0 NEW/);
   expect(await refusal(refuseOfferShort(readOn(reader), OWN, { id: "0".repeat(64), symbol: "ROOT", decimals: 18 }, ROOT(6)))).toBe("This account holds 5 ROOT, which is less than the 6 ROOT the offer gives. Nothing was signed.");
-  // What it holds exactly, or more, passes; so does a read that fails (the node judges then).
+  // An exact balance is sufficient.
   await refuseOfferShort(readOn(reader), OWN, TNY, 10n);
   await refuseOfferShort(readOn(reader), OWN, { id: "0".repeat(64), symbol: "ROOT", decimals: 18 }, ROOT(5));
-  await refuseOfferShort(async () => { throw new ChainError("unavailable", "The network is unavailable."); }, OWN, TNY, 99n);
+  const unavailable = async () => { throw new ChainError("unavailable", "The network is unavailable."); };
+  expect(await refusal(refuseOfferShort(unavailable, OWN, TNY, 99n))).toBe("Could not read the asset balances. Nothing was signed.");
 });
 
 const lockHash = (index: number) => index.toString(16).padStart(64, "0");

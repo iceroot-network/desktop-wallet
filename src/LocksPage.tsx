@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, CalendarClock, Inbox, KeyRound } from "lucide-react";
 import { errorText } from "./network";
-import { CLAIM_MAX, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, ROOT_ASSET_ID, shownAsset, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
+import { CLAIM_MAX, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, shownAsset, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
 import { unlockText } from "./activityDetail";
 import { readAccountLocksFrom, readLock, slotAt, type AccountLock, type AssetRelease } from "./chainReads";
 import { pqCommand, pqErrorText } from "./pqKeys";
@@ -178,13 +178,11 @@ function OpenTime({ id, release, ...props }: DataProps & { id: string; release: 
 type TimeLockRow = { readonly recipient: string; readonly amount: string; readonly when: string; readonly offsetMinutes?: number };
 
 function TimeLockFlow(props: DataProps) {
-  const { assets, error } = useHeldAssets(props);
+  const { assets, asset, selectAsset, error } = useHeldAssets(props);
   const { release, error: releaseError } = useRelease(props.operations);
-  const [assetId, setAssetId] = useState(ROOT_ASSET_ID);
   const [zone, setZone] = useState<TimeInputZone>("local");
   const [rows, setRows] = useState<TimeLockRow[]>([{ recipient: "", amount: "", when: toLocalInput(Date.now() + 3_600_000) }]);
   const [memo, setMemo] = useState("");
-  const asset = assets.find(item => item.id === assetId) ?? assets[0]!;
   const switchZone = (next: TimeInputZone) => {
     if (next === zone) return;
     setRows(before => before.map(row => {
@@ -209,11 +207,11 @@ function TimeLockFlow(props: DataProps) {
   };
   const change = (index: number, next: Partial<TimeLockRow>) => setRows(before => before.map((row, at) => at === index ? { ...row, ...next } : row));
   const names = useRecipientNames(rows, props.operations.resolveName, props.operations.addressCheck);
-  return <RequestFlow {...props} title="Lock until a time" form={{ assetId, zone, rows, memo }} ready={!!release && rows.every(rowReady)}
+  return <RequestFlow {...props} title="Lock until a time" form={{ assetId: asset.id, zone, rows, memo }} ready={!!release && rows.every(rowReady)}
     recipients={names} make={entries => timeLockTransferRequest(props.operations.platform, asset, entries.map((entry, index) => ({ ...entry, unlockSlot: slotOf(rows[index]) })), memo, release ?? undefined, props.operations.addressCheck)}>
     <Note>The network holds each payment until the recipient claims it. Funds leave your balance when you send the transaction. <strong>You can’t take them back.</strong> You pay the fee in {props.operations.ticker}.</Note>
     {(error || releaseError) && <Loading error={error || releaseError} />}
-    <AssetSelect assets={assets} value={asset.id} onChange={setAssetId} />
+    <AssetSelect assets={assets} value={asset.id} onChange={selectAsset} />
     <Facts label="The asset" rows={[{ label: "Asset id", value: asset.id, mono: true }]} />
     {release && <Note>{release.minEntryWholeUnits === null ? copy.lockMinimumNone : copy.lockMinimum(release.minEntryWholeUnits.toString(), safe(asset.symbol))}</Note>}
     <div className="flow-actions lock-source" role="group" aria-label="Time input zone">
@@ -271,9 +269,8 @@ function TimeLockClaimFlow({ locks, ...props }: DataProps & { locks: readonly Ac
 }
 
 function HtlcLockFlow(props: DataProps) {
-  const { assets, error } = useHeldAssets(props);
+  const { assets, asset, selectAsset, error } = useHeldAssets(props);
   const { release } = useRelease(props.operations);
-  const [assetId, setAssetId] = useState(ROOT_ASSET_ID);
   const [recipient, setRecipient] = useState("");
   const [amount, setAmount] = useState("");
   const [expiry, setExpiry] = useState("");
@@ -288,7 +285,6 @@ function HtlcLockFlow(props: DataProps) {
   const making = useRef(0);
   const [busy, setBusy] = useState(false);
   const [memo, setMemo] = useState("");
-  const asset = assets.find(item => item.id === assetId) ?? assets[0]!;
   /** Back to nothing made, copied or confirmed; a secret still being made is no longer wanted. */
   function restart(next: "new" | "paste") {
     making.current += 1;
@@ -316,12 +312,12 @@ function HtlcLockFlow(props: DataProps) {
   const earliest = checked && checked.height === props.height ? checked.block : estimate;
   const ready = recipient.trim() !== "" && amount.trim() !== "" && expiryHeight > 0 && /^[0-9a-fA-F]{64}$/.test(hash.trim()) && (mode === "paste" || savedHash === hash.trim());
   const names = useRecipientNames([{ recipient, amount }], props.operations.resolveName, props.operations.addressCheck);
-  return <RequestFlow {...props} title="Lock with a hash" form={{ assetId, recipient, amount, expiry, hash, memo }} ready={ready}
+  return <RequestFlow {...props} title="Lock with a hash" form={{ assetId: asset.id, recipient, amount, expiry, hash, memo }} ready={ready}
     recipients={names} make={entries => htlcLockRequest(props.operations.platform, asset, entries[0].recipient, amount, hash, expiryHeight, memo,
       props.operations.addressCheck, block => setChecked({ height: props.height, block }))}>
     <Note>The recipient can claim before the expiry block by showing the secret that makes the hash. After the expiry is final you can take the units back. The fee is paid in {props.operations.ticker}.</Note>
     {error && <Loading error={error} />}
-    <AssetSelect assets={assets} value={asset.id} onChange={setAssetId} />
+    <AssetSelect assets={assets} value={asset.id} onChange={selectAsset} />
     <Facts label="The asset" rows={[{ label: "Asset id", value: asset.id, mono: true }]} />
     <RecipientField label={copy.recipientAddress("")} value={recipient} onChange={setRecipient} names={names} />
     <Field label={copy.amountIn(safe(asset.symbol))} value={amount} onChange={setAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />

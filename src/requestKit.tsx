@@ -46,11 +46,29 @@ export function useRelease(operations: Pick<AccountOperations, "read">): { relea
 
 export type HeldAsset = AssetRef & { readonly balance: bigint | null };
 
-/** The network's own coin (written with its ticker) and every native asset this account holds, for a picker. */
-export function useHeldAssets(props: Pick<DataProps, "operations" | "height" | "revision">): { assets: readonly HeldAsset[]; error: string } {
+/** A refresh can remove an option. Keep only the selection's identity, never its old balance. */
+export function useAssetChoice(assets: readonly AssetRef[]) {
+  const [picked, setPicked] = useState<AssetRef | null>(null);
+  const options = assets.map(item => picked && item.id === picked.id ? picked : item);
+  if (picked && !options.includes(picked)) options.push(picked);
+  function select(id: string | null) {
+    if (id === null) setPicked(null);
+    else {
+      const item = options.find(asset => asset.id === id);
+      if (item) setPicked(item);
+    }
+  }
+  return { picked, options, select };
+}
+
+/** The network coin is the initial choice until the holder selects an asset. */
+export function useHeldAssets(props: Pick<DataProps, "operations" | "height" | "revision">) {
   const { data, error } = useChain(props.operations, [props.height, props.revision], reader => reader.assetBalances(props.operations.wallet().address), copy.assetsError);
   const { ticker } = props.operations;
-  return { assets: [{ ...rootRef(ticker), balance: null }, ...(data ?? []).map(item => ({ ...shownAsset({ id: item.id, symbol: item.symbol, decimals: item.decimals }, ticker), balance: item.balance }))], error };
+  const native = rootRef(ticker);
+  const held = (data ?? []).map(({ id, symbol, decimals }) => shownAsset({ id, symbol, decimals }, ticker));
+  const { picked, options, select } = useAssetChoice([native, ...held]);
+  return { assets: options, asset: picked ?? native, selectAsset: select, error };
 }
 
 /**
