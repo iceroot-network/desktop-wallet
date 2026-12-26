@@ -64,7 +64,7 @@ export function testOperationScreen(details: Record<string, unknown>, chain: key
         burnMinimum: (): bigint | null => null,
         balance: vi.fn(async () => 1_000_000_000_000_000_000n),
         assetBalances: vi.fn(),
-        identity: vi.fn(),
+        identity: vi.fn().mockResolvedValue({ name: null, nonce: 1n, validator: false, vote: [] }),
         accountNonces: vi.fn(async () => ({ nonce: 1n, mempoolNonce: 1n })),
         votingOptions: vi.fn(),
         votingValidators: vi.fn(async (): Promise<VoteCandidate[]> => []),

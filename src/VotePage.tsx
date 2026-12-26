@@ -9,7 +9,7 @@ import { WalletOperationFlow, type OperationScreenProps } from "./WalletOperatio
 import { VoteEntries, WalletSelect, type WalletPageProps } from "./WalletPages";
 import { ValidatorTable } from "./ValidatorTable";
 import { refusedVote, voteBlocked } from "./voteAttestation";
-import { VoteAlert } from "./VoteReview";
+import { unchangedVoteMessage, VoteAlert } from "./VoteReview";
 import { formatAmount, safeText } from "./walletData";
 import "./wallet-operations.css";
 
@@ -129,9 +129,10 @@ function VoteFlow(props: VotePageProps & {
       return false;
     }
   }
-  const ready = editing && vote.problem === null && vote.names.length > 0;
+  const problem = vote.problem ?? unchangedVoteMessage(vote.form.entries, identity.vote);
+  const ready = editing && problem === null && vote.names.length > 0;
   const guidanceId = useId();
-  const guidance = editing ? voteGuidance(names.length, rules, vote.problem) : null;
+  const guidance = editing ? voteGuidance(names.length, rules, problem) : null;
   const minimum = voteMinimum(rules);
   const tooFew = names.length < minimum;
   const shareOver = editing && overCap(vote.form.entries, rules);

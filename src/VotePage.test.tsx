@@ -15,10 +15,75 @@ afterEach(cleanup);
 
 const entries = [{ validator: "alder", basisPoints: 5000 }, { validator: "balsam", basisPoints: 5000 }];
 const options = {
-  rules: { minEntries: 2, maxEntries: 3, maxBasisPointsPerValidator: 5000 },
+  rules: { minEntries: 2, maxEntries: 3, maxBasisPointsPerValidator: 5001 },
   validators: entries.map(({ validator }) => ({ name: validator, address: `address of ${validator}` })),
-  identity: { vote: entries, canVote: true },
+  // Reselecting both validators changes their shares by one basis point.
+  identity: { vote: [{ validator: "alder", basisPoints: 4999 }, { validator: "balsam", basisPoints: 5001 }], canVote: true },
 };
+
+test.each(["same", "reversed"])("the %s allocation cannot be reviewed again", async order => {
+  const { props, command } = testOperationScreen({ kind: "vote", operation: { entries } });
+  const vote = order === "same" ? entries : [...entries].reverse();
+  props.operations.votingOptions.mockResolvedValue({ ...options, identity: { vote, canVote: true } });
+  render(<VotePage {...props} canSign />);
+  fireEvent.click(await screen.findByRole("button", { name: "Vote for validators" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select validators on this page" }));
+  const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+  expect(review.disabled).toBe(true);
+  const notice = screen.getByText("This is already your current vote.");
+  expect(notice.getAttribute("role")).toBe("status");
+  expect(review.getAttribute("aria-describedby")).toBe(notice.id);
+  fireEvent.submit(review.form!);
+  expect(props.operations.identity).not.toHaveBeenCalled();
+  expect(command).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("checkbox", { name: /^alder/ }));
+  expect(screen.queryByText("This is already your current vote.")).toBeNull();
+  expect(screen.getByText(/Select 1 more/)).toBeTruthy();
+});
+
+test("a remainder moving to another validator changes the vote", async () => {
+  const { props, command } = testOperationScreen({});
+  const validators = [...options.validators, { name: "cedar", address: "third" }];
+  const vote = [
+    { validator: "cedar", basisPoints: 3333 },
+    { validator: "balsam", basisPoints: 3333 },
+    { validator: "alder", basisPoints: 3334 },
+  ];
+  props.operations.votingOptions.mockResolvedValue({ ...options, validators, identity: { vote, canVote: true } });
+  render(<VotePage {...props} canSign />);
+  fireEvent.click(await screen.findByRole("button", { name: "Vote for validators" }));
+  const toggle = (name: RegExp) => fireEvent.click(screen.getByRole("checkbox", { name }));
+  toggle(/^alder/); toggle(/^balsam/); toggle(/^cedar/);
+  const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+  expect(review.disabled).toBe(true);
+  toggle(/^alder/); toggle(/^alder/);
+  expect(review.disabled).toBe(false);
+  expect(screen.queryByText("This is already your current vote.")).toBeNull();
+  expect(command).not.toHaveBeenCalled();
+});
+
+test.each(["review", "signing"])("a matching vote learned just before %s stops a new operation", async stage => {
+  const { props, command } = testOperationScreen({ kind: "vote", operation: { entries } });
+  const current = { name: null, validator: false, nonce: 1n, vote: [...entries].reverse() };
+  props.operations.votingOptions.mockResolvedValue(options);
+  props.operations.votingValidators.mockResolvedValue(options.validators);
+  if (stage === "signing") props.operations.identity.mockResolvedValueOnce({ ...current, vote: options.identity.vote });
+  props.operations.identity.mockResolvedValue(current);
+  render(<VotePage {...props} canSign />);
+  fireEvent.click(await screen.findByRole("button", { name: "Vote for validators" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select validators on this page" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  if (stage === "signing") fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
+  expect(await screen.findByText("This is already your current vote.")).toBeTruthy();
+  const calls = command.mock.calls.map(([name]) => name);
+  expect(calls).not.toContain("id_draft_sign");
+  expect(calls).not.toContain("id_signed_submit");
+  if (stage === "review") {
+    expect(calls).not.toContain("id_draft_vote");
+    fireEvent.click(screen.getByRole("checkbox", { name: /^alder/ }));
+    expect(screen.queryByText("This is already your current vote.")).toBeNull();
+  }
+});
 
 test("a bad allocation blocks voting and retry waits for a verified answer", async () => {
   const { props, command } = testOperationScreen({});

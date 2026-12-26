@@ -12,10 +12,10 @@ import type { TransferEntry } from "./pqSend";
 import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED, needsDifferentMember } from "./pqSentences";
 import { LOOK_ALIKE_CONFIRM } from "./shared/wallet-ops/assetText";
 import { bytes, walletCopy as copy } from "./shared/wallet-ops/copy";
-import { exactAmount, permissionRows, type OperationForm, type ReviewRow } from "./shared/wallet-ops/pqOperations";
+import { exactAmount, permissionRows, type OperationForm, type ReviewRow, type VoteEntry } from "./shared/wallet-ops/pqOperations";
 import { stateText } from "./shared/wallet-ops/pqSend";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
-import { VoteReview, type VoteContext } from "./VoteReview";
+import { unchangedVoteMessage, VoteReview, type VoteContext } from "./VoteReview";
 import { RecipientAddress, type RecipientNames } from "./recipientNames";
 import { WatchStopped } from "./WatchStopped";
 import { memoTooLong, type Review, type Sent, type TransferSession } from "./shared/wallet-ops/transferSession";
@@ -146,6 +146,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
   const [checkingBalance, setCheckingBalance] = useState(false);
   const verifyBalance = useRef<CheckedRequest["verifyBalance"]>(undefined);
   const [checkingVote, setCheckingVote] = useState(false);
+  const [matchingVote, setMatchingVote] = useState<readonly VoteEntry[] | null>(null);
   const [checkingNames, setCheckingNames] = useState(false);
   const [legacyPasswordNeeded, setLegacyPasswordNeeded] = useState(false);
   const [message, setMessage] = useState(lockedWarning);
@@ -206,6 +207,17 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
     setCheckingNames(false);
   }
 
+  async function checkVoteChange(entries: readonly VoteEntry[]) {
+    setCheckingVote(true);
+    setMatchingVote(null);
+    const { vote } = await operations.identity();
+    if (signal.aborted) return false;
+    operations.requireIdentity();
+    if (!unchangedVoteMessage(entries, vote)) return true;
+    setMatchingVote(vote);
+    return false;
+  }
+
   async function prepare(fillMax = false) {
     if (starting.current || busy || (!ready && !fillMax)) return;
     if (fillMax && (!assetMax || form.kind !== "asset-transfer")) return;
@@ -214,10 +226,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
     try {
       operations.requireIdentity();
       if (form.kind === "vote") {
-        setCheckingVote(true);
-        await operations.identity();
-        if (signal.aborted) return;
-        operations.requireIdentity();
+        if (!await checkVoteChange(form.entries)) return;
         setCheckingVote(false);
       }
       if (voteTable) {
@@ -308,12 +317,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
         if (signal.aborted || !allowed) return;
         operations.requireIdentity();
       }
-      if (!view.kept && form.kind === "vote") {
-        setCheckingVote(true);
-        await operations.identity();
-        if (signal.aborted) return;
-        operations.requireIdentity();
-      }
+      if (!view.kept && form.kind === "vote" && !await checkVoteChange(form.entries)) return;
       if (view.review?.kind === "permission") {
         await checkHolder(view.review.preview.holderNonce);
         if (signal.aborted) return;
@@ -356,7 +360,8 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
   // An earlier send of this wallet that got no answer may already be in the pool: until it is settled the details and the review say so,
   // as the Send page does. A permission signed off-chain sends nothing.
   const unsettled = view.unknown && !sent && !permission;
-  const shownMessage = keepUncertainty(message || (view.error && !(flagged && view.kept) ? view.error : ""), unsettled);
+  const unchanged = matchingVote && form.kind === "vote" ? unchangedVoteMessage(form.entries, matchingVote) : null;
+  const shownMessage = keepUncertainty(message || unchanged || (view.error && !(flagged && view.kept) ? view.error : ""), unsettled);
 
   const contents = <>
     {stage === 0 && <form onSubmit={event => { event.preventDefault(); void prepare(); }}>

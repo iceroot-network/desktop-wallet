@@ -12,6 +12,17 @@ import { formatShare } from "./WalletPages";
 import { VoteRing, voteSlices } from "./WalletVoteSplit";
 import "./vote-review.css";
 
+/** Compare exact shares by name. An empty replacement is a withdrawal. */
+export function unchangedVoteMessage(next: readonly VoteEntry[], current: readonly VoteEntry[]): string | null {
+  if (!next.length || next.length !== current.length) return null;
+  const shares = new Map(current.map(entry => [entry.validator, entry.basisPoints]));
+  for (const entry of next) {
+    if (shares.get(entry.validator) !== entry.basisPoints) return null;
+    shares.delete(entry.validator);
+  }
+  return "This is already your current vote.";
+}
+
 export type VoteContext = {
   validators: readonly VoteCandidate[];
   replacesVote: boolean;
