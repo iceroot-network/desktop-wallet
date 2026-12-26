@@ -14,7 +14,7 @@ import type { TransactionPreview } from './shared/wallet-ops/pqSend';
 import type { WalletPlatform } from './shared/wallet-ops/platform';
 import { unlockText } from './activityDetail';
 import { sentenceFor } from './pqSentences';
-import { readAccountRecord, readAssetInfo, readLock } from './chainReads';
+import { readAccountRecord, readAssetInfo, readLock, readOfferMaker } from './chainReads';
 import type { AccountRecord, AssetRelease } from './chainReads';
 import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
 import { PreSignRefusal } from './requestGuards';
@@ -87,7 +87,7 @@ function build(
   platform: WalletPlatform, command: string, args: Record<string, unknown>, memo: string, kind: string,
   verify: (operation: Operation, preview: TransactionPreview, extras: { createdAsset?: string; escrowIds?: readonly string[] }) => OperationReview,
   before?: (link: number, key: number) => Promise<void>,
-  guards: Pick<GuardedRequest, 'spends' | 'precheck' | 'requireBalance'> = {},
+  guards: Pick<GuardedRequest, 'spends' | 'precheck' | 'requireBalance' | 'verifyOffer'> = {},
 ): GuardedRequest {
   const text = memo.trim();
   return {
@@ -526,6 +526,38 @@ const sideRows = (label: string, side: { asset: string; amount: string }, names:
   return [{ label, value: valueText(asset, ticker, exactAmount(BigInt(side.amount), asset.decimals)), note: `${amountNote(side.amount)} · asset id ${side.asset}` }];
 };
 
+const OFFER_UNVERIFIED = 'Could not verify the offer. Please try again.';
+
+/** The offer summary lists member numbers. Match them to the account's current requirements. */
+function matchesMaker(offer: OfferSummary, maker: AccountRecord): boolean {
+  const { signers, carriedKey } = offer;
+  const { state, keyId, secondKeyId, threshold, members } = maker.authentication;
+  if (state === 'none') return maker.nonce === 0n && carriedKey && signers.length === 1 && signers[0] === 0;
+  if (carriedKey || maker.nonce === 0n) return false;
+  if (state === 'key') return !!keyId && signers.length === 1 && signers[0] === 0;
+  if (state === 'key_and_second') return !!keyId && !!secondKeyId && signers.length === 2 && signers[0] === 0 && signers[1] === 1;
+  return threshold !== undefined && threshold > 0 && signers.length >= threshold && signers.length <= members.length &&
+    members.every((entry, index) => entry.member === index) &&
+    signers.every((member, index) => Number.isInteger(member) && member >= 0 && member < members.length &&
+      (index === 0 || member > signers[index - 1]!));
+}
+
+async function requireOfferMaker(reader: HeartwoodReader, offer: OfferSummary, asset: AssetRef | undefined): Promise<void> {
+  if (!asset || asset.id !== offer.give.asset) throw new PreSignRefusal(OFFER_UNVERIFIED);
+  const { record, available } = await readOfferMaker(reader, offer.maker, asset).catch(() => {
+    throw new PreSignRefusal(OFFER_UNVERIFIED);
+  });
+  if (record.nonce.toString() !== offer.makerNonce) {
+    throw new PreSignRefusal('The maker nonce has changed. Ask for a new offer.');
+  }
+  if (record.nonce >= (1n << 64n) - 1n || record.mempoolNonce !== record.nonce || !matchesMaker(offer, record)) {
+    throw new PreSignRefusal(OFFER_UNVERIFIED);
+  }
+  if (available < BigInt(offer.give.amount)) {
+    throw new PreSignRefusal('The maker no longer has enough funds for this offer.');
+  }
+}
+
 /** The taker's side of a swap: this account takes the maker's offer file. `ticker` is what the network's own coin is shown as. */
 export function swapTakerRequest(platform: WalletPlatform, offerFile: string, offer: OfferSummary, names: Readonly<Record<string, AssetRef>>, memo: string, ticker: string = ROOT_REF.symbol): GuardedRequest {
   return build(platform, 'id_draft_swap', { offerFile }, memo, 'swap', (op) => {
@@ -546,7 +578,11 @@ export function swapTakerRequest(platform: WalletPlatform, offerFile: string, of
     };
   }, async (link, key) => {
     await platform.command('id_check_offer_expiry', { link, key, expiryHeight: offer.expiryHeight });
-  }, { spends: [{ asset: named(names, offer.want.asset, ticker), amount: BigInt(offer.want.amount) }] });
+  }, {
+    spends: [{ asset: named(names, offer.want.asset, ticker), amount: BigInt(offer.want.amount) }],
+    requireBalance: true,
+    verifyOffer: reader => requireOfferMaker(reader, offer, offer.give.asset === ROOT_ASSET_ID ? ROOT_REF : names[offer.give.asset]),
+  });
 }
 
 // ---- keys --------------------------------------------------------------------------------------------

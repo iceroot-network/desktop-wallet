@@ -29,6 +29,8 @@ export type GuardedRequest = DraftRequest & {
   readonly spends?: readonly Spend[];
   /** Require a verified spend and fee before a new signature. */
   readonly requireBalance?: boolean;
+  /** Revalidate the maker after the taker's own spend and fee checks, as close as possible to confirmation. */
+  readonly verifyOffer?: (reader: HeartwoodReader) => Promise<void>;
   /** Reads the chain and throws a `PreSignRefusal` when the transaction names something that is not there to act on. */
   readonly precheck?: (reader: HeartwoodReader, address: string) => Promise<void>;
 };
@@ -80,6 +82,7 @@ export function guarded(request: GuardedRequest, read: Read, address: string): C
       }
     }
     checkFee?.(found.root);
+    if (request.verifyOffer) await read(request.verifyOffer);
   }
 
   return {

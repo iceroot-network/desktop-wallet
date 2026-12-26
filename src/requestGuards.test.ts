@@ -95,6 +95,72 @@ test("a swap that pays more than the account holds is refused", async () => {
   expect(await refusal(guarded(request, readOn(chain({ root: ROOT(100), tny: 10n })), OWN).build(link, 9))).toMatch(/holds 10 TNY, which is less than the 11 TNY/);
 });
 
+test("manual offers require a current and consistent maker account", async () => {
+  const offer = {
+    id: "dc".repeat(32), maker: FIRST, give: { asset: ROOT_REF.id, amount: "5" }, want: { asset: TNY.id, amount: "11" },
+    expiryHeight: 99, makerNonce: "3", signers: [0], carriedKey: false,
+  };
+  const root = { value: "5", currency: { symbol: "ROOT", decimals: 18, metadata: { asset_id: ROOT_REF.id } } };
+  const block = { index: 40, hash: "a".repeat(64) };
+  const current = {
+    address: FIRST, exists: true, nonce: "3", mempool_nonce: "3", block_identifier: block, balances: [root],
+    authentication: { state: "key", key_id: "1".repeat(64) },
+  };
+  let reply: Record<string, unknown> = current;
+  const reader = chain({ root: ROOT(1), tny: 11n }, { "/account/details": () => reply });
+  reader.status = async () => ({ height: block.index, hash: block.hash, synced: true, chainId: 1, genesisHash: "a".repeat(64), timestampMs: 0, finalizedHeight: null });
+  const { platform, asked } = plugin({});
+  const request = guarded(swapTakerRequest(platform, "file", offer, { [TNY.id]: TNY }, ""), readOn(reader), OWN);
+  for (const change of [
+    { address: OWN }, { mempool_nonce: "4" }, { block_identifier: { ...block, index: 39 } },
+    { block_identifier: { ...block, hash: "b".repeat(64) } }, { balances: [root, root] },
+    { balances: undefined }, { balances: [{ ...root, value: "-5" }] }, { authentication: { state: "none" } },
+  ]) {
+    reply = { ...current, ...change };
+    expect(await refusal(request.build(link, 9))).toContain("Could not verify the offer.");
+  }
+  expect(asked).toHaveLength(0);
+  reply = current;
+  await request.build(link, 9);
+  expect(asked).toContain("id_draft_swap");
+  reply = { ...current, balances: [{ ...root, value: "4" }] };
+  expect(await refusal(request.verifyBalance!())).toContain("The maker no longer has enough funds");
+});
+
+test("manual offers respect the maker's current member requirements", async () => {
+  const first = "1".repeat(64), second = "2".repeat(64);
+  const members = [first, second, "3".repeat(64)].map((key_id, member) => ({ member, key_id }));
+  const block = { index: 40, hash: "b".repeat(64) };
+  for (const [authentication, signers, valid] of [
+    [{ state: "none" }, [0], true],
+    [{ state: "key", key_id: first }, [1], false],
+    [{ state: "key_and_second", key_id: first, second_key_id: second }, [0], false],
+    [{ state: "key_and_second", key_id: first, second_key_id: second }, [0, 1], true],
+    [{ state: "multisig", threshold: 2, members }, [0, 2], true],
+    [{ state: "multisig", threshold: 2, members }, [0, 1, 2], true],
+    [{ state: "multisig", threshold: 2, members }, [1, 1], false],
+    [{ state: "multisig", threshold: 2, members }, [1, 3], false],
+    [{ state: "multisig", threshold: 2, members }, [0], false],
+  ] as const) {
+    const carriedKey = authentication.state === "none";
+    const nonce = carriedKey ? "0" : "3";
+    const offer = {
+      id: "cd".repeat(32), maker: FIRST, give: { asset: ROOT_REF.id, amount: "5" }, want: { asset: TNY.id, amount: "11" },
+      expiryHeight: 99, makerNonce: nonce, signers, carriedKey,
+    };
+    const reader = chain({ root: ROOT(1), tny: 11n }, { "/account/details": () => ({
+      address: FIRST, exists: true, nonce, mempool_nonce: nonce, block_identifier: block, authentication,
+      balances: [{ value: "5", currency: { symbol: "ROOT", decimals: 18, metadata: { asset_id: ROOT_REF.id } } }],
+    }) });
+    reader.status = async () => ({ height: block.index, hash: block.hash, synced: true, chainId: 1, genesisHash: "a".repeat(64), timestampMs: 0, finalizedHeight: null });
+    const { platform, asked } = plugin({});
+    const request = guarded(swapTakerRequest(platform, "file", offer, { [TNY.id]: TNY }, ""), readOn(reader), OWN);
+    if (valid) await request.build(link, 9);
+    else expect(await refusal(request.build(link, 9))).toContain("Could not verify the offer.");
+    expect(asked.includes("id_draft_swap")).toBe(valid);
+  }
+});
+
 test("a verified holding must agree on the selected units and have one balance", async () => {
   const { refuseOfferShort } = await import("./requestGuards");
   const asset = { ...TNY, balance: 11n };

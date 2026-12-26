@@ -159,6 +159,32 @@ function readCurrency(value: unknown): { id: string; symbol: string; decimals: n
   return { id: hash(metadata['asset_id'], 'asset_id'), symbol: text(currency['symbol'], 'symbol'), decimals };
 }
 
+/** Read the offer maker and its spendable units from one block, then confirm that block is still current. */
+export async function readOfferMaker(reader: HeartwoodReader, address: string, asset: { id: string; symbol: string; decimals: number }) {
+  const reply = await ask(reader, 'relay', '/account/details', { account_identifier: { address } });
+  const record = parseAccountRecord(reply, address);
+  const block = hash(rec(reply['block_identifier'], 'block_identifier')['hash'], 'hash');
+  const native = '0'.repeat(64);
+  let previous = '';
+  let available = 0n;
+  const rows = list(reply['balances'], 'balances');
+  if (reply['exists'] !== true || !rows.length) bad('maker account');
+  for (const row of rows) {
+    const item = rec(row, 'balances[]');
+    const currency = readCurrency(item['currency']);
+    const amount = units(item['value'], 'balance');
+    // Without a currency filter the relay lists ROOT first, then each holding once in asset id order.
+    if ((!previous && currency.id !== native) || currency.id <= previous) bad('balances');
+    previous = currency.id;
+    if (currency.id !== asset.id) continue;
+    if (currency.decimals !== asset.decimals || currency.symbol !== asset.symbol) bad('currency');
+    available = amount;
+  }
+  const tip = await reader.status();
+  if (!tip.synced || tip.height !== record.height || tip.hash !== block) bad('maker block');
+  return { record, available };
+}
+
 function readAsset(value: unknown): AssetInfo {
   const asset = rec(value, 'asset');
   const currency = readCurrency(asset['currency']);

@@ -11,6 +11,7 @@ import { lockAll } from "./keys";
 import { LocksPage } from "./LocksPage";
 import { SwapPage } from "./SwapPage";
 import { ShareDeclareFlow, ValidatorUpdateFlow } from "./ValidatorKeyFlows";
+import { addressFor } from "./test/addresses";
 import { FUNDED_ADDRESS } from "./test/heartwoodReplay";
 import { pin, testOperationScreen, transactionId } from "./test/operationScreen";
 import type { AccountOperations } from "./walletOperations";
@@ -678,13 +679,87 @@ test("a rejected swap offer hides the balance and keeps the proposed amount visi
   expect(command).not.toHaveBeenCalled();
 });
 
+function makerDetails(maker: string, asset: { id: string; symbol: string; decimals: number }, value: string, height = 40) {
+  const balance = (id: string, symbol: string, decimals: number, units: string) => ({
+    currency: { symbol, decimals, metadata: { asset_id: id } }, value: units,
+  });
+  return {
+    address: maker, exists: true, nonce: "3", mempool_nonce: "3",
+    authentication: { state: "key", key_id: "c".repeat(64) },
+    block_identifier: { index: height, hash: "b".repeat(64) },
+    balances: [balance("0".repeat(64), "ROOT", 18, "0"), balance(asset.id, asset.symbol, asset.decimals, value)],
+  };
+}
+
+async function manualOffer() {
+  const maker = addressFor("offer maker");
+  const offer = {
+    id: "d".repeat(64), maker, give: { asset: GOLD.id, amount: "500" }, want: { asset: "0".repeat(64), amount: "1000" },
+    expiryHeight: 50, makerNonce: "3", signers: [0], carriedKey: false,
+  };
+  const live = { height: 40, synced: true, nonce: "3", units: "500", unavailable: false };
+  const base = lockReader([]);
+  const reader = {
+    ...base,
+    status: async () => ({ ...await base.status(), height: live.height, synced: live.synced }),
+    post: async (host: string, route: string, body: Record<string, unknown>) => {
+      if (route === "/asset") return { asset: {
+        currency: { symbol: GOLD.symbol, decimals: GOLD.decimals, metadata: { asset_id: GOLD.id } }, supply: "5000",
+      } };
+      if (route === "/account/details") {
+        if (live.unavailable) throw new Error("Unavailable");
+        expect(body["account_identifier"]).toEqual({ address: maker });
+        return { ...makerDetails(maker, GOLD, live.units, live.height), nonce: live.nonce, mempool_nonce: live.nonce };
+      }
+      return base.post(host, route, body);
+    },
+  };
+  const { props, command } = account({ kind: "swap", operation: { offer } }, { reader });
+  vi.spyOn(props.operations, "pin").mockReturnValue(pin);
+  const mock = command.getMockImplementation();
+  command.mockImplementation((async (name: string, args: Record<string, unknown>) =>
+    name === "id_offer_read" ? JSON.stringify(offer) : mock?.(name, args)) as never);
+  const view = render(<SwapPage {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Take an offer" }));
+  fireEvent.change(await screen.findByLabelText("Offer file"), { target: { value: "test offer" } });
+  fireEvent.click(screen.getByRole("button", { name: "Read the offer" }));
+  await screen.findByLabelText("The offer");
+  const review = () => fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const calls = () => command.mock.calls.map(([name]) => name);
+  return { live, review, calls, view, props };
+}
+
+for (const phase of ["review", "signing"]) {
+  test.each([
+    [{ nonce: "4" }, "The maker nonce has changed. Ask for a new offer."],
+    [{ units: "499" }, "The maker no longer has enough funds for this offer."],
+    [{ unavailable: true }, "Could not verify the offer. Please try again."],
+  ] as const)("manual offer stops before " + phase + " when the maker changes (%j)", async (update, warning) => {
+    const { live, review, calls } = await manualOffer();
+    if (phase === "signing") {
+      review();
+      await screen.findByRole("button", { name: "Sign and send" });
+    }
+    Object.assign(live, update);
+    if (phase === "review") review();
+    else fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+    const message = await screen.findByRole("alert");
+    expect(message.textContent).toContain(warning);
+    expect(message.textContent).toContain("Nothing was signed.");
+    if (phase === "review") expect(calls()).not.toContain("id_draft_swap");
+    expect(calls()).not.toContain("id_draft_sign");
+    expect(calls()).not.toContain("id_signed_submit");
+  });
+}
+
 test("taking an offer for an asset named like the coin tells it from the coin and waits for the holder's tick before signing", async () => {
   const FAKE = { id: "cc".repeat(32), symbol: "ROOT", decimals: 18 };
   const MAKER = "tice1t570a4fs7epum2rqszxp76xtpuza7s6xsv433rgyt787mg7qw5aspxxkr5";
-  const offer = { id: "dc".repeat(32), maker: MAKER, give: { asset: FAKE.id, amount: "1000000000000000000000" }, want: { asset: GOLD.id, amount: "500" }, expiryHeight: 99, makerNonce: "3" };
+  const offer = { id: "dc".repeat(32), maker: MAKER, give: { asset: FAKE.id, amount: "1000000000000000000000" }, want: { asset: GOLD.id, amount: "500" }, expiryHeight: 99, makerNonce: "3", signers: [0], carriedKey: false };
   const reader = {
     ...lockReader([]),
     post: async (base: string, route: string, body: Record<string, unknown>) => {
+      if (route === "/account/details") return makerDetails(MAKER, FAKE, offer.give.amount);
       if (route === "/asset") {
         const asset = body["asset_id"] === FAKE.id ? FAKE : GOLD;
         return { asset: { currency: { symbol: asset.symbol, decimals: asset.decimals, metadata: { asset_id: asset.id } }, supply: "1" } };
