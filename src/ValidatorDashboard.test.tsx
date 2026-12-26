@@ -5,12 +5,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import axe from "axe-core";
 import type { Network, ValidatorInfo } from "./chainTypes";
 import { ValidatorDashboard } from "./ValidatorDashboard";
-import { ChainError } from "./shared/wallet-ops/heartwood";
+import { ChainError, type HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import recorded from "./test/validator-answers.json";
 import { addressFor } from "./test/addresses";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
 import {
-  ReadQueue, readFinalizedHeight, readMissedSlots, readReliability, readRewardTiers, readRounds, readSeat, readSharing, readTerms, readValidatorRecord, readVoters,
+  ReadQueue, readFinalizedHeight, readMissedSlots, readReliability, readRewardTiers, readRounds, readSeat, readSharing, readTerms, readValidatorRecord, readVoters, validatorReads,
   type ValidatorReads,
 } from "./validatorReads";
 import { loadWalletData, type WalletData, type WalletView } from "./walletData";
@@ -152,6 +152,24 @@ test("a seated validator outside the cutoff keeps its seat and seated rank", asy
   const record = { ...recorded.seated.record, validator: { ...recorded.seated.record.validator, ranking: { ...recorded.seated.record.validator.ranking, rank: 60, seated: false } } };
   show(reads({ record: async () => readValidatorRecord(record) }));
   await waitFor(() => expect(facts()).toMatchObject({ Status: "registered", Seat: "Holds a seat", Rank: "1 among the seated validators" }));
+});
+
+test("the dashboard refuses a different validator until Retry returns the selected account", async () => {
+  const other = addressFor("other validator");
+  let address = other;
+  const reader = {
+    networkName: "devnet", target: { relay: "relay" },
+    post: async () => ({ ...recorded.seated.record, validator: { ...recorded.seated.record.validator, address } }),
+  } as unknown as HeartwoodReader;
+  const lookup = validatorReads(reader, new ReadQueue(async () => {}));
+  show(reads({ record: lookup.record }));
+  const alert = await screen.findByRole("alert");
+  expect(screen.queryByRole("heading", { name: "Overview" })).toBeNull();
+  expect(document.body.textContent).not.toContain(other);
+  address = ref.address;
+  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+  await screen.findByRole("heading", { name: "Overview" });
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("a failed read says so with Retry, which reads again", async () => {

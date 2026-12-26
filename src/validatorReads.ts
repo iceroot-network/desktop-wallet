@@ -457,7 +457,11 @@ export function validatorReads(reader: HeartwoodReader, queue: ReadQueue = share
     queue.run(async () => read(await ask(reader, to, route, extra)), cancelled);
   return {
     queue,
-    record: value => via("relay", "/validator", who(value), readValidatorRecord),
+    record: value => via("relay", "/validator", who(value), answer => {
+      const record = readValidatorRecord(answer);
+      if (record.address !== value) bad("validator.address");
+      return record;
+    }),
     seat: value => via("relay", "/finality/validator", who(value), readSeat),
     rewardTiers: () => via("relay", "/network/configuration", {}, readRewardTiers),
     finalizedHeight: cancelled => via("relay", "/network/status", {}, readFinalizedHeight, cancelled),

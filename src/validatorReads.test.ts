@@ -339,6 +339,15 @@ test("queued reward totals stop before any cancelled read or retry", async () =>
   expect(queue.busy).toBe(false);
 });
 
+test("a validator lookup rejects a different account and can then read the right one", async () => {
+  const replies: Record<string, unknown> = { "/validator": recorded.standby.record };
+  const { reader } = readerOver(replies);
+  const reads = validatorReads(reader, new ReadQueue(async () => {}));
+  await expect(reads.record(addresses.seated)).rejects.toMatchObject({ code: "bad-answer" });
+  replies["/validator"] = recorded.seated.record;
+  await expect(reads.record(addresses.seated)).resolves.toMatchObject({ address: addresses.seated });
+});
+
 test("every read names its validator by address, goes to the right node and is queued", async () => {
   const { reader, calls } = readerOver({
     "/validator": recorded.seated.record, "/search/blocks": recorded.seated.blocks, "/validator/reliability": recorded.seated.reliability, "/validator/rounds": recorded.seated.rounds,
