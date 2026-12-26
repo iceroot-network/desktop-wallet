@@ -3,7 +3,7 @@
 // reads these pages need from the confirmed node, and the form fields. Nothing here signs: a draft is built natively,
 // and the review states what it signs.
 
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ReadQueue } from "./validatorReads";
 import { errorText } from "./network";
 import { useFlowReturn } from "./HeaderNavigation";
@@ -27,7 +27,7 @@ export type DataProps = Omit<OperationScreenProps, "operations"> & { operations:
 // lock and issuance lists. Keep list failures visible without adding any automatic retries.
 const listQueues = new WeakMap<AccountOperations, ReadQueue>();
 
-export function useListReader(operations: AccountOperations) {
+function useListReader(operations: AccountOperations) {
   const generation = useRef(0);
   const { id, address } = operations.wallet();
   useLayoutEffect(() => () => { generation.current += 1; }, [operations, id, address]);
@@ -42,7 +42,81 @@ export function useListReader(operations: AccountOperations) {
       // Check the connection inside operations.read when the request actually starts.
       return queue.run(() => operations.read(load), () => generation.current !== when);
     },
-  }), [operations]);
+  }), [operations, id, address]);
+}
+
+type ListPage<T> = { rows: T[]; next: number | null; total: number };
+
+/** Each step is one user-requested batch of up to three pages. A refresh reads the visible
+ * depth from the start, never appending a reply to a different list or a replacement head. */
+export function usePagedList<T extends { id: string }>(
+  props: Pick<DataProps, "operations" | "height" | "revision">,
+  load: (reader: HeartwoodReader, from: number) => Promise<ListPage<T> | null>, failure: string,
+) {
+  const lists = useListReader(props.operations);
+  const read = useCallback((from: number) => lists.read(reader => load(reader, from)), [lists, load]);
+  const initial = { page: null, unsupported: false, busy: false, error: "", problem: "" };
+  const [state, setState] = useState<{
+    read: typeof read; page: ListPage<T> | null; unsupported: boolean; busy: boolean; error: string; problem: string;
+  }>({ read, ...initial });
+  const request = useRef<(more: boolean) => Promise<void>>(async () => {});
+
+  useLayoutEffect(() => {
+    let current = true;
+    let active = false;
+    let refresh = false;
+    let expand = false;
+    let depth = 1;
+    let page: ListPage<T> | null = null;
+    request.current = async more => {
+      if (more) {
+        if (expand || !page || page.next === null) return;
+        expand = true;
+        setState(before => ({ ...before, busy: true, problem: "" }));
+      } else refresh = true;
+      if (active) return;
+      active = true;
+      while (current && (refresh || expand)) {
+        const append = !refresh;
+        const growing = expand;
+        refresh = false;
+        try {
+          let batch = append ? depth : 1;
+          let next: ListPage<T> | null = append ? page : await read(0);
+          while (current && next && next.next !== null && batch < depth + Number(growing)) {
+            const part = await read(next.next);
+            if (!part) { next = null; break; }
+            if (part.total !== next.total) throw new Error(failure);
+            next = { ...part, rows: [...next.rows, ...part.rows] };
+            batch += 1;
+          }
+          if (!current) return;
+          // An append started before a refresh. Reread the requested depth from the new head.
+          if (append && refresh) continue;
+          if (next && new Set(next.rows.map(row => row.id)).size !== next.rows.length) throw new Error(failure);
+          page = next;
+          depth = batch;
+          if (growing || !page || page.next === null) expand = false;
+          setState({ read, page, unsupported: !page, busy: expand, error: "", problem: "" });
+        } catch (reason) {
+          if (!current) return;
+          if (append && refresh) continue;
+          expand = false;
+          const message = errorText(reason, failure);
+          setState({ read, page, unsupported: false, busy: false, error: append ? "" : message, problem: append ? message : "" });
+        }
+      }
+      active = false;
+    };
+    return () => { current = false; };
+  }, [read, failure]);
+  useEffect(() => { void request.current(false); }, [read, failure, props.height, props.revision]);
+  const shown = state.read === read ? state : initial;
+  return {
+    data: shown.page?.rows ?? null, next: shown.page?.next ?? null, total: shown.page?.total ?? 0,
+    unsupported: shown.unsupported, error: shown.error, busy: shown.busy, problem: shown.problem,
+    showMore: () => request.current(true),
+  };
 }
 
 /** Runs a read on the confirmed node when the page shows and when the chain moves; answers its data or the sentence of its failure. */

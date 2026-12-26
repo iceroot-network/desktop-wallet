@@ -3,12 +3,11 @@
 // (the document pointer, the authority offer, accept, withdraw, give up). Every transaction goes through the wallet's
 // own review and signing (RequestFlow); no validator function is here.
 
-import { useEffect, useId, useState } from "react";
+import { useCallback, useId, useState } from "react";
 import { X } from "lucide-react";
-import { errorText } from "./network";
 import { assetCreateRequest, assetDecimals, assetExitRequest, assetMetadataRequest, assetNameProblem, assetSymbolProblem, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, METADATA_UNCHANGED, metadataUnchangedProblem, recipientAmount, type AssetRef, type AuthorityAction } from "./assetOps";
-import { readAssetInfo, readAuthorityAssetsFrom, readCreatedAssetsFrom, type AssetInfo, type AssetListPage, type AuthorityRoleFilter } from "./chainReads";
-import { Facts, Field, Loading, Memo, RecipientField, RequestFlow, Section, useChain, useListReader, type DataProps, type HeldAsset } from "./requestKit";
+import { readAssetInfo, readAuthorityAssetsFrom, readCreatedAssetsFrom, type AssetInfo, type AuthorityRoleFilter } from "./chainReads";
+import { Facts, Field, Loading, Memo, RecipientField, RequestFlow, Section, useChain, usePagedList, type DataProps, type HeldAsset } from "./requestKit";
 import { useRecipientNames } from "./recipientNames";
 import { RecipientImport } from "./RecipientImport";
 import { filled } from "./recipientList";
@@ -98,34 +97,17 @@ export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageA
   </RequestFlow>;
 }
 
-function usePagedAssets(
-  props: Pick<DataProps, "operations">,
-  deps: readonly unknown[],
-  load: (reader: HeartwoodReader, from: number) => Promise<AssetListPage | { readonly supported: false }>,
-  failure: string,
-) {
-  const lists = useListReader(props.operations);
-  const first = useChain(lists, deps, reader => load(reader, 0), failure);
-  const [more, setMore] = useState<AssetListPage | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState("");
-  useEffect(() => { setMore(null); setProblem(""); }, [first.data]);
-  const unsupported = first.data !== null && "supported" in first.data && first.data.supported === false;
-  const page0 = first.data && !unsupported ? (first.data as AssetListPage) : null;
-  const assets = page0 ? [...page0.assets, ...(more?.assets ?? [])] : null;
-  const next = more ? more.next : page0?.next ?? null;
-  const total = more ? more.total : page0?.total ?? 0;
-  const showMore = async () => {
-    if (next === null || busy) return;
-    setBusy(true); setProblem("");
-    try {
-      const page = await lists.read(reader => load(reader, next));
-      if ("supported" in page && page.supported === false) return;
-      const slice = page as AssetListPage;
-      setMore(before => ({ assets: [...(before?.assets ?? []), ...slice.assets], next: slice.next, total: slice.total }));
-    } catch (reason) { setProblem(errorText(reason, failure)); } finally { setBusy(false); }
-  };
-  return { assets, unsupported, error: first.error, next, total, busy, problem, showMore };
+function usePagedAssets(props: Pick<DataProps, "operations" | "height" | "revision">, role: "creator" | AuthorityRoleFilter, failure: string) {
+  const address = props.operations.wallet().address;
+  const load = useCallback(async (reader: HeartwoodReader, from: number) => {
+    const page = role === "creator"
+      ? await readCreatedAssetsFrom(reader, address, from)
+      : await readAuthorityAssetsFrom(reader, address, role, from);
+    if (!("assets" in page)) return null;
+    return { rows: page.assets, next: page.next, total: page.total };
+  }, [address, role]);
+  const list = usePagedList(props, load, failure);
+  return { ...list, assets: list.data };
 }
 
 function AssetAuthorityList({
@@ -156,12 +138,9 @@ function AssetAuthorityList({
 
 export function MyAssets({ onOpen, onExit, ...props }: DataProps & { onOpen: (id: string) => void }) {
   const listId = useId();
-  const address = props.operations.wallet().address;
-  const deps = [address, props.height, props.revision];
-  const created = usePagedAssets(props, deps, (reader, from) => readCreatedAssetsFrom(reader, address, from), "The issuance history for this wallet could not be read.");
-  const loadAuthority = (role: AuthorityRoleFilter) => (reader: HeartwoodReader, from: number) => readAuthorityAssetsFrom(reader, address, role, from);
-  const held = usePagedAssets(props, deps, loadAuthority("holder"), "Held asset authorities could not be read.");
-  const pending = usePagedAssets(props, deps, loadAuthority("pending"), "Pending asset authority offers could not be read.");
+  const created = usePagedAssets(props, "creator", "The issuance history for this wallet could not be read.");
+  const held = usePagedAssets(props, "holder", "Held asset authorities could not be read.");
+  const pending = usePagedAssets(props, "pending", "Pending asset authority offers could not be read.");
   const [id, setId] = useState("");
   const typed = id.trim().toLowerCase();
   const authorityUnsupported = held.unsupported || pending.unsupported;
@@ -174,17 +153,17 @@ export function MyAssets({ onOpen, onExit, ...props }: DataProps & { onOpen: (id
       <p className="flow-note">This network node does not yet list authorities held by or offered to an account. Open a held or pending asset authority by its id above, from an Activity entry, from an asset receipt, or from Asset holdings.</p>
     </> : <>
       <h3>Pending authority offers</h3>
-      {!pending.assets && <Loading error={pending.error} />}
+      {(!pending.assets || pending.error) && <Loading error={pending.error} />}
       {pending.assets?.length === 0 && <p>No pending authority offers for this wallet.</p>}
       {pending.assets && pending.assets.length > 0 && <AssetAuthorityList prefix={`${listId}-pending`} assets={pending.assets} next={pending.next} total={pending.total} busy={pending.busy} problem={pending.problem} showMore={pending.showMore} moreLabel="Show more pending authorities" onOpen={onOpen} />}
       <h3>Authorities held</h3>
-      {!held.assets && <Loading error={held.error} />}
+      {(!held.assets || held.error) && <Loading error={held.error} />}
       {held.assets?.length === 0 && <p>This wallet holds no discovered asset authorities.</p>}
       {held.assets && held.assets.length > 0 && <AssetAuthorityList prefix={`${listId}-held`} assets={held.assets} next={held.next} total={held.total} busy={held.busy} problem={held.problem} showMore={held.showMore} moreLabel="Show more held authorities" onOpen={onOpen} />}
     </>}
     <h3>Issuance history</h3>
     <p className="flow-note">This is the issuance history of assets created by this wallet, including assets whose authority it has since handed on. An asset created by another issuer is not listed here: open it by its id above or from Activity.</p>
-    {!created.assets && <Loading error={created.error} />}
+    {(!created.assets || created.error) && <Loading error={created.error} />}
     {created.assets?.length === 0 && <p>This wallet has not made an asset.</p>}
     {created.assets && created.assets.length > 0 && <AssetAuthorityList prefix={`${listId}-created`} assets={created.assets} next={created.next} total={created.total} busy={created.busy} problem={created.problem} showMore={created.showMore} moreLabel="Show more issued assets" onOpen={onOpen} />}
   </Section>;

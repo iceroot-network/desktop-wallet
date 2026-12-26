@@ -1018,6 +1018,48 @@ test("heavy lists still waiting for their turn are cancelled when the page close
   expect(reads).toBe(1);
 });
 
+test.each(["locks", "assets"] as const)("expanded %s retain their depth and never append an obsolete page", async kind => {
+  for (const delayed of [false, true]) {
+    const reader = lockReader([]);
+    const base = reader.post;
+    let replaced = false;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const post = async (target: string, route: string, body: Record<string, unknown>) => {
+      if (route !== "/account/locks" && route !== "/asset/list") return base(target, route, body);
+      const locks = route === "/account/locks";
+      if (locks ? body["role"] !== "recipient" : !("creator" in body)) return locks ? { locks: [] } : { assets: [] };
+      const start = Number(body["offset"]);
+      const total = replaced && delayed ? 2 : 4;
+      const id = String(start + (replaced ? 5 : 1)).repeat(64);
+      if (delayed && !replaced && start === 3) await pending;
+      const row = locks
+        ? wireLock({ lock_id: id, kind: "time-lock", role: "recipient", claimable_now: true })
+        : { currency: { symbol: "AAA", decimals: 0, metadata: { asset_id: id } }, supply: "1" };
+      return { [locks ? "locks" : "assets"]: [row], total_count: total, next_offset: start + 1 < total ? start + 1 : null };
+    };
+    const { props } = account({}, { reader: { ...reader, post } });
+    const renderAt = (height: bigint) => kind === "locks"
+      ? <LocksPage {...props} height={height} /> : <MyAssets {...props} height={height} onOpen={vi.fn()} />;
+    const view = render(renderAt(40n));
+    const name = kind === "locks" ? "Show more locks" : "Show more issued assets";
+    const more = await screen.findByRole("button", { name });
+    const rows = () => [...view.container.querySelectorAll("ul.operation-assets li")].map(row => row.textContent);
+    expect(rows()).toHaveLength(3);
+    fireEvent.click(more);
+    await act(async () => {});
+    expect(rows()).toHaveLength(delayed ? 3 : 4);
+    replaced = true;
+    view.rerender(renderAt(41n));
+    await act(async () => { release(); });
+    expect(rows()).toHaveLength(delayed ? 2 : 4);
+    expect(rows().every((row, index) => row?.includes(String(5 + index).repeat(64)))).toBe(true);
+    expect(screen.queryByRole("button", { name })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    view.unmount();
+  }
+});
+
 test("locks beyond the first 300 are reached with Show more, and the screen says how many are shown of how many", async () => {
   const hex = (index: number) => index.toString(16).padStart(4, "0").repeat(16);
   const rows = Array.from({ length: 305 }, (_, index) => wireLock({ lock_id: hex(index), kind: "time-lock", role: "recipient", claimable_now: true }));

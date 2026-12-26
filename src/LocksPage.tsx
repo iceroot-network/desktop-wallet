@@ -3,14 +3,14 @@
 // goes through the wallet's own review and signing. A new secret exists only in this page's memory: it is shown once,
 // to be copied, and is never saved or logged.
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { ArrowRight, CalendarClock, Inbox, KeyRound } from "lucide-react";
-import { errorText } from "./network";
+import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import { CLAIM_MAX, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, shownAsset, timeLockClaimRequest, timeLockTransferRequest, type AssetRef } from "./assetOps";
 import { unlockText } from "./activityDetail";
 import { readAccountLocksFrom, readLock, slotAt, type AccountLock, type AssetRelease } from "./chainReads";
 import { pqCommand, pqErrorText } from "./pqKeys";
-import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RecipientField, RequestFlow, Section, Unavailable, useChain, useHeldAssets, useListReader, useRelease, type DataProps } from "./requestKit";
+import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RecipientField, RequestFlow, Section, Unavailable, useChain, useHeldAssets, usePagedList, useRelease, type DataProps } from "./requestKit";
 import { useRecipientNames } from "./recipientNames";
 import { RecipientImport } from "./RecipientImport";
 import { filled } from "./recipientList";
@@ -54,28 +54,14 @@ export function LocksPage(props: DataProps) {
  * reached with "Show more", and the screen says how many are shown of how many there are, so a lock outside the page
  * is never silently missing.
  */
-function useLockList(props: DataProps, deps: readonly unknown[], role: "sender" | "recipient", failure: string) {
+function useLockList(props: DataProps, role: "sender" | "recipient", failure: string) {
   const address = props.operations.wallet().address;
-  const { ticker } = props.operations;
-  const lists = useListReader(props.operations);
-  const first = useChain(lists, deps, reader => readAccountLocksFrom(reader, address, { role }), failure);
-  const [more, setMore] = useState<{ locks: AccountLock[]; next: number | null; total: number } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState("");
-  // A new first read (another height, a refresh, another account) starts the list again.
-  useEffect(() => { setMore(null); setProblem(""); }, [first.data]);
-  const locks = first.data ? [...first.data.locks, ...(more?.locks ?? [])] : null;
-  const next = more ? more.next : first.data?.next ?? null;
-  const total = more ? more.total : first.data?.total ?? 0;
-  const showMore = async () => {
-    if (next === null || busy) return;
-    setBusy(true); setProblem("");
-    try {
-      const page = await lists.read(reader => readAccountLocksFrom(reader, address, { role }, next));
-      setMore(before => ({ locks: [...(before?.locks ?? []), ...page.locks], next: page.next, total: page.total }));
-    } catch (reason) { setProblem(errorText(reason, failure)); } finally { setBusy(false); }
-  };
-  return { data: locks?.map(lock => shownLock(lock, ticker)) ?? null, error: first.error, next, total, busy, problem, showMore };
+  const load = useCallback(async (reader: HeartwoodReader, from: number) => {
+    const { locks, next, total } = await readAccountLocksFrom(reader, address, { role }, from);
+    return { rows: locks, next, total };
+  }, [address, role]);
+  const list = usePagedList(props, load, failure);
+  return { ...list, data: list.data?.map(lock => shownLock(lock, props.operations.ticker)) ?? null };
 }
 
 /** What is shown of how many, and the way to the rest: only when the node has more than the page on screen. */
@@ -89,11 +75,8 @@ function MoreLocks({ list }: { list: ReturnType<typeof useLockList> }) {
 }
 
 function LocksHome({ onView, ...props }: DataProps & { onView: (view: View) => void }) {
-  const address = props.operations.wallet().address;
-  const { ticker } = props.operations;
-  const deps = [address, props.height, props.revision, ticker];
-  const incoming = useLockList(props, deps, "recipient", "The locks you can claim could not be read.");
-  const outgoing = useLockList(props, deps, "sender", "The locks you made could not be read.");
+  const incoming = useLockList(props, "recipient", "The locks you can claim could not be read.");
+  const outgoing = useLockList(props, "sender", "The locks you made could not be read.");
   const { release } = useRelease(props.operations);
   const [chosen, setChosen] = useState<readonly string[]>([]);
   const timeLocks = (incoming.data ?? []).filter(lock => lock.kind === "time-lock");
