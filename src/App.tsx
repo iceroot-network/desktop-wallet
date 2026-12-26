@@ -245,7 +245,7 @@ export default function App() {
   const [recovery, setRecovery] = useState<"node" | "other" | null>(null);
   const [identityPending, setIdentityPending] = useState(false);
   const flowKept = useSyncExternalStore(subscribeOnLock, flowKeptNow);
-  const lastCheckedNet = useRef<{ net: Network; pinned: string | undefined } | null>(null);
+  const lastCheckedNet = useRef<{ net: Network; scope: string } | null>(null);
   const keptBefore = useRef(false);
   const [voteWarnings] = useState<readonly VoteWarning[]>([]);
   const [retry, setRetry] = useState(0);
@@ -400,12 +400,13 @@ export default function App() {
   }, [navList, page, devMode, sidebarLabels, compactWindow, sidebarOpen]);
   const deletionOffer = usePhraseOffer(activeProfile?.id ?? "", action?.kind === "deleteWallet" ? [action.wallet] : []);
   const checkedNet = identityPending ? null : net;
-  const pinned = activeProfile?.network.nethash;
-  if (checkedNet) lastCheckedNet.current = { net: checkedNet, pinned };
+  const flowScope = JSON.stringify([activeProfile?.id, selected?.id, selected?.address,
+    activeProfile?.network.chainId, activeProfile?.network.nethash]);
+  if (checkedNet) lastCheckedNet.current = { net: checkedNet, scope: flowScope };
   const checkPassed = identityPending && net !== null && identityChecked(net);
   const keep = flowKept || (keptBefore.current && checkPassed);
   keptBefore.current = keep;
-  const keptNet = keep && lastCheckedNet.current && lastCheckedNet.current.pinned === pinned ? lastCheckedNet.current.net : null;
+  const keptNet = keep && lastCheckedNet.current?.scope === flowScope && lastCheckedNet.current.net === net ? net : null;
   const flowNet = checkedNet ?? keptNet;
   const operationNet = flowNet;
   const operationSetting = activeProfile?.network;
@@ -1176,7 +1177,7 @@ export default function App() {
       }}
     />;
 
-  const pageProps = (pageNet: Network, pageData: WalletData) => ({
+  const pageProps = <T extends WalletData | null>(pageNet: Network, pageData: T) => ({
     net: pageNet,
     data: pageData,
     selectedWalletId: selected?.id ?? "",
@@ -1188,6 +1189,9 @@ export default function App() {
     calendar,
   });
   const walletProps = checkedNet && data ? pageProps(checkedNet, data) : null;
+  // Keep the existing operation mounted, without bringing back balances or validator data.
+  const retained = !walletProps && flowKept ? keptNet : null;
+  const validatorProps = walletProps ?? (retained ? pageProps(retained, null) : null);
   const operationProps = operations && selected ? {
     operations, walletName: selected.name, canSign: selected.kind === "phrase", height: data?.height, privateMode: state.hideBalances,
     onChanged: refreshData, onActivity: () => navigate("activity"),
@@ -1411,11 +1415,12 @@ export default function App() {
           {(page === "wallets" || page === "walletDetail") && <Wallets key={selected?.id} tab={walletTab} onTab={setWalletTab} onSaveIcon={saveIcon("wallets")} detail={page === "walletDetail"} isValidator={isValidator} profileId={activeProfile.id} networkName={networkLabel} data={data} net={checkedNet} state={state} selected={selected} calendar={calendar} onSetup={openSetup} onSelect={openWallet} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} onManageAsset={selected?.kind === "phrase" ? id => { setManageAssetId(id); navigate("assets"); } : undefined} />}
           {page === "assets" && (withoutWallets
             ? <EmptyWalletCard name={state.profileName} copy={assetsCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
-            : walletProps
-              ? operationProps
-                ? <AssetPage key={selected?.id} {...operationProps} account={operationProps.operations} initialAssetId={manageAssetId} onClearInitialAsset={() => setManageAssetId(null)}><WalletAssets {...walletProps} heading={nativeTicker(walletProps.net)} /></AssetPage>
-                : <WalletAssets {...walletProps} />
-              : <Assets />)}
+            : operationProps && (walletProps || retained)
+              ? <AssetPage key={flowScope} {...operationProps} account={operationProps.operations} connectionPending={!walletProps}
+                  initialAssetId={manageAssetId} onClearInitialAsset={() => setManageAssetId(null)}>
+                  {walletProps && <WalletAssets {...walletProps} heading={nativeTicker(walletProps.net)} />}
+                </AssetPage>
+              : walletProps ? <WalletAssets {...walletProps} /> : <Assets />)}
           {page === "activity" && (withoutWallets
             ? <EmptyWalletCard name={state.profileName} copy={activityCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
             : walletProps ? <WalletActivity {...walletProps} onManageAsset={selected?.kind === "phrase" ? id => { setManageAssetId(id); navigate("assets"); } : undefined} /> : <ActivityPage />)}
@@ -1452,8 +1457,8 @@ export default function App() {
             : operationProps
               ? <VotePage key={selected.id} {...operationProps} wallet={walletProps} signingPrompt={selected.kind !== "phrase" ? renderSigningPrompt("vote") : undefined} />
               : <WalletOffline>Connect to the confirmed network to read the vote.</WalletOffline>)}
-          {(page === "validatorProfile" || page === "validatorDashboard") && !walletProps && <WalletOffline>Connect to read validator details.</WalletOffline>}
-          {page === "validatorProfile" && walletProps && <ValidatorProfile {...walletProps} selected={selected} onOpenDashboard={() => navigate("validatorDashboard")}
+          {((page === "validatorProfile" && !validatorProps) || (page === "validatorDashboard" && !walletProps)) && <WalletOffline>Connect to read validator details.</WalletOffline>}
+          {page === "validatorProfile" && validatorProps && <ValidatorProfile key={flowScope} {...validatorProps} selected={selected} onOpenDashboard={() => navigate("validatorDashboard")}
             actions={operationProps ? { operations: operationProps.operations, account: operationProps.operations, canSign: operationProps.canSign, onVote: () => navigate("vote"), onActivity: operationProps.onActivity, onChanged: operationProps.onChanged } : undefined} />}
           {page === "validatorDashboard" && walletProps && <ValidatorDashboard {...walletProps} selected={selected} onProfile={() => navigate("validatorProfile")} />}
           {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={listedAlerts} error={alertError} privacy={state.hideBalances}

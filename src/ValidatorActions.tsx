@@ -33,6 +33,7 @@ export type ValidatorActionsProps = {
   /** The status of this account's validator as the network's list shows it, if it is listed. */
   status: ValidatorStatus | undefined;
   directoryUnavailable?: boolean;
+  connectionPending?: boolean;
   /** The names of the validators the wallet has listed. */
   takenNames: ReadonlySet<string>;
   balance: bigint | null;
@@ -71,6 +72,7 @@ function WalletValidatorActions(props: ValidatorActionsProps) {
     if (own === "portal") return <PortalSignIn operations={props.account} onExit={() => setOwn(null)} />;
     const data = {
       operations: props.account, walletName: props.walletName, height: props.height, privateMode: props.hideBalances,
+      connectionPending: props.connectionPending,
       onExit: closeOwn, onActivity: props.onActivity, onChanged: props.onChanged,
     };
     return own === "update" && VALIDATOR_KEY_CHANGE_AVAILABLE ? <ValidatorUpdateFlow {...data} /> : <ShareDeclareFlow {...data} />;

@@ -866,6 +866,68 @@ function loadHeldProfile(selectedWalletId = "held") {
   testVault.seed({ theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId, wallets: [{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt: "2026-01-01" }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt: "2026-01-01" }], contacts: [] }] });
 }
 
+test.each(["receipt", "retry", "submitting", "unsigned", "another chain"] as const)(
+  "an asset payment keeps only the submitted result through a failed read (%s)", async mode => {
+    const [recipient] = recordedAddresses();
+    const asset = { id: "a".repeat(64), symbol: "GOLD", decimals: 2, balance: 1205n };
+    const { props, command } = testOperationScreen({
+      kind: "transfer", operation: { asset: asset.id, outputs: [{ address: recipient, amount: "1205" }] },
+    });
+    props.operations.assetBalances.mockResolvedValue([asset]);
+    const recorded = command.getMockImplementation()!;
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    command.mockImplementation(async (name, args) => {
+      if (name === "id_signed_submit") {
+        if (mode === "retry") throw new PqError("Timeout", "No answer");
+        if (mode === "submitting") await wait;
+      }
+      return recorded(name, args);
+    });
+    operationsOf.fake = () => props.operations;
+    const { node, report, fail } = await heldProfileOnSwitchableNode();
+    const detail = await openWalletActions("Main");
+    fireEvent.click(detail.getByRole("button", { name: "Assets" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Send GOLD", description: asset.id }));
+    fireEvent.change(screen.getByLabelText("Recipient address"), { target: { value: recipient } });
+    fireEvent.change(screen.getByLabelText("Amount in GOLD"), { target: { value: "12.05" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+    const confirm = await screen.findByRole("button", { name: "Sign and send" });
+    const receipt = /If included, 12\.05 GOLD will be sent/;
+    const retry = () => screen.queryByRole<HTMLButtonElement>("button", { name: "Send again" });
+    try {
+      if (mode !== "unsigned") {
+        fireEvent.click(confirm);
+        await vi.waitFor(() => expect(command.mock.calls.some(([name]) => name === "id_signed_submit")).toBe(true));
+        if (mode === "retry") await screen.findByRole("button", { name: "Send again" });
+        else if (mode !== "submitting") await screen.findByText(receipt);
+      }
+      await fail();
+      if (mode === "submitting") await act(async () => { release(); await wait; });
+      expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Send GOLD" })).toBeNull();
+      if (mode === "retry") expect(retry()?.disabled).toBe(true);
+      else if (mode !== "unsigned") expect(await screen.findByText(receipt)).toBeTruthy();
+      else expect(screen.queryByText(receipt)).toBeNull();
+
+      node.state = mode === "another chain" ? "reset" : "up";
+      report(blockEvent());
+      if (mode === "another chain") {
+        await screen.findByText("The network identity changed: the node now serves another chain.");
+        expect(screen.queryByText(receipt)).toBeNull();
+      } else {
+        await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+        if (mode === "retry") expect(retry()?.disabled).toBe(false);
+        else if (mode !== "unsigned") expect(screen.getByText(receipt)).toBeTruthy();
+        else expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+      }
+      for (const action of ["id_draft_sign", "id_signed_submit"]) {
+        expect(command.mock.calls.filter(([name]) => name === action)).toHaveLength(mode === "unsigned" ? 0 : 1);
+      }
+    } finally { release(); }
+  },
+);
+
 test("registering a validator from the app shows the node's commands with the chain's lowercase network id, never the display label", async () => {
   const [held] = recordedAddresses();
   const platform = validatorPlatform({ network: "testnet" });
@@ -878,11 +940,7 @@ test("registering a validator from the app shows the node's commands with the ch
     identity: async () => ({ name: null, vote: [], validator: false, nonce: 0n }), balance: async () => 1_000n * 10n ** 18n, validatorSession: session, pin: () => validatorPin,
   };
   operationsOf.fake = () => operations;
-  loadHeldProfile();
-  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
-  render(<App />);
-  await unlockFromChooser("Test profile");
-  await screen.findByText(/^Read at block/, { selector: ".connection-note" });
+  const { node, fail, report } = await heldProfileOnSwitchableNode();
   // The app's own label for this network is a capitalised display word: that is what used to reach the commands.
   expect(screen.getAllByRole("button", { name: /^(Devnet|Testnet|Custom network), choose network$/ }).length).toBeGreaterThan(0);
   const detail = await openWalletActions("Main");
@@ -904,6 +962,21 @@ test("registering a validator from the app shows the node's commands with the ch
   expect(steps).toContain("mkdir -p -m 700 ~/.config/heartwood/testnet");
   expect(steps).not.toContain("<network>");
   expect(steps).not.toMatch(/Testnet|Devnet|Custom/);
+
+  await fail();
+  expect(screen.getByText("Your key files")).toBeTruthy();
+  expect(document.querySelector(".validator-profile-summary")).toBeNull();
+  expect(document.querySelector(".validator-next-steps")?.textContent).toBe(steps);
+  node.state = "up";
+  report(blockEvent());
+  await screen.findByRole("button", { name: /^Connection status: ?Live$/ });
+  expect(document.querySelector(".validator-next-steps")?.textContent).toBe(steps);
+
+  fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
+  fireEvent.click(screen.getByRole("button", { name: "Lock profile" }));
+  await screen.findByRole("button", { name: "Unlock profile" });
+  expect(screen.queryByText("Your key files")).toBeNull();
+  expect(document.querySelector(".validator-next-steps")).toBeNull();
 });
 
 test("Receive shows a view-only note from a tracked wallet, which exposes no signing actions", async () => {

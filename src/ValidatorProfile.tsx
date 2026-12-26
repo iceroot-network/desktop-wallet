@@ -54,12 +54,20 @@ function ValidatorIntro() {
   </div>;
 }
 
-export function ValidatorProfile(props: WalletPageProps & { selected: WalletReference | null; actions?: ValidatorOperationProps; onOpenDashboard?: () => void }) {
+type ValidatorProfileProps = Omit<WalletPageProps, "data"> & {
+  data: WalletPageProps["data"] | null;
+  selected: WalletReference | null;
+  actions?: ValidatorOperationProps;
+  onOpenDashboard?: () => void;
+};
+
+export function ValidatorProfile(props: ValidatorProfileProps) {
   const { net, data, selected } = props;
-  const view = data.wallets.find(wallet => wallet.ref.id === selected?.id);
-  const own = view ? ownValidator(view.info, data.validators) : undefined;
+  const view = data?.wallets.find(wallet => wallet.ref.id === selected?.id);
+  const own = view && data ? ownValidator(view.info, data.validators) : undefined;
   let body: ReactNode;
-  if (!selected) body = <p className="flow-note">No wallet yet, so there is no validator to show. Create, import or track a wallet first.</p>;
+  if (!data) body = null;
+  else if (!selected) body = <p className="flow-note">No wallet yet, so there is no validator to show. Create, import or track a wallet first.</p>;
   else if (!view) body = <p className="flow-note">Select a wallet that can be read on this network.</p>;
   else if (data.directoryUnavailable) body = <DirectoryError retry={props.retryDirectory} />;
   else if (view.info.validatorName === undefined) body = <ValidatorIntro />;
@@ -73,13 +81,14 @@ export function ValidatorProfile(props: WalletPageProps & { selected: WalletRefe
     {props.onOpenDashboard && <div className="validator-profile-dashboard"><dt>Blocks, rewards and production</dt><dd><button type="button" className="text-link" onClick={props.onOpenDashboard}>Open the Validator page <ArrowRight aria-hidden="true" size={15} /></button></dd></div>}
   </dl>;
   const { actions } = props;
-  return <div className="validator-profile"><section className="panel validator-profile-summary">
+  return <div className="validator-profile">{data && <section className="panel validator-profile-summary">
     <div className="panel-head"><h2><Server aria-hidden="true" size={18} />This wallet's validator</h2>
       {selected && view && !data.directoryUnavailable && view.info.validatorName === undefined && <span className="validator-unregistered">Not registered</span>}
-      <WalletSelect {...props} /></div>
+      <WalletSelect {...props} data={data} /></div>
     <div className="panel-body">{body}</div>
-  </section>
-  {actions && selected && view && <ValidatorActions key={selected.id} {...actions} walletName={selected.name} address={selected.address}
-    status={own?.status} directoryUnavailable={data.directoryUnavailable} takenNames={new Set(data.validators.map(validator => validator.name))} balance={view.balance} hideBalances={props.hideBalances} height={data.height} />}
+  </section>}
+  {actions && selected && (view || !data) && <ValidatorActions key={selected.id} {...actions} walletName={selected.name} address={selected.address}
+    status={own?.status} connectionPending={!data} directoryUnavailable={!data || data.directoryUnavailable} takenNames={new Set(data?.validators.map(validator => validator.name))}
+    balance={view?.balance ?? null} hideBalances={!data || props.hideBalances} height={data?.height} />}
   </div>;
 }

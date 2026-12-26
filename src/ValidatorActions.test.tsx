@@ -476,6 +476,38 @@ test("permanent resignation still allows a reward share declaration", async () =
   expect(log).not.toContain("id_draft_sign");
 });
 
+test("a retained reward declaration cannot be retried while disconnected", async () => {
+  const balance = 5n * ROOT;
+  const base = testOperationScreen({ kind: "share-declare", operation: { shareBasisPoints: 2550, intervalDays: 7, payout: FUNDED_ADDRESS } });
+  const reader = { ...configurationReader(), account: async () => ({ balance }) };
+  const account = {
+    ...base.props.operations,
+    platform: { command: base.command, lockSettled: vi.fn() },
+    read: async (run: (source: typeof reader) => Promise<unknown>) => run(reader),
+    wallet: () => ({ address: FUNDED_ADDRESS }), pin: () => null, peers: () => [], addressCheck: () => null,
+  } as unknown as NonNullable<ValidatorActionsProps["account"]>;
+  const { props, rerender } = screenFor({ identity: asValidator, balance, props: { status: "active", account, hideBalances: true } });
+  fireEvent.click(await screen.findByRole("button", { name: "Declare the reward share" }));
+  fireEvent.change(screen.getByLabelText("Share for voters (percent)"), { target: { value: "25.5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const original = base.command.getMockImplementation()!;
+  base.command.mockImplementation(async (name, args) => {
+    if (name === "id_signed_submit") throw new PqError("Timeout", "No answer");
+    return original(name, args);
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
+  const retry = await screen.findByRole<HTMLButtonElement>("button", { name: "Send again" });
+  expect(retry.disabled).toBe(false);
+  rerender(<ValidatorActions {...props} directoryUnavailable connectionPending />);
+  expect(screen.getByRole("button", { name: "Send again" })).toBe(retry);
+  expect(retry.disabled).toBe(true);
+  fireEvent.click(retry);
+  rerender(<ValidatorActions {...props} />);
+  expect(screen.getByRole("button", { name: "Send again" })).toBe(retry);
+  expect(retry.disabled).toBe(false);
+  expect(base.command.mock.calls.filter(([name]) => name === "id_signed_submit")).toHaveLength(1);
+});
+
 test("a tracked permanently resigned validator cannot declare a share", async () => {
   screenFor({ identity: asValidator, props: { status: "resigned-permanent", account: accountOperations, canSign: false } });
   await screen.findByText(/tracked only/);

@@ -35,6 +35,8 @@ const steps = [
 
 export type OperationScreenProps = {
   privateMode?: boolean;
+  /** Permit an interrupted flow to display its outcome while awaiting a new network read. */
+  connectionPending?: boolean;
   operations: WalletOperations;
   walletName: string;
   onExit: () => void;
@@ -137,7 +139,7 @@ function receiptText(sent: Sent, amount: ReceiptAmount | undefined, waiting: boo
   return summary ? summary(sent.total) : copy.totalPaid(sent.total, sent.ticker);
 }
 
-function OperationPane({ operations, walletName, title, form, ready, children, assetMax, assetFeeCheck, recipientNames, onExit, onActivity, session, signal, locked, lockedWarning, balance, privateMode, sentSummary, sentAction, voteTable }: FlowProps & {
+function OperationPane({ operations, connectionPending, walletName, title, form, ready, children, assetMax, assetFeeCheck, recipientNames, onExit, onActivity, session, signal, locked, lockedWarning, balance, privateMode, sentSummary, sentAction, voteTable }: FlowProps & {
   session: TransferSession; signal: AbortSignal; locked: boolean; lockedWarning: string;
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
@@ -219,7 +221,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
   }
 
   async function prepare(fillMax = false) {
-    if (starting.current || busy || (!ready && !fillMax)) return;
+    if (connectionPending || starting.current || busy || (!ready && !fillMax)) return;
     if (fillMax && (!assetMax || form.kind !== "asset-transfer")) return;
     starting.current = true;
     setMessage("");
@@ -306,7 +308,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
   }
 
   async function confirm() {
-    if (starting.current || busy || lookAlikeOpen || (view.kept ? flagged : signBlocked)) return;
+    if (connectionPending || starting.current || busy || lookAlikeOpen || (view.kept ? flagged : signBlocked)) return;
     starting.current = true;
     setMessage("");
     try {
@@ -365,7 +367,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
 
   const contents = <>
     {stage === 0 && <form onSubmit={event => { event.preventDefault(); void prepare(); }}>
-      <fieldset className="flow-form transaction-fields" disabled={busy}>
+      <fieldset className="flow-form transaction-fields" disabled={busy || connectionPending}>
         {!voteTable && <p className="flow-intro">From {walletName}</p>}
         {typeof children === "function" ? children(refresh => void (refresh ? refreshMax(refresh) : prepare(true)), busy) : children}
         {locked && !operations.isUnlocked() && <p className="flow-note" role="status">{LOCKED_NOTICE}</p>}
@@ -381,14 +383,14 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
               else await session.editDetails();
               if (!signal.aborted) voteTable.remove();
             }} />
-        : <OperationReview review={view.review} balance={privateMode ? null : balance ?? null} recipients={recipientNames?.reviewed} />}
+        : <OperationReview review={view.review} balance={privateMode || connectionPending ? null : balance ?? null} recipients={recipientNames?.reviewed} />}
       {!view.kept && recipientNames?.warning}
       {lookAlike !== undefined && !view.kept && <label className="operation-choice"><input type="checkbox" checked={!lookAlikeOpen} onChange={event => setLookAlikeSeenFor(event.target.checked ? reviewId : null)} /><span>{LOOK_ALIKE_CONFIRM}</span></label>}
       {view.kept && !view.unknown && view.review.kind === "transaction" && view.review.preview.kind === "multisig-register" && needsDifferentMember(view.error)
         ? <div className="flow-actions"><button className="button button-primary" onClick={() => void session.cancelSend()}>Edit members</button></div>
         : view.kept
-        ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>{copy.doNotSend}</button><button className="button button-primary" disabled={flagged} onClick={confirm}>{copy.sendAgain}</button></div>
-        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" disabled={signBlocked || lookAlikeOpen} onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
+        ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>{copy.doNotSend}</button><button className="button button-primary" disabled={connectionPending || flagged} onClick={confirm}>{copy.sendAgain}</button></div>
+        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" disabled={connectionPending || signBlocked || lookAlikeOpen} onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}
     </fieldset>}
     {sent && <div className="flow-result">
       <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code>
@@ -397,7 +399,7 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
         {sent.after && sent.after.length > 0 && <dl className="flow-facts" aria-label="What the transaction made">{sent.after.map(row => <div key={row.label}><dt>{safeText(row.label)}</dt><dd>{row.mono ? <code>{safeText(row.value)}</code> : safeText(row.value)}{row.note && <small>{safeText(row.note)}</small>}</dd></div>)}</dl>}</div>
       <div className="flow-actions">
         <button className="button button-secondary" onClick={() => void copyValue(sent.id, copy.copiedId)}><Copy size={16} /> {copy.copyId}</button>
-        {sentAction?.(sent)}
+        {!connectionPending && sentAction?.(sent)}
         <button className="button button-secondary" onClick={onActivity}>{copy.viewActivity}</button>
         <button className="button button-primary" onClick={onExit}>{copy.done}</button>
       </div>
