@@ -2,7 +2,7 @@ import { beforeAll, expect, test, vi } from "vitest";
 import type { Network, TxRecord } from "./chainTypes";
 import { Amount } from "./amount";
 import { NodeUnavailable } from "./test/chainErrors";
-import { CATCH_UP_MS, alertTargets, chainLabel, alertText, alertToast, boundText, createAlertReader, parseBound, readErrorText, ruleFrom, ruleSummary, savedName, shownAlert, transferAlert, type Alert, type AlertTarget, type HistoryPage, type IdentityGate, type ReadFailure } from "./alerts";
+import { CATCH_UP_MS, MAX_PAGES, alertTargets, chainLabel, alertText, alertToast, boundText, createAlertReader, parseBound, readErrorText, ruleFrom, ruleSummary, savedName, shownAlert, transferAlert, type Alert, type AlertTarget, type HistoryPage, type IdentityGate, type ReadFailure } from "./alerts";
 import type { AlertRule, Contact, WalletReference } from "./storage";
 import { formatAmount, historyOf, loadWalletData, type WalletData } from "./walletData";
 import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
@@ -323,6 +323,52 @@ test("a first history read under way is not restarted by each wallet read, and a
   alerting.update(read, [MAIN_TARGET()]);
   await flush();
   expect(history.count(MAIN)).toBe(2);
+});
+
+test.each(["empty", "pending", "limit"] as const)("a filtered first history page cannot cause old alerts (%s)", async mode => {
+  const history = fakeHistory();
+  let initial = true;
+  const old = { ...funding, block: { ...funding.block!, height: read.height } };
+  const fresh = { ...arrived(), block: { ...funding.block!, height: read.height + 1n } };
+  const pages: number[] = [];
+  history.read = async (_address, page = 1) => {
+    pages.push(page);
+    if (!initial) return { records: [fresh, old, sent], hasNext: false };
+    if (mode === "limit" || page === 1) {
+      return { records: mode === "pending" ? [{ ...sent, status: "pending", block: undefined }] : [], hasNext: true };
+    }
+    return { records: [old], hasNext: false };
+  };
+  const { reader: alerting, alerts } = reader(history);
+  try {
+    alerting.update(read, [MAIN_TARGET()]);
+    await flush();
+    expect(alerts).toEqual([]);
+    expect(pages).toHaveLength(mode === "limit" ? MAX_PAGES : 2);
+    initial = false;
+    alerting.update({ ...moved(1n), height: read.height + 1n }, [MAIN_TARGET()]);
+    await flush();
+    expect(alerts.map(batch => batch.map(item => item.key))).toEqual([[`${fresh.id}:w1`]]);
+  } finally { alerting.stop(); }
+});
+
+test("an alert scan stops at the first known record and ignores overlapping pages", async () => {
+  const history = fakeHistory();
+  let initial = true;
+  const newest = arrived();
+  history.read = async (_address, page = 1) => {
+    if (initial) return { records: [sent], hasNext: true };
+    return page === 1 ? { records: [newest], hasNext: true } : { records: [newest, sent, funding], hasNext: false };
+  };
+  const { reader: alerting, alerts } = reader(history);
+  try {
+    alerting.update(read, [MAIN_TARGET()]);
+    await flush();
+    initial = false;
+    alerting.update(moved(1n), [MAIN_TARGET()]);
+    await flush();
+    expect(alerts.map(batch => batch.map(item => item.key))).toEqual([[`${newest.id}:w1`]]);
+  } finally { alerting.stop(); }
 });
 
 test("more transfers than one page holds between two reads all alert, each once, and the pages stop at the newest one seen", async () => {

@@ -365,6 +365,28 @@ test.each(["available", "retry", "empty"] as const)("private Activity shows only
   }
 });
 
+test.each([true, false])("Activity distinguishes a filtered first page from no history in compact mode %s", async compact => {
+  const { net } = await recordedNetwork();
+  const [address] = recordedHistories();
+  const data = await loadWalletData(net, [{ id: "wallet", name: "Sample", address }]);
+  const original = net.history.forAccount.bind(net.history);
+  const page = await original(address);
+  const history = vi.spyOn(net.history, "forAccount").mockImplementation(async (_, options) =>
+    options?.page === 2 ? { ...page, hasNext: false } : { ...page, items: [], hasNext: true, skipped: 0 });
+  try {
+    render(<WalletActivity net={net} data={data} selectedWalletId="wallet" onSelectWallet={() => {}} compact={compact} />);
+    expect(await screen.findByText("No transactions on this page.")).toBeTruthy();
+    expect(screen.queryByText("No transactions yet.")).toBeNull();
+    if (compact) expect(screen.queryByRole("button", { name: "Older" })).toBeNull();
+    else {
+      fireEvent.click(screen.getByRole("button", { name: "Older" }));
+      await screen.findAllByText(/confirmed in block \d+/);
+    }
+  } finally {
+    history.mockRestore();
+  }
+});
+
 test("privacy mode leaves the amount out of a collapsed row", async () => {
   const { net } = await recordedNetwork();
   const [address] = recordedHistories();

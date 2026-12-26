@@ -215,6 +215,8 @@ export function createAlertReader(read: (address: string, page: number) => Promi
     /** The state a history read is under way for, until its answer or failure arrives: the same state is not read again meanwhile. */
     scanning: string | null;
     seen: Set<string> | null;
+    /** Fallback only if the initial page budget ended without any confirmed record. */
+    floor: bigint | null;
     /** The failure of this wallet's newest read, numbered in the order failures happened. */
     failure: { readonly message: string; readonly order: number } | null;
     readonly reads: ReturnType<typeof newestOnly>;
@@ -240,19 +242,20 @@ export function createAlertReader(read: (address: string, page: number) => Promi
    * each confirmed transfer not seen before. `late` is the number of waits of `CATCH_UP_MS` that came before this
    * read, which is made for a lagging indexer and leaves the wallet's state as it is.
    */
-  function scan(entry: Followed, state: string, late: number) {
+  function scan(entry: Followed, state: string, late: number, height: bigint) {
     entry.scanning = state;
     void entry.reads.run(async () => {
-      const outcome = await readBack(entry).then(records => ({ records }), (error: unknown) => ({ error }));
+      const outcome = await readBack(entry).catch((error: unknown) => ({ error }));
       try { await gate.settled(); } catch { throw REFUSED; }
       if ("error" in outcome) throw outcome.error;
-      return outcome.records;
-    }, records => {
+      return outcome;
+    }, ({ records, limited }) => {
       entry.scanning = null;
       // Oldest first, so the seen set drops the oldest ids when it is full.
-      const confirmed = records.filter(record => record.block !== undefined).reverse();
+      const confirmed = records.reverse();
       const before = entry.seen;
-      const fresh = before ? confirmed.filter(record => !before.has(record.id)) : [];
+      if (!before && limited && !confirmed.length) entry.floor = height;
+      const fresh = before ? confirmed : [];
       const seen = before ?? new Set<string>();
       for (const record of confirmed) { seen.delete(record.id); seen.add(record.id); }
       for (const id of seen) { if (seen.size <= SEEN_LIMIT) break; seen.delete(id); }
@@ -268,7 +271,7 @@ export function createAlertReader(read: (address: string, page: number) => Promi
       if (alerts.length) handlers.onAlerts(alerts);
       // Nothing new after the state moved and was read twice: the indexer may still lag, so read again later.
       if (settledEmpty && late < CATCH_UP_MS.length) {
-        entry.timer = setTimeout(() => { entry.timer = null; if (!stopped && followed.get(entry.target.address) === entry) scan(entry, state, late + 1); }, CATCH_UP_MS[late]);
+        entry.timer = setTimeout(() => { entry.timer = null; if (!stopped && followed.get(entry.target.address) === entry) scan(entry, state, late + 1, height); }, CATCH_UP_MS[late]);
       }
     }, error => {
       entry.scanning = null;
@@ -277,15 +280,24 @@ export function createAlertReader(read: (address: string, page: number) => Promi
       report();
     });
   }
-  /** The newest pages of a wallet's history, until one holds a transfer already seen, or `MAX_PAGES`. */
-  async function readBack(entry: Followed): Promise<readonly TxRecord[]> {
+  /** The indexer returns newest first. Never surface older rows on the page containing our boundary. */
+  async function readBack(entry: Followed) {
     const records: TxRecord[] = [];
+    const ids = new Set<string>();
     for (let page = 1; page <= MAX_PAGES; page += 1) {
       const got = await read(entry.target.address, page);
-      records.push(...got.records);
-      if (!got.hasNext || !entry.seen || got.records.some(record => entry.seen!.has(record.id))) break;
+      for (const record of got.records) {
+        if (!record.block) continue;
+        if (entry.seen?.has(record.id) || (entry.floor !== null && record.block.height <= entry.floor)) {
+          return { records, limited: false };
+        }
+        if (ids.has(record.id)) continue;
+        ids.add(record.id);
+        records.push(record);
+      }
+      if (!got.hasNext || (!entry.seen && records.length > 0)) return { records, limited: false };
     }
-    return records;
+    return { records, limited: true };
   }
   return {
     update(data, targets) {
@@ -299,14 +311,14 @@ export function createAlertReader(read: (address: string, page: number) => Promi
         const target = wanted.get(view.ref.address);
         if (!target) continue;
         const state = `${view.balance}:${view.info.nonce}`;
-        const entry = followed.get(target.address) ?? { target, state: null, retried: null, scanning: null, seen: null, failure: null, reads: newestOnly(), timer: null };
+        const entry = followed.get(target.address) ?? { target, state: null, retried: null, scanning: null, seen: null, floor: null, failure: null, reads: newestOnly(), timer: null };
         entry.target = target;
         followed.set(target.address, entry);
         if (entry.seen && entry.state === state) continue;
         // A read for this very state is still under way: restarting it at every block would drop its answer each time.
         if (entry.scanning === state) continue;
         unschedule(entry);
-        scan(entry, state, 0);
+        scan(entry, state, 0, data.height);
       }
     },
     stop,

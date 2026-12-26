@@ -586,7 +586,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
       {error && <p className="wt-message" role="alert">{error} <button className="text-link" onClick={() => setRetry(retry + 1)}>Retry</button></p>}
       {!error && !records && address && <p className="wt-message" role="status">Reading the history…</p>}
       {!address && <p className="wt-message">Select a wallet to read its activity.</p>}
-      {records?.length === 0 && skipped === 0 && (page === 1 ? <div className="wt-welcome">
+      {records?.length === 0 && skipped === 0 && (page === 1 && !hasNext ? <div className="wt-welcome">
         <span className="wt-icon"><Activity aria-hidden="true" /></span>
         <div><strong>No transactions yet.</strong><p>When this wallet sends or receives funds, you’ll see the details here.</p></div>
       </div> : <p className="wt-message">No transactions on this page.</p>)}
