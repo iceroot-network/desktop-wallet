@@ -5,6 +5,7 @@ import { ChainError, type Post } from "./heartwood";
 import { openHeartwood } from "./heartwoodNetwork";
 import { NodeUnavailable, RateLimited, Timeout } from "./test/chainErrors";
 import { connectProfile, followWallets, identityChecked, identitySettled, keepConnecting, newestOnly, readWallets, reconnectDelay, retriesConnect, startInactivityLock } from "./lifecycle";
+import { addressFor } from "./test/addresses";
 import { RECORDED } from "./test/heartwoodReplay";
 import { anyOpen, lockAll, lockCount } from "./keys";
 import { holdKey } from "./test/openKey";
@@ -305,6 +306,64 @@ test("keeps at most one wallet read in flight and one waiting, however many bloc
   expect(onData.mock.lastCall?.[0].wallets).toHaveLength(12);
   expect(onError).not.toHaveBeenCalled();
   stop();
+});
+
+test.each([16, 18, 50, 100])("automatic reads keep the most recent block for %i accounts", async size => {
+  const { net: followed } = await recordedNetwork();
+  expect(followed.configuration.blockTime).toBe(8);
+  const refs = Array.from({ length: size }, (_, i) => ({ id: String(i), name: "Sample", address: addressFor("many-" + i) }));
+  let report!: (event: WatchEvent) => void;
+  vi.spyOn(followed, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  vi.useFakeTimers();
+  const onData = vi.fn();
+  const onError = vi.fn();
+  const { stop } = followWallets(followed, refs, { onData, onError });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData).toHaveBeenCalledTimes(1);
+    const interval = size === 100 ? 60_000 : size === 50 ? 30_000 : size === 18 ? 8_572 : 8_000;
+    await vi.advanceTimersByTimeAsync(8_000);
+    report(blockEvent());
+    await vi.advanceTimersByTimeAsync(0);
+    if (interval > 8_000) {
+      expect(onData).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(interval - 8_001);
+      report(blockEvent());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onData).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(onData).toHaveBeenCalledTimes(2);
+    expect(onData.mock.lastCall?.[0].height).toBe(followed.height);
+    expect(onData.mock.lastCall?.[0].wallets).toHaveLength(size);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(onData).toHaveBeenCalledTimes(2);
+    expect(onError).not.toHaveBeenCalled();
+  } finally { stop(); }
+});
+
+test.each(["refresh", "stop", "aliases"] as const)("automatic reads respect %s during a large refresh interval", async mode => {
+  const { net: followed } = await recordedNetwork();
+  const refs = Array.from({ length: 100 }, (_, i) => ({
+    id: String(i), name: "Sample", address: addressFor("many-" + (mode === "aliases" ? i % 2 : i)),
+  }));
+  let report!: (event: WatchEvent) => void;
+  vi.spyOn(followed, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  vi.useFakeTimers();
+  const onData = vi.fn();
+  const onError = vi.fn();
+  const { stop, refresh } = followWallets(followed, refs, { onData, onError });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    report(blockEvent());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData).toHaveBeenCalledTimes(mode === "aliases" ? 2 : 1);
+    if (mode === "refresh") await refresh();
+    if (mode === "stop") stop();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(onData).toHaveBeenCalledTimes(mode === "stop" ? 1 : 2);
+    expect(onError).not.toHaveBeenCalled();
+  } finally { stop(); }
 });
 
 test("takes a block's height from the watch, and asks the node for it on the first read and on refresh", async () => {

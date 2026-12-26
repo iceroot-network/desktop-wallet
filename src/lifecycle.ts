@@ -6,7 +6,7 @@
 //      anything is read. A later reset devnet fails with `NetworkMismatch` until the holder
 //      approves the new identity (network.ts, `changedIdentity`). `keepConnecting` connects
 //      again by itself after any other failure, waiting longer each time.
-//   2. `followWallets`: read the wallets now, after every new block and on `refresh`, delivering
+//   2. `followWallets`: read the wallets now, on block updates and on `refresh`, delivering
 //      only the newest read (`newestOnly`), so a slow answer for an earlier block never replaces a
 //      newer one. After a failed read or poll, `readWallets` checks the chain identity again
 //      before an answer is used, and `identityChecked` is false until it did; `identitySettled`
@@ -25,7 +25,7 @@ import type { Network } from "./chainTypes";
 import { isIceRootError } from "./iceRootErrors";
 import { anyOpen, lockAll } from "./keys";
 import { errorText, isNetworkChanged, openNetwork, retryAfterOf, type NetworkSetting } from "./network";
-import { loadWalletData, WalletReadStopped, type WalletData, type WalletRef } from "./walletData";
+import { addressProblem, loadWalletData, WalletReadStopped, type WalletData, type WalletRef } from "./walletData";
 
 /**
  * Step 1. Connects to the profile's network. Without a pinned identity, `pin` stores the one the
@@ -233,9 +233,24 @@ export type FollowedWallets = {
   readonly stop: () => void;
 };
 
+/** Reserve room for status polls and other reads within the default relay allowance.
+ * One directory page and two requests per distinct account are the usual refresh cost.
+ * This is pacing for automatic reads only. The actual service limits may differ.
+ */
+function automaticInterval(net: Network, refs: readonly WalletRef[]): number {
+  const unique = new Set(refs.map(ref => ref.address));
+  const count = [...unique].filter(address => !addressProblem(net, address)).length;
+  const polls = Math.ceil(60 / Math.max(1, net.configuration.blockTime));
+  // Leave at least twenty requests for other pages.
+  const allowance = 300 - polls - 20;
+  const reads = Math.max(1, Math.floor(allowance / (2 * count + 1)));
+  return reads >= polls ? 0 : Math.ceil(60_000 / reads);
+}
+
 /**
- * Step 2. Reads the wallets of `refs` with `readWallets` now, after every new block and on
- * `refresh`, until `stop`. `net.watch` polls the node's height once per block time and reports a
+ * Step 2. Reads the wallets of `refs` with `readWallets` now, on blocks and on `refresh`.
+ * A large profile combines blocks until its next automatic read. A manual or post-transaction
+ * refresh does not wait for that interval. `net.watch` polls the node's height once per block time and reports a
  * block only when the height moved; a failed poll is an error event and the watch goes on. On an
  * error the handler gets a sentence and the error itself, which tells a node that did not answer
  * from any other failure (network.ts, `isNodeFailure`) and from a node that now serves another
@@ -253,6 +268,10 @@ export type FollowedWallets = {
  */
 export function followWallets(net: Network, refs: readonly WalletRef[], handlers: { readonly onData: (data: WalletData) => void; readonly onError: (message: string, error: unknown) => void }): FollowedWallets {
   const reads = newestOnly();
+  const interval = automaticInterval(net, refs);
+  let lastStart = -Infinity;
+  let automatic: ReturnType<typeof setTimeout> | undefined;
+  const cancelAutomatic = () => { clearTimeout(automatic); automatic = undefined; };
   let stopped = false;
   // Failures that led to a check since the last answer, for the wait before the next check.
   let failures = 0;
@@ -265,6 +284,7 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
     handlers.onData(data);
   };
   const failed = (error: unknown, fallback: string) => {
+    cancelAutomatic();
     handlers.onError(errorText(error, fallback), error);
     if (!retriesConnect(error)) {
       clearTimeout(next);
@@ -297,7 +317,16 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
   let queuedAfterWatch = true;
   const reload = (afterWatch = false): Promise<void> => {
     if (stopped) return Promise.resolve();
+    if (afterWatch && interval > 0) {
+      const remaining = Math.ceil(lastStart + interval - performance.now());
+      if (remaining > 0) {
+        automatic ??= setTimeout(() => { automatic = undefined; void reload(true); }, remaining);
+        return Promise.resolve();
+      }
+    }
+    cancelAutomatic();
     if (!running) {
+      lastStart = performance.now();
       running = reads.run(() => read(afterWatch), answered, () => {}).finally(() => { running = null; });
       return running;
     }
@@ -313,7 +342,13 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
       failed(event.error, "Could not read the network");
     }
   });
-  return { refresh: () => reload(), stop: () => { stopped = true; clearTimeout(next); reads.stop(); unwatch(); } };
+  return { refresh: () => reload(), stop: () => {
+    stopped = true;
+    cancelAutomatic();
+    clearTimeout(next);
+    reads.stop();
+    unwatch();
+  } };
 }
 
 export type LockReason = "idle" | "system" | "pagehide";
