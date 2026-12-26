@@ -1862,6 +1862,67 @@ test("a change saved while the identity pinned on first contact is still being s
   expect(later.filter(profile => profile.network.nethash !== net.chain.nethash)).toEqual([]);
 });
 
+test.each(["Test profile", "Other profile"])("a queued rename cannot follow a system lock into %s", async target => {
+  loadSettingsProfile();
+  const first = testVault.currentProfile("profile")!;
+  testVault.seed({ userProfiles: [first, { ...first, id: "other", name: "Other profile" }] });
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const wallets = await openSettings();
+  const save = testVault.mocks.save.getMockImplementation()!;
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  // The first save has committed, but its response keeps the rename in the queue.
+  testVault.mocks.save.mockImplementationOnce(async profile => {
+    const saved = await save(profile);
+    await waiting;
+    return saved;
+  });
+  fireEvent.click(wallets.getByRole("button", { name: "Use, Spare" }));
+  await vi.waitFor(() => expect(testVault.currentProfile("profile")?.selectedWalletId).toBe("spare"));
+  fireEvent.click(wallets.getByRole("button", { name: "Rename, Main" }));
+  fireEvent.change(await screen.findByLabelText(/^Wallet name/), { target: { value: "Earlier edit" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save name" }));
+  expect(await screen.findByRole("button", { name: "Saving…" })).toBeTruthy();
+  await act(async () => { system.configure.mock.calls.at(-1)![1](); });
+  fireEvent.click(await screen.findByRole("button", { name: "Switch profile" }));
+  await unlockFromChooser(target);
+  await screen.findByRole("navigation", { name: "Main navigation" });
+  await act(async () => { release(); });
+
+  expect(testVault.mocks.save).toHaveBeenCalledTimes(1);
+  for (const id of ["profile", "other"]) {
+    expect(testVault.currentProfile(id)?.wallets.find(wallet => wallet.id === "main")?.name).toBe("Main");
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  const current = within(await screen.findByRole("region", { name: "Wallets" }));
+  fireEvent.click(current.getByRole("button", { name: "Rename, Main" }));
+  await renameTo("Current edit");
+  expect(testVault.lastSavedProfile()?.id).toBe(target === "Test profile" ? "profile" : "other");
+});
+
+test("a late auto-save error belongs only to the session that started it", async () => {
+  loadSettingsProfile();
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const wallets = await openSettings();
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  testVault.mocks.save.mockImplementationOnce(async () => {
+    await waiting;
+    throw new Error("Previous session save failed");
+  });
+  fireEvent.click(wallets.getByRole("button", { name: "Use, Spare" }));
+  await vi.waitFor(() => expect(savedSelection("spare")).toBe(true));
+  fireEvent.click(wallets.getByRole("button", { name: "Track, Watched" }));
+  await act(async () => { system.configure.mock.calls.at(-1)![1](); });
+  fireEvent.change(await screen.findByLabelText(/^Profile password/), { target: { value: TEST_PASSWORD } });
+  fireEvent.click(screen.getByRole("button", { name: "Unlock profile" }));
+  await screen.findByRole("navigation", { name: "Main navigation" });
+  await act(async () => { release(); });
+  expect(screen.queryByText(/Previous session save failed/)).toBeNull();
+  expect(testVault.mocks.save).toHaveBeenCalledTimes(1);
+  expect(testVault.currentProfile("profile")?.selectedWalletId).toBe("main");
+});
+
 test("queued auto-saves write the most recent wallet selection when an earlier save is still pending", async () => {
   loadSettingsProfile();
   mocks.open.mockReturnValue(new Promise(() => {}));

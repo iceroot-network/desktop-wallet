@@ -306,6 +306,12 @@ export default function App() {
   // Counts the times the open profile session ended or began (lock, switch, reset, unlock, create): a save that
   // finishes after the count moved on belongs to a session that is gone and must not bring its profile back.
   const sessionEpoch = useRef(0);
+  // Bind callbacks to this opening of the profile, even if they reach the queue after a lock.
+  const profileEpoch = sessionEpoch.current;
+  const currentSession = useCallback(() => {
+    const current = latestUnlocked.current;
+    return sessionEpoch.current === profileEpoch && current?.profile.id === activeProfileId ? current : null;
+  }, [profileEpoch, activeProfileId]);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const lastPersistedProfile = useRef<UserProfile | null>(null);
   const persistingCount = useRef(0);
@@ -352,21 +358,20 @@ export default function App() {
   useEffect(() => {
     if (!ready || !loadSucceeded.current || loadFailed || !unlocked) return;
     if (unlocked.profile === lastPersistedProfile.current) return;
-    const targetId = unlocked.profile.id;
     saveQueue.current = saveQueue.current.catch(() => {}).then(async () => {
-      const current = latestUnlocked.current;
-      if (!current || current.profile.id !== targetId) return;
-      if (current.profile === lastPersistedProfile.current) return;
+      const current = currentSession();
+      if (!current || current.profile === lastPersistedProfile.current) return;
       const saved = await saveUnlockedProfile(current.profile);
+      if (!currentSession()) return;
       lastPersistedProfile.current = saved.profile;
       setProfileIndex(idx => ({
         ...idx,
         profiles: idx.profiles.map(entry => entry.id === saved.profile.id ? summaryFromProfile(saved.profile) : entry),
       }));
     }).catch(error => {
-      setStorageError(`Could not save local wallet data: ${pqErrorText(error, String(error))}`);
+      if (currentSession()) setStorageError(`Could not save local wallet data: ${pqErrorText(error, String(error))}`);
     });
-  }, [unlocked, ready, loadFailed]);
+  }, [unlocked, ready, loadFailed, currentSession]);
 
   useEffect(() => {
     if (!toast) return;
@@ -421,24 +426,27 @@ export default function App() {
   async function flushPendingSaves() {
     await saveQueue.current.catch(() => {});
   }
+  function requireProfileSession() {
+    const current = currentSession();
+    if (!current) throw new Error(latestUnlocked.current ? "The profile changed." : "This profile is locked.");
+    return current;
+  }
 
-  /**
-   * Saves a profile update through the encrypted vault after every queued save settles.
-   */
+  /** Apply to the latest version in this session only, after earlier saves settle. */
   async function persistProfile(updater: (latest: UserProfile) => UserProfile): Promise<boolean> {
+    requireProfileSession();
     persistingCount.current += 1;
     setPersisting(true);
     let applied = false;
     try {
       const saving = saveQueue.current.catch(() => {}).then(async () => {
-        const current = latestUnlocked.current;
-        if (!current) throw new Error("This profile is locked.");
-        const epoch = sessionEpoch.current;
+        const current = requireProfileSession();
         const nextProfile = updater(current.profile);
+        if (nextProfile.id !== current.profile.id) throw new Error("The profile changed.");
         const saved = await saveUnlockedProfile(nextProfile);
-        if (sessionEpoch.current !== epoch) {
-          // The profile locked (or another session began) while the save was under way. It was committed, so the
-          // list entry follows it; the session's view stays as the lock left it.
+        if (!currentSession()) {
+          // Keep a committed change in the locked chooser, never in a newer session.
+          if (latestUnlocked.current) return;
           setProfileIndex(idx => ({
             ...idx,
             profiles: idx.profiles.map(entry => entry.id === saved.profile.id ? summaryFromProfile(saved.profile) : entry),
@@ -471,7 +479,8 @@ export default function App() {
     if (!same || stalePin) {
       if (!activeProfileId || persisting || deletingNow.current || !loadSucceeded.current || loadFailed) throw new Error("The network was not switched. Try again in a moment.");
       try {
-        await persistProfile(latest => ({ ...latest, network: { ...picked } }));
+        const applied = await persistProfile(latest => ({ ...latest, network: { ...picked } }));
+        if (!applied) return;
       } catch (error) {
         throw new Error(isPinDeclined(error) ? `The network was not switched. This profile stays on ${networkLabel}.` : `The network was not switched: ${pqErrorText(error, String(error))}`);
       }
@@ -506,7 +515,7 @@ export default function App() {
       next.contacts !== before.contacts;
     if (profileChanged) {
       setUnlocked(current => {
-        if (!current || current.profile.id !== activeProfile.id) return current;
+        if (!current || sessionEpoch.current !== profileEpoch || current.profile.id !== activeProfile.id) return current;
         const updatedProfile: UserProfile = {
           ...current.profile,
           name: next.profileName,
@@ -799,9 +808,10 @@ export default function App() {
     if (!activeProfileId || deletingNow.current) { setRetry(value => value + 1); return; }
     setPinning(true); setPinNote("");
     try {
-      await persistProfile(latest => ({ ...latest, network: { ...latest.network, nethash: served } }));
-      setRetry(value => value + 1);
+      const applied = await persistProfile(latest => ({ ...latest, network: { ...latest.network, nethash: served } }));
+      if (applied) setRetry(value => value + 1);
     } catch (error) {
+      if (!currentSession()) return;
       if (isPinDeclined(error)) setPinNote("The new network identity was not pinned. This wallet stays on the old one.");
       else setStorageError(`Could not save local wallet data: ${pqErrorText(error, String(error))}`);
     } finally { setPinning(false); }
@@ -868,20 +878,26 @@ export default function App() {
   async function deleteWalletsNow(walletIds: readonly string[], all = false): Promise<DeletionOutcome> {
     if (!activeProfile || deletingNow.current || askedOnLock("close") || askedOnLock("keep") || askedOnLock("stay")) throw new Error(DELETION_REFUSED);
     const profileId = activeProfile.id;
-    const listing = () => ({ userProfiles: latestUnlocked.current ? [latestUnlocked.current.profile] : [] });
+    const listing = () => {
+      const current = currentSession();
+      return { userProfiles: current ? [current.profile] : [] };
+    };
     if (!stillListed(listing(), profileId, walletIds)) throw new Error("The wallet list changed since this screen opened. Nothing was deleted.");
     deletingNow.current = true; setDeleting(true);
     try {
       const outcome = await deleteWallets(walletIds, {
         releaseKeys: () => lockAll(),
-        removeKeystore: id => removeKeystore(profileId, id),
+        removeKeystore: id => {
+          requireProfileSession();
+          return removeKeystore(profileId, id);
+        },
         saveWithout: async id => { await persistProfile(latest => profileWithout(latest, id)); },
         removeLeftovers: all ? async () => {
           if (listsNoWallet(listing(), profileId)) await removeProfileKeystores(profileId);
         } : undefined,
       });
       const gone = new Set(outcome.deleted);
-      if (gone.size) {
+      if (gone.size && currentSession()) {
         setData(current => current && { ...current, wallets: current.wallets.filter(wallet => !gone.has(wallet.ref.id)), unreadable: current.unreadable.filter(item => !gone.has(item.ref.id)) });
       }
       return outcome;
@@ -890,7 +906,7 @@ export default function App() {
       setDeleting(false);
       if (lockAfterDeletion.current) {
         lockAfterDeletion.current = false;
-        if (latestUnlocked.current) await lockActiveProfile("Profile locked after inactivity.");
+        if (currentSession()) await lockActiveProfile("Profile locked after inactivity.");
       }
     }
   }
@@ -974,8 +990,7 @@ export default function App() {
    * keystore on disk so "Save wallet" retry succeeds without re-sealing (and Cancel cleans it up).
    */
   async function finishWalletSetup(wallet: WalletReference) {
-    const current = latestUnlocked.current?.profile;
-    if (!current) throw new Error("This profile is locked.");
+    const current = requireProfileSession().profile;
     const profileId = current.id;
     if (current.wallets.some(item => item.address === wallet.address)) {
       await removeKeystore(profileId, wallet.id).catch(() => undefined);
