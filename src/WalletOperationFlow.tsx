@@ -213,6 +213,13 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
     setMessage("");
     try {
       operations.requireIdentity();
+      if (form.kind === "vote") {
+        setCheckingVote(true);
+        await operations.identity();
+        if (signal.aborted) return;
+        operations.requireIdentity();
+        setCheckingVote(false);
+      }
       if (voteTable) {
         setCheckingVote(true);
         await voteTable.recheck(signal);
@@ -299,6 +306,12 @@ function OperationPane({ operations, walletName, title, form, ready, children, a
         setCheckingVote(true);
         const allowed = await voteTable.recheck(signal);
         if (signal.aborted || !allowed) return;
+        operations.requireIdentity();
+      }
+      if (!view.kept && form.kind === "vote") {
+        setCheckingVote(true);
+        await operations.identity();
+        if (signal.aborted) return;
         operations.requireIdentity();
       }
       if (view.review?.kind === "permission") {

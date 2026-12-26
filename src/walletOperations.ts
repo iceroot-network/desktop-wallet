@@ -11,11 +11,18 @@ import { trustedChain } from "./shared/wallet-ops/pqSend";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { TransferSession } from "./shared/wallet-ops/transferSession";
 import type { WalletReference } from "./storage";
-import { readVotingIdentity, readVotingValidators } from "./validatorReads";
+import { readVotingAccount, readVotingIdentity, readVotingValidators } from "./validatorReads";
 import { ValidatorSession } from "./validatorSession";
 import { votePlatform, type VoteRefusal } from "./voteAttestation";
 import { addressProblem } from "./walletData";
 import { walletPlatform } from "./walletPlatform";
+
+// Keep direct identity reads and payout warnings on the same allocation checks as Vote.
+class WalletReader extends HeartwoodReader {
+  override async accountIdentity(address: string) {
+    return (await readVotingAccount(this, address)).identity;
+  }
+}
 
 /**
  * The operations of one wallet on the connected network. `peers` names the wallets of the same profile and network
@@ -24,7 +31,7 @@ import { walletPlatform } from "./walletPlatform";
 export function walletOperations(net: Network, setting: NetworkSetting, profileId: string, wallet: WalletReference, peers: () => readonly WalletReference[] = () => [wallet]) {
   const connected = heartwoodOf(net);
   const pin = trustedChain(setting);
-  const reader = connected ? new HeartwoodReader(connected.reader.target, connected.reader.post) : null;
+  const reader = connected ? new WalletReader(connected.reader.target, connected.reader.post) : null;
   let verified: Promise<void> | undefined;
 
   function requireIdentity() {

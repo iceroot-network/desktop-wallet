@@ -311,10 +311,22 @@ test.each([
   expect(!!screen.queryByRole("button", { name: "Go to voting" })).toBe(offered);
 });
 
-test("an omitted vote has no validator count or allocation", async () => {
+test("an omitted vote on a matching account shows no votes", async () => {
   const { wallet } = await trackedWallet();
   const data = await loadWalletData(net, [wallet]);
   render(<WalletGovernance net={net} data={data} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
+  expect(screen.getByText("This wallet does not vote.")).toBeTruthy();
+  expect(screen.getByText("0 validators")).toBeTruthy();
+  expect(screen.queryByText("Vote status unavailable")).toBeNull();
+});
+
+test("an invalid vote has no validator count or allocation", async () => {
+  const { wallet } = await trackedWallet();
+  const { net: invalid } = await recordedNetwork({ overrides: {
+    "/account/details": { ...RECORDED.details, address: wallet.address, vote: null },
+  } });
+  const data = await loadWalletData(invalid, [wallet]);
+  render(<WalletGovernance net={invalid} data={data} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
   expect(screen.getByText("Vote status unavailable")).toBeTruthy();
   expect(screen.queryByText("0 validators")).toBeNull();
   expect(screen.queryByRole("list", { name: "Vote allocation" })).toBeNull();

@@ -125,11 +125,27 @@ test("a complete allocation or explicit empty vote needs no extra account read",
   }
 });
 
-test("unavailable votes leave readable entries and the balance intact", async () => {
+test("only a matching account can omit its empty vote", async () => {
+  for (const [details, unavailable] of [
+    [{ address: FUNDED_ADDRESS }, false],
+    [{ address: "another" }, true],
+    [{}, true],
+    [{ address: FUNDED_ADDRESS, vote: null }, true],
+  ] as const) {
+    const { post, calls } = replay({ "/account/details": details });
+    const { net } = await openHeartwood(setting, post);
+    const info = await net.accounts.get(FUNDED_ADDRESS);
+    expect(accountDetails(info)?.voteUnavailable).toBe(unavailable);
+    expect(info.vote).toEqual([]);
+    expect(calls.filter(call => call.route === "/account/details")).toHaveLength(1);
+  }
+});
+
+test("an unavailable vote leaves the balance intact without exposing partial rows", async () => {
   const entry = { validator: "maple", basis_points: 10_000 };
   const half = { validator: "elm", basis_points: 5_000 };
   for (const fields of [
-    {}, { vote: null }, { vote: "invalid" }, { vote: [], address: "different" },
+    { vote: null }, { vote: "invalid" }, { vote: [], address: "different" },
     { vote: [null] }, { vote: [entry, {}] }, { vote: [entry, { ...half, basis_points: 0 }] },
     { vote: [{ ...entry, validator: "invalid name" }] }, { vote: [half, half] },
     { vote: [half] }, { vote: [entry, half] },
@@ -141,9 +157,7 @@ test("unavailable votes leave readable entries and the balance intact", async ()
     const info = await net.accounts.get(FUNDED_ADDRESS);
     expect(accountDetails(info)?.voteUnavailable).toBe(true);
     expect(info.balances[0].amount).toBe(BigInt(RECORDED.balance.balances[0].value));
-    if (Array.isArray(fields.vote) && fields.vote[0] === entry) {
-      expect(info.vote[0]).toEqual({ validator: "maple", basisPoints: 10_000 });
-    }
+    expect(info.vote).toEqual([]);
   }
 });
 

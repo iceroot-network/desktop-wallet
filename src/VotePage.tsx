@@ -26,7 +26,8 @@ export function VotePage(props: VotePageProps) {
 
 function VotePageRead({ onClose, ...props }: VotePageProps & { onClose: () => void }) {
   const [action, setAction] = useState<Action>(null);
-  const { value, error, retry } = useOperationRead(props.operations.votingOptions, copy.voteError, action === null ? props.height : undefined);
+  const { value, error, retry } = useOperationRead(props.operations.votingOptions, copy.voteError,
+    action === null ? props.height : undefined, { discardOnError: action === null });
   const readError = error && <div className="error-banner" role="alert">{error}<button type="button" onClick={retry}>Try again</button></div>;
   if (!value || (error && action === null)) return <section className="panel"><div className="panel-body operation-panel">
     {readError || <p role="status">{copy.reading}</p>}

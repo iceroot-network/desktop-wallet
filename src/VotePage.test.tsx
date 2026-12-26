@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, test } from "vitest";
 import { VotePage, voteGuidance, voteMinimum } from "./VotePage";
 import { toPqError } from "./pqKeys";
+import { ChainError } from "./shared/wallet-ops/heartwood";
 import { forgetUnresolved } from "./shared/wallet-ops/transferSession";
 import { addressFor } from "./test/addresses";
 import { RECORDED } from "./test/heartwoodReplay";
@@ -18,6 +19,49 @@ const options = {
   validators: entries.map(({ validator }) => ({ name: validator, address: `address of ${validator}` })),
   identity: { vote: entries, canVote: true },
 };
+
+test("a bad allocation blocks voting and retry waits for a verified answer", async () => {
+  const { props, command } = testOperationScreen({});
+  let finish!: (value: typeof options) => void;
+  const pending = new Promise<typeof options>(resolve => { finish = resolve; });
+  props.operations.votingOptions.mockResolvedValueOnce(options)
+    .mockRejectedValueOnce(new ChainError("bad-answer", "Vote status unavailable", { what: "vote[]" }))
+    .mockReturnValueOnce(pending);
+  const { rerender } = render(<VotePage {...props} canSign height={1n} />);
+  expect(await screen.findByRole("button", { name: "Withdraw vote" })).toBeTruthy();
+  rerender(<VotePage {...props} canSign height={2n} />);
+  expect((await screen.findByRole("alert")).textContent).toContain("Vote status unavailable");
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(screen.queryByRole("button", { name: "Withdraw vote" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Vote for validators" })).toBeNull();
+  await act(async () => finish({ ...options, identity: { vote: [], canVote: true } }));
+  expect(await screen.findByRole("button", { name: "Vote for validators" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Withdraw vote" })).toBeNull();
+  expect(command).not.toHaveBeenCalled();
+});
+
+test.each(["vote", "withdraw"])("a new %s stops on a broken current allocation before review or signing", async action => {
+  const { props, command } = testOperationScreen({ kind: "vote", operation: { entries: action === "vote" ? entries : [] } });
+  const current = { name: null, validator: false, nonce: 0n, vote: action === "vote" ? [] : entries };
+  props.operations.votingOptions.mockResolvedValue({ ...options, identity: { canVote: true, vote: current.vote } });
+  props.operations.votingValidators.mockResolvedValue(options.validators);
+  const invalid = new ChainError("bad-answer", "Vote status unavailable", { what: "vote[]" });
+  props.operations.identity.mockRejectedValueOnce(invalid).mockResolvedValueOnce(current).mockRejectedValueOnce(invalid);
+  render(<VotePage {...props} canSign />);
+  fireEvent.click(await screen.findByRole("button", { name: action === "vote" ? "Vote for validators" : "Withdraw vote" }));
+  if (action === "vote") fireEvent.click(screen.getByRole("checkbox", { name: "Select validators on this page" }));
+  const review = screen.getByRole("button", { name: "Review transaction" });
+  fireEvent.click(review);
+  expect(await screen.findByText("Vote status unavailable")).toBeTruthy();
+  expect(command.mock.calls.map(([name]) => name)).not.toContain("id_draft_vote");
+  fireEvent.click(review);
+  const sign = await screen.findByRole("button", { name: "Sign and send" });
+  expect(screen.queryByText("Vote status unavailable")).toBeNull();
+  fireEvent.click(sign);
+  expect(await screen.findByText("Vote status unavailable")).toBeTruthy();
+  expect(command.mock.calls.map(([name]) => name)).not.toContain("id_draft_sign");
+  expect(props.operations.identity).toHaveBeenCalledTimes(3);
+});
 
 test("removing flagged picks across a filter keeps the others and respects the network minimum", async () => {
   const { props, command } = testOperationScreen({});

@@ -9,7 +9,7 @@
 
 import { readUnits } from "./amount";
 import { ask } from "./chainReads";
-import { accountAllowsVoting } from "./heartwood";
+import { accountAllowsVoting, accountVote } from "./heartwood";
 import { ChainError } from "./shared/wallet-ops/heartwood";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 
@@ -163,20 +163,22 @@ export function readSeat(answer: Json): SeatState | null {
   };
 }
 
-/** Read voting eligibility and the current vote from the same account snapshot. */
-export async function readVotingIdentity(reader: HeartwoodReader, address: string) {
+/** Use one account snapshot for the current allocation, name and voting eligibility. */
+export async function readVotingAccount(reader: HeartwoodReader, address: string) {
   const details = await ask(reader, "relay", "/account/details", { account_identifier: { address } });
   if (details["address"] !== address) bad("address");
-  if (details["name"] != null && !/^[a-z]{1,20}$/.test(text(details["name"], "name"))) bad("name");
-  units(details["mempool_nonce"], "mempool_nonce");
-  const vote = list(details["vote"] ?? [], "vote").map(entry => {
-    const item = rec(entry, "vote[]");
-    const validator = text(item["validator"], "validator");
-    const basisPoints = count(item["basis_points"], "basis_points");
-    if (!/^[a-z]{1,20}$/.test(validator) || basisPoints > 10_000) bad("vote[]");
-    return { validator, basisPoints };
-  });
-  return { vote, canVote: accountAllowsVoting(details, address) };
+  const name = details["name"] == null ? null : text(details["name"], "name");
+  if (name !== null && !/^[a-z]{1,20}$/.test(name)) bad("name");
+  const nonce = units(details["mempool_nonce"], "mempool_nonce");
+  const vote = accountVote(details, address);
+  if (!vote) throw new ChainError("bad-answer", "Vote status unavailable", { what: "vote[]" });
+  const identity = { name, nonce, vote, validator: details["ever_validator"] === true };
+  return { identity, canVote: accountAllowsVoting(details, address) };
+}
+
+export async function readVotingIdentity(reader: HeartwoodReader, address: string) {
+  const { identity, canVote } = await readVotingAccount(reader, address);
+  return { vote: identity.vote, canVote };
 }
 
 export type VoteCandidate = { name: string; address: string; voteOffline?: boolean; noAttestation?: boolean };

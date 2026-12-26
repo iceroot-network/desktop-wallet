@@ -194,8 +194,8 @@ test("Activity combines direction, memo, address and status filters and pages th
   click("Newer");
   expect(await screen.findByText("Invoice paid")).toBeTruthy();
   click("Current vote");
-  expect(screen.getByText("Vote status unavailable")).toBeTruthy();
-  expect(screen.queryByText("This wallet does not vote.")).toBeNull();
+  expect(screen.getByText("This wallet does not vote.")).toBeTruthy();
+  expect(screen.queryByText("Vote status unavailable")).toBeNull();
   expect(screen.getByRole("button", { name: "Current vote" }).getAttribute("aria-expanded")).toBe("true");
 });
 

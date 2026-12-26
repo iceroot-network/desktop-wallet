@@ -107,7 +107,9 @@ export function errorText(error: unknown, fallback: string): string {
   if (error instanceof ChainError) {
     switch (error.code) {
       case "unavailable": return error.message;
-      case "bad-answer": return `${fallback}: the node's answer was not in the form this wallet reads.`;
+      case "bad-answer":
+        if (error.details["what"] === "vote[]") return "Vote status unavailable";
+        return `${fallback}: the node's answer was not in the form this wallet reads.`;
       case "refused": return `${fallback}: the node refused the request.`;
       case "rate-limited": return rateLimitText(error);
       case "wrong-chain": return "The node answered for two different chains. It was not used.";

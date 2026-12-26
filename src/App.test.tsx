@@ -2795,10 +2795,26 @@ test("the wallet index remembers its layout separately and opens the selected vo
   }
 });
 
-test("the wallet index never calls missing vote data an empty vote", async () => {
+test("an omitted vote on a matching wallet shows the empty state and allows a first vote", async () => {
+  loadHeldProfile();
+  const { net } = await recordedNetwork();
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  await screen.findByText(/^Read at block/, { selector: ".connection-note" });
+  fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+  expect(screen.getAllByText("Not voting")).toHaveLength(2);
+  expect(screen.queryByText("Vote status unavailable")).toBeNull();
+  fireEvent.click(screen.getByText("Main", { selector: ".wallet-card strong" }));
+  expect(within(screen.getByRole("main")).getByRole("button", { name: "Start voting" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Voting" }));
+  expect(screen.getByText("This wallet does not vote.")).toBeTruthy();
+});
+
+test("the wallet index never calls invalid vote data an empty vote", async () => {
   loadHeldProfile();
   const [held] = recordedAddresses();
-  const { net: unknown } = await recordedNetwork({ overrides: { "/account/details": { address: held, ever_validator: false } } });
+  const { net: unknown } = await recordedNetwork({ overrides: { "/account/details": { address: held, ever_validator: false, vote: null } } });
   mocks.open.mockResolvedValue({ net: unknown, nethash: unknown.chain.nethash });
   render(<App />);
   await unlockFromChooser("Test profile");

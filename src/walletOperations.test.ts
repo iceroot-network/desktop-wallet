@@ -15,13 +15,13 @@ const wallet = { id: "wallet", name: "Wallet", kind: "watch" as const, address: 
 test("the adapter loads asset balances and identity on the saved connection", async () => {
   const { post, calls } = replay({
     "/account/balance": { balances: [...RECORDED.balance.balances, { value: "123", currency: { symbol: "GOLD", decimals: 2, metadata: { asset_id: "a".repeat(64) } } }] },
-    "/account/details": { address: wallet.address, name: "frost", mempool_nonce: "3", vote: [{ validator: "frost", basis_points: 500 }] },
+    "/account/details": { address: wallet.address, name: "frost", mempool_nonce: "3", vote: [{ validator: "frost", basis_points: 10_000 }] },
   });
   const { net } = await openHeartwood(setting, post);
   const operations = walletOperations(net, setting, "profile", wallet);
   const [assets, identity] = await Promise.all([operations.assetBalances(), operations.identity()]);
   expect(assets).toEqual([{ id: "a".repeat(64), symbol: "GOLD", decimals: 2, balance: 123n }]);
-  expect(identity).toEqual({ name: "frost", validator: false, nonce: 3n, vote: [{ validator: "frost", basisPoints: 500 }] });
+  expect(identity).toEqual({ name: "frost", validator: false, nonce: 3n, vote: [{ validator: "frost", basisPoints: 10_000 }] });
   expect(calls.filter(call => call.route === "/network/configuration")).toHaveLength(2);
   for (const call of calls.filter(call => call.route.startsWith("/account/"))) {
     expect(call).toMatchObject({ base: RELAY_BASE, body: { network_identifier: { network: "devnet" }, account_identifier: { address: wallet.address } } });
@@ -66,6 +66,38 @@ test.each([
   expect(options.identity.canVote).toBe(allowed);
   expect(options.identity.vote).toEqual(info.vote);
   expect(calls.slice(before).filter(call => call.route === "/account/details")).toHaveLength(1);
+});
+
+test("all wallet reads reject a broken vote and recover when a matching account omits the field", async () => {
+  const details = { address: wallet.address, mempool_nonce: "2", ever_validator: false };
+  let response: unknown = details;
+  const { post, calls } = votingRelay(() => response);
+  const { net } = await openHeartwood(setting, post);
+  const ops = walletOperations(net, setting, "profile", wallet);
+  const left = { validator: "birch", basis_points: 5000 };
+  const right = { validator: "cedar", basis_points: 5000 };
+  for (const vote of [
+    null, "broken", [left, null], [left], [left, left], [left, right, { validator: "fir", basis_points: 0 }],
+    [left, { ...right, basis_points: 5001 }], [left, { ...right, basis_points: 4999.5 }],
+    [left, { ...right, validator: "invalid name" }], [left, { ...right, name: "fir" }],
+    [left, { ...right, basisPoints: 1 }], [left, { ...right, validator: null, name: "cedar" }],
+  ]) {
+    response = { ...details, vote };
+    expect((await net.accounts.get(wallet.address)).vote).toEqual([]);
+    await expect(ops.votingOptions()).rejects.toMatchObject({ code: "bad-answer" });
+    await expect(ops.identity()).rejects.toMatchObject({ code: "bad-answer" });
+    await expect(ops.read(reader => reader.accountIdentity(wallet.address))).rejects.toMatchObject({ code: "bad-answer" });
+  }
+  for (const fields of [{}, { vote: [] }, { vote: [left, { name: "cedar", basisPoints: 5000 }] },
+    { vote: [left, { ...right, name: right.validator, basisPoints: right.basis_points }] }]) {
+    response = { ...details, ...fields };
+    const expected = fields.vote?.length ? [{ validator: "birch", basisPoints: 5000 }, { validator: "cedar", basisPoints: 5000 }] : [];
+    const before = calls.length;
+    expect((await net.accounts.get(wallet.address)).vote).toEqual(expected);
+    expect((await ops.identity()).vote).toEqual(expected);
+    expect((await ops.votingOptions()).identity).toEqual({ vote: expected, canVote: true });
+    expect(calls.slice(before).filter(call => call.route === "/account/details")).toHaveLength(3);
+  }
 });
 
 test("voting rejects a mismatched account or malformed vote and reads fresh data on retry", async () => {
