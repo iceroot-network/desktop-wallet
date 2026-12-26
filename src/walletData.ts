@@ -54,6 +54,38 @@ export type WalletData = {
   readonly height: bigint;
 };
 
+const ACCOUNT_READERS = 4;
+
+/** A closed profile no longer needs queued reads. The network has not failed. */
+export class WalletReadStopped extends Error {}
+
+/** Keep at most four distinct account reads active. Never carry an answer into the next refresh. */
+async function readAccounts(net: Network, refs: readonly WalletRef[], stopped?: () => boolean): Promise<WalletView[]> {
+  const addresses = [...new Set(refs.map(ref => ref.address))];
+  const accounts = new Map<string, AccountInfo>();
+  let next = 0;
+  const worker = async () => {
+    while (!stopped?.() && next < addresses.length) {
+      const address = addresses[next++]!;
+      try {
+        accounts.set(address, await net.accounts.get(address));
+      } catch (error) {
+        // Do not start another lookup after a failure. Let the other in-flight reads settle.
+        next = addresses.length;
+        throw error;
+      }
+    }
+  };
+  const results = await Promise.allSettled(Array.from({ length: Math.min(addresses.length, ACCOUNT_READERS) }, worker));
+  const failed = results.find(result => result.status === "rejected");
+  if (failed) throw failed.reason;
+  if (stopped?.()) throw new WalletReadStopped();
+  return refs.map(ref => {
+    const info = accounts.get(ref.address)!;
+    return { ref, info, balance: info.balances.find(balance => balance.asset === net.token.assetId)?.amount ?? 0n };
+  });
+}
+
 /**
  * Reads every wallet and the validator directory. A wallet whose address belongs to another
  * network (a devnet that was reset with another address format) is listed in `unreadable`
@@ -61,6 +93,7 @@ export type WalletData = {
  */
 export async function loadWalletData(net: Network, refs: readonly WalletRef[], options: {
   readonly afterWatch?: boolean;
+  readonly stopped?: () => boolean;
   /** The lifecycle can retain accounts after a directory refusal by rechecking the chain identity. */
   readonly onDirectoryError?: (error: BadResponse | ChainError) => void;
 } = {}): Promise<WalletData> {
@@ -68,6 +101,7 @@ export async function loadWalletData(net: Network, refs: readonly WalletRef[], o
   // the fees of the next draft follow. After a `net.watch` block event the watch's poll has just
   // refreshed the network, so its height stands; every other read asks the node.
   const height = options.afterWatch ? net.height : (await net.refresh()).height;
+  if (options.stopped?.()) throw new WalletReadStopped();
   const readable: WalletRef[] = [];
   const unreadable: { ref: WalletRef; problem: string }[] = [];
   for (const ref of refs) {
@@ -75,28 +109,16 @@ export async function loadWalletData(net: Network, refs: readonly WalletRef[], o
     if (problem) unreadable.push({ ref, problem });
     else readable.push(ref);
   }
-  // Share an address lookup only within this read. Each block, profile or manual refresh starts fresh.
-  const accounts = new Map<string, Promise<AccountInfo>>();
-  const readingWallets = Promise.all(
-    readable.map(async (ref) => {
-      // An address the chain has never seen reads as an empty account, not as an error.
-      let lookup = accounts.get(ref.address);
-      if (!lookup) {
-        lookup = net.accounts.get(ref.address);
-        accounts.set(ref.address, lookup);
-      }
-      const info = await lookup;
-      return { ref, info, balance: info.balances.find(balance => balance.asset === net.token.assetId)?.amount ?? 0n };
-    }),
-  );
+  const readingWallets = readAccounts(net, readable, options.stopped);
   // Overlap the first directory page with the accounts. Observe an early page failure immediately,
   // but keep account errors first and never request further pages if an account failed.
   const firstPage = Promise.allSettled([net.validators.list({ page: 1, limit: DIRECTORY_PAGE, offset: 0 })]);
   const wallets = await readingWallets;
   const [first] = await firstPage;
+  if (options.stopped?.()) throw new WalletReadStopped();
   try {
     if (first.status === "rejected") throw first.reason;
-    const directory = await readDirectory(net, first.value);
+    const directory = await readDirectory(net, first.value, options.stopped);
     return { wallets, unreadable, ...directory, height };
   } catch (error) {
     // Connection, identity and account failures must still go through the normal failure path.
@@ -112,7 +134,7 @@ const DIRECTORY_PAGE = 100;
 const MAX_DIRECTORY = 2_000;
 
 /** Accept a contiguous list of distinct validators. Only a single block can also verify seats. */
-async function readDirectory(net: Network, first: ValidatorDirectoryPage) {
+async function readDirectory(net: Network, first: ValidatorDirectoryPage, stopped?: () => boolean) {
   let directoryBlock = first.block;
   const names = new Set<string>();
   const validators: ValidatorInfo[] = [];
@@ -138,6 +160,7 @@ async function readDirectory(net: Network, first: ValidatorDirectoryPage) {
       throw new BadResponse("incomplete validator directory", { reason: "continuation", page });
     }
     if (next === null) return { validators, directoryBlock };
+    if (stopped?.()) throw new WalletReadStopped();
     listing = await net.validators.list({ page: page + 1, limit: DIRECTORY_PAGE, offset: next });
   }
 }

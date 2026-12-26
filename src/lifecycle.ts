@@ -25,7 +25,7 @@ import type { Network } from "./chainTypes";
 import { isIceRootError } from "./iceRootErrors";
 import { anyOpen, lockAll } from "./keys";
 import { errorText, isNetworkChanged, openNetwork, retryAfterOf, type NetworkSetting } from "./network";
-import { loadWalletData, type WalletData, type WalletRef } from "./walletData";
+import { loadWalletData, WalletReadStopped, type WalletData, type WalletRef } from "./walletData";
 
 /**
  * Step 1. Connects to the profile's network. Without a pinned identity, `pin` stores the one the
@@ -183,7 +183,7 @@ export function identitySettled(net: Network): Promise<void> {
  * configuration again, which refuses a node that now serves another chain with `NetworkMismatch`
  * (network.ts, `changedIdentity`). Reads with no failure before them ask nothing more.
  */
-export async function readWallets(net: Network, refs: readonly WalletRef[], options: { readonly afterWatch?: boolean } = {}): Promise<WalletData> {
+export async function readWallets(net: Network, refs: readonly WalletRef[], options: { readonly afterWatch?: boolean; readonly stopped?: () => boolean } = {}): Promise<WalletData> {
   let data: WalletData;
   try {
     data = await loadWalletData(net, refs, {
@@ -191,9 +191,10 @@ export async function readWallets(net: Network, refs: readonly WalletRef[], opti
       onDirectoryError: error => countFailure(net, error),
     });
   } catch (error) {
-    countFailure(net, error);
+    if (!(error instanceof WalletReadStopped)) countFailure(net, error);
     throw error;
   }
+  if (options.stopped?.()) throw new WalletReadStopped();
   await checkIdentity(net);
   return data;
 }
@@ -283,7 +284,7 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
     );
   };
   // A failure is reported as the read fails. No read starts while one runs, so none is superseded.
-  const read = (afterWatch: boolean) => readWallets(net, refs, { afterWatch }).catch((error: unknown) => {
+  const read = (afterWatch: boolean) => readWallets(net, refs, { afterWatch, stopped: () => stopped }).catch((error: unknown) => {
     if (!stopped) failed(error, "Could not read the wallets");
     throw error;
   });

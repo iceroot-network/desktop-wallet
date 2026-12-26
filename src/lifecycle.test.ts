@@ -250,6 +250,28 @@ async function holdingNetwork() {
   };
 }
 
+test("stopping a large profile cancels account reads still waiting for a slot", async () => {
+  const { net: followed, hold, release, heldAnswers } = await holdingNetwork();
+  const refs = [...recordedAddresses(), ...MORE_ADDRESSES].slice(0, 12).map((address, index) =>
+    ({ id: String(index), name: "Sample", address }));
+  const get = vi.spyOn(followed.accounts, "get");
+  const onData = vi.fn();
+  const onError = vi.fn();
+  hold();
+  const { stop, refresh } = followWallets(followed, refs, { onData, onError });
+  try {
+    await vi.waitFor(() => expect(heldAnswers()).toBeGreaterThan(0));
+    const queued = refresh();
+    stop();
+    release();
+    await queued;
+    expect(get).toHaveBeenCalledTimes(4);
+    expect(identityChecked(followed)).toBe(true);
+    expect(onData).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  } finally { stop(); release(); }
+});
+
 test("keeps at most one wallet read in flight and one waiting, however many blocks arrive during a read", async () => {
   const { net: followed, requests, hold, release, heldAnswers } = await holdingNetwork();
   let report: ((event: WatchEvent) => void) | undefined;
@@ -271,7 +293,7 @@ test("keeps at most one wallet read in flight and one waiting, however many bloc
   for (let block = 0; block < 20; block += 1) report!(blockEvent());
   await vi.waitFor(() => {
     expect(readsStarted()).toBeGreaterThan(0);
-    expect(heldAnswers()).toBe(12 * readsStarted());
+    expect(heldAnswers()).toBe(4 * readsStarted());
   });
   expect(readsStarted()).toBe(1);
   // A refresh meanwhile starts no read either: it settles with the read after the held one.

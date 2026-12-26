@@ -2,6 +2,7 @@ import { beforeAll, expect, test, vi } from "vitest";
 import type { AssetId, Network, ValidatorInfo } from "./chainTypes";
 import { BadResponse } from "./iceRootErrors";
 import { STATUS_WORDS, addressProblem, formatAmount, historyOf, loadWalletData, productionText, safeText, uptime } from "./walletData";
+import { addressFor } from "./test/addresses";
 import { RECORDED } from "./test/heartwoodReplay";
 import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
 
@@ -62,6 +63,54 @@ test("deduplicates identical addresses within one read, preserving references an
   const next = await loadWalletData(local, refs, { afterWatch: true });
   expect(next.wallets.map(view => view.balance)).toEqual([7n, 7n]);
   expect(get).toHaveBeenCalledTimes(2);
+});
+
+test("a large wallet read shares four slots, fills a free slot and preserves the original order", async () => {
+  const { net: local } = await recordedNetwork();
+  const unique = Array.from({ length: 17 }, (_, i) => addressFor("sample-" + i));
+  const refs = [unique[0], ...unique, unique[6]].map((address, index) => ({ id: String(index), name: "Sample", address }));
+  const info = await local.accounts.get(recordedAddresses()[0]);
+  const release: Array<() => void> = [];
+  let peak = 0;
+  let active = 0;
+  const get = vi.spyOn(local.accounts, "get").mockImplementation(async address => {
+    peak = Math.max(peak, ++active);
+    await new Promise<void>(resolve => release.push(resolve));
+    active--;
+    return { ...info, balances: [{ asset: local.token.assetId, amount: BigInt(unique.indexOf(address) + 1) }] };
+  });
+  const read = loadWalletData(local, refs, { afterWatch: true });
+  expect(get).toHaveBeenCalledTimes(4);
+  for (let i = 4; i < unique.length; i++) {
+    release[i - 1]();
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(i + 1), { interval: 1 });
+  }
+  for (const resume of release) resume();
+  const data = await read;
+  expect(peak).toBe(4);
+  expect(active).toBe(0);
+  expect(get).toHaveBeenCalledTimes(unique.length);
+  expect(data.wallets.map(wallet => wallet.ref)).toEqual(refs);
+  expect(data.wallets.map(wallet => wallet.balance)).toEqual(refs.map(ref => BigInt(unique.indexOf(ref.address) + 1)));
+});
+
+test("a rejected account stops the queue and the next read starts fresh", async () => {
+  const { net: local } = await recordedNetwork();
+  const refs = Array.from({ length: 10 }, (_, i) => ({ id: String(i), name: "Sample", address: addressFor("queue-" + i) }));
+  const info = await local.accounts.get(recordedAddresses()[0]);
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  const failure = new Error("read refused");
+  const get = vi.spyOn(local.accounts, "get").mockImplementation(async () => { await gate; return info; })
+    .mockRejectedValueOnce(failure);
+  const read = loadWalletData(local, refs, { afterWatch: true });
+  const check = expect(read).rejects.toBe(failure);
+  await vi.waitFor(() => expect(get).toHaveBeenCalled());
+  resume();
+  await check;
+  expect(get).toHaveBeenCalledTimes(4);
+  expect((await loadWalletData(local, refs)).wallets).toHaveLength(refs.length);
+  expect(get).toHaveBeenCalledTimes(4 + refs.length);
 });
 
 test("a failed status check prevents both reads and a failed first page cannot reuse previous data", async () => {
