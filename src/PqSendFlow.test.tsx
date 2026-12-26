@@ -1083,6 +1083,60 @@ async function timeoutThenDoNotSend() {
   return { view, id };
 }
 
+test.each(["accepted", "refused", "timeout", "prior", "newer"] as const)("a pending payment blocks a second send on the same account until %s", async outcome => {
+  if (outcome === "prior") holdUnresolved(OWN, EARLIER, CHAIN);
+  let finish!: () => void;
+  const reply = new Promise<void>(resolve => { finish = resolve; });
+  behavior.submit = [async () => {
+    await reply;
+    if (outcome === "timeout") return refuse("Timeout");
+    if (outcome === "refused" || outcome === "prior") return refuse("NotSent", { refusal: "pool_full" });
+    return { id, broadcast: true };
+  }];
+  const view = mount();
+  fill(FIRST, "1");
+  fireEvent.click(button("Review transaction"));
+  await findReview();
+  const id = [...drafts.values()][0]!.id;
+  fireEvent.click(button("Sign and send"));
+  await waitFor(() => expect(named("id_signed_submit")).toHaveLength(1));
+  view.unmount();
+  const tracked = unresolvedSend(OWN, CHAIN);
+  const another = mount(SECOND_WALLET);
+  expect(screen.queryByRole("alert")).toBeNull();
+  another.unmount();
+  const elsewhere = render(<PqSendFlow {...sendProps()} setting={{ ...SETTING, nethash: "cd".repeat(32) }} />);
+  expect(screen.queryByRole("alert")).toBeNull();
+  elsewhere.unmount();
+  mount();
+  fill(FIRST, "1");
+  const note = screen.queryByRole("alert")?.textContent;
+  const blocked = button("Review transaction").disabled;
+  fireEvent.click(button("Review transaction"));
+  if (outcome === "newer") holdUnresolved(OWN, EARLIER, CHAIN);
+  await act(async () => { finish(); await reply; });
+  expect(tracked).toBe(id);
+  expect(note).toBe("A payment is still being submitted. Wait for the result before sending again.");
+  expect(blocked).toBe(true);
+  expect(named("id_draft_transfer")).toHaveLength(1);
+  expect(named("id_draft_sign")).toHaveLength(1);
+  expect(named("id_signed_submit")).toHaveLength(1);
+  const pending = outcome === "prior" || outcome === "newer" ? EARLIER : outcome === "timeout" ? id : undefined;
+  expect(unresolvedSend(OWN, CHAIN)).toBe(pending);
+  expect(screen.queryByRole("alert")?.textContent).toBe(pending ? MAY_HAVE_BEEN_RECEIVED : undefined);
+  expect(button("Review transaction").disabled).toBe(false);
+});
+
+test("a pending payment guard ends when signing fails before submission", async () => {
+  await reachReview();
+  behavior.sign = () => refuse("KeyReleased");
+  fireEvent.click(button("Sign and send"));
+  await screen.findByRole("alert");
+  expect(named("id_signed_submit")).toHaveLength(0);
+  expect(unresolvedSend(OWN, CHAIN)).toBeUndefined();
+  expect(button("Review transaction").disabled).toBe(false);
+});
+
 test("an answer that never came outlives the page: a new Send says so and looks the transaction up before anything new is drafted", async () => {
   const { view, id } = await timeoutThenDoNotSend();
   expect(unresolvedSend(OWN, CHAIN)).toBe(id);

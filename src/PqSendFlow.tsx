@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowRight, ArrowUpRight, BookOpen, Copy, Plus, Wallet2, X } from "lucide-react";
 import type { Network } from "./chainTypes";
 import { Flow } from "./Flow";
@@ -33,6 +33,27 @@ import type { AccountOperations } from "./walletOperations";
 import { shortAddress } from "./WalletPages";
 import { addressProblem, formatAmount, safeText } from "./walletData";
 import "./wallet-flows.css";
+
+// Navigation can replace the form while the first call is still waiting on the bridge.
+const SUBMITTING = "A payment is still being submitted. Wait for the result before sending again.";
+const sending = new Set<string>();
+const listeners = new Set<() => void>();
+function subscribePayments(notify: () => void) {
+  listeners.add(notify);
+  return () => { listeners.delete(notify); };
+}
+
+async function submitOnce(account: string, submit: () => Promise<void>) {
+  if (sending.has(account)) return;
+  sending.add(account);
+  try {
+    listeners.forEach(notify => notify());
+    await submit();
+  } finally {
+    sending.delete(account);
+    listeners.forEach(notify => notify());
+  }
+}
 
 type Entry = TransferEntry & { id: string };
 const entry = (): Entry => ({ id: crypto.randomUUID(), recipient: "", amount: "" });
@@ -135,6 +156,8 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
 }) {
   // The chain this screen sends on: an unanswered send is kept for it, so that the same address on another network neither raises nor clears the warning.
   const chain = trustedChain(setting);
+  const account = JSON.stringify([chain?.chainId, chain?.genesisHash, selected?.address]);
+  const submitting = useSyncExternalStore(subscribePayments, () => sending.has(account));
   // What was typed before the page went away and came back (sendForm.ts); never a password or a preview.
   const [restored] = useState(() => savedSendForm(profileId, selected?.id ?? ""));
   const nameHistory = useRef(restored?.nameHistory ?? new Map<string, string>()).current;
@@ -153,13 +176,11 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   const [watchRound, setWatchRound] = useState(0);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
-  // A send of this address that may have reached the node and is not settled (transferSession.ts) is said at once.
-  const [error, setError] = useState(() => selected && unresolvedSend(selected.address, chain) !== undefined ? MAY_HAVE_BEEN_RECEIVED : "");
+  const [error, setError] = useState("");
   // A send that failed with its signed transaction kept: it may be sent again, or dropped.
   const [kept, setKept] = useState(false);
-  // Whether the failed send may nevertheless have reached the node (no answer): the screen then never says that nothing was sent.
-  // It outlives this page: an earlier try of this address that got no answer is unsettled in a new session too.
-  const [unknown, setUnknown] = useState(() => selected ? unresolvedSend(selected.address, chain) !== undefined : false);
+  // A second screen must reflect the result when the original submission finishes.
+  const unknown = selected !== null && unresolvedSend(selected.address, chain) !== undefined;
   const [copied, setCopied] = useState("");
   // Shown only if this wallet still uses a pre-migration per-wallet password.
   const [legacyPasswordNeeded, setLegacyPasswordNeeded] = useState(false);
@@ -277,7 +298,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     }
     onFrom(id);
   };
-  const editing = () => { setPicker(null); setError(unknown ? MAY_HAVE_BEEN_RECEIVED : ""); };
+  const editing = () => { setPicker(null); setError(""); };
   const refreshMax = () => {
     if (!max) return;
     setSingle(current => ({ ...current, amount: "" }));
@@ -299,7 +320,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   const dropReview = async (current: Review | null) => { setReview(null); setKept(false); if (current) await releaseDraft(current.draft); };
 
   async function step(run: () => Promise<void>, refresh?: AbortSignal) {
-    if (working.current) return;
+    if (working.current || sending.has(account)) return;
     // An automatic quote may run while the holder types. It never opens a key
     // or advances to review, and a new edit cancels it.
     if (refresh) return run();
@@ -350,7 +371,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
       if (!stillOpen()) return;
       if (state.kind !== "waiting") {
         // The chain answered for that transaction: it is settled, and this press drafts nothing.
-        settleUnresolved(selected.address, earlier, chain); setUnknown(false);
+        settleUnresolved(selected.address, earlier, chain);
         setError(sentenceFor("NotSent", { refusal: "already_confirmed" }, "send")!);
         return;
       }
@@ -494,6 +515,10 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
       }
       if (!unchanged) { refreshMax(); return; }
     }
+    await submitOnce(account, () => signAndSubmit(review));
+  });
+
+  async function signAndSubmit(review: Review) {
     askNow("keep");
     let id: string;
     try {
@@ -511,53 +536,55 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
       return;
     }
     await sendSigned(id, review);
-  });
+  }
 
   /** Sends the signed transaction; a failure keeps it for another try, or says to review again. */
   async function sendSigned(id: string, from: Review) {
     const handle = signed.current;
     if (handle === null || !link.current) return;
+    const address = selected!.address;
+    const previous = unresolvedSend(address, chain);
+    // Keep the id even if this page closes. A late reply can only settle its own marker.
+    holdUnresolved(address, id, chain);
     setStatus("Sending to the network…");
     try {
       await submitSigned(handle);
-      signed.current = null;
-      settleUnresolved(selected!.address, undefined, chain);
-      setReview(null); setKept(false); setUnknown(false);
-      setSent({ id, address: selected!.address, netDebit: from.shown.netDebit });
-      setTxState({ kind: "waiting" });
-      void onChanged().catch(() => undefined);
     } catch (reason) {
       if (sendWasAdmitted(reason)) {
-        // The node already holds this very transaction (in its waiting list or in a block): it was admitted.
-        await releaseSigned(handle); signed.current = null;
-        settleUnresolved(selected!.address, undefined, chain);
-        setReview(null); setKept(false); setUnknown(false);
-        setSent({ id, address: selected!.address, netDebit: from.shown.netDebit });
-        setTxState({ kind: "waiting" });
-        void onChanged().catch(() => undefined);
-      } else if (sendNeedsNewDraft(reason)) {
-        await releaseSigned(handle); signed.current = null;
-        askNow("stay");
-        await dropReview(null);
-        // A refusal of the nonce can be the answer to an earlier try that was admitted: the uncertainty stays.
-        const maybeSent = unknown || sendOutcomeUnknown(reason);
-        // Only a try that got no answer is kept; a refusal that is final for this transaction leaves the send the wallet was tracking where it is.
-        if (sendOutcomeUnknown(reason)) holdUnresolved(selected!.address, id, chain);
-        setUnknown(maybeSent);
-        setError(keepUncertainty(pqErrorText(reason, "The network did not take the transaction.", symbol), maybeSent));
+        await releaseSigned(handle);
       } else {
-        // The signed transaction is kept: sending the same one again cannot apply it twice. An answer that did
-        // not come may follow an admission, so the screen then says to look at the activity.
-        // A later failed try never erases that an earlier one got no answer: the uncertainty stays until it is settled.
-        const stillUnknown = unknown || sendOutcomeUnknown(reason);
-        if (sendOutcomeUnknown(reason)) holdUnresolved(selected!.address, id, chain);
-        setKept(true); setUnknown(stillUnknown);
-        setError(keepUncertainty(pqErrorText(reason, "The transaction could not be sent.", symbol), unknown));
+        if (!sendOutcomeUnknown(reason) && unresolvedSend(address, chain) === id) {
+          if (previous !== undefined) holdUnresolved(address, previous, chain);
+          else settleUnresolved(address, id, chain);
+        }
+        const outstanding = unresolvedSend(address, chain);
+        const maybeSent = outstanding !== undefined;
+        if (sendNeedsNewDraft(reason)) {
+          await releaseSigned(handle); signed.current = null;
+          askNow("stay");
+          await dropReview(null);
+          setError(keepUncertainty(pqErrorText(reason, "The network did not take the transaction.", symbol), maybeSent));
+        } else {
+          // Retrying only these signed bytes cannot apply the same payment twice.
+          setKept(true);
+          // The first timeout already explains this retry. Also warn about any earlier unanswered payment.
+          const earlier = maybeSent && (previous !== undefined || outstanding !== id);
+          setError(keepUncertainty(pqErrorText(reason, "The transaction could not be sent.", symbol), earlier));
+        }
+        return;
       }
     }
+    signed.current = null;
+    settleUnresolved(address, id, chain);
+    setReview(null); setKept(false);
+    setSent({ id, address, netDebit: from.shown.netDebit });
+    setTxState({ kind: "waiting" });
+    void onChanged().catch(() => undefined);
   }
 
-  const resend = () => step(async () => { if (review) await sendSigned(review.preview.id, review); });
+  const resend = () => step(async () => {
+    if (review) await submitOnce(account, () => sendSigned(review.preview.id, review));
+  });
 
   const cancelSend = async () => {
     if (signed.current !== null) { await releaseSigned(signed.current); signed.current = null; }
@@ -571,6 +598,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   const copy = (text: string, label: string) => { void navigator.clipboard.writeText(text).then(() => setCopied(label), () => setCopied("Clipboard unavailable")); };
 
   const stage = sent ? 2 : review ? 1 : 0;
+  const notice = !busy && !sent && submitting ? SUBMITTING : error || (!busy && !sent && unknown ? MAY_HAVE_BEEN_RECEIVED : "");
   const askLegacyPassword = locked && legacyPasswordNeeded;
 
   return <Flow title="Send a transfer" steps={[{ id: "details", title: "Details" }, { id: "review", title: "Review" }, { id: "result", title: "Result" }]} current={stage} onExit={busy ? undefined : exit} exitLabel={sent ? "Close" : "Cancel"}>
@@ -600,7 +628,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
           {recipientField(single)}
           <div className="field">
             <label htmlFor="send-amount">Amount</label>
-            <MaxAmount quote={max} ticker={symbol} disabled={needsAddress || memoTooLong || !operations || busy || !!fromPending} unlocked={!locked}
+            <MaxAmount quote={max} ticker={symbol} disabled={needsAddress || memoTooLong || !operations || submitting || busy || !!fromPending} unlocked={!locked}
               recipient={recipients.rows[0].address} memo={memo} height={height} balance={balance}
               privateMode={privateMode} onMax={refresh => void prepare(true, refresh)}>
               <div className="amount-input"><input id="send-amount" aria-label={`Amount in ${symbol}`} inputMode="decimal" maxLength={60}
@@ -642,7 +670,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
         {askLegacyPassword && <label className="field"><span>Previous password of {selected.name}</span><input ref={passwordField} type="password" autoComplete="off" /><small>Enter this wallet’s previous password once to update it to your profile password.</small></label>}
         <div className="send-review">
           <p className="flow-note">Check the address, amount and network fee on the next step. Nothing is sent before you confirm.</p>
-          <button className="button button-primary" disabled={needsAddress || needsAmount || memoTooLong} onClick={() => void prepare()}>Review transaction <ArrowRight size={16} aria-hidden="true" /></button>
+          <button className="button button-primary" disabled={submitting || needsAddress || needsAmount || memoTooLong} onClick={() => void prepare()}>Review transaction <ArrowRight size={16} aria-hidden="true" /></button>
         </div>
       </>}
       {stage === 1 && review && <div className="transfer-review">
@@ -662,8 +690,8 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
         </dl>
         {!kept && recipients.named && recipients.warning}
         {kept
-          ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void cancelSend()}>Do not send</button><button className="button button-primary" onClick={() => void resend()}>Send again</button></div>
-          : <div className="flow-actions"><button className="button button-secondary" onClick={() => { void dropReview(review); setError(unknown ? MAY_HAVE_BEEN_RECEIVED : ""); }}>Edit details</button><button className="button button-primary" disabled={recipients.named && recipients.blocked} onClick={() => void confirm()}>Sign and send</button></div>}
+          ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void cancelSend()}>Do not send</button><button className="button button-primary" disabled={submitting} onClick={() => void resend()}>Send again</button></div>
+          : <div className="flow-actions"><button className="button button-secondary" onClick={() => { void dropReview(review); setError(unknown ? MAY_HAVE_BEEN_RECEIVED : ""); }}>Edit details</button><button className="button button-primary" disabled={submitting || (recipients.named && recipients.blocked)} onClick={() => void confirm()}>Sign and send</button></div>}
       </div>}
       {stage === 2 && sent && <div className="flow-result send-result" role="status">
         <h3>{stateText(txState)}</h3>
@@ -680,7 +708,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
         {copied && <p role="status">{copied}</p>}
       </div>}
       {busy && <p role="status">{status}</p>}
-      {error && <p className="flow-error" role="alert">{error}</p>}
+      {notice && <p className="flow-error" role="alert">{notice}</p>}
     </fieldset>
   </Flow>;
 }
