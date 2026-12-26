@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { VotePage, voteGuidance, voteMinimum } from "./VotePage";
+import { VoteAlert } from "./VoteReview";
 import { toPqError } from "./pqKeys";
 import { ChainError } from "./shared/wallet-ops/heartwood";
 import { forgetUnresolved } from "./shared/wallet-ops/transferSession";
@@ -215,6 +216,32 @@ test("review refreshes warnings without changing the draft and drops the draft o
   expect(command.mock.calls.map(call => call[0])).not.toContain("id_draft_sign");
   expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /^alder/ }).checked).toBe(false);
   expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /^balsam/ }).checked).toBe(true);
+});
+
+test.each([
+  { position: "above", top: 30, height: 60 },
+  { position: "below", top: 420, height: 60 },
+  { position: "inside", top: 150, height: 60 },
+  { position: "taller than the viewport", top: 390, height: 380 },
+])("vote warning placement scrolls only the page ($position)", ({ top, height }) => {
+  const view = (refusal?: string) => <main className="content">
+    <VoteAlert validators={options.validators} flagged={["alder"]} remove={() => {}} refusal={refusal} />
+  </main>;
+  const { rerender } = render(view());
+  const page = screen.getByRole("main");
+  const warning = screen.getByRole("alert");
+  Object.defineProperty(page, "clientHeight", { value: 300 });
+  page.scrollTop = 260;
+  page.getBoundingClientRect = () => new DOMRect(0, 80, 800, 300);
+  warning.getBoundingClientRect = () => new DOMRect(0, top, 800, height);
+  let movedFrame = false;
+  warning.scrollIntoView = () => { movedFrame = true; };
+  rerender(view("The relay refused this vote."));
+  expect(movedFrame).toBe(false);
+  const visibleTop = top - (page.scrollTop - 260);
+  expect(visibleTop).toBeGreaterThanOrEqual(80);
+  expect(visibleTop + Math.min(height, 300)).toBeLessThanOrEqual(380);
+  if (top >= 80 && top + height <= 380) expect(page.scrollTop).toBe(260);
 });
 
 const verificationWarning = "Could not verify every selected validator. Check again before signing.";

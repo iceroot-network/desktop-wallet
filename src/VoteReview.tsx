@@ -39,10 +39,21 @@ type VoteReviewProps = Pick<VoteContext, "validators" | "replacesVote" | "flagge
   checkAgain: () => void;
 };
 
+/** Keep the top bar fixed even when a late warning appears above a long review. */
+function showWarning(target: HTMLElement | null) {
+  const page = target?.closest<HTMLElement>("main.content");
+  if (!target || !page || !page.clientHeight) return;
+  const box = target.getBoundingClientRect();
+  const top = box.top - page.getBoundingClientRect().top - page.clientTop;
+  if (top >= 0 && top + box.height <= page.clientHeight) return;
+  // Center short warnings. Leave the start of a taller one in view.
+  page.scrollTop += top - Math.max(0, (page.clientHeight - box.height) / 2);
+}
+
 export function VoteAlert({ validators, flagged, remove, refusal }: Pick<VoteReviewProps, "validators" | "flagged" | "remove" | "refusal">) {
   const alert = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (refusal) alert.current?.scrollIntoView?.({ block: "nearest" });
+    if (refusal) showWarning(alert.current);
   }, [refusal]);
   if (!flagged.length) return null;
   const offline = new Set(validators.filter(item => item.voteOffline).map(item => item.name));
@@ -66,7 +77,7 @@ export function VoteReview({ review, validators, replacesVote, flagged, remove, 
   const needsCheck = refreshFailed || flagged.length > 0;
   useEffect(() => {
     // The final check can stop signing while the expanded review is scrolled down.
-    if (needsCheck && !refusal) warnings.current?.scrollIntoView?.({ block: "center" });
+    if (needsCheck && !refusal) showWarning(warnings.current);
   }, [needsCheck, refusal]);
   const { preview, shown } = review;
   // The vote operation has already checked these entries against the selection.
