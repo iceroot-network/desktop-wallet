@@ -974,6 +974,50 @@ test("a time lock that is not open yet is refused before it is reviewed, and one
   expect((await screen.findByRole("button", { name: "Review transaction" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
+test.each(["locks", "assets"] as const)("heavy lists for %s run one at a time, including after a failure", async kind => {
+  for (const failFirst of [false, true]) {
+    let active = 0, peak = 0, requests = 0;
+    const reader = lockReader([]);
+    const base = reader.post;
+    const post = async (target: string, route: string, body: Record<string, unknown>) => {
+      if (route !== "/account/locks" && route !== "/asset/list") return base(target, route, body);
+      const first = ++requests === 1;
+      peak = Math.max(peak, ++active);
+      try {
+        await Promise.resolve();
+        if (first && failFirst) throw new Error("Read failed");
+        return route === "/account/locks" ? { locks: [], total_count: 0 } : { assets: [], total_count: 0 };
+      } finally { active -= 1; }
+    };
+    const { props } = account({}, { reader: { ...reader, post } });
+    const view = render(kind === "locks" ? <LocksPage {...props} /> : <MyAssets {...props} onOpen={vi.fn()} />);
+    await act(async () => {});
+    expect(requests).toBe(kind === "locks" ? 2 : 3);
+    expect(peak).toBe(1);
+    expect(active).toBe(0);
+    expect(screen.queryAllByRole("alert")).toHaveLength(failFirst ? 1 : 0);
+    view.unmount();
+  }
+});
+
+test("heavy lists still waiting for their turn are cancelled when the page closes", async () => {
+  const reader = lockReader([]);
+  const base = reader.post;
+  let reads = 0;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  reader.post = async (target, route, body) => {
+    if (route === "/account/locks") { reads += 1; await pending; }
+    return base(target, route, body);
+  };
+  const { props } = account({}, { reader });
+  const view = render(<LocksPage {...props} />);
+  await act(async () => {});
+  view.unmount();
+  await act(async () => { release(); });
+  expect(reads).toBe(1);
+});
+
 test("locks beyond the first 300 are reached with Show more, and the screen says how many are shown of how many", async () => {
   const hex = (index: number) => index.toString(16).padStart(4, "0").repeat(16);
   const rows = Array.from({ length: 305 }, (_, index) => wireLock({ lock_id: hex(index), kind: "time-lock", role: "recipient", claimable_now: true }));

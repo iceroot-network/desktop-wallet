@@ -3,7 +3,8 @@
 // reads these pages need from the confirmed node, and the form fields. Nothing here signs: a draft is built natively,
 // and the review states what it signs.
 
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ReadQueue } from "./validatorReads";
 import { errorText } from "./network";
 import { useFlowReturn } from "./HeaderNavigation";
 import { ROOT_REF, rootRef, shownAsset, type AssetRef } from "./assetOps";
@@ -21,6 +22,28 @@ import "./wallet-operations.css";
 
 /** What a page of this kind needs: the wallet's operations, the chain's height and a counter that asks for a fresh read. */
 export type DataProps = Omit<OperationScreenProps, "operations"> & { operations: AccountOperations; height?: bigint; revision?: number };
+
+// The relay grants a client one heavy read at a time. Share that slot across the wallet's
+// lock and issuance lists. Keep list failures visible without adding any automatic retries.
+const listQueues = new WeakMap<AccountOperations, ReadQueue>();
+
+export function useListReader(operations: AccountOperations) {
+  const generation = useRef(0);
+  const { id, address } = operations.wallet();
+  useLayoutEffect(() => () => { generation.current += 1; }, [operations, id, address]);
+  return useMemo(() => ({
+    read<T>(load: (reader: HeartwoodReader) => Promise<T>) {
+      const when = generation.current;
+      let queue = listQueues.get(operations);
+      if (!queue) {
+        queue = new ReadQueue(undefined, []);
+        listQueues.set(operations, queue);
+      }
+      // Check the connection inside operations.read when the request actually starts.
+      return queue.run(() => operations.read(load), () => generation.current !== when);
+    },
+  }), [operations]);
+}
 
 /** Runs a read on the confirmed node when the page shows and when the chain moves; answers its data or the sentence of its failure. */
 export function useChain<T>(operations: Pick<AccountOperations, "read">, deps: readonly unknown[], load: (reader: HeartwoodReader) => Promise<T>, failure: string) {

@@ -8,12 +8,13 @@ import { X } from "lucide-react";
 import { errorText } from "./network";
 import { assetCreateRequest, assetDecimals, assetExitRequest, assetMetadataRequest, assetNameProblem, assetSymbolProblem, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, METADATA_UNCHANGED, metadataUnchangedProblem, recipientAmount, type AssetRef, type AuthorityAction } from "./assetOps";
 import { readAssetInfo, readAuthorityAssetsFrom, readCreatedAssetsFrom, type AssetInfo, type AssetListPage, type AuthorityRoleFilter } from "./chainReads";
-import { Facts, Field, Loading, Memo, RecipientField, RequestFlow, Section, useChain, type DataProps, type HeldAsset } from "./requestKit";
+import { Facts, Field, Loading, Memo, RecipientField, RequestFlow, Section, useChain, useListReader, type DataProps, type HeldAsset } from "./requestKit";
 import { useRecipientNames } from "./recipientNames";
 import { RecipientImport } from "./RecipientImport";
 import { filled } from "./recipientList";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
+import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 
 
 const ref = (asset: HeldAsset | AssetInfo): AssetRef => ({ id: asset.id, symbol: asset.symbol, decimals: asset.decimals });
@@ -100,10 +101,11 @@ export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageA
 function usePagedAssets(
   props: Pick<DataProps, "operations">,
   deps: readonly unknown[],
-  load: (from: number) => Promise<AssetListPage | { readonly supported: false }>,
+  load: (reader: HeartwoodReader, from: number) => Promise<AssetListPage | { readonly supported: false }>,
   failure: string,
 ) {
-  const first = useChain(props.operations, deps, () => load(0), failure);
+  const lists = useListReader(props.operations);
+  const first = useChain(lists, deps, reader => load(reader, 0), failure);
   const [more, setMore] = useState<AssetListPage | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
@@ -117,7 +119,7 @@ function usePagedAssets(
     if (next === null || busy) return;
     setBusy(true); setProblem("");
     try {
-      const page = await load(next);
+      const page = await lists.read(reader => load(reader, next));
       if ("supported" in page && page.supported === false) return;
       const slice = page as AssetListPage;
       setMore(before => ({ assets: [...(before?.assets ?? []), ...slice.assets], next: slice.next, total: slice.total }));
@@ -156,8 +158,8 @@ export function MyAssets({ onOpen, onExit, ...props }: DataProps & { onOpen: (id
   const listId = useId();
   const address = props.operations.wallet().address;
   const deps = [address, props.height, props.revision];
-  const created = usePagedAssets(props, deps, from => props.operations.read(reader => readCreatedAssetsFrom(reader, address, from)), "The issuance history for this wallet could not be read.");
-  const loadAuthority = (role: AuthorityRoleFilter) => (from: number) => props.operations.read(reader => readAuthorityAssetsFrom(reader, address, role, from));
+  const created = usePagedAssets(props, deps, (reader, from) => readCreatedAssetsFrom(reader, address, from), "The issuance history for this wallet could not be read.");
+  const loadAuthority = (role: AuthorityRoleFilter) => (reader: HeartwoodReader, from: number) => readAuthorityAssetsFrom(reader, address, role, from);
   const held = usePagedAssets(props, deps, loadAuthority("holder"), "Held asset authorities could not be read.");
   const pending = usePagedAssets(props, deps, loadAuthority("pending"), "Pending asset authority offers could not be read.");
   const [id, setId] = useState("");

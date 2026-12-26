@@ -10,7 +10,7 @@ import { CLAIM_MAX, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, shownA
 import { unlockText } from "./activityDetail";
 import { readAccountLocksFrom, readLock, slotAt, type AccountLock, type AssetRelease } from "./chainReads";
 import { pqCommand, pqErrorText } from "./pqKeys";
-import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RecipientField, RequestFlow, Section, Unavailable, useChain, useHeldAssets, useRelease, type DataProps } from "./requestKit";
+import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RecipientField, RequestFlow, Section, Unavailable, useChain, useHeldAssets, useListReader, useRelease, type DataProps } from "./requestKit";
 import { useRecipientNames } from "./recipientNames";
 import { RecipientImport } from "./RecipientImport";
 import { filled } from "./recipientList";
@@ -57,7 +57,8 @@ export function LocksPage(props: DataProps) {
 function useLockList(props: DataProps, deps: readonly unknown[], role: "sender" | "recipient", failure: string) {
   const address = props.operations.wallet().address;
   const { ticker } = props.operations;
-  const first = useChain(props.operations, deps, reader => readAccountLocksFrom(reader, address, { role }), failure);
+  const lists = useListReader(props.operations);
+  const first = useChain(lists, deps, reader => readAccountLocksFrom(reader, address, { role }), failure);
   const [more, setMore] = useState<{ locks: AccountLock[]; next: number | null; total: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
@@ -70,7 +71,7 @@ function useLockList(props: DataProps, deps: readonly unknown[], role: "sender" 
     if (next === null || busy) return;
     setBusy(true); setProblem("");
     try {
-      const page = await props.operations.read(reader => readAccountLocksFrom(reader, address, { role }, next));
+      const page = await lists.read(reader => readAccountLocksFrom(reader, address, { role }, next));
       setMore(before => ({ locks: [...(before?.locks ?? []), ...page.locks], next: page.next, total: page.total }));
     } catch (reason) { setProblem(errorText(reason, failure)); } finally { setBusy(false); }
   };
