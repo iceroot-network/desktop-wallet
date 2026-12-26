@@ -8,7 +8,7 @@ All key generation, **ML-DSA-65** signing, and **XChaCha20-Poly1305 / Argon2id**
 
 [Downloads](https://iceroot.com/downloads) · [Verify Download](https://iceroot.com/verify-download) · [Wallet Guide](https://docs.iceroot.com/wallets/desktop/) · [Compare Wallets](https://docs.iceroot.com/getting-started/choose-wallet/) · [Support](https://iceroot.com/support) · [Telegram](https://t.me/monolabs_org)
 
-> **Network status:** The public Testnet is live. [Check the current block height](https://scan.iceroot.com/heartwood?net=testnet) or download the latest Heartwood Core release, [`v0.2.0-testnet.1`](https://github.com/iceroot-network/heartwood-core/releases/tag/v0.2.0-testnet.1). The wallet connects to Testnet, Devnet or any custom node endpoint; Mainnet is not live yet. Test and devnet tokens have no value.
+> **Network status:** The public Testnet is live. [Check the current block height](https://scan.iceroot.com/heartwood?net=testnet) or [browse the Heartwood Core releases](https://github.com/iceroot-network/heartwood-core/releases). The wallet connects to Testnet, Devnet or any custom node endpoint; Mainnet is not live yet. Test and devnet tokens have no value.
 
 ---
 
