@@ -298,29 +298,31 @@ function MakeOffer(props: DataProps) {
     <form className="flow-form swap-form" onSubmit={event => { event.preventDefault(); void prepare(); }}>
       <Note>Set the terms, then sign a file to share. Nothing goes to the network until someone accepts your offer.</Note>
       {error && <Loading error={error} />}
-      <div className="swap-terms">
-        <div>
-          <AssetSelect assets={assets} value={give.id} label="You give" onChange={id => {
-            selectAsset(id);
-            if (wantPick === id) { wanted.select(null); setWantOther(""); }
-          }} />
-          <Field label={`Amount you give in ${safe(give.symbol)}`} value={giveAmount} onChange={setGiveAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />
-          <Facts label="The asset you give" rows={[{ label: "Asset id", value: give.id, mono: true }]} />
+      <fieldset className="flow-form transaction-fields" disabled={busy}>
+        <div className="swap-terms">
+          <div>
+            <AssetSelect assets={assets} value={give.id} label="You give" onChange={id => {
+              selectAsset(id);
+              if (wantPick === id) { wanted.select(null); setWantOther(""); }
+            }} />
+            <Field label={`Amount you give in ${safe(give.symbol)}`} value={giveAmount} onChange={setGiveAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />
+            <Facts label="The asset you give" rows={[{ label: "Asset id", value: give.id, mono: true }]} />
+          </div>
+          <div>
+            <label className="field"><span>You want</span>
+              <select value={wantPick} onChange={event => wanted.select(event.target.value === OTHER ? null : event.target.value)}>
+                <option value={OTHER}>Another asset (enter its id)</option>
+                {wanted.options.map(item => <option key={item.id} value={item.id}>{safe(item.symbol)}{item.id === ROOT_ASSET_ID ? "" : ` · ${item.id.slice(0, 8)}…`}</option>)}
+              </select>
+            </label>
+            <Field label="Amount you want" value={wantAmount} onChange={setWantAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />
+            {wantPick === OTHER
+              ? <Field label="Asset id you want" value={wantOther} onChange={setWantOther} mono maxLength={64} />
+              : <Facts label="The asset you want" rows={[{ label: "Asset id", value: wantPick, mono: true }]} />}
+          </div>
         </div>
-        <div>
-          <label className="field"><span>You want</span>
-            <select value={wantPick} onChange={event => wanted.select(event.target.value === OTHER ? null : event.target.value)}>
-              <option value={OTHER}>Another asset (enter its id)</option>
-              {wanted.options.map(item => <option key={item.id} value={item.id}>{safe(item.symbol)}{item.id === ROOT_ASSET_ID ? "" : ` · ${item.id.slice(0, 8)}…`}</option>)}
-            </select>
-          </label>
-          <Field label="Amount you want" value={wantAmount} onChange={setWantAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />
-          {wantPick === OTHER
-            ? <Field label="Asset id you want" value={wantOther} onChange={setWantOther} mono maxLength={64} />
-            : <Facts label="The asset you want" rows={[{ label: "Asset id", value: wantPick, mono: true }]} />}
-        </div>
-      </div>
-      <Field label="Expiry block" value={expiry} onChange={setExpiry} inputMode="numeric" maxLength={10} />
+        <Field label="Expiry block" value={expiry} onChange={setExpiry} inputMode="numeric" maxLength={10} />
+      </fieldset>
       <Note>The expiry block is the first block that excludes the offer; the last block a taker can fill it is one block earlier. {props.height !== undefined ? `Current block: ${props.height.toLocaleString("en")}. ` : "Current block height is unavailable until the network syncs. "}{release ? `A block takes ${release.blockTime} seconds. ` : ""}This offer uses your account’s current transaction number. Sending another transaction from this account cancels it.</Note>
       {problem && <p className="flow-error" role="alert">{operationMessage(problem, props.privateMode)}</p>}
       <button className="button button-primary" type="submit" disabled={busy || giveAmount.trim() === "" || wantAmount.trim() === "" || expiry.trim() === "" || (wantPick === OTHER && wantOther.trim() === "")}>{busy ? "Working…" : "Review the offer"}</button>

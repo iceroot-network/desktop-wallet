@@ -419,6 +419,7 @@ test.each(["hash", "offer"] as const)("%s stops if the selected asset cannot be 
   assetBalances.mockRejectedValue(new Error("offline"));
   review();
   expect(await screen.findByText(/Could not read the asset balances\. Nothing was signed\./)).toBeTruthy();
+  if (flow === "offer") expect(screen.getByLabelText("Amount you want").matches(":disabled")).toBe(false);
   expect(command.mock.calls.some(([name]) => name.startsWith("id_draft_"))).toBe(false);
 });
 
@@ -476,6 +477,34 @@ async function delayedOffer(stage: "key" | "link" | "settle" | "draft" | "sign")
   const calls = (type: string) => command.mock.calls.filter(([name]) => name === type).map(([, args]) => args);
   return { ...form, calls, finish: () => act(async () => { resume(); await pending; }) };
 }
+
+test.each(["link", "draft"] as const)("offer fields stay fixed until the %s is ready", async stage => {
+  const { amount, calls, finish } = await delayedOffer(stage);
+  const labels = ["You give", amount, "You want", "Amount you want", "Expiry block"];
+  for (const label of labels) expect(screen.getByLabelText(label).matches(":disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "Back" }).matches(":disabled")).toBe(false);
+  expect(screen.getByRole("button", { name: "Working…" }).matches(":disabled")).toBe(true);
+  await finish();
+  const review = within(await screen.findByLabelText("What you sign"));
+  expect(review.getByText("You want").nextElementSibling?.textContent).toContain("2 ROOT");
+  fireEvent.click(screen.getByRole("button", { name: "Edit details" }));
+  for (const label of labels) expect(screen.getByLabelText(label).matches(":disabled")).toBe(false);
+  const want = screen.getByLabelText<HTMLInputElement>("Amount you want");
+  expect(want.value).toBe("2");
+  fireEvent.change(want, { target: { value: "3" } });
+  expect(want.value).toBe("3");
+  expect(calls("id_offer_sign")).toHaveLength(0);
+});
+
+test("leaving during offer preparation keeps the form closed", async () => {
+  const { calls, finish } = await delayedOffer("draft");
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  await finish();
+  expect(screen.getByRole("button", { name: "Make an offer" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Sign the offer" })).toBeNull();
+  expect(calls("id_draft_release")).toEqual([{ draft: 11 }]);
+  expect(calls("id_link_close")).toEqual([{ link: 1 }]);
+});
 
 test.each(["key", "link", "settle", "draft"] as const)("leaving an offer during %s releases only the resources it opened", async stage => {
   const { calls, unmount, finish } = await delayedOffer(stage);
