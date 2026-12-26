@@ -962,6 +962,76 @@ test("making a swap offer is refused while the account has a transaction waiting
   expect(made.command).toHaveBeenCalledWith("id_draft_offer", expect.anything());
 });
 
+test("incoming opening time is shared with the claim page without deciding eligibility", async () => {
+  const row = wireLock({});
+  const reader = lockReader([row], { kind: "time-lock", unlock_slot: 120, unlock_time: 960 });
+  const post = vi.spyOn(reader, "post");
+  const { props, command } = account({}, { reader });
+  render(<LocksPage {...props} />);
+  const opens = "Opens 2023-11-14 22:29 UTC";
+  expect(await screen.findByText(opens)).toBeTruthy();
+  fireEvent.click(screen.getByLabelText(`Claim 5 GOLD from lock ${LOCK.slice(0, 8)}`));
+  fireEvent.click(screen.getByRole("button", { name: "Claim the chosen locks" }));
+  expect(within(screen.getByLabelText("Locks to claim")).getByText(opens)).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(await screen.findByText(opens)).toBeTruthy();
+  expect(post.mock.calls.filter(([, path]) => path === "/lock")).toHaveLength(1);
+  expect(command).not.toHaveBeenCalled();
+});
+
+test.each(["sender", "recipient"] as const)("opening time pages are ordered and verified for the %s", async role => {
+  const rows = Array.from({ length: 105 }, (_, index) => ({
+    ...wireLock({ role }), lock_id: index.toString(16).padStart(64, "0"),
+  }));
+  const times = rows.map(row => ({ ...row, kind: "time-lock", state: "open", unlock_slot: 120, unlock_time: 960 })).reverse();
+  const base = lockReader([]);
+  const requests: number[] = [];
+  let active = 0, peak = 0, individual = 0;
+  const post = async (host: string, path: string, body: Record<string, unknown>) => {
+    if (path === "/lock") { individual++; return base.post(host, path, body); }
+    if (path !== "/account/locks" && path !== "/lock/list") return base.post(host, path, body);
+    const offset = Number(body["offset"]), end = offset + 100;
+    const indexing = path === "/lock/list";
+    peak = Math.max(peak, ++active);
+    try {
+      await Promise.resolve();
+      if (indexing) {
+        expect(host).toBe("indexer");
+        expect(body).toMatchObject({ kind: "time-lock", state: "open", [role]: FUNDED_ADDRESS, limit: 100 });
+        requests.push(offset);
+      }
+      const source = indexing ? times : body["role"] === role ? rows : [];
+      return { locks: source.slice(offset, end), total_count: source.length, next_offset: end < source.length ? end : null };
+    } finally { active--; }
+  };
+  const { props } = account({}, { reader: { ...base, post } });
+  const view = render(<LocksPage {...props} />);
+  await waitFor(() => expect(screen.queryAllByText("Opens 2023-11-14 22:29 UTC")).toHaveLength(rows.length));
+  expect(peak).toBe(1);
+  expect(individual).toBe(0);
+  expect(requests).toEqual([0, 100]);
+  view.rerender(<LocksPage {...props} height={41n} />);
+  await act(async () => {});
+  expect(requests).toEqual([0, 100]);
+});
+
+test("opening time disappears on a mismatch and a later block can supply a verified slot", async () => {
+  const row = wireLock({});
+  let fail = true;
+  const base = lockReader([row]);
+  const post = async (host: string, route: string, body: Record<string, unknown>) => route !== "/lock" ? base.post(host, route, body)
+    : { lock: { ...row, state: "open", unlock_slot: 120, amount: fail ? "501" : "500" } };
+  const { props } = account({}, { reader: { ...base, post } });
+  const view = render(<LocksPage {...props} height={40n} />);
+  await screen.findByText(/not open yet/);
+  await act(async () => {});
+  expect(screen.queryByText(/^Opens /)).toBeNull();
+  fail = false;
+  view.rerender(<LocksPage {...props} height={41n} />);
+  expect(await screen.findByText("Opens 2023-11-14 22:29 UTC")).toBeTruthy();
+});
+
 test("a time lock that is not open yet is refused before it is reviewed, and one that is open is reviewed", async () => {
   lockPage([wireLock({})]);
   fireEvent.click(await screen.findByLabelText(`Claim 5 GOLD from lock ${LOCK.slice(0, 8)}`));

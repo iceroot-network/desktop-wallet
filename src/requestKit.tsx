@@ -27,7 +27,7 @@ export type DataProps = Omit<OperationScreenProps, "operations"> & { operations:
 // lock and issuance lists. Keep list failures visible without adding any automatic retries.
 const listQueues = new WeakMap<AccountOperations, ReadQueue>();
 
-function useListReader(operations: AccountOperations) {
+export function useListReader(operations: AccountOperations) {
   const generation = useRef(0);
   const { id, address } = operations.wallet();
   useLayoutEffect(() => () => { generation.current += 1; }, [operations, id, address]);

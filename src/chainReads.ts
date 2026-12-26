@@ -37,6 +37,8 @@ export type AssetRelease = {
   /** The network epoch in seconds since 1970, and the seconds one slot lasts: an unlock slot is (time - epoch) / blockTime. */
   readonly epochUnix: number;
   readonly blockTime: number;
+  /** Distinguish an explicit network clock from the fallback used by older replies. */
+  readonly blockTimeKnown?: boolean;
   /** A time-locked entry is at least this many whole units of its asset, or null when the network states none. */
   readonly minEntryWholeUnits: bigint | null;
   /** A hash lock's expiry is at least this many blocks away, or null when the network states none. */
@@ -71,6 +73,7 @@ export async function readRelease(reader: HeartwoodReader): Promise<AssetRelease
   return {
     assets: flag('assets'), timeLocks: flag('time_locks'), htlc: flag('htlc'), swaps: flag('swaps'),
     epochUnix: count(answer['epoch_unix'], 'epoch_unix'), blockTime,
+    blockTimeKnown: Number.isSafeInteger(blockTime) && milestone['blockTime'] === blockTime,
     minEntryWholeUnits: optionalUnits(milestone['timeLocks.minEntryWholeUnits']),
     minLockBlocks: minLock === null ? null : Number(minLock),
     burnMinimum: optionalUnits(milestone['burn.minimumAmount']),
@@ -378,8 +381,9 @@ export type LockDetail = {
   readonly id: string;
   readonly kind: LockKind;
   readonly state: 'open' | 'claimed' | 'refunded';
-  /** A time lock: the first slot it can be claimed in, and when that slot starts (seconds since 1970). */
+  /** The first claimable slot and its start in seconds since the network epoch. */
   readonly unlockSlot: number | null;
+  readonly unlockTime: number | null;
   readonly hashLock: string | null;
   readonly expiryHeight: number | null;
   /** A hash lock: whether the finalized height has reached the expiry, so the sender may refund. */
@@ -392,8 +396,14 @@ export type LockDetail = {
 /** One lock by its id: the unlock slot of a time lock, the hash and expiry of a hash lock. */
 export async function readLock(reader: HeartwoodReader, id: string): Promise<LockDetail> {
   const answer = await ask(reader, 'relay', '/lock', { lock_id: id });
-  const lock = rec(answer['lock'], 'lock');
-  if (hash(lock['lock_id'], 'lock_id') !== id) bad('lock_id');
+  const detail = parseLock(answer['lock']);
+  if (detail.id !== id) bad('lock_id');
+  return detail;
+}
+
+function parseLock(value: unknown): LockDetail {
+  const lock = rec(value, 'lock');
+  const id = hash(lock['lock_id'], 'lock_id');
   const kind = text(lock['kind'], 'kind');
   const state = text(lock['state'], 'state');
   if ((kind !== 'time-lock' && kind !== 'htlc') || (state !== 'open' && state !== 'claimed' && state !== 'refunded')) bad('lock');
@@ -406,6 +416,7 @@ export async function readLock(reader: HeartwoodReader, id: string): Promise<Loc
       const slot = count(value, 'unlock_slot');
       return slot <= 0xffffffff ? slot : bad('unlock_slot');
     }),
+    unlockTime: optional(lock['unlock_time'], value => count(value, 'unlock_time')),
     hashLock: optional(lock['hash_lock'], value => hash(value, 'hash_lock')),
     expiryHeight: optional(lock['expiry_height'], value => count(value, 'expiry_height')),
     expiryFinal: typeof lock['expiry_final'] === 'boolean' ? lock['expiry_final'] : null,
@@ -413,6 +424,20 @@ export async function readLock(reader: HeartwoodReader, id: string): Promise<Loc
     createdBy: isRecord(lock['created']) && isRecord(lock['created']['transaction_identifier']) && typeof lock['created']['transaction_identifier']['hash'] === 'string' && /^[0-9a-f]{64}$/.test(lock['created']['transaction_identifier']['hash'])
       ? lock['created']['transaction_identifier']['hash'] : null,
   };
+}
+
+/** Opening times for display only. The relay still determines which rows are open and claimable. */
+export async function readTimeLockPage(reader: HeartwoodReader, address: string, role: LockRole, offset: number) {
+  const reply = await ask(reader, 'indexer', '/lock/list', { [role]: address, kind: 'time-lock', state: 'open', offset, limit: 100 });
+  const rows = list(reply['locks'], 'locks');
+  const total = count(reply['total_count'], 'total_count');
+  const end = offset + rows.length;
+  const next = end < total ? end : null;
+  if (rows.length > 100 || end > total || (next !== null && !rows.length) || (reply['next_offset'] ?? null) !== next) bad('locks');
+  const locks = rows.map(parseLock);
+  if (new Set(locks.map(row => row.id)).size !== locks.length ||
+      locks.some(row => row.kind !== 'time-lock' || row.state !== 'open' || row.terms?.[role] !== address)) bad('lock');
+  return { locks, next, total };
 }
 
 // ---- time ----------------------------------------------------------------------------------------

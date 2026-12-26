@@ -3,15 +3,15 @@
 // goes through the wallet's own review and signing. A new secret exists only in this page's memory: it is shown once,
 // to be copied, and is never saved or logged.
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, CalendarClock, Inbox, KeyRound } from "lucide-react";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import { useOperationRead } from "./useOperationRead";
-import { CLAIM_MAX, EXPIRED_HASH_LOCK, UNVERIFIED_LOCK, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, shownAsset, timeLockClaimRequest, timeLockTransferRequest, verifiedHashLock, type AssetRef } from "./assetOps";
+import { CLAIM_MAX, EXPIRED_HASH_LOCK, UNVERIFIED_LOCK, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, sameLockTerms, shownAsset, timeLockClaimRequest, timeLockTransferRequest, verifiedHashLock, type AssetRef } from "./assetOps";
 import { unlockText } from "./activityDetail";
-import { readAccountLocksFrom, readLock, slotAt, type AccountLock, type AssetRelease } from "./chainReads";
+import { readAccountLocksFrom, readLock, readTimeLockPage, slotAt, type AccountLock, type AssetRelease, type LockDetail } from "./chainReads";
 import { pqCommand, pqErrorText } from "./pqKeys";
-import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RecipientField, RequestFlow, Section, Unavailable, useChain, useHeldAssets, usePagedList, useRelease, type DataProps } from "./requestKit";
+import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RecipientField, RequestFlow, Section, Unavailable, useHeldAssets, useListReader, usePagedList, useRelease, type DataProps } from "./requestKit";
 import { useRecipientNames } from "./recipientNames";
 import { RecipientImport } from "./RecipientImport";
 import { filled } from "./recipientList";
@@ -35,6 +35,9 @@ const lockLine = (lock: AccountLock) => `${exactAmount(lock.amount, lock.asset.d
 
 export function LocksPage(props: DataProps) {
   const [view, setView] = useState<View>({ kind: "home" });
+  const { id, address } = props.operations.wallet();
+  const openings = useMemo<Openings>(() => ({ times: new Map(), tried: new Set(), remaining: DIRECT_LIMIT }),
+    [props.operations, id, address]);
   const [refresh, setRefresh] = useState(0);
   const back = () => { setView({ kind: "home" }); setRefresh(value => value + 1); };
   const data = { ...props, onExit: back, revision: (props.revision ?? 0) + refresh };
@@ -43,10 +46,10 @@ export function LocksPage(props: DataProps) {
   switch (view.kind) {
     case "time-lock": return <TimeLockFlow {...data} />;
     case "htlc-lock": return <HtlcLockFlow {...data} />;
-    case "claim": return <TimeLockClaimFlow {...data} locks={view.locks} visible={view.visible} />;
+    case "claim": return <TimeLockClaimFlow {...data} locks={view.locks} visible={view.visible} openings={openings} release={release} />;
     case "htlc-claim": return <HtlcClaimFlow {...data} lock={view.lock} />;
     case "htlc-refund": return <HtlcRefundFlow {...data} lock={view.lock} />;
-    default: return <LocksHome {...data} onView={setView} />;
+    default: return <LocksHome {...data} onView={setView} openings={openings} release={release} />;
   }
 }
 
@@ -62,7 +65,9 @@ function useLockList(props: DataProps, role: "sender" | "recipient", failure: st
     return { rows: locks, next, total };
   }, [address, role]);
   const list = usePagedList(props, load, failure);
-  return { ...list, data: list.data?.map(lock => shownLock(lock, props.operations.ticker)) ?? null };
+  const ticker = props.operations.ticker;
+  const data = useMemo(() => list.data?.map(lock => shownLock(lock, ticker)) ?? null, [list.data, ticker]);
+  return { ...list, data };
 }
 
 /** What is shown of how many, and the way to the rest: only when the node has more than the page on screen. */
@@ -75,10 +80,10 @@ function MoreLocks({ list }: { list: ReturnType<typeof useLockList> }) {
   </>;
 }
 
-function LocksHome({ onView, ...props }: DataProps & { onView: (view: View) => void }) {
+function LocksHome({ onView, openings, release, ...props }: DataProps & OpeningProps & { onView: (view: View) => void }) {
   const incoming = useLockList(props, "recipient", "The locks you can claim could not be read.");
   const outgoing = useLockList(props, "sender", "The locks you made could not be read.");
-  const { release } = useRelease(props.operations);
+  const opens = useOpeningTimes(props, openings, release, incoming.data, outgoing.data);
   const [chosen, setChosen] = useState<readonly string[]>([]);
   const timeLocks = (incoming.data ?? []).filter(lock => lock.kind === "time-lock");
   const hashLocks = (incoming.data ?? []).filter(lock => lock.kind === "htlc");
@@ -120,6 +125,7 @@ function LocksHome({ onView, ...props }: DataProps & { onView: (view: View) => v
             <code>Asset {lock.asset.id}</code>
             <code>Lock {lock.id}</code>
             <small>From {props.privateMode ? "••••" : lock.sender} · {lock.claimableNow ? "ready to claim" : "not open yet"}</small>
+            {!lock.claimableNow && opens(lock) && <small>{opens(lock)}</small>}
           </div>
           <label className="operation-choice"><input type="checkbox" aria-label={`Claim ${shownAmount(lock)} from lock ${lock.id.slice(0, 8)}`} checked={chosen.includes(lock.id)} onChange={event => setChosen(before => event.target.checked ? [...before, lock.id] : before.filter(id => id !== lock.id))} /><span>Claim</span></label>
         </li>)}</ul>}
@@ -145,7 +151,7 @@ function LocksHome({ onView, ...props }: DataProps & { onView: (view: View) => v
             <code>Asset {lock.asset.id}</code>
             <code>Lock {lock.id}</code>
             <small>To {props.privateMode ? "••••" : lock.recipient}</small>
-            {lock.kind === "time-lock" && <OpenTime {...props} id={lock.id} release={release} />}
+            {lock.kind === "time-lock" && opens(lock) && <small>{opens(lock)}</small>}
           </div>
           {lock.kind === "htlc" && <button className="button button-secondary" aria-label={`Take back hash lock ${lock.id.slice(0, 8)}`} onClick={() => onView({ kind: "htlc-refund", lock })}>Take back</button>}
         </li>)}</ul>}
@@ -155,11 +161,91 @@ function LocksHome({ onView, ...props }: DataProps & { onView: (view: View) => v
   </div>;
 }
 
-function OpenTime({ id, release, ...props }: DataProps & { id: string; release: AssetRelease | null }) {
-  const { data } = useChain(props.operations, [id], reader => readLock(reader, id), "");
-  return data?.unlockSlot != null ? <small>Opens {unlockText(data.unlockSlot, release ?? undefined)}</small> : null;
-}
+// Keep verified slots for one visit. These are display hints only, never inputs to a claim.
+const DIRECT_LIMIT = 8;
+type Opening = Pick<LockDetail, "terms" | "unlockSlot" | "unlockTime">;
+type Openings = { times: Map<string, Opening>; tried: Set<string>; remaining: number; height?: bigint };
+type OpeningProps = { openings: Openings; release: AssetRelease | null };
 
+function useOpeningTimes(
+  props: DataProps, cache: Openings, release: AssetRelease | null,
+  incoming: readonly AccountLock[] | null, outgoing: readonly AccountLock[] | null = null,
+) {
+  const { height, operations } = props;
+  const address = operations.wallet().address;
+  const lists = useListReader(operations);
+  const [snapshot, setSnapshot] = useState({ cache, times: cache.times });
+
+  useEffect(() => {
+    let stopped = false;
+    if (!incoming?.length && !outgoing?.length) return;
+    // Queue this work behind list reads. A slow reply may fill this visit's cache, but not another wallet's view.
+    void lists.read(async reader => {
+      if (stopped) return;
+      if (cache.height !== height) {
+        cache.height = height;
+        cache.tried.clear();
+        cache.remaining = DIRECT_LIMIT;
+      }
+      const times = new Map(cache.times);
+      for (const role of ["recipient", "sender"] as const) {
+        const rows = (role === "recipient" ? incoming : outgoing) ?? [];
+        const wanted = new Map<string, AccountLock>();
+        for (const row of rows) {
+          if (row.kind !== "time-lock" || (role === "recipient" && row.claimableNow)) continue;
+          const saved = times.get(row.id);
+          if (saved?.terms && sameLockTerms(saved.terms, row)) continue;
+          if (!cache.tried.has(row.id)) wanted.set(row.id, row);
+        }
+        if (stopped || !wanted.size) continue;
+        const remember = (detail: LockDetail) => {
+          const row = wanted.get(detail.id);
+          if (!row || detail.kind !== "time-lock" || detail.state !== "open" || detail.unlockSlot === null ||
+              !detail.terms || !sameLockTerms(detail.terms, row)) return;
+          const { terms, unlockSlot, unlockTime } = detail;
+          times.set(row.id, { terms, unlockSlot, unlockTime });
+          wanted.delete(row.id);
+        };
+        try {
+          if (wanted.size > DIRECT_LIMIT && reader.target.indexer !== null) {
+            // The indexer lists newest first, the relay oldest first. Jump to the visible range after page one.
+            const pages = Math.ceil(rows.length / 100) + 1;
+            let offset = 0;
+            for (let i = 0; i < pages && wanted.size && !stopped; i++) {
+              const page = await readTimeLockPage(reader, address, role, offset);
+              for (const detail of page.locks) remember(detail);
+              if (page.next === null) break;
+              offset = Math.max(page.next, page.total - rows.length);
+            }
+            if (!stopped) for (const id of wanted.keys()) cache.tried.add(id);
+          } else {
+            // Small selections and networks without an indexer use a bounded number of serial relay reads.
+            for (const id of wanted.keys()) {
+              if (stopped || !cache.remaining) break;
+              cache.remaining -= 1;
+              cache.tried.add(id);
+              remember(await readLock(reader, id));
+            }
+          }
+        } catch {
+          // Keep the list usable and retry missing times on a later block.
+          for (const id of wanted.keys()) cache.tried.add(id);
+        }
+      }
+      cache.times = times;
+      if (!stopped) setSnapshot({ cache, times });
+    }).catch(() => { /* Connection changed or cancelled. */ });
+    return () => { stopped = true; };
+  }, [lists, address, height, cache, incoming, outgoing]);
+
+  return (lock: AccountLock) => {
+    const time = snapshot.cache === cache ? snapshot.times.get(lock.id) : undefined;
+    if (!time?.terms || time.unlockSlot === null || !sameLockTerms(time.terms, lock)) return "";
+    const clock = release?.blockTimeKnown ? release : undefined;
+    if (clock && time.unlockTime !== null && time.unlockTime !== clock.blockTime * time.unlockSlot) return "";
+    return `Opens ${unlockText(time.unlockSlot, clock)}`;
+  };
+}
 
 type TimeLockRow = { readonly recipient: string; readonly amount: string; readonly when: string; readonly offsetMinutes?: number };
 
@@ -242,13 +328,14 @@ function TimeLockFlow(props: DataProps) {
   </RequestFlow>;
 }
 
-function TimeLockClaimFlow({ locks, visible, ...props }: DataProps & { locks: readonly AccountLock[]; visible: number }) {
+function TimeLockClaimFlow({ locks, visible, openings, release, ...props }: DataProps & OpeningProps & { locks: readonly AccountLock[]; visible: number }) {
+  const opens = useOpeningTimes(props, openings, release, locks);
   const [memo, setMemo] = useState("");
   const asset = refOf(locks[0]!);
   const ids = locks.map(lock => lock.id);
   return <RequestFlow {...props} title={`Claim locked ${safe(asset.symbol)}`} form={{ ids, memo }} ready={locks.every(lock => lock.claimableNow)}
     make={() => timeLockClaimRequest(props.operations.platform, asset, ids, memo, { locks, visible })}>
-    <Facts label="Locks to claim" rows={locks.map(lock => ({ label: lockLine(lock), value: lock.id, mono: true, note: lock.claimableNow ? "Ready to claim" : "Not open yet: the network refuses it until its time" }))} />
+    <Facts label="Locks to claim" rows={locks.map(lock => ({ label: lockLine(lock), value: lock.id, mono: true, note: lock.claimableNow ? "Ready to claim" : opens(lock) || "Not open yet: the network refuses it until its time" }))} />
     {!locks.every(lock => lock.claimableNow) && <p className="flow-error" role="alert">A lock in this list is not open yet. Claim it once its time has come: the network refuses it before.</p>}
     <Memo memo={memo} onChange={setMemo} />
   </RequestFlow>;
