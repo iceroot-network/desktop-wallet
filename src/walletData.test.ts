@@ -218,6 +218,18 @@ test("lists a wallet whose address is not of this network instead of failing the
   expect(data.unreadable).toEqual([{ ref: expect.objectContaining({ id: "old" }), problem: expect.stringContaining("not an address of the connected network") }]);
 });
 
+test("a history stamp reaches the alert reader even when the result is empty", async () => {
+  const stamped = { transactions: [], total_count: 0, block_identifier: { index: 123, hash: "a".repeat(64) } };
+  const { net: local } = await recordedNetwork({ overrides: { "/search/transactions": stamped } });
+  expect(await historyOf(local, recordedAddresses()[0])).toMatchObject({ indexedHeight: 123n, records: [] });
+});
+
+test("a history stamp cannot supply an invalid height", async () => {
+  const invalid = { transactions: [], total_count: 0, block_identifier: { index: -1, hash: "a".repeat(64) } };
+  const { net: local } = await recordedNetwork({ overrides: { "/search/transactions": invalid } });
+  await expect(historyOf(local, recordedAddresses()[0])).rejects.toMatchObject({ code: "bad-answer" });
+});
+
 test("reads a page of history, newest first, with the transfer's recipients", async () => {
   const [address] = recordedHistories();
   const page = await historyOf(net, address);

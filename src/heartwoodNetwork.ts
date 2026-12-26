@@ -238,7 +238,8 @@ function buildNetwork(state: HeartwoodState, setting: HeartwoodSetting): Network
         const limit = Math.min(options.limit ?? 25, 100);
         const number = Math.max(1, options.page ?? 1);
         const result = await reader.history(String(address), (number - 1) * limit, limit);
-        return page(result.entries.map(txRecord), number, limit, result.total, result.nextOffset, result.skipped);
+        const listing = page(result.entries.map(txRecord), number, limit, result.total, result.nextOffset, result.skipped);
+        return result.indexedHeight === undefined ? listing : { ...listing, indexedHeight: BigInt(result.indexedHeight) };
       },
     },
     validators: {

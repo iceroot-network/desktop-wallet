@@ -318,7 +318,14 @@ export function payoutType(source: PayoutSource): string {
  * A page of history. `skipped` counts the records of the page whose shape this reader does not know (kept out of
  * `entries`): one record it cannot read never makes the page fail.
  */
-export type HistoryPage = { readonly entries: readonly HistoryEntry[]; readonly total: number; readonly nextOffset: number | null; readonly skipped: number };
+export type HistoryPage = {
+  readonly entries: readonly HistoryEntry[];
+  readonly total: number;
+  readonly nextOffset: number | null;
+  readonly skipped: number;
+  /** The indexer's tip at the time of the search, independent of the individual records. */
+  readonly indexedHeight?: number;
+};
 
 /** A block as the indexer's search lists it. */
 export type BlockSummary = {
@@ -504,10 +511,14 @@ export class HeartwoodReader {
   /** A page of the transactions that touch `address`, newest first (`/search/transactions` of the indexer). */
   async history(address: string, offset = 0, limit = 25): Promise<HistoryPage> {
     const answer = await this.#ask(this.#indexer(), "/search/transactions", { address, offset, limit });
+    const stamp = answer["block_identifier"];
+    const indexedHeight = stamp === undefined ? undefined : blockIdentifier(stamp, "block_identifier").height;
     const read = readHistory(answer, address);
     const entries = await this.#withPayoutSources(read.entries, address);
-    const skipped = read.skipped;
-    return { entries, total: count(answer["total_count"], "total_count"), nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null, skipped };
+    return {
+      entries, indexedHeight, skipped: read.skipped, total: count(answer["total_count"], "total_count"),
+      nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null,
+    };
   }
 
   /** The payouts of a page, named by where they came from (blockPayout.ts); the page is the same when the block headers cannot be read. */

@@ -497,6 +497,85 @@ test("a failed delayed read waits for a checked wallet before trying an unchecke
   } finally { vi.useRealTimers(); }
 });
 
+function changedAt(height: number) {
+  const view = moved(1n);
+  return { ...view, height: BigInt(height + 10), wallets: view.wallets.map(wallet => ({
+    ...wallet, info: { ...wallet.info, heartwood: { height } },
+  })) };
+}
+
+test.each(["transfer", "asset", "later page"] as const)("a history stamp behind the account keeps looking after an earlier %s", async kind => {
+  const earlier = { ...funding, id: "cd".repeat(32), ...(kind === "asset" ? { asset: { id: "a".repeat(64), decimals: 2, symbol: "GOLD" } } : {}) };
+  const history = fakeHistory();
+  let step = 0;
+  let calls = 0;
+  history.read = async (_address, page = 1) => {
+    calls += 1;
+    if (step === 0) return { records: [sent], indexedHeight: 100n, hasNext: false };
+    if (step === 2) return { records: [arrived(), earlier, sent], indexedHeight: 102n, hasNext: false };
+    if (page === 2) return { records: [sent], indexedHeight: 102n, hasNext: false };
+    const split = kind === "later page";
+    return { records: split ? [earlier] : [earlier, sent], indexedHeight: 101n, hasNext: split };
+  };
+  const { reader: alerting, alerts } = reader(history);
+  try {
+    alerting.update(read, [MAIN_TARGET()]);
+    await flush();
+    step = 1;
+    alerting.update(changedAt(102), [MAIN_TARGET()]);
+    await flush();
+    const first = kind === "asset" ? [] : [`${earlier.id}:w1`];
+    expect(alerts.flat().map(row => row.key)).toEqual(first);
+    step = 2;
+    alerting.update(changedAt(104), [MAIN_TARGET()]);
+    await flush();
+    expect(alerts.flat().map(row => row.key)).toEqual([...first, `${arrived().id}:w1`]);
+    const count = calls;
+    alerting.update(changedAt(105), [MAIN_TARGET()]);
+    await flush();
+    expect(calls).toBe(count);
+  } finally { alerting.stop(); }
+});
+
+test("a history stamp behind the account stays on the original wait budget", async () => {
+  vi.useFakeTimers();
+  try {
+    const history = fakeHistory();
+    let calls = 0;
+    history.read = async () => {
+      calls += 1;
+      const rows = calls === 1 ? [] : [{ ...sent, id: (calls + 10).toString(16).padStart(64, "0") }];
+      return { records: rows, indexedHeight: 99n, hasNext: false };
+    };
+    const { reader: alerting } = reader(history);
+    for (const value of [read, changedAt(100), changedAt(101)]) {
+      alerting.update(value, [MAIN_TARGET()]);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    await vi.runAllTimersAsync();
+    expect(calls).toBe(3 + CATCH_UP_MS.length);
+    alerting.update(changedAt(102), [MAIN_TARGET()]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(3 + CATCH_UP_MS.length);
+    alerting.stop();
+  } finally { vi.useRealTimers(); }
+});
+
+test("a history stamp at the account height needs no extra read for an older transfer", async () => {
+  const history = fakeHistory();
+  let calls = 0;
+  history.read = async () => ({ records: ++calls === 1 ? [sent] : [arrived(), sent], indexedHeight: 100n, hasNext: false });
+  const { reader: alerting, alerts } = reader(history);
+  try {
+    for (const data of [read, changedAt(100), changedAt(101)]) {
+      alerting.update(data, [MAIN_TARGET()]);
+      await flush();
+    }
+    expect(calls).toBe(2);
+    expect(alerts.flat()).toHaveLength(1);
+  } finally { alerting.stop(); }
+});
+
 test("a wallet whose rule is removed is no longer read, and a read under way is dropped", async () => {
   const { reader: alerting, history, alerts } = reader();
   alerting.update(read, [MAIN_TARGET()]);

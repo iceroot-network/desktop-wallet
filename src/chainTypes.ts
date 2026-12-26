@@ -32,6 +32,8 @@ export interface Page<T> {
   readonly hasNext: boolean;
   /** How many records of the page were left out because their shape is not known (a history page); absent when none was. */
   readonly skipped?: number;
+  /** For a stamped history search, the indexer's height when it read this page. */
+  readonly indexedHeight?: bigint;
 }
 
 /** Which page of a listing to read, and how many items it holds. */
