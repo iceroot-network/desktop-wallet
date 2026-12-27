@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { ArrowRight, Check, CircleAlert, FileKey, Trash2 } from "lucide-react";
 import { Flow } from "./Flow";
 import { afterPaint } from "./afterPaint";
 import { errorText } from "./network";
 import { pqErrorText } from "./pqKeys";
-import type { WalletReference } from "./storage";
+import { localDisplayNames, type WalletReference } from "./storage";
 import type { DeletionOutcome } from "./walletDeletion";
 import "./wallet-flows.css";
 
@@ -22,6 +22,15 @@ const REVIEW: Readonly<Record<WalletReference["kind"], string>> = {
   phrase: "This deletes the wallet from this profile, and its keystore from this device if it has one. All open wallet keys are locked too. Your funds stay on the network, and only the recovery phrase can open this wallet again.",
   watch: "This tracked wallet is deleted from this profile. It holds no key, and nothing on the network changes. Every open wallet key is locked, so the next signing with any wallet asks for its password or recovery phrase.",
 };
+
+/** Confirm only the original ordered list, including each wallet behind its label. */
+export function sameWalletChoices(shown: readonly WalletReference[], current: readonly WalletReference[]) {
+  return shown.length === current.length && shown.every((wallet, index) => {
+    const row = current[index];
+    return row.id === wallet.id && row.name === wallet.name && row.kind === wallet.kind
+      && row.address === wallet.address && row.index === wallet.index && row.createdAt === wallet.createdAt;
+  });
+}
 
 /** The danger button's label while a deletion runs. */
 export const DELETING = "Deleting…";
@@ -58,7 +67,8 @@ function firstAddressNote(count: number): string {
  * wallet's password there. A deletion that removed the keystore but could not save the wallet list
  * ends that offer for as long as the flow is open: the reveal has no stored words to read then.
  */
-export function DeleteWalletFlow({ wallet, kindLabel, privateMode, sharedFirstAddress, phraseOffered, onShowPhrase, onVerifyPassword, onDelete, onExit }: {
+export function DeleteWalletFlow({ wallet, wallets = [wallet], kindLabel, privateMode, sharedFirstAddress, phraseOffered, onShowPhrase, onVerifyPassword, onDelete, onExit }: {
+  wallets?: readonly WalletReference[];
   wallet: WalletReference; kindLabel: string; privateMode: boolean; sharedFirstAddress: number; phraseOffered: boolean;
   onShowPhrase: () => void; onVerifyPassword?: (password: string) => Promise<void>; onDelete: DeleteWallets; onExit: () => void;
 }) {
@@ -70,6 +80,15 @@ export function DeleteWalletFlow({ wallet, kindLabel, privateMode, sharedFirstAd
   const passwordField = useRef<HTMLInputElement>(null);
   const [failures, setFailures] = useState(0);
   useEffect(() => { if (failures > 0) question.current?.focus(); }, [failures]);
+  const [review] = useState(() => ({
+    wallets, wallet, name: localDisplayNames(wallets, "Wallet").get(wallet.id) ?? wallet.name,
+  }));
+  const changed = useRef(false);
+  useLayoutEffect(() => {
+    if (!sameWalletChoices(review.wallets, wallets) || !sameWalletChoices([review.wallet], [wallet])
+      || !wallets.some(row => sameWalletChoices([row], [wallet]))) changed.current = true;
+  }, [review, wallet, wallets]);
+
   const phrase = wallet.kind === "phrase";
   const needsPassword = phrase && onVerifyPassword !== undefined;
   const offered = phrase && phraseOffered && !keystoreGone;
@@ -87,6 +106,10 @@ export function DeleteWalletFlow({ wallet, kindLabel, privateMode, sharedFirstAd
       if (needsPassword) {
         await afterPaint();
         await onVerifyPassword!(password);
+      }
+      if (changed.current || (needsPassword && !passwordField.current)) {
+        setError("The wallet list changed since this screen opened. Nothing was deleted.");
+        return;
       }
       const outcome = await onDelete([wallet.id]);
       deleted = outcome.deleted.includes(wallet.id);
@@ -106,19 +129,19 @@ export function DeleteWalletFlow({ wallet, kindLabel, privateMode, sharedFirstAd
   }
   return <Flow title="Delete this wallet" steps={STEPS} current={step} onStep={busy || step === 2 ? undefined : next => { setStep(next); setError(""); }} onExit={busy ? undefined : onExit} outcome={step === 2 ? "success" : undefined}>
     {step === 0 ? <div className="flow-form">
-        <dl className="flow-facts"><div><dt>Wallet name</dt><dd><strong>{wallet.name}</strong></dd></div><div><dt>Wallet type</dt><dd><strong>{kindLabel}</strong></dd></div>{wallet.address && <div><dt>Address</dt><dd><code>{shownAddress(wallet.address, privateMode)}</code></dd></div>}</dl>
+        <dl className="flow-facts"><div><dt>Wallet name</dt><dd><strong>{review.name}</strong></dd></div><div><dt>Wallet type</dt><dd><strong>{kindLabel}</strong></dd></div>{wallet.address && <div><dt>Address</dt><dd><code>{shownAddress(wallet.address, privateMode)}</code></dd></div>}</dl>
         <p className="flow-intro">{REVIEW[wallet.kind]}</p>
         {sharedFirstAddress > 0 && <p className="flow-note">{firstAddressNote(sharedFirstAddress)}</p>}
         {wallet.alerts && <p className="flow-note">Its alerts stop, and its notification settings are deleted with it.</p>}
         <div className="flow-actions"><button className="button button-ghost" onClick={onExit}>Cancel</button><button className="button button-primary" onClick={() => setStep(1)}>Continue <ArrowRight size={16} /></button></div></div>
-      : step === 1 ? <form className="flow-form" onSubmit={confirm}><span className="flow-symbol danger-text"><Trash2 size={24} /></span><h3 className="flow-question" ref={question} tabIndex={-1}>{`Delete ${wallet.name} now? This cannot be undone.`}</h3>
+      : step === 1 ? <form className="flow-form" onSubmit={confirm}><span className="flow-symbol danger-text"><Trash2 size={24} /></span><h3 className="flow-question" ref={question} tabIndex={-1}>{`Delete ${review.name} now? This cannot be undone.`}</h3>
         {phrase && <p className="flow-note">Make sure you have its recovery phrase. Without it, this wallet cannot be opened again.</p>}
         {offered && <p className="flow-note">Not sure you wrote it down? Cancel, then show its words with your profile password from the wallet's page or its line in Settings.</p>}
         {offered && <button type="button" className="button button-secondary" disabled={busy} onClick={onShowPhrase}><FileKey size={16} /> Show recovery phrase</button>}
         {needsPassword && <label className="field"><span>Profile password</span><input ref={passwordField} type="password" autoComplete="current-password" disabled={busy} /></label>}
         {error && <p className="flow-error" role="alert">{error}</p>}
         <div className="flow-actions"><button type="button" className="button button-ghost" disabled={busy} onClick={onExit}>Cancel</button><button type="submit" className="button button-danger" disabled={busy}>{busy ? DELETING : "Delete this wallet"}</button></div></form>
-      : <div className="flow-result" role="status"><span className="flow-result-icon"><Check size={32} /></span><h3>Wallet deleted.</h3><p>{`${wallet.name} was deleted from this profile and this device.`}</p><div className="flow-actions"><button className="button button-primary" onClick={onExit}>Done <ArrowRight size={16} /></button></div></div>}
+      : <div className="flow-result" role="status"><span className="flow-result-icon"><Check size={32} /></span><h3>Wallet deleted.</h3><p>{`${review.name} was deleted from this profile and this device.`}</p><div className="flow-actions"><button className="button button-primary" onClick={onExit}>Done <ArrowRight size={16} /></button></div></div>}
   </Flow>;
 }
 
@@ -159,6 +182,8 @@ export function DeleteAllWalletsFlow({ profileName, wallets, kindLabel, privateM
   const passwordField = useRef<HTMLInputElement>(null);
   const [failures, setFailures] = useState(0);
   useEffect(() => { if (failures > 0) question.current?.focus(); }, [failures]);
+  const labels = localDisplayNames(shown, "Wallet");
+
   const byId = new Map(shown.map(wallet => [wallet.id, wallet]));
   const remaining = outcome ? [...outcome.unsaved, ...outcome.kept] : shown.map(wallet => wallet.id);
   const complete = outcome !== null && remaining.length === 0;
@@ -195,7 +220,7 @@ export function DeleteAllWalletsFlow({ profileName, wallets, kindLabel, privateM
   /** Each wallet on a row of its own: name, kind and the address in full, or hidden in privacy mode. */
   const list = (ids: readonly string[]) => <dl className="flow-facts">{ids.flatMap(id => {
     const wallet = byId.get(id);
-    return wallet ? [<div key={id}><dt>{wallet.name}</dt><dd>{kindLabel(wallet.kind)}{wallet.address && <small><code>{shownAddress(wallet.address, privateMode)}</code></small>}</dd></div>] : [];
+    return wallet ? [<div key={id}><dt>{labels.get(id) ?? wallet.name}</dt><dd>{kindLabel(wallet.kind)}{wallet.address && <small><code>{shownAddress(wallet.address, privateMode)}</code></small>}</dd></div>] : [];
   })}</dl>;
   return <Flow title="Delete all wallets" steps={STEPS} current={step} onStep={busy || step === 2 ? undefined : next => { setStep(next); setError(""); }} onExit={busy ? undefined : onExit}
     outcome={step === 2 ? (!complete ? "error" : outcome?.leftoverError ? "neutral" : "success") : undefined}>

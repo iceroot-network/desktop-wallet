@@ -32,6 +32,17 @@ const FIXTURE: WalletReference[] = [
   tracked("T2"),
 ];
 
+test("wallet removal in settings keeps profile numbers after grouping", () => {
+  const first = { ...tracked("tracked"), name: "Studio" };
+  const second = { ...phrase("wallet", 0, "sample"), name: "Studio" };
+  const props = listProps([first, second], second.id);
+  render(<SettingsWallets {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Delete wallet, Studio · Wallet 2" }));
+  expect(props.onRemove).toHaveBeenCalledWith(second);
+  fireEvent.click(screen.getByRole("button", { name: "Rename, Studio · Wallet 1" }));
+  expect(props.onRename).toHaveBeenCalledWith(first);
+});
+
 type ListProps = ComponentProps<typeof SettingsWallets>;
 
 /** The section's props: mock callbacks unless overridden by `props`. */

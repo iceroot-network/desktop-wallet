@@ -94,7 +94,7 @@ import { TrackWalletFlow } from "./TrackWalletFlow";
 import { Contacts } from "./ContactIndex";
 import { ClearSettingsFlow, type SettingReset } from "./ClearSettingsFlow";
 import { deleteWallets, listsNoWallet, stillListed, type DeletionOutcome } from "./walletDeletion";
-import { DeleteAllWalletsFlow, DeleteWalletFlow } from "./DeleteWalletFlows";
+import { DeleteAllWalletsFlow, DeleteWalletFlow, sameWalletChoices } from "./DeleteWalletFlows";
 import { DESCRIPTION_DELAY_MS, keyboardFocused } from "./DescribedButton";
 import { useDismiss } from "./useDismiss";
 import { Flow } from "./Flow";
@@ -926,7 +926,9 @@ export default function App() {
       const current = currentSession();
       return { userProfiles: current ? [current.profile] : [] };
     };
-    if (!stillListed(listing(), profileId, walletIds)) throw new Error("The wallet list changed since this screen opened. Nothing was deleted.");
+    if (!stillListed(listing(), profileId, walletIds) || (!all && !sameWalletChoices(state.profiles, currentSession()?.profile.wallets ?? []))) {
+      throw new Error("The wallet list changed since this screen opened. Nothing was deleted.");
+    }
     deletingNow.current = true; setDeleting(true);
     try {
       const outcome = await deleteWallets(walletIds, {
@@ -1499,7 +1501,7 @@ export default function App() {
             setAction(null);
             setToast(`Tracking ${wallet.name}. Alerts are on.`);
           }} onExit={() => setAction(null)} />
-          : action?.kind === "deleteWallet" ? <DeleteWalletFlow key={`deleteWallet-${action.wallet.id}`} wallet={action.wallet} kindLabel={KIND_LABEL[action.wallet.kind]} privateMode={state.hideBalances} sharedFirstAddress={sharingFirstAddress(state.profiles, action.wallet)}
+          : action?.kind === "deleteWallet" ? <DeleteWalletFlow key={`deleteWallet-${action.wallet.id}`} wallet={action.wallet} wallets={state.profiles} kindLabel={KIND_LABEL[action.wallet.kind]} privateMode={state.hideBalances} sharedFirstAddress={sharingFirstAddress(state.profiles, action.wallet)}
             phraseOffered={deletionOffer.has(action.wallet.id)} onShowPhrase={() => showPhraseFrom(action)} onVerifyPassword={password => verifyProfilePassword(activeProfile.id, password)} onDelete={ids => deleteWalletsNow(ids)} onExit={() => setAction(null)} />
           : action?.kind === "deleteAllWallets" ? <DeleteAllWalletsFlow profileName={state.profileName} wallets={state.profiles} kindLabel={kind => KIND_LABEL[kind]} privateMode={state.hideBalances} onVerifyPassword={password => verifyProfilePassword(activeProfile.id, password)} onDelete={ids => deleteWalletsNow(ids, true)} onExit={closeLocalData} />
           : action?.kind === "clearSettings" ? <ClearSettingsFlow resets={Object.values(DEVICE_RESETS)} onClear={clearSettings} onExit={closeLocalData} />

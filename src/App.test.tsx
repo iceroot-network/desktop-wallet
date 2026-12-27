@@ -3564,10 +3564,12 @@ test("Delete wallet on a line deletes that line's wallet when two wallets share 
   loadSettingsProfile([{ id: "twin", name: "Main", kind: "phrase", ...keyOf(nextPhrase(), 0), index: 0, createdAt: "2026-01-01" }]);
   mocks.open.mockReturnValue(new Promise(() => {}));
   let list = await openSettings();
-  const removes = list.getAllByRole("button", { name: "Delete wallet, Main" });
+  const removes = list.getAllByRole("button", { name: /^Delete wallet, Main · Wallet \d+$/ });
   expect(removes).toHaveLength(2);
-  fireEvent.click(removes[1]);
+  expect(list.getByRole("button", { name: "Delete wallet, Main · Wallet 1" })).toBeTruthy();
+  fireEvent.click(list.getByRole("button", { name: "Delete wallet, Main · Wallet 4" }));
   list = await confirmDeletion();
+  expect(list.getByRole("button", { name: "Delete wallet, Main" })).toBeTruthy();
   expect(stores.remove.mock.calls).toEqual([["profile", "twin"]]);
   expect(lastSavedWallets()).toEqual([["main", "Main"], ["spare", "Spare"], ["watched", "Watched"]]);
 });

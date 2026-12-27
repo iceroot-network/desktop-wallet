@@ -28,6 +28,41 @@ const facts = () => [...document.querySelectorAll(".flow-facts > div")].map(row 
 const danger = () => screen.getByRole<HTMLButtonElement>("button", { name: "Delete this wallet" });
 const toConfirm = () => fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
 
+test("wallet removal keeps the complete list number in review, confirmation and result", async () => {
+  const wallet = { ...MAIN, name: "Studio" };
+  const wallets = [{ ...WATCHED, name: "Studio" }, wallet];
+  const onDelete = vi.fn(async () => ({ deleted: [wallet.id], unsaved: [], kept: [] }));
+  renderFlow(wallet, onDelete, { wallets, privateMode: true });
+  expect(facts()[0]).toEqual(["Wallet name", "Studio · Wallet 2"]);
+  expect(document.body.textContent).not.toContain(ADDRESS);
+  toConfirm();
+  expect(screen.getByText("Delete Studio · Wallet 2 now? This cannot be undone.")).toBeTruthy();
+  fireEvent.click(danger());
+  await screen.findByText("Studio · Wallet 2 was deleted from this profile and this device.");
+  expect(onDelete).toHaveBeenCalledWith([MAIN.id]);
+  expect(wallet.name).toBe("Studio");
+});
+
+test("wallet removal stops if the list changes during password verification", async () => {
+  const wallet = { ...MAIN, name: "Studio" };
+  const other = { ...WATCHED, name: "Studio" };
+  let finish!: () => void;
+  const verify = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+  const remove = vi.fn(async () => ({ deleted: [wallet.id], unsaved: [], kept: [] }));
+  const view = (wallets: WalletReference[]) => <DeleteWalletFlow wallet={wallet} wallets={wallets}
+    kindLabel="Wallet" privateMode sharedFirstAddress={0} phraseOffered={false}
+    onVerifyPassword={verify} onShowPhrase={vi.fn()} onDelete={remove} onExit={vi.fn()} />;
+  const app = render(view([other, wallet]));
+  toConfirm();
+  fireEvent.change(screen.getByLabelText("Profile password"), { target: { value: "sample" } });
+  fireEvent.click(danger());
+  await vi.waitFor(() => expect(verify).toHaveBeenCalledOnce());
+  app.rerender(view([wallet, other]));
+  finish();
+  expect((await screen.findByRole("alert")).textContent).toContain("The wallet list changed");
+  expect(remove).not.toHaveBeenCalled();
+});
+
 test("the review names the wallet, its type and its full address, and says what goes, before any deletion", () => {
   const onDelete = vi.fn<DeleteWallets>();
   renderFlow(MAIN, onDelete);
@@ -240,6 +275,13 @@ const listUnder = (text: string) => [...within(screen.getByRole("status")).getBy
 const deleteAll = () => screen.getByRole<HTMLButtonElement>("button", { name: "Delete all wallets" });
 const typeWord = (text: string) => fireEvent.change(screen.getByLabelText("Type DELETE ALL to confirm"), { target: { value: text } });
 
+test("wallet removal distinguishes repeated names in the full list too", () => {
+  renderAll([{ ...MAIN, name: "Studio" }, { ...WATCHED, name: "Studio" }], undefined, { privateMode: true });
+  expect(screen.getByText("Studio · Wallet 1")).toBeTruthy();
+  expect(screen.getByText("Studio · Wallet 2")).toBeTruthy();
+  expect(document.body.textContent).not.toContain(ADDRESS);
+});
+
 test("Delete all wallets lists every wallet on a row of its own, with the counts and what stays, before any deletion", () => {
   const onDelete = vi.fn<DeleteWallets>();
   renderAll([FIRST, SECOND, THIRD], onDelete);
@@ -275,7 +317,7 @@ test("the review says the wallets' alerts stop when a wallet it deletes has an a
 
 test("two wallets with the same name show as two rows, each with its address, hidden in privacy mode", () => {
   renderAll([FIRST, { ...SECOND, name: "First" }]);
-  expect(rows()).toEqual([["First", `Wallet${FIRST.address}`], ["First", `Wallet${SECOND.address}`]]);
+  expect(rows()).toEqual([["First · Wallet 1", `Wallet${FIRST.address}`], ["First · Wallet 2", `Wallet${SECOND.address}`]]);
   cleanup();
   renderAll([FIRST, SECOND], undefined, { privateMode: true });
   expect(rows()).toEqual([["First", "Wallet••••••••••••"], ["Second", "Wallet••••••••••••"]]);

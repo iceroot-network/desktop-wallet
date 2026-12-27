@@ -3,7 +3,7 @@ import { useEffect, useId, useRef } from "react";
 import { ArrowRight, Check, FileKey, ScanEye, Tag, Trash2, Wallet2 } from "lucide-react";
 import { indexOf, phraseGroups } from "./accounts";
 import { DescribedButton } from "./DescribedButton";
-import type { WalletReference } from "./storage";
+import { localDisplayNames, type WalletReference } from "./storage";
 import "./settings-wallets.css";
 
 /**
@@ -86,6 +86,7 @@ export type SettingsWalletsProps = {
 
 type LineActions = Omit<SettingsWalletsProps, "wallets"> & {
   /** Keeps each line's heading by wallet id, for focus. */
+  readonly names: ReadonlyMap<string, string>;
   readonly headings: Map<string, HTMLHeadingElement>;
 };
 
@@ -99,16 +100,17 @@ type LineActions = Omit<SettingsWalletsProps, "wallets"> & {
  */
 function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4; actions: LineActions }) {
   const { wallet } = line;
+  const name = actions.names.get(wallet.id) ?? wallet.name;
   const inUse = actions.selectedId === wallet.id;
   const tracked = wallet.kind === "watch";
   const Heading = level === 3 ? "h3" : "h4";
   const status = tracked ? "Tracking" : "In use";
   const StatusIcon = tracked ? ScanEye : Check;
   return <div className="settings-wallets-line">
-    <span className="wallet-avatar" aria-hidden="true"><WalletIcon name={wallet.name} value={wallet.icon} /></span>
+    <span className="wallet-avatar" aria-hidden="true"><WalletIcon name={name} value={wallet.icon} /></span>
     <div className="settings-wallets-name">
       <Heading tabIndex={-1} ref={element => { if (element) actions.headings.set(wallet.id, element); else actions.headings.delete(wallet.id); }}>
-        {wallet.name}{inUse && <span className="settings-wallets-hidden">{`, ${status}`}</span>}
+        {name}{inUse && <span className="settings-wallets-hidden">{`, ${status}`}</span>}
       </Heading>
       <small>{line.kind}</small>
     </div>
@@ -116,18 +118,18 @@ function WalletLine({ line, level, actions }: { line: SettingsLine; level: 3 | 4
       {inUse
         ? <li className="settings-wallets-action settings-wallets-status" aria-hidden="true"><StatusIcon size={16} aria-hidden="true" />{status}</li>
         : <li className="settings-wallets-action">
-          <button type="button" className="button button-secondary" aria-label={`${tracked ? "Track" : "Use"}, ${wallet.name}`} onClick={() => actions.onChoose(wallet.id)}>
+          <button type="button" className="button button-secondary" aria-label={`${tracked ? "Track" : "Use"}, ${name}`} onClick={() => actions.onChoose(wallet.id)}>
             <StatusIcon size={16} aria-hidden="true" />{tracked ? "Track" : "Use"}
           </button>
         </li>}
-      <DescribedButton label="Open wallet" name={`Open wallet, ${wallet.name}`} icon={ArrowRight}
+      <DescribedButton label="Open wallet" name={`Open wallet, ${name}`} icon={ArrowRight}
         description={inUse ? "Opens this wallet’s activity and actions." : "Selects this wallet and opens its activity and actions."}
         onClick={() => actions.onOpen(wallet.id)} />
-      {wallet.kind === "phrase" && actions.offered.has(wallet.id) && <DescribedButton label="Recovery phrase" name={`Recovery phrase, ${wallet.name}`} icon={FileKey}
+      {wallet.kind === "phrase" && actions.offered.has(wallet.id) && <DescribedButton label="Recovery phrase" name={`Recovery phrase, ${name}`} icon={FileKey}
         description="Asks for your profile password, then shows its words on this screen only. If this device cannot read its stored copy, it says so instead." onClick={() => actions.onShowPhrase(wallet)} />}
-      <DescribedButton label="Rename" name={`Rename, ${wallet.name}`} icon={Tag}
+      <DescribedButton label="Rename" name={`Rename, ${name}`} icon={Tag}
         description="Gives it another name in this profile. Nothing else changes." onClick={() => actions.onRename(wallet)} />
-      <DescribedButton label="Delete wallet" name={`Delete wallet, ${wallet.name}`} icon={Trash2} className="button button-ghost danger-text"
+      <DescribedButton label="Delete wallet" name={`Delete wallet, ${name}`} icon={Trash2} className="button button-ghost danger-text"
         description={wallet.kind === "phrase" && indexOf(wallet) > 0 ? DELETE_ADDRESS_DESCRIPTION : DELETE_DESCRIPTION[wallet.kind]} onClick={() => actions.onRemove(wallet)} />
     </ul>
   </div>;
@@ -159,7 +161,7 @@ export function SettingsWallets({ wallets, ...props }: SettingsWalletsProps) {
     headings.get(selectedId)?.focus();
   }, [selectedId, headings]);
   if (!wallets.length) return null;
-  const actions: LineActions = { ...props, headings, onChoose: id => { chosen.current = id; onChoose(id); } };
+  const actions: LineActions = { ...props, names: localDisplayNames(wallets, "Wallet"), headings, onChoose: id => { chosen.current = id; onChoose(id); } };
   return <section className="panel settings-panel settings-wallets" aria-labelledby={headingId}>
     <div className="panel-head"><h2 id={headingId} ref={sectionHeading} tabIndex={-1}><Wallet2 aria-hidden="true" size={19} /> Wallets</h2></div>
     <p className="settings-copy">Choose Use or Track to set the default wallet. Open a wallet to view its activity, assets and available actions. Tracked wallets cannot sign transactions.</p>
