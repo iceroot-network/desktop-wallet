@@ -59,8 +59,17 @@ export async function incomingLockRowsFrom(reader: HeartwoodReader, address: str
     if (++pages > MAX_LOCK_PAGES) throw new ChainError("unavailable", "The incoming locks could not be read.");
   });
   checkActive();
-  const release: Pick<AssetRelease, "epochUnix" | "blockTime"> | undefined = await readRelease(reader).catch(() => undefined);
-  const first = await windowAt(0);
+  const release = await readRelease(reader).catch(() => undefined);
+  const first = await windowAt(0).catch(reason => {
+    checkActive();
+    // Older configurations omit the feature group. Never discard a partial scan or a successful read.
+    if (pages === 1 && release?.blockTimeKnown && release.lockFeaturesKnown && !release.timeLocks && !release.htlc
+      && reason instanceof ChainError && reason.code === "refused"
+      && reason.details["status"] === 404 && reason.details["nodeCode"] === "route_not_found") {
+      return { locks: [], total: 0, next: null };
+    }
+    throw reason;
+  });
   checkActive();
   if (!first.locks.length) { lockCaches.delete(connection); return []; }
   // Only replace the previous cache after a complete search.

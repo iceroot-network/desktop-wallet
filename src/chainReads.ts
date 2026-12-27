@@ -39,6 +39,8 @@ export type AssetRelease = {
   readonly blockTime: number;
   /** Distinguish an explicit network clock from the fallback used by older replies. */
   readonly blockTimeKnown?: boolean;
+  /** A missing feature group predates lock support. Partial or malformed groups are inconclusive. */
+  readonly lockFeaturesKnown?: boolean;
   /** A time-locked entry is at least this many whole units of its asset, or null when the network states none. */
   readonly minEntryWholeUnits: bigint | null;
   /** A hash lock's expiry is at least this many blocks away, or null when the network states none. */
@@ -74,6 +76,8 @@ export async function readRelease(reader: HeartwoodReader): Promise<AssetRelease
     assets: flag('assets'), timeLocks: flag('time_locks'), htlc: flag('htlc'), swaps: flag('swaps'),
     epochUnix: count(answer['epoch_unix'], 'epoch_unix'), blockTime,
     blockTimeKnown: Number.isSafeInteger(blockTime) && milestone['blockTime'] === blockTime,
+    lockFeaturesKnown: !Object.hasOwn(answer, 'seedbed')
+      || ['assets', 'time_locks', 'htlc', 'swaps'].every(name => typeof seedbed[name] === 'boolean'),
     minEntryWholeUnits: optionalUnits(milestone['timeLocks.minEntryWholeUnits']),
     minLockBlocks: minLock === null ? null : Number(minLock),
     burnMinimum: optionalUnits(milestone['burn.minimumAmount']),

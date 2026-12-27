@@ -588,6 +588,40 @@ test("Activity reuses the openings of 48 locks across five blocks and drops a tr
   expect(search).toHaveBeenCalledTimes(3);
 });
 
+test.each([
+  "disabled", "legacy", "time", "hash", "incomplete", "malformed", "bad switch", "missing clock",
+  "unknown", "different status", "different refusal", "later page", "interrupted", "open lock",
+])("Activity checks lock support before dismissing an unsupported route (%s)", async mode => {
+  const { locks, detail, search } = lockHistory(1);
+  const disabled = { assets: true, time_locks: mode === "time", htlc: mode === "hash", swaps: false };
+  const failure = new ChainError("refused", "Request refused", {
+    status: mode === "different status" ? 503 : 404, nodeCode: mode === "different refusal" ? "missing" : "route_not_found",
+  });
+  let stopped = false;
+  const list = vi.fn((body: Record<string, unknown>) => {
+    if (mode === "open lock") return { locks, total_count: 1 };
+    if (mode === "later page" && body["offset"] === 0) return { locks, total_count: 2, next_offset: 1 };
+    if (mode === "interrupted") stopped = true;
+    throw failure;
+  });
+  const reader = chain({ root: 0n, tny: 0n }, {
+    "/network/configuration": () => {
+      if (mode === "unknown") throw new ChainError("unavailable", "Read unavailable");
+      const seedbed = mode === "incomplete" ? { time_locks: false, htlc: false }
+        : mode === "malformed" ? null : mode === "bad switch" ? { ...disabled, swaps: "false" } : disabled;
+      return { epoch_unix: 1_700_000_000, milestone: mode === "missing clock" ? {} : { blockTime: 8 },
+        ...(mode === "legacy" ? {} : { seedbed }) };
+    },
+    "/account/locks": list, "/lock": detail, "/search/transactions": search,
+  });
+  const rows = incomingLockRowsFrom(reader, OWN, 10, "ROOT", reader, () => stopped);
+  if (mode === "disabled" || mode === "legacy") await expect(rows).resolves.toEqual([]);
+  else if (mode === "interrupted") await expect(rows).rejects.toMatchObject({ name: "AbortError" });
+  else if (mode === "open lock") await expect(rows).resolves.toHaveLength(1);
+  else await expect(rows).rejects.toBe(failure);
+  expect(list).toHaveBeenCalledTimes(mode === "later page" ? 2 : 1);
+});
+
 test.each([300, 301, 305, 420])("Activity starts with the ten newest of %i incoming locks", async total => {
   const { reader } = lockHistory(total);
   const rows = await incomingLockRowsFrom(reader, OWN);
