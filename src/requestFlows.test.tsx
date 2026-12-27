@@ -8,6 +8,7 @@ import { TransferSession } from "./shared/wallet-ops/transferSession";
 import { AccountKeysPage } from "./AccountKeysPage";
 import * as keys from "./pqKeys";
 import { lockAll } from "./keys";
+import { askedOnLock } from "./onLock";
 import { LocksPage } from "./LocksPage";
 import { SwapPage } from "./SwapPage";
 import { ShareDeclareFlow, ValidatorUpdateFlow } from "./ValidatorKeyFlows";
@@ -563,6 +564,60 @@ test.each(["key", "link", "settle", "draft"] as const)("leaving an offer during 
   expect(calls("id_draft_offer")).toHaveLength(stage === "draft" ? 1 : 0);
   expect(calls("id_draft_release")).toEqual(stage === "draft" ? [{ draft: 11 }] : []);
   expect(calls("id_offer_sign")).toEqual([]);
+});
+
+test.each(["sign", "draft"] as const)("offer retention starts only at signing and stops after a failed %s", async stage => {
+  const { finish, unmount } = await delayedOffer(stage);
+  try {
+    expect(askedOnLock("keep")).toBe(stage === "sign");
+    await finish();
+    expect(askedOnLock("keep")).toBe(false);
+    expect(screen.queryByLabelText("Offer file")).toBeNull();
+  } finally { unmount(); }
+});
+
+test.each(["lock", "chain", "wallet", "exit", "mismatch"] as const)("the signed offer is confined to its original session (%s)", async change => {
+  const { operations, refresh, review } = await fillAssetForm("offer");
+  const command = operations.platform.command;
+  let terms: Record<string, unknown> = {};
+  vi.spyOn(operations.platform, "command").mockImplementation(async (name, args) => {
+    if (name === "id_draft_offer") {
+      terms = JSON.parse(String(args["terms"]));
+      return { draft: 11, preview: JSON.stringify({
+        ...pin, network: "devnet", ...terms, kind: "offer", id: transactionId, maker: FUNDED_ADDRESS,
+      }) };
+    }
+    if (name === "id_offer_sign") return { offer: "Sample offer" };
+    if (name === "id_offer_read") return JSON.stringify({
+      ...terms, id: change === "mismatch" ? "a".repeat(64) : transactionId, maker: FUNDED_ADDRESS, signers: [0], carriedKey: false,
+    });
+    return command(name, args);
+  });
+  review();
+  const sign = await screen.findByRole("button", { name: "Sign the offer" });
+  expect(askedOnLock("keep")).toBe(false);
+  fireEvent.click(sign);
+  if (change === "mismatch") {
+    await screen.findByText(/The signed offer is not the one that was shown/);
+  } else {
+    expect((await screen.findByLabelText<HTMLTextAreaElement>("Offer file")).value).toBe("Sample offer");
+    expect(askedOnLock("keep")).toBe(true);
+    refresh(42n);
+    expect(screen.getByLabelText("Offer file")).toBeTruthy();
+    if (change === "lock") act(() => lockAll());
+    if (change === "exit") fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    if (change === "chain") {
+      vi.mocked(operations.pin).mockReturnValue({ ...pin, genesisHash: "a".repeat(64) });
+      refresh(43n);
+    }
+    if (change === "wallet") {
+      const wallet = operations.wallet();
+      vi.spyOn(operations, "wallet").mockReturnValue({ ...wallet, id: "different" });
+      refresh(43n);
+    }
+  }
+  expect(screen.queryByLabelText("Offer file")).toBeNull();
+  expect(askedOnLock("keep")).toBe(false);
 });
 
 test.each(["link", "draft", "sign"] as const)("a late offer %s cannot replace or dispose of a new review after a lock", async stage => {

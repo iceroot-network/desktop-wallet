@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowRight, Copy, FilePenLine, FileSearch, Link2 } from "lucide-react";
 import { SwapConnect } from "./SwapConnect";
 import { subscribeLocks } from "./keys";
+import { useOnLock } from "./onLock";
 import { assetUnits, exactAmount } from "./shared/wallet-ops/pqOperations";
 import { LOOK_ALIKE_CONFIRM, lookAlikeWarning, valueText } from "./shared/wallet-ops/assetText";
 import { closeLink, openLink, previewChainProblem, readDraft, releaseDraft } from "./shared/wallet-ops/pqSend";
@@ -28,12 +29,12 @@ export function SwapPage(props: DataProps) {
   const { release } = useRelease(props.operations);
   const data = { ...props, onExit: () => setView("home") };
   if (release && !release.swaps) return <Unavailable title="Swap" what="swaps" onExit={props.onExit} />;
-  if (view === "connect") {
+  if (view === "connect" || view === "make") {
     const { operations } = props;
-    const key = JSON.stringify([operations.profileId, operations.wallet().id, operations.wallet().address, operations.pin()]);
-    return <SwapConnect key={key} {...data} />;
+    const wallet = operations.wallet();
+    const key = JSON.stringify([operations.profileId, wallet.id, wallet.address, operations.pin()]);
+    return view === "connect" ? <SwapConnect key={key} {...data} /> : <MakeOffer key={key} {...data} />;
   }
-  if (view === "make") return <MakeOffer {...data} />;
   if (view === "take") return <TakeOffer {...data} />;
   return <div className="operation-asset-panels exchange-page">
     <Section title="How would you like to swap?">
@@ -102,6 +103,7 @@ function MakeOffer(props: DataProps) {
   const [problem, setProblem] = useState("");
   const [review, setReview] = useState<Review | null>(null);
   const [file, setFile] = useState("");
+  const askNow = useOnLock(file ? "keep" : null);
   const [copied, setCopied] = useState("");
   const [lookAlikeSeen, setLookAlikeSeen] = useState(false);
   // An operation owns its handles until a lock, cancellation or navigation detaches it.
@@ -116,7 +118,11 @@ function MakeOffer(props: DataProps) {
   }
   // A lock wipes the keys and the drafts with them: the review goes, what was typed stays.
   useEffect(() => {
-    const unsubscribe = subscribeLocks(() => { void dispose(); setReview(null); setBusy(false); });
+    const unsubscribe = subscribeLocks(() => {
+      askNow(null);
+      void dispose();
+      setFile(""); setCopied(""); setReview(null); setBusy(false);
+    });
     return () => { unsubscribe(); void dispose(); };
   }, []);
 
@@ -230,6 +236,8 @@ function MakeOffer(props: DataProps) {
       const expiryProblem = offerExpiryProblem(String(current.terms.expiryHeight), liveHeight);
       if (expiryProblem) throw new Error(expiryProblem);
       operations.requireIdentity();
+      // A connection check must not discard an offer that the bridge is already signing.
+      askNow("keep");
       const made = await operations.platform.command<{ offer: string }>("id_offer_sign", { draft: current.draft, carryKey: current.carry });
       if (!active()) return;
       // The draft is spent. The file must read as the offer that was shown.
@@ -242,7 +250,10 @@ function MakeOffer(props: DataProps) {
       }
       setFile(made.offer);
     } catch (reason) {
-      if (active()) setProblem(pqErrorText(reason, "The offer could not be signed."));
+      if (active()) {
+        askNow(null);
+        setProblem(pqErrorText(reason, "The offer could not be signed."));
+      }
     } finally {
       if (active()) {
         setReview(null);
