@@ -3871,7 +3871,7 @@ test("Settings Security Change profile password rotates the vault password and r
   fireEvent.click(screen.getByRole("checkbox"));
   fireEvent.click(screen.getByRole("button", { name: "Change password" }));
 
-  await screen.findByRole("heading", { name: "Profile password changed.", level: 3 });
+  await screen.findByRole("heading", { name: "Your profile password changed.", level: 3 });
   expect(testVault.mocks.changePassword).toHaveBeenCalledWith("profile", TEST_PASSWORD, "rotated-profile-pass-1");
   fireEvent.click(screen.getByRole("button", { name: "Done" }));
 
