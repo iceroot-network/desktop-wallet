@@ -336,6 +336,33 @@ test.each(["missing", "replaced"])("a delayed list with a %s validator cannot ch
   expect(!!screen.queryByRole("checkbox", { name: /^balsam/ })).toBe(change === "replaced");
 });
 
+test.each(["missing", "replaced", "empty", "offline"])("vote review names only unverifiable selections (%s)", async mode => {
+  const flow = testOperationScreen({ kind: "vote", operation: { entries } });
+  const { operations } = flow.props;
+  operations.votingOptions.mockResolvedValue(options);
+  const latest = operations.votingValidators;
+  if (mode === "offline") latest.mockRejectedValueOnce(new Error("Offline"));
+  else latest.mockResolvedValueOnce(mode === "empty" ? [] : mode === "missing" ? [options.validators[0]]
+    : [options.validators[0], { ...options.validators[1], address: "changed" }]);
+  latest.mockRejectedValueOnce(new Error("Offline")).mockResolvedValue(options.validators);
+  const sign = await reviewPicks(flow);
+  const review = within(screen.getByLabelText("What you sign"));
+  const missing = (name: string) => `Could not verify the selection for ${name}.`;
+  expect(sign.disabled).toBe(true);
+  expect(review.getByText(verificationWarning)).toBeTruthy();
+  expect(review.queryAllByText(missing("balsam"))).toHaveLength(mode === "offline" ? 0 : 1);
+  expect(review.queryAllByText(missing("alder"))).toHaveLength(mode === "empty" ? 1 : 0);
+  expect(review.getByRole("alert").textContent).not.toContain("changed");
+  await act(async () => fireEvent.click(review.getByRole("button", { name: "Check again" })));
+  expect(sign.disabled).toBe(true);
+  expect(review.getByText(verificationWarning)).toBeTruthy();
+  expect(review.queryByText(/Could not verify the selection/)).toBeNull();
+  fireEvent.click(review.getByRole("button", { name: "Check again" }));
+  await waitFor(() => expect(sign.disabled).toBe(false));
+  expect(review.queryByRole("alert")).toBeNull();
+  expect(flow.command.mock.calls.map(([name]) => name)).not.toContain("id_draft_sign");
+});
+
 test("an incomplete list distinguishes a fresh refusal from a stale one", async () => {
   const flow = testOperationScreen({ kind: "vote", operation: { entries } });
   const { operations } = flow.props;

@@ -86,7 +86,8 @@ function VoteFlow(props: VotePageProps & {
 }) {
   const { options: { validators: listed, rules, identity }, wallet, editing, allowed, onAction, onExit } = props;
   const [checked, setChecked] = useState<Options["validators"] | null>(null);
-  const [unverified, setUnverified] = useState<readonly string[]>([]);
+  // A failed read cannot identify individual validators. Keep only the general warning in that case.
+  const [missingSelections, setMissingSelections] = useState<readonly string[] | null>([]);
   const validators = checked ?? listed;
   const view = wallet?.data.wallets.find(item => item.ref.id === wallet.selectedWalletId);
   const vote = useVoteForm(rules, validators);
@@ -94,6 +95,7 @@ function VoteFlow(props: VotePageProps & {
   const current = identity.vote.filter(entry => eligible.has(entry.validator));
   const names = editing ? vote.names : current.map(entry => entry.validator);
   const flagged = names.filter(name => validators.some(item => item.name === name && voteBlocked(item)));
+  const unverified = missingSelections ?? names;
   const verifiedFlags = flagged.filter(name => !unverified.includes(name));
   const remove = (targets: readonly string[]) => change(names.filter(name => !targets.includes(name)));
 
@@ -128,10 +130,10 @@ function VoteFlow(props: VotePageProps & {
       const { updated, missing } = await refresh();
       if (signal.aborted) return false;
       setChecked(updated);
-      setUnverified(missing);
+      setMissingSelections(missing);
       return !missing.length && !updated.some(item => names.includes(item.name) && voteBlocked(item));
     } catch {
-      if (!signal.aborted) setUnverified(names);
+      if (!signal.aborted) setMissingSelections(null);
       return false;
     }
   }
@@ -217,7 +219,8 @@ function VoteFlow(props: VotePageProps & {
   if (!allowed) return page;
   return <WalletOperationFlow {...props} title={copy.voteTitle} form={vote.form} ready={ready}
     voteTable={{ validators, replacesVote: identity.vote.length > 0, refused, recheck,
-      flagged: verifiedFlags, remove: () => remove(verifiedFlags), refreshFailed: unverified.length > 0 }}>
+      flagged: verifiedFlags, remove: () => remove(verifiedFlags), refreshFailed: unverified.length > 0,
+      missingSelections: missingSelections?.filter(name => names.includes(name)) ?? [] }}>
     {page}
   </WalletOperationFlow>;
 }
