@@ -19,6 +19,11 @@ import { PhraseFields, unknownWords } from "./PhraseFields";
 import type { WalletReference } from "./storage";
 import "./create-wallet.css";
 
+/** Only the profile save can identify a duplicate. A storage error may still be retried. */
+export class DuplicateWalletError extends Error {
+  constructor() { super("This address is already a wallet of this profile."); }
+}
+
 /**
  * Create or import a signing wallet inside an already-unlocked profile.
  * Create: Backup -> Verify -> Name & save.
@@ -196,6 +201,7 @@ export function CreateWalletFlow({
   const typedCheck = useRef(0);
   async function checkTyped(next: string[], issue?: string) {
     const ticket = ++typedCheck.current;
+    setError("");
     setTyped(next);
     setValid(false);
     setTypedProblem(issue ?? null);
@@ -265,9 +271,15 @@ export function CreateWalletFlow({
         if (!finishedRef.current) void removeKeystore(profileId, result.id).catch(() => undefined);
         return;
       }
-      if (reason instanceof Error && /already/i.test(reason.message)) {
+      if (reason instanceof DuplicateWalletError) {
         sealedRef.current = null;
         setSealed(null);
+        if (mode === "import") {
+          // Sealing already cleared the words. A new import needs a fresh entry.
+          setStep(0);
+          setName("");
+          setTypedProblem(null);
+        }
       }
       setError(errorText(reason, "Could not save the wallet")); setBusy(false);
     } finally {

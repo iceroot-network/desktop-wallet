@@ -2293,6 +2293,36 @@ async function reachNameAndSave(words: string[]) {
   await screen.findByRole("heading", { name: "Name and save" });
 }
 
+async function startSampleImport() {
+  const [address] = recordedAddresses();
+  persist.on = true;
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  testVault.mocks.sealTyped.mockResolvedValueOnce({ address, publicKey: "ab".repeat(8) });
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  fireEvent.click(await screen.findByRole("button", { name: "Wallets" }));
+  fireEvent.click((await screen.findAllByRole("button", { name: "Import wallet" }))[0]);
+  const first = await screen.findByLabelText("Word 1 of 24");
+  fireEvent.paste(first, { clipboardData: { getData: () => Array(24).fill("test").join(" ") } });
+  const next = screen.getByRole<HTMLButtonElement>("button", { name: "Continue" });
+  await vi.waitFor(() => expect(next.disabled).toBe(false));
+  fireEvent.click(next);
+  fireEvent.change(await screen.findByLabelText("Wallet name"), { target: { value: "Sample" } });
+  fireEvent.click(screen.getByRole("button", { name: "Import wallet" }));
+}
+
+test("a duplicate import returns to empty inputs and requires a new entry", async () => {
+  await startSampleImport();
+  await screen.findByText("This address is already a wallet of this profile.");
+  const first = screen.getByLabelText<HTMLInputElement>("Word 1 of 24");
+  expect(screen.getAllByLabelText<HTMLInputElement>(/^Word \d+ of 24$/).every(field => !field.value)).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Continue" }).disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "Import wallet" })).toBeNull();
+  fireEvent.change(first, { target: { value: "test" } });
+  expect(screen.queryByText("This address is already a wallet of this profile.")).toBeNull();
+  expect(testVault.mocks.sealTyped).toHaveBeenCalledTimes(1);
+});
+
 test("a new wallet is sealed under the profile vault before the metadata that names it, and never inside metadata", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   testVault.seed(emptyState());

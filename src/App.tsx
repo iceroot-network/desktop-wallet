@@ -57,7 +57,7 @@ import { lockSettled, pqErrorText } from "./pqKeys";
 import { listOrphanKeystores, removeKeystore, removeProfileKeystores } from "./keystores";
 import { usePhraseOffer } from "./phraseOffer";
 import { ProfileChooser, Onboarding, type RemoveProfileAuth } from "./ProfileScreens";
-import { CreateWalletFlow } from "./CreateWallet";
+import { CreateWalletFlow, DuplicateWalletError } from "./CreateWallet";
 import { EmptyWalletCard, SigningWalletPrompt, activityCopy, assetsCopy, overviewCopy, receiveCopy } from "./NoWallet";
 import { ConnectionDetails, ConnectionRow, ConnectionStatesGuide } from "./ConnectionStatus";
 import { HeadingNetworkButton, NetworkOptions, networkLabel as labelFor } from "./NetworkMenu";
@@ -1021,11 +1021,11 @@ export default function App() {
     const profileId = current.id;
     if (current.wallets.some(item => item.address === wallet.address)) {
       await removeKeystore(profileId, wallet.id).catch(() => undefined);
-      throw new Error("This address is already a wallet of this profile.");
+      throw new DuplicateWalletError();
     }
     const applied = await persistProfile(latest => {
       if (latest.wallets.some(item => item.address === wallet.address)) {
-        throw new Error("This address is already a wallet of this profile.");
+        throw new DuplicateWalletError();
       }
       return { ...latest, wallets: [...latest.wallets, wallet], selectedWalletId: wallet.id };
     });

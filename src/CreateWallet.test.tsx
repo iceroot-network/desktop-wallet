@@ -382,6 +382,23 @@ test("Back from Verify shows the same words, and Back from Backup leaves without
   expect(onFinish).not.toHaveBeenCalled();
 });
 
+test("a duplicate import is distinct from a store that is already busy", async () => {
+  const onFinish = vi.fn<Finish>().mockRejectedValueOnce(new Error("Storage is already busy.")).mockResolvedValue(undefined);
+  render(<CreateWalletFlow mode="import" theme="dark" profileId="profile" onFinish={onFinish} onExit={() => {}} />);
+  const first = await screen.findByLabelText("Word 1 of 24");
+  fireEvent.paste(first, { clipboardData: { getData: () => Array(24).fill("test").join(" ") } });
+  const next = screen.getByRole<HTMLButtonElement>("button", { name: "Continue" });
+  await vi.waitFor(() => expect(next.disabled).toBe(false));
+  fireEvent.click(next);
+  fireEvent.change(await screen.findByLabelText("Wallet name"), { target: { value: "Sample" } });
+  fireEvent.click(screen.getByRole("button", { name: "Import wallet" }));
+  await screen.findByText("Storage is already busy.");
+  fireEvent.click(screen.getByRole("button", { name: "Save wallet" }));
+  await vi.waitFor(() => expect(onFinish).toHaveBeenCalledTimes(2));
+  expect(made.sealed).toHaveLength(1);
+  expect(onFinish.mock.calls[0]![0].id).toBe(onFinish.mock.calls[1]![0].id);
+});
+
 test("after a failed save the sealed wallet is kept, and saving again reuses the sealed wallet without re-sealing", async () => {
   const onFinish = vi.fn<Finish>().mockRejectedValueOnce(new Error("The disk is full.")).mockResolvedValue(undefined);
   render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={() => {}} />);
