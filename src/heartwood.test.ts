@@ -95,6 +95,25 @@ test("an asset supply must fit in u128", async () => {
   await expect(supply(max + 1n)).rejects.toMatchObject({ code: "bad-answer" });
 });
 
+test("pending activity uses both nonce values from the requested account details", async () => {
+  const check = async (details: object) => {
+    const data = { ...RECORDED.details, address: FUNDED_ADDRESS, nonce: "10", mempool_nonce: "14", ...details };
+    const { post, calls } = replay({ "/account/details": data });
+    const reader = new HeartwoodReader(target, post);
+    await reader.configuration();
+    const result = await reader.account(FUNDED_ADDRESS);
+    expect(calls.filter(call => call.route === "/account/details")).toHaveLength(1);
+    return result.pendingAtNode === true;
+  };
+  expect(await check({})).toBe(true);
+  expect(await check({ nonce: "14" })).toBe(false);
+  expect(await check({ nonce: "15" })).toBe(false);
+  expect(await check({ nonce: undefined })).toBe(false);
+  expect(await check({ address: "elsewhere" })).toBe(false);
+  expect(await check({ mempool_nonce: undefined })).toBe(false);
+  expect(await check({ mempool_nonce: "18446744073709551616" })).toBe(false);
+});
+
 test("only a valid registered name for the requested address is shown, independently of validator status", async () => {
   const account = async (details: object) => {
     const reader = new HeartwoodReader(target, replay({ "/account/details": { ...RECORDED.details, ...details } }).post);

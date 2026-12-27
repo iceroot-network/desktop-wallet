@@ -166,12 +166,12 @@ test("the embedded activity toolbar filters pending entries without repeating th
   view.rerender(<WalletActivity {...props} embedded />);
   expect(screen.queryByText("Available balance")).toBeNull();
   expect(screen.getByRole("button", { name: "All activity 2" })).toBeTruthy();
-  click("1 pending");
+  click("1 pending on this page");
   expect(amounts()).toEqual([large]);
-  click("1 pending");
+  click("1 pending on this page");
   expect(amounts()).toEqual([small, large]);
   click("Older");
-  expect(await screen.findByRole("button", { name: "0 pending" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "0 pending on this page" })).toBeTruthy();
 });
 
 test("Activity combines direction, memo, address and status filters and pages through the node's history", async () => {

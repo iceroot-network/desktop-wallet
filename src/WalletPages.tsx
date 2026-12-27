@@ -488,6 +488,8 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
   const [showVote, setShowVote] = useState(false);
   const [sort, setSort] = useState<{ key: ActivitySort; desc: boolean }>({ key: "date", desc: true });
   const wallet = walletFor(props);
+  const activityAccount = wallet && !props.compact && !props.hideBalances ? accountDetails(wallet.info) : null;
+  const pendingAtNode = activityAccount?.pendingAtNode === true && activityAccount.address === address;
   const currentYear = new Date().getUTCFullYear();
   const data = (props.compact ? records?.slice(0, 5) : records)?.map(record => activityItem(record, address, words.get(record.id), props.net)) ?? [];
   const [expanded, setExpanded] = useState(() => new Set<string>());
@@ -558,7 +560,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
         </div>
         {props.embedded && records && <button type="button" className="wt-pending" aria-pressed={status === "pending"}
           title="Pending transactions on this page" onClick={() => { setDirection("all"); setStatus(status === "pending" ? "" : "pending"); }}>
-          {records.filter(record => !record.block).length} pending
+          {records.filter(record => !record.block).length} pending on this page
         </button>}
         <TableSearch label="Search this page" value={query} onChange={setQuery} />
         <button type="button" className="wt-outline" aria-expanded={filterOpen} onClick={() => setFilterOpen(!filterOpen)}>
@@ -571,10 +573,11 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
         </select></label>
         <button type="button" className="text-link" onClick={clear}>Reset filters</button>
       </div>}
+      {pendingAtNode && <p className="wt-message" role="status">This node reports pending transactions for this wallet. They appear here once included in a block.</p>}
       {error && <p className="wt-message" role="alert">{error} <button className="text-link" onClick={() => setRetry(retry + 1)}>Retry</button></p>}
       {!error && !records && address && <p className="wt-message" role="status">Reading the history…</p>}
       {!address && <p className="wt-message">Select a wallet to read its activity.</p>}
-      {records?.length === 0 && skipped === 0 && (page === 1 && !hasNext ? <div className="wt-welcome">
+      {records?.length === 0 && skipped === 0 && (page === 1 && !hasNext && !pendingAtNode ? <div className="wt-welcome">
         <span className="wt-icon"><Activity aria-hidden="true" /></span>
         <div><strong>No transactions yet.</strong><p>When this wallet sends or receives funds, you’ll see the details here.</p></div>
       </div> : <p className="wt-message">No transactions on this page.</p>)}

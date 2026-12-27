@@ -247,8 +247,9 @@ export type AccountState = {
   readonly balance: bigint;
   /** The nonce of the account's last confirmed transaction. */
   readonly nonce: bigint;
-  /** The nonce counting the transactions waiting in the relay's pool, when it reported it. */
+  /** Highest nonce in this node's pool, or the confirmed nonce when its pool is empty. */
   readonly pendingNonce: bigint | null;
+  readonly pendingAtNode?: true;
   /** Whether the chain has seen the account. */
   readonly exists: boolean;
   /** How the account is authenticated (`key`, or another state), and the id of its key. */
@@ -501,6 +502,11 @@ export class HeartwoodReader {
     const vote = accountVote(details, address);
     const validatorObj = isRecord(details["validator"]) ? details["validator"] : null;
     const registeredName = accountName(details, address);
+    // Compare only values from the same details response. A nonce gap is not a transaction count.
+    const confirmed = readUnits(details["nonce"]);
+    const pendingNonce = typeof details["mempool_nonce"] === "string" ? units(details["mempool_nonce"], "mempool_nonce") : null;
+    const waiting = details["address"] === address && confirmed !== null && pendingNonce !== null &&
+      pendingNonce > confirmed && pendingNonce < (1n << 64n);
     const validatorName = typeof validatorObj?.["name"] === "string"
       ? validatorObj["name"]
       : typeof details["validator_name"] === "string"
@@ -512,7 +518,8 @@ export class HeartwoodReader {
       address,
       balance: total,
       nonce: metadata["nonce"] === undefined ? units(details["nonce"] ?? "0", "nonce") : units(metadata["nonce"], "metadata.nonce"),
-      pendingNonce: typeof details["mempool_nonce"] === "string" ? units(details["mempool_nonce"], "mempool_nonce") : null,
+      pendingNonce,
+      ...(waiting ? { pendingAtNode: true } : {}),
       exists: details["exists"] === true || metadata["exists"] === true,
       authentication: authentication ? { state: text(authentication["state"], "authentication.state"), keyId: typeof authentication["key_id"] === "string" ? authentication["key_id"] : null } : null,
       everValidator: optionalBool(details["ever_validator"], "ever_validator"),

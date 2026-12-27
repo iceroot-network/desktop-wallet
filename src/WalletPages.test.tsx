@@ -10,6 +10,24 @@ import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/re
 
 afterEach(cleanup);
 
+test.each(["page", "embedded", "hidden", "other", "none"] as const)(
+  "pending activity is distinct from the page count and respects privacy (%s)", async mode => {
+    const { net } = await recordedNetwork();
+    const [address] = recordedHistories();
+    const data = await loadWalletData(net, [{ id: "wallet", name: "Sample", address }]);
+    const [wallet] = data.wallets;
+    const details = { address: mode === "other" ? "another" : address, pendingAtNode: mode !== "none" };
+    const info = { ...wallet.info, heartwood: details };
+    render(<WalletActivity net={net} data={{ ...data, wallets: [{ ...wallet, info }] }}
+      selectedWalletId="wallet" onSelectWallet={() => {}} embedded={mode === "embedded"} hideBalances={mode === "hidden"} />);
+    await screen.findAllByText(/confirmed in block \d+/);
+    const notice = screen.queryByText("This node reports pending transactions for this wallet. They appear here once included in a block.");
+    expect(!!notice).toBe(mode === "page" || mode === "embedded");
+    if (mode === "embedded") expect(screen.getByRole("button", { name: "0 pending on this page" })).toBeTruthy();
+    else expect(screen.getByText("Pending on page").nextElementSibling?.textContent).toBe("0");
+  },
+);
+
 test("slow Activity keeps the first reply and reads again once for several blocks", async () => {
   const { net } = await recordedNetwork();
   const [address] = recordedHistories();
