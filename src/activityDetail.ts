@@ -10,7 +10,7 @@ import { lookAlikeWarning, valueText } from './shared/wallet-ops/assetText';
 import { exactAmount } from './shared/wallet-ops/pqOperations';
 import { transactionFinality, type HeartwoodReader } from './shared/wallet-ops/heartwood';
 import { formatCalendarDate, parseTimestamp, readCalendarMode, type CalendarMode } from './calendar';
-import { paidBlockHeights, readPayoutSources, type PayoutSource } from './blockPayout';
+import { readPayoutSources, type PayoutSource } from './blockPayout';
 
 type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -111,8 +111,7 @@ export function unlockText(slot: unknown, release: Pick<AssetRelease, 'epochUnix
  * The credits a block paid the viewer, from a block-level record (`metadata.kind` `block`): the producer's payout (its share of
  * the block reward and the block's fees, `REWARD`) and the donations (`DONATION`). The record has no sender, no type and no fee;
  * its id is the block's. Returns null when the record is not one of those or pays the viewer nothing (a block of reward 0 and no
- * fees credits every account 0: it is not a line of the history). A payout is a fee share when the block's reward is 0 and a block
- * reward when it is above 0 (`payouts`, by block height, from the block's header: blockPayout.ts); with no header it is a block payout.
+ * fees credits every account 0: it is not a line of the history). Use a specific source only when the credit and header agree.
  */
 function describeBlockCredit(found: Json, transaction: Json, viewer: string, ticker: string, payouts: ReadonlyMap<number, PayoutSource>): ActivityRow | null {
   const block = asRecord(found['block_identifier']);
@@ -128,8 +127,8 @@ function describeBlockCredit(found: Json, transaction: Json, viewer: string, tic
   const source = payouts.get(block['index']) ?? 'unknown';
   const type = reward.length === 0 ? 'BLOCK_DONATION' : source === 'fee_share' ? 'BLOCK_FEE_SHARE' : source === 'block_reward' ? 'BLOCK_REWARD' : 'BLOCK_PAYOUT';
   const lines: ActivityLine[] = [{ label: 'Block', value: String(block['index']) }];
-  const paidFor = source === 'fee_share' ? 'your share of the fees of its transactions' : source === 'block_reward' ? 'your share of the block reward' : 'your share of the block reward and the fees of its transactions';
-  lines.push({ label: 'Paid by', value: reward.length > 0 ? `the network, at the end of the block: ${paidFor}` : 'the network, at the end of the block' });
+  const paidFor = source === 'fee_share' ? 'your share of the fees of its transactions' : source === 'block_reward' ? 'your share of the block reward' : null;
+  lines.push({ label: 'Paid by', value: reward.length > 0 && paidFor ? `the network, at the end of the block: ${paidFor}` : 'the network, at the end of the block' });
   if (reward.length > 0 && donation.length > 0) lines.push({ label: typeLabel('BLOCK_DONATION'), value: show(total(donation), currency) });
   const finalized = typeof found['finalized'] === 'boolean' ? found['finalized'] : null;
   const timestamp = typeof found['timestamp'] === 'number' ? found['timestamp'] : undefined;
@@ -385,7 +384,7 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
 export async function readActivity(reader: HeartwoodReader, address: string, offset: number, limit: number, release?: Pick<AssetRelease, 'epochUnix' | 'blockTime'>, ticker: string = 'ROOT'): Promise<ActivityPage> {
   const answer = await ask(reader, 'indexer', '/search/transactions', { address, offset, limit });
   const items = asList(answer['transactions']);
-  const payouts = await readPayoutSources(body => ask(reader, 'indexer', '/search/blocks', body), address, paidBlockHeights(items, address));
+  const payouts = await readPayoutSources(body => ask(reader, 'indexer', '/search/blocks', body), address, items);
   const rows = items.flatMap(item => { const row = describeTransaction(item, address, release, ticker, payouts); return row ? [row] : []; });
   const total = typeof answer['total_count'] === 'number' ? answer['total_count'] : rows.length;
   const next = typeof answer['next_offset'] === 'number' ? answer['next_offset'] : null;

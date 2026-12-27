@@ -297,14 +297,13 @@ export type HistoryEntry = {
    * no sender, no type and no fee: `type` is `BLOCK_FEE_SHARE`, `BLOCK_REWARD`, `BLOCK_PAYOUT` or `BLOCK_DONATION`, `sender`
    * is empty, `fee` is 0, `id` and `blockId` are the block's, and the amounts are only the credits of the account the history
    * was read for. A record that credits the account nothing is not an entry. `source` is where a payout above 0 came from, by
-   * the block's header: a fee share, a block reward, or unknown when the header was not read.
+   * matching the credit with its header. The source can remain unknown.
    */
   readonly credit?: { readonly reward: bigint; readonly donation: bigint; readonly source?: PayoutSource };
 };
 
 /**
- * The `type` of a block-level history entry: the producer's payout (a fee share when the block's reward is 0, a block reward when
- * it is above 0, a block payout when the header was not read), or, for an account paid no payout, a donation.
+ * The producer's recorded credit, classified only when unambiguous, or a donation without a producer credit.
  */
 export const BLOCK_REWARD = "BLOCK_REWARD";
 export const BLOCK_FEE_SHARE = "BLOCK_FEE_SHARE";
@@ -538,7 +537,7 @@ export class HeartwoodReader {
     const stamp = answer["block_identifier"];
     const indexedHeight = stamp === undefined ? undefined : blockIdentifier(stamp, "block_identifier").height;
     const read = readHistory(answer, address);
-    const entries = await this.#withPayoutSources(read.entries, address);
+    const entries = await this.#withPayoutSources(read.entries, address, list(answer["transactions"], "transactions"));
     return {
       entries, indexedHeight, skipped: read.skipped, total: count(answer["total_count"], "total_count"),
       nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null,
@@ -546,10 +545,9 @@ export class HeartwoodReader {
   }
 
   /** The payouts of a page, named by where they came from (blockPayout.ts); the page is the same when the block headers cannot be read. */
-  async #withPayoutSources(entries: HistoryEntry[], address: string): Promise<HistoryEntry[]> {
-    const paid = entries.filter(entry => entry.credit !== undefined && entry.credit.reward > 0n);
-    if (paid.length === 0) return entries;
-    const sources = await readPayoutSources(body => this.#ask(this.#indexer(), "/search/blocks", body), address, paid.map(entry => entry.height));
+  async #withPayoutSources(entries: HistoryEntry[], address: string, items: readonly unknown[]): Promise<HistoryEntry[]> {
+    if (!entries.some(entry => entry.credit && entry.credit.reward > 0n)) return entries;
+    const sources = await readPayoutSources(body => this.#ask(this.#indexer(), "/search/blocks", body), address, items);
     return entries.map(entry => {
       if (entry.credit === undefined || entry.credit.reward === 0n) return entry;
       const source = sources.get(entry.height) ?? "unknown";
@@ -574,7 +572,7 @@ export class HeartwoodReader {
         if (hash(rec(transaction["transaction_identifier"], "transaction_identifier")["hash"], "hash") === id) bad("transaction lookup");
       }
     }
-    return this.#withPayoutSources(entries, address);
+    return this.#withPayoutSources(entries, address, list(answer["transactions"], "transactions"));
   }
 
   /** A page of the newest blocks (`/search/blocks` of the indexer). */
