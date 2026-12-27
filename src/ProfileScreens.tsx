@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { ArrowLeft, ArrowRight, ArrowRightLeft, Check, Coins, Lock, Plus, Send, Settings2, ShieldAlert, Trash2 } from "lucide-react";
 import type { NetworkSetting } from "./network";
@@ -8,7 +8,7 @@ import Brand from "./Brand";
 import { Avatar, AvatarPicker, avatarName } from "./Avatar";
 import { BackgroundMotionToggle, BackgroundPicker, WalletBackdrop, backgroundName } from "./Background";
 import { Flow } from "./Flow";
-import { localNameInput, MAX_DEVICE_PROFILES, PROFILE_LIMIT_NOTICE, type ProfileSummary } from "./storage";
+import { localDisplayNames, localNameInput, MAX_DEVICE_PROFILES, PROFILE_LIMIT_NOTICE, type ProfileSummary } from "./storage";
 import { ConsentDocumentButton } from "./ConsentDocument";
 import { APP_VERSION } from "./appVersion";
 import { visibleNetworkChoices } from "./networks";
@@ -82,7 +82,7 @@ export function ProfileChooser({
   onRename: (id: string, name: string, password: string) => void | Promise<void>;
   onRemove: (id: string, auth: RemoveProfileAuth) => void | Promise<void>;
 }) {
-  const [action, setAction] = useState<{ kind: "rename" | "remove"; profile: ProfileSummary } | null>(null);
+  const [action, setAction] = useState<{ kind: "rename" | "remove"; profile: ProfileSummary; choices: ProfileSummary[] } | null>(null);
   const [step, setStep] = useState(1);
   const [draft, setDraft] = useState("");
   const [forgotPassword, setForgotPassword] = useState(false);
@@ -93,11 +93,28 @@ export function ProfileChooser({
   const passwordField = useRef<HTMLInputElement>(null);
 
   const hidden = profiles.filter(profile => profile.hideName);
-  const label = (profile: ProfileSummary) => !profile.hideName ? profile.name
-    : hidden.length === 1 ? "Hidden profile" : `Hidden profile ${hidden.findIndex(entry => entry.id === profile.id) + 1}`;
+  const neutral = (profile: ProfileSummary) => hidden.length === 1 ? "Hidden profile"
+    : `Hidden profile ${hidden.findIndex(entry => entry.id === profile.id) + 1}`;
+  // Count all positions, but never use a hidden name when resolving visible collisions.
+  const labels = localDisplayNames(profiles.map(row => row.hideName ? { id: row.id, name: neutral(row) } : row), "Profile");
+  const label = (profile: ProfileSummary) => profile.hideName ? neutral(profile) : labels.get(profile.id) ?? profile.name;
+  const currentAction = useRef<typeof action>(null);
+  useLayoutEffect(() => {
+    if (action && (action.choices.length !== profiles.length || action.choices.some((row, index) => {
+      const current = profiles[index]!;
+      return row.id !== current.id || row.name !== current.name || row.hideName !== current.hideName
+        || row.createdAt !== current.createdAt || row.requiresMigration !== current.requiresMigration;
+    }))) {
+      setAction(null);
+      setConfirmName("");
+      return;
+    }
+    currentAction.current = action;
+    return () => { currentAction.current = null; };
+  }, [action, profiles]);
 
   function startAction(kind: "rename" | "remove", profile: ProfileSummary) {
-    setAction({ kind, profile });
+    setAction({ kind, profile, choices: profiles });
     setStep(1);
     setDraft(kind === "rename" && !profile.hideName ? profile.name : "");
     setShowName(false);
@@ -136,6 +153,7 @@ export function ProfileChooser({
     try {
       const before = lockCount();
       await afterPaint();
+      if (currentAction.current !== action) return;
       if (lockCount() !== before) throw new Error("The profile locked. Try again.");
       if (action.kind === "remove") {
         const auth: RemoveProfileAuth = forgotPassword || action.profile.requiresMigration

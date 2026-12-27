@@ -21,6 +21,45 @@ function summary(overrides: Partial<ProfileSummary> = {}): ProfileSummary {
   };
 }
 
+test("numbered profile choices preserve hidden labels and the actual removal name", async () => {
+  const first = summary({ id: "first", name: "Studio" });
+  const hidden = summary({ id: "hidden", name: "Private sample", hideName: true });
+  const third = summary({ id: "third", name: "Studio" });
+  const onRemove = vi.fn();
+  const { container } = render(<ProfileChooser theme="light" profiles={[first, hidden, third]} error={null}
+    onSelect={vi.fn()} onCreate={vi.fn()} onRename={vi.fn()} onRemove={onRemove} />);
+  expect(container.innerHTML).not.toContain(hidden.name);
+  expect(screen.getByText("Hidden profile")).toBeTruthy();
+  expect(screen.getByText("Studio · Profile 1")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Remove Studio · Profile 3" }));
+  expect(screen.getByRole("heading", { name: "Remove Studio · Profile 3?" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Forgot password? Remove from device" }));
+  const field = screen.getByLabelText("Type Studio to confirm removal");
+  expect(container.innerHTML).not.toContain(hidden.name);
+  const submit = screen.getByRole<HTMLButtonElement>("button", { name: "Remove profile" });
+  fireEvent.change(field, { target: { value: "Studio · Profile 3" } });
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(field, { target: { value: "Studio" } });
+  fireEvent.click(submit);
+  await vi.waitFor(() => expect(onRemove).toHaveBeenCalledWith(third.id, { forceConfirmName: "Studio" }));
+});
+
+test("numbered profile choices clear stale confirmation and leave the rename value unchanged", () => {
+  const first = summary({ id: "first" });
+  const second = summary({ id: "second" });
+  const onRemove = vi.fn();
+  const view = (profiles: ProfileSummary[]) => <ProfileChooser theme="dark" profiles={profiles} error={null}
+    onSelect={vi.fn()} onCreate={vi.fn()} onRename={vi.fn()} onRemove={onRemove} />;
+  const app = render(view([first, second]));
+  fireEvent.click(screen.getByRole("button", { name: "Remove Savings · Profile 2" }));
+  fireEvent.change(screen.getByLabelText("Profile password"), { target: { value: "sample" } });
+  app.rerender(view([second, first]));
+  expect(screen.queryByLabelText("Profile password")).toBeNull();
+  expect(onRemove).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Rename Savings · Profile 1" }));
+  expect(screen.getByLabelText<HTMLInputElement>("Profile name").value).toBe("Savings");
+});
+
 test("a storage error takes priority over an interrupted profile setup", () => {
   const dismiss = vi.fn();
   render(<ProfileChooser theme="light" profiles={[summary()]} error="Storage unavailable"
