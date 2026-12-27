@@ -10,7 +10,7 @@ import "./account-keys.css";
 import { isAccountKey, keyRotateRequest, multisigRequest, requireMultisigAccount, secondKeyRequest } from "./assetOps";
 import { readAccountRecord, type AccountRecord, type AuthState } from "./chainReads";
 import { accountKeyId, useKeyChoice } from "./keyChoice";
-import { pqErrorText } from "./pqKeys";
+import { PqError, pqErrorText } from "./pqKeys";
 import { Confirm, Facts, Loading, Memo, Note, RequestFlow, useChain, type DataProps } from "./requestKit";
 import type { WalletReference } from "./storage";
 
@@ -64,7 +64,12 @@ function KeysHome({ onView, ...props }: DataProps & { onView: (view: View) => vo
   async function unlock(item: WalletReference) {
     setBusy(true);
     try { await operations.unlockPeer(item); setNotes(before => ({ ...before, [item.id]: "" })); }
-    catch (reason) { setNotes(before => ({ ...before, [item.id]: pqErrorText(reason, "The wallet could not be unlocked.") })); }
+    catch (reason) {
+      const message = reason instanceof PqError && reason.code === "LegacyWalletPasswordRequired"
+        ? "Open this wallet in Wallets and choose Update this wallet. Then return to Account keys."
+        : pqErrorText(reason, "The wallet could not be unlocked.");
+      setNotes(before => ({ ...before, [item.id]: message }));
+    }
     finally { setBusy(false); refreshAccount(); }
   }
   async function useKeys() {

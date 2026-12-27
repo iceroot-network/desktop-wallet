@@ -1532,6 +1532,30 @@ test.each(["success", "failure"])("peer unlock refresh keeps the current key act
   expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
 });
 
+test("Account keys directs only the affected peer to the local wallet update", async () => {
+  const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => ({
+    address: FUNDED_ADDRESS, nonce: "0", mempool_nonce: "0", block_identifier: { index: 40 }, authentication: { state: "none" },
+  }) };
+  const peer = { id: "w2", kind: "phrase", name: "Other", address: "other" };
+  const another = { ...peer, id: "w3", name: "Third", address: "third" };
+  const { props, command } = account({}, { reader, peers: [{ wallet: peer, open: false }, { wallet: another, open: false }] });
+  const attempt = vi.spyOn(props.operations, "unlockPeer")
+    .mockRejectedValueOnce(keys.toPqError({ code: "LegacyWalletPasswordRequired" }))
+    .mockRejectedValueOnce(keys.toPqError({ code: "KeystoreMissing" }));
+  const view = render(<AccountKeysPage {...props} />);
+  const row = (name: string) => within(screen.getByText(name).closest("li")!);
+  fireEvent.click(row("Other").getByRole("button"));
+  expect((await row("Other").findByRole("alert")).textContent).toBe(
+    "Open this wallet in Wallets and choose Update this wallet. Then return to Account keys.",
+  );
+  expect(row("Third").queryByRole("alert")).toBeNull();
+  fireEvent.click(row("Third").getByRole("button"));
+  expect((await row("Third").findByRole("alert")).textContent).toBe("The saved keystore file for this wallet could not be found.");
+  expect(attempt).toHaveBeenCalledTimes(2);
+  expect(view.container.querySelector('input[type="password"]')).toBeNull();
+  expect(command).not.toHaveBeenCalled();
+});
+
 test("the key pages offer a second key, a new key and a multisig, and ask to unlock the other wallets first", async () => {
   const reader = { networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
     post: async () => ({ address: FUNDED_ADDRESS, nonce: "1", mempool_nonce: "1", block_identifier: { index: 5, hash: "c".repeat(64) }, authentication: { state: "none" } }) };
