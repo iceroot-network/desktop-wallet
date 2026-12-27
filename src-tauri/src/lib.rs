@@ -3219,6 +3219,16 @@ impl VaultError {
         )
     }
 
+    fn new_wallet_not_saved(cause: Self) -> Self {
+        let guidance = "The wallet could not be saved. Keep your written recovery phrase. Leave setup and use Import wallet to try again.";
+        let message = match cause.code {
+            "VaultChanged" => format!("{} {guidance}", Self::vault_changed().message),
+            "VaultLocked" => format!("{} {guidance}", Self::vault_locked().message),
+            _ => guidance.to_owned(),
+        };
+        Self::new("NewWalletNotSaved", message)
+    }
+
     fn reset_failed() -> Self {
         Self::new(
             "ResetFailed",
@@ -5757,28 +5767,33 @@ async fn vault_seal_new_wallet(
     let sealed = tauri_plugin_iceroot::seal_held_phrase(&webview, &profile_id, phrase, password)
         .await
         .map_err(VaultError::from_plugin)?;
-    let lock = app.state::<PersistenceLock>();
-    let vault = app.state::<ProfileVault>();
-    let _guard = persistence_guard(&lock)?;
-    let mut session = lock_vault_session(&vault.0);
-    if session.generation != gen_before {
-        return Err(VaultError::vault_locked());
-    }
-    let Some(unlocked) = &mut session.unlocked else {
-        return Err(VaultError::vault_locked());
-    };
-    if unlocked.profile_id != profile_id {
-        return Err(VaultError::vault_locked());
-    }
-    unlocked.check_keystore_write(&app_data_dir_of(&app)?, epoch)?;
-    write_keystore(&ks_root, &profile_id, &wallet_id, &sealed.keystore)
-        .map_err(VaultError::io_error)?;
-    unlocked.wallet_ids.insert(wallet_id);
-    drop(session);
-    Ok(VaultSealedWallet {
-        address: sealed.address,
-        public_key: sealed.public_key,
-    })
+    // A successful seal consumes the held phrase. None of the following failures
+    // can be retried with the same handle.
+    (|| {
+        let lock = app.state::<PersistenceLock>();
+        let vault = app.state::<ProfileVault>();
+        let _guard = persistence_guard(&lock)?;
+        let mut session = lock_vault_session(&vault.0);
+        if session.generation != gen_before {
+            return Err(VaultError::vault_locked());
+        }
+        let Some(unlocked) = &mut session.unlocked else {
+            return Err(VaultError::vault_locked());
+        };
+        if unlocked.profile_id != profile_id {
+            return Err(VaultError::vault_locked());
+        }
+        unlocked.check_keystore_write(&app_data_dir_of(&app)?, epoch)?;
+        write_keystore(&ks_root, &profile_id, &wallet_id, &sealed.keystore)
+            .map_err(VaultError::io_error)?;
+        unlocked.wallet_ids.insert(wallet_id);
+        drop(session);
+        Ok(VaultSealedWallet {
+            address: sealed.address,
+            public_key: sealed.public_key,
+        })
+    })()
+    .map_err(VaultError::new_wallet_not_saved)
 }
 
 #[tauri::command]
@@ -6632,6 +6647,23 @@ pub fn run() {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn a_save_failure_after_sealing_calls_for_import_without_storage_details() {
+        let failure = VaultError::new_wallet_not_saved(VaultError::io_error("private detail"));
+        assert_eq!(failure.code, "NewWalletNotSaved");
+        assert_eq!(
+            failure.message,
+            "The wallet could not be saved. Keep your written recovery phrase. Leave setup and use Import wallet to try again."
+        );
+        for cause in [VaultError::vault_locked(), VaultError::vault_changed()] {
+            let result = VaultError::new_wallet_not_saved(cause.clone());
+            assert_eq!(result.code, failure.code);
+            assert!(result.message.starts_with(&cause.message));
+            assert!(result.message.ends_with(&failure.message));
+        }
+        assert_ne!(VaultError::vault_locked().code, failure.code);
+    }
 
     /// The relay of the networks these tests save.
     const RELAY: &str = "http://127.0.0.1:27669/api";

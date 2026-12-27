@@ -77,6 +77,7 @@ export function CreateWalletFlow({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [phraseAttempt, setPhraseAttempt] = useState(0);
+  const [needsImport, setNeedsImport] = useState(false);
   const bankButtons = useRef(new Map<string, HTMLButtonElement>());
   const verifyButton = useRef<HTMLButtonElement>(null);
   const focusAfterPlacement = useRef<string | null>(null);
@@ -254,6 +255,17 @@ export function CreateWalletFlow({
           return;
         }
       } catch (reason) {
+        if (mode === "create" && reason instanceof PqError && reason.code === "NewWalletNotSaved") {
+          handleRef.current = null;
+          if (!mounted.current) return;
+          setHandle(null);
+          setPhrase("");
+          setChallenge(null);
+          setPlacements({});
+          setChecked(false);
+          setAnnouncement("");
+          setNeedsImport(true);
+        }
         if (mounted.current) { setError(pqErrorText(reason, "Could not protect the wallet")); setBusy(false); }
         return;
       }
@@ -306,8 +318,8 @@ export function CreateWalletFlow({
       { id: "phrase", title: "Backup", summary: `${words.length || 24} words` },
       { id: "verify", title: "Verify", sensitive: true, summary: checked ? "Checked" : undefined },
       { id: "save", title: "Name & save" }
-    ]} current={mode === "import" ? (step === 2 ? 1 : 0) : step} onStep={busy || sealed ? undefined : mode === "import" ? (at => changeStep(at === 1 ? 2 : 0)) : changeStep} onExit={busy ? undefined : leave}>
-      <div className="profile-flow-content" aria-busy={busy || (mode === "create" && !phrase && !sealed)}>
+    ]} current={mode === "import" ? (step === 2 ? 1 : 0) : step} onStep={busy || sealed || needsImport ? undefined : mode === "import" ? (at => changeStep(at === 1 ? 2 : 0)) : changeStep} onExit={busy ? undefined : leave}>
+      <div className="profile-flow-content" aria-busy={busy || (mode === "create" && !phrase && !sealed && !needsImport)}>
         {step === 0 && mode === "import" && <>
           <h2>Enter your recovery phrase</h2>
           <p className="profile-flow-lead">Enter one word per field in order. You can also paste the whole phrase into any field. Only import a phrase on a device you trust.</p>
@@ -334,7 +346,14 @@ export function CreateWalletFlow({
           </PhraseFields>
           <div className="profile-flow-actions"><button className="button button-ghost" onClick={() => changeStep(0)}><ArrowLeft size={16} /> Back</button><button ref={verifyButton} className="button button-primary" disabled={!complete || !!error || mismatches.length > 0} onClick={verify}>Verify phrase <Check size={16} /></button></div>
         </>}
-        {step === 2 && <form onSubmit={saveWallet}>
+        {step === 2 && needsImport && <>
+          <h2>Name and save</h2>
+          <p className="onboarding-error create-wallet-error" role="alert">{error}</p>
+          <div className="profile-flow-actions">
+            <button className="button button-ghost" type="button" onClick={leave}><ArrowLeft size={16} /> Back</button>
+          </div>
+        </>}
+        {step === 2 && !needsImport && <form onSubmit={saveWallet}>
           <h2>Name and save</h2>
           <p className="profile-flow-lead">Give this wallet a name. Its recovery phrase is encrypted automatically under your profile password.</p>
           <div className="create-wallet-fields">

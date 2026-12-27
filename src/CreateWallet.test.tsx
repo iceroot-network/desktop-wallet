@@ -399,6 +399,35 @@ test("a duplicate import is distinct from a store that is already busy", async (
   expect(onFinish.mock.calls[0]![0].id).toBe(onFinish.mock.calls[1]![0].id);
 });
 
+test.each(["early", "late"] as const)("new wallet save respects when the held item was consumed (%s)", async stage => {
+  const { toPqError } = await import("./pqKeys");
+  const message = "The wallet could not be saved. Keep your written recovery phrase. Leave setup and use Import wallet to try again.";
+  made.sealFailure = stage === "early" ? new Error("Try again.") : toPqError({ code: "NewWalletNotSaved", message });
+  const onFinish = vi.fn<Finish>().mockResolvedValue(undefined);
+  const exit = vi.fn();
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={exit} />);
+  const words = await backupWords();
+  confirmBackup();
+  verifyWords(words);
+  await screen.findByRole("heading", { name: "Name and save" });
+  fireEvent.click(createButton());
+  if (stage === "early") {
+    await screen.findByText("Try again.");
+    made.sealFailure = null;
+    fireEvent.click(createButton());
+    await vi.waitFor(() => expect(onFinish).toHaveBeenCalledTimes(1));
+    return;
+  }
+  await screen.findByText(message);
+  expect(screen.queryByRole("button", { name: "Create wallet" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Return to step/ })).toBeNull();
+  expect(screen.queryByLabelText("Wallet name")).toBeNull();
+  expect(document.querySelector('[aria-busy="true"]')).toBeNull();
+  expect(onFinish).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  expect(exit).toHaveBeenCalledTimes(1);
+});
+
 test("after a failed save the sealed wallet is kept, and saving again reuses the sealed wallet without re-sealing", async () => {
   const onFinish = vi.fn<Finish>().mockRejectedValueOnce(new Error("The disk is full.")).mockResolvedValue(undefined);
   render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={() => {}} />);
