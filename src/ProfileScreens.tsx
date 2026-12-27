@@ -8,7 +8,7 @@ import Brand from "./Brand";
 import { Avatar, AvatarPicker, avatarName } from "./Avatar";
 import { BackgroundMotionToggle, BackgroundPicker, WalletBackdrop, backgroundName } from "./Background";
 import { Flow } from "./Flow";
-import { localNameInput, type ProfileSummary } from "./storage";
+import { localNameInput, MAX_DEVICE_PROFILES, PROFILE_LIMIT_NOTICE, type ProfileSummary } from "./storage";
 import { ConsentDocumentButton } from "./ConsentDocument";
 import { APP_VERSION } from "./appVersion";
 import { visibleNetworkChoices } from "./networks";
@@ -270,7 +270,9 @@ export function ProfileChooser({
           <button className="icon-button" aria-label={`Remove ${label(profile)}`} title="Remove profile" onClick={() => startAction("remove", profile)}><Trash2 size={16} /></button>
         </div>
       </div>)}</div>}
-      <button className="button button-primary onboarding-primary" onClick={onCreate}><Plus size={16} /> Create profile</button>
+      {profiles.length >= MAX_DEVICE_PROFILES
+        ? <p className="onboarding-lead" role="status">{PROFILE_LIMIT_NOTICE}</p>
+        : <button className="button button-primary onboarding-primary" onClick={onCreate}><Plus size={16} /> Create profile</button>}
       {onOrphans && <button className="button button-ghost" onClick={onOrphans}>Show unused keystores</button>}
       {!profiles.length && <p className="onboarding-fine">Your profile metadata and wallet recovery phrases stay on this device, encrypted under your profile password. Keys open in memory when needed and are released when the profile locks.</p>}
       {error && <p className="onboarding-error" role="alert">{error}</p>}

@@ -215,6 +215,8 @@ function validAlertRule(value: unknown): value is AlertRule {
 }
 
 export const MAX_PROFILE_WALLETS = 100;
+export const MAX_DEVICE_PROFILES = 100;
+export const PROFILE_LIMIT_NOTICE = `This device already has ${MAX_DEVICE_PROFILES} profiles.`;
 
 function parseWallets(raw: unknown): WalletReference[] {
   if (!Array.isArray(raw) || raw.length > MAX_PROFILE_WALLETS) invalid("Invalid wallet references. Existing data was not changed.");
@@ -354,7 +356,7 @@ function parseProfileSummary(raw: unknown): ProfileSummary {
 }
 
 export function parseProfileIndex(raw: unknown): ProfileIndex {
-  if (!isRecord(raw) || !exactKeys(raw, ["version", "theme", "profiles"]) || raw.version !== 3 || (raw.theme !== "light" && raw.theme !== "dark") || !Array.isArray(raw.profiles) || raw.profiles.length > 100) {
+  if (!isRecord(raw) || !exactKeys(raw, ["version", "theme", "profiles"]) || raw.version !== 3 || (raw.theme !== "light" && raw.theme !== "dark") || !Array.isArray(raw.profiles) || raw.profiles.length > MAX_DEVICE_PROFILES) {
     invalid();
   }
   const ids = new Set<string>();
@@ -378,7 +380,7 @@ export function parseUnlockedProfile(raw: unknown): UnlockedProfileData {
 }
 
 function parseV2(raw: Record<string, unknown>): AppState {
-  if (!exactKeys(raw, ["version", "theme", "userProfiles"]) || raw.version !== 2 || (raw.theme !== "light" && raw.theme !== "dark") || !Array.isArray(raw.userProfiles) || raw.userProfiles.length > 100) invalid();
+  if (!exactKeys(raw, ["version", "theme", "userProfiles"]) || raw.version !== 2 || (raw.theme !== "light" && raw.theme !== "dark") || !Array.isArray(raw.userProfiles) || raw.userProfiles.length > MAX_DEVICE_PROFILES) invalid();
   const ids = new Set<string>();
   const userProfiles = raw.userProfiles.map(value => {
     const profile = parseUserProfile(value);

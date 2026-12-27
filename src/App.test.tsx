@@ -2986,6 +2986,32 @@ test("Hide name and Hide balances are independent profile preferences shared by 
   expect(menuSwitch("Hide balances").getAttribute("aria-checked")).toBe("true");
 });
 
+test.each([99, 100])("profile capacity counts pending upgrades before setup (%i profiles)", async size => {
+  const profile = (i: number): UserProfile => ({
+    id: "p" + i, name: "Slot " + i, createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD",
+    hideBalances: false, selectedWalletId: null, wallets: [], contacts: [],
+  });
+  testVault.seed({
+    theme: "dark",
+    userProfiles: Array.from({ length: size - 1 }, (_, i) => profile(i + 1)),
+    legacyProfiles: [profile(0)],
+  });
+  render(<App />);
+  const older = await screen.findByText("Slot 0");
+  const create = screen.queryByText("Create profile", { selector: "button" });
+  expect(Boolean(screen.queryByText("This device already has 100 profiles."))).toBe(size === 100);
+  expect(Boolean(create)).toBe(size < 100);
+  expect(screen.getByLabelText("Remove Slot 1")).toBeTruthy();
+  if (size === 100) {
+    fireEvent.click(older.closest("button")!);
+    expect(await screen.findByRole("heading", { name: "Upgrade Slot 0" })).toBeTruthy();
+  } else {
+    fireEvent.click(create!);
+    expect(await screen.findByLabelText(/^Profile name/)).toBeTruthy();
+  }
+  expect(testVault.mocks.create).not.toHaveBeenCalled();
+});
+
 test.each([99, 100])("wallet setup respects profile capacity before starting (%i wallets)", async size => {
   mocks.open.mockReturnValue(new Promise(() => {}));
   const [address] = recordedAddresses();

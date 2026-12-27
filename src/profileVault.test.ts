@@ -420,6 +420,17 @@ describe("profileVault in browser preview mode (!isTauri)", () => {
     tauriMocks.isTauri.mockReturnValue(false);
   });
 
+  test("profile capacity rejects a new preview entry without changing existing entries", async () => {
+    for (let i = 0; i < 100; i++) {
+      await createProfileVault(sampleProfile({ id: "slot" + i }), "preview-password-123");
+    }
+    const before = await loadProfileIndex();
+    expect(before.profiles).toHaveLength(100);
+    await expect(createProfileVault(sampleProfile({ id: "extra" }), "preview-password-123"))
+      .rejects.toThrow("This device already has 100 profiles.");
+    expect(await loadProfileIndex()).toEqual(before);
+  });
+
   test("wallet and contact icons, legacy badge and hidden name survive a lock without changing the public avatar", async () => {
     const profile = sampleProfile({ avatarId: "avatar-12", wallets: [
       { id: "held", name: "Main", kind: "phrase", address: "dMain", createdAt: "2026-01-01", index: 0 },

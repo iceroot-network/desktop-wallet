@@ -20,7 +20,9 @@ import {
 } from "./pqKeys";
 import {
   emptyProfileIndex,
+  MAX_DEVICE_PROFILES,
   networkDisplayLabel,
+  PROFILE_LIMIT_NOTICE,
   parseProfileIndex,
   parseUnlockedProfile,
   parseUserProfile,
@@ -170,6 +172,7 @@ export async function createProfileVault(profile: UserProfile, password: string)
   if (previewVaults.has(checked.id) || previewLegacy.has(checked.id)) {
     throw new PqError("ProfileExists", "A profile with this ID already exists.");
   }
+  if (previewVaults.size + previewLegacy.size >= MAX_DEVICE_PROFILES) throw new Error(PROFILE_LIMIT_NOTICE);
   previewVaults.set(checked.id, { profile: structuredClone(checked), password, legacyWalletIds: [] });
   activeVaultId = checked.id;
   vaultUnlocked = true;

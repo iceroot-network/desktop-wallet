@@ -11,7 +11,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { nextNavItem, scrollItemIntoNav, useNavMore } from "./navScroll";
 import { AssetIllustration, IceLandscape } from "./Illustrations";
-import { emptyProfileIndex, isPinDeclined, MAX_PROFILE_WALLETS, networkDisplayLabel } from "./storage";
+import { emptyProfileIndex, isPinDeclined, MAX_DEVICE_PROFILES, MAX_PROFILE_WALLETS, networkDisplayLabel, PROFILE_LIMIT_NOTICE } from "./storage";
 import type { Contact, ProfileIndex, ProfileSummary, UnlockedProfileData, UserProfile, WalletReference } from "./storage";
 import {
   changeProfilePassword,
@@ -1002,6 +1002,7 @@ export default function App() {
   }
 
   async function finishOnboarding(profileName: string, network: NetworkSetting, avatarId: string, backgroundId: string, backgroundMotion: boolean, password: string) {
+    if (profileIndex.profiles.length >= MAX_DEVICE_PROFILES) throw new Error(PROFILE_LIMIT_NOTICE);
     const profile: UserProfile = {
       id: uid(), name: profileName.trim(), avatarId, backgroundId, backgroundMotion, createdAt: new Date().toISOString(),
       network, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: []
@@ -1220,7 +1221,7 @@ export default function App() {
   }
 
   if (!activeProfile && showOrphans) return <OrphanKeystores theme={profileIndex.theme} onClose={() => setShowOrphans(false)} />;
-  if (!activeProfile) return creatingProfile
+  if (!activeProfile) return creatingProfile && profileIndex.profiles.length < MAX_DEVICE_PROFILES
     ? <Onboarding devMode={devMode} onToggleDevMode={toggleDevMode} theme={profileIndex.theme} onFinish={finishOnboarding} onBack={() => setCreatingProfile(false)} />
     : <ProfileChooser
       key={promptEpoch}
