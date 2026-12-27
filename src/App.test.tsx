@@ -1975,6 +1975,27 @@ test("a failed connection reads as offline, with its error on the connection pag
 });
 
 
+test.each(["Escape", "outside", "inside"] as const)("the sidebar network chooser handles %s", async mode => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  testVault.seed(emptyState());
+  render(<App />);
+  await unlockFromChooser("Empty profile");
+  await screen.findByRole("region", { name: "You haven't added a wallet yet" });
+  const toggle = document.querySelector<HTMLButtonElement>("button.network-select")!;
+  fireEvent.click(toggle);
+  const panel = screen.getByRole("group", { name: "Networks" });
+  const active = within(panel).getByRole("button", { pressed: true });
+  active.focus();
+  const initial = toggle.getAttribute("aria-label");
+  if (mode === "Escape") fireEvent.keyDown(active, { key: "Escape" });
+  if (mode === "outside") fireEvent.pointerDown(document.body);
+  if (mode === "inside") fireEvent.pointerDown(active);
+  expect(toggle.getAttribute("aria-expanded")).toBe(String(mode === "inside"));
+  expect(panel.isConnected).toBe(mode === "inside");
+  expect(document.activeElement === toggle).toBe(mode === "Escape");
+  expect(toggle.getAttribute("aria-label")).toBe(initial);
+});
+
 test("a profile without a wallet opens directly on un-blurred Overview with an inline empty card", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   testVault.seed(emptyState());

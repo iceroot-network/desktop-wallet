@@ -273,6 +273,10 @@ export default function App() {
   const dismissProfileMenu = useCallback(() => setWalletMenu(false), []);
   useDismiss(walletMenu, dismissProfileMenu, profileMenuButton, profileMenu);
   const [networkMenu, setNetworkMenu] = useState(false);
+  const networkButton = useRef<HTMLButtonElement>(null);
+  const networkOptions = useRef<HTMLDivElement>(null);
+  const dismissNetworkMenu = useCallback(() => setNetworkMenu(false), []);
+  useDismiss(networkMenu, dismissNetworkMenu, networkButton, networkOptions, networkButton);
   const [sidebarLabels, setSidebarLabels] = useState(() => readPreference("sidebarLabels"));
   const [devMode, setDevMode] = useState(() => readPreference("devMode"));
   const [lockMinutes, setLockMinutes] = useState(readLockMinutes);
@@ -1342,10 +1346,10 @@ export default function App() {
       </button>
       <button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button>
     </div>
-    <button className="network-select" type="button" onClick={() => setNetworkMenu(!networkMenu)} aria-expanded={networkMenu} aria-label={`${networkLabel}, choose network`} title="Choose network">
+    <button ref={networkButton} className="network-select" type="button" onClick={() => setNetworkMenu(!networkMenu)} aria-expanded={networkMenu} aria-label={`${networkLabel}, choose network`} title="Choose network">
       <span className="network-avatar"><Globe2 size={18} /></span><span><strong>IceRoot</strong><small>{networkLabel}</small></span><ChevronDown size={15} />
     </button>
-    {networkMenu && <NetworkOptions devMode={devMode} current={activeProfile.network} name={chainName} onChoose={choice => setAction({ kind: "network", choice })} onClose={() => setNetworkMenu(false)} />}
+    {networkMenu && <NetworkOptions box={networkOptions} devMode={devMode} current={activeProfile.network} name={chainName} onChoose={choice => setAction({ kind: "network", choice })} onClose={dismissNetworkMenu} />}
     <div className="sidebar-nav" data-more-above={navMore.above || undefined} data-more-below={navMore.below || undefined}>
       <nav id="wallet-navigation-items" ref={setNavList} aria-label="Main navigation" onScroll={event => { followNavHint(event); readNavMore(); }} onKeyDown={moveInNav}>
         {navSections.map(section => {

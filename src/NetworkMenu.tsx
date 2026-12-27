@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState, type RefObject } from "react";
 import { Check, ChevronDown, Globe2 } from "lucide-react";
 import type { NetworkSetting } from "./network";
 import { isDevnetSetting, visibleNetworkChoices, type SelectableNetwork } from "./networks";
@@ -17,9 +17,9 @@ export function networkLabel(setting: Pick<NetworkSetting, "kind" | "relay" | "i
 }
 
 /** The network list. The profile's network is marked; Mainnet is shown and cannot be chosen yet. */
-export function NetworkOptions({ current, name, devMode = false, onChoose, onClose }: { devMode?: boolean; current: NetworkSetting | null; name?: string | null; onChoose: (id: SelectableNetwork) => void; onClose: () => void }) {
+export function NetworkOptions({ current, name, devMode = false, onChoose, onClose, box }: { box?: RefObject<HTMLDivElement | null>; devMode?: boolean; current: NetworkSetting | null; name?: string | null; onChoose: (id: SelectableNetwork) => void; onClose: () => void }) {
   const choices = visibleNetworkChoices(devMode);
-  return <div className="network-options" role="group" aria-label="Networks">
+  return <div ref={box} className="network-options" role="group" aria-label="Networks">
     {current && <button type="button" className="selected" aria-pressed="true" onClick={onClose}>
       <span className="network-option-icon"><Globe2 size={16} /></span>
       <span><strong>{networkLabel(current, name)}</strong><small>Connected network</small></span><Check size={16} />
