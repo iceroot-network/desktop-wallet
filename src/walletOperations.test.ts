@@ -133,6 +133,33 @@ test("a tracked wallet cannot unlock or prepare a draft", async () => {
   await session.close();
 });
 
+test("new holder nonces require the exact address and a verified network on every read", async () => {
+  const claimant = RECORDED.validators.validators[0]!.address;
+  expect(claimant).not.toBe(wallet.address);
+  const details = { ...RECORDED.details, address: claimant, nonce: "0", mempool_nonce: "0", authentication: { state: "none" } };
+  const { post, calls } = replay({ "/account/details": () => details });
+  const { net } = await openHeartwood(setting, post);
+  const account = walletOperations(net, setting, "profile", wallet);
+  const requests = () => calls.filter(call => call.route === "/account/details");
+  await expect(account.accountNonces("partial")).rejects.toThrow();
+  const uncertain = walletOperations(net, { ...setting, nethash: undefined }, "profile", wallet);
+  await expect(uncertain.accountNonces(claimant)).rejects.toThrow();
+  expect(requests()).toHaveLength(0);
+  await expect(account.accountNonces(claimant)).resolves.toEqual({ nonce: 0n, mempoolNonce: 0n });
+  details.mempool_nonce = "1";
+  await expect(account.accountNonces(claimant)).resolves.toEqual({ nonce: 0n, mempoolNonce: 1n });
+  details.address = wallet.address;
+  await expect(account.accountNonces(claimant)).rejects.toThrow();
+  details.address = claimant;
+  details.mempool_nonce = "unknown";
+  await expect(account.accountNonces(claimant)).rejects.toThrow();
+  expect(requests()).toHaveLength(4);
+  for (const call of requests()) {
+    expect(call.base).toBe(RELAY_BASE);
+    expect(call.body["account_identifier"]).toEqual({ address: claimant });
+  }
+});
+
 test("a payment name always reads its current holder on the pinned relay", async () => {
   const first = FUNDED_ADDRESS;
   const second = RECORDED.validators.validators[0]!.address;

@@ -197,7 +197,7 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
     }
   }
 
-  async function checkHolder(reviewedNonce?: string) {
+  async function checkPermission(claimant: string, reviewedNonce?: string) {
     setCheckingNames(true);
     const record = await operations.accountNonces();
     if (signal.aborted) return;
@@ -206,6 +206,13 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
     if (reviewedNonce !== undefined && record.nonce.toString() !== reviewedNonce) {
       throw new Error("The holder’s account changed. Review the permission again.");
     }
+    // Use the reviewed recipient on confirmation. Neither read is shared with an earlier review.
+    const recipient = await operations.accountNonces(claimant).catch(() => null);
+    if (signal.aborted) return;
+    operations.requireIdentity();
+    if (!recipient) throw new Error("Could not verify the new holder. Please try again.");
+    if (recipient.nonce !== 0n) throw new Error("The new holder has already sent a transaction. Choose an account that has never sent one.");
+    if (recipient.mempoolNonce !== 0n) throw new Error("The new holder has a pending transaction. Check the account again before giving permission.");
     setCheckingNames(false);
   }
 
@@ -258,7 +265,7 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
       }
       if (signal.aborted) return;
       if (permission) {
-        await checkHolder();
+        await checkPermission(form.claimant.trim());
         if (signal.aborted) return;
       }
       let draftForm = form;
@@ -321,7 +328,7 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
       }
       if (!view.kept && form.kind === "vote" && !await checkVoteChange(form.entries)) return;
       if (view.review?.kind === "permission") {
-        await checkHolder(view.review.preview.holderNonce);
+        await checkPermission(view.review.preview.claimant, view.review.preview.holderNonce);
         if (signal.aborted) return;
       }
       if (!view.kept && form.kind === "request" && verifyBalance.current) {

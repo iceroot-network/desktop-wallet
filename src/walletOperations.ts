@@ -116,8 +116,14 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     /** The smallest ROOT burn the connected network accepts, in base units, from its configuration; null when it does not state one. */
     burnMinimum: (): bigint | null => connected?.config.burnMinimum ?? null,
     identity: () => read(current => current.accountIdentity(wallet.address)),
-    accountNonces: () => read(async current => {
-      const { nonce, mempoolNonce } = await readAccountRecord(current, wallet.address);
+    // Only a complete claimant address, explicitly reviewed by the holder, may be sent to the node.
+    accountNonces: (claimant?: string) => read(async current => {
+      if (claimant !== undefined) {
+        const problem = addressProblem(net, claimant);
+        if (problem) throw new Error(problem);
+        if (claimant.toLowerCase() === wallet.address) throw new Error("Enter the address of the new holder.");
+      }
+      const { nonce, mempoolNonce } = await readAccountRecord(current, claimant?.toLowerCase() ?? wallet.address);
       return { nonce, mempoolNonce };
     }),
     resolveName: (name: string) => read(async () => {

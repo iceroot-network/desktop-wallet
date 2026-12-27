@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { NamesPage } from "./NamesPage";
 import { toPqError } from "./pqKeys";
@@ -91,7 +91,8 @@ test.each(["before review", "before signing", "confirmed after review"])("a hold
   const holder = { ...RECORDED.details, nonce: "1", mempool_nonce: timing === "before review" ? "2" : "1" };
   const { net } = await openHeartwood(setting, replay({ "/account/details": () => holder }).post);
   const account = walletOperations(net, setting, "profile", { id: "holder", name: "Holder", kind: "phrase", address: FUNDED_ADDRESS, createdAt: "" });
-  props.operations.accountNonces.mockImplementation(account.accountNonces);
+  props.operations.accountNonces.mockImplementation(async claimant =>
+    claimant === undefined ? account.accountNonces() : { nonce: 0n, mempoolNonce: 0n });
   render(<NamesPage {...props} canSign height={20n} />);
   fireEvent.click(await screen.findByRole("button", { name: "Give permission to claim a name" }));
   fireEvent.change(screen.getByLabelText("New holder address"), { target: { value: other } });
@@ -110,6 +111,53 @@ test.each(["before review", "before signing", "confirmed after review"])("a hold
   expect(calls).not.toContain("id_name_authorization_sign");
   expect(screen.queryByLabelText("Signed name permission")).toBeNull();
 });
+
+test.each(["used", "pending", "unavailable", "changed", "pending after review", "unreadable after review", "fresh"] as const)(
+  "permission verifies the new holder only on review and signing (%s)", async condition => {
+    const { props, command } = testOperationScreen({ kind: "name-authorization", name: "alder", holder: FUNDED_ADDRESS, claimant: other, holderNonce: "1", expiry: 30 });
+    props.operations.identity.mockResolvedValue({ ...identity, name: "alder", nonce: 1n });
+    let checks = 0;
+    props.operations.accountNonces.mockImplementation(async (address?: string) => {
+      if (address === undefined) return { nonce: 1n, mempoolNonce: 1n };
+      expect(address).toBe(other);
+      checks++;
+      if (condition === "unavailable" || (condition === "unreadable after review" && checks > 1)) throw new Error("Unable to read");
+      const nonce = condition === "used" || (condition === "changed" && checks > 1) ? 1n : 0n;
+      const pending = condition === "pending" || (condition === "pending after review" && checks > 1);
+      return { nonce, mempoolNonce: pending ? 1n : nonce };
+    });
+    render(<NamesPage {...props} canSign height={20n} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Give permission to claim a name" }));
+    const address = screen.getByLabelText("New holder address");
+    fireEvent.change(address, { target: { value: "partial" } });
+    fireEvent.change(address, { target: { value: " " + other + " " } });
+    fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "30" } });
+    expect(props.operations.accountNonces).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Review permission" }));
+    const before = condition === "used" || condition === "pending" || condition === "unavailable";
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Sign permission" }) ?? screen.queryByRole("alert")).toBeTruthy());
+    expect(checks).toBe(1);
+    if (before) {
+      expect(command.mock.calls.map(([name]) => name)).not.toContain("id_draft_name_authorization");
+    } else {
+      fireEvent.click(screen.getByRole("button", { name: "Sign permission" }));
+    }
+    if (condition === "fresh") {
+      expect(await screen.findByLabelText("Signed name permission")).toBeTruthy();
+    } else {
+      const message = condition === "used" || condition === "changed"
+        ? "The new holder has already sent a transaction. Choose an account that has never sent one."
+        : condition.startsWith("pending")
+          ? "The new holder has a pending transaction. Check the account again before giving permission."
+          : "Could not verify the new holder. Please try again.";
+      expect((await screen.findByRole("alert")).textContent).toContain(message);
+      expect(screen.queryByLabelText("Signed name permission")).toBeNull();
+    }
+    expect(checks).toBe(before ? 1 : 2);
+    expect(command.mock.calls.filter(([name]) => name === "id_name_authorization_sign")).toHaveLength(condition === "fresh" ? 1 : 0);
+    expect(command.mock.calls.map(([name]) => name)).not.toContain("id_signed_submit");
+  },
+);
 
 test("name permission is signed separately and can be copied without a broadcast", async () => {
   const { props, command } = testOperationScreen({ kind: "name-authorization", name: "alder", holder: FUNDED_ADDRESS, claimant: other, holderNonce: "1", expiry: 30 });
