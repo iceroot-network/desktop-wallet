@@ -332,13 +332,18 @@ export async function openLegacyVaultKey(walletId: string, profileId: string, ol
   return key;
 }
 
+/** Invalidate client entries and pending openings without changing native lock confirmation. */
+export function forgetOpenWalletKeys(): void {
+  open.clear();
+  locks += 1;
+}
+
 /**
  * Serializes a native lock command (`wallet_lock` or `profile_lock`) onto the shared lock chain so
  * `lockSettled()` always reflects the latest lock request without races.
  */
 export function enqueueNativeLock(runNative: () => Promise<void>): Promise<void> {
-  open.clear();
-  locks += 1;
+  forgetOpenWalletKeys();
   if (!isTauri()) return Promise.resolve();
   const seq = ++lockSeq;
   const run = async () => {

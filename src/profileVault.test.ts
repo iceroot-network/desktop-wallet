@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { anyOpen } from "./keys";
-import { PqError, lockSettled } from "./pqKeys";
+import { PqError, lockSettled, openVaultKey, pqKeyFor } from "./pqKeys";
 import vaultFixture from "./test/fixtures/upgrade-0.1.10/vault-payload.json";
 import { parseUnlockedProfile, PIN_NOT_CHANGED, type ProfileIndex, type UserProfile } from "./storage";
 
@@ -162,6 +162,60 @@ describe("profileVault in Tauri desktop mode", () => {
     expect(isProfileVaultUnlocked()).toBe(false);
     expect(tauriMocks.invoke.mock.calls.at(-1)?.[0]).toBe("profile_lock");
   });
+
+  test.each(["success", "failure", "late", "session changed"] as const)(
+    "password rotation invalidates only the previous session entries (%s)", async mode => {
+      const place = { index: 0, address: "example" };
+      let finish!: () => void;
+      const delayed = new Promise<void>(resolve => { finish = resolve; });
+      let number = 0;
+      let started = false;
+      tauriMocks.invoke.mockImplementation(async cmd => {
+        if (cmd === "vault_unlock_wallet") {
+          const key = ++number;
+          if (key === 2 && mode === "late") await delayed;
+          return { key, address: place.address, publicKey: "example" };
+        }
+        if (cmd === "profile_change_password") {
+          started = true;
+          if (mode === "failure") throw { code: "WrongPassword" };
+          if (mode === "session changed") await delayed;
+        }
+        return undefined;
+      });
+      const first = await openVaultKey("one", "sample", place);
+      const second = openVaultKey("two", "sample", place);
+      await vi.waitFor(() => expect(number).toBe(2));
+      if (mode !== "late") await second;
+      const changing = changeProfilePassword("sample", "example previous value", "example future value");
+      if (mode === "failure") {
+        await expect(changing).rejects.toMatchObject({ code: "WrongPassword" });
+        expect(pqKeyFor("one")).toBe(first);
+        expect(pqKeyFor("two")).toBe(await second);
+        return;
+      }
+      if (mode === "session changed") {
+        await vi.waitFor(() => expect(started).toBe(true));
+        await lockProfileVault();
+        const current = await openVaultKey("one", "next", place);
+        finish();
+        await changing;
+        expect(pqKeyFor("one")).toBe(current);
+        return;
+      }
+      await changing;
+      if (mode === "late") {
+        finish();
+        await expect(second).rejects.toMatchObject({ code: "KeyReleased" });
+        expect(tauriMocks.invoke).toHaveBeenCalledWith("plugin:iceroot|id_key_release", { key: 2 });
+      }
+      expect(pqKeyFor("one")).toBeUndefined();
+      expect(pqKeyFor("two")).toBeUndefined();
+      expect(number).toBe(2);
+      expect(tauriMocks.invoke.mock.calls.some(([cmd]) => cmd === "profile_lock" || cmd === "plugin:iceroot|wallet_lock")).toBe(false);
+      expect((await openVaultKey("one", "sample", place)).handle).toBe(3);
+    },
+  );
 
   test("createProfileVault and changeProfilePassword reject short passwords before crossing IPC", async () => {
     await expect(createProfileVault(sampleProfile(), "too-short")).rejects.toMatchObject({

@@ -10,6 +10,7 @@ import { lockAll, lockCount, registerOpenCheck } from "./keys";
 import {
   PqError,
   enqueueNativeLock,
+  forgetOpenWalletKeys,
   lockSettled,
   passwordProblem,
   revealed,
@@ -239,12 +240,16 @@ export async function changeProfilePassword(profileId: string, oldPassword: stri
   const problem = passwordProblem(newPassword);
   if (problem) throw new PqError("InvalidPassword", problem);
   if (isTauri()) {
+    const before = lockCount();
     await lockSettled();
+    if (before !== lockCount()) throw new PqError("VaultLocked", "The profile locked. Try again.");
     await vaultInvoke("profile_change_password", {
       profileId,
       oldPassword: secret(oldPassword),
       newPassword: secret(newPassword),
     });
+    // The native change closed the old keys. A later session owns its own entries.
+    if (before === lockCount()) forgetOpenWalletKeys();
     return;
   }
   if (!vaultUnlocked || activeVaultId !== profileId) {
