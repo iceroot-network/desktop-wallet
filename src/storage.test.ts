@@ -23,6 +23,12 @@ function profileWith(wallets: WalletReference[]): AppState {
   return { version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Profile", network: { ...defaultNetwork, nethash: "ab".repeat(32) }, createdAt: "2026-01-01", currency: "USD", hideBalances: false, selectedWalletId: wallets[0]?.id ?? null, contacts: [], wallets }] };
 }
 
+test("local names must already be valid when read from storage", () => {
+  const [profile] = profileWith([]).userProfiles;
+  expect(() => parseUserProfile({ ...profile, name: "Two\twords" })).toThrow();
+  expect(parseUserProfile({ ...profile, name: "Two  words" }).name).toBe("Two  words");
+});
+
 test("contact portraits, presets and labels round-trip alongside contacts with automatic initials", async () => {
   const state = profileWith([]);
   const profile = state.userProfiles[0];

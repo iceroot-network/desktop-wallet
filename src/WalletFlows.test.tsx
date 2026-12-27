@@ -34,6 +34,29 @@ test.each(["add", "edit", "watch"])("%s saves the displayed holder address, neve
   expect(requests.filter(route => route === "POST /name")).toHaveLength(1);
 });
 
+test.each(["rename", "watch", "contact", "edit"] as const)("local names preserve ordinary spaces and leave contact notes alone (%s)", async mode => {
+  const [address] = recordedAddresses();
+  const { net } = await recordedNetwork();
+  const action: WalletAction = mode === "rename"
+    ? { kind: "renameWallet", wallet: { id: "a", name: "Old", address, kind: "watch", createdAt: "2026-01-01" } }
+    : mode === "watch" ? { kind: "setup", initial: "watch" }
+    : { kind: "contact", contact: mode === "edit" ? { id: "a", name: "Old", address, note: "" } : undefined };
+  const onSave = vi.fn(async (_change: WalletChange) => {});
+  render(<WalletActionFlow action={action} net={net} onSave={onSave} onExit={noWallet} onWallet={noWallet} />);
+  const contact = mode === "contact" || mode === "edit";
+  const field = screen.getByLabelText<HTMLInputElement>(contact ? "Name" : "Wallet name");
+  fireEvent.change(field, { target: { value: "  North\tFund  A  " } });
+  expect(field.value).toBe("  North Fund  A  ");
+  if (mode !== "rename") fireEvent.change(screen.getByLabelText(/^Address/), { target: { value: address } });
+  if (contact) fireEvent.change(screen.getByLabelText(/^Note/), { target: { value: "A\tB" } });
+  fireEvent.click(screen.getByRole("button", { name: contact ? "Save contact" : mode === "rename" ? "Save name" : "Save address" }));
+  await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+  const saved = onSave.mock.calls[0][0];
+  if (saved.kind === "saveContact") expect(saved.contact).toMatchObject({ name: "North Fund  A", note: "A\tB", address });
+  else if (saved.kind === "addWallet") expect(saved.wallet).toMatchObject({ name: "North Fund  A", address });
+  else expect(saved).toMatchObject({ kind: "renameWallet", name: "North Fund  A" });
+});
+
 test("a second lookup warns about an owner change across forms until lock or profile change", async () => {
   const [first, second] = recordedAddresses();
   const { net } = await recordedNetwork();

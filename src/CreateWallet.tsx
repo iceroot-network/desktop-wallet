@@ -16,7 +16,7 @@ import type { Placements, VerifyChallenge } from "./phraseCheck";
 import { RecoveryPhraseGuidance } from "./RecoveryPhraseDialog";
 import { PhraseCard } from "./PhraseCard";
 import { PhraseFields, unknownWords } from "./PhraseFields";
-import type { WalletReference } from "./storage";
+import { localNameInput, type WalletReference } from "./storage";
 import "./create-wallet.css";
 
 /** Only the profile save can identify a duplicate. A storage error may still be retried. */
@@ -357,7 +357,7 @@ export function CreateWalletFlow({
           <h2>Name and save</h2>
           <p className="profile-flow-lead">Give this wallet a name. Its recovery phrase is encrypted automatically under your profile password.</p>
           <div className="create-wallet-fields">
-            <label className="field"><span>Wallet name</span><input required maxLength={80} disabled={busy} value={name} onChange={event => setName(event.target.value)} /></label>
+            <label className="field"><span>Wallet name</span><input required maxLength={80} disabled={busy} value={name} onChange={event => setName(localNameInput(event.target.value))} /></label>
           </div>
           <p className="profile-flow-note">{sealed
             ? "The recovery phrase is encrypted under your profile password. Save the wallet to finish."

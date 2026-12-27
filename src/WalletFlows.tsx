@@ -9,7 +9,7 @@ import { errorText } from "./network";
 import { pqErrorText } from "./pqKeys";
 import { watchAddress } from "./keys";
 import { useSavedAddress } from "./recipientNames";
-import type { AlertRule, Contact, WalletReference } from "./storage";
+import { localNameInput, type AlertRule, type Contact, type WalletReference } from "./storage";
 import "./wallet-flows.css";
 
 export type SetupStep = "choose" | "create" | "watch" | "import";
@@ -144,7 +144,7 @@ export function WalletActionFlow({ action, onSave, onExit, onWallet, net, theme,
       <div className={isContact ? "contact-name-field" : undefined}>
         {isContact && <EditableIcon contact draft name={name.trim()} value={contactIcon} theme={theme}
           disabled={busy} onSave={setContactIcon} />}
-        <label className="field"><span>{isContact ? "Name" : "Wallet name"}</span><input required maxLength={80} value={name} disabled={busy} onChange={event => setName(event.target.value)} placeholder={isContact ? "Contact name" : "e.g. Northern account"} /></label>
+        <label className="field"><span>{isContact ? "Name" : "Wallet name"}</span><input required maxLength={80} value={name} disabled={busy} onChange={event => setName(localNameInput(event.target.value))} placeholder={isContact ? "Contact name" : "e.g. Northern account"} /></label>
       </div>
       {(isContact || (isSetup && mode === "watch")) && <>
         <label className="field"><span>Address</span><input className="mono-input" required maxLength={200} value={address} disabled={busy}

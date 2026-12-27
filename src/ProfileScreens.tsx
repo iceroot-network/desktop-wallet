@@ -8,7 +8,7 @@ import Brand from "./Brand";
 import { Avatar, AvatarPicker, avatarName } from "./Avatar";
 import { BackgroundMotionToggle, BackgroundPicker, WalletBackdrop, backgroundName } from "./Background";
 import { Flow } from "./Flow";
-import type { ProfileSummary } from "./storage";
+import { localNameInput, type ProfileSummary } from "./storage";
 import { ConsentDocumentButton } from "./ConsentDocument";
 import { APP_VERSION } from "./appVersion";
 import { visibleNetworkChoices } from "./networks";
@@ -225,7 +225,7 @@ export function ProfileChooser({
           </form> : step === 1 ? <form onSubmit={reviewName}>
             <h2>A new name.</h2>
             <p className="profile-flow-lead">Make your profile easy to recognize.</p>
-            <label className="field"><span>Profile name</span><input required maxLength={80} value={draft} onChange={event => setDraft(event.target.value)} autoComplete="off" /></label>
+            <label className="field"><span>Profile name</span><input required maxLength={80} value={draft} onChange={event => setDraft(localNameInput(event.target.value))} autoComplete="off" /></label>
             <div className="profile-flow-actions"><button className="button button-ghost" type="button" onClick={() => setAction(null)}><ArrowLeft size={16} /> Profiles</button><button className="button button-primary" type="submit" disabled={!draft.trim()}>Continue <ArrowRight size={16} /></button></div>
           </form> : <form onSubmit={saveAction}>
             <h2>Confirm the new name.</h2>
@@ -367,7 +367,7 @@ export function Onboarding({
         {step === 0 && <form onSubmit={advance}>
           <h2>What should we call you?</h2>
           <p className="profile-flow-lead">Your profile name stays on this device.</p>
-          <label className="field"><span>Profile name</span><input required maxLength={80} value={profileName} onChange={event => setProfileName(event.target.value)} placeholder="A name or nickname" autoComplete="off" /></label>
+          <label className="field"><span>Profile name</span><input required maxLength={80} value={profileName} onChange={event => setProfileName(localNameInput(event.target.value))} placeholder="A name or nickname" autoComplete="off" /></label>
           <div className="profile-flow-actions"><button className="button button-ghost" type="button" onClick={onBack}><ArrowLeft size={16} /> Profiles</button><button className="button button-primary" type="submit" disabled={!profileName.trim()}>Continue <ArrowRight size={16} /></button></div>
           <p className="profile-consent">By continuing, you agree to IceRoot's <ConsentDocumentButton name="Terms of Use" /> and <ConsentDocumentButton name="Privacy Notice" />.</p>
           {error && <p className="onboarding-error" role="alert">{error}</p>}

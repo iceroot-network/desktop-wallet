@@ -382,6 +382,27 @@ test("Back from Verify shows the same words, and Back from Backup leaves without
   expect(onFinish).not.toHaveBeenCalled();
 });
 
+test.each(["new", "import"] as const)("local names are checked on the %s wallet screen", async mode => {
+  const onFinish = vi.fn<Finish>(async () => {});
+  render(<CreateWalletFlow mode={mode === "import" ? "import" : undefined} theme="dark" profileId="profile"
+    onFinish={onFinish} onExit={() => {}} />);
+  if (mode === "new") {
+    const words = await backupWords();
+    confirmBackup();
+    verifyWords(words);
+  } else {
+    const first = await screen.findByLabelText("Word 1 of 24");
+    fireEvent.paste(first, { clipboardData: { getData: () => Array(24).fill("test").join(" ") } });
+    const next = screen.getByRole<HTMLButtonElement>("button", { name: "Continue" });
+    await vi.waitFor(() => expect(next.disabled).toBe(false));
+    fireEvent.click(next);
+  }
+  const field = await screen.findByLabelText<HTMLInputElement>("Wallet name");
+  fireEvent.change(field, { target: { value: "Savings\taccount" } });
+  expect(field.value).toBe("Savings account");
+  expect(onFinish).not.toHaveBeenCalled();
+});
+
 test("a duplicate import is distinct from a store that is already busy", async () => {
   const onFinish = vi.fn<Finish>().mockRejectedValueOnce(new Error("Storage is already busy.")).mockResolvedValue(undefined);
   render(<CreateWalletFlow mode="import" theme="dark" profileId="profile" onFinish={onFinish} onExit={() => {}} />);

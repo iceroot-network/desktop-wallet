@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { ProfileChooser } from "./ProfileScreens";
+import { Onboarding, ProfileChooser } from "./ProfileScreens";
 import type { ProfileSummary } from "./storage";
 
 beforeEach(() => { vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })); });
@@ -29,6 +29,18 @@ test("a storage error takes priority over an interrupted profile setup", () => {
   expect(screen.queryByText("Setup stopped")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Rename Savings" }));
   expect(dismiss).toHaveBeenCalledTimes(1);
+});
+
+test.each(["new", "rename"])("local names replace controls in a %s profile", mode => {
+  if (mode === "new") render(<Onboarding theme="dark" onBack={vi.fn()} onFinish={vi.fn()} />);
+  else {
+    render(<ProfileChooser theme="dark" profiles={[summary()]} onRename={vi.fn()} onRemove={vi.fn()}
+      onSelect={vi.fn()} onCreate={vi.fn()} error={null} />);
+    fireEvent.click(screen.getByRole("button", { name: "Rename Savings" }));
+  }
+  const field = screen.getByLabelText<HTMLInputElement>("Profile name");
+  fireEvent.change(field, { target: { value: "Main\taccount\u007fA" } });
+  expect(field.value).toBe("Main account A");
 });
 
 test("hidden profile tiles use distinct neutral labels for the profile, avatar and management controls", () => {

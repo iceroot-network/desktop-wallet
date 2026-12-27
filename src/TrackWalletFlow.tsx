@@ -13,7 +13,7 @@ import { watchAddress } from "./keys";
 import { useSavedAddress } from "./recipientNames";
 import { errorText } from "./network";
 import { AlertSettings } from "./NotificationsPage";
-import type { WalletReference } from "./storage";
+import { localNameInput, type WalletReference } from "./storage";
 import "./track-wallet.css";
 
 export function TrackWalletFlow({ net, wallets, onSave, onExit }: { net: Network | null; wallets: readonly WalletReference[]; onSave: (wallet: WalletReference) => Promise<void>; onExit: () => void }) {
@@ -55,7 +55,7 @@ export function TrackWalletFlow({ net, wallets, onSave, onExit }: { net: Network
       <p className="track-readonly" role="note"><Eye size={18} aria-hidden="true" />Tracking is read-only. You can’t send, sign or vote from a tracked wallet.</p>
       <div className="flow-actions"><button type="button" className="button button-primary" onClick={() => setStep(1)}>Continue <ArrowRight size={16} /></button></div>
     </div> : step === 1 ? <form className="flow-form" onSubmit={check}>
-      <label className="field"><span>Wallet name</span><input required maxLength={80} value={name} onChange={event => setName(event.target.value)} placeholder="e.g. Savings" /></label>
+      <label className="field"><span>Wallet name</span><input required maxLength={80} value={name} onChange={event => setName(localNameInput(event.target.value))} placeholder="e.g. Savings" /></label>
       <label className="field"><span>Address</span><input className="mono-input" required maxLength={200} value={address}
         onChange={event => { setAddress(event.target.value); setError(""); }} placeholder="Enter an address or registered name"
         aria-describedby={destination.hintId} autoComplete="off" autoCapitalize="none" spellCheck={false} /><small>IceRoot checks the address against the connected network before you continue.</small></label>

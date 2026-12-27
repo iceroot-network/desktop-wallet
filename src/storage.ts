@@ -173,6 +173,11 @@ export function validContactIcon(value: unknown): value is string {
   return validAvatarId(value) || validWalletIcon(value);
 }
 
+/** Normalize only text being entered for a local profile, wallet or contact name. */
+export function localNameInput(value: string): string {
+  return value.replace(/\p{Cc}/gu, " ");
+}
+
 function validText(value: unknown, maxChars: number, allowEmpty = false, multiline = false): value is string {
   if (typeof value !== "string") return false;
   if ((!allowEmpty && !value.trim()) || [...value].length > maxChars) return false;

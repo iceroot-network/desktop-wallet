@@ -26,6 +26,16 @@ function toAddress(name: string, address: string) {
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 }
 
+test("local names are cleaned before a tracked wallet reaches the next step", () => {
+  const [, address] = recordedAddresses();
+  flow();
+  toAddress("New\twallet", address);
+  const progress = within(screen.getByRole("navigation", { name: "Track another wallet steps" }));
+  fireEvent.click(progress.getByRole("button", { name: "Return to step 2: Name and address" }));
+  expect(screen.getByLabelText<HTMLInputElement>("Wallet name").value).toBe("New wallet");
+  expect(screen.getByLabelText<HTMLInputElement>(/^Address/).value).toBe(address);
+});
+
 test("the first step explains address tracking, transfer filters, alert availability and read-only access", () => {
   flow();
   expect(screen.getByRole("heading", { name: "Track another wallet", level: 1 })).toBeTruthy();
