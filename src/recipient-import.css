@@ -32,4 +32,6 @@
 .recipient-import-file small { color: var(--muted); }
 .recipient-import-shared { cursor: pointer; font-size: 14px; }
 .recipient-import-shared input { width: 17px; height: 17px; accent-color: var(--accent); }
+.recipient-import-first { display: flex; flex-wrap: wrap; gap: 10px 20px; min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--accent-border); border-radius: 8px; }
+.recipient-import-first legend { padding: 0 4px; color: var(--text); font-size: 14px; font-weight: 650; }
 .recipient-import-errors { max-height: 140px; overflow-y: auto; overflow-wrap: anywhere; }

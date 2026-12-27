@@ -11,11 +11,25 @@ test("a single optional header, UTF-8 BOM, quoted columns, blank lines and physi
   ]);
 });
 
+test.each(["address", "RECIPIENT", '"Address"'])("an ambiguous single column needs an explicit choice for %s", first => {
+  const input = "\uFEFF \r\n" + first + "\r\norchard";
+  const undecided = parseRecipients(input, "2", 2, 2);
+  expect(undecided.rows).toEqual([]);
+  expect(undecided.errors).toEqual([{ line: 2, message: "Is the first row a recipient or a header?" }]);
+  const named = parseRecipients(input, "2", 2, 2, "recipient");
+  expect(named.errors).toEqual([]);
+  expect(named.rows.map(row => row.line)).toEqual([2, 3]);
+  expect(parseRecipients(input, "2", 2, 1, "recipient").errors).toEqual([{ line: 3, message: "Too many recipients." }]);
+  expect(parseRecipients(input, "2", 2, 1, "header").rows).toEqual([{ recipient: "orchard", amount: "2", line: 3 }]);
+  expect(parseRecipients("orchard\naddress", "2", 2, 2, "header").rows).toHaveLength(2);
+  expect(parseRecipients("recipient\t", "2", 2, 2, "header").errors[0].line).toBe(1);
+});
+
 test("shared amounts never replace amounts supplied on individual rows", () => {
-  const result = parseRecipients("recipient\n sample-one\nsample-two\norchard,9", " 2.5 ", 2, 4);
+  const result = parseRecipients("recipient\n sample-one\nsample-two\norchard,9", " 2.5 ", 2, 4, "header");
   expect(result.rows.map(row => row.amount)).toEqual(["2.5", "2.5"]);
   expect(result.errors.map(row => row.line)).toEqual([4]);
-  expect(parseRecipients("address\nsample-one", "0", 6, 10).errors[0].line).toBe(2);
+  expect(parseRecipients("address\nsample-one", "0", 6, 10, "header").errors[0].line).toBe(2);
 });
 
 test.each(["0", "0.00", "-1", "1e2", ".", "2.001", "5 0", "8.1.2", "+1", "1,00", "1;2", "9".repeat(61)])(

@@ -53,6 +53,73 @@ test("invalid rows leave the entire form untouched and a correction adds just th
   expect(document.activeElement).toBe(trigger);
 });
 
+test.each(["recipient", "header"])("an ambiguous first name waits for the user to choose %s", async choice => {
+  const resolve = vi.fn(async (name: string) => "sample-" + name);
+  const { add, paste, submit } = setup([], resolve);
+  paste("\naddress\norchard");
+  fireEvent.click(screen.getByLabelText("Same amount for everyone"));
+  fireEvent.change(screen.getByLabelText("Amount per recipient"), { target: { value: "3" } });
+
+  const question = screen.getByRole("group", { name: "Is the first row a recipient or a header?" });
+  expect(question.querySelector("input:checked")).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Add recipients" }).disabled).toBe(true);
+  submit();
+  expect(resolve).not.toHaveBeenCalled();
+  expect(add).not.toHaveBeenCalled();
+
+  const include = choice === "recipient";
+  fireEvent.click(screen.getByRole("radio", { name: include ? "Use as recipient" : "Skip as header" }));
+  submit();
+  await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
+  const names = include ? ["address", "orchard"] : ["orchard"];
+  expect(resolve.mock.calls.map(([name]) => name)).toEqual(names);
+  expect(add).toHaveBeenCalledWith(names.map(recipient => ({ recipient, amount: "3" })));
+});
+
+test("an ambiguous first name must be confirmed again for a changed list, mode or file", async () => {
+  const { add, paste, submit } = setup();
+  const shared = screen.getByLabelText("Same amount for everyone");
+  fireEvent.click(shared);
+  fireEvent.change(screen.getByLabelText("Amount per recipient"), { target: { value: "2" } });
+  paste("address\nsample-one");
+  const skip = () => screen.getByRole<HTMLInputElement>("radio", { name: "Skip as header" });
+  fireEvent.click(skip());
+  paste("recipient\nsample-one");
+  expect(skip().checked).toBe(false);
+  fireEvent.click(skip());
+  fireEvent.click(shared);
+  expect(screen.queryByRole("radio")).toBeNull();
+  fireEvent.click(shared);
+  expect(skip().checked).toBe(false);
+  fireEvent.click(skip());
+
+  const bytes = new TextEncoder().encode('\n"Recipient"\r\nsample-one');
+  const file = { name: "sample.csv", size: bytes.byteLength, arrayBuffer: async () => bytes.buffer };
+  fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  const restored = await screen.findByRole<HTMLInputElement>("radio", { name: "Skip as header" });
+  expect(restored.checked).toBe(false);
+  submit();
+  expect(add).not.toHaveBeenCalled();
+  fireEvent.click(restored);
+  submit();
+  await waitFor(() => expect(add).toHaveBeenCalledWith([{ recipient: "sample-one", amount: "2" }]));
+});
+
+test("an ambiguous first name still uses normal destination checks and physical line numbers", async () => {
+  const { add, paste, submit } = setup();
+  fireEvent.click(screen.getByLabelText("Same amount for everyone"));
+  fireEvent.change(screen.getByLabelText("Amount per recipient"), { target: { value: "2" } });
+  paste("recipient\n\nsample-two");
+  fireEvent.click(screen.getByRole("radio", { name: "Use as recipient" }));
+  submit();
+  expect((await screen.findByRole("alert")).textContent).toContain("Line 3: Duplicate recipient.");
+  expect(add).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("radio", { name: "Skip as header" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  submit();
+  await waitFor(() => expect(add).toHaveBeenCalledWith([{ recipient: "sample-two", amount: "2" }]));
+});
+
 test("registered names are compared by destination and checked once per distinct name", async () => {
   const resolve = vi.fn(async () => "sample-two");
   const { add, paste, submit } = setup([], resolve);

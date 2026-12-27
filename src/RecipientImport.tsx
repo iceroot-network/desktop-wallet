@@ -3,7 +3,7 @@ import { FileUp, Upload } from "lucide-react";
 import { InfoDialog } from "./InfoDialog";
 import { lockCount, subscribeLocks } from "./keys";
 import type { TransferEntry } from "./pqSend";
-import { filled, importByteLimit, parseRecipients, type ImportError } from "./recipientList";
+import { filled, firstRowQuestion, importByteLimit, needsFirstRowChoice, parseRecipients, type FirstRow, type ImportError } from "./recipientList";
 import { useImportLookup } from "./recipientNames";
 import type { AccountOperations } from "./walletOperations";
 import "./recipient-import.css";
@@ -41,6 +41,10 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
   const [text, setText] = useState("");
   const [overLimit, setOverLimit] = useState(false);
   const [shared, setShared] = useState(false);
+  const [firstRow, setFirstRow] = useState<FirstRow>();
+  const choiceName = useId();
+  const askFirst = shared && needsFirstRowChoice(text);
+  const awaitingChoice = askFirst && !firstRow;
   const [amount, setAmount] = useState("");
   const [message, setMessage] = useState("");
   const [errors, setErrors] = useState<ImportError[]>([]);
@@ -56,6 +60,7 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
   function rejectList() {
     clearErrors();
     setOverLimit(true);
+    setFirstRow(undefined);
   }
 
   function checkPaste(event: React.ClipboardEvent<HTMLTextAreaElement>) {
@@ -77,6 +82,7 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
     if (exceedsListLimit(value)) return rejectList();
     clearErrors();
     setOverLimit(false);
+    setFirstRow(undefined);
     setText(value);
   }
 
@@ -84,6 +90,7 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
     const current = ++task.current;
     clearErrors();
     setOverLimit(false);
+    setFirstRow(undefined);
     setText("");
     if (!/\.(csv|txt)$/i.test(input.name)) return setMessage("Choose a CSV or TXT file.");
     if (input.size > importByteLimit) return setMessage("Use a file of 128 KB or less.");
@@ -101,11 +108,11 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
   }
 
   async function add() {
-    if (busy || overLimit) return;
+    if (busy || overLimit || awaitingChoice) return;
     clearErrors();
     if (exceedsListLimit(text)) return rejectList();
     if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) return setMessage("Decimals is a whole number from 0 to 18.");
-    const parsed = parseRecipients(text, shared ? amount : null, decimals, available);
+    const parsed = parseRecipients(text, shared ? amount : null, decimals, available, firstRow);
     if (parsed.errors.length) return setErrors(parsed.errors);
     if (!parsed.rows.length) return setMessage("Enter at least one recipient.");
     const current = ++task.current;
@@ -139,7 +146,7 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
     theme={button.current?.closest("[data-theme]")?.getAttribute("data-theme") ?? undefined}
     returnFocus={button} onClose={close}
     primaryAction={<button type="button" className="button button-primary" onClick={() => void add()}
-      disabled={busy || overLimit || !text.trim() || (shared && !amount.trim())}>Add recipients</button>}>
+      disabled={busy || overLimit || awaitingChoice || !text.trim() || (shared && !amount.trim())}>Add recipients</button>}>
     <div className="recipient-import-fields">
       <div id={help} className="recipient-import-guide">
         <p className="flow-note">Add up to {available} more. Use one address or registered name per line. Separate columns with a comma, semicolon or tab.</p>
@@ -176,10 +183,17 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
       </label>
       {overLimit && <p id={sizeError} className="flow-error" role="alert">Use a list of 128 KB or less.</p>}
       <label className="recipient-import-shared"><input type="checkbox" checked={shared} disabled={busy}
-        onChange={event => { clearErrors(); setShared(event.target.checked); }} /> Same amount for everyone</label>
+        onChange={event => { clearErrors(); setFirstRow(undefined); setShared(event.target.checked); }} /> Same amount for everyone</label>
       {shared && <label className="field"><span>Amount per recipient</span>
         <input inputMode="decimal" value={amount} disabled={busy} onChange={event => { clearErrors(); setAmount(event.target.value); }} />
       </label>}
+      {askFirst && <fieldset className="recipient-import-first" disabled={busy || overLimit}>
+        <legend>{firstRowQuestion}</legend>
+        <label className="recipient-import-shared"><input type="radio" name={choiceName} checked={firstRow === "recipient"}
+          onChange={() => { clearErrors(); setFirstRow("recipient"); }} /> Use as recipient</label>
+        <label className="recipient-import-shared"><input type="radio" name={choiceName} checked={firstRow === "header"}
+          onChange={() => { clearErrors(); setFirstRow("header"); }} /> Skip as header</label>
+      </fieldset>}
       {busy && <p role="status">Checking recipients…</p>}
       {message && <p className="flow-error" role="alert">{message}</p>}
       {!!errors.length && <div role="alert" className="flow-error recipient-import-errors" tabIndex={0}>

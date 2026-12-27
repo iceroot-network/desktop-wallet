@@ -16,7 +16,17 @@ function column(value: string) {
   return /^"[^"]*"$/.test(trimmed) ? trimmed.slice(1, -1).trim() : trimmed;
 }
 
-export function parseRecipients(text: string, shared: string | null, decimals: number, available: number) {
+export type FirstRow = "recipient" | "header";
+export const firstRowQuestion = "Is the first row a recipient or a header?";
+
+const headerName = (name: string) => /^(address|recipient)$/i.test(name);
+
+export function needsFirstRowChoice(text: string) {
+  const first = text.split(/\r\n?|\n/).find(line => line.trim());
+  return first !== undefined && !/[,;\t]/.test(first) && headerName(column(first));
+}
+
+export function parseRecipients(text: string, shared: string | null, decimals: number, available: number, firstRow?: FirstRow) {
   const rows: ImportRow[] = [];
   const errors: ImportError[] = [];
   let first = true;
@@ -28,8 +38,13 @@ export function parseRecipients(text: string, shared: string | null, decimals: n
     const [recipient, value] = cells;
     if (first) {
       first = false;
-      if (/^(address|recipient)$/i.test(recipient) &&
-        (shared === null ? cells.length === 2 && /^amount$/i.test(value) : cells.length === 1)) continue;
+      if (headerName(recipient)) {
+        if (shared === null && cells.length === 2 && /^amount$/i.test(value)) continue;
+        if (shared !== null && cells.length === 1) {
+          if (firstRow === "header") continue;
+          if (firstRow !== "recipient") return { rows, errors: [{ line, message: firstRowQuestion }] };
+        }
+      }
     }
     if (rows.length + errors.length >= available) {
       errors.push({ line, message: "Too many recipients." });
