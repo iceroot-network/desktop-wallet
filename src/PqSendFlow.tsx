@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowRight, ArrowUpRight, BookOpen, Copy, Plus, Wallet2, X } from "lucide-react";
 import type { Network } from "./chainTypes";
 import { Flow } from "./Flow";
@@ -28,7 +28,7 @@ import { WatchStopped } from "./WatchStopped";
 import { holdUnresolved, settleUnresolved, unresolvedSend } from "./shared/wallet-ops/transferSession";
 import { ContactIcon, WalletIcon } from "./WalletIcon";
 import "./transfer-pages.css";
-import type { Contact, WalletReference } from "./storage";
+import { localDisplayNames, type Contact, type WalletReference } from "./storage";
 import type { AccountOperations } from "./walletOperations";
 import { shortAddress } from "./WalletPages";
 import { addressProblem, formatAmount, safeText } from "./walletData";
@@ -273,6 +273,11 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     });
   }, [sent, net, watchRound]);
 
+  const contactChoices = useMemo(() => {
+    const labels = localDisplayNames(contacts, "Contact");
+    return contacts.map(entry => ({ ...entry, name: labels.get(entry.id) ?? entry.name }));
+  }, [contacts]);
+
   const entries: readonly Entry[] = mode === "single" ? [single] : rows;
   const recipients = useRecipientNames(entries, operations?.resolveName, text => addressProblem(net, text), {
     editing: !sent && !review, history: nameHistory, allEntries: [single, ...rows],
@@ -290,7 +295,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   const groups: RecipientGroup[] = [
     ...(own.length ? [{ label: "My wallets", items: own }] : []),
     ...(tracked.length ? [{ label: "Tracked wallets", items: tracked }] : []),
-    { label: "Contacts", items: contacts },
+    { label: "Contacts", items: contactChoices },
   ];
   const changeSender = (id: string) => {
     if (busy || fromPending || !onFrom || id === walletId || !senders.some(wallet => wallet.id === id)) return;

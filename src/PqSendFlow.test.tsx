@@ -225,6 +225,24 @@ test.each(["single", "multiple", "private", "saved name", "same network"] as con
   },
 );
 
+test.each([true, false])("repeated contact labels select the intended address in Send (privacy %s)", privateMode => {
+  const props = sendProps();
+  const second = { ...CONTACT, id: "b", address: SECOND };
+  render(<PqSendFlow {...props} wallets={[WALLET]} privateMode={privateMode} contacts={[CONTACT, second]} />);
+  fireEvent.click(button("Choose from contacts and wallets"));
+  const list = screen.getByRole("group", { name: "Contacts" });
+  const choices = within(list);
+  if (privateMode) {
+    expect(list.outerHTML).not.toContain(FIRST);
+    expect(list.outerHTML).not.toContain(SECOND);
+  }
+  expect(choices.getByRole("button", { name: /Ari · Contact 1/ })).toBeTruthy();
+  fireEvent.click(choices.getByRole("button", { name: /Ari · Contact 2/ }));
+  expect(screen.getByLabelText<HTMLInputElement>("Recipient address").value).toBe(SECOND);
+  if (!privateMode) expect(screen.getByText("Ari · Contact 2")).toBeTruthy();
+  expect(second.name).toBe("Ari");
+});
+
 test("wallets and contacts are distinct choices on every recipient, without creating contacts", async () => {
   const props = sendProps();
   render(<PqSendFlow {...props} />);

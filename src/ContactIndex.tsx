@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ArrowRight, Copy, LayoutGrid, List, Search, Settings2, Trash2, Users } from "lucide-react";
 import { readSetting, writeSetting } from "./deviceSettings";
 import { EditableIcon, type SaveIcon } from "./WalletIcon";
-import type { Contact } from "./storage";
+import { localDisplayNames, type Contact } from "./storage";
 import "./contacts.css";
 
 type Layout = "grid" | "list";
@@ -26,6 +26,7 @@ type ContactsProps = {
 export function Contacts({ contacts, theme, onSaveIcon, privateMode, onAdd, onEdit, onDelete, onCopy }: ContactsProps) {
   const [query, setQuery] = useState("");
   const [layout, setLayout] = useState(savedLayout);
+  const labels = localDisplayNames(contacts, "Contact");
   const search = query.trim().toLowerCase();
   const matches = contacts.filter(contact => `${contact.name} ${contact.address} ${contact.note}`.toLowerCase().includes(search));
 
@@ -53,20 +54,23 @@ export function Contacts({ contacts, theme, onSaveIcon, privateMode, onAdd, onEd
       </div>}
     </div>
     {matches.length ? <div className={layout === "grid" ? "contact-card-grid" : "contact-list"}>
-      {matches.map(contact => <article className="contact-card" key={contact.id}>
-        <EditableIcon contact name={contact.name} value={contact.icon} theme={theme}
-          onSave={value => onSaveIcon(contact.id, value)} />
-        <div className="contact-card-main">
-          <strong>{contact.name}</strong>
-          <code title={privateMode ? "Hidden in privacy mode" : undefined}>{privateMode ? "••••••••••••" : contact.address}</code>
-          {contact.note && <small>{contact.note}</small>}
-        </div>
-        <div className="contact-card-actions">
-          <button className="icon-button" onClick={() => onCopy(contact.address, "Address reference copied")} title="Copy reference" aria-label={`Copy ${contact.name} address reference`}><Copy size={15} /></button>
-          <button className="icon-button" onClick={() => onEdit(contact)} title="Edit contact" aria-label={`Edit ${contact.name}`}><Settings2 size={15} /></button>
-          <button className="icon-button" onClick={() => onDelete(contact)} title="Remove contact" aria-label={`Remove ${contact.name}`}><Trash2 size={15} /></button>
-        </div>
-      </article>)}
+      {matches.map(contact => {
+        const label = labels.get(contact.id) ?? contact.name;
+        return <article className="contact-card" key={contact.id}>
+          <EditableIcon contact name={label} value={contact.icon} theme={theme}
+            onSave={value => onSaveIcon(contact.id, value)} />
+          <div className="contact-card-main">
+            <strong>{label}</strong>
+            <code title={privateMode ? "Hidden in privacy mode" : undefined}>{privateMode ? "••••••••••••" : contact.address}</code>
+            {contact.note && <small>{contact.note}</small>}
+          </div>
+          <div className="contact-card-actions">
+            <button className="icon-button" onClick={() => onCopy(contact.address, "Address reference copied")} title="Copy reference" aria-label={`Copy ${label} address reference`}><Copy size={15} /></button>
+            <button className="icon-button" onClick={() => onEdit(contact)} title="Edit contact" aria-label={`Edit ${label}`}><Settings2 size={15} /></button>
+            <button className="icon-button" onClick={() => onDelete(contact)} title="Remove contact" aria-label={`Remove ${label}`}><Trash2 size={15} /></button>
+          </div>
+        </article>;
+      })}
     </div> : <div className="contact-empty-card">
       <span className="contact-empty-mark"><Users size={23} /></span>
       <div>

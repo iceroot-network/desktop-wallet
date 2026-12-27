@@ -173,6 +173,25 @@ export function validContactIcon(value: unknown): value is string {
   return validAvatarId(value) || validWalletIcon(value);
 }
 
+/** Use the full list position in display text only. Never use these labels as record identifiers. */
+export function localDisplayNames(entries: readonly { id: string; name: string }[], kind: "Contact" | "Profile" | "Wallet") {
+  const normalized = (text: string) => text.trim().replace(/\s+/g, " ").normalize("NFC").toLowerCase();
+  const names = entries.map(entry => normalized(entry.name));
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const name of names) {
+    if (seen.has(name)) repeated.add(name);
+    seen.add(name);
+  }
+  const numbered = entries.map((entry, index) => `${entry.name} · ${kind} ${index + 1}`);
+  // A saved name may itself look like another entry's numbered label.
+  const reserved = new Set(numbered.map(normalized));
+  return new Map(entries.map((entry, index) => {
+    const name = names[index]!;
+    return [entry.id, repeated.has(name) || reserved.has(name) ? numbered[index]! : entry.name] as const;
+  }));
+}
+
 /** Normalize only text being entered for a local profile, wallet or contact name. */
 export function localNameInput(value: string): string {
   return value.replace(/\p{Cc}/gu, " ");
