@@ -21,7 +21,7 @@ import "./create-wallet.css";
 
 /** Only the profile save can identify a duplicate. A storage error may still be retried. */
 export class DuplicateWalletError extends Error {
-  constructor() { super("This address is already a wallet of this profile."); }
+  constructor(readonly extraFile: boolean) { super("This address is already a wallet of this profile."); }
 }
 
 /**
@@ -266,13 +266,15 @@ export function CreateWalletFlow({
       await onFinish({ id: result.id, name: name.trim(), kind: "phrase", address: result.address, publicKey: result.publicKey, index: 0, createdAt: new Date().toISOString() });
       finishedRef.current = true;
     } catch (reason) {
-      if (!mounted.current) {
-        // The flow closed (the profile locked) while saving and the save did not go through: the sealed file is not referenced.
-        if (!finishedRef.current) void removeKeystore(profileId, result.id).catch(() => undefined);
-        return;
-      }
+      let message = errorText(reason, "Could not save the wallet");
       if (reason instanceof DuplicateWalletError) {
+        // The flow owns disposal, including when it closes during the profile save.
         sealedRef.current = null;
+        if (reason.extraFile) {
+          try { await removeKeystore(profileId, result.id); }
+          catch { message = "This address is already a wallet of this profile. The extra encrypted file could not be removed."; }
+        }
+        if (!mounted.current) return;
         setSealed(null);
         if (mode === "import") {
           // Sealing already cleared the words. A new import needs a fresh entry.
@@ -280,8 +282,13 @@ export function CreateWalletFlow({
           setName("");
           setTypedProblem(null);
         }
+      } else if (!mounted.current) {
+        // The flow closed during a failed save. The sealed file is not referenced.
+        if (!finishedRef.current) void removeKeystore(profileId, result.id).catch(() => undefined);
+        return;
       }
-      setError(errorText(reason, "Could not save the wallet")); setBusy(false);
+      setError(message);
+      setBusy(false);
     } finally {
       finishingRef.current = false;
     }

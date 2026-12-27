@@ -2311,6 +2311,36 @@ async function startSampleImport() {
   fireEvent.click(screen.getByRole("button", { name: "Import wallet" }));
 }
 
+test.each(["removed", "busy", "closed"] as const)("duplicate cleanup touches only the new file once (%s)", async mode => {
+  let finish!: () => void;
+  const retained = new Set(["wallet"]);
+  stores.remove.mockImplementation(async (_profile: string, id: string) => {
+    retained.add(id);
+    if (mode === "closed") await new Promise<void>(resolve => { finish = resolve; });
+    if (mode !== "removed") throw new Error("Private storage detail");
+    retained.delete(id);
+  });
+  await startSampleImport();
+  await vi.waitFor(() => expect(stores.remove).toHaveBeenCalledTimes(1));
+  const fresh = testVault.mocks.sealTyped.mock.calls[0]![1];
+  expect(fresh).not.toBe("wallet");
+  expect(stores.remove).toHaveBeenCalledWith("profile", fresh);
+  if (mode === "closed") {
+    cleanup();
+    await act(async () => { finish(); });
+  } else {
+    const duplicate = "This address is already a wallet of this profile.";
+    await screen.findByText(mode === "busy" ? duplicate + " The extra encrypted file could not be removed." : duplicate);
+    expect(screen.queryByText(/Private storage detail/)).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Continue" }).disabled).toBe(true);
+    cleanup();
+  }
+  expect(stores.remove).toHaveBeenCalledTimes(1);
+  expect(retained.has("wallet")).toBe(true);
+  expect(retained.has(fresh)).toBe(mode !== "removed");
+  expect(savedWallets().some(wallet => wallet.id === fresh)).toBe(false);
+});
+
 test("a duplicate import returns to empty inputs and requires a new entry", async () => {
   await startSampleImport();
   await screen.findByText("This address is already a wallet of this profile.");

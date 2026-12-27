@@ -1010,22 +1010,12 @@ export default function App() {
     setToast("Profile ready. Welcome to IceRoot.");
   }
 
-  /**
-   * Finishes Create/Import wallet: keystore was already written atomically by `vault_seal_*`, so
-   * this persists the updated wallet list into the encrypted profile vault. Duplicate addresses
-   * remove the unneeded keystore immediately; transient vault save failures keep the sealed
-   * keystore on disk so "Save wallet" retry succeeds without re-sealing (and Cancel cleans it up).
-   */
+  /** Check against the latest saved wallets, including any that arrived while this save waited. */
   async function finishWalletSetup(wallet: WalletReference) {
-    const current = requireProfileSession().profile;
-    const profileId = current.id;
-    if (current.wallets.some(item => item.address === wallet.address)) {
-      await removeKeystore(profileId, wallet.id).catch(() => undefined);
-      throw new DuplicateWalletError();
-    }
     const applied = await persistProfile(latest => {
       if (latest.wallets.some(item => item.address === wallet.address)) {
-        throw new DuplicateWalletError();
+        // Only a new, unreferenced file can be discarded by the setup flow.
+        throw new DuplicateWalletError(!latest.wallets.some(item => item.id === wallet.id));
       }
       return { ...latest, wallets: [...latest.wallets, wallet], selectedWalletId: wallet.id };
     });
