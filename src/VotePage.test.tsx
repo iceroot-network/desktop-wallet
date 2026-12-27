@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import { VotePage, voteGuidance, voteMinimum } from "./VotePage";
 import { VoteAlert } from "./VoteReview";
 import { toPqError } from "./pqKeys";
@@ -9,7 +9,7 @@ import { forgetUnresolved } from "./shared/wallet-ops/transferSession";
 import { addressFor } from "./test/addresses";
 import { RECORDED } from "./test/heartwoodReplay";
 import { recordedNetwork } from "./test/replay";
-import { loadWalletData } from "./walletData";
+import { loadWalletData, safeText } from "./walletData";
 import { testOperationScreen, transactionId } from "./test/operationScreen";
 
 afterEach(cleanup);
@@ -21,6 +21,36 @@ const options = {
   // Reselecting both validators changes their shares by one basis point.
   identity: { vote: [{ validator: "alder", basisPoints: 4999 }, { validator: "balsam", basisPoints: 5001 }], canVote: true },
 };
+
+describe("voting wallet labels", () => {
+  const sun = "\u2600\ufe0f";
+  const direction = "\\u{202E}";
+  const selector = "\\u{FE0F}";
+  const space = "\\u{0020}";
+
+  test("non-local text still escapes the emoji selector", () => {
+    expect(safeText(sun)).toBe("\u2600" + selector);
+  });
+
+  for (const canSign of [true, false]) {
+    test.each([
+      ["emoji presentation", sun, sun],
+      ["direction override", "Savings\u202e", "Savings" + direction],
+      ["selector after a letter", "A\ufe0f", "A" + selector],
+      ["consecutive spaces", "A  B", "A" + space + space + "B"],
+      ["repeated selector", sun + "\ufe0f", sun + selector],
+      ["combined label", "\u2600\ufe0f Savings\u202e A\ufe0f  \u2600\ufe0f\ufe0f",
+        sun + " Savings" + direction + " A" + selector + space + space + sun + selector],
+    ])(`%s (signing ${canSign})`, async (_, name, label) => {
+      const { props } = testOperationScreen({});
+      props.operations.votingOptions.mockResolvedValue(options);
+      render(<VotePage {...props} canSign={canSign} walletName={name} />);
+      await screen.findByRole("button", { name: "Details for alder" });
+      expect(document.querySelector(".vt-context strong")?.textContent).toBe(label);
+      if (!canSign) expect(document.querySelector(".vt-view-only summary")?.textContent).toContain(label);
+    });
+  }
+});
 
 test.each(["same", "reversed"])("the %s allocation cannot be reviewed again", async order => {
   const { props, command } = testOperationScreen({ kind: "vote", operation: { entries } });

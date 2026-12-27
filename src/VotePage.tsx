@@ -19,6 +19,12 @@ type VotePageProps = Omit<OperationScreenProps, "onExit"> & {
 type Options = Awaited<ReturnType<OperationScreenProps["operations"]["votingOptions"]>>;
 type Action = "vote" | "withdraw" | null;
 
+// Only a local wallet label may preserve an emoji presentation selector on a pictograph.
+function localWalletLabel(name: string) {
+  return name.split(/((?=\p{Emoji})\p{Extended_Pictographic}\uFE0F)/u)
+    .map((part, index) => index % 2 === 1 ? part : safeText(part)).join("");
+}
+
 export function VotePage(props: VotePageProps) {
   const [revision, setRevision] = useState(0);
   return <VotePageRead key={revision} {...props} onClose={() => setRevision(n => n + 1)} />;
@@ -158,6 +164,7 @@ function VoteFlow(props: VotePageProps & {
     {identity.vote.length > 0 && <button type="button" onClick={() => onAction("withdraw")}>{copy.withdraw}</button>}
     <button type="button" className="button button-primary" onClick={() => change([])}>{copy.voteTitle} <ArrowRight size={16} /></button>
   </>;
+  const walletLabel = localWalletLabel(props.walletName);
   const page = <div className="vt-page">
     <dl className="validator-metrics vt-summary">
       <div><dt>Voting balance</dt>
@@ -189,7 +196,7 @@ function VoteFlow(props: VotePageProps & {
       </div>
     </dl>
     {!allowed && (!identity.canVote ? <p>{copy.validatorCannotVote}</p>
-      : <details className="vt-view-only"><summary>{safeText(props.walletName)} is view-only · Choose a signing wallet</summary>
+      : <details className="vt-view-only"><summary>{walletLabel} is view-only · Choose a signing wallet</summary>
         {props.signingPrompt ?? <p>Select a wallet that can sign to change its vote.</p>}
       </details>)}
     {!validators.length && <p>{copy.noValidators}</p>}
@@ -199,7 +206,7 @@ function VoteFlow(props: VotePageProps & {
         warning: allowed && <VoteAlert validators={validators} flagged={flagged} remove={() => remove(flagged)} /> }}
       actions={allowed && actions} />
     <div className="vt-context">
-      <p>From <strong>{safeText(props.walletName)}</strong> · Choose {minimum}–{rules.maxEntries} validators. {copy.voteHelp}</p>
+      <p>From <strong>{walletLabel}</strong> · Choose {minimum}–{rules.maxEntries} validators. {copy.voteHelp}</p>
       {!editing && wallet && <WalletSelect {...wallet} />}
     </div>
     {current.length < identity.vote.length && <p role="status">Some validators in your current vote are unavailable. A new vote replaces the entire list.</p>}
