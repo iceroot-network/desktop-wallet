@@ -13,6 +13,41 @@ afterEach(() => { cleanup(); lockAll(); });
 /** The wallet-opening props every render needs: a wallet with a key is made by CreateWallet.tsx, not here. */
 const noWallet = () => {};
 
+test.each(["edit", "replace", "add", "restore", "legacy"] as const)(
+  "contact metadata preserves an untouched destination (%s)", async mode => {
+    const [first, second] = recordedAddresses();
+    const { net, requests } = await recordedNetwork();
+    const config = heartwoodOf(net)!.config;
+    const saved = mode === "legacy" ? "orchard" : first;
+    const original = config.hrp;
+    const contact = { id: "existing", name: "Desk", address: saved, note: "Old" };
+    const action: WalletAction = mode === "add" ? { kind: "contact" } : { kind: "contact", contact };
+    const onSave = vi.fn(async (_change: WalletChange) => {});
+    try {
+      Object.assign(config, { hrp: "sample" });
+      render(<WalletActionFlow action={action} net={net} onSave={onSave} onExit={noWallet} onWallet={noWallet} />);
+      fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Desk label" } });
+      fireEvent.change(screen.getByLabelText(/^Note/), { target: { value: "Revised" } });
+      const field = screen.getByLabelText(/^Address/);
+      if (mode === "replace" || mode === "restore") fireEvent.change(field, { target: { value: second } });
+      if (mode === "restore" || mode === "add") fireEvent.change(field, { target: { value: first } });
+      const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save contact" });
+      expect(save.disabled).toBe(false);
+      fireEvent.click(save);
+      if (mode === "replace" || mode === "add") {
+        expect((await screen.findByRole("alert")).textContent).toBeTruthy();
+        expect(onSave).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+        expect(onSave.mock.calls[0]![0]).toEqual({ kind: "saveContact", contact: { ...contact, name: "Desk label", note: "Revised" } });
+      }
+      expect(requests).not.toContain("POST /name");
+    } finally {
+      Object.assign(config, { hrp: original });
+    }
+  },
+);
+
 test.each(["add", "edit", "watch"])("%s saves the displayed holder address, never a name binding", async mode => {
   const [first, holder] = recordedAddresses();
   const { net, requests } = await recordedNetwork({ overrides: { "/name": { name: { name: "orchard", holder } } } });

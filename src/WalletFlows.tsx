@@ -43,7 +43,7 @@ function unhandledAction(_action: never): Error { return new Error("Your changes
  *
  * A wallet with a key (create or import) is not made here: every account is post-quantum, so the
  * chooser hands those two to `onWallet`, which opens the password-protected flow of
- * CreateWallet.tsx. Every address typed here is checked against the connected network.
+ * CreateWallet.tsx. New and changed addresses are checked against the connected network.
  */
 export function WalletActionFlow({ action, onSave, onExit, onWallet, net, theme, requireResetPassword = false }: { theme?: string; net: Network | null; action: WalletAction; onSave: (change: WalletChange) => Promise<void>; onExit: () => void; onWallet: (mode: "create" | "import") => void; requireResetPassword?: boolean }) {
   const [step, setStep] = useState(action.kind === "setup" && action.initial !== "choose" ? 1 : 0);
@@ -61,7 +61,9 @@ export function WalletActionFlow({ action, onSave, onExit, onWallet, net, theme,
   const destructive = !isSetup && !isContact && !isRename;
   const finalStep = isSetup ? 2 : 1;
   const completed = step === finalStep;
-  const destination = useSavedAddress(net, !completed && (isContact || (isSetup && mode === "watch" && step === 1)) ? address : "");
+  // A saved destination is local data. Do not reinterpret it as a name on a different network.
+  const unchanged = isContact && !!action.contact && !!address && address === action.contact.address;
+  const destination = useSavedAddress(net, !completed && !unchanged && (isContact || (isSetup && mode === "watch" && step === 1)) ? address : "");
   const title = isSetup ? "Add a wallet" : isContact ? (action.contact ? "Edit contact" : "Add contact") : isRename ? "Rename wallet" : action.kind === "removeContact" ? "Remove contact" : "Clear local data";
   const selectedName = action.kind === "removeContact" ? action.contact.name : "All profiles";
   const resultTitle = isSetup ? "Address saved." : isContact ? "Contact saved." : isRename ? "Wallet renamed." : "Contact removed.";
@@ -94,7 +96,7 @@ export function WalletActionFlow({ action, onSave, onExit, onWallet, net, theme,
         }
         case "contact":
           if (!name.trim()) return;
-          change = { kind: "saveContact", contact: { id: action.contact?.id ?? crypto.randomUUID(), name: name.trim(), address: watchAddress(net!, destination.address), note: note.trim(), ...(contactIcon ? { icon: contactIcon } : {}) } };
+          change = { kind: "saveContact", contact: { id: action.contact?.id ?? crypto.randomUUID(), name: name.trim(), address: unchanged ? address : watchAddress(net!, destination.address), note: note.trim(), ...(contactIcon ? { icon: contactIcon } : {}) } };
           break;
         case "renameWallet":
           if (!name.trim()) return;
@@ -149,7 +151,7 @@ export function WalletActionFlow({ action, onSave, onExit, onWallet, net, theme,
       {(isContact || (isSetup && mode === "watch")) && <>
         <label className="field"><span>Address</span><input className="mono-input" required maxLength={200} value={address} disabled={busy}
           onChange={event => { setAddress(event.target.value); setError(""); }} placeholder="Enter an address or registered name"
-          aria-describedby={destination.hintId} autoComplete="off" autoCapitalize="none" spellCheck={false} /><small>Checked against the connected network before it is saved.</small></label>
+          aria-describedby={destination.hintId} autoComplete="off" autoCapitalize="none" spellCheck={false} />{!unchanged && <small>Checked against the connected network before it is saved.</small>}</label>
         {destination.hint}
       </>}
       {isContact && <label className="field"><span>Note <em>optional</em></span><textarea maxLength={400} rows={3} value={note} disabled={busy} onChange={event => setNote(event.target.value)} placeholder="A reminder for yourself" /></label>}
