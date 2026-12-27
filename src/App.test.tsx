@@ -1288,6 +1288,45 @@ test("the wallet band shows the full address, never a shortened one", async () =
   expect(document.querySelector(".wallet-band-address code")?.textContent).toBe(address);
 });
 
+test.each(["add", "edit", "registered", "unique", "existing duplicate", "wallet also saved"] as const)(
+  "a contact save checks the latest destinations in this profile (%s)", async mode => {
+    const [first, second, third] = recordedAddresses();
+    const existing = mode === "existing duplicate" ? first : second;
+    const contacts = [{ id: "friend", name: "Friend", address: first, note: "" }, { id: "desk", name: "Desk", address: existing, note: "" }];
+    const { net: local } = await recordedNetwork({ overrides: { "/name": { name: { name: "orchard", holder: first } } } });
+    testVault.seed({ theme: "dark", userProfiles: [{
+      id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false,
+      selectedWalletId: "tracked", wallets: [{ id: "tracked", name: "Library", kind: "watch", address: third, createdAt: "2026-01-01" }],
+      contacts: mode === "wallet also saved" ? [contacts[0]!] : contacts,
+    }] });
+    mocks.open.mockResolvedValue({ net: local, nethash: local.chain.nethash });
+    render(<App />);
+    await unlockFromChooser("Test profile");
+    fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Contacts" }));
+    const edit = mode === "edit" || mode === "existing duplicate" || mode === "unique";
+    fireEvent.click(await screen.findByRole("button", { name: edit ? "Edit Desk" : "Add contact" }));
+    const name = await screen.findByLabelText("Name");
+    fireEvent.change(name, { target: { value: "Updated" } });
+    const address = screen.getByLabelText(/^Address/);
+    if (mode !== "existing duplicate") fireEvent.change(address, { target: {
+      value: mode === "registered" ? "orchard" : mode === "unique" || mode === "wallet also saved" ? third : " " + first + " ",
+    } });
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save contact" });
+    await vi.waitFor(() => expect(save.disabled).toBe(false));
+    fireEvent.click(save);
+    if (mode === "unique" || mode === "wallet also saved" || mode === "existing duplicate") {
+      await screen.findByText("Contact saved.");
+      expect(testVault.currentProfile("profile")?.contacts.map(row => row.address)).toEqual([first, mode === "existing duplicate" ? first : third]);
+      expect(testVault.currentProfile("profile")?.contacts[1]?.name).toBe("Updated");
+    } else {
+      expect((await screen.findByRole("alert")).textContent).toContain("This address is already in Contacts.");
+      expect(screen.getByDisplayValue("Updated")).toBeTruthy();
+      expect(testVault.currentProfile("profile")?.contacts).toEqual(contacts);
+      expect(save.disabled).toBe(false);
+    }
+  },
+);
+
 test("a contact card shows the contact's full address", async () => {
   const [address] = recordedAddresses();
   testVault.seed({ theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [{ id: "contact", name: "Friend", address, note: "" }] }] });

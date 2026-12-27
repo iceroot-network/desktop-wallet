@@ -890,7 +890,18 @@ export default function App() {
       const linked = change.kind === "addWallet" ? change.linked ?? [] : [];
       if (linked.length && first) next = { ...next, wallets: next.wallets.map(wallet => linked.includes(wallet.id) && wallet.kind === "phrase" && (wallet.index ?? 0) > 0
         && wallet.firstAddress === undefined && wallet.address !== first ? { ...wallet, firstAddress: first } : wallet) };
-      if (change.kind === "saveContact") next = { ...next, contacts: next.contacts.some(contact => contact.id === change.contact.id) ? next.contacts.map(contact => contact.id === change.contact.id ? change.contact : contact) : [...next.contacts, change.contact] };
+      if (change.kind === "saveContact") {
+        const entry = change.contact;
+        const previous = next.contacts.find(contact => contact.id === entry.id);
+        // Recheck after queued writes, using the resolved address rather than a typed name.
+        if (previous?.address !== entry.address && next.contacts.some(contact =>
+          contact.id !== entry.id && contact.address.toLowerCase() === entry.address.toLowerCase())) {
+          throw new Error("This address is already in Contacts.");
+        }
+        next = { ...next, contacts: previous
+          ? next.contacts.map(contact => contact.id === entry.id ? entry : contact)
+          : [...next.contacts, entry] };
+      }
       if (change.kind === "renameWallet") next = { ...next, wallets: next.wallets.map(wallet => wallet.id === change.id ? { ...wallet, name: change.name } : wallet) };
       if (change.kind === "setAlerts") next = { ...next, wallets: next.wallets.map(wallet => {
         if (wallet.id !== change.id) return wallet;
