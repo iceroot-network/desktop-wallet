@@ -37,6 +37,8 @@ Official signed installers are published on [iceroot.com/downloads](https://icer
 | **Windows** (x64) | NSIS `.exe` installer, `.msi` | Authenticode signed with trusted timestamp (`Mono Labs R&D LLC`) |
 | **Linux** (x86\_64) | `.AppImage`, `.deb`, `.rpm` | Detached GPG signature over `SHA256SUMS` (`SHA256SUMS.asc`) |
 
+> On Windows, leave “Delete the application data” unchecked if you want to keep your local profiles and wallet files. Selecting it can remove them from this device. Before uninstalling, make sure you have a verified offline backup of the recovery phrase for each wallet you control. Never share these phrases.
+
 ### Verify Your Download
 
 Always verify the signature and SHA-256 checksum before installing. Full per-platform instructions are available at [iceroot.com/verify-download](https://iceroot.com/verify-download) and in [docs/RELEASE.md](docs/RELEASE.md).
