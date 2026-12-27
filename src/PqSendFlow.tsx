@@ -61,8 +61,8 @@ const bytes = (text: string) => new TextEncoder().encode(text).length;
 
 type RecipientGroup = { label: string; items: readonly (WalletReference | Contact)[] };
 
-function RecipientField({ row, number, groups, privateMode, recipients, open, toggle, onAddress }: {
-  row: Entry; number?: number; groups: readonly RecipientGroup[]; privateMode: boolean;
+function RecipientField({ row, number, groups, privateMode, recipients, open, toggle, onAddress, net }: {
+  row: Entry; number?: number; groups: readonly RecipientGroup[]; privateMode: boolean; net: Network;
   recipients: RecipientNames; open: boolean; toggle: () => void; onAddress: (address: string) => void;
 }) {
   const id = number ? `send-recipient-${row.id}` : "send-recipient";
@@ -93,9 +93,11 @@ function RecipientField({ row, number, groups, privateMode, recipients, open, to
         <h4>{group.label}</h4>
         {group.items.map(item => {
           const Icon = "kind" in item ? WalletIcon : ContactIcon;
-          return <button type="button" key={item.id} onClick={() => { onAddress(item.address); field.current?.focus(); }}>
+          const unavailable = addressProblem(net, item.address) !== null;
+          return <button type="button" key={item.id} disabled={unavailable} onClick={() => { onAddress(item.address); field.current?.focus(); }}>
             <span className="mini-avatar" aria-hidden="true"><Icon name={item.name} value={item.icon} /></span>
-            <span>{item.name}<small>{privateMode ? "••••••••" : item.address}</small></span>
+            <span>{item.name}<small>{privateMode ? "••••••••" : item.address}</small>
+              {unavailable && <small>Unavailable on this network.</small>}</span>
           </button>;
         })}
         {!group.items.length && <p>No contacts saved yet.</p>}
@@ -306,7 +308,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   };
   const updateRow = (id: string, field: "recipient" | "amount", value: string) => setRows(current => current.map(row => row.id === id ? { ...row, [field]: value } : row));
   const recipientField = (row: Entry, index?: number) => <RecipientField
-    row={row} number={index === undefined ? undefined : index + 1} groups={groups} privateMode={privateMode}
+    row={row} number={index === undefined ? undefined : index + 1} groups={groups} privateMode={privateMode} net={net}
     recipients={recipients} open={picker === row.id} toggle={() => setPicker(picker === row.id ? null : row.id)}
     onAddress={value => {
       editing();

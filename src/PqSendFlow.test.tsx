@@ -197,6 +197,34 @@ test("the sender picker offers signing wallets only and preserves entered detail
   expect(named("vault_unlock_wallet")).toHaveLength(0);
 });
 
+test.each(["single", "multiple", "private", "saved name", "same network"] as const)(
+  "recipient choices respect the active network (%s)", mode => {
+    const props = sendProps();
+    const saved = { ...CONTACT, id: "second", name: "Other network", address: mode === "saved name" ? "orchard" : "sample" + FIRST.slice(4) };
+    const hidden = mode === "private";
+    render(<PqSendFlow {...props} privateMode={hidden} contacts={[CONTACT, saved]} />);
+    if (mode === "multiple") fireEvent.click(button("Multiple recipients"));
+    const input = screen.getByLabelText<HTMLInputElement>(mode === "multiple" ? "Recipient 1" : "Recipient address");
+    fireEvent.change(input, { target: { value: SECOND } });
+    fireEvent.click(button("Choose from contacts and wallets" + (mode === "multiple" ? " for recipient 1" : "")));
+    const group = within(screen.getByRole("group", { name: "Contacts" }));
+    const current = group.getByRole<HTMLButtonElement>("button", { name: /Ari/ });
+    expect(current.disabled).toBe(false);
+    if (mode === "same network") {
+      fireEvent.click(current);
+      expect(input.value).toBe(FIRST);
+      return;
+    }
+    const choice = group.getByRole<HTMLButtonElement>("button", { name: /Other network/ });
+    fireEvent.click(choice);
+    expect(input.value).toBe(SECOND);
+    expect(choice.disabled).toBe(true);
+    expect(choice.textContent).toContain("Unavailable on this network.");
+    if (hidden) expect(choice.outerHTML).not.toContain(saved.address);
+    expect(named("id_draft_sign")).toHaveLength(0);
+  },
+);
+
 test("wallets and contacts are distinct choices on every recipient, without creating contacts", async () => {
   const props = sendProps();
   render(<PqSendFlow {...props} />);
