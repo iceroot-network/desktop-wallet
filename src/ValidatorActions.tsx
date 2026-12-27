@@ -353,6 +353,7 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
         <p className="flow-note">Saved, opened again with your passphrase and checked before the registration was sent. {windows ? "Only your Windows user can open them: nothing is inherited from the folder and no other account is listed." : "Keep them private (mode 0600)."}</p>
         <p><code>{view.files.consensusFile}</code><br /><code>{view.files.nodeFile}</code></p>
         <h4>Set up the relay and forger</h4>
+        <p className="flow-note"><strong>Already running a forger?</strong> Keep the existing validator list, pending changes and signing history. The setup below is for a new forger. Do not replace an existing configuration to add a validator.</p>
         <p className="flow-note">Choose one setup below. If the relay already has a key, keep its original key, <code>node-key.json</code> and passphrase. The relay commands stop the relay and replace its key reference with <code>--force</code>. If there is no existing key reference, omit <code>--force</code>. Skip the stop command if the relay is already stopped.</p>
         <p className="flow-note">The registered key gives the relay a new node ID. Compare the output of <code>--show-node-id</code> with the ID below. In the forger’s <code>app.json</code>, use the new node ID for <code>nodeId</code> in the <code>heartwood-forger</code> plugin’s <code>relays</code> entry. The old ID no longer works.</p>
         <p>Registered node ID<br /><code>{view.files.nodeId}</code></p>

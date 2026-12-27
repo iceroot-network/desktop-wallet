@@ -263,6 +263,13 @@ test("confirming saves the files first, then signs, then sends, and shows where 
   expect(document.querySelector(".validator-next-steps")?.textContent).toContain("heartwood config node-key --network testnet --keystore alder-node.key");
   const instructions = document.querySelector(".validator-next-steps")?.textContent;
   expect(instructions).toContain("remoteAccess");
+  const warning = screen.getByText("Already running a forger?").closest("p")!;
+  expect(warning.textContent).toBe("Already running a forger? Keep the existing validator list, pending changes and signing history. The setup below is for a new forger. Do not replace an existing configuration to add a validator.");
+  expect(warning.closest("details")).toBeNull();
+  for (const option of ["Forger and relay on the same computer", "Forger and relay on separate computers"]) {
+    const step = screen.getByText(option, { selector: "summary" });
+    expect(warning.compareDocumentPosition(step) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
   const local = screen.getByText("Forger and relay on the same computer", { selector: "summary" });
   fireEvent.click(local);
   expect(local.closest("details")?.open).toBe(true);
@@ -306,6 +313,7 @@ test("on Windows the files are saved, and the next steps copy each file to its L
     expect(log.indexOf("id_validator_keys_save")).toBeLessThan(log.indexOf("id_draft_sign"));
     const steps = document.querySelector(".validator-next-steps")?.textContent ?? "";
     expect(steps).toContain("WSL");
+    expect(steps).toContain("Keep the existing validator list, pending changes and signing history.");
     const relative = WINDOWS_FILES.consensusFile.slice(3).replaceAll("\\", "/");
     expect(steps).toContain(wslDriveMount("C") + "/" + relative);
     expect(steps).toContain('scp "C:\\Users\\tymt\\iceroot-validator-keys\\alder-consensus.key" <user>@<forger-host>:.config/heartwood/testnet/alder-consensus.key');
