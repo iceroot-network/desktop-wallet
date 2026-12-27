@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { testnetNetwork } from "./networks";
+import { devnetNetwork, testnetNetwork } from "./networks";
+import { NetworkFlow } from "./NetworkFlow";
 import { defaultNetwork } from "./network";
 import { NetworkPicker } from "./NetworkPicker";
 import { ChainError } from "./heartwood";
@@ -24,6 +25,21 @@ test.each([false, true])("Testnet is the default with Dev mode set to %s", devMo
   expect(defaultNetwork.kind).toBe("testnet");
   expect(calls).toEqual([]);
 });
+
+test.each(["custom", "default", "devnet", "editing"] as const)(
+  "a saved custom connection explains the Dev mode requirement only when needed (%s)", variant => {
+    const current = variant === "default" ? defaultNetwork : variant === "devnet" ? devnetNetwork()!
+      : { kind: "custom" as const, relay: "https://other.invalid:9443/api" };
+    const onSwitch = vi.fn();
+    render(<NetworkFlow current={current} pinned devMode={variant === "editing"} onExit={vi.fn()} onSwitch={onSwitch} />);
+    const guidance = screen.queryByText("Turn on Dev mode in Settings to edit your custom network.");
+    expect(!!guidance).toBe(variant === "custom");
+    expect(!!screen.queryByRole("radio", { name: /^Custom/ })).toBe(variant === "editing");
+    expect(document.body.textContent).not.toContain("other.invalid");
+    expect(screen.queryByLabelText(/^Node address/)).toBeNull();
+    expect(onSwitch).not.toHaveBeenCalled();
+  },
+);
 
 test("a saved custom node or stale menu choice cannot open address entry without Dev mode", () => {
   const initial = { kind: "custom", relay: "https://example.org/api" };
