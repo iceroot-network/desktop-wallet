@@ -4,7 +4,7 @@
 // it never signs or sends. A kind this file does not know is shown by its name, with its sender and fee.
 
 import { ask, slotTime } from './chainReads';
-import { lockPayoutDirection } from './heartwood';
+import { addressProblemFor, lockPayoutDirection } from './heartwood';
 import type { AssetRelease } from './chainReads';
 import { lookAlikeWarning, valueText } from './shared/wallet-ops/assetText';
 import { exactAmount } from './shared/wallet-ops/pqOperations';
@@ -353,7 +353,20 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
     }
     case 'VALIDATOR_REGISTER': headline = `Validator registered${typeof body['name'] === 'string' && body['name'] ? ` · ${asText(body['name'])}` : ''}`; break;
     case 'VALIDATOR_UPDATE': headline = 'Validator key changed'; break;
-    case 'SHARE_DECLARE': headline = 'Reward share declared'; break;
+    case 'SHARE_DECLARE': {
+      const share = body['share_basis_points'];
+      const days = body['interval_days'];
+      const payout = asText(body['payout']);
+      const separator = viewer.lastIndexOf('1');
+      if (typeof share === 'number' && Number.isInteger(share) && share >= 0 && share <= 10000) {
+        headline = `Reward share declared · ${share / 100}%`;
+      }
+      if (days === 1 || days === 7) line('Paid every', days === 1 ? '1 day' : '7 days');
+      if (separator > 0 && payout === payout.trim() && addressProblemFor(payout, viewer.slice(0, separator)) === null) {
+        account('Paid from', payout);
+      }
+      break;
+    }
     default: break;
   }
   if (!mine && sender) { if (!lines.some(entry => entry.label === 'From')) account('From', sender); }

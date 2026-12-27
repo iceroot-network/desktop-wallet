@@ -531,6 +531,31 @@ test.each(["TIME_LOCK_CLAIM", "HTLC_CLAIM", "HTLC_REFUND"])(
   },
 );
 
+test.each([[0, 1, "0%"], [1, 7, "0.01%"], [2550, 1, "25.5%"], [10000, 7, "100%"]] as const)(
+  "historical sharing keeps the terms of the declaration at %i basis points", (share, interval, label) => {
+    const terms = { share_basis_points: share, interval_days: interval, payout: FIRST };
+    const row = describeTransaction(item("SHARE_DECLARE", terms), OWN)!;
+    expect(row.headline).toBe("Reward share declared · " + label);
+    expect(row.lines).toContainEqual(expect.objectContaining({ label: "Paid every", value: interval === 1 ? "1 day" : "7 days" }));
+    expect(row.lines).toContainEqual(expect.objectContaining({ label: "Paid from", address: FIRST, value: FIRST }));
+  },
+);
+
+test("historical sharing omits only unsupported or missing terms", () => {
+  const read = (terms: object) => describeTransaction(item("SHARE_DECLARE", terms), OWN)!;
+  for (const share of [-1, 1.5, "1500", 10001, null]) {
+    const row = read({ share_basis_points: share, interval_days: 7, payout: FIRST });
+    expect(row.headline).toBe("Reward share declared");
+    expect(row.lines).toHaveLength(2);
+  }
+  for (const payout of [null, "not an address", " " + FIRST, FIRST.slice(0, -1)]) {
+    const row = read({ share_basis_points: 500, interval_days: 2, payout });
+    expect(row.headline).toBe("Reward share declared · 5%");
+    expect(row.lines).toEqual([]);
+  }
+  expect(read({})).toMatchObject({ headline: "Reward share declared", lines: [] });
+});
+
 test("every kind of transaction has a label and a readable headline", () => {
   const cases: [string, unknown, string][] = [
     ["BURN", { asset_id: GLD.id, amount: "300" }, "Burned"],
