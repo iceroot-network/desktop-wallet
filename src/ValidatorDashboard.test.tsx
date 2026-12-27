@@ -99,6 +99,14 @@ test("the page reads, then shows the validator's status, seat, rank, votes and t
   expect(document.querySelector('nav[aria-label="Validator sections"] button[aria-pressed="true"]')?.textContent).toBe("Overview");
 });
 
+test.each([true, false])("round membership without finality does not imply eligibility (%s)", async seated => {
+  show(reads({ seat: async () => ({
+    seated, seatedRank: seated ? 2 : null, eligible: null, jailedUntilRound: null, withheldUntilRound: null, change: null,
+  }) }));
+  await waitFor(() => expect(facts()["Seat"]).toBe(seated ? "Holds a seat" : "Holds no seat"));
+  expect(facts()["Rank"]).toBe(seated ? "2 among the seated validators" : "1 in the vote ranking");
+});
+
 test("the open overview catches up to the latest block after an older seat read finishes", async () => {
   const waiting = readSeat(recorded.standby.seat);
   const seated = readSeat(recorded.seated.seat);

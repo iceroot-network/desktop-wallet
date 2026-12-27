@@ -10,7 +10,7 @@
 import { readUnits } from "./amount";
 import { ask } from "./chainReads";
 import type { ValidatorInactivity } from "./chainTypes";
-import { accountAllowsVoting, accountVote, readInactivity } from "./heartwood";
+import { accountAllowsVoting, accountVote, addressProblemFor, readInactivity } from "./heartwood";
 import { ChainError } from "./shared/wallet-ops/heartwood";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 
@@ -144,7 +144,8 @@ export function readValidatorRecord(answer: Json): ValidatorRecord {
 export type SeatState = {
   readonly seated: boolean;
   readonly seatedRank: number | null;
-  readonly eligible: boolean;
+  /** The current round roster alone cannot establish eligibility. */
+  readonly eligible: boolean | null;
   readonly jailedUntilRound: number | null;
   readonly withheldUntilRound: number | null;
   readonly change: "leaving" | "entering" | null;
@@ -164,6 +165,29 @@ export function readSeat(answer: Json): SeatState | null {
     withheldUntilRound: jailed === null ? null : count(jailed["withheld_until_round"], "withheld_until_round"),
     change: role,
   };
+}
+
+/** Without enforced finality only the current round can establish membership. */
+function roundSeat(answer: Json, block: ReturnType<typeof blockId>, target: string): SeatState {
+  const at = blockId(answer["block_identifier"], "block_identifier");
+  const rows = list(answer["validators"], "validators");
+  if (at.height !== block.height || at.hash !== block.hash || count(answer["seats"], "seats") !== rows.length) bad("round roster");
+  const prefix = target.slice(0, target.lastIndexOf("1"));
+  if (addressProblemFor(target, prefix)) bad("validator address");
+  const members = new Set<string>();
+  const names = new Set<string>();
+  let rank: number | null = null;
+  for (const [index, row] of rows.entries()) {
+    const seat = rec(row, "round validator");
+    const member = address(seat["address"], "address");
+    const name = text(seat["name"], "name");
+    if (member.trim() !== member || addressProblemFor(member, prefix) || members.has(member)
+      || !name.trim() || names.has(name) || count(seat["rank"], "rank") !== index + 1) bad("round validator");
+    members.add(member);
+    names.add(name);
+    if (member === target) rank = index + 1;
+  }
+  return { seated: rank !== null, seatedRank: rank, eligible: null, jailedUntilRound: null, withheldUntilRound: null, change: null };
 }
 
 /** Use one account snapshot for the current allocation, name and voting eligibility. */
@@ -465,7 +489,12 @@ export function validatorReads(reader: HeartwoodReader, queue: ReadQueue = share
       if (record.address !== value) bad("validator.address");
       return record;
     }),
-    seat: value => via("relay", "/finality/validator", who(value), readSeat),
+    seat: async value => {
+      const answer = await via("relay", "/finality/validator", who(value), data => data);
+      if (answer["enforced"] !== false) return readSeat(answer);
+      const block = blockId(answer["block_identifier"], "block_identifier");
+      return via("relay", "/round/validators", {}, roster => roundSeat(roster, block, value));
+    },
     rewardTiers: () => via("relay", "/network/configuration", {}, readRewardTiers),
     finalizedHeight: cancelled => via("relay", "/network/status", {}, readFinalizedHeight, cancelled),
     blockTime: (height, cancelled) => via("relay", "/block", { block_identifier: { index: height } }, answer => count(rec(answer["block"], "block")["timestamp"], "timestamp"), cancelled),

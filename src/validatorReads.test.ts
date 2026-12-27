@@ -319,6 +319,54 @@ function readerOver(table: Record<string, unknown>) {
   return { reader: new HeartwoodReader({ relay: "http://relay/api" as never, indexer: "http://indexer/api" as never }, post as never), calls };
 }
 
+test.each(["present", "absent", "height", "hash", "incomplete", "order", "name", "address", "invalid", "unreadable"] as const)(
+  "a seat without enforced finality requires the complete roster from the same block (%s)", async mode => {
+    const block = { index: 60, hash: "b".repeat(64) };
+    const rows: { name: string; address: string; rank: number; forging_position: number; blocks_produced: number }[] = [
+      { name: "First", address: addresses.standby, rank: 1, forging_position: 2, blocks_produced: 0 },
+      { name: "Next", address: addresses.seated, rank: 2, forging_position: 1, blocks_produced: 0 },
+    ];
+    if (mode === "absent") rows.pop();
+    if (mode === "order") rows[1]!.rank = 1;
+    if (mode === "name") rows[1]!.name = rows[0]!.name;
+    if (mode === "address") rows[1]!.address = addresses.standby;
+    if (mode === "invalid") rows[1]!.address = "unknown";
+    const roster = {
+      block_identifier: { index: mode === "height" ? 61 : 60, hash: mode === "hash" ? "c".repeat(64) : block.hash },
+      timestamp: 1, round: 3, first_height: 55, seats: mode === "incomplete" ? 3 : rows.length, validators: rows,
+    };
+    const { reader, calls } = readerOver({
+      "/finality/validator": { enforced: false, block_identifier: block, timestamp: 1 },
+      ...(mode === "unreadable" ? {} : { "/round/validators": roster }),
+    });
+    const queue = new ReadQueue(async () => {});
+    const result = validatorReads(reader, queue).seat(addresses.seated);
+    if (mode === "present" || mode === "absent") {
+      await expect(result).resolves.toEqual({
+        seated: mode === "present", seatedRank: mode === "present" ? 2 : null, eligible: null,
+        change: null, jailedUntilRound: null, withheldUntilRound: null,
+      });
+    } else {
+      await expect(result).rejects.toBeDefined();
+    }
+    expect(queue.maxRunning).toBe(1);
+    const requests = calls.filter(call => call.route === "/round/validators");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.body).not.toHaveProperty("validator_identifier");
+  },
+);
+
+test.each(["enforced", "unknown", "bad block"] as const)("no roster fallback without a verified unenforced stamp (%s)", async mode => {
+  const { reader, calls } = readerOver({
+    "/finality/validator": mode === "enforced" ? recorded.seated.seat
+      : { enforced: mode === "unknown" ? null : false, block_identifier: { index: 60, hash: "short" } },
+  });
+  const result = validatorReads(reader, new ReadQueue(async () => {})).seat(addresses.seated);
+  if (mode === "enforced") await expect(result).resolves.toMatchObject({ seated: true, eligible: true });
+  else await expect(result).rejects.toMatchObject({ code: "bad-answer" });
+  expect(calls.some(call => call.route === "/round/validators")).toBe(false);
+});
+
 test("queued reward totals stop before any cancelled read or retry", async () => {
   const { reader, calls } = readerOver({});
   let stopped = false;
