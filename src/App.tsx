@@ -52,8 +52,8 @@ import { ValidatorProfile } from "./ValidatorProfile";
 import { ValidatorDashboard } from "./ValidatorDashboard";
 import { ownValidator } from "./validator";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, isNodeFailure, type NetworkSetting } from "./network";
-import { lockAll } from "./keys";
-import { lockSettled, PqError, pqErrorText } from "./pqKeys";
+import { lockAll, subscribeLocks } from "./keys";
+import { lockSettled, PqError, pqErrorText, updateLocalWallet } from "./pqKeys";
 import { listOrphanKeystores, removeKeystore, removeProfileKeystores } from "./keystores";
 import { usePhraseOffer } from "./phraseOffer";
 import { ProfileChooser, Onboarding, type RemoveProfileAuth } from "./ProfileScreens";
@@ -1051,6 +1051,22 @@ export default function App() {
     setWalletSetup({ mode });
   }
 
+  function selectedUpdate(wallet: Profile) {
+    const current = currentSession();
+    if (!current || !current.legacyPasswordWalletIds.includes(wallet.id)) return null;
+    const account = current.profile.wallets.find(item => item.id === wallet.id);
+    return account?.kind === "phrase" && !!account.address && account.address === wallet.address &&
+      account.index === wallet.index && current.profile.selectedWalletId === wallet.id ? current : null;
+  }
+
+  function finishUpdate(wallet: Profile) {
+    const current = selectedUpdate(wallet);
+    if (!current) return;
+    const next = { ...current, legacyPasswordWalletIds: current.legacyPasswordWalletIds.filter(id => id !== wallet.id) };
+    latestUnlocked.current = next;
+    setUnlocked(next);
+  }
+
   async function updateProfilePassword(oldPassword: string, newPassword: string) {
     const current = currentSession();
     if (!current) throw new Error("Your profile password did not change.");
@@ -1481,7 +1497,11 @@ export default function App() {
             : walletProps
               ? <WalletOverview {...walletProps} onOpenWallet={openWallet} onWallets={() => navigate("wallets")} onGovernance={() => navigate("governance")} />
               : <Overview state={state} onNavigate={navigate} onSelect={openWallet} />)}
-          {(page === "wallets" || page === "walletDetail") && <Wallets key={selected?.id} tab={walletTab} onTab={setWalletTab} onSaveIcon={saveIcon("wallets")} detail={page === "walletDetail"} isValidator={isValidator} profileId={activeProfile.id} networkName={networkLabel} data={data} net={checkedNet} state={state} selected={selected} calendar={calendar} onSetup={openSetup} onSelect={openWallet} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} onManageAsset={openAuthority} />}
+          {(page === "wallets" || page === "walletDetail") && <Wallets key={selected?.id} tab={walletTab} onTab={setWalletTab} onSaveIcon={saveIcon("wallets")} detail={page === "walletDetail"} isValidator={isValidator} profileId={activeProfile.id} networkName={networkLabel} data={data} net={checkedNet} state={state} selected={selected} calendar={calendar} onSetup={openSetup} onSelect={openWallet} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} onManageAsset={openAuthority}
+            localUpdate={page === "walletDetail" && selected?.kind === "phrase" && !!selected.address &&
+              <LocalWalletUpdate key={JSON.stringify([profileEpoch, selected.id, selected.address, selected.index])}
+                profileId={activeProfile.id} wallet={selected} needed={!!unlocked?.legacyPasswordWalletIds.includes(selected.id)}
+                active={() => !!selectedUpdate(selected)} done={() => finishUpdate(selected)} />} />}
           {page === "assets" && (withoutWallets
             ? <EmptyWalletCard name={state.profileName} copy={assetsCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
             : operationProps && (walletProps || retained)
@@ -1735,7 +1755,79 @@ function WalletBalance({ value }: { value: string }) {
   return <em>{units ? <><b>{units}</b>{value.slice(units.length)}</> : value}</em>;
 }
 
-function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, networkName, data, net, state, selected, calendar, onSetup, onSelect, onCopy, onRename, onDelete, onShowPhrase, onNavigate, onManageAsset }: { tab: WalletTab; onTab: (item: WalletTab) => void; onSaveIcon: SaveIcon; detail: boolean; isValidator: boolean; profileId: string; networkName: string; data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; calendar: CalendarMode; onSetup: (step?: SetupStep) => void; onSelect: (id: string, destination?: "walletVote") => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onShowPhrase: (profile: Profile) => void; onNavigate: (page: Page) => void; onManageAsset?: (id: string) => void }) {
+function LocalWalletUpdate({ profileId, wallet, needed, active, done }: {
+  profileId: string; wallet: Profile; needed: boolean; active: () => boolean; done: () => void;
+}) {
+  const [step, setStep] = useState<"start" | "previous" | "done">("start");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const generation = useRef(0);
+  const pending = useRef(false);
+  useOnLock(step === "previous" || busy ? "close" : null);
+  useEffect(() => {
+    const clear = () => {
+      generation.current++;
+      if (input.current) input.current.value = "";
+      pending.current = false;
+    };
+    const stop = subscribeLocks(() => {
+      clear();
+      setStep("start"); setBusy(false); setError("");
+    });
+    return () => { stop(); clear(); };
+  }, []);
+  useEffect(() => { if (step === "previous" && !busy) input.current?.focus(); }, [step, busy]);
+
+  if (step === "done") return <p className="flow-note" role="status">This wallet now uses your profile password.</p>;
+  if (!needed || wallet.kind !== "phrase" || !wallet.address) return null;
+
+  async function run(event: FormEvent) {
+    event.preventDefault();
+    if (pending.current || !active()) return;
+    const previous = step === "previous" ? input.current?.value : undefined;
+    if (step === "previous" && !previous) return;
+    if (input.current) input.current.value = "";
+    pending.current = true;
+    setBusy(true);
+    setError("");
+    const attempt = ++generation.current;
+    const current = () => generation.current === attempt && active();
+    try {
+      const place = { index: wallet.index ?? 0, address: wallet.address };
+      await updateLocalWallet(profileId, wallet.id, place, current, previous);
+      if (!current()) return;
+      setStep("done");
+      done();
+    } catch (reason) {
+      if (!current()) return;
+      if (previous === undefined && reason instanceof PqError && reason.code === "LegacyWalletPasswordRequired") {
+        setStep("previous");
+      } else {
+        setError(pqErrorText(reason, "The wallet could not do that."));
+      }
+    } finally {
+      if (generation.current === attempt) { pending.current = false; setBusy(false); }
+    }
+  }
+  return <form className="flow-form" aria-label="Update this wallet" onSubmit={run} aria-busy={busy}>
+    {step === "previous" && <>
+      <code className="address">{wallet.address}</code>
+      <label className="field"><span>Previous password of {wallet.name}</span>
+        <input ref={input} type="password" autoComplete="off" disabled={busy} required />
+        <small>Enter this wallet’s previous password once to update it to your profile password.</small>
+      </label>
+    </>}
+    {error && <p className="flow-error" role="alert">{error}</p>}
+    <div className="flow-actions">
+      <button type="submit" className="button button-secondary" disabled={busy}>Update this wallet</button>
+      {step === "previous" && <button type="button" className="button button-ghost" disabled={busy}
+        onClick={() => { if (input.current) input.current.value = ""; setError(""); setStep("start"); }}>Cancel</button>}
+    </div>
+  </form>;
+}
+
+function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, networkName, data, net, state, selected, calendar, onSetup, onSelect, onCopy, onRename, onDelete, onShowPhrase, onNavigate, onManageAsset, localUpdate }: { localUpdate?: React.ReactNode; tab: WalletTab; onTab: (item: WalletTab) => void; onSaveIcon: SaveIcon; detail: boolean; isValidator: boolean; profileId: string; networkName: string; data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; calendar: CalendarMode; onSetup: (step?: SetupStep) => void; onSelect: (id: string, destination?: "walletVote") => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onShowPhrase: (profile: Profile) => void; onNavigate: (page: Page) => void; onManageAsset?: (id: string) => void }) {
   const [showMore, setShowMore] = useState(false);
   const canAdd = state.profiles.length < MAX_PROFILE_WALLETS;
   const [layout, setLayout] = useState<"grid" | "list">(() => {
@@ -1814,6 +1906,7 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
       </div>}
     </div>
     <div className="wallet-detail-body"><div className="wallet-detail-primary">
+      {localUpdate}
       <nav className="wallet-tabs" aria-label="Wallet sections">
         {(["activity", "governance", "assets"] as const).map(item => {
           const Icon = item === "activity" ? Activity : item === "governance" ? Vote : Layers3;

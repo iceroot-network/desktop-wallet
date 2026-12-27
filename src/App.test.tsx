@@ -36,11 +36,14 @@ const PQ_NETWORK: NetworkSetting = { kind: "custom", relay: "http://127.0.0.1:27
 
 // The plugin's side of key making, as a recording fake: the screens of these tests ask it for phrases and seal
 // by number under the unlocked profile vault. The real commands are tested natively and in the screens' own tests.
+const updateWallet = vi.hoisted(() => vi.fn());
+
 const native = vi.hoisted(() => ({ next: 1, held: new Map<number, string>(), sealed: [] as string[], lockFails: false, shows: 0 }));
 vi.mock("./pqKeys", async original => {
   const real = await original<typeof import("./pqKeys")>();
   return {
     ...real,
+    updateLocalWallet: updateWallet,
     // The plugin's lock: it confirms, unless a test makes it fail, as pqKeys.ts reports a lock it could not confirm.
     lockSettled: async () => { if (native.lockFails) throw new real.PqError("LockFailed", "The wallet could not confirm that its keys were wiped. Close and reopen the app before signing."); },
     newPhrase: async () => { const words = nextPhrase(); const phrase = native.next++; native.held.set(phrase, words); return { phrase, words }; },
@@ -479,6 +482,79 @@ async function chooseFromWallets(name: string) {
   const heading = await screen.findByRole("heading", { name, level: 2 });
   return within(heading.closest<HTMLElement>(".wallet-detail-shell")!);
 }
+
+test.each(["current", "legacy", "missing", "stale", "closed", "wrong"] as const)(
+  "wallet details update only a marked local wallet (%s)", async mode => {
+    loadHeldProfile();
+    const original = testVault.mocks.unlock.getMockImplementation()!;
+    const save = testVault.mocks.save.getMockImplementation()!;
+    const marked = mode === "current" ? [] : ["held", "tracked"];
+    testVault.mocks.unlock.mockImplementationOnce(async (...args) => ({ ...await original(...args), legacyPasswordWalletIds: marked }));
+    testVault.mocks.save.mockImplementation(async profile => ({ ...await save(profile), legacyPasswordWalletIds: marked }));
+    let finish!: () => void;
+    const wait = new Promise<void>(resolve => { finish = resolve; });
+    updateWallet.mockReset().mockImplementation(async (_profile: string, _wallet: string, _place: unknown, _active: () => boolean, previous?: string) => {
+      if (mode === "missing") throw new PqError("KeystoreMissing", "The saved keystore file for this wallet could not be found.");
+      if (mode === "stale") return;
+      if (previous === undefined) throw new PqError("LegacyWalletPasswordRequired", "Previous password required.");
+      if (mode === "wrong") throw new PqError("WrongPassword", "That password did not open this wallet.");
+      if (mode === "closed") await wait;
+    });
+    mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+    render(<App />);
+    await unlockFromChooser();
+    const detail = await chooseFromWallets("Main");
+    const button = { name: "Update this wallet" };
+    const success = "This wallet now uses your profile password.";
+    try {
+      expect(updateWallet).not.toHaveBeenCalled();
+      if (mode === "current") {
+        expect(detail.queryByRole("button", button)).toBeNull();
+        return;
+      }
+      fireEvent.click(detail.getByRole("button", button));
+      const field = /Previous password of Main/;
+      if (mode === "stale" || mode === "missing") {
+        await detail.findByText(mode === "stale" ? success : "The saved keystore file for this wallet could not be found.");
+        expect(detail.queryByLabelText(field)).toBeNull();
+        expect(updateWallet).toHaveBeenCalledTimes(1);
+        return;
+      }
+      const input = await detail.findByLabelText<HTMLInputElement>(field);
+      expect(input.type).toBe("password");
+      expect(input.autocomplete).toBe("off");
+      const [address] = recordedAddresses();
+      expect(within(detail.getByRole("form", button)).getByText(address)).toBeTruthy();
+      const [id, wallet, place] = updateWallet.mock.calls[0]!;
+      expect([id, wallet]).toEqual(["profile", "held"]);
+      expect(place).toMatchObject({ index: 0, address });
+      fireEvent.change(input, { target: { value: TEST_PASSWORD } });
+      fireEvent.click(detail.getByRole("button", button));
+      expect(input.value).toBe("");
+      expect(updateWallet).toHaveBeenCalledTimes(2);
+      if (mode === "closed") {
+        fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
+        fireEvent.click(screen.getByRole("button", { name: "Lock profile" }));
+        await screen.findByRole("button", { name: "Unlock profile" });
+        await act(async () => { finish(); await wait; });
+        expect(screen.queryByText(success)).toBeNull();
+        expect(screen.queryByLabelText(field)).toBeNull();
+      } else if (mode === "wrong") {
+        await detail.findByText("That password did not open this wallet.");
+        expect(input.value).toBe("");
+        fireEvent.click(detail.getByRole("button", { name: "Cancel" }));
+        expect(detail.queryByLabelText(field)).toBeNull();
+        expect(detail.queryByText(success)).toBeNull();
+      } else {
+        await detail.findByText(success);
+        expect(detail.queryByLabelText(field)).toBeNull();
+        expect(detail.queryByRole("button", button)).toBeNull();
+        const tracked = await chooseFromWallets("Tracked");
+        expect(tracked.queryByRole("button", button)).toBeNull();
+      }
+    } finally { finish(); }
+  },
+);
 
 async function openWalletActions(name: string) {
   const detail = await chooseFromWallets(name);

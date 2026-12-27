@@ -332,6 +332,39 @@ export async function openLegacyVaultKey(walletId: string, profileId: string, ol
   return key;
 }
 
+/** Confirm or update one old wallet without leaving a signing key open. */
+export async function updateLocalWallet(
+  profileId: string, walletId: string, place: PqPlace, stillOpen: () => boolean, previous?: string,
+): Promise<void> {
+  if (!isTauri()) throw new PqError("Unavailable", "Post-quantum keys need the desktop app.");
+  const epoch = locks;
+  const requireSession = () => {
+    if (locks !== epoch || !stillOpen()) throw toPqError({ code: "KeyReleased" });
+  };
+  await lockSettled();
+  requireSession();
+  const target = { profileId, walletId, index: place.index, address: place.address };
+  const bytes = previous === undefined ? undefined : secret(previous);
+  try {
+    const opened = await invoke<{ key: number; address: string }>(
+      bytes ? "vault_unlock_legacy_wallet" : "vault_unlock_wallet",
+      bytes ? { ...target, oldPassword: bytes } : target,
+    );
+    try {
+      requireSession();
+      if (opened.address !== place.address) throw toPqError({ code: "WrongWallet" });
+    } finally {
+      try { await command("id_key_release", { key: opened.key }); }
+      catch { throw toPqError({ code: "LockFailed" }); }
+    }
+    requireSession();
+  } catch (reason) {
+    throw toPqError(reason, "read");
+  } finally {
+    bytes?.fill(0);
+  }
+}
+
 /** Invalidate client entries and pending openings without changing native lock confirmation. */
 export function forgetOpenWalletKeys(): void {
   open.clear();

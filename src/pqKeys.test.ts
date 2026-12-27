@@ -1,6 +1,6 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { anyOpen, lockAll } from "./keys";
-import { anyPqOpen, exportKeystore, lockAllPq, lockSettled, lockWallet, newPhrase, passwordProblem as pqPasswordProblem, phraseProblem, pqErrorText, pqKeyFor, PqError, restoreFromKeystore, sealNew, sealTyped, showPhrase, toPqError, unlockWallet } from "./pqKeys";
+import { anyPqOpen, exportKeystore, lockAllPq, lockSettled, lockWallet, newPhrase, passwordProblem as pqPasswordProblem, phraseProblem, pqErrorText, pqKeyFor, PqError, restoreFromKeystore, sealNew, sealTyped, showPhrase, toPqError, unlockWallet, updateLocalWallet } from "./pqKeys";
 
 // The plugin's commands are replaced by a fake that keeps what the real plugin keeps: new phrases by number,
 // keystores by their text, held keys by number, the lock generation, and refusals shaped as the plugin's
@@ -111,6 +111,38 @@ beforeEach(async () => {
   await lockSettled();
   calls = [];
 });
+
+test.each(["marked", "stale", "mismatch", "closed", "unavailable"] as const)(
+  "a local wallet update never retains the temporary signing handle (%s)", async mode => {
+    const target = { index: 2, address: "sample" };
+    const old = mode === "stale" ? undefined : "test-only";
+    const current = mode !== "closed";
+    let encoded: number[] | undefined;
+    const events: string[] = [];
+    native.invoke.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      events.push(name);
+      if (name === "plugin:iceroot|id_key_release") {
+        expect(args.key).toBe(42);
+        if (mode === "unavailable") throw new Error("Unavailable");
+        return;
+      }
+      expect(args).toMatchObject({ profileId: PROFILE, walletId: "sample", ...target });
+      encoded = args.oldPassword as number[] | undefined;
+      expect(!!encoded?.length).toBe(old !== undefined);
+      return { key: 42, address: mode === "mismatch" ? "other" : target.address };
+    });
+    const request = updateLocalWallet(PROFILE, "sample", target, () => current, old);
+    if (mode === "closed") await expect(request).rejects.toMatchObject({ code: "KeyReleased" });
+    else if (mode === "mismatch") await expect(request).rejects.toMatchObject({ code: "WrongWallet" });
+    else if (mode === "unavailable") await expect(request).rejects.toMatchObject({ code: "LockFailed" });
+    else await request;
+    expect(events).toEqual(mode === "closed" ? [] : [
+      old === undefined ? "vault_unlock_wallet" : "vault_unlock_legacy_wallet", "plugin:iceroot|id_key_release",
+    ]);
+    if (encoded) expect(encoded.every(byte => byte === 0)).toBe(true);
+    expect(pqKeyFor("sample")).toBeUndefined();
+  },
+);
 
 const named = (name: string) => calls.filter(call => call.name === name);
 const place = (address: string) => ({ index: 0, address });
