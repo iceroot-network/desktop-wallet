@@ -1558,6 +1558,35 @@ test("the key pages offer a second key, a new key and a multisig, and ask to unl
   expect(review.disabled).toBe(true);
 });
 
+test.each([true, false])("a wallet without a saved public key stays visible but unavailable as a member (open %s)", async open => {
+  const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => ({
+    address: FUNDED_ADDRESS, nonce: "0", mempool_nonce: "0", block_identifier: { index: 40 }, authentication: { state: "none" },
+  }) };
+  const available = { id: "first", name: "Available", address: "first", publicKey: "ca".repeat(8) };
+  const older = { id: "old", name: "Older wallet", address: "older" };
+  const peers = [{ wallet: available, open: true }, { wallet: older, open }];
+  vi.mocked(invoke).mockReset().mockResolvedValueOnce("af".repeat(32));
+  onTestFinished(() => { vi.mocked(invoke).mockReset(); });
+  const { props, command } = account({}, { peers, reader });
+  render(<AccountKeysPage {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Make this account multisig" }));
+
+  const option = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Member Older wallet" });
+  expect(option.disabled).toBe(true);
+  expect(option.checked).toBe(false);
+  const reason = document.getElementById(option.getAttribute("aria-describedby")!);
+  expect(reason?.textContent).toBe("This wallet has no saved public key. It cannot be selected as a member.");
+  const eligible = screen.getByLabelText<HTMLInputElement>("Member Available");
+  expect(eligible.disabled).toBe(false);
+  expect(eligible.checked).toBe(false);
+  fireEvent.click(eligible);
+  fireEvent.click(screen.getByLabelText(/I understand that with fewer/));
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" }).disabled).toBe(true);
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(invoke).toHaveBeenCalledWith("account_key_id", { publicKey: available.publicKey });
+  expect(command).not.toHaveBeenCalled();
+});
+
 test("a fresh account cannot choose a member whose key ID could not be read", async () => {
   const peers = ["Missing", "Malformed", "Available"].map((name, index) => ({
     wallet: { id: name, name, address: name, publicKey: String(index + 1).repeat(3904) }, open: true,

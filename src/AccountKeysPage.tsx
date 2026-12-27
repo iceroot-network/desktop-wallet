@@ -3,7 +3,7 @@
 // changes who can move the funds, so each shows what it means, asks for an explicit confirmation, and goes through the
 // wallet's own review and signing. The plugin makes the keys' proofs and the signer; this page never sees a key.
 
-import { useCallback, useState } from "react";
+import { useCallback, useId, useState } from "react";
 import { useOperationRead } from "./useOperationRead";
 import { ChevronRight, KeyRound, KeySquare, RefreshCw, ShieldCheck, ShieldAlert, Users, WalletMinimal, type LucideIcon } from "lucide-react";
 import "./account-keys.css";
@@ -177,13 +177,16 @@ function RotateFlow({ target, ...props }: DataProps & { target: "account" | "sec
 }
 
 function MultisigFlow(props: DataProps) {
+  const reasonId = useId();
   const self = props.operations.wallet();
   const { data, error } = useChain(props.operations, [self.address, props.height, props.revision], async reader => {
     const account = await readAccountRecord(reader, self.address);
     requireMultisigAccount(account);
-    const wallets = props.operations.peers().map(item => item.wallet).filter(item => item.publicKey !== undefined);
-    return Promise.all(wallets.map(async wallet => {
-      const publicKey = wallet.publicKey!;
+    return Promise.all(props.operations.peers().map(async ({ wallet }) => {
+      const publicKey = wallet.publicKey;
+      if (!publicKey) return {
+        wallet, publicKey, keyId: "", reason: "This wallet has no saved public key. It cannot be selected as a member.",
+      };
       const keyId = await accountKeyId(publicKey) ?? "";
       const reason = !keyId ? "This wallet’s key could not be checked."
         : isAccountKey(account, wallet.address, keyId) ? "This is already a key of this account." : "";
@@ -195,17 +198,19 @@ function MultisigFlow(props: DataProps) {
   const [understood, setUnderstood] = useState(false);
   const [memo, setMemo] = useState("");
   const candidates = error ? [] : data ?? [];
-  const members = candidates.filter(({ wallet, reason }) => !reason && picked.includes(wallet.id))
-    .map(({ wallet, publicKey, keyId }) => ({ id: wallet.id, name: wallet.name, address: wallet.address, publicKey, keyId }));
+  const members = candidates.flatMap(({ wallet, publicKey, keyId, reason }) =>
+    publicKey && keyId && !reason && picked.includes(wallet.id)
+      ? [{ id: wallet.id, name: wallet.name, address: wallet.address, publicKey, keyId }] : []);
   const need = Math.min(threshold, members.length);
   return <RequestFlow {...props} title="Make this account multisig" form={{ picked: members.map(({ id, keyId }) => [id, keyId]), need, understood, memo }} ready={members.length >= 2 && members.length <= 5 && understood}
     make={() => multisigRequest(props.operations.platform, need, members, memo)}>
     <Note>Choose 2 to 5 wallets from this profile and decide how many must sign each transaction. You can only select keys held in this profile. If you lose access to too many keys to reach that number, the funds are permanently locked.</Note>
     {(!data || error) && <Loading error={error} />}
-    <ul className="operation-assets">{candidates.map(({ wallet, reason }) => <li key={wallet.id}>
-      <label className="operation-choice"><input type="checkbox" aria-label={`Member ${wallet.name}`} disabled={!!reason} checked={!reason && picked.includes(wallet.id)}
+    <ul className="operation-assets">{candidates.map(({ wallet, reason }, index) => <li key={wallet.id}>
+      <label className="operation-choice"><input type="checkbox" aria-label={`Member ${wallet.name}`} disabled={!!reason}
+        aria-describedby={reason ? `${reasonId}-${index}` : undefined} checked={!reason && picked.includes(wallet.id)}
         onChange={event => setPicked(event.target.checked ? [...picked, wallet.id] : picked.filter(id => id !== wallet.id))} />
-        <span><strong>{wallet.name}</strong> <code>{wallet.address}</code>{reason && <small>{reason}</small>}</span></label>
+        <span><strong>{wallet.name}</strong> <code>{wallet.address}</code>{reason && <small id={`${reasonId}-${index}`}>{reason}</small>}</span></label>
     </li>)}</ul>
     <label className="field"><span>Signatures needed</span>
       <select value={need} disabled={!members.length} onChange={event => setThreshold(Number(event.target.value))}>
