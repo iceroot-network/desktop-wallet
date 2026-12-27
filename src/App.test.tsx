@@ -3625,6 +3625,46 @@ test("Settings Security Change profile password rotates the vault password and r
   await screen.findByRole("region", { name: "Security" });
 });
 
+test.each(["request", "object URL", "click"] as const)("metadata download initiation handles %s", async stage => {
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const create = vi.spyOn(URL, "createObjectURL").mockImplementation(() => {
+    if (stage === "object URL") throw new Error("private detail");
+    return "blob:sample";
+  });
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {
+    if (stage === "click") throw new Error("private detail");
+  });
+  try {
+    render(<App />);
+    await unlockFromChooser("Test profile");
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Export metadata" }));
+    const input = await screen.findByLabelText<HTMLInputElement>(/^Profile password/);
+    fireEvent.change(input, { target: { value: TEST_PASSWORD } });
+    fireEvent.click(screen.getByRole("button", { name: "Export metadata" }));
+    const requested = "Download requested. Check your downloads for the metadata file.";
+    if (stage === "request") {
+      await screen.findByText(requested);
+      expect(screen.queryByLabelText(/^Profile password/)).toBeNull();
+      await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:sample"), { timeout: 2500 });
+    } else {
+      await screen.findByText("Could not start the download. Please try again.");
+      expect(input.value).toBe("");
+      expect(input.disabled).toBe(false);
+      expect(screen.queryByText(requested)).toBeNull();
+      expect(document.body.textContent).not.toContain("private detail");
+    }
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(click).toHaveBeenCalledTimes(stage === "object URL" ? 0 : 1);
+    expect(revoke).toHaveBeenCalledTimes(stage === "object URL" ? 0 : 1);
+  } finally {
+    create.mockRestore();
+    revoke.mockRestore();
+    click.mockRestore();
+  }
+});
+
 test("Settings Local data Export metadata requires the profile password and exports only the active unlocked profile", async () => {
   mocks.open.mockReturnValue(new Promise(() => {}));
   const [address, second] = recordedAddresses();

@@ -969,10 +969,20 @@ export default function App() {
     const payload = { version: 3, exportedAt: new Date().toISOString(), profile };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url; link.download = "iceroot-wallet-metadata.json"; link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setToast("Profile metadata exported");
+    const releaseUrl = () => {
+      try { URL.revokeObjectURL(url); } catch { /* The webview can also discard it on close. */ }
+    };
+    try {
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "iceroot-wallet-metadata.json";
+      link.click();
+    } catch (error) {
+      releaseUrl();
+      throw error;
+    }
+    setTimeout(releaseUrl, 1000);
+    setToast("Download requested. Check your downloads for the metadata file.");
   }
 
   async function finishOnboarding(profileName: string, network: NetworkSetting, avatarId: string, backgroundId: string, backgroundMotion: boolean, password: string) {
@@ -1534,7 +1544,8 @@ function ExportMetadataFlow({
     try {
       await afterPaint();
       await onVerify(password);
-      onExport();
+      try { onExport(); }
+      catch { setError("Could not start the download. Please try again."); }
     } catch (reason) {
       setError(pqErrorText(reason, "Could not verify your profile password."));
     } finally {
