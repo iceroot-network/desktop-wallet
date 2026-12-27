@@ -11,7 +11,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { nextNavItem, scrollItemIntoNav, useNavMore } from "./navScroll";
 import { AssetIllustration, IceLandscape } from "./Illustrations";
-import { emptyProfileIndex, isPinDeclined, networkDisplayLabel } from "./storage";
+import { emptyProfileIndex, isPinDeclined, MAX_PROFILE_WALLETS, networkDisplayLabel } from "./storage";
 import type { Contact, ProfileIndex, ProfileSummary, UnlockedProfileData, UserProfile, WalletReference } from "./storage";
 import {
   changeProfilePassword,
@@ -139,6 +139,7 @@ type Page = "profile" | "walletDetail" | "overview" | "wallets" | "assets" | "ac
 // wallet page requires the exact wallet that was open when the user left it.
 type Visit = { page: Page; walletId: string | null; tab: WalletTab };
 const HISTORY_LIMIT = 100;
+const WALLET_LIMIT_NOTICE = `This profile already has ${MAX_PROFILE_WALLETS} wallets.`;
 
 /** Why the inactivity lock ended a wallet creation, after `minutes` without input. */
 function creationStopped(minutes: LockMinutes): string {
@@ -389,6 +390,7 @@ export default function App() {
   const state = view.hideName ? { ...view, profileName: "Hidden profile" } : view;
   const selected = state.profiles.find(profile => profile.id === state.selectedWalletId) ?? state.profiles[0] ?? null;
   const signingWallets = state.profiles.filter(profile => profile.kind === "phrase");
+  const walletLimit = state.profiles.length >= MAX_PROFILE_WALLETS;
   // The Validator page is for a wallet whose account is a registered validator; the data of the connected network says so, with no read of its own.
   const selectedView = data?.wallets.find(wallet => wallet.ref.id === selected?.id);
   const isValidator = data !== null && selectedView !== undefined && ownValidator(selectedView.info, data.validators) !== undefined;
@@ -820,7 +822,7 @@ export default function App() {
   }, [rowFocus, page, action, state.profiles.length]);
 
   function openSetup(initial: SetupStep = "choose") {
-    if (deletingNow.current) return;
+    if (deletingNow.current || walletLimit) return;
     setWalletMenu(false);
     if (initial === "create" || initial === "import") { openCreateWallet(initial); return; }
     setAction({ kind: "setup", initial: net ? initial : "choose" });
@@ -880,7 +882,10 @@ export default function App() {
     }
     if (change.kind === "addWallet" && change.wallet.address && activeProfile.wallets.some(wallet => wallet.address === change.wallet.address)) throw new Error("This address is already a wallet of this profile.");
     const changed = (next: UserProfile): UserProfile => {
-      if (change.kind === "addWallet") next = { ...next, wallets: [...next.wallets, change.wallet], selectedWalletId: change.keepSelection ? next.selectedWalletId : change.wallet.id };
+      if (change.kind === "addWallet") {
+        if (next.wallets.length >= MAX_PROFILE_WALLETS) throw new Error(WALLET_LIMIT_NOTICE);
+        next = { ...next, wallets: [...next.wallets, change.wallet], selectedWalletId: change.keepSelection ? next.selectedWalletId : change.wallet.id };
+      }
       const first = change.kind === "addWallet" ? change.wallet.firstAddress : undefined;
       const linked = change.kind === "addWallet" ? change.linked ?? [] : [];
       if (linked.length && first) next = { ...next, wallets: next.wallets.map(wallet => linked.includes(wallet.id) && wallet.kind === "phrase" && (wallet.index ?? 0) > 0
@@ -1028,6 +1033,7 @@ export default function App() {
         // Only a new, unreferenced file can be discarded by the setup flow.
         throw new DuplicateWalletError(!latest.wallets.some(item => item.id === wallet.id));
       }
+      if (latest.wallets.length >= MAX_PROFILE_WALLETS) throw new Error(WALLET_LIMIT_NOTICE);
       return { ...latest, wallets: [...latest.wallets, wallet], selectedWalletId: wallet.id };
     });
     // A lock that came while the save was under way left the sealed wallet saved in the profile; the locked screen stays.
@@ -1038,7 +1044,7 @@ export default function App() {
   }
 
   function openCreateWallet(mode: "create" | "import" = "create") {
-    if (!activeProfile) return;
+    if (!activeProfile || walletLimit) return;
     setCreationNotice("");
     setAction(null);
     setWalletSetup({ mode });
@@ -1262,6 +1268,7 @@ export default function App() {
       trackedWalletName={selected?.kind === "watch" ? selected.name : undefined}
       signingWallets={signingWallets}
       onSelectWallet={openWallet}
+      limitNotice={walletLimit ? WALLET_LIMIT_NOTICE : undefined}
       onCreate={() => openCreateWallet("create")}
       onImport={() => openCreateWallet("import")}
     />
@@ -1440,11 +1447,13 @@ export default function App() {
             {titles[page].sub && <p>{page === "burn" ? `Burning permanently removes ${ticker} from circulation.` : titles[page].sub}</p>}
           </div>
           {page === "overview" && <HeadingNetworkButton devMode={devMode} current={activeProfile.network} name={chainName} onChoose={choice => setAction({ kind: "network", choice })} />}
-          {page === "wallets" && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}
+          {page === "wallets" && !walletLimit && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}
           {page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}
-          {page === "notifications" && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}
+          {page === "notifications" && !walletLimit && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}
         </div>}
         <VoteWarningBanner warnings={shownWarnings} />
+        {walletLimit && !action && (page === "overview" || page === "wallets" || page === "walletDetail" || page === "notifications") &&
+          <p className="flow-note" role="status">{WALLET_LIMIT_NOTICE}</p>}
         {networkError && <IdentityBanner name={networkNoun(networkLabel)} error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => { setPinNote(""); setConfirmingIdentity(true); }} onKeep={() => setConfirmingIdentity(false)}
           note={pinNote} busy={pinning} onPin={pinNewIdentity} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
@@ -1521,7 +1530,7 @@ export default function App() {
             actions={operationProps ? { operations: operationProps.operations, account: operationProps.operations, canSign: operationProps.canSign, onVote: () => navigate("vote"), onActivity: operationProps.onActivity, onChanged: operationProps.onChanged } : undefined} />}
           {page === "validatorDashboard" && walletProps && <ValidatorDashboard {...walletProps} selected={selected} onProfile={() => navigate("validatorProfile")} />}
           {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={listedAlerts} error={alertError} privacy={state.hideBalances}
-            kindLabel={wallet => KIND_LABEL[wallet.kind]} onTrack={() => setAction({ kind: "track" })} onSave={(id, alerts) => applyWalletChange({ kind: "setAlerts", id, alerts })} />}
+            kindLabel={wallet => KIND_LABEL[wallet.kind]} onTrack={walletLimit ? undefined : () => setAction({ kind: "track" })} onSave={(id, alerts) => applyWalletChange({ kind: "setAlerts", id, alerts })} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} calendar={calendar} />}
           {page === "profile" && <PersonalProfile state={state} onChange={updateState}
             onSwitchProfile={() => { void switchProfile(); }} onAppearance={() => setAction({ kind: "appearance" })} />}
@@ -1533,7 +1542,7 @@ export default function App() {
         </>}
       </div></main>
       </ReportFlowReturn.Provider>
-      {page === "overview" && !action && <DashboardRail state={state} selected={selected} showActions={!withoutWallets} onSetup={openSetup} onSelect={openWallet} />}
+      {page === "overview" && !action && <DashboardRail state={state} selected={selected} showActions={!withoutWallets && !walletLimit} onSetup={openSetup} onSelect={openWallet} />}
       </div>
     </div>
     {toast && <div className="toast" role="status"><Check size={16} />{typeof toast === "string" ? toast : alertToast(toast.alerts, toast.hidden || state.hideBalances)}</div>}
@@ -1727,6 +1736,7 @@ function WalletBalance({ value }: { value: string }) {
 
 function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, networkName, data, net, state, selected, calendar, onSetup, onSelect, onCopy, onRename, onDelete, onShowPhrase, onNavigate, onManageAsset }: { tab: WalletTab; onTab: (item: WalletTab) => void; onSaveIcon: SaveIcon; detail: boolean; isValidator: boolean; profileId: string; networkName: string; data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; calendar: CalendarMode; onSetup: (step?: SetupStep) => void; onSelect: (id: string, destination?: "walletVote") => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onShowPhrase: (profile: Profile) => void; onNavigate: (page: Page) => void; onManageAsset?: (id: string) => void }) {
   const [showMore, setShowMore] = useState(false);
+  const canAdd = state.profiles.length < MAX_PROFILE_WALLETS;
   const [layout, setLayout] = useState<"grid" | "list">(() => {
     try { return readSetting("walletLayout") === "list" ? "list" : "grid"; }
     catch { return "grid"; }
@@ -1832,7 +1842,7 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
       {state.profiles.map(profile => <button key={profile.id} className={selected.id === profile.id ? "active" : ""} onClick={() => onSelect(profile.id)}>
         <span className="wallet-avatar"><WalletIcon name={profile.name} value={profile.icon} /></span><strong>{profile.name}</strong>
       </button>)}
-      <button className="wallet-side-add" onClick={() => onSetup()}><Plus size={18} /> Add wallet</button>
+      {canAdd && <button className="wallet-side-add" onClick={() => onSetup()}><Plus size={18} /> Add wallet</button>}
     </aside>}
     </div>
   </div>;
@@ -1843,10 +1853,10 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
         <h2>{state.hideName ? "Welcome back" : `Hello, ${state.profileName}.`}</h2>
         <p>Total balance <strong>{displayBalance()}</strong>{!state.hideBalances && state.profiles.some(profile => profile.kind !== "phrase") && <small> Tracked addresses are not counted.</small>}</p>
       </div>
-      <div className="wallet-greeting-actions">
+      {canAdd && <div className="wallet-greeting-actions">
         <button onClick={() => onSetup("create")}><span><Plus size={19} /></span>Create wallet</button>
         <button onClick={() => onSetup("import")}><span><Download size={18} /></span>Import wallet</button>
-      </div>
+      </div>}
     </section>
     <section className="wallet-index-card">
       <div className="wallet-index-heading">
@@ -1879,9 +1889,9 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
             </button> : <span className="wallet-vote-status">{status}</span>}
           </div>;
         })}
-        <button type="button" className="wallet-create" onClick={() => onSetup("create")}>
+        {canAdd && <button type="button" className="wallet-create" onClick={() => onSetup("create")}>
           <span><Plus size={19} aria-hidden="true" /></span>Create wallet
-        </button>
+        </button>}
       </div> : <div className="wallet-card-empty">
         <span className="wallet-avatar large"><Wallet2 size={22} /></span>
         <div><strong>No wallets yet</strong><p>Create a wallet or import a recovery phrase with the buttons above.</p></div>

@@ -2986,6 +2986,32 @@ test("Hide name and Hide balances are independent profile preferences shared by 
   expect(menuSwitch("Hide balances").getAttribute("aria-checked")).toBe("true");
 });
 
+test.each([99, 100])("wallet setup respects profile capacity before starting (%i wallets)", async size => {
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const [address] = recordedAddresses();
+  const wallets = Array.from({ length: size }, (_, i) => ({
+    id: i ? "watch" + i : "main", name: "Watch " + i, kind: "watch" as const, address, createdAt: "2026-01-01",
+  }));
+  loadProfileWallets(wallets);
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  const nav = within(await screen.findByRole("navigation", { name: "Main navigation" }));
+  const room = size === 99;
+  const notice = "This profile already has 100 wallets.";
+  expect(Boolean(screen.queryByText(notice))).toBe(!room);
+  const rail = within(screen.getByRole("complementary", { name: "Wallet shortcuts" }));
+  expect(Boolean(rail.queryByText("Import wallet", { selector: "button" }))).toBe(room);
+  fireEvent.click(nav.getByRole("button", { name: "Wallets" }));
+  await screen.findByText("Watch 0", { selector: ".wallet-card strong" });
+  expect(Boolean(screen.queryByText(notice))).toBe(!room);
+  expect(Boolean(screen.queryByText("Add wallet", { selector: "button" }))).toBe(room);
+  expect(screen.queryAllByText("Create wallet", { selector: "button" })).toHaveLength(room ? 2 : 0);
+  expect(Boolean(screen.queryByText("Import wallet", { selector: "button" }))).toBe(room);
+  fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+  expect(Boolean(screen.queryByText("Track a wallet", { selector: "button" }))).toBe(room);
+  expect(testVault.mocks.create).not.toHaveBeenCalled();
+});
+
 test("wallet cards preserve the full balance and emphasize only the whole units in both layouts", async () => {
   loadHeldProfile();
   const [held, tracked] = recordedAddresses();

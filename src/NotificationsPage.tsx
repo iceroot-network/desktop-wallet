@@ -67,7 +67,7 @@ export function AlertSettings({ net, rule, labelledBy, onSave, onRemove, onCance
  * `net`: the connection, for the token's decimals and symbol; without one the settings stay
  * closed. `error`: the read-error line, or "" when no read of an alerted wallet has failed.
  */
-export function NotificationsPage(props: { net: Network | null; wallets: readonly WalletReference[]; alerts: readonly ShownAlert[]; error: string; privacy: boolean; kindLabel: (wallet: WalletReference) => string; onTrack: () => void; onSave: (id: string, alerts: AlertRule | null) => Promise<void> }) {
+export function NotificationsPage(props: { net: Network | null; wallets: readonly WalletReference[]; alerts: readonly ShownAlert[]; error: string; privacy: boolean; kindLabel: (wallet: WalletReference) => string; onTrack?: () => void; onSave: (id: string, alerts: AlertRule | null) => Promise<void> }) {
   const id = useId();
   const [editing, setEditing] = useState<string | null>(null);
   // Each row's Set alerts or Edit alerts button, which stays on the page while the row's settings
@@ -93,7 +93,7 @@ export function NotificationsPage(props: { net: Network | null; wallets: readonl
       <span className="simple-empty-icon"><Bell size={27} /></span>
       <h2 id={`${id}-empty`}>Get alerts for wallet activity</h2>
       <p>Set alerts for your own wallets, or track any other wallet, then choose which transfers should alert you. Alerts appear in IceRoot while this profile is open and connected.</p>
-      <button type="button" className="button button-primary" disabled={!props.net} onClick={props.onTrack}><Plus size={16} /> Track a wallet</button>
+      {props.onTrack && <button type="button" className="button button-primary" disabled={!props.net} onClick={props.onTrack}><Plus size={16} /> Track a wallet</button>}
       {!props.net && <p className="flow-note">Connect to the network first.</p>}
     </section>}
     {props.error && <div className="error-banner" role="alert">{props.error}</div>}

@@ -214,8 +214,10 @@ function validAlertRule(value: unknown): value is AlertRule {
   return bounds.length === 1 || BigInt(value.minUnits as string) <= BigInt(value.maxUnits as string);
 }
 
+export const MAX_PROFILE_WALLETS = 100;
+
 function parseWallets(raw: unknown): WalletReference[] {
-  if (!Array.isArray(raw) || raw.length > 100) invalid("Invalid wallet references. Existing data was not changed.");
+  if (!Array.isArray(raw) || raw.length > MAX_PROFILE_WALLETS) invalid("Invalid wallet references. Existing data was not changed.");
   const ids = new Set<string>();
   return raw.map(value => {
     const optional = ["index", "publicKey", "firstAddress", "selection", "alerts", "icon"].filter(key => isRecord(value) && Object.hasOwn(value, key));

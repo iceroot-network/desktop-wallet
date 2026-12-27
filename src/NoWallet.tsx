@@ -57,6 +57,7 @@ export function SigningWalletPrompt({
   actionLabel,
   trackedWalletName,
   signingWallets,
+  limitNotice,
   onSelectWallet,
   onCreate,
   onImport,
@@ -64,6 +65,7 @@ export function SigningWalletPrompt({
   actionLabel: string;
   trackedWalletName?: string;
   signingWallets: readonly WalletReference[];
+  limitNotice?: string;
   onSelectWallet: (id: string) => void;
   onCreate: () => void;
   onImport: () => void;
@@ -75,9 +77,9 @@ export function SigningWalletPrompt({
         <div>
           <h2>{trackedWalletName ? `${trackedWalletName} is view-only` : "No signing wallet yet"}</h2>
           <p>
-            {trackedWalletName
+            {limitNotice ?? (trackedWalletName
               ? `Tracked wallets follow public on-chain data and cannot sign transactions. Switch to a signing wallet, or create or import one to ${actionLabel}.`
-              : `Create a new wallet or import an existing recovery phrase to ${actionLabel}.`}
+              : `Create a new wallet or import an existing recovery phrase to ${actionLabel}.`)}
           </p>
         </div>
       </div>
@@ -98,14 +100,14 @@ export function SigningWalletPrompt({
           </div>
         </div>
       )}
-      <div className="no-wallet-actions">
+      {!limitNotice && <div className="no-wallet-actions">
         <button type="button" className="button button-primary" onClick={onCreate}>
           <WalletMinimal size={16} /> Create wallet
         </button>
         <button type="button" className="button button-secondary" onClick={onImport}>
           <KeyRound size={16} /> Import wallet
         </button>
-      </div>
+      </div>}
     </section>
   );
 }
