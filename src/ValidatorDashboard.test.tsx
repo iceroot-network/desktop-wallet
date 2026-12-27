@@ -553,6 +553,83 @@ test("rank over the rounds: a chart with a text alternative and a table with eve
   expect([...chart.querySelectorAll("circle")].map(circle => circle.getAttribute("fill"))).toEqual(["none", "currentColor", "currentColor"]);
 });
 
+test.each(["fixed", "moved", "longer head", "moved twice", "closed"])("earlier ranking pages follow their original boundary (%s)", async mode => {
+  const page = (ids: number[], total: number) => readRounds({
+    block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP, total_count: total,
+    rounds: ids.map(round => ({ round, snapshot_time_ms: TIP - round * 1000, rank: 1, seated: true, vote_weight: "0", voters: 0 })),
+  });
+  const initial = asValidator();
+  let epoch = 0;
+  let finish!: (result: ReturnType<typeof page>) => void;
+  let finishSecond!: (result: ReturnType<typeof page>) => void;
+  const earlier = new Promise<ReturnType<typeof page>>(resolve => { finish = resolve; });
+  const delayed = new Promise<ReturnType<typeof page>>(resolve => { finishSecond = resolve; });
+  const latest = () => epoch === 2 || mode === "longer head" ? [16, 15, 14] : [15, 14];
+  const rounds = vi.fn(async (_address: string, offset: number) => {
+    if (!offset) return epoch === 0 ? page([14, 13], 4) : page(latest(), latest().length + 3);
+    if (!epoch) return earlier;
+    if (mode === "moved twice") return delayed;
+    const history = [...latest(), 13, 12, 11];
+    return page(history.slice(offset), history.length);
+  });
+  const record = async () => {
+    const current = readValidatorRecord(recorded.seated.record);
+    return { ...current, ranking: { ...current.ranking!, round: 14 + epoch } };
+  };
+  const given = reads({ record, rounds });
+  const view = () => <ValidatorDashboard net={net} data={{ ...initial, height: BigInt(601 + epoch) }} selectedWalletId={ref.id}
+    onSelectWallet={() => {}} selected={ref} reads={given} onProfile={() => {}} />;
+  const dashboard = render(view());
+  await screen.findByRole("heading", { name: "Overview" });
+  open("Ranking history");
+  const ids = () => within(screen.getByRole("table", { name: /Vote ranking by round/ })).getAllByRole("rowheader").map(row => Number(row.textContent));
+  await screen.findByRole("table", { name: /Vote ranking by round/ });
+  open("Show earlier rounds");
+  await waitFor(() => expect(rounds).toHaveBeenCalledTimes(2));
+  async function advance() {
+    epoch++;
+    dashboard.rerender(view());
+    await waitFor(() => expect(ids()[0]).toBe(latest()[0]));
+  }
+  if (mode !== "fixed") await advance();
+  if (mode === "closed") open("Overview");
+  await act(async () => finish(page([12, 11], 4)));
+  if (mode === "closed") {
+    expect(rounds).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole("table")).toBeNull();
+  } else if (mode === "moved twice") {
+    await waitFor(() => expect(rounds).toHaveBeenCalledTimes(4));
+    await advance();
+    await act(async () => finishSecond(page([13, 12, 11], 5)));
+    await screen.findByRole("alert");
+    expect(ids()).toEqual(latest());
+    expect(rounds).toHaveBeenCalledTimes(5);
+    expect((screen.getByRole("button", { name: "Show earlier rounds" }) as HTMLButtonElement).disabled).toBe(false);
+  } else {
+    await waitFor(() => expect(ids()).toEqual(mode === "fixed" ? [14, 13, 12, 11] : [...latest(), 13, 12, 11]));
+    expect(rounds).toHaveBeenLastCalledWith(expect.anything(), mode === "fixed" ? 2 : latest().length, 50);
+    expect(rounds).toHaveBeenCalledTimes(mode === "fixed" ? 2 : 4);
+  }
+});
+
+test.each(["overlap", "total", "empty", "order"])("earlier ranking pages refuse inconsistent replies and allow unranked gaps (%s)", async mode => {
+  const page = (ids: number[], total = 4) => readRounds({
+    block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP, total_count: total,
+    rounds: ids.map(round => ({ round, snapshot_time_ms: TIP, rank: 2, seated: true, vote_weight: "0", voters: 0 })),
+  });
+  const earlier = mode === "overlap" ? page([13, 12]) : mode === "total" ? page([10, 9], 5)
+    : mode === "empty" ? page([]) : page([9, 10]);
+  const rounds = vi.fn().mockResolvedValueOnce(page([14, 13])).mockResolvedValueOnce(earlier).mockResolvedValueOnce(page([10, 7]));
+  show(reads({ rounds }));
+  open("Ranking history");
+  fireEvent.click(await screen.findByRole("button", { name: "Show earlier rounds" }));
+  await screen.findByRole("alert");
+  expect(screen.getAllByRole("rowheader").map(item => item.textContent)).toEqual(["14", "13"]);
+  open("Show earlier rounds");
+  await waitFor(() => expect(screen.getAllByRole("rowheader").map(item => item.textContent)).toEqual(["14", "13", "10", "7"]));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("rank over the rounds: earlier rounds are read on request and added below", async () => {
   const page = (rounds: number[], total: number) => readRounds({ block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP, total_count: total, rounds: rounds.map(round => ({ round, snapshot_time_ms: TIP - round * 1000, rank: 1, seated: true, vote_weight: "0", voters: 0 })) });
   const rounds = vi.fn(async (_address: string, offset: number) => offset === 0 ? page([60, 59], 4) : page([58, 57], 4));

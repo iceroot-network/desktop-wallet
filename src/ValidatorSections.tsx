@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ChainError } from "./shared/wallet-ops/heartwood";
 import { TriangleAlert } from "lucide-react";
 import { formatCalendarDate, formatCalendarTime, type CalendarMode } from "./calendar";
 import type { Network } from "./chainTypes";
@@ -109,26 +110,72 @@ function RankChart({ rounds }: { rounds: readonly RoundEntry[] }) {
   </svg>;
 }
 
+type RoundPage = Awaited<ReturnType<ValidatorReads["rounds"]>>;
+
+function validRounds(page: RoundPage, previous: readonly RoundEntry[]): boolean {
+  if (page.rounds.length > ROUNDS_PAGE || previous.length + page.rounds.length > page.total) return false;
+  if (!page.rounds.length) return page.total === 0;
+  // A validator need not be ranked every round. Only the order, not the distance, is fixed.
+  const last = previous.at(-1)?.round;
+  return page.rounds.every(({ round }, i) => i ? round < page.rounds[i - 1].round : last === undefined || round < last);
+}
+
 /** Vote ranking over the rounds, newest first, with the rank as a chart. */
 export function RoundsSection(props: SectionProps) {
   const { net, reads, record, appHeight, privacy, calendar } = props;
   const address = record.address;
   const busy = useQueueBusy(reads.queue);
-  const first = useRead(() => reads.rounds(address, 0, ROUNDS_PAGE), address, props.refresh, "The rounds could not be read");
-  const [earlier, setEarlier] = useState<readonly RoundEntry[]>([]);
-  const [more, setMore] = useState<{ reading: boolean; error: string | null }>({ reading: false, error: null });
-  useEffect(() => { setEarlier([]); setMore({ reading: false, error: null }); }, [address]);
+  const first = useRead(async () => {
+    const page = await reads.rounds(address, 0, ROUNDS_PAGE);
+    if (!validRounds(page, [])) throw new ChainError("bad-answer", "The rounds could not be read");
+    return page;
+  }, address, props.refresh, "The rounds could not be read");
   const head = first.state.status === "ready" ? first.state.data : null;
-  // Rounds that came after the first read shift the pages; the first page is read again and the earlier ones are dropped.
-  useEffect(() => { setEarlier([]); }, [head?.rounds[0]?.round]);
-  const shown = head ? [...head.rounds, ...earlier] : [];
+  const [extended, setExtended] = useState<{ head: RoundPage; rows: readonly RoundEntry[] } | null>(null);
+  const [reading, setReading] = useState(false);
+  const [problem, setProblem] = useState<{ head: RoundPage; message: string } | null>(null);
+  const latest = useRef(head);
+  const pending = useRef<object | null>(null);
+  useLayoutEffect(() => {
+    latest.current = head;
+    if (!head) { pending.current = null; setReading(false); setExtended(null); setProblem(null); }
+  }, [head]);
+  useLayoutEffect(() => () => { pending.current = null; }, [address]);
+  const shown = head ? extended?.head === head ? extended.rows : head.rounds : [];
+
   async function loadEarlier() {
-    setMore({ reading: true, error: null });
+    if (!head || pending.current) return;
+    const attempt = {};
+    pending.current = attempt;
+    setReading(true);
+    setProblem(null);
+    let start = head;
+    let rows = shown;
     try {
-      const page = await reads.rounds(address, shown.length, ROUNDS_PAGE);
-      setEarlier(current => [...current, ...page.rounds]);
-      setMore({ reading: false, error: null });
-    } catch (error) { setMore({ reading: false, error: failure(error, "The earlier rounds could not be read").message }); }
+      // A new first page changes the meaning of every offset. Restart from that page at most once.
+      for (let pass = 0; pass < 2; pass++) {
+        const page = await reads.rounds(address, rows.length, ROUNDS_PAGE).catch(error => {
+          if (latest.current === start) throw error;
+          return null;
+        });
+        const current = latest.current;
+        if (pending.current !== attempt || !current) return;
+        if (current !== start) {
+          start = current;
+          rows = current.rounds;
+          if (rows.length === current.total) return;
+          continue;
+        }
+        if (!page || page.total !== start.total || !validRounds(page, rows)) break;
+        setExtended({ head: start, rows: [...rows, ...page.rounds] });
+        return;
+      }
+      throw new ChainError("bad-answer", "The earlier rounds could not be read");
+    } catch (error) {
+      if (pending.current === attempt) setProblem({ head: start, message: failure(error, "The earlier rounds could not be read").message });
+    } finally {
+      if (pending.current === attempt) { pending.current = null; setReading(false); }
+    }
   }
   return <div className="validator-section">
     <h3>Ranking history</h3>
@@ -144,8 +191,8 @@ export function RoundsSection(props: SectionProps) {
           <td className="num">{money(net, entry.voteWeight, privacy)}</td><td className="num">{entry.voters}</td>
         </tr>)}</tbody>
       </table>
-      {head && shown.length < head.total && <div className="flow-actions"><button type="button" className="button button-ghost" disabled={more.reading} onClick={() => { void loadEarlier(); }}>{more.reading ? "Reading…" : "Show earlier rounds"}</button></div>}
-      {more.error && <p role="alert" className="flow-error">{more.error}</p>}
+      {head && shown.length < head.total && <div className="flow-actions"><button type="button" className="button button-ghost" disabled={reading} onClick={() => { void loadEarlier(); }}>{reading ? "Reading…" : "Show earlier rounds"}</button></div>}
+      {problem?.head === head && <p role="alert" className="flow-error">{problem.message}</p>}
     </>}
     {head && <ReadAt stamp={head.stamp} appHeight={appHeight} calendar={calendar} />}
   </div>;
