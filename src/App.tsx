@@ -1425,7 +1425,7 @@ export default function App() {
         {action?.kind === "network" ? <NetworkFlow key={`${devMode}:${action.choice}`} devMode={devMode} initialChoice={action.choice} current={activeProfile.network} currentName={chainName} pinned={activeProfile.network.nethash !== undefined || activeProfile.network.chainId !== undefined} onSwitch={switchNetwork} onExit={() => setAction(null)} />
           : action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={activeProfile.backgroundId} backgroundMotion={activeProfile.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} />
           : action?.kind === "changePassword" ? <ChangePasswordFlow profileName={state.profileName} onChangePassword={(oldPw, newPw) => changeProfilePassword(activeProfile.id, oldPw, newPw)} onExit={() => setAction(null)} />
-          : action?.kind === "exportData" ? <ExportMetadataFlow profileName={state.profileName} onVerify={password => verifyProfilePassword(activeProfile.id, password)} onExport={() => { downloadProfileMetadata(activeProfile); closeLocalData(); }} onExit={closeLocalData} />
+          : action?.kind === "exportData" ? <ExportMetadataFlow profileName={state.profileName} onVerify={password => verifyProfilePassword(activeProfile.id, password)} onExport={() => { if (currentSession()) { downloadProfileMetadata(activeProfile); closeLocalData(); } }} onExit={closeLocalData} />
           : action?.kind === "showPhrase" ? <ShowPhraseFlow key={`showPhrase-${action.wallet.id}`} profileId={activeProfile.id} wallet={action.wallet} onExit={() => setAction(null)} />
           : action?.kind === "track" ? <TrackWalletFlow net={net} wallets={state.profiles} onSave={async wallet => {
             await applyWalletChange({ kind: "addWallet", wallet, keepSelection: true });
@@ -1543,7 +1543,10 @@ function ExportMetadataFlow({
     setError("");
     try {
       await afterPaint();
+      if (!passwordField.current) return;
       await onVerify(password);
+      // A successful check can finish after this confirmation closed.
+      if (!passwordField.current) return;
       try { onExport(); }
       catch { setError("Could not start the download. Please try again."); }
     } catch (reason) {

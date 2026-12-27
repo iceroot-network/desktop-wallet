@@ -3625,6 +3625,51 @@ test("Settings Security Change profile password rotates the vault password and r
   await screen.findByRole("region", { name: "Security" });
 });
 
+test.each(["open", "leave", "switch", "reopen", "lock", "unmount"] as const)(
+  "metadata confirmation belongs to the original screen and session (%s)", async mode => {
+    mocks.open.mockReturnValue(new Promise(() => {}));
+    let finish!: () => void;
+    testVault.mocks.verify.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:sample");
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    try {
+      const app = render(<App />);
+      await unlockFromChooser("Test profile");
+      fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Export metadata" }));
+      const field = await screen.findByLabelText<HTMLInputElement>(/^Profile password/);
+      fireEvent.change(field, { target: { value: TEST_PASSWORD } });
+      fireEvent.click(screen.getByRole("button", { name: "Export metadata" }));
+      await vi.waitFor(() => expect(finish).toBeDefined());
+
+      if (mode === "leave") fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+      if (mode === "switch" || mode === "reopen") {
+        fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
+        const menu = within(document.querySelector(".wallet-popover") as HTMLElement);
+        fireEvent.click(menu.getByRole("button", { name: /Switch profile/ }));
+        await screen.findByText("Test profile");
+        if (mode === "reopen") await unlockFromChooser("Test profile");
+      }
+      if (mode === "lock") {
+        await act(async () => { system.configure.mock.calls.at(-1)![1](); });
+        await screen.findByRole("button", { name: "Unlock profile" });
+      }
+      if (mode === "unmount") app.unmount();
+      expect(field.isConnected).toBe(mode === "open");
+      await act(async () => { finish(); });
+      const expected = mode === "open" ? 1 : 0;
+      expect(create).toHaveBeenCalledTimes(expected);
+      expect(click).toHaveBeenCalledTimes(expected);
+      if (!expected) expect(screen.queryByText(/Download requested/)).toBeNull();
+    } finally {
+      create.mockRestore();
+      click.mockRestore();
+      revoke.mockRestore();
+    }
+  },
+);
+
 test.each(["request", "object URL", "click"] as const)("metadata download initiation handles %s", async stage => {
   mocks.open.mockReturnValue(new Promise(() => {}));
   const create = vi.spyOn(URL, "createObjectURL").mockImplementation(() => {
