@@ -150,6 +150,35 @@ function visibleText(element: Element): string {
   return shown.textContent ?? "";
 }
 
+test.each([
+  ["create", [], "Main wallet"],
+  ["create", ["Savings"], "Wallet 2"],
+  ["import", ["Main wallet", "wallet 2", "Wallet 4"], "Wallet 3"],
+  ["import", ["Wallet 2", "Wallet 3", " Wallet 4 "], "Wallet 5"],
+] as const)("a suggested wallet name is unused in this profile (%s, %j)", async (mode, existingNames, expected) => {
+  const onFinish = vi.fn<Finish>();
+  const view = (names: readonly string[]) => <CreateWalletFlow theme="dark" mode={mode} profileId="sample"
+    existingNames={names} onFinish={onFinish} onExit={() => {}} />;
+  const { rerender } = render(view(existingNames));
+  if (mode === "create") {
+    const words = await backupWords();
+    confirmBackup();
+    verifyWords(words);
+  } else {
+    const first = await screen.findByLabelText("Word 1 of 24");
+    fireEvent.paste(first, { clipboardData: { getData: () => Array(24).fill("test").join(" ") } });
+    const next = screen.getByRole<HTMLButtonElement>("button", { name: "Continue" });
+    await vi.waitFor(() => expect(next.disabled).toBe(false));
+    fireEvent.click(next);
+  }
+  const input = await screen.findByLabelText<HTMLInputElement>("Wallet name");
+  expect(input.value).toBe(expected);
+  fireEvent.change(input, { target: { value: "Personal" } });
+  rerender(view(["Wallet 2"]));
+  expect(input.value).toBe("Personal");
+  expect(onFinish).not.toHaveBeenCalled();
+});
+
 test("shows the phrase, checks it, then seals it under the unlocked profile vault with no extra password step", async () => {
   const onFinish = vi.fn<Finish>(async () => {});
   render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={() => {}} />);

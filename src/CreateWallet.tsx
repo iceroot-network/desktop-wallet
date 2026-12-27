@@ -36,6 +36,7 @@ export function CreateWalletFlow({
   backgroundId,
   backgroundMotion,
   profileId,
+  existingNames = [],
   mode = "create",
   onFinish,
   onExit,
@@ -46,13 +47,20 @@ export function CreateWalletFlow({
   backgroundId?: string | null;
   backgroundMotion?: boolean;
   profileId: string;
+  existingNames?: readonly string[];
   mode?: "create" | "import";
   onFinish: (wallet: WalletReference) => Promise<void>;
   onExit: () => void;
   onLock?: () => void;
 }) {
   const [step, setStep] = useState(0);
-  const [name, setName] = useState("Main wallet");
+  const [name, setName] = useState(() => {
+    if (!existingNames.length) return "Main wallet";
+    const taken = new Set(existingNames.map(label => label.trim().replace(/\s+/g, " ").toLowerCase()));
+    let index = 2;
+    while (taken.has(`wallet ${index}`)) index++;
+    return `Wallet ${index}`;
+  });
   // A new phrase is made and held by the plugin (`handle`); this page holds its words only to show them.
   const [handle, setHandle] = useState<number | null>(null);
   const handleRef = useRef<number | null>(null);

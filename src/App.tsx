@@ -1210,6 +1210,7 @@ export default function App() {
       backgroundId={activeProfile.backgroundId}
       backgroundMotion={activeProfile.backgroundMotion}
       profileId={activeProfile.id}
+      existingNames={activeProfile.wallets.map(wallet => wallet.name)}
       mode={walletSetup.mode}
       onFinish={finishWalletSetup}
       onExit={() => setWalletSetup(null)}
