@@ -4,6 +4,7 @@
 // it never signs or sends. A kind this file does not know is shown by its name, with its sender and fee.
 
 import { ask, slotTime } from './chainReads';
+import { lockPayoutDirection } from './heartwood';
 import type { AssetRelease } from './chainReads';
 import { lookAlikeWarning, valueText } from './shared/wallet-ops/assetText';
 import { exactAmount } from './shared/wallet-ops/pqOperations';
@@ -173,7 +174,8 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
   const mineIn = credited.filter(op => op.address === viewer);
   const sum = (entries: readonly Op[], sign = 1n) => entries.reduce((total, op) => total + (op.amount ?? 0n) * sign, 0n);
   let headline = typeLabel(type, body['kind']);
-  let direction: ActivityRow['direction'] = mine ? 'sent' : mineIn.length > 0 ? 'received' : 'other';
+  let direction: ActivityRow['direction'] = lockPayoutDirection(type, sender, viewer, asList(transaction['operations']))
+    ?? (mine ? 'sent' : mineIn.length > 0 ? 'received' : 'other');
   let assetId: string | undefined;
   const recordAssetId = (value: unknown) => {
     const text = asText(value);
@@ -290,8 +292,8 @@ export function describeTransaction(item: unknown, viewer: string, release?: Pic
       break;
     }
     case 'TIME_LOCK_CLAIM': {
-      const currency = credited[0]?.currency ?? null;
-      headline = `Time lock claimed · ${show(sum(mine ? credited : mineIn), currency)}`;
+      const shown = direction === 'received' ? mineIn.filter(op => op.type === type) : mine ? credited : mineIn;
+      headline = `Time lock claimed · ${show(sum(shown), shown[0]?.currency ?? null)}`;
       for (const id of asList(body['lock_ids'])) line('Lock id', asText(id), true);
       break;
     }

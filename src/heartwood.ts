@@ -697,6 +697,15 @@ function readBlockCredit(found: Json, transaction: Json, block: { height: number
   };
 }
 
+/** A claim or refund can pay the account that submitted it. Fees are separate. */
+export function lockPayoutDirection(type: string, sender: string, viewer: string, operations: readonly unknown[]): HistoryEntry["direction"] | null {
+  if (type !== "TIME_LOCK_CLAIM" && type !== "HTLC_CLAIM" && type !== "HTLC_REFUND") return null;
+  const received = operations.some(op => isRecord(op) && op["type"] === type &&
+    isRecord(op["account"]) && op["account"]["address"] === viewer &&
+    isRecord(op["amount"]) && (readUnits(op["amount"]["value"]) ?? 0n) > 0n);
+  return received ? "received" : sender === viewer ? "sent" : "other";
+}
+
 function readTransaction(found: Json, transaction: Json, block: { height: number; hash: string }, address: string): HistoryEntry {
   const id = hash(rec(transaction["transaction_identifier"], "transaction_identifier")["hash"], "hash");
   const meta = rec(transaction["metadata"], "metadata");
@@ -737,9 +746,9 @@ function readTransaction(found: Json, transaction: Json, block: { height: number
     }
   }
   const received = operations.some(operation => isRecord(operation["account"]) && operation["account"]["address"] === address && operation["type"] !== "FEE" && isRecord(operation["amount"]) && typeof operation["amount"]["value"] === "string" && !operation["amount"]["value"].startsWith("-") && operation["amount"]["value"] !== "0");
-  const direction: HistoryEntry["direction"] = sender === address
+  const direction: HistoryEntry["direction"] = lockPayoutDirection(typeName, sender, address, operations) ?? (sender === address
     ? (payments.length > 0 && payments.every(payment => payment.address === address) ? "to-self" : "sent")
-    : received ? "received" : "other";
+    : received ? "received" : "other");
   return {
     id, height: block.height, blockId: block.hash, type: typeName, sender,
     nonce: units(meta["nonce"], "nonce"), fee: units(meta["fee"], "fee"), memo: typeof meta["memo"] === "string" ? meta["memo"] : "",

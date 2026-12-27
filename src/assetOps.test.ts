@@ -8,6 +8,7 @@ import {
 import { ChainError, type HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import { readAccountRecord, readLock, readRelease, slotAt, slotTime } from "./chainReads";
 import { describeTransaction, typeLabel, unlockText } from "./activityDetail";
+import { readHistoryEntry } from "./heartwood";
 import type { WalletPlatform } from "./shared/wallet-ops/platform";
 import type { DraftRequest } from "./shared/wallet-ops/transferSession";
 
@@ -500,6 +501,35 @@ const item = (type: string, body: unknown, operations: unknown[] = [], sender = 
   block_identifier: { index: 12, hash: "cc".repeat(32) },
   transaction: { transaction_identifier: { hash: "dd".repeat(32) }, operations, metadata: { type_name: type, sender, fee: "40375000000000000", memo: "", body, finalized: true } },
 });
+
+test.each(["TIME_LOCK_CLAIM", "HTLC_CLAIM", "HTLC_REFUND"])(
+  "a lock payment is received only by the credited wallet for %s", type => {
+    const op = (kind: string, address: string, value: string) => ({ type: kind, account: { address }, amount: { value } });
+    const check = (operations: unknown[], sender = OWN) => {
+      const row = item(type, { lock_ids: [LOCK], lock_id: LOCK }, [op("FEE", sender, "-1"), ...operations], sender);
+      Object.assign(row.transaction.metadata, { nonce: "3" });
+      const history = readHistoryEntry(row, OWN)!;
+      const detail = describeTransaction(row, OWN)!;
+      expect(detail.direction).toBe(history.direction);
+      expect(detail.sender).toBe(sender);
+      expect(detail.fee).toBe(history.fee);
+      return detail;
+    };
+    expect(check([op(type, OWN, "50")]).direction).toBe("received");
+    expect(check([op(type, OWN, "50")], FIRST).direction).toBe("received");
+    expect(check([op(type, FIRST, "50")]).direction).toBe("sent");
+    expect(check([op(type, FIRST, "50")], FIRST).direction).toBe("other");
+    expect(check([op("FEE", OWN, "50")]).direction).toBe("sent");
+    expect(check([op("TRANSFER", OWN, "50")]).direction).toBe("sent");
+    for (const value of ["0", "-1", "01", "invalid", "9".repeat(40)]) {
+      expect(check([op(type, OWN, value)]).direction).toBe("sent");
+    }
+    if (type === "TIME_LOCK_CLAIM") {
+      const multi = check([op(type, FIRST, "90"), op(type, OWN, "10")]);
+      expect(multi.headline).toContain("10 base units");
+    }
+  },
+);
 
 test("every kind of transaction has a label and a readable headline", () => {
   const cases: [string, unknown, string][] = [
