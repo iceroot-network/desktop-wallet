@@ -56,8 +56,16 @@ export function NetworkPicker({ devMode = false, initial, initialChoice, confirm
     return devMode && initial?.kind === "custom" ? "custom" : "testnet";
   });
   const isCustomInitial = devMode && initial?.kind === "custom" && !isDevnetSetting(initial);
-  const [relayText, setRelayText] = useState(isCustomInitial ? hostPort(initial.relay) : `127.0.0.1:${DEFAULT_DEVNET_RELAY_PORT}`);
-  const [indexerText, setIndexerText] = useState(isCustomInitial && initial.indexer ? hostPort(initial.indexer) : "");
+  const savedNode = isCustomInitial ? hostPort(initial.relay) : null;
+  const [relayText, setRelayText] = useState(savedNode ?? `127.0.0.1:${DEFAULT_DEVNET_RELAY_PORT}`);
+  const [savedIndexer, setSavedIndexer] = useState(isCustomInitial && initial.indexer ? hostPort(initial.indexer) : "");
+  const [override, setOverride] = useState<{ node: string; value: string } | null>(null);
+  // Keep an explicit blank for the saved node, even after visiting a different preset.
+  const indexerText = relayText === savedNode ? savedIndexer : override?.node === relayText ? override.value : "";
+  function setIndexerText(value: string) {
+    if (relayText === savedNode) setSavedIndexer(value);
+    else setOverride({ node: relayText, value });
+  }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [seen, setSeen] = useState<{ picked: PickedNetwork; look: NodeLook } | null>(null);
@@ -92,7 +100,6 @@ export function NetworkPicker({ devMode = false, initial, initialChoice, confirm
   function choose(id: string) {
     if (id !== "testnet" && id !== "devnet" && id !== "custom") return;
     if (!choices.some(option => option.id === id && option.available)) return;
-    if (id === "custom" && choice !== "custom") setIndexerText("");
     setChoice(id); setSeen(null); setUnread(null); setError("");
   }
   async function confirm() {

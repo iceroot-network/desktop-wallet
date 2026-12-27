@@ -58,6 +58,49 @@ test("a custom node is read before it is confirmed: name, chain id, height, fina
   expect(onConfirm.mock.calls[0]?.[1]).toMatchObject({ config: { chainId: 27668 } });
 });
 
+test.each(["menu", "settings", "different node", "clear", "edit"] as const)(
+  "a saved indexer stays with its custom node when using %s", async action => {
+    const { post, calls } = replay();
+    const initial = { kind: "custom", relay: "https://one.invalid:9443/api", indexer: "https://history.invalid:9445/api" };
+    const onConfirm = vi.fn();
+    render(<NetworkPicker devMode initial={initial} initialChoice={action === "menu" ? "custom" : "testnet"}
+      confirmLabel="Use" onConfirm={onConfirm} post={post} />);
+    const select = (name: RegExp) => fireEvent.click(screen.getByRole("radio", { name }));
+    if (action !== "menu") select(/^Custom/);
+    const node = () => field(/^Node address/);
+    const history = () => field(/^Indexer address/);
+    const change = (input: HTMLInputElement, value: string) => fireEvent.change(input, { target: { value } });
+    expect(history().value).toBe("https://history.invalid:9445");
+
+    if (action === "different node") {
+      change(node(), "https://two.invalid:9443");
+      expect(history().value).toBe("");
+    }
+    if (action === "edit" || action === "clear") {
+      const value = action === "edit" ? "https://edited.invalid:9555" : "";
+      change(history(), value);
+      select(/^Testnet/);
+      select(/^Custom/);
+      expect(history().value).toBe(value);
+      change(node(), "https://two.invalid:9443");
+      expect(history().value).toBe("");
+      change(node(), "https://one.invalid:9443");
+      expect(history().value).toBe(value);
+    }
+    expect(calls).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
+    await screen.findByRole("status", { name: "The node" });
+    const expected = action === "different node" ? "https://two.invalid:9444/api"
+      : action === "clear" ? "https://one.invalid:9444/api"
+      : action === "edit" ? "https://edited.invalid:9555/api" : initial.indexer;
+    expect(calls.find(call => call.route === "/indexer/status")?.base).toBe(expected);
+    fireEvent.click(screen.getByRole("button", { name: /Use/ }));
+    await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+    const explicit = action !== "different node" && action !== "clear";
+    expect(onConfirm.mock.calls[0][0].indexer).toBe(explicit ? expected : undefined);
+  },
+);
+
 test("the indexer defaults to the node's next port", async () => {
   const { post, calls } = replay();
   render(<NetworkPicker devMode initialChoice="custom" confirmLabel="Use" onConfirm={vi.fn()} post={post} />);
