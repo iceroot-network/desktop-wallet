@@ -2142,6 +2142,58 @@ test("removing one profile preserves a pending send at an address shared with an
   expect(unresolvedSend(address, warningChain)).toBe("pending");
 });
 
+test.each(["success", "cleanup", "cleanup on startup", "restore", "restore on startup", "rollback", "partial", "partial cleanup"] as const)(
+  "device preferences follow a confirmed reset (%s)", async mode => {
+    const cleanupPending = mode.includes("cleanup");
+    const restore = mode.startsWith("restore");
+    const committed = !restore && mode !== "rollback";
+    const partial = mode.startsWith("partial");
+    const startup = mode.endsWith("on startup");
+    const settings = Object.values(DEVICE_SETTINGS);
+    for (const key of settings) localStorage.setItem(key, "1");
+    localStorage.setItem(DEVICE_SETTINGS.lockOnSleep, "0");
+    localStorage.setItem(LOCK_KEY, "session");
+    localStorage.setItem("fixture-only", "keep");
+    const original = settings.map(key => localStorage.getItem(key));
+    const removeItem = Storage.prototype.removeItem;
+    let busy = partial;
+    const remove = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (this: Storage, key: string) {
+      if (busy && key === DEVICE_SETTINGS.lockOnSleep) throw new Error("Unavailable");
+      removeItem.call(this, key);
+    });
+    try {
+      mocks.open.mockReturnValue(new Promise(() => {}));
+      const issue = cleanupPending ? "ResetCleanupPending" : restore ? "ResetRestorePending" : mode === "rollback" ? "ResetFailed" : null;
+      const error = issue ? toPqError({ code: issue }) : null;
+      if (error && startup) testVault.mocks.loadIndex.mockRejectedValue(error);
+      else if (error) testVault.mocks.resetAll.mockRejectedValueOnce(error);
+      render(<App />);
+      if (!startup) {
+        await unlockFromChooser("Test profile");
+        await screen.findByRole("button", { name: "Settings" });
+        (await clearAllDataStep())();
+      }
+      if (error) await screen.findByText(error.message);
+      else await screen.findByRole("heading", { name: "Welcome to IceRoot" });
+      expect(system.configure.mock.calls.at(-1)?.[0]).toBe(committed);
+      if (partial) {
+        expect(localStorage.getItem(DEVICE_SETTINGS.lockOnSleep)).toBe("0");
+        const message = "Wallet data was cleared, but some device settings could not be reset. Please try again.";
+        expect(screen.getByText(message, { exact: false }).getAttribute("role")).toBe("alert");
+        busy = false;
+        remove.mockClear();
+        fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+        expect(screen.queryByText(message, { exact: false })).toBeNull();
+        expect(remove.mock.calls).toEqual([[DEVICE_SETTINGS.lockOnSleep]]);
+        if (error) expect(screen.getByText(error.message)).toBeTruthy();
+      }
+      expect(testVault.mocks.resetAll).toHaveBeenCalledTimes(startup ? 0 : 1);
+      expect(settings.map(key => localStorage.getItem(key))).toEqual(committed ? settings.map(() => null) : original);
+      expect(localStorage.getItem("fixture-only")).toBe("keep");
+    } finally { remove.mockRestore(); localStorage.clear(); }
+  },
+);
+
 test("clearing all data requires the profile password and resets all vaults via profile_reset_all", async () => {
   const [address] = recordedAddresses();
   holdUnresolved(address, "pending", warningChain);

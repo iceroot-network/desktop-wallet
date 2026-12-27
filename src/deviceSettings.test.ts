@@ -51,6 +51,26 @@ test("clearing removes each listed key, one at a time, and never the whole stora
   expect(window.localStorage.getItem("another.key")).toBe("kept");
 });
 
+test("a confirmed reset masks refused preferences and retries only the ones still awaiting removal", () => {
+  writeSetting("devMode", "1");
+  writeSetting("lockMinutes", "session");
+  const removeItem = Storage.prototype.removeItem;
+  const blocked = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (this: Storage, key: string) {
+    if (key === DEVICE_SETTINGS.devMode || key === DEVICE_SETTINGS.lockMinutes) throw new Error("Unavailable");
+    removeItem.call(this, key);
+  });
+  expect(clearDeviceSettings("reset").sort()).toEqual(["devMode", "lockMinutes"]);
+  expect(readSetting("devMode")).toBeNull();
+  expect(readSetting("lockMinutes")).toBeNull();
+  writeSetting("lockMinutes", "15");
+  blocked.mockRestore();
+  const retry = vi.spyOn(Storage.prototype, "removeItem");
+  expect(clearDeviceSettings("retry")).toEqual([]);
+  expect(retry.mock.calls).toEqual([[DEVICE_SETTINGS.devMode]]);
+  expect(readSetting("lockMinutes")).toBe("15");
+  expect(window.localStorage.getItem(DEVICE_SETTINGS.devMode)).toBeNull();
+});
+
 test("a preference whose removal throws is returned, and every other one is still removed", () => {
   for (const setting of SETTINGS) writeSetting(setting, "stored");
   const removeItem = Storage.prototype.removeItem;

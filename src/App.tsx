@@ -225,6 +225,7 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
+  const [settingsPending, setSettingsPending] = useState(false);
   const [orphanCount, setOrphanCount] = useState(0);
   const [showOrphans, setShowOrphans] = useState(false);
   const [persisting, setPersisting] = useState(false);
@@ -349,8 +350,10 @@ export default function App() {
   }, []);
   useEffect(() => {
     loadProfileIndex().then(saved => { loadSucceeded.current = true; setProfileIndex(saved); }).catch(error => {
-      if (resetNeedsRecovery(error)) setResetError(error.message);
-      else setStorageError(`Could not load local wallet data: ${String(error)}`);
+      if (resetNeedsRecovery(error)) {
+        if (error.code === "ResetCleanupPending") clearSettings("reset");
+        setResetError(error.message);
+      } else setStorageError(`Could not load local wallet data: ${String(error)}`);
       setLoadFailed(true);
     }).finally(() => setReady(true));
   }, []);
@@ -732,8 +735,9 @@ export default function App() {
     setCalendar(mode);
     if (!writeCalendarMode(mode)) setToast("Calendar changed for this session only: this device could not save it");
   }
-  function clearSettings(): string[] {
-    const kept = clearDeviceSettings();
+  function clearSettings(mode: "settings" | "reset" | "retry" = "settings"): string[] {
+    const kept = clearDeviceSettings(mode);
+    if (mode !== "settings" || !kept.length) setSettingsPending(kept.length > 0);
     setNavHint(null);
     setSidebarLabels(readPreference("sidebarLabels"));
     setDevMode(readPreference("devMode"));
@@ -832,18 +836,22 @@ export default function App() {
       await flushPendingSaves();
       lockAll();
       let empty: ProfileIndex;
+      let cleared = false;
       try {
         empty = await resetAllProfiles({ profileId: activeProfile.id, password: change.password, confirmReset: true });
         // Only a full reset clears every pending send. Profiles can share a sending address.
         forgetUnresolved();
+        cleared = true;
       } catch (error) {
         if (!resetNeedsRecovery(error)) throw error;
+        cleared = error.code === "ResetCleanupPending";
         // The native session is locked. Never offer Start over or reuse a stale chooser.
         empty = emptyProfileIndex;
         loadSucceeded.current = false;
         setResetError(error.message);
         setLoadFailed(true);
       }
+      if (cleared) clearSettings("reset");
       lastPersistedProfile.current = null;
       latestUnlocked.current = null;
       sessionEpoch.current += 1;
@@ -1117,9 +1125,14 @@ export default function App() {
     setToast("Profile upgraded");
   }
 
+  const settingsWarning = settingsPending && <p className="onboarding-error" role="alert">
+    Wallet data was cleared, but some device settings could not be reset. Please try again.{" "}
+    <button type="button" className="text-link" onClick={() => clearSettings("retry")}>Retry</button>
+  </p>;
   if (resetError) return <div className="load-failure" data-theme={profileIndex.theme}><Brand />
     <div className="load-failure-card">
       <p role="alert">{resetError}</p>
+      {settingsWarning}
       <button className="button button-primary" onClick={() => window.location.reload()}>Try again</button>
     </div>
   </div>;
@@ -1171,6 +1184,7 @@ export default function App() {
       key={promptEpoch}
       theme={profileIndex.theme}
       profiles={profileIndex.profiles}
+      banner={settingsWarning}
       error={storageError}
       setupNotice={setupNotice ? { text: setupNotice, dismiss: () => setSetupNotice("") } : undefined}
       onSelect={handleSelectProfile}

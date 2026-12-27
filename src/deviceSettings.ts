@@ -19,25 +19,35 @@ export const DEVICE_SETTINGS = {
 
 export type DeviceSetting = keyof typeof DEVICE_SETTINGS;
 
-/** The stored text of `setting`, or null when none is stored. Throws when storage cannot be read. */
+// A committed reset must not restore a refused preference in this session.
+const pendingReset = new Set<DeviceSetting>();
+
+/** The stored text, or null for a missing preference or one awaiting removal after a reset. */
 export function readSetting(setting: DeviceSetting): string | null {
+  if (pendingReset.has(setting)) return null;
   return window.localStorage.getItem(DEVICE_SETTINGS[setting]);
 }
 
 /** Stores `value` for `setting`. Throws when this device does not store it. */
 export function writeSetting(setting: DeviceSetting, value: string): void {
   window.localStorage.setItem(DEVICE_SETTINGS[setting], value);
+  pendingReset.delete(setting);
 }
 
 /**
  * Removes every device preference, one key at a time, and returns the ones this device did not
  * remove. Never clears the whole storage, which in the browser preview holds the profiles.
  */
-export function clearDeviceSettings(): DeviceSetting[] {
-  // The object's own keys are exactly DeviceSetting: it is a literal kept as it is (`as const`).
-  const settings = Object.keys(DEVICE_SETTINGS) as DeviceSetting[];
+export function clearDeviceSettings(mode: "settings" | "reset" | "retry" = "settings"): DeviceSetting[] {
+  const settings = mode === "retry" ? [...pendingReset] : Object.keys(DEVICE_SETTINGS) as DeviceSetting[];
   return settings.filter(setting => {
-    try { window.localStorage.removeItem(DEVICE_SETTINGS[setting]); return false; }
-    catch { return true; }
+    try {
+      window.localStorage.removeItem(DEVICE_SETTINGS[setting]);
+      pendingReset.delete(setting);
+      return false;
+    } catch {
+      if (mode === "reset") pendingReset.add(setting);
+      return true;
+    }
   });
 }
