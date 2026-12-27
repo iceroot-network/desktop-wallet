@@ -50,6 +50,8 @@ export type AssetRelease = {
   readonly nameRegisterSurcharge: bigint | null;
   /** The same for claiming a name. */
   readonly nameClaimSurcharge: bigint | null;
+  /** The fee component for declaring the validator's reward share. */
+  readonly shareDeclareSurcharge?: bigint | null;
   /** The slots of one round (the active validators), or null when the network states none: a time lock opens only after the end of the current round. */
   readonly roundSlots: number | null;
 };
@@ -82,6 +84,7 @@ export async function readRelease(reader: HeartwoodReader): Promise<AssetRelease
     minLockBlocks: minLock === null ? null : Number(minLock),
     burnMinimum: optionalUnits(milestone['burn.minimumAmount']),
     nameRegisterSurcharge: surcharge('nameRegister'), nameClaimSurcharge: surcharge('nameClaim'),
+    shareDeclareSurcharge: surcharge('shareDeclare'),
     roundSlots: typeof milestone['activeValidators'] === 'number' && Number.isSafeInteger(milestone['activeValidators']) && milestone['activeValidators'] >= 1 ? milestone['activeValidators'] : null,
   };
 }

@@ -31,8 +31,8 @@ const ROOT_BALANCE = 5_000_000_000_000_000_000n;
 type Fake = { reader: Record<string, unknown>; peers: { wallet: Record<string, unknown>; open: boolean }[] };
 
 /** The operations of the page of a request: the basic ones of the test screen, and the reads and the wallet of an account. */
-function account(details: Record<string, unknown>, fake: Partial<Fake> = {}) {
-  const base = testOperationScreen(details);
+function account(details: Record<string, unknown>, fake: Partial<Fake> = {}, chain: "devnet" | "testnet" = "devnet") {
+  const base = testOperationScreen(details, chain);
   const reader = { account: async () => ({ balance: ROOT_BALANCE }), assetBalances: async () => [GOLD], ...fake.reader };
   const wallet = { id: "w1", name: "Devnet wallet", kind: "phrase", address: FUNDED_ADDRESS, createdAt: "" };
   const operations = {
@@ -1732,6 +1732,49 @@ test.each([
   fireEvent.click(screen.getByRole("button", { name: "Edit members" }));
   expect(await screen.findByLabelText("Member Spare")).toBeTruthy();
 });
+
+test.each(["standard", "testnet", "changed", "fractional", "zero", "missing", "malformed", "unavailable", "too high"])(
+  "the declaration surcharge is part of the reviewed network fee (%s)", async mode => {
+    const ticker = mode === "testnet" ? "tROOT" : "ROOT";
+    const fee = mode === "too high" ? "20000000000000000000" : "25100000000000000000";
+    let reads = 0;
+    const post = vi.fn(async (_base: unknown, route: string) => {
+      if (route !== "/network/configuration") throw new Error("Unexpected read");
+      const fresh = reads++ > 0;
+      if (mode === "unavailable" && fresh) throw new Error("offline");
+      const bytes = mode === "malformed" ? -3 : mode === "changed" && fresh ? 640_000
+        : mode === "zero" ? 0 : mode === "fractional" ? 1 : 800_000;
+      return { epoch_unix: 1_767_225_600, milestone: mode === "missing" ? {} : {
+        "dynamicFees.minFee": "31250000000000", "dynamicFees.addonBytes": { shareDeclare: bytes },
+      } };
+    });
+    const reader = { networkName: mode === "testnet" ? "testnet" : "devnet", target: { relay: "relay" }, post, account: async () => ({ balance: 50n * 10n ** 18n }) };
+    const operation = { shareBasisPoints: 2550, intervalDays: 7, payout: FUNDED_ADDRESS };
+    const { props, command } = account({ kind: "share-declare", operation, fee, feeFloor: fee }, { reader },
+      mode === "testnet" ? "testnet" : "devnet");
+    render(<ShareDeclareFlow {...props} />);
+    const unknown = "The declaration surcharge could not be verified. Check the total fee before signing.";
+    const amount = mode === "fractional" ? "0.00003125" : "25";
+    await act(async () => fireEvent.change(screen.getByLabelText("Share for voters (percent)"), { target: { value: "25.5" } }));
+    const absent = mode === "missing" || mode === "malformed";
+    if (mode === "zero") expect(screen.queryByText(/surcharge/)).toBeNull();
+    else expect(await screen.findByText(absent ? unknown : `The network fee includes a declaration surcharge of ${amount} ${ticker}.`)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+    await screen.findByRole("button", { name: "Sign and send" });
+    const review = within(screen.getByLabelText("What you sign"));
+    const label = "Declaration surcharge included in the fee";
+    if (absent || mode === "too high" || mode === "unavailable") {
+      expect(review.getByText(unknown)).toBeTruthy();
+      expect(review.queryByText(label)).toBeNull();
+    } else if (mode === "zero") expect(review.queryByText(/surcharge/i)).toBeNull();
+    else expect(review.getByText(label).nextElementSibling?.textContent).toBe(`${mode === "changed" ? "20" : amount} ${ticker}`);
+    const total = `${mode === "too high" ? "20" : "25.1"} ${ticker}`;
+    expect(review.getByText("Fee").nextElementSibling?.textContent).toBe(total);
+    expect(review.getByText("Total leaving the account").nextElementSibling?.textContent).toBe(total);
+    expect(command.mock.calls.filter(([name]) => name === "id_draft_share_declare")).toHaveLength(1);
+    expect(command.mock.calls.map(([name]) => name)).not.toContain("id_draft_sign");
+  },
+);
 
 test("a validator key change and the reward share are desktop pages with their own refusals", async () => {
   const { props, command } = account({ kind: "share-declare", operation: { shareBasisPoints: 2550, intervalDays: 7, payout: FUNDED_ADDRESS } });

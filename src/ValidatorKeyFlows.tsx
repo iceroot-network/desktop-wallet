@@ -5,6 +5,9 @@
 import { useEffect, useState } from "react";
 import { shareDeclareRequest, validatorUpdateRequest, type ValidatorSlot } from "./assetOps";
 import { useKeyChoice } from "./keyChoice";
+import { readRelease } from "./chainReads";
+import { exactAmount } from "./shared/wallet-ops/pqOperations";
+import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { Confirm, Field, Memo, Note, RequestFlow, useRelease, type DataProps } from "./requestKit";
 import { estimatedActivationMs, payoutVoteSentence, readPayoutVote, shareDeclareMeaning, type PayoutVote } from "./shareDeclareText";
 
@@ -44,13 +47,16 @@ export function ValidatorUpdateFlow(props: DataProps) {
   </RequestFlow>;
 }
 
+const UNVERIFIED_SURCHARGE = "The declaration surcharge could not be verified. Check the total fee before signing.";
+
 export function ShareDeclareFlow(props: DataProps) {
   const self = props.operations.wallet();
   const [share, setShare] = useState("");
   const [days, setDays] = useState(7);
   const [payout, setPayout] = useState(self.address);
   const [memo, setMemo] = useState("");
-  const { release } = useRelease(props.operations);
+  const { release, error } = useRelease(props.operations);
+  const surcharge = error ? null : release?.shareDeclareSurcharge ?? null;
   // Whether the account typed under "Paid from address" currently votes for this validator: a non-blocking warning, read for the address typed.
   const typed = payout.trim();
   const payoutValid = typed !== "" && props.operations.addressCheck(typed) === null;
@@ -71,21 +77,33 @@ export function ShareDeclareFlow(props: DataProps) {
       // The review reads the vote again, so the sentence on it is as fresh as the review itself; until that read has answered, it says it could not be checked.
       let reviewVote: PayoutVote = payout.trim() === self.address ? "no-vote" : "unchecked";
       const estimate = estimatedActivationMs(Date.now(), days, release?.epochUnix ?? null);
+      let reviewSurcharge: bigint | null = null;
       // The review says when the terms take effect and that the voters' payments are the validator's own to send.
       return { ...request,
         precheck: async (reader, address) => {
           await request.precheck?.(reader, address);
           reviewVote = await readPayoutVote(reader, address, payout.trim());
+          // The draft supplies the full fee. Never add the separately displayed component to it.
+          reviewSurcharge = await readRelease(reader).then(data => data.shareDeclareSurcharge ?? null, () => null);
         },
         check: (preview, extras) => {
           const review = request.check(preview, extras);
           const warning = payoutVoteSentence(reviewVote);
-          return { ...review, rows: review.rows.map(row => row.label === "What it means" ? { ...row, value: shareDeclareMeaning(days, estimate) }
-            : row.label === "Paid from" && warning ? { ...row, note: warning } : row) };
+          const amount = reviewSurcharge !== null && reviewSurcharge <= BigInt(preview.fee) ? reviewSurcharge : null;
+          const rows = review.rows.map(row => row.label === "What it means"
+            ? { ...row, value: shareDeclareMeaning(days, estimate), note: amount === null ? UNVERIFIED_SURCHARGE : row.note }
+            : row.label === "Paid from" && warning ? { ...row, note: warning } : row);
+          if (amount !== null && amount > 0n) rows.push({
+            label: "Declaration surcharge included in the fee",
+            value: `${exactAmount(amount, 18)} ${nativeTicker(preview)}`,
+          });
+          return { ...review, rows };
         } };
     }}>
     <Note>A validator may pay a share of what it earns to the accounts that vote for it. Choose the share, how often it is paid and the address it is paid from.</Note>
     <Note>Declaring only records the terms. They take effect at an interval start at least 24 hours after the transaction is in a block, and you must send the voters' payments yourself, from the address you choose, which must hold the funds.</Note>
+    {(release || error) && surcharge !== 0n && <Note>{surcharge === null ? UNVERIFIED_SURCHARGE
+      : `The network fee includes a declaration surcharge of ${exactAmount(surcharge, 18)} ${props.operations.ticker}.`}</Note>}
     <Field label="Share for voters (percent)" value={share} onChange={setShare} maxLength={6} inputMode="decimal" placeholder="0" />
     <label className="field"><span>Paid every</span>
       <select value={days} onChange={event => setDays(Number(event.target.value))}>
