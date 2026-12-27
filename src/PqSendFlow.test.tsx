@@ -516,6 +516,24 @@ test("a computed amount belongs to its sender and a manual amount cancels Max", 
   expect(props.operations.balance).toHaveBeenCalledTimes(3);
 });
 
+test.each([["My wallet", SECOND_WALLET], ["Tracked wallet", WATCH]] as const)(
+  "wallet identity takes priority over an exact contact alias (%s)", (label, wallet) => {
+    const alias = { ...CONTACT, address: wallet.address };
+    const props = { ...sendProps(), wallets: [WALLET, wallet], contacts: [alias], privateMode: false };
+    const view = render(<PqSendFlow {...props} />);
+    fill(wallet.address, "1");
+    const hint = () => document.querySelector(".send-contact");
+    expect(hint()?.textContent).toContain(label + " " + wallet.name);
+    expect(hint()?.textContent).not.toContain(alias.name);
+    expect(screen.getByLabelText<HTMLInputElement>("Recipient address").value).toBe(wallet.address);
+    view.rerender(<PqSendFlow {...props} privateMode />);
+    expect(hint()).toBeNull();
+    view.rerender(<PqSendFlow {...props} wallets={[...props.wallets, { ...wallet, id: "extra", name: "Spare" }]} />);
+    expect(hint()).toBeNull();
+    expect(named("id_draft_transfer")).toHaveLength(0);
+  },
+);
+
 test("Send identifies a single saved contact only for an exact address when balances are visible", () => {
   const contact = { id: "a", name: "Ari", address: FIRST, note: "" };
   const props = { profileId: "profile", selected: WALLET, contacts: [contact], privateMode: false, net, setting: SETTING, onChanged, onExit() {} };

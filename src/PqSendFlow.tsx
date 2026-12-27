@@ -73,7 +73,9 @@ function RecipientField({ row, number, groups, privateMode, recipients, open, to
   const pickerLabel = "Choose from contacts and wallets" + (number ? ` for recipient ${number}` : "");
   const matches = privateMode || open || !row.recipient || problem ? [] :
     groups.flatMap(group => group.items.filter(item => item.address === row.recipient));
-  const match = matches.length === 1 ? matches[0] : null;
+  // A saved alias does not change which wallet owns or tracks the address.
+  const wallets = matches.filter(item => "kind" in item);
+  const match = wallets.length === 1 ? wallets[0] : matches.length === 1 ? matches[0] : null;
   const field = useRef<HTMLInputElement>(null);
 
   return <div className="field" onKeyDown={event => {
