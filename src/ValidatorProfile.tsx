@@ -3,7 +3,7 @@ import { ArrowRight, BookOpen, ExternalLink, Server } from "lucide-react";
 import { openPublicPage } from "./openPage";
 import { PUBLIC_PAGES } from "./publicPages";
 import { ownValidator } from "./validator";
-import { DirectoryError } from "./validatorUi";
+import { DirectoryError, InactivityNotice } from "./validatorUi";
 import { STATUS_WORDS, formatAmount, safeText } from "./walletData";
 import { WalletSelect, type WalletPageProps } from "./WalletPages";
 import { ValidatorActions, type ValidatorActionsProps } from "./ValidatorActions";
@@ -85,7 +85,10 @@ export function ValidatorProfile(props: ValidatorProfileProps) {
     <div className="panel-head"><h2><Server aria-hidden="true" size={18} />This wallet's validator</h2>
       {selected && view && !data.directoryUnavailable && view.info.validatorName === undefined && <span className="validator-unregistered">Not registered</span>}
       <WalletSelect {...props} data={data} /></div>
-    <div className="panel-body">{body}</div>
+    <div className="panel-body">
+      {body}
+      {own?.status === "resigned-temporary" && own.inactivity && !data.directoryUnavailable && <InactivityNotice details={own.inactivity} />}
+    </div>
   </section>}
   {actions && selected && (view || !data) && <ValidatorActions key={selected.id} {...actions} walletName={selected.name} address={selected.address}
     status={own?.status} connectionPending={!data} directoryUnavailable={!data || data.directoryUnavailable} takenNames={new Set(data?.validators.map(validator => validator.name))}

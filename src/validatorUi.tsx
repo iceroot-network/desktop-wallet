@@ -2,12 +2,24 @@
 // through one queue (validatorReads.ts), so a section that is not open reads nothing.
 
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import type { Network } from "./chainTypes";
+import type { Network, ValidatorInactivity } from "./chainTypes";
 import { formatCalendarTime, type CalendarMode } from "./calendar";
 import { errorText } from "./network";
 import { blocksBehind } from "./validatorFigures";
 import { isBusy, isNotFound, type ReadQueue, type Stamp } from "./validatorReads";
 import { formatAmount } from "./walletData";
+
+/** Describe automatic resignations without assuming a validator is forging or eligible to revoke. */
+export function InactivityNotice({ details }: { details: ValidatorInactivity }) {
+  return <div className="flow-note validator-banner" role="note">
+    <p>The network temporarily resigned this validator for inactivity.</p>
+    <dl className="flow-facts">
+      <div><dt>Last inactive round</dt><dd>{details.lastRound}</dd></div>
+      {details.earliestRevoke !== null && <div><dt>Earliest block to revoke</dt><dd>{details.earliestRevoke}</dd></div>}
+    </dl>
+    <p>Revocation still depends on the network’s other checks.</p>
+  </div>;
+}
 
 /** Reuse the wallet refresh so a retry checks the network identity and the accounts as well. */
 export function DirectoryError({ retry }: { retry?: () => Promise<void> }) {

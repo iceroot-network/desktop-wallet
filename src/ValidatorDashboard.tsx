@@ -8,7 +8,7 @@ import { RewardsSection } from "./ValidatorRewards";
 import { ppmText, reliabilityReasonText, seatText } from "./validatorFigures";
 import { validatorReads, type SeatState, type ValidatorReads, type ValidatorRecord } from "./validatorReads";
 import { ProductionSection, RoundsSection, SharingSection, VotersSection } from "./ValidatorSections";
-import { DirectoryError, HIDDEN, ReadAt, ReadStatus, money, useQueueBusy, useRead, type ReadState } from "./validatorUi";
+import { DirectoryError, HIDDEN, InactivityNotice, ReadAt, ReadStatus, money, useQueueBusy, useRead, type ReadState } from "./validatorUi";
 import { STATUS_WORDS, safeText } from "./walletData";
 import { WalletSelect, type WalletPageProps } from "./WalletPages";
 import "./validator-dashboard.css";
@@ -87,7 +87,8 @@ function Body(props: WalletPageProps & { address: string; reads: ValidatorReads;
       <button key={item.id} type="button" aria-pressed={section === item.id} className={section === item.id ? "active" : ""} onClick={() => setSection(item.id)}>{item.label}</button>)}</nav>
     <div className="validator-body">
       <ReadStatus state={record.state} retry={record.retry} reading="Reading the validator…" busyNow={busy} />
-      {note && <p className="flow-note validator-banner" role="note">{note}</p>}
+      {data?.inactivity ? <InactivityNotice details={data.inactivity} />
+        : note && <p className="flow-note validator-banner" role="note">{note}</p>}
       {data && section === "overview" && <>
         <Overview net={net} record={data} seat={seat.state} refreshing={record.refreshing || seat.refreshing} privacy={privacy} calendar={props.calendar} appHeight={height} rate={rate} />
         {seat.state.status === "error" && <ReadStatus state={seat.state} retry={seat.retry} reading="" />}

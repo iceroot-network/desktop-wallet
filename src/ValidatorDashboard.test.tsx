@@ -220,6 +220,31 @@ test("no wallet, and a network that is no node's, are told", () => {
   expect(screen.getByText("Connect to the confirmed network to read this validator.")).toBeTruthy();
 });
 
+test.each(["automatic", "missing height", "earlier height", "bad round", "before registration", "absent", "other reason", "active"] as const)(
+  "the dashboard explains only verified network inactivity (%s)", async mode => {
+    const record = clone(recorded.resigned.record) as Json;
+    record["block_identifier"] = { index: 12020, hash: "b".repeat(64) };
+    const validator = record["validator"] as Json;
+    validator["address"] = data.wallets[0]!.info.address;
+    validator["registration_height"] = 400;
+    if (mode === "active") validator["status"] = "active";
+    validator["resignation"] = mode === "absent" ? undefined : {
+      reason: mode === "other reason" ? "other" : "inactivity",
+      height: mode === "before registration" ? 399 : 12000,
+      last_inactive_round: mode === "bad round" ? -5 : 1100,
+      earliest_revoke_height: mode === "missing height" ? null : mode === "earlier height" ? 12000 : 12992,
+    };
+    show(reads({ record: async () => readValidatorRecord(record), seat: async () => readSeat(recorded.seated.seat) }));
+    await screen.findByRole("heading", { name: "Overview" });
+    const explained = mode === "automatic" || mode === "missing height" || mode === "earlier height";
+    expect(!!screen.queryByText("The network temporarily resigned this validator for inactivity.")).toBe(explained);
+    expect(!!screen.queryByText("Revocation still depends on the network’s other checks.")).toBe(explained);
+    expect(facts()["Last inactive round"]).toBe(explained ? "1100" : undefined);
+    expect(facts()["Earliest block to revoke"]).toBe(mode === "automatic" ? "12992" : undefined);
+    if (explained) expect(screen.getByRole("note").textContent).not.toContain("keeps forging");
+  },
+);
+
 test("a resigned validator keeps the page with a banner that a seat is kept until it is replaced", async () => {
   const resigned = clone(recorded.resigned.record) as Json;
   ((resigned["validator"] as Json)["address"]) = data.wallets[0]!.info.address;

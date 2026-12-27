@@ -9,7 +9,8 @@
 
 import { readUnits } from "./amount";
 import { ask } from "./chainReads";
-import { accountAllowsVoting, accountVote } from "./heartwood";
+import type { ValidatorInactivity } from "./chainTypes";
+import { accountAllowsVoting, accountVote, readInactivity } from "./heartwood";
 import { ChainError } from "./shared/wallet-ops/heartwood";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 
@@ -110,6 +111,7 @@ export type ValidatorRecord = {
   readonly name: string;
   readonly address: string;
   readonly status: ValidatorState;
+  readonly inactivity?: ValidatorInactivity;
   readonly registrationHeight: number;
   readonly ranking: Ranking | null;
   readonly softwareVersion: string | null;
@@ -133,6 +135,7 @@ export function readValidatorRecord(answer: Json): ValidatorRecord {
     name: text(item["name"], "name"), address: address(item["address"], "address"),
     status: status === "active" ? "active" : status === "resigned_temporary" ? "resigned-temporary" : "resigned-permanent",
     registrationHeight: count(item["registration_height"], "registration_height"), ranking,
+    inactivity: readInactivity(item, answer["block_identifier"]),
     softwareVersion: attestation === null ? null : typeof attestation[BUILD_STAMP] === "string" && attestation[BUILD_STAMP] !== "" ? attestation[BUILD_STAMP] : typeof attestation["software_version"] === "string" ? attestation["software_version"] : null,
     stamp: stampOf(answer),
   };

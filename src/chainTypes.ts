@@ -136,6 +136,9 @@ export interface TxRecord {
 /** A validator's standing. */
 export type ValidatorStatus = "active" | "standby" | "resigned-temporary" | "resigned-permanent";
 
+/** Details supplied only for a temporary resignation imposed by the network. */
+export type ValidatorInactivity = { readonly lastRound: number; readonly earliestRevoke: number | null };
+
 /** A registered validator. */
 export interface ValidatorInfo {
   readonly name: string;
@@ -144,6 +147,7 @@ export interface ValidatorInfo {
   /** Rank by vote weight (1 is first), when ranked. */
   readonly rank?: number;
   readonly status: ValidatorStatus;
+  readonly inactivity?: ValidatorInactivity;
   /** Total vote weight in base units. */
   readonly voteWeight: BaseUnits;
   /** Vote weight as a share of the supply, in basis points. */

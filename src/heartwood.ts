@@ -17,6 +17,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { MAX_UNITS, readUnits } from "./amount";
 import { ChainError as SharedChainError, decodeNodeAnswer, postRead, transactionFinality } from "./shared/wallet-ops/heartwood";
+import type { ValidatorInactivity } from "./chainTypes";
 import type { NodeBase } from "./networks";
 import { readPayoutSources, type PayoutSource } from "./blockPayout";
 
@@ -341,11 +342,27 @@ export type BlockSummary = {
 };
 export type BlockPage = { readonly blocks: readonly BlockSummary[]; readonly total: number; readonly nextOffset: number | null };
 
+/** Only the relay's explicit inactivity record explains a temporary resignation. */
+export function readInactivity(item: Json, block: unknown): ValidatorInactivity | undefined {
+  if (item["status"] !== "resigned_temporary" || !isRecord(block)) return;
+  const details = item["resignation"];
+  if (!isRecord(details) || details["reason"] !== "inactivity") return;
+  const valid = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  const registered = item["registration_height"];
+  const height = details["height"];
+  const at = block["index"];
+  const round = details["last_inactive_round"];
+  const earliest = details["earliest_revoke_height"];
+  if (!valid(registered) || !valid(height) || !valid(at) || !valid(round) || height < registered || height > at) return;
+  return { lastRound: round, earliestRevoke: valid(earliest) && earliest > height ? earliest : null };
+}
+
 /** A validator of the directory. */
 export type ValidatorEntry = {
   readonly name: string;
   readonly address: string;
   readonly status: "active" | "resigned_temporary" | "resigned_permanent";
+  readonly inactivity?: ValidatorInactivity;
   readonly registrationHeight: number;
   readonly rank: number | null;
   readonly voteWeight: bigint;
@@ -580,6 +597,7 @@ export class HeartwoodReader {
       return {
         name: text(found["name"], "name"), address: text(found["address"], "address"), status,
         registrationHeight: count(found["registration_height"], "registration_height"),
+        inactivity: readInactivity(found, answer["block_identifier"]),
         rank: typeof ranking["rank"] === "number" ? count(ranking["rank"], "ranking.rank") : null,
         voteWeight: units(ranking["vote_weight"] ?? "0", "ranking.vote_weight"),
         voters: typeof ranking["voters"] === "number" ? count(ranking["voters"], "ranking.voters") : 0,
