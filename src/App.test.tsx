@@ -1372,6 +1372,57 @@ async function idleWithOpenKey(strict = false) {
   window.dispatchEvent(new Event("pointerdown"));
 }
 
+test.each(["creation", "upgrade", "short", "active", "cancel", "pagehide"] as const)(
+  "interrupted profile setup explains only an idle closure (%s)", async mode => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const minutes = mode === "short" ? 1 : 5;
+    localStorage.setItem(LOCK_KEY, String(minutes));
+    try {
+      const [address] = recordedAddresses();
+      testVault.seed({ theme: "dark", userProfiles: [], legacyProfiles: mode === "upgrade" ? [{
+        id: "sample", name: "Example", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false,
+        selectedWalletId: "w", wallets: [{ id: "w", name: "Watch", kind: "watch", address, createdAt: "2026-01-01" }], contacts: [],
+      }] : [] });
+      render(<App />);
+      if (mode === "upgrade") {
+        fireEvent.click((await screen.findByText("Example")).closest("button")!);
+        await screen.findByRole("heading", { name: "Upgrade Example" });
+      } else {
+        fireEvent.click(await screen.findByRole("button", { name: /Create profile/ }));
+        fireEvent.change(await screen.findByLabelText(/^Profile name/), { target: { value: "Demo input" } });
+      }
+      window.dispatchEvent(new Event("pointerdown"));
+      if (mode === "cancel") fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      else if (mode === "pagehide") await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+      else {
+        await act(async () => { await vi.advanceTimersByTimeAsync(lockMs(minutes) - 1000); });
+        if (mode === "active") fireEvent.keyDown(window, { key: "Tab" });
+        await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      }
+      if (mode === "active") {
+        expect(screen.getByDisplayValue("Demo input")).toBeTruthy();
+        expect(screen.queryByText(/without input/)).toBeNull();
+        return;
+      }
+      await screen.findByRole("heading", { name: /Welcome (back|to IceRoot)/ });
+      expect(screen.queryByDisplayValue("Demo input")).toBeNull();
+      if (mode === "cancel" || mode === "pagehide") {
+        expect(screen.queryByText(/without input/)).toBeNull();
+        return;
+      }
+      const message = mode === "upgrade" ? "Profile upgrade closed after five minutes without input. Select the profile to continue."
+        : mode === "short" ? "Profile setup closed after one minute without input. Please start again."
+          : "Profile setup closed after five minutes without input. Please start again.";
+      expect(screen.getByText(message).getAttribute("role")).toBe("status");
+      fireEvent.click(screen.getByRole("button", { name: /Create profile/ }));
+      const field = await screen.findByLabelText<HTMLInputElement>(/^Profile name/);
+      expect(field.value).not.toBe("Demo input");
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByText(message)).toBeNull();
+    } finally { localStorage.removeItem(LOCK_KEY); vi.useRealTimers(); }
+  },
+);
+
 /** The auto-lock choice in Settings > Security. */
 async function lockChoice(): Promise<HTMLSelectElement> {
   fireEvent.click(await screen.findByRole("button", { name: "Settings" }));

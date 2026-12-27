@@ -276,8 +276,9 @@ export default function App() {
   const [systemLock, setSystemLock] = useState(readSystemLock);
   const [systemLockError, setSystemLockError] = useState(false);
   const systemChange = useRef(0);
-  const openingProfile = useRef(false);
-  openingProfile.current = !!migratingProfileId || creatingProfile;
+  const [setupNotice, setSetupNotice] = useState("");
+  const openingProfile = useRef<"upgrade" | "setup" | null>(null);
+  openingProfile.current = migratingProfileId ? "upgrade" : creatingProfile ? "setup" : null;
   const [promptEpoch, setPromptEpoch] = useState(0);
   const lockAfterDeletion = useRef(false);
   const [calendar, setCalendar] = useState<CalendarMode>(readCalendarMode);
@@ -629,6 +630,13 @@ export default function App() {
         // Migration can have saved an encrypted vault before the last
         // wallet is updated. Re-read the chooser without opening that vault.
         if (openingProfile.current) {
+          const minutes = lockMinutesNow.current;
+          if (reason === "idle" && minutes !== "session") {
+            const period = LOCK_PERIOD_WORDS[minutes];
+            setSetupNotice(openingProfile.current === "upgrade"
+              ? `Profile upgrade closed after ${period} without input. Select the profile to continue.`
+              : `Profile setup closed after ${period} without input. Please start again.`);
+          }
           void loadProfileIndex().then(setProfileIndex, () => setStorageError("Reopen the app to reload your profiles."));
         }
         return;
@@ -1164,6 +1172,7 @@ export default function App() {
       theme={profileIndex.theme}
       profiles={profileIndex.profiles}
       error={storageError}
+      setupNotice={setupNotice ? { text: setupNotice, dismiss: () => setSetupNotice("") } : undefined}
       onSelect={handleSelectProfile}
       onCreate={() => setCreatingProfile(true)}
       onOrphans={orphanCount > 0 ? () => setShowOrphans(true) : undefined}

@@ -64,6 +64,7 @@ export function ProfileChooser({
   banner,
   profiles,
   error,
+  setupNotice,
   onSelect,
   onCreate,
   onOrphans,
@@ -74,6 +75,7 @@ export function ProfileChooser({
   banner?: ReactNode;
   profiles: ProfileSummary[];
   error: string | null;
+  setupNotice?: { text: string; dismiss: () => void };
   onSelect: (profile: ProfileSummary) => void;
   onCreate: () => void;
   onOrphans?: () => void;
@@ -244,9 +246,11 @@ export function ProfileChooser({
     </ProfileFlowScreen>;
   }
 
-  return <OnboardingFrame theme={theme} banner={banner}><section className="onboarding-card profile-chooser">
+  return <OnboardingFrame theme={theme} banner={banner}><section className="onboarding-card profile-chooser"
+    onClickCapture={event => { if (event.target instanceof Element && event.target.closest("button")) setupNotice?.dismiss(); }}>
       <h1>{profiles.length ? "Welcome back" : "Welcome to IceRoot"}</h1>
       <p className="onboarding-lead">{profiles.length ? "Choose a profile to unlock and continue." : "Post-quantum from the first block. Finality that never rewinds. A lean ledger built to launch, preserve and move digital assets. Make yourself at home."}</p>
+      {setupNotice && !error && <p className="onboarding-lead" role="status">{setupNotice.text}</p>}
       {!profiles.length && <ul className="welcome-points">{welcomePoints.map(point => <li key={point.title}><span className="welcome-point-icon" aria-hidden="true"><point.icon size={17} /></span><span><strong>{point.title}</strong><small>{point.line}</small></span></li>)}</ul>}
       {profiles.length > 0 && <div className="profile-choices">{profiles.map(profile => <div className="profile-choice" key={profile.id}>
         <button className="profile-choice-open" onClick={() => onSelect(profile)}>

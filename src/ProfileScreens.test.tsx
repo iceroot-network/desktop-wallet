@@ -21,6 +21,16 @@ function summary(overrides: Partial<ProfileSummary> = {}): ProfileSummary {
   };
 }
 
+test("a storage error takes priority over an interrupted profile setup", () => {
+  const dismiss = vi.fn();
+  render(<ProfileChooser theme="light" profiles={[summary()]} error="Storage unavailable"
+    setupNotice={{ text: "Setup stopped", dismiss }} onSelect={vi.fn()} onCreate={vi.fn()} onRename={vi.fn()} onRemove={vi.fn()} />);
+  expect(screen.getByRole("alert").textContent).toBe("Storage unavailable");
+  expect(screen.queryByText("Setup stopped")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Rename Savings" }));
+  expect(dismiss).toHaveBeenCalledTimes(1);
+});
+
 test("hidden profile tiles use distinct neutral labels for the profile, avatar and management controls", () => {
   const first = summary({ name: "Zelda Quinn", hideName: true, avatarId: null });
   const visible = summary({ id: "visible", name: "Savings", hideName: false });
