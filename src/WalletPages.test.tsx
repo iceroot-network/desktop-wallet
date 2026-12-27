@@ -2,10 +2,10 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import * as activityRows from "./activityRows";
-import { WalletActivity, WalletOverview, WalletReceive, shortAddress } from "./WalletPages";
+import { WalletActivity, WalletOverview, WalletReceive, WalletSelect, shortAddress } from "./WalletPages";
 import { qrModules, qrPath } from "./QrCode";
 import { addressProblem, formatAmount, historyOf, loadWalletData, safeText } from "./walletData";
-import type { WalletReference } from "./storage";
+import { localDisplayNames, type WalletReference } from "./storage";
 import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
 
 afterEach(cleanup);
@@ -134,6 +134,32 @@ test("Activity escapes a listed transaction id as safeText does", async () => {
 
 /** The amount the portfolio card shows. */
 const portfolioAmount = () => document.querySelector(".portfolio-copy h2")?.textContent;
+
+test.each([true, false])("repeated wallet labels stay consistent across the summary and picker (%s)", async hideBalances => {
+  const wallets = recordedAddresses().slice(0, 2).map((address, index) => ({ id: "id" + index, name: "Studio", address }));
+  const { net } = await recordedNetwork();
+  const data = await loadWalletData(net, wallets);
+  const onSelectWallet = vi.fn();
+  const full = [wallets[0]!, { id: "other-network", name: "Studio" }, wallets[1]!];
+  const walletLabels = localDisplayNames(full, "Wallet");
+  const props = { net, data, walletLabels, hideBalances, selectedWalletId: "id0", onSelectWallet };
+  const form = render(<WalletSelect {...props} />);
+  const selector = screen.getByRole<HTMLSelectElement>("combobox", { name: "Wallet" });
+  expect(Array.from(selector.options, option => option.textContent)).toEqual(["Studio · Wallet 1", "Studio · Wallet 3"]);
+  fireEvent.change(selector, { target: { value: "id1" } });
+  expect(onSelectWallet).toHaveBeenCalledWith("id1");
+  form.unmount();
+  const overview = render(<WalletOverview {...props} onWallets={vi.fn()} onOpenWallet={vi.fn()} onGovernance={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Showing All wallets, choose a wallet" }));
+  const group = screen.getByRole("group", { name: "Wallets" });
+  if (hideBalances) expect(group.outerHTML).not.toContain(wallets[1]!.address);
+  expect(within(group).queryByText("Studio · Wallet 2")).toBeNull();
+  fireEvent.click(within(group).getByRole("button", { name: /Studio · Wallet 3/ }));
+  expect(screen.getByRole("button", { name: "Showing Studio · Wallet 3, choose a wallet" })).toBeTruthy();
+  overview.unmount();
+  const view = render(<WalletReceive {...props} selectedWalletId="id1" />);
+  expect(view.container.querySelector(".receive-name")?.textContent).toBe("Studio · Wallet 3");
+});
 
 test("the overview displays an exact portfolio sum above one account's u128 limit", async () => {
   const [first, second] = recordedAddresses();

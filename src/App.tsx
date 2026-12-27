@@ -11,7 +11,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { nextNavItem, scrollItemIntoNav, useNavMore } from "./navScroll";
 import { AssetIllustration, IceLandscape } from "./Illustrations";
-import { emptyProfileIndex, isPinDeclined, MAX_DEVICE_PROFILES, MAX_PROFILE_WALLETS, networkDisplayLabel, PROFILE_LIMIT_NOTICE } from "./storage";
+import { emptyProfileIndex, isPinDeclined, localDisplayNames, MAX_DEVICE_PROFILES, MAX_PROFILE_WALLETS, networkDisplayLabel, PROFILE_LIMIT_NOTICE } from "./storage";
 import type { Contact, ProfileIndex, ProfileSummary, UnlockedProfileData, UserProfile, WalletReference } from "./storage";
 import {
   changeProfilePassword,
@@ -1271,7 +1271,10 @@ export default function App() {
       }}
     />;
 
+  // The network view may omit unreadable entries. Use the order of the entire profile.
+  const walletLabels = localDisplayNames(state.profiles, "Wallet");
   const pageProps = <T extends WalletData | null>(pageNet: Network, pageData: T) => ({
+    walletLabels,
     net: pageNet,
     data: pageData,
     selectedWalletId: selected?.id ?? "",
@@ -1412,7 +1415,7 @@ export default function App() {
           <ConnectionRow snapshot={connection} showBlock={devMode} onOpen={() => navigate("connection")} />
           <div className="breadcrumb">
             <span>{inWallet && !action ? "Wallets" : state.profileName}</span><ChevronRight size={13} />
-            <span>{page === "walletDetail" && !action ? selected?.name : titles[page].title}</span>
+            <span>{page === "walletDetail" && !action && selected ? walletLabels.get(selected.id) ?? selected.name : titles[page].title}</span>
           </div>
         </div>
         <div className="topbar-actions">
@@ -1732,10 +1735,11 @@ function NavButton({ item, hintText = item.label, active, onClick, onHint, onHin
 }
 
 function DashboardRail({ state, selected, showActions, onSetup, onSelect }: { state: WalletView; selected: Profile | null; showActions: boolean; onSetup: (step?: SetupStep) => void; onSelect: (id: string) => void }) {
+  const names = localDisplayNames(state.profiles, "Wallet");
   return <aside className="context-rail" aria-label="Wallet shortcuts">
     {showActions && <div className="rail-actions"><button onClick={() => onSetup("create")}><span><WalletMinimal size={19} /></span>Create wallet</button><button onClick={() => onSetup("import")}><span><KeyRound size={19} /></span>Import wallet</button></div>}
     <div className="rail-section-head"><span className="eyebrow">MY WALLETS</span><span>{state.profiles.length}</span></div>
-    {state.profiles.length ? <div className="rail-wallets">{state.profiles.map(profile => <button key={profile.id} onClick={() => onSelect(profile.id)} className={selected?.id === profile.id ? "active" : ""}><span className="rail-wallet-avatar"><WalletIcon name={profile.name} value={profile.icon} /></span><span><strong>{profile.name}</strong><small>{KIND_LABEL[profile.kind]}</small></span><ChevronRight size={15} /></button>)}</div> : <div className="rail-empty"><span className="rail-empty-icon"><Wallet2 size={23} /></span><strong>No wallets yet</strong></div>}
+    {state.profiles.length ? <div className="rail-wallets">{state.profiles.map(profile => <button key={profile.id} onClick={() => onSelect(profile.id)} className={selected?.id === profile.id ? "active" : ""}><span className="rail-wallet-avatar"><WalletIcon name={profile.name} value={profile.icon} /></span><span><strong>{names.get(profile.id) ?? profile.name}</strong><small>{KIND_LABEL[profile.kind]}</small></span><ChevronRight size={15} /></button>)}</div> : <div className="rail-empty"><span className="rail-empty-icon"><Wallet2 size={23} /></span><strong>No wallets yet</strong></div>}
   </aside>;
 }
 
@@ -1841,6 +1845,7 @@ function LocalWalletUpdate({ profileId, wallet, needed, active, done }: {
 
 function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, networkName, data, net, state, selected, calendar, onSetup, onSelect, onCopy, onRename, onDelete, onShowPhrase, onNavigate, onManageAsset, localUpdate }: { localUpdate?: React.ReactNode; tab: WalletTab; onTab: (item: WalletTab) => void; onSaveIcon: SaveIcon; detail: boolean; isValidator: boolean; profileId: string; networkName: string; data: WalletData | null; net: Network | null; state: WalletView; selected: Profile | null; calendar: CalendarMode; onSetup: (step?: SetupStep) => void; onSelect: (id: string, destination?: "walletVote") => void; onCopy: (value: string, label?: string) => void; onRename: (profile: Profile) => void; onDelete: (profile: Profile) => void; onShowPhrase: (profile: Profile) => void; onNavigate: (page: Page) => void; onManageAsset?: (id: string) => void }) {
   const [showMore, setShowMore] = useState(false);
+  const names = localDisplayNames(state.profiles, "Wallet");
   const canAdd = state.profiles.length < MAX_PROFILE_WALLETS;
   const [layout, setLayout] = useState<"grid" | "list">(() => {
     try { return readSetting("walletLayout") === "list" ? "list" : "grid"; }
@@ -1878,9 +1883,9 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
     <div className="wallet-detail-band">
       <button className="wallet-back" onClick={() => onNavigate("wallets")}><ArrowLeft size={15} /> My wallets</button>
       <div className="wallet-detail-band-main">
-        <EditableIcon name={selected.name} value={selected.icon} theme={state.theme} onSave={value => onSaveIcon(selected.id, value)} />
+        <EditableIcon name={names.get(selected.id) ?? selected.name} value={selected.icon} theme={state.theme} onSave={value => onSaveIcon(selected.id, value)} />
         <div>
-          <div className="wallet-band-title"><h2>{selected.name}</h2><span>{networkName}</span>{!canSign && <span>View only</span>}</div>
+          <div className="wallet-band-title"><h2>{names.get(selected.id) ?? selected.name}</h2><span>{networkName}</span>{!canSign && <span>View only</span>}</div>
           {registeredName && <div className="wallet-band-name"><Tag size={16} aria-hidden="true" />Registered name <strong>{registeredName}</strong></div>}
           <div className="wallet-band-address">
             <code>{state.hideBalances ? "••••••••••••" : selected.address}</code>
@@ -1946,7 +1951,7 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
     </div>
     {state.profiles.length > 1 && <aside className="wallet-detail-side" aria-label="Your wallets">
       {state.profiles.map(profile => <button key={profile.id} className={selected.id === profile.id ? "active" : ""} onClick={() => onSelect(profile.id)}>
-        <span className="wallet-avatar"><WalletIcon name={profile.name} value={profile.icon} /></span><strong>{profile.name}</strong>
+        <span className="wallet-avatar"><WalletIcon name={profile.name} value={profile.icon} /></span><strong>{names.get(profile.id) ?? profile.name}</strong>
       </button>)}
       {canAdd && <button className="wallet-side-add" onClick={() => onSetup()}><Plus size={18} /> Add wallet</button>}
     </aside>}
@@ -1974,22 +1979,23 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
       </div>
       {state.profiles.length ? <div className={layout === "grid" ? "wallet-card-grid" : "wallet-card-list"}>
         {state.profiles.map(wallet => {
+          const name = names.get(wallet.id) ?? wallet.name;
           const balance = displayBalance(wallet.id);
           const info = net && accounts.get(wallet.id)?.info;
           const votes = info && !accountDetails(info)?.voteUnavailable ? info.vote.length : null;
           const status = votes === null ? "Vote status unavailable" : votes === 0 ? "Not voting"
             : `Voting for ${votes} ${votes === 1 ? "validator" : "validators"}`;
           return <div key={wallet.id} className="wallet-card-item">
-            <EditableIcon name={wallet.name} value={wallet.icon} theme={state.theme} onSave={value => onSaveIcon(wallet.id, value)} />
+            <EditableIcon name={name} value={wallet.icon} theme={state.theme} onSave={value => onSaveIcon(wallet.id, value)} />
             <button type="button" className="wallet-card" onClick={() => onSelect(wallet.id)}
-              aria-label={`${wallet.name} · ${KIND_LABEL[wallet.kind]} · ${balance}`}>
+              aria-label={`${name} · ${KIND_LABEL[wallet.kind]} · ${balance}`}>
               <span className="wallet-card-copy">
-                <strong>{wallet.name}</strong><small>{KIND_LABEL[wallet.kind]}</small>
+                <strong>{name}</strong><small>{KIND_LABEL[wallet.kind]}</small>
                 <WalletBalance value={balance} />
               </span>
               <ChevronRight size={18} aria-hidden="true" />
             </button>
-            {votes ? <button type="button" className="wallet-vote-status" aria-label={`${status} · ${wallet.name}`}
+            {votes ? <button type="button" className="wallet-vote-status" aria-label={`${status} · ${name}`}
               onClick={() => onSelect(wallet.id, "walletVote")}>
               <Vote size={15} aria-hidden="true" />{status}<ArrowRight size={14} aria-hidden="true" />
             </button> : <span className="wallet-vote-status">{status}</span>}

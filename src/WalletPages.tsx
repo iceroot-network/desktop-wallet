@@ -4,6 +4,7 @@ import { Activity, ArrowDown, ArrowDownLeft, ArrowRight, ArrowRightLeft, ArrowUp
   ListFilter, LockKeyhole, LockKeyholeOpen, Search, Server, ShieldCheck, Vote, WalletMinimal } from "lucide-react";
 import { formatCalendarTime, gregorianToIfc, parseTimestamp, type CalendarMode } from "./calendar";
 import type { Network, TxRecord, ValidatorInfo, VoteEntry } from "./chainTypes";
+import { localDisplayNames } from "./storage";
 import { ValidatorBadge } from "./ValidatorBadge";
 import { WalletIcon } from "./WalletIcon";
 import { IceLandscape } from "./Illustrations";
@@ -28,14 +29,15 @@ import "./transfer-pages.css";
 
 /** What every page of a connected profile reads: the network, the wallet data and the selection. */
 /** `heldIds`: the wallets from a recovery phrase. The portfolio total counts only these; Receive also shows tracked addresses with a view-only note. */
-export type WalletPageProps = { fixedWallet?: boolean; net: Network; data: WalletData; selectedWalletId: string; onSelectWallet: (id: string) => void; retryDirectory?: () => Promise<void>; hideBalances?: boolean; heldIds?: ReadonlySet<string>; calendar?: CalendarMode };
+export type WalletPageProps = { walletLabels?: ReadonlyMap<string, string>; fixedWallet?: boolean; net: Network; data: WalletData; selectedWalletId: string; onSelectWallet: (id: string) => void; retryDirectory?: () => Promise<void>; hideBalances?: boolean; heldIds?: ReadonlySet<string>; calendar?: CalendarMode };
 
 const walletFor = (props: WalletPageProps) => props.data.wallets.find(wallet => wallet.ref.id === props.selectedWalletId);
 const hidden = "••••";
 
 export function WalletSelect(props: WalletPageProps) {
   if (props.fixedWallet || props.data.wallets.length < 2) return null;
-  return <label className="wallet-select">Wallet<select value={props.selectedWalletId} onChange={event => props.onSelectWallet(event.target.value)}>{props.data.wallets.map(wallet => <option key={wallet.ref.id} value={wallet.ref.id}>{wallet.ref.name}</option>)}</select></label>;
+  const names = props.walletLabels ?? localDisplayNames(props.data.wallets.map(wallet => wallet.ref), "Wallet");
+  return <label className="wallet-select">Wallet<select value={props.selectedWalletId} onChange={event => props.onSelectWallet(event.target.value)}>{props.data.wallets.map(wallet => <option key={wallet.ref.id} value={wallet.ref.id}>{names.get(wallet.ref.id) ?? wallet.ref.name}</option>)}</select></label>;
 }
 
 /**
@@ -97,9 +99,9 @@ export function VoteEntries({ entries, validators }: {
 }
 
 /** Wallets the network cannot read, with the reason: never shown with a balance. */
-function Unreadable({ data }: { data: WalletData }) {
+function Unreadable({ data, labels }: { data: WalletData; labels: ReadonlyMap<string, string> }) {
   if (!data.unreadable.length) return null;
-  return <div className="error-banner" role="note"><div>{data.unreadable.map(({ ref, problem }) => <p key={ref.id}>{ref.name}: {problem}</p>)}</div></div>;
+  return <div className="error-banner" role="note"><div>{data.unreadable.map(({ ref, problem }) => <p key={ref.id}>{labels.get(ref.id) ?? ref.name}: {problem}</p>)}</div></div>;
 }
 
 export function WalletOverview(props: WalletPageProps & {
@@ -109,6 +111,7 @@ export function WalletOverview(props: WalletPageProps & {
   const held = props.heldIds;
   const tracked = (id: string) => held !== undefined && !held.has(id);
   const wallets = props.data.wallets.map(({ ref }) => ({ id: ref.id, name: ref.name, icon: ref.icon, detail: tracked(ref.id) ? "Tracked" : "Wallet" }));
+  const labels = props.walletLabels ?? localDisplayNames(wallets, "Wallet");
   const scoped = props.data.wallets.find(wallet => wallet.ref.id === scopedWalletId(scope));
   const counted = props.data.wallets.filter(wallet => !tracked(wallet.ref.id));
   const total = counted.reduce((sum, wallet) => sum + wallet.balance, 0n);
@@ -117,10 +120,10 @@ export function WalletOverview(props: WalletPageProps & {
   const preview = scoped ?? (wallets.length === 1 ? props.data.wallets[0] : undefined);
   const previewProps = preview && { ...props, selectedWalletId: preview.ref.id, fixedWallet: true };
   return <div className="dashboard-view wallet-dashboard">
-    <Unreadable data={props.data} />
+    <Unreadable data={props.data} labels={labels} />
     <section className="portfolio-hero">
       <div className="portfolio-copy">
-        {wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={setScope} />}
+        {wallets.length > 0 && <WalletScopePicker wallets={wallets} labels={labels} scope={scope} onScope={setScope} />}
         <span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span>
         <h2><PortfolioAmount amount={amount} symbol={nativeTicker(props.net)} /></h2>
         <span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Tracked addresses are not counted." : ""}</span>
@@ -135,7 +138,7 @@ export function WalletOverview(props: WalletPageProps & {
     </section>
     {preview && previewProps ? <>
       <div className="wt-preview-identity">
-        <span className="wt-icon"><WalletIcon name={preview.ref.name} value={preview.ref.icon} /></span><strong>{preview.ref.name}</strong>
+        <span className="wt-icon"><WalletIcon name={preview.ref.name} value={preview.ref.icon} /></span><strong>{labels.get(preview.ref.id) ?? preview.ref.name}</strong>
         {tracked(preview.ref.id) && <small>Tracked · View only</small>}
         {!props.hideBalances && <code>{shortAddress(preview.ref.address)}</code>}
       </div>
@@ -145,10 +148,11 @@ export function WalletOverview(props: WalletPageProps & {
       {props.data.wallets.map(({ ref, balance }) => {
         const kind = tracked(ref.id) ? "Tracked · View only" : "In portfolio";
         const value = props.hideBalances ? hidden : formatAmount(props.net, balance);
-        const label = props.hideBalances ? `Open ${ref.name}, ${kind}` : `Open ${ref.name}, ${kind}, ${shortAddress(ref.address)}, ${value}`;
+        const name = labels.get(ref.id) ?? ref.name;
+        const label = props.hideBalances ? `Open ${name}, ${kind}` : `Open ${name}, ${kind}, ${shortAddress(ref.address)}, ${value}`;
         return <button type="button" key={ref.id} aria-label={label} onClick={() => props.onOpenWallet(ref.id)}>
           <span className="wt-icon"><WalletIcon name={ref.name} value={ref.icon} /></span>
-          <span><strong>{ref.name}</strong>{!props.hideBalances && <code>{shortAddress(ref.address)}</code>}</span>
+          <span><strong>{name}</strong>{!props.hideBalances && <code>{shortAddress(ref.address)}</code>}</span>
           <small>{kind}</small>
           <strong>{value}</strong>
           <ChevronRight size={16} aria-hidden="true" />
@@ -218,6 +222,7 @@ function AccountFacts({ wallet, hidden: concealed }: { wallet: WalletView | unde
 
 export function WalletReceive(props: WalletPageProps) {
   const wallet = walletFor(props) ?? (props.fixedWallet ? undefined : props.data.wallets[0]);
+  const labels = props.walletLabels ?? localDisplayNames(props.data.wallets.map(row => row.ref), "Wallet");
   const isTracked = wallet !== undefined && props.heldIds !== undefined && !props.heldIds.has(wallet.ref.id);
   const networkName = safeText(heartwoodOf(props.net)?.config.name ?? props.net.chain.name ?? "this network");
   if (!wallet) return <section className="panel receive-card"><p>{props.fixedWallet ? "This wallet cannot receive on this network." : "Add a wallet first."}</p></section>;
@@ -232,14 +237,14 @@ export function WalletReceive(props: WalletPageProps) {
       <div className="receive-qr">
         {props.hideBalances
           ? <><LockKeyhole size={28} aria-hidden="true" /><span>Address and QR code hidden</span></>
-          : <QrCode text={wallet.ref.address} label={`QR code of the address of ${wallet.ref.name}`} />}
+          : <QrCode text={wallet.ref.address} label={`QR code of the address of ${labels.get(wallet.ref.id) ?? wallet.ref.name}`} />}
       </div>
       <div className="receive-details">
         <div className="receive-identity">
           <div>
             <span className="wallet-avatar" aria-hidden="true"><WalletIcon name={wallet.ref.name} value={wallet.ref.icon} /></span>
             <span>Wallet</span>
-            <strong className="receive-name">{wallet.ref.name}</strong>
+            <strong className="receive-name">{labels.get(wallet.ref.id) ?? wallet.ref.name}</strong>
           </div>
           <div>
             <Globe2 size={21} aria-hidden="true" />

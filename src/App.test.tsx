@@ -1327,6 +1327,27 @@ test.each(["add", "edit", "registered", "unique", "existing duplicate", "wallet 
   },
 );
 
+test("repeated wallet labels identify the same card and detail without disclosing addresses", async () => {
+  const wallets = recordedAddresses().slice(0, 2).map((address, index) => ({
+    id: "example-" + index, name: "Studio", address, kind: "watch" as const, createdAt: "2026-01-01",
+  }));
+  testVault.seed({ theme: "dark", userProfiles: [{
+    id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: true,
+    selectedWalletId: wallets[0]!.id, wallets, contacts: [],
+  }] });
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Wallets" }));
+  const card = await screen.findByText("Studio · Wallet 2", { selector: ".wallet-card strong" });
+  expect(card.closest("button")?.outerHTML).not.toContain(wallets[1]!.address);
+  fireEvent.click(card);
+  await screen.findByRole("heading", { name: "Studio · Wallet 2", level: 2 });
+  const other = within(screen.getByRole("complementary", { name: "Your wallets" }));
+  expect(other.getByRole("button", { name: "Studio · Wallet 1" })).toBeTruthy();
+  expect(testVault.currentProfile("profile")?.wallets.map(item => item.name)).toEqual(["Studio", "Studio"]);
+});
+
 test("a contact card shows the contact's full address", async () => {
   const [address] = recordedAddresses();
   testVault.seed({ theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [{ id: "contact", name: "Friend", address, note: "" }] }] });

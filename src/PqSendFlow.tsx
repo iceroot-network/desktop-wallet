@@ -273,6 +273,11 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     });
   }, [sent, net, watchRound]);
 
+  // Number the complete list before filtering out tracked wallets or the sender.
+  const walletChoices = useMemo(() => {
+    const labels = localDisplayNames(wallets, "Wallet");
+    return wallets.map(wallet => ({ ...wallet, name: labels.get(wallet.id) ?? wallet.name }));
+  }, [wallets]);
   const contactChoices = useMemo(() => {
     const labels = localDisplayNames(contacts, "Contact");
     return contacts.map(entry => ({ ...entry, name: labels.get(entry.id) ?? entry.name }));
@@ -289,9 +294,10 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   const memoTooLong = bytes(memo.trim()) > TRANSFER_LIMITS.maxMemoBytes;
   const needsAddress = !recipients.ready;
   const needsAmount = entries.some(row => !row.amount.trim());
-  const senders = wallets.filter(wallet => wallet.kind === "phrase");
+  const senderLabel = walletChoices.find(wallet => wallet.id === selected.id)?.name ?? selected.name;
+  const senders = walletChoices.filter(wallet => wallet.kind === "phrase");
   const own = senders.filter(wallet => wallet.address !== selected.address);
-  const tracked = wallets.filter(wallet => wallet.kind === "watch");
+  const tracked = walletChoices.filter(wallet => wallet.kind === "watch");
   const groups: RecipientGroup[] = [
     ...(own.length ? [{ label: "My wallets", items: own }] : []),
     ...(tracked.length ? [{ label: "Tracked wallets", items: tracked }] : []),
@@ -403,7 +409,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
         const oldPassword = legacyPasswordNeeded ? (passwordField.current?.value ?? "") : undefined;
         if (passwordField.current) passwordField.current.value = "";
         if (legacyPasswordNeeded && !oldPassword) {
-          throw new Error(`Enter the previous password of ${selected.name} to update it to your profile password.`);
+          throw new Error(`Enter the previous password of ${senderLabel} to update it to your profile password.`);
         }
         setStatus("Opening the wallet…");
         const before = lockCount();
@@ -618,7 +624,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
               ? <select aria-label="From wallet" disabled={fromPending} value={walletId} onChange={event => changeSender(event.target.value)}>
                 {senders.map(wallet => <option value={wallet.id} key={wallet.id}>{wallet.name}{privateMode ? "" : ` · ${shortAddress(wallet.address)}`}</option>)}
               </select>
-              : <strong>{selected.name}</strong>}</div>
+              : <strong>{senderLabel}</strong>}</div>
             <small>{privateMode ? "••••" : balance === undefined ? "Balance unavailable" : `${formatAmount(net, balance)} available`}</small>
           </div>
           {!privateMode && balance !== undefined && <small>{height === undefined ? "Read from the network." : `Read at block ${height.toLocaleString("en")}.`} The network fee is paid on top of what you send. Recent transfers may not appear in this balance yet.</small>}
@@ -674,7 +680,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
         </div>
         {memoTooLong && <p className="flow-error" role="alert">A memo holds at most {TRANSFER_LIMITS.maxMemoBytes} bytes. Some characters use more than one byte.</p>}
         {lockedNotice && locked && <p className="flow-note" role="status">Your details are kept. Click Review transaction to continue.</p>}
-        {askLegacyPassword && <label className="field"><span>Previous password of {selected.name}</span><input ref={passwordField} type="password" autoComplete="off" /><small>Enter this wallet’s previous password once to update it to your profile password.</small></label>}
+        {askLegacyPassword && <label className="field"><span>Previous password of {senderLabel}</span><input ref={passwordField} type="password" autoComplete="off" /><small>Enter this wallet’s previous password once to update it to your profile password.</small></label>}
         <div className="send-review">
           <p className="flow-note">Check the address, amount and network fee on the next step. Nothing is sent before you confirm.</p>
           <button className="button button-primary" disabled={submitting || needsAddress || needsAmount || memoTooLong} onClick={() => void prepare()}>Review transaction <ArrowRight size={16} aria-hidden="true" /></button>

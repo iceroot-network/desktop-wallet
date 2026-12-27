@@ -182,6 +182,27 @@ function sendProps() {
   };
 }
 
+test.each([false, true])("repeated wallet labels use full profile positions for Send (%s)", privateMode => {
+  const props = sendProps();
+  const wallets = [WALLET, WATCH, SECOND_WALLET].map(wallet => ({ ...wallet, name: "Studio" }));
+  render(<PqSendFlow {...props} wallets={wallets} selected={wallets[0]!} privateMode={privateMode} contacts={[]} />);
+  const sender = screen.getByRole<HTMLSelectElement>("combobox", { name: "From wallet" });
+  expect(Array.from(sender.options, option => option.value)).toEqual([WALLET.id, SECOND_WALLET.id]);
+  expect(sender.options[0]?.textContent).toContain("Studio · Wallet 1");
+  expect(sender.options[1]?.textContent).toContain("Studio · Wallet 3");
+  fireEvent.click(button("Choose from contacts and wallets"));
+  const owned = within(screen.getByRole("group", { name: "My wallets" })).getByRole("button", { name: /Studio · Wallet 3/ });
+  const tracked = within(screen.getByRole("group", { name: "Tracked wallets" })).getByRole("button", { name: /Studio · Wallet 2/ });
+  if (privateMode) {
+    expect(sender.outerHTML).not.toContain(SECOND);
+    expect(owned.outerHTML).not.toContain(SECOND);
+    expect(tracked.outerHTML).not.toContain(FIRST);
+  }
+  fireEvent.click(owned);
+  expect(screen.getByLabelText<HTMLInputElement>("Recipient address").value).toBe(SECOND);
+  expect(wallets.map(wallet => wallet.name)).toEqual(["Studio", "Studio", "Studio"]);
+});
+
 test("the sender picker offers signing wallets only and preserves entered details on an explicit switch", () => {
   const props = sendProps();
   const view = render(<PqSendFlow {...props} key={WALLET.id} />);
