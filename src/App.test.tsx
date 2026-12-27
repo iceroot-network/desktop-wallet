@@ -3679,6 +3679,56 @@ test("creating a profile lands on un-blurred Overview and clicking Create wallet
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+test.each(["success", "refused", "unknown", "left", "new session"] as const)(
+  "the password change result belongs to the original locked profile (%s)", async outcome => {
+    mocks.open.mockReturnValue(new Promise(() => {}));
+    let finish!: () => void;
+    testVault.mocks.changePassword.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      if (outcome === "refused") throw new PqError("WrongPassword", "Declined");
+      if (outcome === "unknown") throw new Error("Unconfirmed result");
+    });
+    render(<App />);
+    await unlockFromChooser("Test profile");
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const security = within(await screen.findByRole("region", { name: "Security" }));
+    fireEvent.click(security.getByRole("button", { name: "Change profile password" }));
+    const next = TEST_PASSWORD + "a1";
+    fireEvent.change(await screen.findByLabelText("Current password"), { target: { value: TEST_PASSWORD } });
+    fireEvent.change(screen.getByLabelText(/^New password/), { target: { value: next } });
+    fireEvent.change(screen.getByLabelText(/^Confirm new password/), { target: { value: next } });
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Change password" }));
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    const systemLock = () => act(async () => { system.configure.mock.calls.at(-1)![1](); });
+    await systemLock();
+    await screen.findByRole("button", { name: "Unlock profile" });
+    const stale = outcome === "left" || outcome === "new session";
+    if (stale) {
+      fireEvent.click(screen.getByRole("button", { name: "Switch profile" }));
+      if (outcome === "new session") {
+        await unlockFromChooser("Test profile");
+        await systemLock();
+      } else {
+        fireEvent.click(await screen.findByText("Test profile"));
+      }
+      await screen.findByRole("button", { name: "Unlock profile" });
+    }
+    await act(async () => { finish(); });
+    expect(testVault.isUnlocked()).toBe(false);
+    expect(testVault.mocks.changePassword).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toContain(next);
+    const message = outcome === "unknown" ? "The password change could not be confirmed."
+      : outcome === "refused" ? "Your profile password did not change." : "Your profile password changed. Use the new password.";
+    if (stale) expect(document.body.textContent).not.toContain(message);
+    else {
+      const notice = screen.getByText(/Profile locked because the device/);
+      expect(notice.textContent).toContain(message);
+      expect(notice.textContent).not.toContain("Test profile");
+    }
+  },
+);
+
 test("Settings Security Change profile password rotates the vault password and requires the new password after locking", async () => {
   mocks.open.mockReturnValue(new Promise(() => {}));
   render(<App />);

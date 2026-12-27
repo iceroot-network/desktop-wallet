@@ -53,7 +53,7 @@ import { ValidatorDashboard } from "./ValidatorDashboard";
 import { ownValidator } from "./validator";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, isNodeFailure, type NetworkSetting } from "./network";
 import { lockAll } from "./keys";
-import { lockSettled, pqErrorText } from "./pqKeys";
+import { lockSettled, PqError, pqErrorText } from "./pqKeys";
 import { listOrphanKeystores, removeKeystore, removeProfileKeystores } from "./keystores";
 import { usePhraseOffer } from "./phraseOffer";
 import { ProfileChooser, Onboarding, type RemoveProfileAuth } from "./ProfileScreens";
@@ -217,6 +217,7 @@ export default function App() {
   const [unlocked, setUnlocked] = useState<UnlockedProfileData | null>(null);
   const [lockedProfileId, setLockedProfileId] = useState<string | null>(null);
   const [lockNotice, setLockNotice] = useState("");
+  const [passwordResult, setPasswordResult] = useState<{ id: string; epoch: number; message: string } | null>(null);
   const [resumePage, setResumePage] = useState<Page>("overview");
   const [migratingProfileId, setMigratingProfileId] = useState<string | null>(null);
   const [creatingProfile, setCreatingProfile] = useState(false);
@@ -1043,6 +1044,25 @@ export default function App() {
     setWalletSetup({ mode });
   }
 
+  async function updateProfilePassword(oldPassword: string, newPassword: string) {
+    const current = currentSession();
+    if (!current) throw new Error("Your profile password did not change.");
+    const id = current.profile.id;
+    const notifyLock = (message: string) => {
+      // Only the lock immediately following this session can receive its result.
+      if (latestUnlocked.current || sessionEpoch.current !== profileEpoch + 1) return;
+      setPasswordResult({ id, epoch: profileEpoch + 1, message });
+    };
+    try {
+      await changeProfilePassword(id, oldPassword, newPassword);
+      notifyLock("Your profile password changed. Use the new password.");
+    } catch (reason) {
+      const declined = reason instanceof PqError && ["WrongPassword", "InvalidPassword", "TooManyAttempts"].includes(reason.code);
+      notifyLock(declined ? "Your profile password did not change." : "The password change could not be confirmed.");
+      throw reason;
+    }
+  }
+
   async function lockActiveProfile(notice = "Profile locked.") {
     if (deletingNow.current) return;
     const currentId = latestUnlocked.current?.profile.id ?? null;
@@ -1177,13 +1197,19 @@ export default function App() {
   // Locked profile unlock screen.
   const lockedSummary = lockedProfileId ? profileIndex.profiles.find(p => p.id === lockedProfileId) ?? null : null;
   if (!activeProfile && lockedSummary) {
+    const passwordNotice = passwordResult?.id === lockedSummary.id && passwordResult.epoch === sessionEpoch.current
+      ? passwordResult.message : "";
     return <ProfileUnlockScreen
       key={promptEpoch}
       theme={profileIndex.theme}
       profile={lockedSummary}
-      notice={lockNotice || undefined}
+      notice={[lockNotice, passwordNotice].filter(Boolean).join(" ") || undefined}
       onUnlock={password => handleUnlockProfile(lockedSummary.id, password)}
-      onSwitchProfile={() => { setLockedProfileId(null); setLockNotice(""); setResumePage("overview"); }}
+      onSwitchProfile={() => {
+        sessionEpoch.current += 1;
+        setPasswordResult(null);
+        setLockedProfileId(null); setLockNotice(""); setResumePage("overview");
+      }}
     />;
   }
 
@@ -1424,7 +1450,7 @@ export default function App() {
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
         {action?.kind === "network" ? <NetworkFlow key={`${devMode}:${action.choice}`} devMode={devMode} initialChoice={action.choice} current={activeProfile.network} currentName={chainName} pinned={activeProfile.network.nethash !== undefined || activeProfile.network.chainId !== undefined} onSwitch={switchNetwork} onExit={() => setAction(null)} />
           : action?.kind === "appearance" ? <AppearanceFlow name={state.profileName} avatarId={state.avatarId} backgroundId={activeProfile.backgroundId} backgroundMotion={activeProfile.backgroundMotion} onSave={saveAppearance} onPreview={setBackgroundPreview} onExit={() => { setBackgroundPreview(null); setAction(null); }} />
-          : action?.kind === "changePassword" ? <ChangePasswordFlow profileName={state.profileName} onChangePassword={(oldPw, newPw) => changeProfilePassword(activeProfile.id, oldPw, newPw)} onExit={() => setAction(null)} />
+          : action?.kind === "changePassword" ? <ChangePasswordFlow profileName={state.profileName} onChangePassword={updateProfilePassword} onExit={() => setAction(null)} />
           : action?.kind === "exportData" ? <ExportMetadataFlow profileName={state.profileName} onVerify={password => verifyProfilePassword(activeProfile.id, password)} onExport={() => { if (currentSession()) { downloadProfileMetadata(activeProfile); closeLocalData(); } }} onExit={closeLocalData} />
           : action?.kind === "showPhrase" ? <ShowPhraseFlow key={`showPhrase-${action.wallet.id}`} profileId={activeProfile.id} wallet={action.wallet} onExit={() => setAction(null)} />
           : action?.kind === "track" ? <TrackWalletFlow net={net} wallets={state.profiles} onSave={async wallet => {
