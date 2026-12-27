@@ -13,6 +13,49 @@ afterEach(cleanup);
 const identity = { name: null, vote: [], validator: false, nonce: 0n };
 const other = "claimant address";
 
+test.each([
+  ["name_taken", "That name is already taken. Choose another name."],
+  ["name_reserved", "That name is reserved. Choose another name."],
+  ["name_banned", "That name is not allowed. Choose another name."],
+  ["name_forbidden_substring", "That name contains a word that is not allowed. Choose another name."],
+  ["already_has_name", "This account already has a name."],
+  ["temporary", null],
+] as const)("registration handles the relay result %s without a second signature", async (code, sentence) => {
+  const { props, command } = testOperationScreen({ kind: "name-register", operation: { name: "alder" } });
+  props.operations.identity.mockResolvedValue(identity);
+  const run = command.getMockImplementation()!;
+  command.mockImplementation(async (name, args) => {
+    if (name === "id_signed_submit") {
+      const details = code === "temporary" ? { reason: "pool_full" } : { refusal: code };
+      throw toPqError({ code: "NotSent", details }, "send");
+    }
+    return run(name, args);
+  });
+  render(<NamesPage {...props} canSign />);
+  fireEvent.click(await screen.findByRole("button", { name: "Register a name" }));
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "alder" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
+  const alert = await screen.findByRole("alert");
+  const submissions = () => command.mock.calls.filter(([name]) => name === "id_signed_submit");
+  expect(submissions()).toHaveLength(1);
+  if (sentence) {
+    expect(alert.textContent).toContain(sentence);
+    expect(alert.textContent).not.toContain(code);
+    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+    expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe("alder");
+    expect(screen.getByRole("button", { name: "Review transaction" })).toBeTruthy();
+    expect(command).toHaveBeenCalledWith("id_signed_release", { signed: 9 });
+  } else {
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    await waitFor(() => expect(submissions()).toHaveLength(2));
+    expect(submissions()[1]).toEqual(submissions()[0]);
+    expect(command).not.toHaveBeenCalledWith("id_signed_release", expect.anything());
+  }
+  expect(command.mock.calls.filter(([name]) => name === "id_draft_sign")).toHaveLength(1);
+  expect(command.mock.calls.filter(([name]) => name === "id_draft_name_register")).toHaveLength(1);
+});
+
 test("register reviews the typed name before any signing", async () => {
   const fee = "125000031250000000000";
   const { props, command } = testOperationScreen({ kind: "name-register", fee, feeFloor: fee, operation: { name: "alder" } });

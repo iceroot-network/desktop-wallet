@@ -53,6 +53,11 @@ const REFUSALS: Readonly<Record<string, { readonly text: string; readonly fresh:
   pool_disabled: { text: "This node is not taking transactions right now. Try another node or try later.", fresh: false },
   verifier_unavailable: { text: "This node cannot check signatures right now. Try again later.", fresh: false },
   view_unavailable: { text: "This node cannot judge this account's waiting transactions right now. Try again later.", fresh: false },
+  name_taken: { text: "That name is already taken. Choose another name.", fresh: true },
+  name_reserved: { text: "That name is reserved. Choose another name.", fresh: true },
+  name_banned: { text: "That name is not allowed. Choose another name.", fresh: true },
+  name_forbidden_substring: { text: "That name contains a word that is not allowed. Choose another name.", fresh: true },
+  already_has_name: { text: "This account already has a name.", fresh: true },
   // The asset group, the locks and the swaps. Each says what the network found, and that nothing moved.
   asset_not_found: { text: "The network does not know this asset.", fresh: true },
   paused: { text: "The network has paused most transactions for now. Try again later.", fresh: false },
