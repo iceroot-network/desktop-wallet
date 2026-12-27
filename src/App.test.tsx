@@ -1348,6 +1348,31 @@ test("repeated wallet labels identify the same card and detail without disclosin
   expect(testVault.currentProfile("profile")?.wallets.map(item => item.name)).toEqual(["Studio", "Studio"]);
 });
 
+test.each([false, true])("numbered contact removal follows the selected record through success (%s)", async hideBalances => {
+  const [first, second] = recordedAddresses();
+  const contacts = [
+    { id: "first", name: "Studio", address: first, note: "First note" },
+    { id: "second", name: "Studio", address: second, note: "Second note" },
+  ];
+  testVault.seed({ theme: "dark", userProfiles: [{
+    id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances,
+    selectedWalletId: null, wallets: [], contacts,
+  }] });
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Contacts" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Remove Studio · Contact 2" }));
+  expect(await screen.findByText("Remove Studio · Contact 2?")).toBeTruthy();
+  if (hideBalances) {
+    expect(document.body.innerHTML).not.toContain(second);
+    expect(document.body.innerHTML).not.toContain("Second note");
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Remove contact" }));
+  expect(await screen.findByText("Studio · Contact 2 was removed from this profile.")).toBeTruthy();
+  expect(testVault.currentProfile("profile")?.contacts).toEqual([contacts[0]]);
+});
+
 test("a contact card shows the contact's full address", async () => {
   const [address] = recordedAddresses();
   testVault.seed({ theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId: null, wallets: [], contacts: [{ id: "contact", name: "Friend", address, note: "" }] }] });

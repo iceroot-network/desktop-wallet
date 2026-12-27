@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { nextPhrase } from "./test/phrases";
-import { loadAppState, parseProfileIndex, parseUserProfile, saveAppState, type AppState, type WalletReference } from "./storage";
+import { contactsAfterRemoval, loadAppState, parseProfileIndex, parseUserProfile, saveAppState, type AppState, type WalletReference } from "./storage";
 import { walletIconIds } from "./walletIcons";
 import { defaultNetwork } from "./network";
 import { lockAll } from "./keys";
@@ -11,6 +11,18 @@ import vaultFixture from "./test/fixtures/upgrade-0.1.10/vault-payload.json";
 // preview; both are replaced here so the test can read exactly what would be written.
 const bridge = vi.hoisted(() => ({ native: false, invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => bridge.native, invoke: bridge.invoke }));
+
+test("numbered contact removal refuses a changed list or destination", () => {
+  const first = { id: "first", name: "Desk", address: "one", note: "" };
+  const second = { id: "second", name: "Desk", address: "two", note: "" };
+  const reviewed = [first, second];
+  expect(contactsAfterRemoval([{ ...first }, { ...second }], reviewed, second.id)).toEqual([first]);
+  for (const changed of [[second, first], [second], [first, { ...second, address: "other" }], [first, { ...second, name: "Other" }]]) {
+    expect(() => contactsAfterRemoval(changed, reviewed, second.id)).toThrow("Your changes could not be saved");
+  }
+  expect(() => contactsAfterRemoval(reviewed, reviewed, "unknown")).toThrow("Your changes could not be saved");
+  expect(reviewed).toEqual([first, second]);
+});
 
 let saved: string | null;
 beforeEach(() => {

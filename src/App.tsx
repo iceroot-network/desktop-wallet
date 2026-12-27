@@ -11,7 +11,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { nextNavItem, scrollItemIntoNav, useNavMore } from "./navScroll";
 import { AssetIllustration, IceLandscape } from "./Illustrations";
-import { emptyProfileIndex, isPinDeclined, localDisplayNames, MAX_DEVICE_PROFILES, MAX_PROFILE_WALLETS, networkDisplayLabel, PROFILE_LIMIT_NOTICE } from "./storage";
+import { contactsAfterRemoval, emptyProfileIndex, isPinDeclined, localDisplayNames, MAX_DEVICE_PROFILES, MAX_PROFILE_WALLETS, networkDisplayLabel, PROFILE_LIMIT_NOTICE } from "./storage";
 import type { Contact, ProfileIndex, ProfileSummary, UnlockedProfileData, UserProfile, WalletReference } from "./storage";
 import {
   changeProfilePassword,
@@ -908,7 +908,7 @@ export default function App() {
         const { alerts: _previous, ...rest } = wallet;
         return change.alerts ? { ...rest, alerts: change.alerts } : rest;
       }) };
-      if (change.kind === "removeContact") next = { ...next, contacts: next.contacts.filter(contact => contact.id !== change.id) };
+      if (change.kind === "removeContact") next = { ...next, contacts: contactsAfterRemoval(next.contacts, change.reviewed, change.id) };
       return next;
     };
     await persistProfile(changed);
@@ -1554,7 +1554,7 @@ export default function App() {
           {page === "receive" && (!selected
             ? <EmptyWalletCard name={state.profileName} copy={receiveCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
             : walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} onSetup={openSetup} />)}
-          {page === "contacts" && <Contacts contacts={state.contacts} theme={state.theme} onSaveIcon={saveIcon("contacts")} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact })} onCopy={copy} />}
+          {page === "contacts" && <Contacts contacts={state.contacts} theme={state.theme} onSaveIcon={saveIcon("contacts")} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact, reviewed: state.contacts })} onCopy={copy} />}
           {page === "governance" && (walletProps
             ? <WalletGovernance {...walletProps} selected={null} directoryOnly />
             : <p>Connect to read the validator directory.</p>)}

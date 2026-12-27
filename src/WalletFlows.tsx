@@ -9,7 +9,7 @@ import { errorText } from "./network";
 import { pqErrorText } from "./pqKeys";
 import { watchAddress } from "./keys";
 import { useSavedAddress } from "./recipientNames";
-import { localNameInput, type AlertRule, type Contact, type WalletReference } from "./storage";
+import { localDisplayNames, localNameInput, type AlertRule, type Contact, type WalletReference } from "./storage";
 import "./wallet-flows.css";
 
 export type SetupStep = "choose" | "create" | "watch" | "import";
@@ -17,7 +17,7 @@ export type WalletAction =
   | { kind: "setup"; initial: SetupStep }
   | { kind: "contact"; contact?: Contact }
   | { kind: "renameWallet"; wallet: WalletReference }
-  | { kind: "removeContact"; contact: Contact }
+  | { kind: "removeContact"; contact: Contact; reviewed: readonly Contact[] }
   | { kind: "reset" };
 export type WalletChange =
   /**
@@ -31,7 +31,7 @@ export type WalletChange =
   | { kind: "renameWallet"; id: string; name: string }
   /** A wallet's alert rule, or none with null (alerts.ts). */
   | { kind: "setAlerts"; id: string; alerts: AlertRule | null }
-  | { kind: "removeContact"; id: string }
+  | { kind: "removeContact"; id: string; reviewed: readonly Contact[] }
   | { kind: "reset"; password?: string };
 
 /** A wallet action that no case of `save` handles; the type check proves there is none. */
@@ -65,7 +65,9 @@ export function WalletActionFlow({ action, onSave, onExit, onWallet, net, theme,
   const unchanged = isContact && !!action.contact && !!address && address === action.contact.address;
   const destination = useSavedAddress(net, !completed && !unchanged && (isContact || (isSetup && mode === "watch" && step === 1)) ? address : "");
   const title = isSetup ? "Add a wallet" : isContact ? (action.contact ? "Edit contact" : "Add contact") : isRename ? "Rename wallet" : action.kind === "removeContact" ? "Remove contact" : "Clear local data";
-  const selectedName = action.kind === "removeContact" ? action.contact.name : "All profiles";
+  const selectedName = action.kind === "removeContact"
+    ? localDisplayNames(action.reviewed, "Contact").get(action.contact.id) ?? action.contact.name
+    : "All profiles";
   const resultTitle = isSetup ? "Address saved." : isContact ? "Contact saved." : isRename ? "Wallet renamed." : "Contact removed.";
   const steps = isSetup ? [
     { id: "type", title: "Wallet type", summary: mode === "watch" ? "Track an address" : "Choose how to begin" },
@@ -102,7 +104,7 @@ export function WalletActionFlow({ action, onSave, onExit, onWallet, net, theme,
           if (!name.trim()) return;
           change = { kind: "renameWallet", id: action.wallet.id, name: name.trim() };
           break;
-        case "removeContact": change = { kind: "removeContact", id: action.contact.id }; break;
+        case "removeContact": change = { kind: "removeContact", id: action.contact.id, reviewed: action.reviewed }; break;
         case "reset": {
           const password = passwordField.current?.value ?? "";
           if (requireResetPassword && !password) throw new Error("Enter your profile password to clear all data.");

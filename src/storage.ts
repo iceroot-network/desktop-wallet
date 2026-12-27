@@ -192,6 +192,17 @@ export function localDisplayNames(entries: readonly { id: string; name: string }
   }));
 }
 
+/** Recheck the list inside the profile write, before applying a numbered confirmation. */
+export function contactsAfterRemoval(current: readonly Contact[], reviewed: readonly Contact[], id: string): Contact[] {
+  if (current.length !== reviewed.length || !reviewed.some(row => row.id === id)
+      || current.some((row, index) => {
+        const prior = reviewed[index]!;
+        return row.id !== prior.id || row.address !== prior.address || row.name !== prior.name
+          || row.note !== prior.note || row.icon !== prior.icon;
+      })) throw new Error("Your changes could not be saved");
+  return current.filter(row => row.id !== id);
+}
+
 /** Normalize only text being entered for a local profile, wallet or contact name. */
 export function localNameInput(value: string): string {
   return value.replace(/\p{Cc}/gu, " ");
