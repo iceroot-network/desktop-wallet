@@ -74,6 +74,30 @@ test("a profile on a custom node loads the balance of a funded address, the netw
   await vi.waitFor(() => expect(document.body.textContent).toContain("Transfer · Sent"));
 });
 
+test.each(["boundary", "none final", "explicit", "different block"] as const)(
+  "the newest blocks use finality from the same refresh (%s)", async mode => {
+    const tip = RECORDED.status.current_block_identifier;
+    const cutoff = mode === "none final" ? 0 : tip.index - 1;
+    const blocks = RECORDED.blocks.blocks.map((sample, offset) => {
+      const block: Record<string, unknown> = { ...sample };
+      if (mode === "different block" && offset === 0) block.block_identifier = { ...tip, hash: "b".repeat(64) };
+      if (mode === "explicit") block.finalized = offset === 2;
+      else delete block.finalized;
+      return block;
+    });
+    await open({ "/network/status": withFinality(cutoff), "/search/blocks": { ...RECORDED.blocks, blocks } });
+    const panel = await screen.findByRole("region", { name: "Network status" });
+    await vi.waitFor(() => expect(within(panel).getAllByText(/^Block /)).toHaveLength(3));
+    const rows = within(panel).getAllByText(/^Block /).map(block => block.closest("li")!.textContent!);
+    expect(panel.textContent).toContain("Final up to block " + cutoff.toLocaleString("en"));
+    expect(rows.every(row => !row.includes("no finality"))).toBe(true);
+    const expected = mode === "different block" ? Array(3).fill("Finality unavailable")
+      : mode === "none final" ? Array(3).fill("not final yet")
+      : ["not final yet", mode === "explicit" ? "not final yet" : "final", "final"];
+    rows.forEach((row, i) => expect(row).toContain(" · " + expected[i]));
+  },
+);
+
 test("a network that enforces finality shows its finalized height", async () => {
   await open({ "/network/status": withFinality(RECORDED.status.current_block_identifier.index - 2) });
   const panel = await screen.findByRole("region", { name: "Network status" });

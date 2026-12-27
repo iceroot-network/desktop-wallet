@@ -53,6 +53,52 @@ test("a section that failed after it had been read keeps its last data, marked a
   expect(fact("Indexer")).not.toMatch(/Last read/);
 });
 
+test.each(["relay", "blocks", "indexer", "ahead", "network", "height", "repeat", "behind"] as const)(
+  "a failed or inconsistent read cannot label the latest blocks from an earlier cutoff (%s)", async mode => {
+    const net = await connected();
+    const reader = heartwoodOf(net)!.reader;
+    const status = await reader.status();
+    const relay = { ...status, finalizedHeight: status.height - 1 };
+    const page = await reader.blocks(0, 8);
+    const blocks = page.blocks.map(row => ({ ...row, finalized: null }));
+    const relayRead = vi.spyOn(reader, "status").mockResolvedValue(relay);
+    const listRead = vi.spyOn(reader, "blocks").mockResolvedValue({ ...page, blocks });
+    const view = render(<NetworkStatusPanel net={net} height={1n} />);
+    const first = () => document.querySelector(".block-list li")?.textContent;
+    await waitFor(() => expect(first()).toContain("not final yet"));
+    if (mode === "relay") relayRead.mockRejectedValueOnce(new Error("Relay unavailable"));
+    if (mode === "blocks") listRead.mockRejectedValueOnce(new Error("Blocks unavailable"));
+    if (mode === "indexer") vi.spyOn(reader, "indexerStatus").mockRejectedValueOnce(new Error("Indexer unavailable"));
+    if (mode === "ahead") relayRead.mockResolvedValueOnce({ ...relay, finalizedHeight: status.height + 1 });
+    if (mode === "network") relayRead.mockResolvedValueOnce({ ...relay, chainId: relay.chainId + 1 });
+    if (mode === "height") listRead.mockResolvedValueOnce({ ...page, blocks: [{ ...blocks[0]!, height: status.height + 1 }] });
+    if (mode === "repeat") listRead.mockResolvedValueOnce({ ...page, blocks: [blocks[0]!, { ...blocks[1]!, height: status.height }] });
+    if (mode === "behind") listRead.mockResolvedValueOnce({ ...page, blocks: blocks.slice(1) });
+    view.rerender(<NetworkStatusPanel net={net} height={2n} />);
+    await waitFor(() => expect(listRead).toHaveBeenCalledTimes(2));
+    if (mode === "relay" || mode === "blocks" || mode === "indexer") await screen.findByRole("alert");
+    if (mode === "network" || mode === "ahead") await waitFor(() => expect(fact("Finality")).toBe("Finality unavailable"));
+    if (mode === "height" || mode === "repeat" || mode === "behind") {
+      await waitFor(() => expect(document.querySelectorAll(".block-list li")).toHaveLength(mode === "height" ? 1 : 2));
+    }
+    expect(first()).toContain("Finality unavailable");
+    view.rerender(<NetworkStatusPanel net={net} height={3n} />);
+    await waitFor(() => expect(first()).toContain("not final yet"));
+  },
+);
+
+test("a different connection cannot display the last block page while it loads", async () => {
+  const old = await connected();
+  const next = await connected();
+  const view = render(<NetworkStatusPanel net={old} height={1n} />);
+  await waitFor(() => expect(document.querySelectorAll(".block-list li")).toHaveLength(3));
+  vi.spyOn(heartwoodOf(next)!.reader, "blocks").mockRejectedValue(new Error("New page unavailable"));
+  view.rerender(<NetworkStatusPanel net={next} height={1n} />);
+  expect(document.querySelector(".block-list")).toBeNull();
+  await screen.findByRole("alert");
+  expect(document.querySelector(".block-list")).toBeNull();
+});
+
 test("an invalid block date leaves the block and its neighbors visible", async () => {
   const net = await connected();
   const reader = heartwoodOf(net)!.reader;
