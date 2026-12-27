@@ -233,7 +233,7 @@ export default function App() {
   const [requestedPage, setPage] = useState<Page>("overview");
   const [backStack, setBackStack] = useState<Visit[]>([]);
   const [walletTab, setWalletTab] = useState<WalletTab>("activity");
-  const [manageAssetId, setManageAssetId] = useState<string | null>(null);
+  const [assetTarget, setAssetTarget] = useState<{ scope: string; id: string } | null>(null);
   const [flowReturn, setFlowReturn] = useState<FlowReturn | null>(null);
   const [openedWallet, setOpenedWallet] = useState<{ profileId: string; walletId: string } | null>(null);
   const [data, setData] = useState<WalletData | null>(null);
@@ -406,6 +406,16 @@ export default function App() {
   const checkedNet = identityPending ? null : net;
   const flowScope = JSON.stringify([activeProfile?.id, selected?.id, selected?.address,
     activeProfile?.network.chainId, activeProfile?.network.nethash]);
+  const walletViewKey = JSON.stringify([profileEpoch, flowScope, state.network.kind, state.network.relay, state.network.indexer]);
+  // An Activity link applies only to this visit, on the wallet and network that opened it.
+  useEffect(() => {
+    if (assetTarget && (page !== "assets" || assetTarget.scope !== walletViewKey)) setAssetTarget(null);
+  }, [assetTarget, page, walletViewKey]);
+  const openAuthority = selected?.kind === "phrase" ? (id: string) => {
+    if (deletingNow.current || !currentSession()) return;
+    setAssetTarget({ scope: walletViewKey, id });
+    navigate("assets");
+  } : undefined;
   if (checkedNet) lastCheckedNet.current = { net: checkedNet, scope: flowScope };
   const checkPassed = identityPending && net !== null && identityChecked(net);
   const keep = flowKept || (keptBefore.current && checkPassed);
@@ -654,7 +664,7 @@ export default function App() {
       setNet(null);
       setData(null);
       setAction(null);
-      setManageAssetId(null);
+      setAssetTarget(null);
       setWalletSetup(null);
       setWalletMenu(false);
       setNetworkMenu(false);
@@ -862,7 +872,7 @@ export default function App() {
       setNet(null);
       setData(null);
       setAction(null);
-      setManageAssetId(null);
+      setAssetTarget(null);
       setWalletSetup(null);
       setPage("overview");
       return;
@@ -1435,18 +1445,18 @@ export default function App() {
             : walletProps
               ? <WalletOverview {...walletProps} onOpenWallet={openWallet} onWallets={() => navigate("wallets")} onGovernance={() => navigate("governance")} />
               : <Overview state={state} onNavigate={navigate} onSelect={openWallet} />)}
-          {(page === "wallets" || page === "walletDetail") && <Wallets key={selected?.id} tab={walletTab} onTab={setWalletTab} onSaveIcon={saveIcon("wallets")} detail={page === "walletDetail"} isValidator={isValidator} profileId={activeProfile.id} networkName={networkLabel} data={data} net={checkedNet} state={state} selected={selected} calendar={calendar} onSetup={openSetup} onSelect={openWallet} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} onManageAsset={selected?.kind === "phrase" ? id => { setManageAssetId(id); navigate("assets"); } : undefined} />}
+          {(page === "wallets" || page === "walletDetail") && <Wallets key={selected?.id} tab={walletTab} onTab={setWalletTab} onSaveIcon={saveIcon("wallets")} detail={page === "walletDetail"} isValidator={isValidator} profileId={activeProfile.id} networkName={networkLabel} data={data} net={checkedNet} state={state} selected={selected} calendar={calendar} onSetup={openSetup} onSelect={openWallet} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} onManageAsset={openAuthority} />}
           {page === "assets" && (withoutWallets
             ? <EmptyWalletCard name={state.profileName} copy={assetsCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
             : operationProps && (walletProps || retained)
-              ? <AssetPage key={flowScope} {...operationProps} account={operationProps.operations} connectionPending={!walletProps}
-                  initialAssetId={manageAssetId} onClearInitialAsset={() => setManageAssetId(null)}>
+              ? <AssetPage key={walletViewKey} {...operationProps} account={operationProps.operations} connectionPending={!walletProps}
+                  initialAssetId={assetTarget?.scope === walletViewKey ? assetTarget.id : null} onClearInitialAsset={() => setAssetTarget(null)}>
                   {walletProps && <WalletAssets {...walletProps} heading={nativeTicker(walletProps.net)} />}
                 </AssetPage>
               : walletProps ? <WalletAssets {...walletProps} /> : <Assets />)}
           {page === "activity" && (withoutWallets
             ? <EmptyWalletCard name={state.profileName} copy={activityCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
-            : walletProps ? <WalletActivity {...walletProps} onManageAsset={selected?.kind === "phrase" ? id => { setManageAssetId(id); navigate("assets"); } : undefined} /> : <ActivityPage />)}
+            : walletProps ? <WalletActivity {...walletProps} onManageAsset={openAuthority} /> : <ActivityPage />)}
           {page === "send" && (!selected || selected.kind !== "phrase"
             ? renderSigningPrompt("send a transfer")
             : flowNet

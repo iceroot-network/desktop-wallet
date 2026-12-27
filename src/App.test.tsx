@@ -488,6 +488,31 @@ async function openWalletActions(name: string) {
   return detail;
 }
 
+test("an asset opened from activity does not reopen when returning to Assets", async () => {
+  const pages = await import("./WalletPages");
+  const assets = await import("./AssetPage");
+  const activity = vi.spyOn(pages, "WalletActivity").mockImplementation(({ onManageAsset }) =>
+    <button onClick={() => onManageAsset?.("a".repeat(64))}>Manage asset authority</button>);
+  const listing = vi.spyOn(assets, "AssetPage").mockImplementation(({ initialAssetId }) =>
+    <p>{initialAssetId ? "Displaying the linked asset" : "Displaying the asset list"}</p>);
+  try {
+    await heldProfileOnSwitchableNode();
+    const detail = await chooseFromWallets("Main");
+    fireEvent.click(await detail.findByRole("button", { name: "Manage asset authority" }));
+    await screen.findByText("Displaying the linked asset");
+    fireEvent.click(screen.getByRole("button", { name: "Back to wallet" }));
+    const heading = await screen.findByRole("heading", { name: "Main", level: 2 });
+    const wallet = within(heading.closest<HTMLElement>(".wallet-detail-shell")!);
+    fireEvent.click(wallet.getByRole("button", { name: "More wallet actions" }));
+    fireEvent.click(wallet.getByRole("button", { name: "Assets" }));
+    await screen.findByText("Displaying the asset list");
+    expect(screen.queryByText("Displaying the linked asset")).toBeNull();
+  } finally {
+    activity.mockRestore();
+    listing.mockRestore();
+  }
+});
+
 test("the main navigation stays limited to wallet entry points, contacts and the global directory before and after the network read", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);
