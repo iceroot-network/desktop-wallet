@@ -180,6 +180,115 @@ test("the dashboard refuses a different validator until Retry returns the select
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+const staleNotice = "Showing the last successful read. This information may be out of date.";
+
+test.each([
+  "outage", "busy", "first", "missing", "malformed", "unexpected body", "cancelled", "wrong chain", "different wallet", "different network",
+])("dashboard refresh retains only a matching successful read (%s)", async mode => {
+  const initial = asValidator();
+  const record = vi.fn(reads().record);
+  const transient = new ChainError("unavailable", "The network is unavailable. Try again in a moment.");
+  const reason = mode === "busy" ? new ChainError("refused", "Busy", { status: 503 })
+    : mode === "missing" ? new ChainError("refused", "Missing", { status: 404, nodeCode: "validator_not_found" })
+    : mode === "malformed" ? new ChainError("bad-answer", "Malformed", { what: "validator.address" })
+    : mode === "unexpected body" ? new ChainError("unavailable", "Unavailable", { status: 200 })
+    : mode === "cancelled" ? new ChainError("unavailable", "Cancelled", { cancelled: true })
+    : mode === "wrong chain" ? new ChainError("wrong-chain", "Wrong network") : transient;
+  if (mode === "first") record.mockRejectedValueOnce(reason);
+  const given = reads({ record });
+  const view = (height: bigint) => {
+    const otherWallet = height > 601n && mode === "different wallet";
+    const otherNetwork = height > 601n && mode === "different network";
+    const selected = otherWallet ? { ...ref, id: "second" } : ref;
+    const wallets = initial.wallets.map(w => ({ ...w, ref: selected }));
+    return <ValidatorDashboard net={net} data={{ ...initial, wallets, height }} selectedWalletId={selected.id}
+      cacheKey={otherNetwork ? "other" : "current"} onSelectWallet={() => {}} selected={selected} reads={given} onProfile={() => {}} />;
+  };
+  const dashboard = render(view(601n));
+  if (mode !== "first") {
+    await screen.findByRole("heading", { name: "Overview" });
+    record.mockRejectedValueOnce(reason);
+    dashboard.rerender(view(602n));
+  }
+  const notice = await screen.findByRole("alert");
+  const keep = mode === "outage" || mode === "busy";
+  expect(!!screen.queryByRole("heading", { name: "Overview" })).toBe(keep);
+  expect(notice.textContent?.includes(staleNotice)).toBe(keep);
+  if (!keep) return;
+  expect(screen.getByText(/^Read at block /).textContent).toContain(String(readValidatorRecord(recorded.seated.record).stamp.height));
+  fireEvent.click(within(notice).getByRole("button", { name: "Retry" }));
+  expect(screen.getByRole("heading", { name: "Overview" })).toBeTruthy();
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(record).toHaveBeenCalledTimes(3);
+});
+
+test("dashboard refresh preserves the open reward page through an outage and retry", async () => {
+  const record = vi.fn(reads().record);
+  const given = reads({ record });
+  const view = (height: bigint) => <ValidatorDashboard net={net} data={{ ...asValidator(), height }} selectedWalletId={ref.id}
+    onSelectWallet={() => {}} selected={ref} reads={given} onProfile={() => {}} />;
+  const dashboard = render(view(601n));
+  await screen.findByRole("heading", { name: "Overview" });
+  open("Rewards");
+  fireEvent.click(await screen.findByRole("button", { name: "Older" }));
+  await screen.findByText("Page 2 of 2");
+  record.mockRejectedValueOnce(new ChainError("unavailable", "Unavailable"));
+  dashboard.rerender(view(602n));
+  const notice = await screen.findByRole("alert");
+  expect(screen.getByText("Page 2 of 2")).toBeTruthy();
+  fireEvent.click(within(notice).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(screen.getByText("Page 2 of 2")).toBeTruthy();
+});
+
+test("dashboard refresh marks separate record and seat failures and clears each after a fresh read", async () => {
+  const initial = asValidator();
+  const record = vi.fn(reads().record);
+  const seat = vi.fn(reads().seat);
+  const given = reads({ record, seat });
+  const view = (height: bigint) => <ValidatorDashboard net={net} data={{ ...initial, height }} selectedWalletId={ref.id}
+    onSelectWallet={() => {}} selected={ref} reads={given} onProfile={() => {}} />;
+  const dashboard = render(view(601n));
+  await waitFor(() => expect(facts()["Seat"]).toBe("Holds a seat"));
+  record.mockRejectedValueOnce(new ChainError("unavailable", "Record unavailable"));
+  seat.mockRejectedValueOnce(new ChainError("unavailable", "Seat unavailable"));
+  dashboard.rerender(view(602n));
+  await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(2));
+  for (const warning of screen.getAllByRole("alert")) expect(warning.textContent).toContain(staleNotice);
+  expect(facts()["Seat"]).toBe("Holds a seat");
+  dashboard.rerender(view(603n));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});
+
+test.each(["outage", "malformed"])("dashboard refresh never reports a partial calculation as the previous total (%s)", async mode => {
+  const source = reads();
+  let fail = false;
+  let visited = 0;
+  const rewardBlocks: ValidatorReads["rewardBlocks"] = async (address, query) => {
+    if (fail && query.minTimeMs !== undefined && ++visited === 2) {
+      throw new ChainError(mode === "outage" ? "unavailable" : "bad-answer", "Count unavailable");
+    }
+    return source.rewardBlocks(address, query);
+  };
+  show(reads({ rewardBlocks, blockTime: async height => height === 1 ? TIP - 100 * 86_400_000 : TIP - 60_000 }));
+  open("Rewards");
+  await screen.findByText(/^Counted 30 UTC days/);
+  const totals = () => document.querySelector(".validator-totals")?.textContent;
+  const complete = totals();
+  expect(complete).toContain("48.75 ROOT");
+  fail = true;
+  open("Count more");
+  const notice = await screen.findByRole("alert");
+  expect(notice.textContent?.includes(staleNotice)).toBe(mode === "outage");
+  if (mode === "outage") expect(totals()).toBe(complete);
+  else expect(totals()).not.toContain("ROOT");
+  fail = false;
+  fireEvent.click(within(notice).getByRole("button", { name: "Retry" }));
+  if (mode === "outage") expect(totals()).toBe(complete);
+  await screen.findByText(/^Counted 90 UTC days/);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("a failed read says so with Retry, which reads again", async () => {
   const record = vi.fn()
     .mockRejectedValueOnce(new ChainError("unavailable", "The network is unavailable. Try again in a moment."))

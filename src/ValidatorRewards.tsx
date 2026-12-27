@@ -5,7 +5,7 @@ import type { Network } from "./chainTypes";
 import { rewardsActive, utcDayCount, utcDayLabel } from "./validatorFigures";
 import { countDays, daysBack, sinceRegistration, windowTotal, type DayTotal } from "./validatorTotals";
 import type { ValidatorReads, ValidatorRecord } from "./validatorReads";
-import { ReadAt, ReadStatus, failure, money, useQueueBusy, useRead } from "./validatorUi";
+import { ReadAt, ReadStatus, STALE_READ, failure, money, temporaryReadFailure, useQueueBusy, useRead } from "./validatorUi";
 
 const PAGE = 25;
 /** The days counted when the section opens, and how many more one press of "Count more" adds. */
@@ -44,13 +44,21 @@ export function RewardsSection(props: {
   // The sums: one run per address, per "Count more", per "Retry" and per tick (five minutes); a run still going when one of them comes is stopped and started again.
   const [depth, setDepth] = useState(FIRST_DAYS);
   const [totals, setTotals] = useState<Totals | null>(null);
+  // A failed refresh may reuse only a completed run, with its original block and time window.
+  const complete = useRef<Totals | null>(null);
+  const [recounting, setRecounting] = useState(false);
   const [totalsError, setTotalsError] = useState<{ message: string; notFound: boolean } | null>(null);
   const [again, setAgain] = useState(0);
-  useEffect(() => { setTotals(null); setTotalsError(null); setDepth(FIRST_DAYS); }, [address]);
+  useEffect(() => {
+    complete.current = null;
+    setTotals(null); setTotalsError(null); setDepth(FIRST_DAYS);
+  }, [address, record.registrationHeight, props.cacheKey]);
   useEffect(() => {
     let stopped = false;
     const cancelled = () => stopped;
-    setTotalsError(null);
+    const keepPrevious = complete.current !== null;
+    setRecounting(keepPrevious);
+    if (!keepPrevious) { setTotalsError(null); setTotals(null); }
     void (async () => {
       const head = await reads.rewardBlocks(address, { offset: 0, limit: 1 }, cancelled);
       if (stopped) return;
@@ -64,15 +72,21 @@ export function RewardsSection(props: {
       const available = utcDayCount(registeredMs, tipTimeMs);
       const target = Math.max(1, Math.min(depth, available));
       const days = daysBack(tipTimeMs, target);
-      setTotals(current => ({ tipTimeMs, tipHeight: head.stamp.height, registeredMs, target, counted: current?.counted ?? new Map(), running: true }));
-      await countDays(reads, address, days, {
+      const period = { tipTimeMs, tipHeight: head.stamp.height, registeredMs, target };
+      if (!keepPrevious) setTotals({ ...period, counted: new Map(), running: true });
+      const counted = await countDays(reads, address, days, {
         key: props.cacheKey, tipTimeMs, finalTimeMs, stopped: cancelled,
-        onDay: counted => { if (!stopped) setTotals({ tipTimeMs, tipHeight: head.stamp.height, registeredMs, target, counted: new Map(counted), running: true }); },
+        onDay: partial => { if (!stopped && !keepPrevious) setTotals({ ...period, counted: new Map(partial), running: true }); },
       });
-      if (!stopped) setTotals(current => current && { ...current, running: false });
+      if (stopped) return;
+      complete.current = { ...period, counted, running: false };
+      setTotals(complete.current);
+      setRecounting(false); setTotalsError(null);
     })().catch(error => {
       if (stopped) return;
-      setTotals(null);
+      setRecounting(false);
+      if (!temporaryReadFailure(error)) complete.current = null;
+      setTotals(complete.current);
       setTotalsError(failure(error, "The totals could not be counted"));
     });
     return () => { stopped = true; };
@@ -98,11 +112,12 @@ export function RewardsSection(props: {
       <div><dt>Last 30 days</dt><dd>{view(month)}</dd></div>
       <div><dt>Since registration</dt><dd>{view(since)}</dd></div>
     </dl>
-    <p className="flow-note" aria-live="polite">
-      {totalsError ? <span role="alert">{totalsError.message} {!totalsError.notFound && <button type="button" className="text-link" onClick={() => setAgain(value => value + 1)}>Retry</button>}</span>
+    <p className="flow-note" aria-live="polite" aria-busy={recounting}>
+      {totalsError ? <span role="alert">{totalsError.message} {totals && STALE_READ}{" "}
+          {!totalsError.notFound && <button type="button" className="text-link" disabled={recounting} onClick={() => setAgain(value => value + 1)}>Retry</button>}</span>
         : totals?.running ? `Counting: ${countedNow} of ${totals.target} days${busy ? ". The indexer is busy. Trying again." : ""}`
           : totals ? `Counted ${totals.target} UTC days. Days are UTC days; the last 7 and 30 days include today.` : "Counting the days…"}
-      {totals && !totals.running && since && !since.complete && <> <button type="button" className="text-link" onClick={() => setDepth(value => value + MORE_DAYS)}>Count more</button></>}
+      {!totalsError && totals && !totals.running && since && !since.complete && <> <button type="button" className="text-link" disabled={recounting} onClick={() => setDepth(value => value + MORE_DAYS)}>Count more</button></>}
     </p>
     <ReadStatus state={list.state} retry={list.retry} reading="Reading the blocks…" busyNow={busy} />
     {page1 && page1.blocks.length === 0 && <p className="flow-note">{page === 1 ? "No blocks yet. A validator forges blocks once it holds a seat." : "No blocks on this page."}</p>}

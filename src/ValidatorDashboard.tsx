@@ -91,7 +91,7 @@ function Body(props: WalletPageProps & { address: string; reads: ValidatorReads;
         : note && <p className="flow-note validator-banner" role="note">{note}</p>}
       {data && section === "overview" && <>
         <Overview net={net} record={data} seat={seat.state} refreshing={record.refreshing || seat.refreshing} privacy={privacy} calendar={props.calendar} appHeight={height} rate={rate} />
-        {seat.state.status === "error" && <ReadStatus state={seat.state} retry={seat.retry} reading="" />}
+        {seat.state.status !== "loading" && <ReadStatus state={seat.state} retry={seat.retry} reading="" />}
       </>}
       {data && section === "rewards" && <RewardsSection {...common} record={data} cacheKey={props.cacheKey} tick={tick} />}
       {data && section === "production" && <ProductionSection {...common} record={data} refresh={round} onRate={onRate} />}
@@ -120,7 +120,11 @@ export function ValidatorDashboard(props: WalletPageProps & { selected: WalletRe
   else if (data.directoryUnavailable) body = <DirectoryError retry={props.retryDirectory} />;
   else if (!own) body = <p className="flow-note">This wallet's account is not a validator. <button type="button" className="text-link" onClick={props.onProfile}>Open validator profile</button></p>;
   else if (!reads) body = <p className="flow-note">Connect to the confirmed network to read this validator.</p>;
-  else body = <Body key={`${net.chain.nethash}:${selected.id}:${own.address}`} {...props} address={own.address} reads={reads} cacheKey={props.cacheKey ?? `${heartwoodOf(net)?.config.genesisHash ?? "network"}:${own.address}`} />;
+  else {
+    const cacheKey = props.cacheKey ?? `${heartwoodOf(net)?.config.genesisHash ?? "network"}:${own.address}`;
+    body = <Body key={JSON.stringify([net.chain.nethash, selected.id, own.address, cacheKey])}
+      {...props} address={own.address} reads={reads} cacheKey={cacheKey} />;
+  }
   return <div><section className="panel validator-panel">
     <div className="panel-head"><h2><ChartNoAxesCombined size={19} aria-hidden="true" />This wallet's validator</h2><WalletSelect {...props} /></div>
     <div className="panel-body">{body}</div>
