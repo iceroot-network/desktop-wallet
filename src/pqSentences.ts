@@ -28,6 +28,13 @@ const OWN_REFUSALS: Readonly<Record<string, string>> = {
 
 /** The words for a refusal of a send step, or undefined when no table has any for `code`. */
 export function sentenceFor(code: string, details: Details, phase: Phase): string | undefined {
+  if (code === "BuildRefused") {
+    switch (details["problem"]) {
+      case "stale-authorization": return "The holder’s account has changed. Ask for a new permission.";
+      case "authorization-expired": return "This permission has expired. Ask for a new permission.";
+      case "claim-not-first": return "Claiming a name must be this account’s first transaction.";
+    }
+  }
   const refusal = code === "NotSent" ? details["refusal"] : undefined;
   if (typeof refusal === "string" && Object.hasOwn(OWN_REFUSALS, refusal)) return OWN_REFUSALS[refusal];
   return sharedSentenceFor(code, details, phase);

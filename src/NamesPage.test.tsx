@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { NamesPage } from "./NamesPage";
+import { toPqError } from "./pqKeys";
 import { openHeartwood } from "./heartwoodNetwork";
 import { walletOperations } from "./walletOperations";
 import { FUNDED_ADDRESS, INDEXER_BASE, RECORDED, RELAY_BASE, replay } from "./test/heartwoodReplay";
@@ -32,6 +33,33 @@ test("register reviews the typed name before any signing", async () => {
   expect(screen.getByText("Includes the name registration surcharge.")).toBeTruthy();
   expect(screen.getByText("Total leaving the account").nextElementSibling?.textContent).toBe("125.00003125 ROOT");
   expect(command.mock.calls.map(call => call[0])).not.toContain("id_draft_sign");
+});
+
+test.each([
+  ["stale-authorization", "The holder’s account has changed. Ask for a new permission."],
+  ["authorization-expired", "This permission has expired. Ask for a new permission."],
+  ["claim-not-first", "Claiming a name must be this account’s first transaction."],
+  ["nonce-exhausted", "This account cannot send another transaction."],
+  ["unknown", "The transfer could not be put together."],
+] as const)("a rejected name claim explains the builder result %s", async (problem, sentence) => {
+  const permission = { name: "alder", holder: other, holderNonce: "1", expiry: 20 };
+  const { props, command } = testOperationScreen({ kind: "name-claim", operation: permission });
+  props.operations.identity.mockResolvedValue(identity);
+  const run = command.getMockImplementation()!;
+  command.mockImplementation(async (name, args) => {
+    if (name === "id_draft_name_claim") throw toPqError({ code: "BuildRefused", details: { problem } });
+    return run(name, args);
+  });
+  render(<NamesPage {...props} canSign />);
+  fireEvent.click(await screen.findByRole("button", { name: "Claim a name" }));
+  const signed = JSON.stringify({ ...permission, claimant: FUNDED_ADDRESS, signature: "fixture" });
+  fireEvent.change(screen.getByLabelText("Signed permission"), { target: { value: signed } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  expect((await screen.findByRole("alert")).textContent).toContain(sentence);
+  const calls = command.mock.calls.map(([name]) => name);
+  expect(calls).toContain("id_draft_name_claim");
+  expect(calls).not.toContain("id_draft_sign");
+  expect(calls).not.toContain("id_signed_submit");
 });
 
 test("claim reviews the permission holder, recipient and expiry", async () => {
