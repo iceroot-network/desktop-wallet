@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { subscribeLocks } from "./keys";
+import { walletUpdateHint } from "./pqKeys";
 import { Confirm, Facts, Note, Section, type DataProps } from "./requestKit";
 import { LOOK_ALIKE_CONFIRM, lookAlikeWarning, valueText } from "./shared/wallet-ops/assetText";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
@@ -145,7 +146,8 @@ export function SwapConnect({ operations, onChanged, onExit }: DataProps) {
     } catch (error) {
       if (job.active()) {
         session.cancel();
-        setProblem(error instanceof SwapRefusal ? error.message : "Could not verify this Desktop link or its live terms. Check Testnet and the original tab, then request a new link.");
+        setProblem(walletUpdateHint(error) ?? (error instanceof SwapRefusal ? error.message
+          : "Could not verify this Desktop link or its live terms. Check Testnet and the original tab, then request a new link."));
       }
     } finally { job.end(); }
   }

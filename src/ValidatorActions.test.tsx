@@ -60,6 +60,20 @@ async function startRegistration(name = "alder") {
 
 const WINDOWS_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0 Safari/537.36 Edg/140.0";
 
+test("an older active wallet needs a local update before preparing a resignation", async () => {
+  const { props, log } = screenFor({ identity: asValidator, props: { status: "active" } });
+  vi.spyOn(props.operations, "isUnlocked").mockReturnValue(false);
+  const unlock = vi.spyOn(props.operations, "unlock").mockRejectedValue(new PqError("LegacyWalletPasswordRequired", "Update needed"));
+  fireEvent.click(await screen.findByRole("button", { name: "Resign as a validator for now" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Open the selected wallet in Wallets and choose Update this wallet. Then return here and try again.",
+  );
+  expect(unlock).toHaveBeenCalledTimes(1);
+  expect(log.some(name => name.includes("draft"))).toBe(false);
+  expect(document.querySelector('input[type="password"]')).toBeNull();
+});
+
 test("on Windows the register button is offered like anywhere else, and the folder is named in Windows' words", async () => {
   const agent = vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(WINDOWS_AGENT);
   try {

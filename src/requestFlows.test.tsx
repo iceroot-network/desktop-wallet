@@ -411,6 +411,27 @@ test.each(["time", "hash", "offer"] as const)("%s keeps the selected asset when 
   if (flow === "offer") expect(screen.getByLabelText("Asset id you want")).toBeTruthy();
 });
 
+test("an older active wallet needs a local update before making an offer", async () => {
+  const { props, command } = account({}, { reader: lockReader([]) });
+  vi.spyOn(props.operations, "pin").mockReturnValue(pin);
+  vi.spyOn(props.operations, "isUnlocked").mockReturnValue(false);
+  const unlock = vi.spyOn(props.operations, "unlock").mockRejectedValue(keys.toPqError({ code: "LegacyWalletPasswordRequired" }));
+  const view = render(<SwapPage {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
+  await within(screen.getByLabelText("You want")).findByRole("option", { name: /GOLD/ });
+  fireEvent.change(screen.getByLabelText("Amount you give in ROOT"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("You want"), { target: { value: GOLD.id } });
+  fireEvent.change(screen.getByLabelText("Amount you want"), { target: { value: "3" } });
+  fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "50" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Open the selected wallet in Wallets and choose Update this wallet. Then return here and try again.",
+  );
+  expect(unlock).toHaveBeenCalledTimes(1);
+  expect(command).not.toHaveBeenCalled();
+  expect(view.container.querySelector('input[type="password"]')).toBeNull();
+});
+
 test("an offer keeps the wanted asset even when the maker no longer holds it", async () => {
   const assetBalances = vi.fn(async () => [GOLD]);
   const { props } = account({}, { reader: { ...lockReader([]), assetBalances } });

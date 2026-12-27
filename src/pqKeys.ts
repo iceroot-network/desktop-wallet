@@ -94,6 +94,13 @@ export function toPqError(reason: unknown, phase: Phase = "read"): PqError {
 }
 const refusal = toPqError;
 
+/** Views without a password form send the user back to the selected wallet. */
+export function walletUpdateHint(reason: unknown): string | undefined {
+  return reason instanceof PqError && reason.code === "LegacyWalletPasswordRequired"
+    ? "Open the selected wallet in Wallets and choose Update this wallet. Then return here and try again."
+    : undefined;
+}
+
 /** The words for a `PqError` or any error, never a secret. `ticker` is what the network's coin is shown as (`nativeTicker`). */
 export function pqErrorText(error: unknown, fallback: string, ticker: string = NATIVE_SYMBOL): string {
   // A bridge refusal is already a `PqError` with a fixed sentence; any other error is this app's own.

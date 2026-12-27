@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { lockAll } from "./keys";
+import { PqError } from "./pqKeys";
 import { SwapConnect } from "./SwapConnect";
 import { SWAP_ORIGIN, SWAP_TESTNET, SwapSession, type SwapRequest } from "./swapProtocol";
 import * as receipts from "./swapReceipt";
@@ -122,6 +123,37 @@ function setup() {
 
   return { review, open, prepare, dispose, execute, approve, deny, disconnect, cancel, onExit, onChanged, unmount };
 }
+
+test("an older active wallet needs a local update before opening a Desktop link", async () => {
+  const unlock = vi.fn().mockRejectedValue(new PqError("LegacyWalletPasswordRequired", "Update needed"));
+  const ops = {
+    wallet: () => ({ address: account, kind: "phrase" }), requireIdentity: vi.fn(), isUnlocked: () => false, unlock,
+    pin: () => ({ chainId: "17668", genesisHash: SWAP_TESTNET.genesisHash }), hrp: () => "tice",
+  };
+  const request = vi.spyOn(SwapSession.prototype, "open").mockRejectedValue(new Error("Unexpected request"));
+  vi.spyOn(receipts, "loadReceipt").mockResolvedValue(null);
+  vi.spyOn(SwapSession.prototype, "cancel").mockImplementation(() => {});
+  vi.spyOn(SwapSession.prototype, "disconnect").mockImplementation(() => {});
+  const view = render(<SwapConnect operations={ops as unknown as AccountOperations} walletName="Selected"
+    onExit={vi.fn()} onChanged={vi.fn()} onActivity={vi.fn()} />);
+  const link = screen.getByLabelText<HTMLInputElement>("Desktop link");
+  fireEvent.change(link, { target: { value: "offline placeholder" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review request" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Open the selected wallet in Wallets and choose Update this wallet. Then return here and try again.",
+  );
+  expect(unlock).toHaveBeenCalledTimes(1);
+  expect(request).not.toHaveBeenCalled();
+  expect(link.value).toBe("");
+  // The one-use Desktop link stays masked. No wallet password field should appear.
+  expect(screen.getByLabelText("Desktop link")).toBe(link);
+  expect(link.type).toBe("password");
+  expect(link.autocomplete).toBe("off");
+  const inputs = view.container.querySelectorAll("input");
+  expect(inputs).toHaveLength(1);
+  expect(inputs[0]).toBe(link);
+  expect(screen.queryByLabelText(/previous password/i)).toBeNull();
+});
 
 test("an overlong paste clears the previous link and cannot reach the relay", () => {
   const { open } = setup();

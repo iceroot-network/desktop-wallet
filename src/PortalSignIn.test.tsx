@@ -31,6 +31,22 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+test.each(["legacy", "other"])("an older active wallet gets local guidance only for a typed refusal in Portal (%s)", async kind => {
+  const failure = kind === "legacy" ? keys.toPqError({ code: "LegacyWalletPasswordRequired" }) : new Error("LegacyWalletPasswordRequired");
+  const unlock = vi.fn().mockRejectedValue(failure);
+  const ops = {
+    wallet: () => ({ address: account.address, kind: "phrase", id: "test" }),
+    isUnlocked: () => false, unlock, requireIdentity: vi.fn(), profileId: "test",
+  };
+  const view = render(<PortalSignIn operations={ops as unknown as AccountOperations} onExit={vi.fn()} />);
+  expect((await screen.findByRole("alert")).textContent).toBe(kind === "legacy"
+    ? "Open the selected wallet in Wallets and choose Update this wallet. Then return here and try again."
+    : "Unlock your signing wallet on IceRoot Testnet and try again.");
+  expect(unlock).toHaveBeenCalledTimes(1);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(view.container.querySelector('input[type="password"]')).toBeNull();
+});
+
 test("a portal review requires the whole canonical message, the selected account and a live five-minute request", () => {
   expect(portalReview(message, account, now)?.message).toBe(message);
   for (const bad of [

@@ -6,7 +6,7 @@ import { Flow } from "./Flow";
 import { lockCount, subscribeLocks } from "./keys";
 import { PRESETS } from "./shared/wallet-ops/networks";
 import { useOnLock } from "./onLock";
-import { pqErrorText } from "./pqKeys";
+import { pqErrorText, walletUpdateHint } from "./pqKeys";
 import { useOperationRead } from "./useOperationRead";
 import { keyFolderText, nextSteps, onWindows, passphraseProblem, REGISTRATION_SURCHARGE, registrationBlocker, rootText, validatorNameProblem, wslDriveMount, type ResignKind } from "./validatorOps";
 import { ValidatorSession, type ValidatorReview } from "./validatorSession";
@@ -273,7 +273,9 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
       if (registering) await session.prepareRegistration({ name: heldName === null ? typed : null, heldName, passphrase, again });
       else await session.prepareResignation(action);
     } catch (error) {
-      if (!signal.aborted && mounted.current) setMessage(pqErrorText(error, "The wallet could not prepare this operation."));
+      if (!signal.aborted && mounted.current) {
+        setMessage(walletUpdateHint(error) ?? pqErrorText(error, "The wallet could not prepare this operation."));
+      }
     } finally {
       // The typed passphrases are not kept past the call that used them: the plugin holds the keys.
       setPassphrase("");

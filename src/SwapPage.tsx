@@ -14,7 +14,7 @@ import { closeLink, openLink, previewChainProblem, readDraft, releaseDraft } fro
 import type { PqLink, TrustedChain } from "./shared/wallet-ops/pqSend";
 import { OFFER_EXPIRED, offerExpiryProblem, parseOfferSummary, ROOT_ASSET_ID, rootRef, swapTakerRequest, type AssetRef, type OfferSummary } from "./assetOps";
 import { readAccountRecord, readAssetInfo, requireNoPending } from "./chainReads";
-import { pqErrorText } from "./pqKeys";
+import { pqErrorText, walletUpdateHint } from "./pqKeys";
 import { PreSignRefusal, refuseOfferShort } from "./requestGuards";
 import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RequestFlow, Section, Unavailable, useAssetChoice, useHeldAssets, useRelease, type DataProps } from "./requestKit";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
@@ -214,7 +214,7 @@ function MakeOffer(props: DataProps) {
       setBusy(false);
     } catch (reason) {
       if (!active()) return;
-      setProblem(pqErrorText(reason, "The offer could not be prepared."));
+      setProblem(walletUpdateHint(reason) ?? pqErrorText(reason, "The offer could not be prepared."));
       setBusy(false);
       await dispose();
     }
