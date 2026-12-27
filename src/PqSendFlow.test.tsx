@@ -193,7 +193,7 @@ test("the sender picker offers signing wallets only and preserves entered detail
   view.rerender(<PqSendFlow {...props} key={SECOND_WALLET.id} selected={SECOND_WALLET} />);
   expect(screen.getByLabelText<HTMLInputElement>("Recipient address").value).toBe(FIRST);
   expect(readAmount()).toBe("1.5");
-  expect(savedSendForm("profile", WALLET.id)).toBeNull();
+  expect(savedSendForm("profile", WALLET.id, SETTING)).toBeNull();
   expect(named("vault_unlock_wallet")).toHaveLength(0);
 });
 
@@ -1015,6 +1015,29 @@ test("a lock after the transfer was sent leaves its outcome on screen", async ()
   expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
 });
 
+test.each(["same", "profile", "wallet", "genesis", "chain", "node", "indexer", "kind"] as const)(
+  "the unsent payment stays with the same wallet and network after reconnecting (%s)", change => {
+    const props = sendProps();
+    const first = render(<PqSendFlow {...props} />);
+    fill(FIRST, "7");
+    fireEvent.change(screen.getByLabelText(/^Memo/), { target: { value: "lunch" } });
+    first.unmount();
+
+    const changes: Partial<Record<typeof change, Partial<NetworkSetting>>> = {
+      genesis: { nethash: "cd".repeat(32) }, chain: { chainId: "17668" },
+      node: { relay: SETTING.relay + "/another" }, indexer: { indexer: SETTING.relay + "/history" },
+      kind: { kind: "testnet" },
+    };
+    render(<PqSendFlow {...props} profileId={change === "profile" ? "second" : props.profileId}
+      selected={change === "wallet" ? SECOND_WALLET : WALLET} setting={{ ...SETTING, ...changes[change] }} />);
+
+    const label = change === "chain" ? "Amount in tROOT" : "Amount in ROOT";
+    expect(screen.getByLabelText<HTMLInputElement>(label).value).toBe(change === "same" ? "7" : "");
+    expect(screen.getByLabelText<HTMLInputElement>("Recipient address").value).toBe(change === "same" ? FIRST : "");
+    expect(screen.getByLabelText<HTMLTextAreaElement>(/^Memo/).value).toBe(change === "same" ? "lunch" : "");
+  },
+);
+
 test("the details survive the page going away and coming back, and end with the flow", async () => {
   const first = mount();
   fill(FIRST, "3");
@@ -1025,10 +1048,10 @@ test("the details survive the page going away and coming back, and end with the 
   expect((screen.getByLabelText("Amount in ROOT") as HTMLInputElement).value).toBe("3");
   expect((screen.getByLabelText("Memo", { exact: false }) as HTMLTextAreaElement).value).toBe("lunch");
   // Another wallet or profile does not see it, and Cancel drops it.
-  expect(savedSendForm("profile", "other-wallet")).toBeNull();
-  expect(savedSendForm("other-profile", WALLET.id)).toBeNull();
+  expect(savedSendForm("profile", "other-wallet", SETTING)).toBeNull();
+  expect(savedSendForm("other-profile", WALLET.id, SETTING)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Cancel/ }));
-  expect(savedSendForm("profile", WALLET.id)).toBeNull();
+  expect(savedSendForm("profile", WALLET.id, SETTING)).toBeNull();
 });
 
 test("the balance says at which block it was read and that the fee is on top", async () => {
@@ -1543,7 +1566,7 @@ test.each(["mode", "sender"])("a %s switch retains the original holder for compa
   expect([...drafts.values()][0].outputs[0].address).toBe(SECOND);
   fireEvent.click(button("Edit details"));
   fill("", "1");
-  expect(savedSendForm("profile", WALLET.id)?.nameHistory.size).toBe(0);
+  expect(savedSendForm("profile", WALLET.id, SETTING)?.nameHistory.size).toBe(0);
 });
 
 test("a relay outage stops a large batch after the in-flight group and retry checks all unresolved names", async () => {

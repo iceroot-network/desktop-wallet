@@ -159,7 +159,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   const account = JSON.stringify([chain?.chainId, chain?.genesisHash, selected?.address]);
   const submitting = useSyncExternalStore(subscribePayments, () => sending.has(account));
   // What was typed before the page went away and came back (sendForm.ts); never a password or a preview.
-  const [restored] = useState(() => savedSendForm(profileId, selected?.id ?? ""));
+  const [restored] = useState(() => savedSendForm(profileId, selected?.id ?? "", setting));
   const nameHistory = useRef(restored?.nameHistory ?? new Map<string, string>()).current;
   const [mode, setMode] = useState<"single" | "multiple">(restored?.mode ?? "single");
   const [single, setSingle] = useState<Entry>(() => restored?.single ?? entry());
@@ -229,8 +229,8 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   // does not empty them (sendForm.ts). A sent transfer ends them.
   useEffect(() => {
     if (!selected) return;
-    if (sent) clearSendForm(); else saveSendForm(profileId, selected.id, { mode, single, rows, memo, max, nameHistory });
-  }, [profileId, selected, sent, mode, single, rows, memo, max, nameHistory]);
+    if (sent) clearSendForm(); else saveSendForm(profileId, selected.id, setting, { mode, single, rows, memo, max, nameHistory });
+  }, [profileId, selected, setting, sent, mode, single, rows, memo, max, nameHistory]);
 
   useEffect(() => {
     mounted.current = true;
@@ -293,8 +293,8 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   const changeSender = (id: string) => {
     if (busy || fromPending || !onFrom || id === walletId || !senders.some(wallet => wallet.id === id)) return;
     // Explicit switches keep typed details. The new wallet must calculate its own amount and build its own draft.
-    if (!savedSendForm(profileId, id)) {
-      saveSendForm(profileId, id, { mode, single: max ? { ...single, amount: "" } : single, rows, memo, max: null, nameHistory });
+    if (!savedSendForm(profileId, id, setting)) {
+      saveSendForm(profileId, id, setting, { mode, single: max ? { ...single, amount: "" } : single, rows, memo, max: null, nameHistory });
     }
     onFrom(id);
   };

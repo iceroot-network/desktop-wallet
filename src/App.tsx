@@ -1460,7 +1460,7 @@ export default function App() {
           {page === "send" && (!selected || selected.kind !== "phrase"
             ? renderSigningPrompt("send a transfer")
             : flowNet
-              ? <PqSendFlow key={selected.id} profileId={activeProfile.id} selected={selected}
+              ? <PqSendFlow key={walletViewKey} profileId={activeProfile.id} selected={selected}
                   wallets={state.profiles} onFrom={id => openWallet(id, "send")} fromPending={persisting} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={data?.wallets.find(wallet => wallet.ref.id === selected.id)?.balance} height={data?.height} operations={operationProps?.operations} signer={operationProps ? () => operationProps.operations.signingKey() : undefined} onAssets={() => navigate("assets")} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("walletDetail")} />
               : <SendOffline selected={selected} onSetup={openSetup} />)}
           {page === "burn" && (!selected || selected.kind !== "phrase"
