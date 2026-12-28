@@ -33,7 +33,8 @@ export const shownAsset = <T extends AssetRef>(asset: T, ticker: string): T => (
 type SwapLeg = { readonly row: ReviewRow; readonly summary: string };
 export type AssetReview = OperationReview & {
   readonly swap?: { readonly pay: SwapLeg; readonly receive: SwapLeg; readonly paysNative: boolean };
-  readonly rootCredit?: bigint;
+  /** A null credit means the preview confirms the lock, but not its native proceeds. */
+  readonly rootCredit?: bigint | null;
 };
 
 type Operation = Record<string, unknown>;
@@ -493,6 +494,7 @@ export function timeLockClaimRequest(platform: WalletPlatform, asset: AssetRef, 
     need(op['asset'] === asset.id && shown.length === ids.length && shown.every((id, index) => id === ids[index]));
     return {
       title: `Claim locked ${asset.symbol}`, rootDebit: 0n,
+      rootCredit: asset.id === ROOT_ASSET_ID ? null : 0n,
       rows: [...assetRows(asset), ...ids.map((id, index) => ({ label: ids.length === 1 ? 'Lock id' : `Lock id (${index + 1})`, value: id, mono: true })),
         { label: 'What it means', value: 'The units of each lock are paid to you. A lock whose time has not come is refused by the network.' }],
     };
@@ -546,6 +548,7 @@ export function htlcClaimRequest(platform: WalletPlatform, asset: AssetRef, lock
     need(op['asset'] === asset.id && op['lockId'] === id && op['secret'] === hex);
     return {
       title: `Claim a hash lock of ${asset.symbol}`, rootDebit: 0n,
+      rootCredit: asset.id === ROOT_ASSET_ID ? null : 0n,
       rows: [...assetRows(asset), { label: 'Lock id', value: id, mono: true },
         { label: 'What it means', value: 'The units are paid to you. Claiming writes the secret into the transaction, and then everybody can read it.' }],
     };
@@ -559,6 +562,7 @@ export function htlcRefundRequest(platform: WalletPlatform, asset: AssetRef, loc
     need(op['asset'] === asset.id && op['lockId'] === id);
     return {
       title: `Take back a hash lock of ${asset.symbol}`, rootDebit: 0n,
+      rootCredit: asset.id === ROOT_ASSET_ID ? null : 0n,
       rows: [...assetRows(asset), { label: 'Lock id', value: id, mono: true },
         { label: 'What it means', value: 'The units come back to you. The network allows it only once the expiry block is final, and refuses it before.' }],
     };

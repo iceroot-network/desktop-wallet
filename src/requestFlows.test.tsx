@@ -1501,6 +1501,40 @@ test("locks beyond the first 300 are reached with Show more, and the screen says
   expect(screen.queryByRole("button", { name: "Show more locks" })).toBeNull();
 });
 
+test.each(["time", "hash", "refund"] as const)("lock projection uses only verified amounts for a %s lock", async action => {
+  for (const native of [true, false]) {
+    const time = action === "time";
+    const refund = action === "refund";
+    const asset = native ? { id: "0".repeat(64), symbol: "ROOT", decimals: 18 } : GOLD;
+    const lock = wireLock({
+      claimable_now: !refund, kind: time ? "time-lock" : "htlc", role: refund ? "sender" : "recipient",
+      currency: { symbol: asset.symbol, decimals: asset.decimals, metadata: { asset_id: asset.id } },
+      amount: native ? ROOT_BALANCE.toString() : "500",
+    });
+    const reader = lockReader([lock], { ...lock, expiry_height: 36, expiry_final: refund });
+    const secret = "a5".repeat(32);
+    const operation = time ? { asset: asset.id, ids: [LOCK] } : { asset: asset.id, lockId: LOCK, ...(refund ? {} : { secret }) };
+    const { props, command } = account({ kind: time ? "time-lock-claim" : refund ? "htlc-refund" : "htlc-claim", operation }, { reader });
+    render(<LocksPage {...props} />);
+    if (time) {
+      fireEvent.click(await screen.findByLabelText(/Claim .* from lock/));
+      fireEvent.click(screen.getByRole("button", { name: "Claim the chosen locks" }));
+    } else {
+      fireEvent.click(await screen.findByRole("button", { name: refund ? /^Take back hash lock/ : /^Claim hash lock/ }));
+      if (!refund) fireEvent.change(screen.getByLabelText("Secret"), { target: { value: secret } });
+    }
+    const review = await screen.findByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+    await waitFor(() => expect(review.disabled).toBe(false));
+    fireEvent.click(review);
+    const details = within(await screen.findByLabelText("What you sign"));
+    expect(details.getByText("Fee").nextElementSibling?.textContent).toBe("0.000000000000001 ROOT");
+    if (native) expect(details.queryByText("ROOT balance after")).toBeNull();
+    else expect(details.getByText("ROOT balance after").nextElementSibling?.textContent).toBe("4.999999999999999 ROOT");
+    expect(command.mock.calls.some(([name]) => name === "id_draft_sign")).toBe(false);
+    cleanup();
+  }
+});
+
 test("a hash lock with final expiry cannot be opened for a claim", async () => {
   const { command } = lockPage([wireLock({ kind: "htlc", claimable_now: false })]);
   const claim = await screen.findByRole("button", { name: `Claim hash lock ${LOCK.slice(0, 8)}` });

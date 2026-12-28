@@ -500,7 +500,7 @@ function OperationReview({ review, balance, recipients }: { review: Review; bala
         </dd></div>
         <div><dt>Nonce</dt><dd>{transaction.preview.nonce}</dd></div>
         <div><dt>{isNonRootAsset ? `Total ${ticker} leaving the account` : "Total leaving the account"}</dt><dd>{swap && !swap.paysNative && `${safeText(swap.pay.summary)} + `}{transaction.shown.total} {ticker}</dd></div>
-        {balance !== null && balance >= debit && <div><dt>{ticker} balance after</dt><dd>{exactAmount(balance - debit + rootCredit, 18)} {ticker}</dd></div>}
+        {balance !== null && rootCredit !== null && balance >= debit && <div><dt>{ticker} balance after</dt><dd>{exactAmount(balance - debit + rootCredit, 18)} {ticker}</dd></div>}
       </>}
       <div><dt>Network</dt><dd>{safeText(review.preview.network)} · chain {review.preview.chainId}</dd></div>
     </dl>
