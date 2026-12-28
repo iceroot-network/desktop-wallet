@@ -1512,7 +1512,7 @@ export default function App() {
           : action ? <WalletActionFlow theme={state.theme} onWallet={mode => { setAction(null); openCreateWallet(mode); }} key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} requireResetPassword={action.kind === "reset"} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
           {page === "overview" && (withoutWallets
             ? <div className="dashboard-view">
-              <EmptyWalletCard name={state.profileName} copy={overviewCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
+              <EmptyWalletCard name={state.hideName ? null : state.profileName} copy={overviewCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
               {walletProps ? <NetworkStatusPanel net={walletProps.net} height={walletProps.data.height} calendar={calendar} /> : <Overview state={state} onNavigate={navigate} onSelect={openWallet} />}
             </div>
             : walletProps
@@ -1524,7 +1524,7 @@ export default function App() {
                 profileId={activeProfile.id} wallet={selected} needed={!!unlocked?.legacyPasswordWalletIds.includes(selected.id)}
                 active={() => !!selectedUpdate(selected)} done={() => finishUpdate(selected)} />} />}
           {page === "assets" && (withoutWallets
-            ? <EmptyWalletCard name={state.profileName} copy={assetsCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
+            ? <EmptyWalletCard name={state.hideName ? null : state.profileName} copy={assetsCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
             : operationProps && (walletProps || retained)
               ? <AssetPage key={walletViewKey} {...operationProps} account={operationProps.operations} connectionPending={!walletProps}
                   initialAssetId={assetTarget?.scope === walletViewKey ? assetTarget.id : null} onClearInitialAsset={() => setAssetTarget(null)}>
@@ -1532,7 +1532,7 @@ export default function App() {
                 </AssetPage>
               : walletProps ? <WalletAssets {...walletProps} /> : <Assets />)}
           {page === "activity" && (withoutWallets
-            ? <EmptyWalletCard name={state.profileName} copy={activityCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
+            ? <EmptyWalletCard name={state.hideName ? null : state.profileName} copy={activityCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
             : walletProps ? <WalletActivity {...walletProps} onManageAsset={openAuthority} /> : <ActivityPage />)}
           {page === "send" && (!selected || selected.kind !== "phrase"
             ? renderSigningPrompt("send a transfer")
@@ -1556,7 +1556,7 @@ export default function App() {
               ? <NamesPage key={selected.id} walletIcon={selected.icon} {...operationProps} signingPrompt={selected.kind !== "phrase" ? renderSigningPrompt("manage names") : undefined} />
               : <WalletOffline>Connect to the confirmed network to read the wallet’s name.</WalletOffline>)}
           {page === "receive" && (!selected
-            ? <EmptyWalletCard name={state.profileName} copy={receiveCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
+            ? <EmptyWalletCard name={state.hideName ? null : state.profileName} copy={receiveCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
             : walletProps ? <WalletReceive {...walletProps} /> : <Receive selected={selected} onSetup={openSetup} />)}
           {page === "contacts" && <Contacts contacts={state.contacts} theme={state.theme} onSaveIcon={saveIcon("contacts")} privateMode={state.hideBalances} onAdd={() => openContact()} onEdit={openContact} onDelete={contact => setAction({ kind: "removeContact", contact, reviewed: state.contacts })} onCopy={copy} />}
           {page === "governance" && (walletProps

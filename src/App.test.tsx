@@ -1996,6 +1996,24 @@ test.each(["Escape", "outside", "inside"] as const)("the sidebar network chooser
   expect(toggle.getAttribute("aria-label")).toBe(initial);
 });
 
+test.each([false, true])("empty Overview offers visible destinations and respects a hidden name (%s)", async hidden => {
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  const profile = emptyState();
+  Object.assign(profile.userProfiles[0], { hideName: hidden });
+  testVault.seed(profile);
+  render(<App />);
+  await unlockFromChooser("Empty profile");
+  const card = await screen.findByRole("region", { name: "You haven't added a wallet yet" });
+  expect(Boolean(within(card).queryByText(/^Hello,/))).toBe(!hidden);
+  if (hidden) expect(card.textContent).not.toContain("Empty profile");
+  expect(card.textContent).toContain("Explore Validators and Settings anytime");
+  const nav = within(screen.getByRole("navigation", { name: "Main navigation" }));
+  fireEvent.click(nav.getByRole("button", { name: "Validators" }));
+  await screen.findByRole("heading", { name: "Validators", level: 1 });
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  await screen.findByRole("heading", { name: "Settings", level: 1 });
+});
+
 test("a profile without a wallet opens directly on un-blurred Overview with an inline empty card", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   testVault.seed(emptyState());
