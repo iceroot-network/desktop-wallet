@@ -542,7 +542,8 @@ test("the intro's recovery phrase link names what it opens and opens the keystor
   const link = within(intro).getByRole("button", { name: "recovery phrase, what is a recovery phrase?" });
   fireEvent.click(link);
   const dialog = screen.getByRole("dialog", { name: "What is a recovery phrase?" });
-  expect(within(dialog).getByText(/^The password you set in the Password step only unlocks/)).toBeTruthy();
+  expect(within(dialog).getByText("Your profile password protects the encrypted copy on this device. It does not replace your recovery words.")).toBeTruthy();
+  expect(within(dialog).getByText(/You can also import a phrase of 18, 21 or 24 words\./)).toBeTruthy();
 });
 
 test("a hide that takes the focused link or its open dialog with the words leaves focus on the step's button", async () => {

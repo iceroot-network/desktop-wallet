@@ -42,8 +42,8 @@ export function RecoveryPhraseLink({ variant }: { variant: RecoveryPhraseVariant
 function RecoveryPhraseDialog({ variant, theme, returnFocus, onClose }: { variant: RecoveryPhraseVariant; theme: string | undefined; returnFocus: RefObject<HTMLButtonElement | null>; onClose: () => void }) {
   return <InfoDialog title="What is a recovery phrase?" closeLabel="Got it" className="recovery-phrase-dialog" theme={theme} returnFocus={returnFocus} onClose={onClose}>
     {variant === "keystore" ? <>
-      <p>Your recovery phrase, also called a seed phrase, is a list of 24 words, in a fixed order, that gives you access to and control of your IceRoot wallet. Your wallet's keys are created from it, so the words restore the wallet on another device, after it is removed from this device, or if you forget your password.</p>
-      <p>The password you set in the Password step only unlocks the encrypted copy of your recovery phrase kept on this device. It does not replace the words.</p>
+      <p>New IceRoot wallets have a recovery phrase of 24 words in a fixed order. You can also import a phrase of 18, 21 or 24 words. Your wallet's keys are created from it, so the words restore the wallet on another device, after it is removed from this device, or if you forget your password.</p>
+      <p>Your profile password protects the encrypted copy on this device. It does not replace your recovery words.</p>
       <p>Anyone who has these words has full control of your wallet, on any device and without your password. For example, they can:</p>
     </> : <>
       <p>Your recovery phrase, also called a seed phrase, is a list of 24 words, in a fixed order, that gives you access to and control of your IceRoot wallet. Your wallet's keys are created from it. This wallet does not keep your recovery phrase, so you enter it each time you sign after this session, on this device or another.</p>

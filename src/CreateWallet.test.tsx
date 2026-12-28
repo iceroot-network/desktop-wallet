@@ -327,7 +327,8 @@ test("the backup step asks to save the recovery phrase, and its first mention op
     // A wallet with a password: the keystore variant.
     fireEvent.click(link);
     const dialog = screen.getByRole("dialog", { name: "What is a recovery phrase?" });
-    expect(within(dialog).getByText(/^The password you set in the Password step only unlocks/)).toBeTruthy();
+    expect(within(dialog).getByText("Your profile password protects the encrypted copy on this device. It does not replace your recovery words.")).toBeTruthy();
+    expect(within(dialog).getByText(/You can also import a phrase of 18, 21 or 24 words\./)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Got it" }));
     expect(document.activeElement).toBe(link);
 
