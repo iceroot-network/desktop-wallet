@@ -104,15 +104,16 @@ function isServerError(error: IceRootError): boolean {
  * already and are shown as they are.
  */
 export function errorText(error: unknown, fallback: string): string {
+  const heading = fallback.endsWith(".") ? fallback.slice(0, -1) : fallback;
   if (error instanceof ChainError) {
     switch (error.code) {
       case "unavailable": return error.message;
       case "bad-answer":
         if (error.details["what"] === "vote[]") return "Vote status unavailable";
-        return `${fallback}: the node's answer was not in the form this wallet reads.`;
+        return `${heading}: the node's answer was not in the form this wallet reads.`;
       case "refused": return isNodeFailure(error)
         ? "The network is unavailable. Try again in a moment."
-        : `${fallback}: the node refused the request.`;
+        : `${heading}: the node refused the request.`;
       case "rate-limited": return rateLimitText(error);
       case "wrong-chain": return "The node answered for two different chains. It was not used.";
     }
@@ -154,10 +155,10 @@ export function errorText(error: unknown, fallback: string): string {
       case "UnsupportedPayload":
         return "The stored keystore could not be read. Nothing was opened.";
       default:
-        return `${fallback}: ${asSentence(error.message)}`;
+        return `${heading}: ${asSentence(error.message)}`;
     }
   }
-  return error instanceof Error && error.message ? error.message : `${fallback}.`;
+  return error instanceof Error && error.message ? error.message : asSentence(fallback);
 }
 
 /** `text` ending as a sentence: a full stop added unless it ends with one, a question or an exclamation mark. */
