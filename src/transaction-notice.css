@@ -1,0 +1,24 @@
+.transaction-notice {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-inline-start: 4px solid var(--ir-color-warning);
+  border-radius: 12px;
+  background: var(--surface-low);
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.transaction-notice:focus { outline: 2px solid var(--ir-color-warning); outline-offset: 2px; }
+.transaction-notice p { margin: 0; }
+.transaction-notice strong { font-weight: 600; color: var(--ir-color-warning); }
+.transaction-notice ol { display: grid; gap: 10px; margin: 0; padding-inline-start: 22px; }
+.transaction-notice code { display: block; direction: ltr; font: 400 13px/1.55 var(--mono); overflow-wrap: anywhere; }
+.transaction-notice-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.transaction-notice label { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.transaction-notice input[type="checkbox"] { margin: 3px 0 0; width: 18px; height: 18px; flex: none; accent-color: var(--accent); }
+.transaction-notice .button { max-width: 100%; white-space: normal; }
