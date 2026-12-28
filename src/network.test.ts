@@ -64,6 +64,14 @@ test("words a relay's limits in the wallet's own sentences, never in the node's 
   expect((failed as ChainError).message).toBe("The network is unavailable. Try again in a moment.");
 });
 
+test.each([422, 500])("wrapped account failures keep the HTTP status category (%i)", async status => {
+  const failure = await replayedError(status === 500 ? { serverError: ACCOUNT } : { unprocessable: ACCOUNT });
+  expect(failure).toMatchObject({ code: "refused", details: { status } });
+  expect(errorText(failure, "Could not read the account")).toBe(status === 500
+    ? "The network is unavailable. Try again in a moment."
+    : "Could not read the account: the node refused the request.");
+});
+
 test("tells a node that does not answer from every other failure", async () => {
   const refused = await replayedError({ unprocessable: ACCOUNT });
   // The only relay's server error is `refused` with the HTTP status.
