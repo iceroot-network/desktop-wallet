@@ -4,14 +4,14 @@
 // (lifecycle.ts) to it: `connecting` when a profile opens or the holder retries, `connected` once
 // `keepConnecting` connects, `failed` after each failed connect (untrusted when the node serves
 // another chain than the pinned one, offline otherwise; a connect the wallet makes again by itself
-// does not report `connecting`), `answered` with the height of each read of
+// does not report `connecting`), `answered` with the height and sync flag of each read of
 // `followWallets`, and `failed` with "reconnecting" on its errors, since the watch goes on. The
 // chip and the page read it through `subscribe` and `getSnapshot`.
 //
 // Portable: no React, no Tauri. A browser wallet page or the mobile wallet reports the same steps
 // from its own lifecycle.
 
-export type ConnectionState = "live" | "connecting" | "reconnecting" | "stalled" | "offline" | "untrusted-rpc";
+export type ConnectionState = "live" | "syncing" | "sync-unknown" | "connecting" | "reconnecting" | "stalled" | "offline" | "untrusted-rpc";
 export type ConnectionTone = "positive" | "progress" | "warning" | "neutral" | "danger";
 export type ConnectionSnapshot = {
   readonly state: ConnectionState;
@@ -35,6 +35,8 @@ export type ConnectionSource = {
 
 export const connectionStates: Readonly<Record<ConnectionState, ConnectionCopy>> = {
   live: { label: "Live", meaning: "Connected, new blocks arriving", action: "Balances and activity are up to date.", tone: "positive" },
+  syncing: { label: "Syncing", meaning: "The node is still catching up.", action: "Balances and activity may be out of date.", tone: "warning" },
+  "sync-unknown": { label: "Sync status unavailable", meaning: "The node did not report its sync status.", action: "Balances and activity may be out of date.", tone: "warning" },
   connecting: { label: "Connecting", meaning: "Connecting to the network", action: "Balances appear once the wallet connects.", tone: "progress" },
   reconnecting: { label: "Reconnecting", meaning: "Connection lost, retrying", action: "The wallet keeps retrying. If this lasts, check that the IceRoot node is running and your network connection is active.", tone: "warning" },
   stalled: { label: "Stalled", meaning: "Connected, but no new blocks", action: "Transfers you send now wait until new blocks arrive.", tone: "warning" },
@@ -43,7 +45,7 @@ export const connectionStates: Readonly<Record<ConnectionState, ConnectionCopy>>
 };
 
 /** Status guide order: from a healthy link to an untrusted one. */
-export const connectionOrder: readonly ConnectionState[] = ["live", "connecting", "reconnecting", "stalled", "offline", "untrusted-rpc"];
+export const connectionOrder: readonly ConnectionState[] = ["live", "syncing", "sync-unknown", "connecting", "reconnecting", "stalled", "offline", "untrusted-rpc"];
 
 /** The formatted block height, or null unless it is a safe non-negative integer. */
 export function blockHeightText(snapshot: ConnectionSnapshot): string | null {
@@ -62,9 +64,11 @@ export type ConnectionStore = ConnectionSource & {
    * The node serves the pinned chain `nethash` at `height`. Blocks are expected every
    * `blockTimeSeconds`; after three block times without a new one the link reads as stalled.
    */
-  connected(nethash: string, height: bigint, blockTimeSeconds: number): void;
+  connected(nethash: string, height: bigint, blockTimeSeconds: number, synced: boolean | null): void;
   /** The node answered at `height`, by a new block or a read: the link works. */
-  answered(height: bigint): void;
+  answered(height: bigint, synced: boolean | null): void;
+  /** A change in sync status at the same height must not reset the stall timer. */
+  syncChanged(height: bigint, synced: boolean | null): void;
   /** A failure: a connect that failed (offline, or untrusted when the node serves another chain), or a read that failed while the watch goes on (reconnecting). */
   failed(state: FailedState, text: string): void;
   /** No profile is open: nothing is known, and the last error is forgotten. */
@@ -96,16 +100,15 @@ export function createConnection(now: () => number = Date.now): ConnectionStore 
     clearTimeout(timer);
     timer = undefined;
   }
-  /** Live until three block times pass without a new block, then stalled; checked again then. */
-  function settle() {
+  /** Publish height and state together so an advancing, unsynced tip never flashes as live. */
+  function settle(blockHeight: number | null, synced: boolean | null, nethash = snapshot.nethash) {
     stopTimer();
-    const quiet = now() - movedAt;
-    if (quiet >= stallAfterMs) {
-      if (snapshot.state !== "stalled") publish({ state: "stalled" });
-      return;
+    const remaining = stallAfterMs - (now() - movedAt);
+    const state = remaining <= 0 ? "stalled" : synced === true ? "live" : synced === false ? "syncing" : "sync-unknown";
+    if (remaining > 0) timer = setTimeout(() => settle(blockHeight, synced, nethash), remaining);
+    if (state !== snapshot.state || blockHeight !== snapshot.blockHeight || nethash !== snapshot.nethash) {
+      publish({ state, blockHeight, nethash });
     }
-    if (snapshot.state !== "live") publish({ state: "live" });
-    timer = setTimeout(settle, stallAfterMs - quiet);
   }
   /** Heights past 2^53 cannot be shown exactly; the page then shows none. */
   function heightOf(height: bigint): number | null {
@@ -122,20 +125,20 @@ export function createConnection(now: () => number = Date.now): ConnectionStore 
       stopTimer();
       publish({ state: "connecting", relay, nethash, blockHeight: null });
     },
-    connected(nethash, height, blockTimeSeconds) {
+    connected(nethash, height, blockTimeSeconds, synced) {
       stallAfterMs = STALL_BLOCKS * Math.max(1, blockTimeSeconds) * 1000;
       movedAt = now();
-      publish({ nethash, blockHeight: heightOf(height) });
-      settle();
+      settle(heightOf(height), synced, nethash);
     },
-    answered(height) {
-      if (snapshot.state === "connecting" || snapshot.relay === null) return;
+    answered(height, synced) {
+      if (snapshot.state === "connecting" || snapshot.state === "untrusted-rpc" || snapshot.state === "offline" || snapshot.relay === null) return;
       const next = heightOf(height);
-      if (next !== snapshot.blockHeight) {
-        movedAt = now();
-        publish({ blockHeight: next });
-      }
-      settle();
+      if (next !== snapshot.blockHeight) movedAt = now();
+      settle(next, synced);
+    },
+    syncChanged(height, synced) {
+      if (snapshot.state !== "live" && snapshot.state !== "syncing" && snapshot.state !== "sync-unknown") return;
+      if (snapshot.blockHeight !== null && heightOf(height) === snapshot.blockHeight) settle(snapshot.blockHeight, synced);
     },
     failed(state, text) {
       stopTimer();

@@ -221,7 +221,7 @@ export type RelayStatus = {
   readonly height: number;
   readonly hash: string;
   readonly timestampMs: number;
-  readonly synced: boolean;
+  readonly synced: boolean | null;
   readonly chainId: number;
   readonly genesisHash: string;
   readonly round: number;
@@ -762,11 +762,12 @@ function readTransaction(found: Json, transaction: Json, block: { height: number
 export function readStatus(answer: Json): RelayStatus {
   const tip = blockIdentifier(answer["current_block_identifier"], "current_block_identifier");
   const genesis = blockIdentifier(answer["genesis_block_identifier"], "genesis_block_identifier");
-  const sync = rec(answer["sync_status"], "sync_status");
+  const sync = answer["sync_status"];
+  const synced = isRecord(sync) ? sync["synced"] : null;
   const metadata = rec(answer["metadata"], "metadata");
   return {
     height: tip.height, hash: tip.hash, timestampMs: count(answer["current_block_timestamp"], "current_block_timestamp"),
-    synced: sync["synced"] === true, chainId: count(metadata["chain_id"], "metadata.chain_id"), genesisHash: genesis.hash,
+    synced: typeof synced === "boolean" ? synced : null, chainId: count(metadata["chain_id"], "metadata.chain_id"), genesisHash: genesis.hash,
     round: count(metadata["round"], "metadata.round"), seats: count(metadata["seats"], "metadata.seats"),
     softwareVersion: text(metadata["software_version"], "metadata.software_version"),
     finalizedHeight: metadata["finalized_height"] === undefined ? null : count(metadata["finalized_height"], "metadata.finalized_height"),

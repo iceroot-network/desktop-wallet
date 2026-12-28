@@ -25,6 +25,7 @@ import { PqError, toPqError } from "./pqKeys";
 import { parseUserProfile, type UserProfile, type WalletReference } from "./storage";
 import { formatAmount, loadWalletData } from "./walletData";
 import { blockEvent, recordedAddresses, recordedNetwork, switchableNetwork } from "./test/replay";
+import { RECORDED } from "./test/heartwoodReplay";
 import { loadSheet, reachable, reaches } from "./test/stylesheets";
 import { TEST_PASSWORD, testVault, unlockFromChooser } from "./test/vaultHarness";
 import { ValidatorSession } from "./validatorSession";
@@ -459,6 +460,63 @@ test("a live connection whose node comes back serving another chain is dropped, 
 function fact(label: string): string {
   return screen.getByText(label, { selector: "dt" }).closest("div")?.querySelector("dd")?.textContent ?? "";
 }
+
+test.each([
+  [false, "Syncing", "The node is still catching up."],
+  [null, "Sync status unavailable", "The node did not report its sync status."],
+] as const)("sync feedback on the chip and the connection page follows a newer block (%s)", async (synced, label, meaning) => {
+  const live = await net.refresh();
+  const height = live.height + 12n;
+  const refresh = vi.spyOn(net, "refresh").mockResolvedValue({ ...live, height, synced });
+  let report!: (event: WatchEvent) => void;
+  vi.spyOn(net, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  fireEvent.click(await screen.findByRole("button", { name: /^Connection status:/ }));
+  await vi.waitFor(() => expect(fact("Block height")).toBe(Number(height).toLocaleString("en")));
+  const summary = document.querySelector(".connection-summary")!;
+  expect(screen.getByRole("button", { name: new RegExp("^Connection status: ?" + label + "$") })).toBeTruthy();
+  expect(summary.querySelector("h2")?.textContent).toBe(label);
+  expect(summary.querySelector(".connection-meaning")?.textContent).toBe(meaning);
+  expect(summary.querySelector(".connection-action")?.textContent).toBe("Balances and activity may be out of date.");
+
+  const count = refresh.mock.calls.length;
+  act(() => report({ type: "sync", height, synced: true }));
+  expect(screen.getByRole("button", { name: /^Connection status: ?Live$/ })).toBeTruthy();
+  expect(summary.querySelector(".connection-action")?.textContent).toBe("Balances and activity are up to date.");
+  expect(refresh).toHaveBeenCalledTimes(count);
+});
+
+test.each([true, false])("sync feedback keeps a newer report while accounts are loading (%s)", async initial => {
+  let synced = initial;
+  const { net: local } = await recordedNetwork({ overrides: {
+    "/network/status": () => ({ ...RECORDED.status, sync_status: { synced } }),
+  } });
+  const [address] = recordedAddresses();
+  const balance = formatAmount(local, (await local.accounts.get(address)).balances[0]?.amount ?? 0n);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const get = local.accounts.get;
+  const accounts = vi.spyOn(local.accounts, "get").mockImplementation(async id => { await held; return get(id); });
+  let report!: (event: WatchEvent) => void;
+  vi.spyOn(local, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  mocks.open.mockResolvedValue({ net: local, nethash: local.chain.nethash });
+  render(<App />);
+  const chip = () => screen.getByRole("button", { name: /^Connection status:/ }).textContent;
+  try {
+    await unlockFromChooser("Test profile");
+    await vi.waitFor(() => expect(accounts).toHaveBeenCalled());
+    expect(chip()).toContain(initial ? "Live" : "Syncing");
+    synced = !initial;
+    const fresh = await local.node.status();
+    act(() => report({ type: "sync", height: fresh.height, synced: fresh.synced }));
+    expect(chip()).toContain(synced ? "Live" : "Syncing");
+    release();
+    expect((await screen.findAllByText(balance)).length).toBeGreaterThan(0);
+    expect(chip()).toContain(synced ? "Live" : "Syncing");
+  } finally { release(); }
+});
 
 test("the connection chip opens the relay, the pinned identity, the height and the last error", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });

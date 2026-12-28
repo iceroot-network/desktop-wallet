@@ -31,7 +31,7 @@ function sameChain(status: RelayStatus | IndexerStatus, state: HeartwoodState): 
 
 /** Never extend a cutoff to a stale page or to the same height on another branch. */
 function matchesRelay(rows: readonly BlockSummary[], status: RelayStatus, indexer: IndexerStatus): boolean {
-  return status.synced && indexer.state === "following" && indexer.indexedHeight === status.height
+  return status.synced === true && indexer.state === "following" && indexer.indexedHeight === status.height
     && rows[0]?.hash === status.hash && rows.every((row, index) => row.height === status.height - index)
     && new Set(rows.map(row => row.hash)).size === rows.length;
 }

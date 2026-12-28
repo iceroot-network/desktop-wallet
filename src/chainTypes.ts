@@ -163,7 +163,8 @@ export interface ValidatorInfo {
 /** The node's own progress. */
 export interface NodeStatus {
   readonly height: bigint;
-  readonly synced: boolean;
+  /** Null when the node did not report a boolean synchronization flag. */
+  readonly synced: boolean | null;
   readonly blocksBehind: bigint;
   readonly chainTime: bigint;
 }
@@ -177,6 +178,7 @@ export interface BlockInfo {
 /** An update of `Network.watch`. */
 export type WatchEvent =
   | { readonly type: "block"; readonly block: BlockInfo }
+  | { readonly type: "sync"; readonly height: bigint; readonly synced: boolean | null }
   | { readonly type: "transaction"; readonly transaction: TxRecord }
   | { readonly type: "error"; readonly error: unknown };
 
@@ -215,6 +217,8 @@ export interface Network {
   readonly validators: { list(options?: PageOptions & { readonly offset?: number }): Promise<ValidatorDirectoryPage> };
   /** The height of the node's last block, as last read. */
   readonly height: bigint;
+  /** The synchronization report from the same read as height, if available. */
+  readonly synced?: boolean | null;
   /** Reads the node's status, and follows its height. */
   refresh(): Promise<NodeStatus>;
   /** Follows the network by polling the node; returns a function that stops the watch. */

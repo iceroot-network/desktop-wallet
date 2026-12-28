@@ -579,7 +579,7 @@ export default function App() {
       }, {
         onConnected: connected => {
           setNet(connected); setNetworkError(""); setRecovery(null); setIdentityPending(!identityChecked(connected));
-          connectionStore.connected(connected.chain.nethash, connected.height, connected.configuration.blockTime);
+          connectionStore.connected(connected.chain.nethash, connected.height, connected.configuration.blockTime, connected.synced ?? null);
         },
         onFailed: (error, retrying) => {
           const message = errorText(error, "Could not connect to the network");
@@ -599,7 +599,8 @@ export default function App() {
   useEffect(() => {
     if (!net || !walletRefs) return;
     const follow = followWallets(net, walletRefs, {
-      onData: fresh => { setData(fresh); setNetworkError(""); setIdentityPending(!identityChecked(net)); connectionStore.answered(fresh.height); },
+      onData: fresh => { setData(fresh); setNetworkError(""); setIdentityPending(!identityChecked(net)); connectionStore.answered(fresh.height, fresh.synced ?? null); },
+      onSync: connectionStore.syncChanged,
       onError: readFailed,
     });
     following.current = follow;

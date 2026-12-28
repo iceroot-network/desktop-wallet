@@ -50,8 +50,9 @@ export type WalletData = {
   readonly directoryUnavailable?: true;
   /** Present only when all pages form a complete snapshot at one block. */
   readonly directoryBlock?: string;
-  /** The node's last block when the data was read. */
+  /** The node's last block and synchronization flag from the same status read. */
   readonly height: bigint;
+  readonly synced?: boolean | null;
 };
 
 const ACCOUNT_READERS = 4;
@@ -100,7 +101,7 @@ export async function loadWalletData(net: Network, refs: readonly WalletRef[], o
   // Reads the node's status: the height the pages show ("Read at block N"), which `net.rules` and
   // the fees of the next draft follow. After a `net.watch` block event the watch's poll has just
   // refreshed the network, so its height stands; every other read asks the node.
-  const height = options.afterWatch ? net.height : (await net.refresh()).height;
+  const { height, synced } = options.afterWatch ? net : await net.refresh();
   if (options.stopped?.()) throw new WalletReadStopped();
   const readable: WalletRef[] = [];
   const unreadable: { ref: WalletRef; problem: string }[] = [];
@@ -119,12 +120,12 @@ export async function loadWalletData(net: Network, refs: readonly WalletRef[], o
   try {
     if (first.status === "rejected") throw first.reason;
     const directory = await readDirectory(net, first.value, options.stopped);
-    return { wallets, unreadable, ...directory, height };
+    return { wallets, unreadable, ...directory, height, synced };
   } catch (error) {
     // Connection, identity and account failures must still go through the normal failure path.
     if (!options.onDirectoryError || !(error instanceof BadResponse || (error instanceof ChainError && error.code === "bad-answer"))) throw error;
     options.onDirectoryError(error);
-    return { wallets, unreadable, height, validators: [], directoryUnavailable: true };
+    return { wallets, unreadable, height, synced, validators: [], directoryUnavailable: true };
   }
 }
 

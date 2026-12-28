@@ -210,6 +210,38 @@ test("pages ask the indexer for offsets: page 2 of 25 starts at 25", async () =>
   expect(calls.at(-1)?.body).toMatchObject({ offset: 200, limit: 100 });
 });
 
+test.each([undefined, null, {}, { synced: "true" }, { synced: 1 }])("sync feedback treats an unusable report as unknown (%j)", async sync => {
+  const { net } = await openHeartwood(setting, replay({ "/network/status": { ...RECORDED.status, sync_status: sync } }).post);
+  expect(net.synced).toBeNull();
+  expect((await net.refresh()).synced).toBeNull();
+});
+
+test("sync feedback after a block reuses the poll even when the directory is unavailable", async () => {
+  let answer: unknown = RECORDED.status;
+  const { post, calls } = replay({
+    "/network/status": () => answer,
+    "/validator/list": new ChainError("bad-answer", "Invalid directory"),
+  });
+  const { net } = await openHeartwood(setting, post);
+  const events: unknown[] = [];
+  const stop = net.watch({}, event => events.push(event));
+  try {
+    const tip = { ...RECORDED.status, current_block_identifier: { ...RECORDED.status.current_block_identifier, index: TIP + 1 } };
+    answer = { ...tip, sync_status: { synced: false } };
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(events).toMatchObject([{ type: "block" }]);
+    const statusReads = () => calls.filter(call => call.route === "/network/status").length;
+    const count = statusReads();
+    const data = await loadWalletData(net, [], { afterWatch: true, onDirectoryError: () => {} });
+    expect(data).toMatchObject({ height: BigInt(TIP + 1), synced: false, directoryUnavailable: true });
+    expect(statusReads()).toBe(count);
+    answer = { ...tip, sync_status: { synced: true } };
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(events[1]).toEqual({ type: "sync", height: BigInt(TIP + 1), synced: true });
+    expect(events).toHaveLength(2);
+  } finally { stop(); }
+});
+
 test("a refresh reads the status again, and a node that now serves another chain is refused", async () => {
   let answer: unknown = RECORDED.status;
   const { net } = await openHeartwood(setting, replay({ "/network/status": () => answer }).post);

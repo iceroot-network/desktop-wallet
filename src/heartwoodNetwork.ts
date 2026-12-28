@@ -253,6 +253,7 @@ function buildNetwork(state: HeartwoodState, setting: HeartwoodSetting): Network
       },
     },
     get height() { return BigInt(state.status.height); },
+    get synced() { return state.status.synced; },
     refresh: read,
     watch(_filter: unknown, handler: (event: unknown) => void, options: { intervalMs?: number } = {}) {
       let last = state.status.height;
@@ -261,9 +262,17 @@ function buildNetwork(state: HeartwoodState, setting: HeartwoodSetting): Network
       const timer = setInterval(() => {
         if (busy || stopped) return;
         busy = true;
+        const previousSync = state.status.synced;
         read().then(
           status => {
-            if (!stopped && Number(status.height) > last) { last = Number(status.height); handler({ type: "block", block: { height: status.height, id: state.status.hash } }); }
+            if (stopped) return;
+            if (Number(status.height) > last) {
+              last = Number(status.height);
+              handler({ type: "block", block: { height: status.height, id: state.status.hash } });
+            } else if (Number(status.height) === last && status.synced !== previousSync) {
+              // A change at the same tip updates the chip without another wallet read.
+              handler({ type: "sync", height: status.height, synced: status.synced });
+            }
           },
           (error: unknown) => { if (!stopped) handler({ type: "error", error }); },
         ).finally(() => { busy = false; });

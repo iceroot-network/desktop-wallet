@@ -266,7 +266,11 @@ function automaticInterval(net: Network, refs: readonly WalletRef[]): number {
  * nothing more is asked of it, since the holder decides (`retriesConnect`). With no failed read or
  * poll, nothing more is asked.
  */
-export function followWallets(net: Network, refs: readonly WalletRef[], handlers: { readonly onData: (data: WalletData) => void; readonly onError: (message: string, error: unknown) => void }): FollowedWallets {
+export function followWallets(net: Network, refs: readonly WalletRef[], handlers: {
+  readonly onData: (data: WalletData) => void;
+  readonly onError: (message: string, error: unknown) => void;
+  readonly onSync?: (height: bigint, synced: boolean | null) => void;
+}): FollowedWallets {
   const reads = newestOnly();
   const interval = automaticInterval(net, refs);
   let lastStart = -Infinity;
@@ -277,11 +281,16 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
   let failures = 0;
   let next: ReturnType<typeof setTimeout> | undefined;
   let checking = false;
+  let syncDuringRead: { height: bigint; synced: boolean | null } | undefined;
   const answered = (data: WalletData) => {
     failures = 0;
     clearTimeout(next);
     next = undefined;
-    handlers.onData(data);
+    // A poll can finish while accounts are loading. Only carry its flag into the same
+    // height, and only if a later status read has not superseded it.
+    const notice = syncDuringRead;
+    const newer = notice?.height === data.height && net.height === data.height && net.synced === notice.synced;
+    handlers.onData(newer ? { ...data, synced: notice.synced } : data);
   };
   const failed = (error: unknown, fallback: string) => {
     cancelAutomatic();
@@ -326,6 +335,7 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
     }
     cancelAutomatic();
     if (!running) {
+      syncDuringRead = undefined;
       lastStart = performance.now();
       running = reads.run(() => read(afterWatch), answered, () => {}).finally(() => { running = null; });
       return running;
@@ -336,7 +346,12 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
   };
   void reload();
   const unwatch = net.watch({}, (event) => {
+    if (stopped) return;
     if (event.type === "block") void reload(true);
+    if (event.type === "sync") {
+      if (running) syncDuringRead = event;
+      handlers.onSync?.(event.height, event.synced);
+    }
     if (event.type === "error") {
       countFailure(net, event.error);
       failed(event.error, "Could not read the network");

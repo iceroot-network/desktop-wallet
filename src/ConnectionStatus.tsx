@@ -6,6 +6,8 @@ import type { ConnectionSnapshot, ConnectionState } from "./connection";
 import "./connection-status.css";
 
 const icons: Record<Exclude<ConnectionState, "live">, LucideIcon> = {
+  syncing: LoaderCircle,
+  "sync-unknown": RefreshCw,
   connecting: LoaderCircle,
   reconnecting: RefreshCw,
   stalled: Pause,
@@ -17,7 +19,7 @@ const icons: Record<Exclude<ConnectionState, "live">, LucideIcon> = {
 function ConnectionIcon({ state, size, still = false }: { state: ConnectionState; size: number; still?: boolean }) {
   if (state === "live") return <span className={`connection-dot${still ? "" : " is-pulsing"}`} aria-hidden="true" />;
   const Icon = icons[state];
-  const motion = still ? "" : state === "connecting" ? " is-turning" : state === "reconnecting" ? " is-turning-slow" : "";
+  const motion = still ? "" : state === "connecting" || state === "syncing" ? " is-turning" : state === "reconnecting" ? " is-turning-slow" : "";
   return <Icon size={size} className={`connection-icon${motion}`} aria-hidden="true" />;
 }
 
