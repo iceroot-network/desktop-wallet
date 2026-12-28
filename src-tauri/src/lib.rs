@@ -3331,8 +3331,16 @@ impl VaultError {
             "WrongWallet" => Self::new("WrongWallet", error.message()),
             "KeyReleased" => Self::new("KeyReleased", error.message()),
             "OutOfMemory" => Self::new("OutOfMemory", error.message()),
-            "ParamsOutOfRange" | "Malformed" | "UnsupportedVersion" | "UnsupportedKdf"
-            | "UnsupportedPayload" => Self::vault_corrupt(error.message()),
+            "ParamsOutOfRange" => Self::new(
+                "ParamsOutOfRange",
+                "This keystore was not written with this wallet's settings, so it was not opened.",
+            ),
+            "Malformed" | "UnsupportedVersion" | "UnsupportedKdf" | "UnsupportedPayload" => {
+                Self::new(
+                    "KeystoreUnreadable",
+                    "The stored keystore could not be read.",
+                )
+            }
             code => Self::new(code, error.message()),
         }
     }
@@ -6647,6 +6655,33 @@ pub fn run() {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn stored_keystore_messages_preserve_the_affected_component() {
+        let from_plugin = |code| {
+            let error = iceroot_sdk_bindings::BindingError::new(code, "Private detail");
+            VaultError::from_plugin(error.into())
+        };
+        for code in [
+            "Malformed",
+            "UnsupportedVersion",
+            "UnsupportedKdf",
+            "UnsupportedPayload",
+        ] {
+            let error = from_plugin(code);
+            assert_eq!(error.code, "KeystoreUnreadable");
+            assert_eq!(error.message, "The stored keystore could not be read.");
+        }
+        let settings = from_plugin("ParamsOutOfRange");
+        assert_eq!(settings.code, "ParamsOutOfRange");
+        assert!(!settings.message.contains("Private detail"));
+        assert_eq!(from_plugin("WrongPasswordOrCorrupt").code, "WrongPassword");
+        let profile = tauri_plugin_iceroot::KeystoreError::UnsupportedVersion { version: 99 };
+        assert_eq!(
+            VaultError::from_keystore_error(profile).code,
+            "VaultCorrupt"
+        );
+    }
 
     #[test]
     fn a_save_failure_after_sealing_calls_for_import_without_storage_details() {

@@ -430,6 +430,16 @@ test("newPhrase waits for lockSettled and retries once on a concurrent KeyReleas
   expect(named("wallet_phrase_new")).toHaveLength(2);
 });
 
+test.each([
+  ["KeystoreUnreadable", "The stored keystore could not be read."],
+  ["ParamsOutOfRange", "This keystore was not written with this wallet's settings, so it was not opened."],
+  ["VaultCorrupt", "The encrypted profile vault could not be read."],
+  ["WrongPasswordOrCorrupt", "The password is wrong, or this keystore is damaged."],
+])("stored file messages use the component from the bridge (%s)", (code, sentence) => {
+  const error = toPqError({ code, message: "Private detail" });
+  expect(pqErrorText(error, "Fallback")).toBe(sentence);
+});
+
 test("a wrong password names the wallet or profile that requested it", () => {
   const wallet = "That password did not open this wallet.";
   const profile = "That password did not unlock this profile.";
