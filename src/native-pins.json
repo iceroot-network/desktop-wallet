@@ -515,6 +515,7 @@
       "            account_key_id,",
       "            verify_swap_offer,",
       "            swap_receipt,",
+      "            transaction_reminders,",
       "            open_public_page,",
       "            open_release_asset,",
       "            check_latest_release,",

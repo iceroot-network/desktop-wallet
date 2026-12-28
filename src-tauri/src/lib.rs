@@ -3054,6 +3054,261 @@ fn update_swap_receipt(
     Ok(receipt)
 }
 
+// Session and revision are memory-only. Reopening the same profile invalidates
+// outstanding work. A retry advances the revision even if the ID is on disk.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReminderScope {
+    wallet_id: String,
+    sender: String,
+    chain_id: String,
+    genesis_hash: String,
+}
+
+impl ReminderScope {
+    fn includes(&self, item: &TransactionReminder) -> bool {
+        item.sender == self.sender
+            && item.chain_id == self.chain_id
+            && item.genesis_hash == self.genesis_hash
+    }
+
+    fn active(&self, profile: &UserProfile) -> bool {
+        profile.network.chain_id.as_ref() == Some(&self.chain_id)
+            && profile.network.nethash.as_ref() == Some(&self.genesis_hash)
+            && profile.wallets.iter().any(|wallet| {
+                wallet.id == self.wallet_id
+                    && matches!(wallet.kind, WalletKind::Phrase)
+                    && wallet.address == self.sender
+            })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum ReminderRequest {
+    Affected {
+        wallet_ids: Vec<String>,
+    },
+    List {
+        scope: ReminderScope,
+    },
+    Record {
+        scope: ReminderScope,
+        revision: String,
+        transaction_id: String,
+    },
+    Resolve {
+        scope: ReminderScope,
+        revision: String,
+        transaction_id: String,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum ReminderResult {
+    Affected {
+        affected: bool,
+    },
+    Listed {
+        scope: ReminderScope,
+        revision: String,
+        ids: Vec<String>,
+    },
+    Recorded {
+        scope: ReminderScope,
+        revision: String,
+        transaction_id: String,
+        existed: bool,
+    },
+    Resolved {
+        scope: ReminderScope,
+        revision: String,
+        transaction_id: String,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReminderReply {
+    profile_id: String,
+    session: String,
+    result: ReminderResult,
+}
+
+#[tauri::command]
+fn transaction_reminders(
+    app: tauri::AppHandle,
+    lock: tauri::State<'_, PersistenceLock>,
+    profile_id: String,
+    session: String,
+    request: ReminderRequest,
+) -> Result<ReminderReply, VaultError> {
+    let vault = app.state::<ProfileVault>();
+    transaction_reminders_in(
+        &app_data_dir_of(&app)?,
+        &lock,
+        &vault.0,
+        profile_id,
+        session,
+        request,
+    )
+}
+
+fn transaction_reminders_in(
+    data: &Path,
+    lock: &PersistenceLock,
+    vault: &Arc<Mutex<VaultSession>>,
+    profile_id: String,
+    session: String,
+    request: ReminderRequest,
+) -> Result<ReminderReply, VaultError> {
+    let _guard = persistence_guard(lock)?;
+    let mut state = lock_vault_session(vault);
+    if state.generation.to_string() != session {
+        return Err(VaultError::vault_locked());
+    }
+    let active = state
+        .unlocked
+        .as_mut()
+        .filter(|u| u.profile_id == profile_id)
+        .ok_or_else(VaultError::vault_locked)?;
+    let result = update_reminders(data, active, request)?;
+    Ok(ReminderReply {
+        profile_id,
+        session,
+        result,
+    })
+}
+
+fn update_reminders(
+    data: &Path,
+    active: &mut UnlockedVault,
+    request: ReminderRequest,
+) -> Result<ReminderResult, VaultError> {
+    let id = &active.profile_id;
+    // Check the on-disk version even for a read or an already stored retry.
+    let envelope = read_current_vault(data, id, active.fingerprint)?;
+    let plaintext = tauri_plugin_iceroot::vault_crypto::open_vault_with_key(
+        &active.vault_key,
+        id.as_bytes(),
+        &envelope,
+    )
+    .map_err(VaultError::from_keystore_error)?;
+    let mut payload = decode_vault_payload(&plaintext, id)?;
+    drop(plaintext);
+    let (scope, change) = match request {
+        ReminderRequest::Affected { wallet_ids } => {
+            if wallet_ids.is_empty()
+                || wallet_ids.len() > 100
+                || wallet_ids.iter().any(|id| !active.wallet_ids.contains(id))
+            {
+                return Err(VaultError::vault_changed());
+            }
+            let affected = payload.profile.wallets.iter().any(|wallet| {
+                matches!(wallet.kind, WalletKind::Phrase)
+                    && wallet_ids.contains(&wallet.id)
+                    && payload
+                        .transaction_reminders
+                        .iter()
+                        .any(|item| item.sender == wallet.address)
+            });
+            return Ok(ReminderResult::Affected { affected });
+        }
+        ReminderRequest::List { scope } => (scope, None),
+        ReminderRequest::Record {
+            scope,
+            revision,
+            transaction_id,
+        } => (scope, Some((true, revision, transaction_id))),
+        ReminderRequest::Resolve {
+            scope,
+            revision,
+            transaction_id,
+        } => (scope, Some((false, revision, transaction_id))),
+    };
+    if !scope.active(&payload.profile) {
+        return Err(VaultError::vault_changed());
+    }
+    let account = (
+        scope.sender.clone(),
+        scope.chain_id.clone(),
+        scope.genesis_hash.clone(),
+    );
+    let version = active.reminder_versions.get(&account).copied().unwrap_or(0);
+    let Some((recording, revision, transaction_id)) = change else {
+        let ids = payload
+            .transaction_reminders
+            .iter()
+            .filter(|item| scope.includes(item))
+            .map(|item| item.transaction_id.clone())
+            .collect();
+        return Ok(ReminderResult::Listed {
+            scope,
+            revision: version.to_string(),
+            ids,
+        });
+    };
+    if revision != version.to_string() || !is_hex_len(&transaction_id, 64, false) {
+        return Err(VaultError::vault_changed());
+    }
+    let next = version
+        .checked_add(1)
+        .ok_or_else(VaultError::vault_changed)?;
+    let item = TransactionReminder {
+        chain_id: scope.chain_id.clone(),
+        genesis_hash: scope.genesis_hash.clone(),
+        sender: scope.sender.clone(),
+        transaction_id: transaction_id.clone(),
+    };
+    let existed = payload.transaction_reminders.contains(&item);
+    if !recording && !existed {
+        return Err(VaultError::vault_changed());
+    }
+    if !recording || !existed {
+        if recording {
+            payload.transaction_reminders.push(item);
+        } else {
+            payload.transaction_reminders.retain(|entry| *entry != item);
+        }
+        let bytes = encode_vault_payload(&payload)?;
+        let sealed = tauri_plugin_iceroot::vault_crypto::reseal_vault(
+            &active.vault_key,
+            id.as_bytes(),
+            &bytes,
+        )
+        .map_err(VaultError::from_keystore_error)?;
+        active.fingerprint = write_vault_file(data, id, Some(active.fingerprint), &sealed)?;
+        active.transaction_reminders = payload.transaction_reminders;
+    }
+    active.reminder_versions.insert(account, next);
+    read_current_vault(data, id, active.fingerprint)?;
+    let revision = next.to_string();
+    Ok(if recording {
+        ReminderResult::Recorded {
+            scope,
+            revision,
+            transaction_id,
+            existed,
+        }
+    } else {
+        ReminderResult::Resolved {
+            scope,
+            revision,
+            transaction_id,
+        }
+    })
+}
+
 // ---- Unified profile index v3 and encrypted profile vaults ----
 
 /// Non-sensitive chooser entry stored in v3 `app-state.json`. Never holds wallets, addresses,
@@ -3170,6 +3425,8 @@ struct ProfileVaultPayload {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UnlockedProfileResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reminder_session: Option<String>,
     profile: UserProfile,
     legacy_password_wallet_ids: Vec<String>,
 }
@@ -3206,6 +3463,7 @@ struct LegacyProfileInfo {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MigrateBeginResult {
+    reminder_session: String,
     profile: UserProfile,
     auto_matched_wallet_ids: Vec<String>,
     remaining_legacy_wallet_ids: Vec<String>,
@@ -3388,6 +3646,7 @@ impl VaultErrorCode for tauri_plugin_iceroot::KeystoreError {
 /// Active unlocked profile session kept in native memory only.
 struct UnlockedVault {
     fingerprint: [u8; 32],
+    reminder_versions: HashMap<(String, String, String), u64>,
     transaction_reminders: Vec<TransactionReminder>,
     swap_receipts: Vec<SwapReceipt>,
     profile_id: String,
@@ -4131,6 +4390,7 @@ fn profile_create_in(
     session.clear_failures(&profile.id);
     session.unlocked = Some(UnlockedVault {
         fingerprint,
+        reminder_versions: HashMap::new(),
         transaction_reminders: Vec::new(),
         swap_receipts: Vec::new(),
         profile_id: profile.id.clone(),
@@ -4141,9 +4401,11 @@ fn profile_create_in(
         wallet_ids: wallet_id_set(&profile),
         legacy_password_wallet_ids: Vec::new(),
     });
+    let reminder_session = Some(session.generation.to_string());
     drop(session);
 
     Ok(UnlockedProfileResponse {
+        reminder_session,
         profile,
         legacy_password_wallet_ids: Vec::new(),
     })
@@ -4230,6 +4492,7 @@ fn profile_unlock_in(
     session.generation = session.generation.saturating_add(1);
     session.unlocked = Some(UnlockedVault {
         fingerprint,
+        reminder_versions: HashMap::new(),
         transaction_reminders: payload.transaction_reminders,
         swap_receipts: payload.swap_receipts,
         profile_id: payload.profile.id.clone(),
@@ -4240,9 +4503,11 @@ fn profile_unlock_in(
         wallet_ids: wallet_id_set(&payload.profile),
         legacy_password_wallet_ids: payload.legacy_password_wallet_ids.clone(),
     });
+    let reminder_session = Some(session.generation.to_string());
     drop(session);
 
     Ok(UnlockedProfileResponse {
+        reminder_session,
         profile: payload.profile,
         legacy_password_wallet_ids: payload.legacy_password_wallet_ids,
     })
@@ -4383,6 +4648,7 @@ fn profile_save_in(
         write_index_file(&state_file, &index)?;
     }
     Ok(UnlockedProfileResponse {
+        reminder_session: None,
         profile,
         legacy_password_wallet_ids: pruned_legacy,
     })
@@ -5389,6 +5655,7 @@ fn profile_migrate_begin_in(
     session.generation = session.generation.saturating_add(1);
     session.unlocked = Some(UnlockedVault {
         fingerprint,
+        reminder_versions: HashMap::new(),
         transaction_reminders: Vec::new(),
         swap_receipts: Vec::new(),
         profile_id: legacy.id.clone(),
@@ -5399,9 +5666,11 @@ fn profile_migrate_begin_in(
         wallet_ids: wallet_id_set(&legacy),
         legacy_password_wallet_ids: remaining_legacy_wallet_ids.clone(),
     });
+    let reminder_session = session.generation.to_string();
     drop(session);
 
     Ok(MigrateBeginResult {
+        reminder_session,
         profile: legacy,
         auto_matched_wallet_ids,
         remaining_legacy_wallet_ids,
@@ -6659,6 +6928,7 @@ pub fn run() {
             account_key_id,
             verify_swap_offer,
             swap_receipt,
+            transaction_reminders,
             open_public_page,
             open_release_asset,
             check_latest_release,
@@ -9820,7 +10090,24 @@ mod tests {
         assert!(store(count + 1).is_err());
         assert!(read_vault_file(data, PROFILE_ID).unwrap() == last_good);
         lock_vault_session(&vault).lock_now();
-        unlock(data, &lock, &vault);
+        let opened = unlock(data, &lock, &vault);
+        let session = opened.reminder_session.unwrap();
+        let call = |request| {
+            transaction_reminders_in(
+                data,
+                &lock,
+                &vault,
+                PROFILE_ID.into(),
+                session.clone(),
+                request,
+            )
+        };
+        assert!(matches!(
+            call(add_reminder(1, 0)).unwrap().result,
+            ReminderResult::Recorded { existed: true, .. }
+        ));
+        assert!(call(add_reminder(count + 1, 1)).is_err());
+        assert!(read_vault_file(data, PROFILE_ID).unwrap() == last_good);
         let mut wallet = profile.wallets.pop().unwrap();
         profile_save_in(data, &lock, &vault, profile.clone(), &recording(true)).unwrap();
         wallet.id = "second".into();
@@ -9832,6 +10119,248 @@ mod tests {
         let items = &session.unlocked.as_ref().unwrap().transaction_reminders;
         assert_eq!(items.len(), count as usize);
         assert!(items.last() == Some(&reminder(count)));
+        let session_id = session.generation.to_string();
+        drop(session);
+        let resolved = transaction_reminders_in(
+            data,
+            &lock,
+            &vault,
+            PROFILE_ID.into(),
+            session_id,
+            ReminderRequest::Resolve {
+                scope: ReminderScope {
+                    wallet_id: "second".into(),
+                    ..reminder_scope()
+                },
+                revision: "0".into(),
+                transaction_id: reminder(1).transaction_id,
+            },
+        )
+        .unwrap();
+        assert!(matches!(resolved.result, ReminderResult::Resolved { .. }));
+        assert!(read_vault_file(data, PROFILE_ID).unwrap().len() < last_good.len());
+    }
+
+    fn reminder_scope() -> ReminderScope {
+        let item = reminder(1);
+        ReminderScope {
+            wallet_id: "before".into(),
+            sender: item.sender,
+            chain_id: item.chain_id,
+            genesis_hash: item.genesis_hash,
+        }
+    }
+
+    fn add_reminder(number: u32, version: u64) -> ReminderRequest {
+        ReminderRequest::Record {
+            scope: reminder_scope(),
+            transaction_id: reminder(number).transaction_id,
+            revision: version.to_string(),
+        }
+    }
+
+    #[test]
+    fn reminder_writes_are_conditional_and_survive_a_new_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let mut profile = reminder_profile();
+        let opened =
+            profile_create_in(data, &lock, &vault, profile.clone(), secret_of(PASSWORD)).unwrap();
+        let generation = opened.reminder_session.unwrap();
+        let call = |session: &str, request| {
+            transaction_reminders_in(
+                data,
+                &lock,
+                &vault,
+                PROFILE_ID.into(),
+                session.into(),
+                request,
+            )
+            .map(|reply| reply.result)
+        };
+        let read = || ReminderRequest::List {
+            scope: reminder_scope(),
+        };
+        let check = || ReminderRequest::Affected {
+            wallet_ids: vec!["before".into()],
+        };
+        let resolve = |version: u64| ReminderRequest::Resolve {
+            scope: reminder_scope(),
+            revision: version.to_string(),
+            transaction_id: reminder(1).transaction_id,
+        };
+        let before = read_vault_file(data, PROFILE_ID).unwrap();
+        assert!(
+            matches!(call(&generation, read()), Ok(ReminderResult::Listed { ids, revision, .. }) if ids.is_empty() && revision == "0")
+        );
+        assert!(matches!(
+            call(&generation, check()),
+            Ok(ReminderResult::Affected { affected: false })
+        ));
+        assert!(transaction_reminders_in(
+            data,
+            &lock,
+            &vault,
+            "other".into(),
+            generation.clone(),
+            add_reminder(1, 0)
+        )
+        .is_err());
+        let mut wrong = reminder_scope();
+        wrong.genesis_hash = "ab".repeat(32);
+        assert!(call(&generation, ReminderRequest::List { scope: wrong }).is_err());
+        let mut wrong = reminder_scope();
+        wrong.sender = "not-a-wallet".into();
+        assert!(call(
+            &generation,
+            ReminderRequest::Record {
+                scope: wrong,
+                revision: "0".into(),
+                transaction_id: reminder(1).transaction_id
+            }
+        )
+        .is_err());
+        assert!(call(&generation, resolve(0)).is_err());
+        assert!(read_vault_file(data, PROFILE_ID).unwrap() == before);
+        assert!(
+            matches!(call(&generation, add_reminder(1,0)), Ok(ReminderResult::Recorded { existed:false, revision, .. }) if revision == "1")
+        );
+        let once = read_vault_file(data, PROFILE_ID).unwrap();
+        assert!(
+            matches!(call(&generation, add_reminder(1,1)), Ok(ReminderResult::Recorded { existed:true, revision, .. }) if revision == "2")
+        );
+        assert!(call(&generation, resolve(1)).is_err());
+        assert!(read_vault_file(data, PROFILE_ID).unwrap() == once);
+        profile.hide_balances = true;
+        profile_save_in(data, &lock, &vault, profile, &recording(true)).unwrap();
+        assert!(call(&generation, add_reminder(2, 1)).is_err());
+        assert!(call(&generation, add_reminder(2, 2)).is_ok());
+        assert!(matches!(
+            call(&generation, check()),
+            Ok(ReminderResult::Affected { affected: true })
+        ));
+        lock_vault_session(&vault).lock_now();
+        assert!(call(&generation, read()).is_err());
+        let reopened = unlock(data, &lock, &vault);
+        assert!(reopened.profile.hide_balances);
+        let next = reopened.reminder_session.unwrap();
+        assert_ne!(generation, next);
+        assert!(call(&generation, resolve(0)).is_err());
+        assert!(call(&generation, add_reminder(3, 0)).is_err());
+        assert!(
+            matches!(call(&next, read()), Ok(ReminderResult::Listed { ids, .. }) if ids == [reminder(1).transaction_id, reminder(2).transaction_id])
+        );
+        assert!(
+            matches!(call(&next, resolve(0)), Ok(ReminderResult::Resolved {revision,..}) if revision == "1")
+        );
+        assert!(
+            matches!(call(&next, read()), Ok(ReminderResult::Listed { ids, .. }) if ids == [reminder(2).transaction_id])
+        );
+        assert!(call(&next, add_reminder(1, 1)).is_ok());
+        assert!(call(&next, resolve(0)).is_err());
+        assert!(
+            matches!(call(&next, read()), Ok(ReminderResult::Listed { ids, .. }) if ids.len() == 2)
+        );
+    }
+
+    #[test]
+    fn reminder_notice_needs_no_network_and_a_watch_entry_cannot_read_or_replace_a_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let mut profile = reminder_profile();
+        let opened =
+            profile_create_in(data, &lock, &vault, profile.clone(), secret_of(PASSWORD)).unwrap();
+        let session = opened.reminder_session.unwrap();
+        let call = |request| {
+            transaction_reminders_in(
+                data,
+                &lock,
+                &vault,
+                PROFILE_ID.into(),
+                session.clone(),
+                request,
+            )
+        };
+        call(add_reminder(1, 0)).unwrap();
+        let check = || ReminderRequest::Affected {
+            wallet_ids: vec!["before".into()],
+        };
+        let original = profile.clone();
+        profile.network.nethash = None;
+        profile.network.chain_id = None;
+        profile_save_in(data, &lock, &vault, profile.clone(), &recording(true)).unwrap();
+        let reply = serde_json::to_value(call(check()).unwrap()).unwrap();
+        assert_eq!(reply["result"]["affected"], true);
+        assert_eq!(reply["result"].as_object().unwrap().len(), 2);
+        let list = || ReminderRequest::List {
+            scope: reminder_scope(),
+        };
+        assert!(call(list()).is_err());
+        profile.wallets.clear();
+        profile_save_in(data, &lock, &vault, profile, &recording(true)).unwrap();
+        assert!(call(check()).is_err());
+        assert!(call(add_reminder(2, 1)).is_err());
+        let mut tracked = original.clone();
+        let wallet = &mut tracked.wallets[0];
+        wallet.kind = WalletKind::Watch;
+        wallet.index = None;
+        wallet.public_key = None;
+        wallet.selection = None;
+        profile_save_in(data, &lock, &vault, tracked, &recording(true)).unwrap();
+        assert!(call(list()).is_err());
+        assert!(call(add_reminder(2, 1)).is_err());
+        assert!(matches!(
+            call(check()).unwrap().result,
+            ReminderResult::Affected { affected: false }
+        ));
+        let mut imported = original;
+        imported.wallets[0].id = "after".into();
+        profile_save_in(data, &lock, &vault, imported, &recording(true)).unwrap();
+        assert!(call(list()).is_err());
+        let mut scope = reminder_scope();
+        scope.wallet_id = "after".into();
+        assert!(
+            matches!(call(ReminderRequest::List {scope}).unwrap().result, ReminderResult::Listed {ids,..} if ids == [reminder(1).transaction_id])
+        );
+    }
+
+    #[test]
+    fn stale_reminder_reads_retries_and_writes_fail_without_replacing_the_other_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let opened =
+            profile_create_in(data, &lock, &vault, reminder_profile(), secret_of(PASSWORD))
+                .unwrap();
+        let session = opened.reminder_session.unwrap();
+        let call = |request| {
+            transaction_reminders_in(
+                data,
+                &lock,
+                &vault,
+                PROFILE_ID.into(),
+                session.clone(),
+                request,
+            )
+        };
+        call(add_reminder(1, 0)).unwrap();
+        let other = Arc::new(Mutex::new(VaultSession::default()));
+        let mut updated = unlock(data, &lock, &other).profile;
+        updated.hide_balances = true;
+        profile_save_in(data, &lock, &other, updated, &recording(true)).unwrap();
+        let saved = read_vault_file(data, PROFILE_ID).unwrap();
+        assert!(call(ReminderRequest::List {
+            scope: reminder_scope()
+        })
+        .is_err());
+        assert!(call(add_reminder(1, 1)).is_err());
+        assert!(call(add_reminder(2, 1)).is_err());
+        assert!(read_vault_file(data, PROFILE_ID).unwrap() == saved);
     }
 
     #[test]
