@@ -949,19 +949,11 @@ struct DialogConfirm {
     window: tauri::Window,
 }
 
-fn escape_gtk_description(text: String) -> String {
-    text.replace('%', "%%")
-}
-
 impl PinConfirm for DialogConfirm {
     fn confirm(&self, changes: &[PinChange]) -> bool {
         let words = words_for(changes);
-        let raw_description = dialog_text(changes);
-        let description = if std::env::consts::OS == "linux" {
-            escape_gtk_description(raw_description)
-        } else {
-            raw_description
-        };
+        // The GTK backend supplies its own fixed format and takes the text as a value.
+        let description = dialog_text(changes);
         let answer = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Warning)
             .set_title(words.title)
@@ -9373,11 +9365,14 @@ mod tests {
     }
 
     #[test]
-    fn gtk_description_escapes_percent_format_specifiers() {
-        assert_eq!(
-            escape_gtk_description("100% safe %s %n".to_string()),
-            "100%% safe %%s %%n"
-        );
+    fn gtk_confirmation_preserves_literal_percent_characters() {
+        let name = "Studio 50% %s %%";
+        let state =
+            |chain| pin_state_with(vec![pin_profile("a", name, pin_parts(Some(chain), None))]);
+        let changes = pin_changes(&state("1"), &state("2"));
+        let description = dialog_text(&changes);
+        assert!(description.starts_with(&format!("{name} (")));
+        assert!(description.ends_with(RESET_WORDS.warning));
     }
 
     #[test]
