@@ -907,6 +907,97 @@ function makerDetails(maker: string, asset: { id: string; symbol: string; decima
   };
 }
 
+async function reviewManualSwap(mode: "receive native" | "pay native" | "tokens", balance = ROOT_BALANCE) {
+  const maker = addressFor("swap maker");
+  const root = { id: "0".repeat(64), symbol: "ROOT", decimals: 18 };
+  const gold = { ...GOLD, balance: 70_000n };
+  const silver = { id: "c".repeat(64), symbol: "SILVER", decimals: 1 };
+  const incoming = mode === "receive native" ? root : silver;
+  const outgoing = mode === "pay native" ? root : gold;
+  const offer = {
+    id: "d".repeat(64), maker,
+    give: { asset: incoming.id, amount: incoming === root ? "100000000000000000000" : "230" },
+    want: { asset: outgoing.id, amount: outgoing === root ? "2000000000000000000" : "50000" },
+    expiryHeight: 50, makerNonce: "3", signers: [0], carriedKey: false,
+  };
+  const base = lockReader([]);
+  const reader = {
+    ...base, account: async () => ({ balance }), assetBalances: async () => [gold],
+    post: async (host: string, route: string, body: Record<string, unknown>) => {
+      if (route === "/asset") {
+        const asset = body["asset_id"] === silver.id ? silver : gold;
+        return { asset: { currency: { symbol: asset.symbol, decimals: asset.decimals, metadata: { asset_id: asset.id } }, supply: "5000000" } };
+      }
+      if (route === "/account/details") {
+        const record = makerDetails(maker, incoming, offer.give.amount);
+        return incoming === root ? { ...record, balances: record.balances.slice(1) } : record;
+      }
+      return base.post(host, route, body);
+    },
+  };
+  const fee = "40375000000000000";
+  const { props, command } = account({ kind: "swap", operation: { offer }, fee, feeFloor: fee }, { reader });
+  vi.spyOn(props.operations, "pin").mockReturnValue(pin);
+  const original = command.getMockImplementation()!;
+  command.mockImplementation(async (name, args) => name === "id_offer_read" ? JSON.stringify(offer) : original(name, args));
+  let include!: () => void;
+  const inBlock = new Promise<void>(resolve => { include = resolve; });
+  const history = async () => {
+    await inBlock;
+    return { entries: [{ id: transactionId, height: 42, finalized: false }], nextOffset: null };
+  };
+  vi.spyOn(props.operations, "session").mockImplementation(onSent => new TransferSession({
+    platform: props.operations.platform, pin, profileId: "profile", wallet: { address: FUNDED_ADDRESS },
+    keyHandle: () => 2, addressCheck: () => null, reader: { history }, onSent,
+  }));
+  const { rerender } = render(<SwapPage {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Take an offer" }));
+  fireEvent.change(await screen.findByLabelText("Offer file"), { target: { value: "local fixture" } });
+  fireEvent.click(screen.getByRole("button", { name: "Read the offer" }));
+  await screen.findByLabelText("The offer");
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  return { command, offer, include, hide: () => rerender(<SwapPage {...props} privateMode />) };
+}
+
+test.each([
+  ["receive native", "500 GOLD", "100 ROOT", "500 GOLD + 0.040375 ROOT", "104.959625 ROOT"],
+  ["pay native", "2 ROOT", "23 SILVER", "2.040375 ROOT", "2.959625 ROOT"],
+  ["tokens", "500 GOLD", "23 SILVER", "500 GOLD + 0.040375 ROOT", "4.959625 ROOT"],
+] as const)("manual swap shows both legs and the native fee through inclusion: %s", async (mode, pay, receive, total, after) => {
+  const { command, offer, include, hide } = await reviewManualSwap(mode);
+  const details = within(await screen.findByLabelText("What you sign"));
+  const item = (label: string) => details.getByText(label).nextElementSibling?.textContent;
+  expect(item("You get")).toContain(receive);
+  expect(item("You pay")).toContain(pay);
+  expect(item("Fee")).toBe("0.040375 ROOT");
+  expect(item("Total leaving the account")).toBe(total);
+  expect(item("ROOT balance after")).toBe(after);
+  expect(command.mock.calls.some(([name]) => name === "id_draft_sign")).toBe(false);
+  hide();
+  expect(screen.queryByText("ROOT balance after")).toBeNull();
+  expect(screen.queryByText(after)).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  const pending = `If included, you will pay ${pay} and receive ${receive}. Network fee: 0.040375 ROOT.`;
+  const included = `You paid ${pay} and received ${receive}. Network fee: 0.040375 ROOT.`;
+  expect(await screen.findByText(pending)).toBeTruthy();
+  expect(screen.queryByText(included)).toBeNull();
+  const receipt = screen.getByText(pending).closest('[role="status"]');
+  expect(receipt?.textContent).toContain(transactionId);
+  expect(receipt?.textContent).toContain(offer.give.asset);
+  expect(receipt?.textContent).toContain(offer.want.asset);
+  include();
+  expect(await screen.findByText(included)).toBeTruthy();
+  expect(screen.queryByText(pending)).toBeNull();
+});
+
+test("a future manual swap credit cannot pay the current network fee", async () => {
+  const { command } = await reviewManualSwap("receive native", 0n);
+  expect((await screen.findByRole("alert")).textContent).toContain("does not cover the network fee");
+  expect(screen.queryByLabelText("What you sign")).toBeNull();
+  expect(command.mock.calls.some(([name]) => name === "id_draft_sign")).toBe(false);
+});
+
 async function manualOffer() {
   const maker = addressFor("offer maker");
   const offer = {
@@ -1028,12 +1119,15 @@ test("taking an offer for an asset named like the coin tells it from the coin an
   const sign = await screen.findByRole("button", { name: "Sign and send" }) as HTMLButtonElement;
   const review = within(screen.getByLabelText("What you sign"));
   expect(review.getByText("You get").nextElementSibling?.textContent).toContain("1000 ROOT (asset cccc\u2026cccc, named by its creator)");
+  expect(review.getByText("ROOT balance after").nextElementSibling?.textContent).toBe("4.999999999999999 ROOT");
   expect(review.getByText("Check the asset")).toBeTruthy();
   expect(sign.disabled).toBe(true);
   fireEvent.click(sign);
   expect(made.command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
   fireEvent.click(screen.getByRole("checkbox", { name: /I checked the asset ids/ }));
   expect(sign.disabled).toBe(false);
+  fireEvent.click(sign);
+  expect(await screen.findByText(/If included, you will pay .* and receive 1000 ROOT \(asset cccc\u2026cccc, named by its creator\)/)).toBeTruthy();
 });
 
 test("making a swap offer fails closed without a live height, refreshes before review and signing, and invalidates aged drafts", async () => {

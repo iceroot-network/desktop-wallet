@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Copy } from "lucide-react";
 import { afterPaint } from "./afterPaint";
+import type { AssetReview } from "./assetOps";
 import { requireNoPending } from "./chainReads";
 import { Flow } from "./Flow";
 import { subscribeLocks } from "./keys";
@@ -126,9 +127,20 @@ function doneWord(label: string): string {
   }
 }
 
-type ReceiptAmount = { readonly value: string; readonly symbol: string; readonly label: string };
+type Receipt = {
+  readonly id: string;
+  readonly amount?: AssetReview["amount"];
+  readonly swap?: AssetReview["swap"];
+};
 
-function receiptText(sent: Sent, amount: ReceiptAmount | undefined, waiting: boolean, summary: FlowProps["sentSummary"]): string {
+function receiptText(sent: Sent, receipt: Receipt | undefined, waiting: boolean, summary: FlowProps["sentSummary"]): string {
+  const { amount, swap } = receipt ?? {};
+  if (swap) {
+    const pay = safeText(swap.pay.summary);
+    const receive = safeText(swap.receive.summary);
+    const result = waiting ? `If included, you will pay ${pay} and receive ${receive}` : `You paid ${pay} and received ${receive}`;
+    return `${result}. Network fee: ${sent.fee} ${sent.ticker}.`;
+  }
   if (amount) {
     const shown = `${amount.value} ${safeText(amount.symbol)}`;
     const action = doneWord(amount.label);
@@ -157,7 +169,7 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
   const starting = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const sentAmount = useRef<ReceiptAmount | undefined>(undefined);
+  const reviewed = useRef<Receipt | undefined>(undefined);
   const busy = view.busy || opening || checkingVote || checkingMax || checkingBalance || checkingNames;
   const flagged = !!voteTable?.flagged.length;
   const signBlocked = flagged || !!voteTable?.refreshFailed || !!recipientNames?.blocked;
@@ -171,12 +183,16 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
   const askNow = useOnLock(stage === 2 || view.kept || (stage === 1 && view.busy) ? "keep" : "stay");
   const permission = form.kind === "name-authorization";
   const { sent, permission: signedPermission } = view;
-  if (!checkingMax && view.review?.kind === "transaction") {
-    const amount = view.review.details.amount;
-    sentAmount.current = amount && !amount.native ? { value: amount.value, symbol: amount.symbol, label: amount.label } : undefined;
-  } else if (view.stage === "details") {
-    sentAmount.current = undefined;
-  }
+  // The session drops the review on submission. Retain only this transaction's display amounts.
+  useLayoutEffect(() => {
+    if (!checkingMax && view.review?.kind === "transaction") {
+      const { amount, swap }: AssetReview = view.review.details;
+      reviewed.current = { id: view.review.preview.id, amount: amount?.native ? undefined : amount, swap };
+    } else if (view.stage === "details") {
+      reviewed.current = undefined;
+    }
+  }, [checkingMax, view.review, view.stage]);
+  const receipt = sent && reviewed.current?.id === sent.id ? reviewed.current : undefined;
   const returnToDetails = () => { setMessage(""); void session.editDetails(); };
 
   // Refresh in an isolated session so its temporary draft cannot replace
@@ -401,7 +417,11 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
     </fieldset>}
     {sent && <div className="flow-result">
       <div role="status"><h3>{stateText(view.txState)}</h3><code>{sent.id}</code>
-        <p>{receiptText(sent, sentAmount.current, view.txState.kind === "waiting", sentSummary)}</p>
+        <p>{receiptText(sent, receipt, view.txState.kind === "waiting", sentSummary)}</p>
+        {receipt?.swap && <dl className="flow-facts">
+          {[receipt.swap.pay.row, receipt.swap.receive.row].map(row =>
+            <div key={row.label}><dt>{row.label}</dt><dd>{safeText(row.note ?? "")}</dd></div>)}
+        </dl>}
         {view.watchStopped && <WatchStopped onAgain={() => session.checkAgain()} />}
         {sent.after && sent.after.length > 0 && <dl className="flow-facts" aria-label="What the transaction made">{sent.after.map(row => <div key={row.label}><dt>{safeText(row.label)}</dt><dd>{row.mono ? <code>{safeText(row.value)}</code> : safeText(row.value)}{row.note && <small>{safeText(row.note)}</small>}</dd></div>)}</dl>}</div>
       <div className="flow-actions">
@@ -443,7 +463,9 @@ export function shownRow<Row extends { readonly label: string; readonly value: s
 
 function OperationReview({ review, balance, recipients }: { review: Review; balance: bigint | null; recipients?: RecipientNames["reviewed"] }) {
   const transaction = review.kind === "transaction" ? review : null;
-  const amount = transaction?.details.amount;
+  const details: AssetReview | undefined = transaction?.details;
+  const { amount, swap, rootCredit = 0n } = details ?? {};
+  const debit = transaction ? transaction.details.rootDebit + BigInt(transaction.preview.fee) : 0n;
   const rows = (review.kind === "permission" ? permissionRows(review.preview) : review.details.rows).map(row => shownRow(row, amount));
   const ticker = nativeTicker(review.preview);
   const isNonRootAsset = Boolean(amount && !amount.native);
@@ -477,8 +499,8 @@ function OperationReview({ review, balance, recipients }: { review: Review; bala
           {transaction.preview.kind === "name-claim" && <small>Includes the name claim surcharge.</small>}
         </dd></div>
         <div><dt>Nonce</dt><dd>{transaction.preview.nonce}</dd></div>
-        <div><dt>{isNonRootAsset ? `Total ${ticker} leaving the account` : "Total leaving the account"}</dt><dd>{transaction.shown.total} {ticker}</dd></div>
-        {balance !== null && balance >= transaction.details.rootDebit + BigInt(transaction.preview.fee) && <div><dt>{ticker} balance after</dt><dd>{exactAmount(balance - transaction.details.rootDebit - BigInt(transaction.preview.fee), 18)} {ticker}</dd></div>}
+        <div><dt>{isNonRootAsset ? `Total ${ticker} leaving the account` : "Total leaving the account"}</dt><dd>{swap && !swap.paysNative && `${safeText(swap.pay.summary)} + `}{transaction.shown.total} {ticker}</dd></div>
+        {balance !== null && balance >= debit && <div><dt>{ticker} balance after</dt><dd>{exactAmount(balance - debit + rootCredit, 18)} {ticker}</dd></div>}
       </>}
       <div><dt>Network</dt><dd>{safeText(review.preview.network)} · chain {review.preview.chainId}</dd></div>
     </dl>

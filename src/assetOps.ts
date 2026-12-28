@@ -29,6 +29,13 @@ export const rootRef = (ticker: string): AssetRef => ({ ...ROOT_REF, symbol: tic
 /** An asset as the holder reads it: the native asset (by its id, never by its symbol) is shown with the ticker; any other asset keeps the name it was made with. */
 export const shownAsset = <T extends AssetRef>(asset: T, ticker: string): T => (asset.id === ROOT_ASSET_ID && asset.symbol !== ticker ? { ...asset, symbol: ticker } : asset);
 
+/** Amounts for display only, derived from a preview that matched the selected offer. */
+type SwapLeg = { readonly row: ReviewRow; readonly summary: string };
+export type AssetReview = OperationReview & {
+  readonly swap?: { readonly pay: SwapLeg; readonly receive: SwapLeg; readonly paysNative: boolean };
+  readonly rootCredit?: bigint;
+};
+
 type Operation = Record<string, unknown>;
 const mismatch = () => new Error('The preview shows different transaction details. Nothing was signed.');
 const need = (condition: boolean): void => { if (!condition) throw mismatch(); };
@@ -143,7 +150,7 @@ const amountNote = (units: string | bigint) => `${units} base units`;
 
 function build(
   platform: WalletPlatform, command: string, args: Record<string, unknown>, memo: string, kind: string,
-  verify: (operation: Operation, preview: TransactionPreview, extras: { createdAsset?: string; escrowIds?: readonly string[] }) => OperationReview,
+  verify: (operation: Operation, preview: TransactionPreview, extras: { createdAsset?: string; escrowIds?: readonly string[] }) => AssetReview,
   before?: (link: number, key: number) => Promise<void>,
   guards: Pick<GuardedRequest, 'spends' | 'precheck' | 'requireBalance' | 'verifyOffer'> = {},
 ): GuardedRequest {
@@ -609,10 +616,14 @@ export function offerExpiryProblem(expiry: string, tip: bigint | undefined): str
 }
 
 const named = (names: Readonly<Record<string, AssetRef>>, id: string, ticker: string = ROOT_REF.symbol): AssetRef => (names[id] ? shownAsset(names[id]!, ticker) : id === ROOT_ASSET_ID ? rootRef(ticker) : { id, symbol: 'unknown asset', decimals: 0 });
-const sideRows = (label: string, side: { asset: string; amount: string }, names: Readonly<Record<string, AssetRef>>, ticker: string): ReviewRow[] => {
-  const asset = named(names, side.asset, ticker);
-  return [{ label, value: valueText(asset, ticker, exactAmount(BigInt(side.amount), asset.decimals)), note: `${amountNote(side.amount)} · asset id ${side.asset}` }];
-};
+function swapLeg(label: string, side: OfferSummary['give'], asset: AssetRef, ticker: string, distinguish: boolean): SwapLeg {
+  const amount = exactAmount(BigInt(side.amount), asset.decimals);
+  const value = valueText(asset, ticker, amount);
+  return {
+    row: { label, value, note: `${amountNote(side.amount)} · asset id ${side.asset}` },
+    summary: distinguish ? value : `${amount} ${asset.symbol}`,
+  };
+}
 
 const OFFER_UNVERIFIED = 'Could not verify the offer. Please try again.';
 export const OFFER_EXPIRED = 'This offer has expired.';
@@ -659,12 +670,20 @@ export function swapTakerRequest(
     const give = (shown['give'] ?? {}) as Operation; const want = (shown['want'] ?? {}) as Operation;
     need(shown['id'] === offer.id && shown['maker'] === offer.maker && give['asset'] === offer.give.asset && give['amount'] === offer.give.amount
       && want['asset'] === offer.want.asset && want['amount'] === offer.want.amount && shown['expiryHeight'] === offer.expiryHeight && shown['makerNonce'] === offer.makerNonce);
-    const lookAlike = lookAlikeWarning([named(names, offer.give.asset, ticker), named(names, offer.want.asset, ticker)], ticker);
+    const incoming = named(names, offer.give.asset, ticker);
+    const outgoing = named(names, offer.want.asset, ticker);
+    const lookAlike = lookAlikeWarning([incoming, outgoing], ticker);
+    const distinguish = lookAlike !== null || incoming.symbol === outgoing.symbol;
+    const receive = swapLeg('You get', offer.give, incoming, ticker, distinguish);
+    const pay = swapLeg('You pay', offer.want, outgoing, ticker, distinguish);
+    const paysNative = offer.want.asset === ROOT_ASSET_ID;
     return {
-      title: 'Swap', rootDebit: offer.want.asset === ROOT_ASSET_ID ? BigInt(offer.want.amount) : 0n,
+      title: 'Swap', swap: { pay, receive, paysNative },
+      rootDebit: paysNative ? BigInt(offer.want.amount) : 0n,
+      rootCredit: offer.give.asset === ROOT_ASSET_ID ? BigInt(offer.give.amount) : 0n,
       ...(lookAlike === null ? {} : { lookAlike }),
       rows: [{ label: 'Maker', value: offer.maker, mono: true },
-        ...sideRows('You get', offer.give, names, ticker), ...sideRows('You pay', offer.want, names, ticker),
+        receive.row, pay.row,
         ...(lookAlike === null ? [] : [{ label: 'Check the asset', value: lookAlike }]),
         { label: 'Offer id', value: offer.id, mono: true },
         { label: 'Expiry block', value: String(offer.expiryHeight), note: `First block that excludes the offer; last possible fill block is ${offer.expiryHeight - 1}.` },
