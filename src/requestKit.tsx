@@ -233,14 +233,14 @@ export function RecipientField({ label, value, onChange, names, index = 0 }: {
 }
 
 export function Field({ label, value, onChange, mono = false, maxLength = 200, inputMode, placeholder, problem, describedBy }: {
-  label: string; value: string; onChange: (text: string) => void; mono?: boolean; maxLength?: number; inputMode?: "numeric" | "decimal" | "text"; placeholder?: string;
+  label: string; value: string; onChange: (text: string) => void; mono?: boolean; maxLength?: number | null; inputMode?: "numeric" | "decimal" | "text"; placeholder?: string;
   problem?: string | null;
   describedBy?: string;
 }) {
   const problemId = useId();
   return <>
     <label className="field"><span>{label}</span>
-      <input className={mono ? "mono" : undefined} value={value} maxLength={maxLength} inputMode={inputMode} placeholder={placeholder}
+      <input className={mono ? "mono" : undefined} value={value} maxLength={maxLength ?? undefined} inputMode={inputMode} placeholder={placeholder}
         aria-invalid={problem ? true : undefined} aria-describedby={problem ? problemId : describedBy}
         onChange={event => onChange(event.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} />
     </label>

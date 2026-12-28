@@ -90,7 +90,7 @@ export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageA
       : <p className="flow-note" role="status">Maximum of {DISTRIBUTION_MAX} initial recipients reached.</p>}
     <p className="flow-note">Each listed recipient receives their amount at issuance. Your wallet receives the remainder plus any amount you assign to its own address.</p>
     <h3>Document (optional)</h3>
-    <Field label="Document address" value={form.metadataUri} onChange={metadataUri => set({ metadataUri })} placeholder="https://example.org/asset.json" />
+    <Field label="Document address" maxLength={null} value={form.metadataUri} onChange={metadataUri => set({ metadataUri })} placeholder="https://example.org/asset.json" />
     <Field label="Document content hash" value={form.metadataHash} onChange={metadataHash => set({ metadataHash })} mono maxLength={64} />
     {metaProblem && <p className="flow-error" role="alert">{metaProblem}</p>}
     <Memo memo={memo} onChange={setMemo} />
@@ -216,7 +216,7 @@ function DocumentFlow({ info, ...props }: DataProps & { info: AssetInfo }) {
     <Facts label="The asset" rows={[{ label: "Asset id", value: info.id, mono: true }]} />
     <label className="operation-choice"><input type="checkbox" checked={remove} onChange={event => setRemove(event.target.checked)} /><span>Remove the document pointer</span></label>
     {!remove && <>
-      <Field label="Document address" value={uri} onChange={value => { setEdited(true); setUri(value); }} placeholder="https://example.org/asset.json" />
+      <Field label="Document address" maxLength={null} value={uri} onChange={value => { setEdited(true); setUri(value); }} placeholder="https://example.org/asset.json" />
       <Field label="Document content hash" value={hash} onChange={value => { setEdited(true); setHash(value); }} mono maxLength={64} />
       {problem && !(unchanged && !edited) && <p className="flow-error" role="alert">{problem}</p>}
       {unchanged && !edited && <p className="flow-note">Enter a new address or hash.</p>}

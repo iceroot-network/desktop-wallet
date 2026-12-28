@@ -193,6 +193,63 @@ test("asset creation explains invalid fields before review and clears each error
   expect(review.disabled).toBe(true);
 });
 
+test.each(["create", "change"])("document address reaches review intact or blocks the draft on %s", async flow => {
+  const id = "c3".repeat(32);
+  const uri = "https://example.invalid/".padEnd(255, "a") + "z";
+  const metadata = { uri, contentHash: "ab".repeat(32) };
+  const reader = {
+    networkName: "devnet", target: { relay: "relay", indexer: "indexer" }, configuration: async () => undefined,
+    post: async (_base: string, route: string) => {
+      if (route !== "/asset") throw new Error("Unexpected read");
+      return { asset: {
+        currency: { symbol: "GOLD", decimals: 2, metadata: { asset_id: id } }, name: "Gold", supply: "1000",
+        authorities: { asset: { holder: FUNDED_ADDRESS, pending: null } }, created: { creator: FUNDED_ADDRESS },
+        metadata: { uri: "ipfs://original", content_hash: metadata.contentHash },
+      } };
+    },
+  };
+  const creating = flow === "create";
+  const { props, command } = account(creating
+    ? { kind: "asset-create", operation: { name: "Bronze", symbol: "BRZ", decimals: 2, supply: "10000", metadata, distribution: [], creatorRemainder: "10000" } }
+    : { kind: "asset-metadata-update", operation: { asset: id, metadata } }, { reader });
+  const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  if (creating) {
+    const original = command.getMockImplementation()!;
+    command.mockImplementation(async (key, args) => {
+      const result = await original(key, args);
+      return key === "id_draft_asset_create" && result && typeof result === "object" ? { ...result, createdAsset: GOLD.id } : result;
+    });
+    render(<CreateAsset {...props} />);
+    fill("Asset name", "Bronze");
+    fill("Symbol", "BRZ");
+    fill("Decimals", "2");
+    fill("Whole supply", "100");
+    fill("Document content hash", metadata.contentHash);
+  } else {
+    render(<ManageAsset {...props} id={id} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Change the document" }));
+  }
+
+  const field = screen.getByLabelText("Document address") as HTMLInputElement;
+  const review = screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement;
+  const draft = creating ? "id_draft_asset_create" : "id_draft_asset_metadata_update";
+  // A browser enforces maxlength before React receives a paste. Simulate that step here.
+  const paste = (value: string) => fill("Document address", field.hasAttribute("maxlength") ? value.slice(0, field.maxLength) : value);
+  paste(uri + "x");
+  expect(field.value).toHaveLength(257);
+  expect(screen.getByRole("alert").textContent).toContain("at most 256");
+  expect(review.disabled).toBe(true);
+  expect(command.mock.calls.some(([name]) => name === draft)).toBe(false);
+
+  paste(uri);
+  expect(review.disabled).toBe(false);
+  fireEvent.click(review);
+  expect((await screen.findByLabelText("What you sign")).textContent).toContain(uri);
+  const args = command.mock.calls.find(([name]) => name === draft)![1];
+  expect(creating ? JSON.parse(String(args["spec"])).metadata.uri : JSON.parse(String(args["metadata"])).uri).toBe(uri);
+  expect(command.mock.calls.some(([name]) => name === "id_draft_sign")).toBe(false);
+});
+
 test("making an asset asks for a name, a symbol and a supply, and names the document problem", async () => {
   const { props } = account({});
   render(<CreateAsset {...props} />);
