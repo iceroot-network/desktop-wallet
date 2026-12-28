@@ -581,7 +581,8 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
       {pendingAtNode && <p className="wt-message" role="status">This node reports pending transactions for this wallet. They appear here once included in a block.</p>}
       {error && <p className="wt-message" role="alert">{error} <button className="text-link" onClick={() => setRetry(retry + 1)}>Retry</button></p>}
       {!error && !records && address && <p className="wt-message" role="status">Reading the history…</p>}
-      {!address && <p className="wt-message">Select a wallet to read its activity.</p>}
+      {!address && <p className="wt-message">{props.data.unreadable.some(item => item.ref.id === props.selectedWalletId)
+        ? "Select a wallet that can be read on this network." : "Select a wallet to read its activity."}</p>}
       {records?.length === 0 && skipped === 0 && (page === 1 && !hasNext && !pendingAtNode ? <div className="wt-welcome">
         <span className="wt-icon"><Activity aria-hidden="true" /></span>
         <div><strong>No transactions yet.</strong><p>When this wallet sends or receives funds, you’ll see the details here.</p></div>

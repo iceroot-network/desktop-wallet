@@ -395,6 +395,19 @@ test.each([[0, "Withdrawn"], [1, "1 validator"], [2, "2 validators"]] as const)(
   },
 );
 
+test.each(["foreign", "none"] as const)("Activity explains an unreadable selection (%s)", async mode => {
+  const { net } = await recordedNetwork();
+  const ref = { id: "example", name: "Selected", address: "other-network-fixture" };
+  const data = await loadWalletData(net, [ref]);
+  expect(data.unreadable[0]?.ref.id).toBe(ref.id);
+  const history = vi.spyOn(net.history, "forAccount");
+  render(<WalletActivity net={net} data={data} selectedWalletId={mode === "foreign" ? ref.id : ""} onSelectWallet={() => {}} />);
+  expect(screen.getByText(mode === "foreign"
+    ? "Select a wallet that can be read on this network."
+    : "Select a wallet to read its activity.")).toBeTruthy();
+  expect(history).not.toHaveBeenCalled();
+});
+
 test.each(["iso", "ifc"] as const)("Activity shows other years in the collapsed %s date", async calendar => {
   const { net } = await recordedNetwork();
   const [address] = recordedHistories();
