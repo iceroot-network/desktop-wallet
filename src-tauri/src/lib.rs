@@ -3126,10 +3126,38 @@ struct ProfileIndexResponse {
     profiles: Vec<ProfileSummary>,
 }
 
+/// A lookup reference only. A removed signing wallet may be imported again.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TransactionReminder {
+    chain_id: String,
+    genesis_hash: String,
+    sender: String,
+    transaction_id: String,
+}
+
+impl TransactionReminder {
+    fn valid(&self) -> bool {
+        use heartwood_primitives::{address::Hrp, Address};
+        self.chain_id
+            .parse::<u64>()
+            .is_ok_and(|id| id > 0 && id.to_string() == self.chain_id)
+            && is_hex_len(&self.genesis_hash, 64, false)
+            && is_hex_len(&self.transaction_id, 64, false)
+            && validate_address(&self.sender)
+            && [Hrp::Tice, Hrp::Ice].into_iter().any(|hrp| {
+                Address::parse(&self.sender, hrp)
+                    .is_ok_and(|address| address.to_text(hrp) == self.sender)
+            })
+    }
+}
+
 /// Plaintext payload stored inside `vaults/p-<hex(profile_id)>.irvault`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProfileVaultPayload {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    transaction_reminders: Vec<TransactionReminder>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     swap_receipts: Vec<SwapReceipt>,
     vault_version: u8,
@@ -3360,6 +3388,7 @@ impl VaultErrorCode for tauri_plugin_iceroot::KeystoreError {
 /// Active unlocked profile session kept in native memory only.
 struct UnlockedVault {
     fingerprint: [u8; 32],
+    transaction_reminders: Vec<TransactionReminder>,
     swap_receipts: Vec<SwapReceipt>,
     profile_id: String,
     password: tauri_plugin_iceroot::Zeroizing<Vec<u8>>,
@@ -3846,6 +3875,12 @@ fn validate_vault_payload(
         ));
     }
     validate_user_profile(&payload.profile).map_err(VaultError::vault_corrupt)?;
+    let mut reminders = HashSet::new();
+    for item in &payload.transaction_reminders {
+        if !item.valid() || !reminders.insert(item) {
+            return Err(VaultError::vault_corrupt("Invalid transaction reminder."));
+        }
+    }
     let mut takers = HashSet::new();
     for item in &payload.swap_receipts {
         if !item.valid(&payload.profile) || !takers.insert(&item.taker) {
@@ -4055,6 +4090,7 @@ fn profile_create_in(
     }
 
     let payload = ProfileVaultPayload {
+        transaction_reminders: Vec::new(),
         swap_receipts: Vec::new(),
         vault_version: VAULT_PAYLOAD_VERSION,
         password_epoch: 1,
@@ -4095,6 +4131,7 @@ fn profile_create_in(
     session.clear_failures(&profile.id);
     session.unlocked = Some(UnlockedVault {
         fingerprint,
+        transaction_reminders: Vec::new(),
         swap_receipts: Vec::new(),
         profile_id: profile.id.clone(),
         password: pw_bytes,
@@ -4193,6 +4230,7 @@ fn profile_unlock_in(
     session.generation = session.generation.saturating_add(1);
     session.unlocked = Some(UnlockedVault {
         fingerprint,
+        transaction_reminders: payload.transaction_reminders,
         swap_receipts: payload.swap_receipts,
         profile_id: payload.profile.id.clone(),
         password: pw_bytes,
@@ -4268,7 +4306,7 @@ fn profile_save_in(
         return Err(VaultError::profile_not_found());
     };
 
-    let (expected, vault_key, password_epoch, pruned_legacy, swap_receipts) = {
+    let (expected, vault_key, password_epoch, pruned_legacy, swap_receipts, reminders) = {
         let session = lock_vault_session(vault);
         let Some(unlocked) = &session.unlocked else {
             return Err(VaultError::vault_locked());
@@ -4302,10 +4340,12 @@ fn profile_save_in(
             unlocked.password_epoch,
             pruned,
             receipts,
+            unlocked.transaction_reminders.clone(),
         )
     };
 
     let payload = ProfileVaultPayload {
+        transaction_reminders: reminders,
         swap_receipts: swap_receipts.clone(),
         vault_version: VAULT_PAYLOAD_VERSION,
         password_epoch,
@@ -4533,6 +4573,7 @@ fn profile_change_password_in(
     }
 
     let new_payload = ProfileVaultPayload {
+        transaction_reminders: payload.transaction_reminders,
         swap_receipts: payload.swap_receipts,
         vault_version: VAULT_PAYLOAD_VERSION,
         password_epoch: new_epoch,
@@ -5289,6 +5330,7 @@ fn profile_migrate_begin_in(
     }
 
     let payload = ProfileVaultPayload {
+        transaction_reminders: Vec::new(),
         swap_receipts: Vec::new(),
         vault_version: VAULT_PAYLOAD_VERSION,
         password_epoch: 1,
@@ -5347,6 +5389,7 @@ fn profile_migrate_begin_in(
     session.generation = session.generation.saturating_add(1);
     session.unlocked = Some(UnlockedVault {
         fingerprint,
+        transaction_reminders: Vec::new(),
         swap_receipts: Vec::new(),
         profile_id: legacy.id.clone(),
         password: new_pw_bytes,
@@ -9624,6 +9667,173 @@ mod tests {
         }
     }
 
+    fn reminder(number: u32) -> TransactionReminder {
+        use heartwood_primitives::{address::Hrp, Address};
+        TransactionReminder {
+            chain_id: "17668".into(),
+            genesis_hash: SWAP_GENESIS.into(),
+            sender: Address::from_bytes([7; 32]).to_text(Hrp::Tice),
+            transaction_id: format!("{number:064x}"),
+        }
+    }
+
+    fn reminder_profile() -> UserProfile {
+        let mut profile = preset_profile(
+            PROFILE_ID,
+            "testnet",
+            TEST_PRESET_RELAY,
+            TEST_PRESET_INDEXER,
+            Some(("17668", SWAP_GENESIS)),
+        );
+        let mut wallet = phrase_wallet("before");
+        wallet.address = reminder(1).sender;
+        profile.wallets.push(wallet);
+        profile
+    }
+
+    #[test]
+    fn reminder_format_is_optional_minimal_and_strict() {
+        let original = fixture("vault-payload.json");
+        let mut payload = decode_vault_payload(&original, PROFILE_ID).unwrap();
+        let empty = encode_vault_payload(&payload).unwrap();
+        let old: Value = serde_json::from_slice(&empty).unwrap();
+        assert!(old.get("transactionReminders").is_none());
+        payload.transaction_reminders.push(reminder(1));
+        let bytes = encode_vault_payload(&payload).unwrap();
+        let mut saved: Value = serde_json::from_slice(&bytes).unwrap();
+        let item = &saved["transactionReminders"][0];
+        assert_eq!(item.as_object().unwrap().len(), 4);
+        for key in ["sender", "chainId", "genesisHash", "transactionId"] {
+            assert!(item[key].is_string());
+        }
+        let decode =
+            |value: &Value| decode_vault_payload(&serde_json::to_vec(value).unwrap(), PROFILE_ID);
+        for (key, bad) in [
+            ("sender", "invalid"),
+            ("genesisHash", "invalid"),
+            ("chainId", "017668"),
+            ("transactionId", "abc"),
+            ("extra", "unexpected"),
+        ] {
+            let mut changed = saved.clone();
+            changed["transactionReminders"][0][key] = Value::from(bad);
+            assert!(decode(&changed).is_err());
+        }
+        payload.transaction_reminders.push(reminder(1));
+        assert!(encode_vault_payload(&payload).is_err());
+        payload.transaction_reminders[1].genesis_hash = "cd".repeat(32);
+        assert!(encode_vault_payload(&payload).is_ok());
+        saved["transactionReminders"] = Value::Array(Vec::new());
+        assert!(
+            encode_vault_payload(&decode(&saved).unwrap())
+                .unwrap()
+                .as_slice()
+                == empty.as_slice()
+        );
+    }
+
+    #[test]
+    fn reminders_survive_swap_updates_removal_and_reimport_without_exposing_their_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let mut profile = reminder_profile();
+        profile_create_in(data, &lock, &vault, profile.clone(), secret_of(PASSWORD)).unwrap();
+        let items = vec![reminder(1), reminder(2)];
+        lock_vault_session(&vault)
+            .unlocked
+            .as_mut()
+            .unwrap()
+            .transaction_reminders = items.clone();
+        profile_save_in(data, &lock, &vault, profile.clone(), &recording(true)).unwrap();
+        {
+            let mut session = lock_vault_session(&vault);
+            let active = session.unlocked.as_mut().unwrap();
+            let receipt = SwapReceipt {
+                taker: items[0].sender.clone(),
+                offer_id: "cd".repeat(32),
+                transaction_id: "ef".repeat(32),
+                expiry_height: 50,
+                chain_id: 17668,
+                genesis_hash: SWAP_GENESIS.into(),
+            };
+            update_swap_receipt(data, active, &items[0].sender, Some(receipt), None, false)
+                .unwrap();
+            session.lock_now();
+        }
+        let opened = unlock(data, &lock, &vault);
+        assert!(!serde_json::to_string(&opened)
+            .unwrap()
+            .contains(&items[0].transaction_id));
+        {
+            let session = lock_vault_session(&vault);
+            let active = session.unlocked.as_ref().unwrap();
+            assert!(active.transaction_reminders == items);
+            assert_eq!(active.swap_receipts.len(), 1);
+        }
+        let mut wallet = profile.wallets.pop().unwrap();
+        profile_save_in(data, &lock, &vault, profile, &recording(true)).unwrap();
+        let saved = read_vault_file(data, PROFILE_ID).unwrap();
+        let summary = fs::read_to_string(data.join(STATE_FILE_NAME)).unwrap();
+        for text in [&items[0].transaction_id, &items[0].sender] {
+            assert!(!summary.contains(text));
+            assert!(!String::from_utf8_lossy(&saved).contains(text));
+        }
+        lock_vault_session(&vault).lock_now();
+        let mut restored = unlock(data, &lock, &vault).profile;
+        assert!(restored.wallets.is_empty());
+        assert!(read_vault_file(data, PROFILE_ID).unwrap() == saved);
+        wallet.id = "after".into();
+        restored.wallets.push(wallet);
+        profile_save_in(data, &lock, &vault, restored, &recording(true)).unwrap();
+        lock_vault_session(&vault).lock_now();
+        assert_eq!(unlock(data, &lock, &vault).profile.wallets[0].id, "after");
+        let session = lock_vault_session(&vault);
+        let active = session.unlocked.as_ref().unwrap();
+        assert!(active.transaction_reminders == items);
+        assert!(active.swap_receipts.is_empty());
+    }
+
+    #[test]
+    fn a_full_vault_keeps_the_reminders_and_can_restore_the_same_wallet() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let lock = PersistenceLock(Arc::new(Mutex::new(())));
+        let vault = Arc::new(Mutex::new(VaultSession::default()));
+        let mut profile = reminder_profile();
+        profile_create_in(data, &lock, &vault, profile.clone(), secret_of(PASSWORD)).unwrap();
+        let store = |count: u32| {
+            let mut session = lock_vault_session(&vault);
+            let active = session.unlocked.as_mut().unwrap();
+            active.transaction_reminders = (1..=count).map(reminder).collect();
+            drop(session);
+            profile_save_in(data, &lock, &vault, profile.clone(), &recording(true))
+        };
+        store(1).unwrap();
+        let used = read_vault_file(data, PROFILE_ID).unwrap().len();
+        store(2).unwrap();
+        let per_entry = read_vault_file(data, PROFILE_ID).unwrap().len() - used;
+        let count = 1 + ((MAX_VAULT_BYTES as usize - used) / per_entry) as u32;
+        store(count).unwrap();
+        let last_good = read_vault_file(data, PROFILE_ID).unwrap();
+        assert!(store(count + 1).is_err());
+        assert!(read_vault_file(data, PROFILE_ID).unwrap() == last_good);
+        lock_vault_session(&vault).lock_now();
+        unlock(data, &lock, &vault);
+        let mut wallet = profile.wallets.pop().unwrap();
+        profile_save_in(data, &lock, &vault, profile.clone(), &recording(true)).unwrap();
+        wallet.id = "second".into();
+        profile.wallets.push(wallet);
+        profile_save_in(data, &lock, &vault, profile, &recording(true)).unwrap();
+        lock_vault_session(&vault).lock_now();
+        assert_eq!(unlock(data, &lock, &vault).profile.wallets[0].id, "second");
+        let session = lock_vault_session(&vault);
+        let items = &session.unlocked.as_ref().unwrap().transaction_reminders;
+        assert_eq!(items.len(), count as usize);
+        assert!(items.last() == Some(&reminder(count)));
+    }
+
     #[test]
     fn connected_swap_receipt_survives_save_and_lock_in_the_encrypted_vault() {
         let dir = tempfile::tempdir().unwrap();
@@ -10425,7 +10635,14 @@ mod tests {
             alerts: None,
         });
 
-        profile_create_in(&data_dir, &lock, &vault, profile, secret_of(old_pw)).unwrap();
+        profile_create_in(&data_dir, &lock, &vault, profile.clone(), secret_of(old_pw)).unwrap();
+        let pending = vec![reminder(1), reminder(2)];
+        lock_vault_session(&vault)
+            .unlocked
+            .as_mut()
+            .unwrap()
+            .transaction_reminders = pending.clone();
+        profile_save_in(&data_dir, &lock, &vault, profile, &recording(true)).unwrap();
 
         // Crash window 1: interrupted AFTER swapping .irks, BEFORE committing new .irvault.
         let crash_err = profile_change_password_in(
@@ -10461,6 +10678,14 @@ mod tests {
             .unwrap()
             .exists());
         let restored_irks = read_keystore(&ks_root, "rot-1", "w-1").unwrap().unwrap();
+        assert!(
+            lock_vault_session(&vault)
+                .unlocked
+                .as_ref()
+                .unwrap()
+                .transaction_reminders
+                == pending
+        );
         assert!(tauri_plugin_iceroot::check_keystore_password_for_profile(
             &profile_json,
             &restored_irks,
@@ -10510,6 +10735,14 @@ mod tests {
         .unwrap();
         assert!(!stale_bak.exists());
         let still_new_irks = read_keystore(&ks_root, "rot-1", "w-1").unwrap().unwrap();
+        assert!(
+            lock_vault_session(&vault)
+                .unlocked
+                .as_ref()
+                .unwrap()
+                .transaction_reminders
+                == pending
+        );
         assert_eq!(still_new_irks, rotated_irks);
     }
 
@@ -11288,6 +11521,7 @@ mod tests {
             vault_version: VAULT_PAYLOAD_VERSION,
             password_epoch,
             profile: legacy,
+            transaction_reminders: Vec::new(),
             swap_receipts: Vec::new(),
             legacy_password_wallet_ids: Vec::new(),
         };
