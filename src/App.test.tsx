@@ -1385,6 +1385,44 @@ test.each(["add", "edit", "registered", "unique", "existing duplicate", "wallet 
   },
 );
 
+test("wallet side lists keep duplicate numbers outside the truncated name", async () => {
+  const name = "W".repeat(78);
+  const wallets = recordedAddresses().slice(0, 2).map((address, index) => ({
+    id: index ? "other" : "main", name, address, kind: "watch" as const, createdAt: "2026-01-01",
+  }));
+  loadProfileWallets(wallets, true);
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  const sheet = loadSheet("styles.css");
+  const rule = (element: Element, property: string) => reachable([sheet], element, property, "screen");
+  const checkLabels = (side: HTMLElement) => {
+    for (const [index, wallet] of wallets.entries()) {
+      const label = name + " · Wallet " + (index + 1);
+      const button = within(side).getByRole("button", { name: new RegExp(label) });
+      const strong = button.querySelector("strong")!;
+      expect(strong.title).toBe(label);
+      expect(strong.textContent).toBe(label);
+      expect(rule(strong.firstElementChild!, "text-overflow")).toContain("ellipsis");
+      expect(strong.lastElementChild?.textContent?.trim()).toBe("· Wallet " + (index + 1));
+      expect(button.outerHTML).not.toContain(wallet.address);
+    }
+  };
+  const rail = await screen.findByRole("complementary", { name: "Wallet shortcuts" });
+  expect(rule(rail.querySelector(".rail-wallets")!, "grid-template-columns")).toContain("minmax(0, 1fr)");
+  checkLabels(rail);
+  await chooseFromWallets(name + " · Wallet 2");
+  const side = screen.getByRole("complementary", { name: "Your wallets" });
+  expect(rule(side, "min-width")).toContain("0px");
+  checkLabels(side);
+  const first = within(side).getByRole("button", { name: name + " · Wallet 1" });
+  first.focus();
+  expect(document.activeElement).toBe(first);
+  fireEvent.click(first);
+  await screen.findByRole("heading", { name: name + " · Wallet 1", level: 2 });
+  expect(testVault.currentProfile("profile")?.wallets.map(item => item.name)).toEqual([name, name]);
+});
+
 test("repeated wallet labels identify the same card and detail without disclosing addresses", async () => {
   const wallets = recordedAddresses().slice(0, 2).map((address, index) => ({
     id: "example-" + index, name: "Studio", address, kind: "watch" as const, createdAt: "2026-01-01",

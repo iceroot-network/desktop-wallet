@@ -293,7 +293,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent-border); 
 .rail-actions button > span { display: grid; place-items: center; width: 41px; height: 41px; border-radius: 13px; color: var(--accent); background: var(--accent-soft); }
 .rail-section-head { display: flex; align-items: center; justify-content: space-between; margin: 25px 3px 15px; }
 .rail-section-head > span:last-child { color: var(--faint); font: 500 10px/1 var(--mono); }
-.rail-wallets { display: grid; gap: 6px; }
+.rail-wallets { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .rail-wallets button { display: flex; gap: 10px; width: 100%; padding: 11px 9px; border: 1px solid transparent; border-radius: 12px; color: var(--text); background: transparent; text-align: left; }
 .rail-wallets button.active { background: var(--accent-soft); border-color: var(--accent-border); }
 .rail-wallets button:hover { background: var(--surface-hover); }
@@ -432,12 +432,15 @@ button.wallet-vote-status:hover { background: var(--accent-soft); }
 .wallet-detail-meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; padding: 20px 26px; border-top: 1px solid var(--line); }
 .wallet-detail-meta span { color: var(--faint); font: 400 8px/1 var(--mono); letter-spacing: .07em; }
 .wallet-detail-meta strong { display: block; font-weight: 500; font-size: 11px; margin-top: 8px; }
-.wallet-detail-side { flex: 0 0 165px; padding: 15px 9px; border-left: 1px solid var(--line); background: var(--surface-low); }
+.wallet-detail-side { flex: 0 0 165px; min-width: 0; padding: 15px 9px; border-left: 1px solid var(--line); background: var(--surface-low); }
 .wallet-detail-side button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 8px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--muted); text-align: left; }
 .wallet-detail-side button.active { background: var(--accent-soft); border-color: var(--accent-border); color: var(--text); }
 .wallet-detail-side button:hover { color: var(--accent); }
 .wallet-detail-side .wallet-avatar { width: 30px; height: 30px; font-size: 10px; border-radius: 9px; }
-.wallet-detail-side strong { font-size: 11px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+.wallet-detail-side strong { min-width: 0; font-size: 11px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-wallets strong.numbered-wallet-name, .wallet-detail-side strong.numbered-wallet-name { display: flex; flex-wrap: wrap; column-gap: .3em; }
+.numbered-wallet-name > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.numbered-wallet-name > span + span { white-space: normal; overflow-wrap: anywhere; }
 .wallet-detail-side .wallet-side-add { margin-top: 10px; font-size: 11px; justify-content: center; color: var(--accent); }
 
 /* Empty states are illustrations, never simulated balances or transactions. */

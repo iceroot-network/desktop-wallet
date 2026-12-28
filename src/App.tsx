@@ -1741,12 +1741,21 @@ function NavButton({ item, hintText = item.label, active, onClick, onHint, onHin
   </>;
 }
 
+/** Keep the generated number readable even when only part of the local name fits. */
+function WalletSideName({ profile, names }: { profile: Profile; names: ReadonlyMap<string, string> }) {
+  const label = names.get(profile.id) ?? profile.name;
+  if (label === profile.name) return <strong title={label}>{label}</strong>;
+  return <strong className="numbered-wallet-name" title={label}>
+    <span>{profile.name}</span>{" "}<span>{label.slice(profile.name.length).trimStart()}</span>
+  </strong>;
+}
+
 function DashboardRail({ state, selected, showActions, onSetup, onSelect }: { state: WalletView; selected: Profile | null; showActions: boolean; onSetup: (step?: SetupStep) => void; onSelect: (id: string) => void }) {
   const names = localDisplayNames(state.profiles, "Wallet");
   return <aside className="context-rail" aria-label="Wallet shortcuts">
     {showActions && <div className="rail-actions"><button onClick={() => onSetup("create")}><span><WalletMinimal size={19} /></span>Create wallet</button><button onClick={() => onSetup("import")}><span><KeyRound size={19} /></span>Import wallet</button></div>}
     <div className="rail-section-head"><span className="eyebrow">MY WALLETS</span><span>{state.profiles.length}</span></div>
-    {state.profiles.length ? <div className="rail-wallets">{state.profiles.map(profile => <button key={profile.id} onClick={() => onSelect(profile.id)} className={selected?.id === profile.id ? "active" : ""}><span className="rail-wallet-avatar"><WalletIcon name={profile.name} value={profile.icon} /></span><span><strong>{names.get(profile.id) ?? profile.name}</strong><small>{KIND_LABEL[profile.kind]}</small></span><ChevronRight size={15} /></button>)}</div> : <div className="rail-empty"><span className="rail-empty-icon"><Wallet2 size={23} /></span><strong>No wallets yet</strong></div>}
+    {state.profiles.length ? <div className="rail-wallets">{state.profiles.map(profile => <button key={profile.id} onClick={() => onSelect(profile.id)} className={selected?.id === profile.id ? "active" : ""}><span className="rail-wallet-avatar"><WalletIcon name={profile.name} value={profile.icon} /></span><span><WalletSideName profile={profile} names={names} /><small>{KIND_LABEL[profile.kind]}</small></span><ChevronRight size={15} /></button>)}</div> : <div className="rail-empty"><span className="rail-empty-icon"><Wallet2 size={23} /></span><strong>No wallets yet</strong></div>}
   </aside>;
 }
 
@@ -1958,7 +1967,7 @@ function Wallets({ tab, onTab, onSaveIcon, detail, isValidator, profileId, netwo
     </div>
     {state.profiles.length > 1 && <aside className="wallet-detail-side" aria-label="Your wallets">
       {state.profiles.map(profile => <button key={profile.id} className={selected.id === profile.id ? "active" : ""} onClick={() => onSelect(profile.id)}>
-        <span className="wallet-avatar"><WalletIcon name={profile.name} value={profile.icon} /></span><strong>{names.get(profile.id) ?? profile.name}</strong>
+        <span className="wallet-avatar"><WalletIcon name={profile.name} value={profile.icon} /></span><WalletSideName profile={profile} names={names} />
       </button>)}
       {canAdd && <button className="wallet-side-add" onClick={() => onSetup()}><Plus size={18} /> Add wallet</button>}
     </aside>}
