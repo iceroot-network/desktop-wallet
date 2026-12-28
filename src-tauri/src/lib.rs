@@ -1867,7 +1867,7 @@ const RELEASE_TAG_URL_PREFIX: &str =
     "https://github.com/iceroot-network/desktop-wallet/releases/tag/";
 const RELEASE_DOWNLOAD_URL_PREFIX: &str =
     "https://github.com/iceroot-network/desktop-wallet/releases/download/";
-const LATEST_RELEASE_USER_AGENT: &str = "iceroot-desktop-wallet/0.1.1";
+const LATEST_RELEASE_USER_AGENT: &str = "iceroot-desktop-wallet";
 const LATEST_RELEASE_TIMEOUT_SECONDS: u64 = 10;
 const MAX_RELEASE_BODY_BYTES: usize = 262_144;
 const RELEASE_MANIFEST_NAME: &str = "release-manifest.json";
@@ -9362,6 +9362,11 @@ mod tests {
             "https://release-assets.githubusercontent.com:8443/x"
         )
         .is_err());
+    }
+
+    #[test]
+    fn release_client_identifies_only_the_application() {
+        assert_eq!(LATEST_RELEASE_USER_AGENT, "iceroot-desktop-wallet");
     }
 
     #[test]
