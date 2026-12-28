@@ -56,6 +56,7 @@
 .appearance-result-avatar.profile-avatar { width: 96px; height: 96px; border-radius: 28px; margin: 16px; }
 
 .transaction-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
+.transaction-fields > .flow-intro { min-width: 0; overflow-wrap: anywhere; }
 .transaction-fields li { margin-block: 8px; overflow-wrap: anywhere; }
 /* The lines of what is signed: each one line, without a bullet; a long one (a memo) wraps with its
    continuation indented, so the end of a line never looks like a line of its own. */

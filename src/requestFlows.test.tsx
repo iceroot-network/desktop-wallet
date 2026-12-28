@@ -13,6 +13,7 @@ import { LocksPage } from "./LocksPage";
 import { SwapPage } from "./SwapPage";
 import { ShareDeclareFlow, ValidatorUpdateFlow } from "./ValidatorKeyFlows";
 import { addressFor } from "./test/addresses";
+import { declared, loadSheet } from "./test/stylesheets";
 import { FUNDED_ADDRESS } from "./test/heartwoodReplay";
 import { pin, testOperationScreen, transactionId } from "./test/operationScreen";
 import type { AccountOperations } from "./walletOperations";
@@ -47,6 +48,15 @@ function account(details: Record<string, unknown>, fake: Partial<Fake> = {}, cha
   const props: DataProps = { operations, walletName: "Devnet wallet", onExit: vi.fn(), onActivity: vi.fn(), onChanged: vi.fn(), height: 40n };
   return { props, command: base.command };
 }
+
+test("long wallet names wrap on the sender line without changing the name", () => {
+  const name = "W".repeat(78);
+  const { props, command } = account({});
+  render(<BurnAsset {...props} asset={GOLD} walletName={name} />);
+  const from = screen.getByText("From " + name);
+  expect(declared(loadSheet("wallet-flows.css"), from, "overflow-wrap")).toContain("anywhere");
+  expect(command.mock.calls.some(([method]) => method === "id_draft_sign")).toBe(false);
+});
 
 test.each([["burn", BurnAsset], ["asset-exit", ExitAsset]] as const)("%s respects Hide balances while editing and reviewing", async (kind, Tool) => {
   const memo = kind === "asset-exit" ? "elsewhere:addr" : "";

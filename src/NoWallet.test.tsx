@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { EmptyWalletCard, SigningWalletPrompt, assetsCopy, overviewCopy } from "./NoWallet";
 import type { WalletReference } from "./storage";
+import { declared, loadSheet } from "./test/stylesheets";
 
 afterEach(cleanup);
 
@@ -26,6 +27,22 @@ test("EmptyWalletCard renders page-specific copy and optional status notice", ()
   render(<EmptyWalletCard name="Test" copy={assetsCopy} notice="Ready when you are." onCreate={() => {}} onImport={() => {}} onTrack={() => {}} />);
   expect(screen.getByRole("heading", { name: "Your assets will appear here" })).toBeTruthy();
   expect(screen.getByRole("status").textContent).toBe("Ready when you are.");
+});
+
+test("long wallet names wrap in the view-only heading and signing wallet choices", () => {
+  const name = "W".repeat(78);
+  const select = vi.fn();
+  const wallet: WalletReference = { id: "main", name, kind: "phrase", address: "sample", index: 0, createdAt: "2026-01-01" };
+  render(<SigningWalletPrompt trackedWalletName={name} actionLabel="send ROOT" signingWallets={[wallet]}
+    onSelectWallet={select} onCreate={vi.fn()} onImport={vi.fn()} />);
+  const sheet = loadSheet("no-wallet.css");
+  const heading = screen.getByRole("heading", { name: name + " is view-only" });
+  const button = screen.getByRole("button", { name: "Use " + name });
+  expect(declared(sheet, heading, "overflow-wrap")).toContain("anywhere");
+  expect(declared(sheet, button, "white-space")).toContain("normal");
+  expect(declared(sheet, button, "overflow-wrap")).toContain("anywhere");
+  fireEvent.click(button);
+  expect(select).toHaveBeenCalledWith(wallet.id);
 });
 
 test("SigningWalletPrompt offers a quick switcher when signing wallets exist and Create/Import actions", () => {
