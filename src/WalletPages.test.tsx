@@ -376,6 +376,25 @@ test("a collapsed transfer row shows the amount in ROOT and the other party, sho
   expect(checked).toBeGreaterThan(0);
 });
 
+test.each([[0, "Withdrawn"], [1, "1 validator"], [2, "2 validators"]] as const)(
+  "Activity labels a vote with %i entries", async (count, label) => {
+    const { net } = await recordedNetwork();
+    const [address] = recordedHistories();
+    const wallet = { id: "wallet", name: "Sample", address };
+    const data = await loadWalletData(net, [wallet]);
+    const page = await net.history.forAccount(address);
+    const row = page.items.find(item => item.block);
+    if (!row) throw new Error("A confirmed row is required.");
+    const entries = Array.from({ length: count }, (_, i) => ({ validator: "sample" + i, basisPoints: 10000 / count }));
+    const items = [{ ...row, details: { kind: "vote" as const, entries } }];
+    vi.spyOn(net.history, "forAccount").mockResolvedValue({ ...page, items, hasNext: false });
+    const { container } = render(<WalletActivity net={net} data={data} selectedWalletId={wallet.id} onSelectWallet={() => {}} />);
+    await screen.findAllByText(/confirmed in block \d+/);
+    const field = [...container.querySelectorAll("details dt")].find(node => node.textContent === "Vote");
+    expect(field?.nextElementSibling?.textContent).toBe(label);
+  },
+);
+
 test.each(["iso", "ifc"] as const)("Activity shows other years in the collapsed %s date", async calendar => {
   const { net } = await recordedNetwork();
   const [address] = recordedHistories();

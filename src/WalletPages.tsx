@@ -636,7 +636,8 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
                 {record.details.kind === "transfer" && record.details.recipients.map((recipient, index) => <div key={index}><dt>{account(record.id, recipient.address)}</dt><dd>{props.hideBalances ? hidden : transferredAmount(props.net, record, BigInt(recipient.amount))}</dd></div>)}
                 {record.details.kind === "transfer" && recordAsset(record) && <div><dt>Asset</dt><dd><code>{safeText(recordAsset(record)!.id)}</code></dd></div>}
                 {record.details.kind === "transfer" && transferredLookAlike(props.net, record) !== null && <div><dt>Check the asset</dt><dd>{transferredLookAlike(props.net, record)}</dd></div>}
-                {record.details.kind === "vote" && <div><dt>Vote</dt><dd>{record.details.entries.length ? `${record.details.entries.length} validators` : "Withdrawn"}</dd></div>}
+                {record.details.kind === "vote" && <div><dt>Vote</dt><dd>{record.details.entries.length === 1
+                  ? "1 validator" : record.details.entries.length ? `${record.details.entries.length} validators` : "Withdrawn"}</dd></div>}
               </dl>
               {props.onManageAsset && words.get(record.id)?.assetId && <div className="flow-actions">
                 <button type="button" className="button button-secondary" onClick={() => props.onManageAsset!(words.get(record.id)!.assetId!)}>Manage asset authority</button>
