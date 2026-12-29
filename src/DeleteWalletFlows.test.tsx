@@ -366,6 +366,28 @@ test("Delete all wallets lists every wallet on a row of its own, with the counts
   expect(onDelete).not.toHaveBeenCalled();
 });
 
+test.each(["single", "tracked", "all", "tracked only"] as const)(
+  "key dependency guidance on review and confirmation for %s", mode => {
+    const remove = vi.fn<DeleteWallets>();
+    const single = mode === "single" || mode === "tracked";
+    const signing = mode === "single" || mode === "all";
+    if (single) renderFlow(signing ? MAIN : WATCHED, remove, { privateMode: true });
+    else renderAll(signing ? [FIRST, SECOND, THIRD] : [THIRD], remove, { privateMode: true });
+    function check() {
+      const current = document.querySelector<HTMLElement>(".flow-panel.is-current")!;
+      const warning = within(current).queryByText(/Other accounts may also rely/);
+      if (!signing) expect(warning).toBeNull();
+      else expect(warning?.textContent).toBe(single
+        ? "Other accounts may also rely on this wallet’s key. Keep its recovery phrase before deleting it."
+        : "Other accounts may also rely on these wallets’ keys. Keep their recovery phrases before deleting them.");
+      expect(remove).not.toHaveBeenCalled();
+    }
+    check();
+    toConfirm();
+    check();
+  },
+);
+
 test("the counts use the singular for one and leave out a kind with none", () => {
   renderAll([THIRD]);
   expect(screen.getByText("1 wallet in total (1 tracked)")).toBeTruthy();

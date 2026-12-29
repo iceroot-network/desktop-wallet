@@ -122,6 +122,7 @@ export function DeleteWalletFlow({ profileId, wallet, wallets = [wallet], kindLa
   }, [review, wallet, wallets]);
 
   const phrase = wallet.kind === "phrase";
+  const keyNotice = phrase && <p className="flow-note">Other accounts may also rely on this wallet’s key. Keep its recovery phrase before deleting it.</p>;
   const warning = useRemovalWarning(profileId, phrase && step !== 2 ? [wallet.id] : []);
   const needsPassword = phrase && onVerifyPassword !== undefined;
   const offered = phrase && phraseOffered && !keystoreGone;
@@ -165,6 +166,7 @@ export function DeleteWalletFlow({ profileId, wallet, wallets = [wallet], kindLa
     {step === 0 ? <div className="flow-form">
         <dl className="flow-facts"><div><dt>Wallet name</dt><dd><strong>{review.name}</strong></dd></div><div><dt>Wallet type</dt><dd><strong>{kindLabel}</strong></dd></div>{wallet.address && <div><dt>Address</dt><dd><code>{shownAddress(wallet.address, privateMode)}</code></dd></div>}</dl>
         <p className="flow-intro">{REVIEW[wallet.kind]}</p>
+        {keyNotice}
         {warning.notice}
         {sharedFirstAddress > 0 && <p className="flow-note">{firstAddressNote(sharedFirstAddress)}</p>}
         {wallet.alerts && <p className="flow-note">Its alerts stop, and its notification settings are deleted with it.</p>}
@@ -172,6 +174,7 @@ export function DeleteWalletFlow({ profileId, wallet, wallets = [wallet], kindLa
       : step === 1 ? <form className="flow-form" onSubmit={confirm}><span className="flow-symbol danger-text"><Trash2 size={24} /></span><h3 className="flow-question" ref={question} tabIndex={-1}>{`Delete ${review.name} now? This cannot be undone.`}</h3>
         {warning.notice}
         {phrase && <p className="flow-note">Make sure you have its recovery phrase. Without it, this wallet cannot be opened again.</p>}
+        {keyNotice}
         {offered && <p className="flow-note">Not sure you wrote it down? Cancel, then show its words with your profile password from the wallet's page or its line in Settings.</p>}
         {offered && <button type="button" className="button button-secondary" disabled={busy} onClick={onShowPhrase}><FileKey size={16} /> Show recovery phrase</button>}
         {needsPassword && <label className="field"><span>Profile password</span><input ref={passwordField} type="password" autoComplete="current-password" disabled={busy} /></label>}
@@ -227,6 +230,7 @@ export function DeleteAllWalletsFlow({ profileId, profileName, wallets, kindLabe
   const matches = typed.trim() === "DELETE ALL";
   const needsPassword = step === 1 && onVerifyPassword !== undefined;
   const count = (kind: WalletReference["kind"]) => shown.filter(wallet => wallet.kind === kind).length;
+  const keyNotice = count("phrase") > 0 && <p className="flow-note">Other accounts may also rely on these wallets’ keys. Keep their recovery phrases before deleting them.</p>;
   const unsavedPhrase = outcome ? outcome.unsaved.filter(id => byId.get(id)?.kind === "phrase") : [];
   const notDeleted = outcome ? [...outcome.unsaved.filter(id => !unsavedPhrase.includes(id)), ...outcome.kept] : [];
   const reason = outcome?.keystoreError ? errorText(outcome.keystoreError.reason, DELETION_FALLBACK) : outcome?.metadataError ? saveFailure(outcome.metadataError.reason) : "";
@@ -265,6 +269,7 @@ export function DeleteAllWalletsFlow({ profileId, profileName, wallets, kindLabe
     {step === 0 ? <div className="flow-form">
         <p className="flow-intro">{walletCounts(shown.length, count("phrase"), count("watch"))}</p>
         {list(shown.map(wallet => wallet.id))}
+        {keyNotice}
         {warning.notice}
         <ul className="guidance-list" aria-label="What happens when you delete all wallets">
           <li><strong>This deletes all wallets</strong> and stored keystores for {profileName} on this device.{!alerting && " Each wallet’s notification settings will be removed."}</li>
@@ -276,6 +281,7 @@ export function DeleteAllWalletsFlow({ profileId, profileName, wallets, kindLabe
         <div className="flow-actions"><button className="button button-ghost" onClick={onExit}>Cancel</button><button className="button button-primary" onClick={() => setStep(1)}>Continue <ArrowRight size={16} /></button></div></div>
       : step === 1 ? <form className="flow-form" onSubmit={run}><span className="flow-symbol danger-text"><Trash2 size={24} /></span>
         <h3 className="flow-question" ref={question} tabIndex={-1}>{`Delete every wallet in ${profileName} now? This cannot be undone.`}</h3>
+        {keyNotice}
         {warning.notice}
         <label className="field"><span>Type DELETE ALL to confirm</span><input value={typed} disabled={busy} onChange={event => setTyped(event.target.value)} autoComplete="off" autoCapitalize="off" spellCheck={false} /></label>
         {needsPassword && <label className="field"><span>Profile password</span><input ref={passwordField} type="password" autoComplete="current-password" disabled={busy} /></label>}
