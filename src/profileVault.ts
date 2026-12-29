@@ -34,6 +34,13 @@ import {
 
 export { secret };
 
+/** Explain a local save failure without including the device's error message. */
+export function preferenceSaveError(reason: unknown, fallback: string): string {
+  return reason instanceof PqError && reason.code === "IoError"
+    ? "Could not save this change on this device. Check available disk space and file permissions, then try again."
+    : fallback;
+}
+
 export type VaultSealedWallet = {
   readonly address: string;
   readonly publicKey: string;

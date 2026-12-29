@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { BurnAsset, CreateAsset, ExitAsset, ManageAsset, MyAssets } from "./AssetTools";
-import { ChainError } from "./shared/wallet-ops/heartwood";
+import { ChainError } from "./heartwood";
 import { TransferSession } from "./shared/wallet-ops/transferSession";
 import { AccountKeysPage } from "./AccountKeysPage";
 import * as keys from "./pqKeys";
@@ -1286,9 +1286,18 @@ test("taking an offer for an asset named like the coin tells it from the coin an
   expect(await screen.findByText(/If included, you will pay .* and receive 1000 ROOT \(asset cccc\u2026cccc, named by its creator\)/)).toBeTruthy();
 });
 
-test("making a swap offer fails closed without a live height, refreshes before review and signing, and invalidates aged drafts", async () => {
-  // 1. Missing live height refuses before drafting.
-  const offlineReader = { ...lockReader([]), status: async () => { throw new Error("offline"); } };
+test.each([
+  ["no response", new Error("private details"), "Could not verify the current block height. Please try again."],
+  ["invalid height", { height: -1 }, "Could not verify the current block height. Please try again."],
+  ["unknown response", { height: "41" }, "Could not verify the current block height. Please try again."],
+  ["limit", new ChainError("rate-limited", "private details", { status: 429, retryAfterSeconds: 7 }), "The node is limiting requests. Try again in 7 seconds."],
+  ["timeout", new ChainError("unavailable", "private details", { reason: "timeout" }), "The node did not answer in time. Try again in a moment."],
+  ["unconfirmed cause", new ChainError("unavailable", "private details", {}), "Could not verify the current block height. Please try again."],
+] as const)("an offer with no verified height explains only a known reason (%s)", async (_, response, expected) => {
+  const offlineReader = { ...lockReader([]), status: async () => {
+    if (response instanceof Error) throw response;
+    return response;
+  } };
   const offline = account({}, { reader: offlineReader });
   vi.spyOn(offline.props.operations, "pin").mockReturnValue(pin);
   render(<SwapPage {...offline.props} height={undefined} />);
@@ -1299,12 +1308,12 @@ test("making a swap offer fails closed without a live height, refreshes before r
   fireEvent.change(screen.getByLabelText("Amount you want"), { target: { value: "2" } });
   fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "42" } });
   fireEvent.click(screen.getByRole("button", { name: "Review the offer" }));
-  expect((await screen.findByRole("alert")).textContent).toMatch(/current block height is unavailable/i);
+  expect((await screen.findByRole("alert")).textContent).toBe(expected);
   expect(offline.command).not.toHaveBeenCalled();
-  cleanup();
+});
 
-  // 2. Tip+1 is refused on live refresh even when props.height was stale, and tip+2 reaches review with exclusive boundary wording;
-  // advancing the height during review invalidates and releases the draft before signing.
+test("making a swap offer refreshes before review and signing and invalidates aged drafts", async () => {
+  // Tip+1 is refused on live refresh even when props.height was stale.
   let liveHeight = 40;
   const offerId = "ef".repeat(32);
   const reader = {

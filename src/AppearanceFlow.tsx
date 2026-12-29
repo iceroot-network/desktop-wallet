@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, Check } from "lucide-react";
 import { resolveBackground } from "./scenery";
 import { Flow } from "./Flow";
 import { Avatar, AvatarPicker, avatarName } from "./Avatar";
+import { preferenceSaveError } from "./profileVault";
 import { BackgroundMotionToggle, BackgroundPicker, backgroundName } from "./Background";
 
 export function AppearanceFlow({ name, avatarId, backgroundId, backgroundMotion = false, onSave, onPreview, onExit }: {
@@ -28,7 +29,7 @@ export function AppearanceFlow({ name, avatarId, backgroundId, backgroundMotion 
       onPreview(null);
       setStep(2);
     }
-    catch { setError("Could not save your appearance. Please try again."); }
+    catch (reason) { setError(preferenceSaveError(reason, "Could not save your appearance. Please try again.")); }
     finally { setBusy(false); }
   }
   return <Flow title="Profile appearance" steps={[

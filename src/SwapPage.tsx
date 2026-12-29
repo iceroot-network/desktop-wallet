@@ -6,6 +6,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowRight, Copy, FilePenLine, FileSearch, Link2 } from "lucide-react";
 import { SwapConnect } from "./SwapConnect";
+import { ChainError, TIMED_OUT_TEXT } from "./heartwood";
+import { errorText } from "./network";
 import { subscribeLocks } from "./keys";
 import { useOnLock } from "./onLock";
 import { assetUnits, exactAmount } from "./shared/wallet-ops/pqOperations";
@@ -146,9 +148,17 @@ function MakeOffer(props: DataProps) {
 
   async function readLiveHeight(): Promise<bigint> {
     let status: { readonly height?: unknown } | null = null;
-    try { status = await operations.read(reader => reader.status()); } catch { status = null; }
+    const unknownHeight = "Could not verify the current block height. Please try again.";
+    try { status = await operations.read(reader => reader.status()); }
+    catch (reason) {
+      if (reason instanceof ChainError) {
+        if (reason.code === "rate-limited") throw new Error(errorText(reason, unknownHeight));
+        if (reason.code === "unavailable" && reason.details["reason"] === "timeout") throw new Error(TIMED_OUT_TEXT);
+      }
+      throw new Error(unknownHeight);
+    }
     if (!status || typeof status.height !== "number" || !Number.isSafeInteger(status.height) || status.height < 0) {
-      throw new Error("The current block height is unavailable. Wait for the network to sync before preparing an offer.");
+      throw new Error(unknownHeight);
     }
     const height = BigInt(status.height);
     return pageHeight.current !== undefined && pageHeight.current > height ? pageHeight.current : height;

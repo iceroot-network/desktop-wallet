@@ -1,14 +1,43 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { AvatarPicker, avatarOptions } from "./Avatar";
 import { BackgroundPicker, WalletBackdrop, backgroundOptions } from "./Background";
 import { AppearanceFlow } from "./AppearanceFlow";
+import { EditableIcon } from "./WalletIcon";
+import { PqError } from "./pqKeys";
 import { resolveBackground } from "./scenery";
 import vaultFixture from "./test/fixtures/upgrade-0.1.10/vault-payload.json";
 import { parseUserProfile, validAvatarId, validBackgroundId } from "./storage";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+test.each(["appearance", "wallet"] as const)("saving %s distinguishes a storage refusal from an unknown error and allows a retry", async page => {
+  const onSave = vi.fn().mockRejectedValueOnce(new PqError("IoError", "private location"))
+    .mockRejectedValueOnce({ code: "IoError", message: "untrusted detail" }).mockResolvedValue(undefined);
+  const appearance = page === "appearance";
+  if (appearance) {
+    render(<AppearanceFlow name="Example" avatarId="avatar-07" backgroundId="roots" backgroundMotion
+      onSave={onSave} onPreview={vi.fn()} onExit={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Choose background" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Fjord" }));
+  } else {
+    render(<EditableIcon name="Example" onSave={onSave} />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit wallet icon, Example" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mountain" }));
+  }
+  const save = screen.getByRole("button", { name: appearance ? "Save appearance" : "Save" });
+  fireEvent.click(save);
+  expect((await screen.findByRole("alert")).textContent).toBe("Could not save this change on this device. Check available disk space and file permissions, then try again.");
+  fireEvent.click(save);
+  const fallback = appearance ? "Could not save your appearance. Please try again." : "Couldn’t save your choice. Please try again.";
+  expect((await screen.findByText(fallback)).textContent).toBe(fallback);
+  expect(screen.queryByText(/private location|untrusted detail/)).toBeNull();
+  fireEvent.click(save);
+  if (appearance) await screen.findByText("Made yours.");
+  else await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(onSave).toHaveBeenCalledTimes(3);
+});
 
 test("all avatars and every new backdrop can be selected with distinct, valid identifiers", () => {
   const onChange = vi.fn();
