@@ -21,7 +21,11 @@ import "./create-wallet.css";
 
 /** Only the profile save can identify a duplicate. A storage error may still be retried. */
 export class DuplicateWalletError extends Error {
-  constructor(readonly extraFile: boolean) { super("This address is already a wallet of this profile."); }
+  constructor(readonly extraFile: boolean, tracked: boolean) {
+    super(tracked
+      ? "This profile already tracks this address. To import it, remove the tracked wallet first, then import the recovery phrase again."
+      : "This address is already a wallet of this profile.");
+  }
 }
 
 /**
@@ -292,7 +296,7 @@ export function CreateWalletFlow({
         sealedRef.current = null;
         if (reason.extraFile) {
           try { await removeKeystore(profileId, result.id); }
-          catch { message = "This address is already a wallet of this profile. The extra encrypted file could not be removed."; }
+          catch { message = `${reason.message} The extra encrypted file could not be removed.`; }
         }
         if (!mounted.current) return;
         setSealed(null);

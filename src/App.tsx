@@ -1065,9 +1065,11 @@ export default function App() {
   /** Check against the latest saved wallets, including any that arrived while this save waited. */
   async function finishWalletSetup(wallet: WalletReference) {
     const applied = await persistProfile(latest => {
-      if (latest.wallets.some(item => item.address === wallet.address)) {
+      const matches = latest.wallets.filter(item => item.address === wallet.address);
+      if (matches.length) {
+        const tracked = walletSetup?.mode === "import" && matches.every(item => item.kind === "watch");
         // Only a new, unreferenced file can be discarded by the setup flow.
-        throw new DuplicateWalletError(!latest.wallets.some(item => item.id === wallet.id));
+        throw new DuplicateWalletError(!latest.wallets.some(item => item.id === wallet.id), tracked);
       }
       if (latest.wallets.length >= MAX_PROFILE_WALLETS) throw new Error(WALLET_LIMIT_NOTICE);
       return { ...latest, wallets: [...latest.wallets, wallet], selectedWalletId: wallet.id };

@@ -2678,6 +2678,19 @@ async function startSampleImport() {
   fireEvent.click(screen.getByRole("button", { name: "Import wallet" }));
 }
 
+test.each([false, true])("a duplicate import of a signing wallet never recommends removing it (cleanup failed %s)", async failed => {
+  loadHeldProfile();
+  if (failed) stores.remove.mockRejectedValueOnce(new Error("unavailable"));
+  await startSampleImport();
+  const message = "This address is already a wallet of this profile.";
+  await screen.findByText(failed ? message + " The extra encrypted file could not be removed." : message);
+  expect(screen.queryByText(/remove the tracked wallet/i)).toBeNull();
+  expect(testVault.currentProfile("profile")?.wallets).toMatchObject([{ id: "held", kind: "phrase" }, { id: "tracked", kind: "watch" }]);
+  expect(stores.remove).toHaveBeenCalledTimes(1);
+  expect(stores.remove).not.toHaveBeenCalledWith("profile", "held");
+  expect(stores.remove).not.toHaveBeenCalledWith("profile", "tracked");
+});
+
 test.each(["removed", "busy", "closed"] as const)("duplicate cleanup touches only the new file once (%s)", async mode => {
   let finish!: () => void;
   const retained = new Set(["wallet"]);
@@ -2696,7 +2709,7 @@ test.each(["removed", "busy", "closed"] as const)("duplicate cleanup touches onl
     cleanup();
     await act(async () => { finish(); });
   } else {
-    const duplicate = "This address is already a wallet of this profile.";
+    const duplicate = "This profile already tracks this address. To import it, remove the tracked wallet first, then import the recovery phrase again.";
     await screen.findByText(mode === "busy" ? duplicate + " The extra encrypted file could not be removed." : duplicate);
     expect(screen.queryByText(/Private storage detail/)).toBeNull();
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Continue" }).disabled).toBe(true);
@@ -2708,15 +2721,17 @@ test.each(["removed", "busy", "closed"] as const)("duplicate cleanup touches onl
   expect(savedWallets().some(wallet => wallet.id === fresh)).toBe(false);
 });
 
-test("a duplicate import returns to empty inputs and requires a new entry", async () => {
+test("a duplicate import of a tracked address returns to empty inputs and requires a new entry", async () => {
   await startSampleImport();
-  await screen.findByText("This address is already a wallet of this profile.");
+  const advice = "This profile already tracks this address. To import it, remove the tracked wallet first, then import the recovery phrase again.";
+  await screen.findByText(advice);
+  expect(testVault.currentProfile("profile")?.wallets).toMatchObject([{ id: "wallet", kind: "watch", name: "Watched" }]);
   const first = screen.getByLabelText<HTMLInputElement>("Word 1 of 24");
   expect(screen.getAllByLabelText<HTMLInputElement>(/^Word \d+ of 24$/).every(field => !field.value)).toBe(true);
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Continue" }).disabled).toBe(true);
   expect(screen.queryByRole("button", { name: "Import wallet" })).toBeNull();
   fireEvent.change(first, { target: { value: "test" } });
-  expect(screen.queryByText("This address is already a wallet of this profile.")).toBeNull();
+  expect(screen.queryByText(advice)).toBeNull();
   expect(testVault.mocks.sealTyped).toHaveBeenCalledTimes(1);
 });
 
