@@ -79,10 +79,10 @@ vi.mock("./keystores", async original => ({ ...await original<typeof import("./k
 
 // The wallet's operations (the plugin's side of signing) are the real ones, unless a test hands the app its own:
 // the validator registration is driven through the app's real wiring over a recording plugin.
-const operationsOf = vi.hoisted(() => ({ fake: null as null | (() => unknown) }));
+const operationsOf = vi.hoisted(() => ({ fake: null as null | ((late?: (detail: string) => void) => unknown) }));
 vi.mock("./walletOperations", async original => {
   const real = await original<typeof import("./walletOperations")>();
-  return { ...real, walletOperations: (...args: Parameters<typeof real.walletOperations>) => (operationsOf.fake ? operationsOf.fake() : real.walletOperations(...args)) as ReturnType<typeof real.walletOperations> };
+  return { ...real, walletOperations: (...args: Parameters<typeof real.walletOperations>) => (operationsOf.fake ? operationsOf.fake(args[5]) : real.walletOperations(...args)) as ReturnType<typeof real.walletOperations> };
 });
 
 function wireNativeVaultHelpers() {
@@ -1024,6 +1024,52 @@ function loadHeldProfile(selectedWalletId = "held") {
   const [held, tracked] = recordedAddresses();
   testVault.seed({ theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId, wallets: [{ id: "held", name: "Main", kind: "phrase", address: held, index: 0, createdAt: "2026-01-01" }, { id: "tracked", name: "Tracked", kind: "watch", address: tracked, createdAt: "2026-01-01" }], contacts: [] }] });
 }
+
+test("a late submission notice stays private in the session that opened the wallet", async () => {
+  let notify: ((detail: string) => void) | undefined;
+  const { props } = testOperationScreen({});
+  operationsOf.fake = late => { notify = late; return props.operations; };
+  await heldProfileOnSwitchableNode();
+  await openWalletActions("Main");
+  const publish = notify;
+  expect(publish).toBeTypeOf("function");
+  const heading = "The network rejected your transaction.";
+  const detail = "This hash lock has expired, so it can no longer be claimed.";
+  fireEvent.click(screen.getByRole("button", { name: "Wallets" }));
+  act(() => publish!(detail));
+  const alert = (await screen.findByText(heading)).closest('[role="alert"]')!;
+  expect(alert.textContent).toContain(detail);
+  fireEvent.click(screen.getByRole("button", { name: "Open profile menu" }));
+  fireEvent.click(within(document.querySelector<HTMLElement>(".wallet-popover")!).getByRole("switch", { name: "Hide balances" }));
+  expect(screen.getByText(heading)).toBeTruthy();
+  expect(alert.textContent).not.toContain(detail);
+  fireEvent.click(within(alert as HTMLElement).getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByText(heading)).toBeNull();
+  act(() => publish!(detail));
+  expect(screen.getByText(heading)).toBeTruthy();
+  expect(screen.queryByText(detail)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Lock now" }));
+  await screen.findByRole("button", { name: "Unlock profile" });
+  act(() => publish!(detail));
+  expect(screen.queryByText(heading)).toBeNull();
+});
+
+test("a late submission notice cannot cross a network identity change", async () => {
+  let notify: ((detail: string) => void) | undefined;
+  const { props } = testOperationScreen({});
+  operationsOf.fake = late => { notify = late; return props.operations; };
+  const { fail, node, report } = await heldProfileOnSwitchableNode();
+  const publish = notify!;
+  const heading = "The network rejected your transaction.";
+  act(() => publish(""));
+  expect(screen.getByText(heading)).toBeTruthy();
+  await fail();
+  node.state = "reset";
+  report(blockEvent());
+  await screen.findByText("The network identity changed: the node now serves another chain.");
+  act(() => publish(""));
+  expect(screen.queryByText(heading)).toBeNull();
+});
 
 test.each(["receipt", "retry", "submitting", "unsigned", "another chain"] as const)(
   "an asset payment keeps only the submitted result through a failed read (%s)", async mode => {

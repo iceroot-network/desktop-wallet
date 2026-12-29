@@ -39,8 +39,9 @@ function fixture(initial: string[] = []) {
     }),
   } satisfies ReminderStore;
   const check = vi.fn(async (ids: readonly string[], _older: boolean, _current: () => boolean) => ids.map(missing));
-  const open = (owner = identity) => new TransactionReminders(owner, store, check);
-  return { state, store, check, open, gate: open() };
+  const late = vi.fn();
+  const open = (owner = identity) => new TransactionReminders(owner, store, check, undefined, late);
+  return { state, store, check, open, gate: open(), late };
 }
 
 async function send(gate: TransactionReminders, id: string, network: () => Promise<{ id: string }>) {
@@ -48,6 +49,46 @@ async function send(gate: TransactionReminders, id: string, network: () => Promi
   const signed = await gate.sign(form, id, async () => { sent = await gate.submit(id, network); });
   return { signed, sent };
 }
+
+test.each(["refused", "unknown code", "admitted", "timeout", "unclassified", "locked", "reset", "still open", "retry"] as const)(
+  "late submission notice distinguishes %s", async scenario => {
+    const { gate, store, state, late } = fixture();
+    const error = scenario === "admitted" ? admitted : scenario === "timeout" ? timeout
+      : scenario === "unclassified" ? new PqError("NotSent", "Unknown")
+      : new PqError("NotSent", "Sample reply", { refusal: scenario === "unknown code" ? "unlisted_reason" : "htlc_expired" });
+    expect(await gate.review(form)).toBe(true);
+    const reply = vi.fn(async () => {
+      if (scenario !== "still open") gate.invalidate();
+      if (scenario === "locked") state.active = false;
+      if (scenario === "reset") forgetReminders();
+      throw error;
+    });
+    if (scenario === "retry") {
+      await expect(send(gate, a, async () => { throw timeout; })).rejects.toBe(timeout);
+      await expect(gate.retry(a, reply)).rejects.toBe(error);
+    } else await expect(send(gate, a, reply)).rejects.toBe(error);
+    if (scenario === "refused" || scenario === "unknown code") {
+      expect(late).toHaveBeenCalledTimes(1);
+      expect(late).toHaveBeenCalledWith(scenario === "refused" ? "This hash lock has expired, so it can no longer be claimed." : "");
+    } else expect(late).not.toHaveBeenCalled();
+    expect(reply).toHaveBeenCalledTimes(1);
+    if (scenario !== "still open") expect(store.resolve).not.toHaveBeenCalled();
+  },
+);
+
+test("a late submission notice can arrive while the original form is updating the reminder", async () => {
+  const { gate, store, late } = fixture();
+  const resolve = store.resolve.getMockImplementation()!;
+  store.resolve.mockImplementationOnce(async (snapshot, id) => {
+    gate.invalidate();
+    return resolve(snapshot, id);
+  });
+  expect(await gate.review(form)).toBe(true);
+  await expect(send(gate, a, async () => { throw refused; })).rejects.toBe(refused);
+  expect(store.resolve).toHaveBeenCalledTimes(1);
+  expect(late).toHaveBeenCalledTimes(1);
+  expect(late).toHaveBeenCalledWith("");
+});
 
 test("nothing can reach submission while the profile update is outstanding", async () => {
   const { gate, store, state, check } = fixture();

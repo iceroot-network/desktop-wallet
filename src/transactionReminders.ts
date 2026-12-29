@@ -1,4 +1,5 @@
 import { PqError } from "./shared/wallet-ops/errors";
+import { lateRefusalDetail } from "./pqSentences";
 import { sendWasAdmitted, type TrustedChain } from "./shared/wallet-ops/pqSend";
 import type { ReminderSnapshot, ReminderStore } from "./reminderStore";
 import type { EarlierStatus } from "./reminderHistory";
@@ -53,6 +54,7 @@ export class TransactionReminders {
   readonly #store: ReminderStore;
   readonly #check: Check;
   readonly #resetHistory: () => void;
+  readonly #lateRefusal?: (detail: string) => void;
   #view = empty;
   #epoch = 0;
   #checking = false;
@@ -65,13 +67,15 @@ export class TransactionReminders {
   #retry?: string;
   #listeners = new Set<() => void>();
 
-  constructor(sender: Sender, store: ReminderStore, check: Check, resetHistory: () => void = () => {}) {
+  constructor(sender: Sender, store: ReminderStore, check: Check, resetHistory: () => void = () => {},
+    lateRefusal?: (detail: string) => void) {
     this.#owner = sender.profileId;
     this.#key = JSON.stringify([sender.chainId, sender.genesisHash, sender.sender]);
     this.#account = accountFor(this.#key);
     this.#store = store;
     this.#check = check;
     this.#resetHistory = resetHistory;
+    this.#lateRefusal = lateRefusal;
   }
 
   get view() { return this.#view; }
@@ -305,11 +309,12 @@ export class TransactionReminders {
       if (reply?.id !== id) throw new PqError("BadResponse", "Could not verify the earlier transaction. Check again before continuing.");
       return true;
     } catch (error) {
-      if (!this.#active(epoch) || sendWasAdmitted(error)) throw error;
-      this.#retry = id;
+      if (sendWasAdmitted(error)) throw error;
+      if (this.#active(epoch)) this.#retry = id;
       // A negative reply to a retry says nothing about the first request.
-      if (!retry && !before.ids.includes(id) && error instanceof PqError && error.code === "NotSent" &&
-          typeof error.details.refusal === "string" && error.details.refusal.length > 0) {
+      const refusal = !retry && !before.ids.includes(id) && error instanceof PqError && error.code === "NotSent" &&
+        typeof error.details.refusal === "string" ? error.details.refusal : "";
+      if (refusal && this.#active(epoch)) {
         try {
           const after = await this.#store.resolve(saved, id);
           if (this.#active(epoch)) {
@@ -319,6 +324,10 @@ export class TransactionReminders {
         } catch {
           if (this.#active(epoch)) this.#show("update-error");
         }
+      }
+      // Navigation may close the form while waiting for the reply or for the saved status to update.
+      if (refusal && epoch !== this.#epoch && this.#store.current() && this.#account === accounts.get(this.#key)) {
+        this.#lateRefusal?.(lateRefusalDetail(refusal));
       }
       throw error;
     }

@@ -31,7 +31,8 @@ class WalletReader extends HeartwoodReader {
  * The operations of one wallet on the connected network. `peers` names the wallets of the same profile and network
  * (read when asked, so a new wallet shows): their keys can be the second key, the new key or a member of this account.
  */
-export function walletOperations(net: Network, setting: NetworkSetting, profileId: string, wallet: WalletReference, peers: () => readonly WalletReference[] = () => [wallet]) {
+export function walletOperations(net: Network, setting: NetworkSetting, profileId: string, wallet: WalletReference,
+  peers: () => readonly WalletReference[] = () => [wallet], lateRefusal?: (detail: string) => void) {
   const connected = heartwoodOf(net);
   const pin = trustedChain(setting);
   const reader = connected ? new WalletReader(connected.reader.target, connected.reader.post) : null;
@@ -68,7 +69,7 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
       ...store, current: () => store.current() && identityChecked(net),
     }, (ids, older, current) => read(reader => history.check(
       (side, route, body) => ask(reader, side, route, body), wallet.address, scope, ids, older, current,
-    )), () => history.reset());
+    )), () => history.reset(), detail => lateRefusal?.(detail.replace(/\bROOT\b/g, nativeTicker(net, setting))));
   }
 
   const isUnlocked = () => wallet.kind === "phrase" && pqKeyFor(wallet.id) !== undefined;

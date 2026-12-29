@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { FormEvent, KeyboardEvent } from "react";
 import {
@@ -433,12 +433,26 @@ export default function App() {
   const operationNet = flowNet;
   const operationSetting = activeProfile?.network;
   const operationProfile = activeProfile?.id;
+  // A refusal can outlive the page, but never the opening of the profile or a change of network.
+  const refusalScope = useMemo(() => Symbol(), [currentSession, networkKey, operationSetting?.chainId, operationSetting?.nethash, identityChange]);
+  const visibleScope = useRef<symbol | null>(null);
+  const [lateRefusal, setLateRefusal] = useState<{ scope: symbol; detail: string } | null>(null);
+  useLayoutEffect(() => {
+    visibleScope.current = identityChange ? null : refusalScope;
+    setLateRefusal(null);
+    return () => { visibleScope.current = null; };
+  }, [refusalScope, identityChange]);
+  const showLateRefusal = useCallback((detail: string) => {
+    const session = currentSession();
+    if (!session || visibleScope.current !== refusalScope) return;
+    setLateRefusal({ scope: refusalScope, detail: session.profile.hideBalances ? "" : detail });
+  }, [currentSession, refusalScope]);
   // The wallets of this profile, read when an operation asks (another wallet's key can be a second key or a member).
   const peerWallets = useRef<readonly WalletReference[]>([]);
   peerWallets.current = state.profiles;
   const operations = useMemo(() => operationNet && operationSetting && operationProfile && selected
-    ? walletOperations(operationNet, operationSetting, operationProfile, selected, () => peerWallets.current) : null,
-  [operationNet, operationSetting, operationProfile, selected]);
+    ? walletOperations(operationNet, operationSetting, operationProfile, selected, () => peerWallets.current, showLateRefusal) : null,
+  [operationNet, operationSetting, operationProfile, selected, showLateRefusal]);
   const [connectionStore] = useState(() => createConnection());
   const connection = useSyncExternalStore(connectionStore.subscribe, connectionStore.getSnapshot);
   const chainName = net ? heartwoodOf(net)?.config.name ?? null : null;
@@ -1447,6 +1461,12 @@ export default function App() {
           </div>}
         </div>
       </header>
+      {lateRefusal?.scope === refusalScope && <div className="error-banner" role="alert">
+        <div><strong>The network rejected your transaction.</strong>
+          {!state.hideBalances && lateRefusal.detail && <div>{lateRefusal.detail}</div>}
+        </div>
+        <button type="button" className="button button-ghost" onClick={() => setLateRefusal(null)}>Dismiss</button>
+      </div>}
       <div className={`workspace-row ${page === "overview" && !action ? "with-rail" : ""}`}>
       <ReportFlowReturn.Provider value={setFlowReturn}>
       <main ref={contentArea} className="content" data-page={page}><div key={requestedPage} className="page-frame">

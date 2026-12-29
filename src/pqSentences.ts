@@ -2,7 +2,7 @@
 // its own screens (the asset group, the locks, the swaps, the keys) make the shared sentence wrong or empty. The shared
 // folder is a copy kept equal to the other wallets, so nothing is changed there.
 
-import { sentenceFor as sharedSentenceFor, type Details, type Phase } from "./shared/wallet-ops/pqSentences";
+import { refusalIsFresh, sentenceFor as sharedSentenceFor, type Details, type Phase } from "./shared/wallet-ops/pqSentences";
 
 export * from "./shared/wallet-ops/pqSentences";
 
@@ -29,6 +29,15 @@ const OWN_REFUSALS: Readonly<Record<string, string>> = {
   view_unavailable: "The node could not place this transaction among the account's waiting transactions. If you are claiming a lock or accepting an authority, check that the lock or the offer is still open and meant for this account. Then try again.",
   ...KEY_REFUSALS,
 };
+
+/** Outside the original screen use only local sentences. The fallback for an unknown code quotes the reply. */
+export function lateRefusalDetail(refusal: string): string {
+  // Without the form we cannot tell which balance was short.
+  if (refusal === "insufficient_balance") return "";
+  if (Object.hasOwn(OWN_REFUSALS, refusal)) return OWN_REFUSALS[refusal];
+  if (!refusalIsFresh(refusal) && !["pool_disabled", "verifier_unavailable", "paused", "escrow_claim_pending"].includes(refusal)) return "";
+  return sharedSentenceFor("NotSent", { refusal }, "send") ?? "";
+}
 
 /** The words for a refusal of a send step, or undefined when no table has any for `code`. */
 export function sentenceFor(code: string, details: Details, phase: Phase): string | undefined {
