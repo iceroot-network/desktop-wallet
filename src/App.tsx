@@ -1117,7 +1117,8 @@ export default function App() {
       await changeProfilePassword(id, oldPassword, newPassword);
       notifyLock("Your profile password changed. Use the new password.");
     } catch (reason) {
-      const declined = reason instanceof PqError && ["WrongPassword", "InvalidPassword", "TooManyAttempts"].includes(reason.code);
+      // A locked vault refuses the change before writing any files.
+      const declined = reason instanceof PqError && ["WrongPassword", "InvalidPassword", "TooManyAttempts", "VaultLocked"].includes(reason.code);
       notifyLock(declined ? "Your profile password did not change." : "The password change could not be confirmed.");
       throw reason;
     }

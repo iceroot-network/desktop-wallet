@@ -4090,13 +4090,14 @@ test("creating a profile lands on un-blurred Overview and clicking Create wallet
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-test.each(["success", "refused", "unknown", "left", "new session"] as const)(
+test.each(["success", "refused", "locked", "unknown", "left", "new session"] as const)(
   "the password change result belongs to the original locked profile (%s)", async outcome => {
     mocks.open.mockReturnValue(new Promise(() => {}));
     let finish!: () => void;
     testVault.mocks.changePassword.mockImplementationOnce(async () => {
       await new Promise<void>(resolve => { finish = resolve; });
       if (outcome === "refused") throw new PqError("WrongPassword", "Declined");
+      if (outcome === "locked") throw toPqError({ code: "VaultLocked" });
       if (outcome === "unknown") throw new Error("Unconfirmed result");
     });
     render(<App />);
@@ -4130,7 +4131,7 @@ test.each(["success", "refused", "unknown", "left", "new session"] as const)(
     expect(testVault.mocks.changePassword).toHaveBeenCalledTimes(1);
     expect(document.body.textContent).not.toContain(next);
     const message = outcome === "unknown" ? "The password change could not be confirmed."
-      : outcome === "refused" ? "Your profile password did not change." : "Your profile password changed. Use the new password.";
+      : outcome === "refused" || outcome === "locked" ? "Your profile password did not change." : "Your profile password changed. Use the new password.";
     if (stale) expect(document.body.textContent).not.toContain(message);
     else {
       const notice = screen.getByText(/Profile locked because the device/);
