@@ -7,7 +7,7 @@ import type { Network, WatchEvent } from "./chainTypes";
 import { NetworkMismatch } from "./iceRootErrors";
 import { NodeUnavailable, WrongPasswordOrCorrupt } from "./test/chainErrors";
 import { nextPhrase } from "./test/phrases";
-import { keyOf } from "./test/addresses";
+import { addressFor, keyOf } from "./test/addresses";
 import { KEYSTORE, KEYSTORE_PHRASE } from "./test/keystore";
 import { testOperationScreen } from "./test/operationScreen";
 import App, { DESCRIPTION_GAP_PX } from "./App";
@@ -1390,6 +1390,37 @@ test("the wallet band shows the full address, never a shortened one", async () =
   fireEvent.click((await screen.findByText("Watched", { selector: ".wallet-card strong" })).closest("button")!);
   await screen.findByRole("button", { name: "Copy address reference" });
   expect(document.querySelector(".wallet-band-address code")?.textContent).toBe(address);
+});
+
+test.each([999, 1000])("the address book permits the last addition and existing edits at %i contacts", async count => {
+  const contacts = Array.from({ length: count }, (_, index) => ({
+    id: `entry${index}`, name: `Entry ${index}`, address: addressFor(`Contact ${index}`), note: "",
+  }));
+  testVault.seed({ userProfiles: [parseUserProfile({ ...testVault.currentProfile("profile")!, contacts })] });
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Main navigation" })).getByRole("button", { name: "Contacts" }));
+  const full = count === 1000;
+  const heading = within(document.querySelector<HTMLElement>(".page-heading")!);
+  const notice = "This profile already has 1,000 contacts. Remove a contact before adding another.";
+  expect(document.body.textContent?.includes(notice)).toBe(full);
+  if (full) {
+    expect(heading.queryByRole("button", { name: "Add contact" })).toBeNull();
+    fireEvent.click(document.querySelector('button[aria-label="Edit Entry 0"]')!);
+  } else {
+    fireEvent.click(heading.getByRole("button", { name: "Add contact" }));
+  }
+  fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Updated" } });
+  const address = full ? contacts[0]!.address : recordedAddresses()[0];
+  if (!full) fireEvent.change(screen.getByLabelText(/^Address/), { target: { value: address } });
+  const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save contact" });
+  await vi.waitFor(() => expect(save.disabled).toBe(false));
+  fireEvent.click(save);
+  await screen.findByText("Contact saved.");
+  const saved = parseUserProfile(testVault.currentProfile("profile")).contacts;
+  expect(saved).toHaveLength(1000);
+  expect(saved[full ? 0 : 999]).toMatchObject({ name: "Updated", address });
 });
 
 test.each(["add", "edit", "registered", "unique", "existing duplicate", "wallet also saved"] as const)(

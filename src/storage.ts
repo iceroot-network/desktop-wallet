@@ -245,6 +245,7 @@ function validAlertRule(value: unknown): value is AlertRule {
 }
 
 export const MAX_PROFILE_WALLETS = 100;
+export const MAX_PROFILE_CONTACTS = 1_000;
 export const MAX_DEVICE_PROFILES = 100;
 export const PROFILE_LIMIT_NOTICE = `This device already has ${MAX_DEVICE_PROFILES} profiles.`;
 
@@ -284,7 +285,7 @@ function parseWallets(raw: unknown): WalletReference[] {
 }
 
 function parseContacts(raw: unknown): Contact[] {
-  if (!Array.isArray(raw) || raw.length > 1000) invalid("Invalid contacts. Existing data was not changed.");
+  if (!Array.isArray(raw) || raw.length > MAX_PROFILE_CONTACTS) invalid("Invalid contacts. Existing data was not changed.");
   const ids = new Set<string>();
   return raw.map(value => {
     const hasIcon = isRecord(value) && Object.hasOwn(value, "icon");

@@ -41,6 +41,15 @@ test("local names must already be valid when read from storage", () => {
   expect(parseUserProfile({ ...profile, name: "Two  words" }).name).toBe("Two  words");
 });
 
+test("the profile accepts 1,000 contacts and refuses the next entry", () => {
+  const [profile] = profileWith([]).userProfiles;
+  const contacts = Array.from({ length: 1001 }, (_, i) => ({
+    id: `c${i}`, name: `Contact ${i}`, address: `dAddress${i}`, note: "",
+  }));
+  expect(parseUserProfile({ ...profile, contacts: contacts.slice(0, 1000) }).contacts).toHaveLength(1000);
+  expect(() => parseUserProfile({ ...profile, contacts })).toThrow("Invalid contacts.");
+});
+
 test("contact portraits, presets and labels round-trip alongside contacts with automatic initials", async () => {
   const state = profileWith([]);
   const profile = state.userProfiles[0];

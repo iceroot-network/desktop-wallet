@@ -11,7 +11,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { nextNavItem, scrollItemIntoNav, useNavMore } from "./navScroll";
 import { AssetIllustration, IceLandscape } from "./Illustrations";
-import { contactsAfterRemoval, emptyProfileIndex, isPinDeclined, localDisplayNames, localNameInput, MAX_DEVICE_PROFILES, MAX_PROFILE_WALLETS, networkDisplayLabel, PROFILE_LIMIT_NOTICE } from "./storage";
+import { contactsAfterRemoval, emptyProfileIndex, isPinDeclined, localDisplayNames, localNameInput, MAX_DEVICE_PROFILES, MAX_PROFILE_CONTACTS, MAX_PROFILE_WALLETS, networkDisplayLabel, PROFILE_LIMIT_NOTICE } from "./storage";
 import type { Contact, ProfileIndex, ProfileSummary, UnlockedProfileData, UserProfile, WalletReference } from "./storage";
 import {
   changeProfilePassword,
@@ -141,6 +141,7 @@ type Page = "profile" | "walletDetail" | "overview" | "wallets" | "assets" | "ac
 type Visit = { page: Page; walletId: string | null; tab: WalletTab };
 const HISTORY_LIMIT = 100;
 const WALLET_LIMIT_NOTICE = `This profile already has ${MAX_PROFILE_WALLETS} wallets.`;
+const CONTACT_LIMIT_NOTICE = `This profile already has ${MAX_PROFILE_CONTACTS.toLocaleString("en-US")} contacts. Remove a contact before adding another.`;
 
 /** Why the inactivity lock ended a wallet creation, after `minutes` without input. */
 function creationStopped(minutes: LockMinutes): string {
@@ -396,6 +397,7 @@ export default function App() {
   const selected = state.profiles.find(profile => profile.id === state.selectedWalletId) ?? state.profiles[0] ?? null;
   const signingWallets = state.profiles.filter(profile => profile.kind === "phrase");
   const walletLimit = state.profiles.length >= MAX_PROFILE_WALLETS;
+  const contactLimit = state.contacts.length >= MAX_PROFILE_CONTACTS;
   // The Validator page is for a wallet whose account is a registered validator; the data of the connected network says so, with no read of its own.
   const selectedView = data?.wallets.find(wallet => wallet.ref.id === selected?.id);
   const isValidator = data !== null && selectedView !== undefined && ownValidator(selectedView.info, data.validators) !== undefined;
@@ -847,7 +849,11 @@ export default function App() {
     if (initial === "create" || initial === "import") { openCreateWallet(initial); return; }
     setAction({ kind: "setup", initial: net ? initial : "choose" });
   }
-  function openContact(contact?: Contact) { if (!net) { setToast("Connect to the network first"); return; } setAction({ kind: "contact", contact }); }
+  function openContact(contact?: Contact) {
+    if (!contact && contactLimit) return;
+    if (!net) { setToast("Connect to the network first"); return; }
+    setAction({ kind: "contact", contact });
+  }
 
   async function pinNewIdentity(served: string) {
     if (pinning) return;
@@ -915,6 +921,7 @@ export default function App() {
       if (change.kind === "saveContact") {
         const entry = change.contact;
         const previous = next.contacts.find(contact => contact.id === entry.id);
+        if (!previous && next.contacts.length >= MAX_PROFILE_CONTACTS) throw new Error(CONTACT_LIMIT_NOTICE);
         // Recheck after queued writes, using the resolved address rather than a typed name.
         if (previous?.address !== entry.address && next.contacts.some(contact =>
           contact.id !== entry.id && contact.address.toLowerCase() === entry.address.toLowerCase())) {
@@ -1515,12 +1522,13 @@ export default function App() {
           </div>
           {page === "overview" && <HeadingNetworkButton devMode={devMode} current={activeProfile.network} name={chainName} onChoose={choice => setAction({ kind: "network", choice })} />}
           {page === "wallets" && !walletLimit && <button className="button button-primary" onClick={() => openSetup()}><Plus size={16} /> Add wallet</button>}
-          {page === "contacts" && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}
+          {page === "contacts" && !contactLimit && <button className="button button-primary" onClick={() => openContact()}><Plus size={16} /> Add contact</button>}
           {page === "notifications" && !walletLimit && net && state.profiles.some(wallet => wallet.alerts) && <button className="button button-primary" onClick={() => setAction({ kind: "track" })}><Plus size={16} /> Track a wallet</button>}
         </div>}
         <VoteWarningBanner warnings={shownWarnings} />
         {walletLimit && !action && (page === "overview" || page === "wallets" || page === "walletDetail" || page === "notifications") &&
           <p className="flow-note" role="status">{WALLET_LIMIT_NOTICE}</p>}
+        {page === "contacts" && !action && contactLimit && <p className="flow-note" role="status">{CONTACT_LIMIT_NOTICE}</p>}
         {networkError && <IdentityBanner name={networkNoun(networkLabel)} error={networkError} recovery={recovery} change={identityChange} confirming={confirmingIdentity} onRetry={() => setRetry(value => value + 1)} onReview={() => { setPinNote(""); setConfirmingIdentity(true); }} onKeep={() => setConfirmingIdentity(false)}
           note={pinNote} busy={pinning} onPin={pinNewIdentity} />}
         {storageError && <div className="error-banner"><ShieldCheck size={18} />{storageError}</div>}
