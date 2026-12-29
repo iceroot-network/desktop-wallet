@@ -11,7 +11,7 @@ import { CLAIM_MAX, EXPIRED_HASH_LOCK, LOCK_CLOCK_ERROR, OLD_BLOCK_WARNING, UNVE
 import { unlockText } from "./activityDetail";
 import { readAccountLocksFrom, readLock, readRelease, readTimeLockPage, slotAt, type AccountLock, type AssetRelease, type LockDetail } from "./chainReads";
 import { pqCommand, pqErrorText } from "./pqKeys";
-import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RecipientField, RequestFlow, Section, Unavailable, useHeldAssets, useListReader, usePagedList, useRelease, type DataProps } from "./requestKit";
+import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RecipientField, RequestFlow, Section, Unavailable, useHeldAssets, useListReader, usePagedList, useRelease, useWholePaste, type DataProps } from "./requestKit";
 import { useRecipientNames } from "./recipientNames";
 import { RecipientImport } from "./RecipientImport";
 import { filled } from "./recipientList";
@@ -358,6 +358,7 @@ function HtlcLockFlow(props: DataProps) {
   const [mode, setMode] = useState<"new" | "paste">("new");
   const [secret, setSecret] = useState("");
   const [hash, setHash] = useState("");
+  const hashField = useWholePaste(hash, setHash, 64);
   // The confirmation and the copy belong to ONE hash: they count only while that hash is the one on the page.
   const [savedHash, setSavedHash] = useState("");
   const [problem, setProblem] = useState("");
@@ -369,7 +370,7 @@ function HtlcLockFlow(props: DataProps) {
   /** Back to nothing made, copied or confirmed; a secret still being made is no longer wanted. */
   function restart(next: "new" | "paste") {
     making.current += 1;
-    setBusy(false); setMode(next); setSecret(""); setHash(""); setSavedHash(""); setCopied(null); setProblem("");
+    setBusy(false); setMode(next); setSecret(""); hashField.onChange(""); setSavedHash(""); setCopied(null); setProblem("");
   }
   async function makeSecret() {
     const mine = ++making.current;
@@ -424,7 +425,7 @@ function HtlcLockFlow(props: DataProps) {
         <p><small>Hash lock <code>{hash}</code></small></p>
       </>}
     </>}
-    {mode === "paste" && <Field label="Hash lock" value={hash} onChange={setHash} mono maxLength={64} />}
+      {mode === "paste" && <Field label="Hash lock" {...hashField} mono />}
     {problem && <p className="flow-error" role="alert">{problem}</p>}
     <Memo memo={memo} onChange={setMemo} />
   </RequestFlow>;
@@ -441,6 +442,7 @@ function useHashLock(props: DataProps, lock: AccountLock, role: "sender" | "reci
 
 function HtlcClaimFlow({ lock, ...props }: DataProps & { lock: AccountLock }) {
   const [secret, setSecret] = useState("");
+  const secretField = useWholePaste(secret, setSecret, 64);
   const [memo, setMemo] = useState("");
   const { detail, verified } = useHashLock(props, lock, "recipient");
   const expired = verified && detail.value?.expiryFinal === true;
@@ -453,7 +455,7 @@ function HtlcClaimFlow({ lock, ...props }: DataProps & { lock: AccountLock }) {
     {expired && <p className="flow-error" role="alert">{EXPIRED_HASH_LOCK}</p>}
     {!verified && <Loading error={detail.error || detail.value ? UNVERIFIED_LOCK : ""} />}
     <Note>Claiming writes the secret into the transaction, and then everybody can read it.</Note>
-    <Field label="Secret" value={secret} onChange={setSecret} mono maxLength={64} />
+    <Field label="Secret" {...secretField} mono />
     <Memo memo={memo} onChange={setMemo} />
   </RequestFlow>;
 }

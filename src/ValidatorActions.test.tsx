@@ -48,6 +48,18 @@ async function confirmNode(network = "Devnet", blocked = false) {
   return button;
 }
 
+test("pasting a full field keeps the last letter of a validator name", async () => {
+  screenFor();
+  fireEvent.click(await confirmNode());
+  const input = screen.getByLabelText<HTMLInputElement>(/^Validator name/);
+  const full = "a".repeat(19) + "z";
+  fireEvent.paste(input, { clipboardData: { getData: () => "\t" + full + "\n" } });
+  expect(input.value).toBe(full);
+  input.select();
+  fireEvent.paste(input, { clipboardData: { getData: () => full + "x" } });
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+});
+
 async function startRegistration(name = "alder") {
   fireEvent.click(await confirmNode());
   fill("Validator name", name);

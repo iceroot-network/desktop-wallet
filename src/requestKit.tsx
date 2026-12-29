@@ -3,7 +3,7 @@
 // reads these pages need from the confirmed node, and the form fields. Nothing here signs: a draft is built natively,
 // and the review states what it signs.
 
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
 import { ReadQueue } from "./validatorReads";
 import { errorText } from "./network";
 import { useFlowReturn } from "./HeaderNavigation";
@@ -232,17 +232,44 @@ export function RecipientField({ label, value, onChange, names, index = 0 }: {
   </>;
 }
 
-export function Field({ label, value, onChange, mono = false, maxLength = 200, inputMode, placeholder, problem, describedBy }: {
+/** Check the entire replacement before the browser can clip it to maxLength. */
+export function useWholePaste(value: string, change: (text: string) => void, maxLength: number) {
+  const [problem, setProblem] = useState<string | null>(null);
+  function onChange(text: string) {
+    setProblem(null);
+    change(text);
+  }
+  function onPaste(event: ClipboardEvent<HTMLInputElement>) {
+    event.preventDefault();
+    const input = event.currentTarget;
+    const start = input.selectionStart ?? value.length;
+    const end = input.selectionEnd ?? start;
+    const text = event.clipboardData.getData("text/plain").trim();
+    if (!text) return;
+    if (value.length - (end - start) + text.length > maxLength) {
+      change("");
+      setProblem("The pasted value is too long. Check the full value.");
+      return;
+    }
+    // A single-line input would silently join separate lines into a different value.
+    input.setRangeText(text.replace(/[\r\n]/g, " "), start, end, "end");
+    onChange(input.value);
+  }
+  return { value, maxLength, onChange, onPaste, problem };
+}
+
+export function Field({ label, value, onChange, onPaste, mono = false, maxLength = 200, inputMode, placeholder, problem, describedBy }: {
   label: string; value: string; onChange: (text: string) => void; mono?: boolean; maxLength?: number | null; inputMode?: "numeric" | "decimal" | "text"; placeholder?: string;
   problem?: string | null;
   describedBy?: string;
+  onPaste?: (event: ClipboardEvent<HTMLInputElement>) => void;
 }) {
   const problemId = useId();
   return <>
     <label className="field"><span>{label}</span>
       <input className={mono ? "mono" : undefined} value={value} maxLength={maxLength ?? undefined} inputMode={inputMode} placeholder={placeholder}
         aria-invalid={problem ? true : undefined} aria-describedby={problem ? problemId : describedBy}
-        onChange={event => onChange(event.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} />
+        onChange={event => onChange(event.target.value)} onPaste={onPaste} autoComplete="off" autoCapitalize="none" spellCheck={false} />
     </label>
     {problem && <p id={problemId} className="flow-error" role="alert">{problem}</p>}
   </>;

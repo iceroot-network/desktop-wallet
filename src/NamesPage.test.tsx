@@ -11,6 +11,23 @@ import { TEST_MILESTONE, testOperationScreen } from "./test/operationScreen";
 afterEach(cleanup);
 
 const identity = { name: null, vote: [], validator: false, nonce: 0n };
+test("pasting a full field does not shorten a new registered name", async () => {
+  const { props } = testOperationScreen({ kind: "name-register" });
+  props.operations.identity.mockResolvedValue(identity);
+  render(<NamesPage {...props} canSign />);
+  fireEvent.click(await screen.findByRole("button", { name: "Register a name" }));
+  const input = screen.getByLabelText<HTMLInputElement>("Name");
+  const full = "evergreen" + "a".repeat(11);
+  fireEvent.paste(input, { clipboardData: { getData: () => " " + full + " " } });
+  expect(input.value).toBe(full);
+  input.setSelectionRange(4, 5);
+  fireEvent.paste(input, { clipboardData: { getData: () => "z" } });
+  expect(input.value).toBe(full.slice(0, 4) + "z" + full.slice(5));
+  input.select();
+  fireEvent.paste(input, { clipboardData: { getData: () => full + "x" } });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" }).disabled).toBe(true);
+});
+
 const other = "claimant address";
 
 test.each([

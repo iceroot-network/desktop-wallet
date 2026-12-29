@@ -6,7 +6,7 @@ import { walletCopy as copy } from "./shared/wallet-ops/copy";
 import { nameExpiryProblem, useNameForm, type NameAction } from "./shared/wallet-ops/forms";
 import { exactAmount, nameProblem } from "./shared/wallet-ops/pqOperations";
 import type { AssetRelease } from "./chainReads";
-import { useRelease } from "./requestKit";
+import { useRelease, useWholePaste } from "./requestKit";
 import type { AccountOperations } from "./walletOperations";
 import { useOperationRead } from "./useOperationRead";
 import { WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
@@ -111,6 +111,7 @@ function NameFlow({ fees, ...props }: OperationScreenProps & { kind: NameAction;
   const { kind, held, height } = props;
   const { ticker } = props.operations;
   const name = useNameForm(kind, held);
+  const field = useWholePaste(name.name, name.setName, 20);
   const existingExpiry = name.form.kind === "name-authorization" ? name.form.expiry : 0;
   const expiryProblem = name.expiry !== "" && nameExpiryProblem(existingExpiry, height);
   const badName = kind === "name-register" && nameProblem(name.name.trim()) !== null;
@@ -123,9 +124,11 @@ function NameFlow({ fees, ...props }: OperationScreenProps & { kind: NameAction;
     {kind === "name-register" && <div className="name-editor">
       <div className="name-fields">
         <label className="field"><span>{copy.name}</span>
-          <input value={name.name} onChange={event => name.setName(event.target.value)} maxLength={20} autoComplete="off"
-            autoCapitalize="none" spellCheck={false} placeholder="e.g. everpine" aria-describedby="name-guide" aria-invalid={!!name.name && badName} />
+          <input value={field.value} onChange={event => field.onChange(event.target.value)} onPaste={field.onPaste} maxLength={field.maxLength} autoComplete="off"
+            autoCapitalize="none" spellCheck={false} placeholder="e.g. everpine" aria-describedby={field.problem ? "name-paste name-guide" : "name-guide"}
+            aria-invalid={!!field.problem || (!!name.name && badName)} />
         </label>
+        {field.problem && <p id="name-paste" className="flow-error" role="alert">{field.problem}</p>}
         <div className="name-guide" id="name-guide">
           <span className={name.name && badName ? "flow-error" : undefined}>{copy.nameHelp}</span><span>{name.name.length}/20</span>
         </div>

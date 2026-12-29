@@ -203,6 +203,50 @@ test("asset creation explains invalid fields before review and clears each error
   expect(review.disabled).toBe(true);
 });
 
+function pasteFullHex(label: string, value: string) {
+  const field = screen.getByLabelText<HTMLInputElement>(label);
+  field.select();
+  fireEvent.paste(field, { clipboardData: { getData: () => " " + value + "\n" } });
+  expect(field.value).toBe(value);
+}
+
+test("pasting a full field keeps all decimal and document digits before review", () => {
+  const { props } = account({ kind: "asset-create" });
+  render(<CreateAsset {...props} />);
+  const decimals = screen.getByLabelText<HTMLInputElement>("Decimals");
+  const hash = screen.getByLabelText<HTMLInputElement>("Document content hash");
+  for (const [label, value] of [["Asset name", "Bronze"], ["Symbol", "BRZ"], ["Whole supply", "1"]]) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  }
+  const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+  function paste(field: HTMLInputElement, text: string) {
+    field.select();
+    if (fireEvent.paste(field, { clipboardData: { getData: () => text } })) {
+      fireEvent.change(field, { target: { value: field.maxLength < 0 ? text : text.slice(0, field.maxLength) } });
+    }
+  }
+  paste(decimals, " 18 ");
+  expect(decimals.value).toBe("18");
+  expect(review.disabled).toBe(false);
+  const digest = "ac".repeat(32);
+  paste(hash, digest + "b");
+  expect(hash.value).toBe("");
+  expect(review.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("Document address"), { target: { value: "https://example.org/asset.json" } });
+  paste(hash, "\t" + digest + "  ");
+  expect(hash.value).toBe(digest);
+  expect(review.disabled).toBe(false);
+  paste(decimals, " 180");
+  expect(decimals.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getByRole("alert").textContent).toMatch(/pasted value/i);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" }).disabled).toBe(true);
+  paste(decimals, " 12 ");
+  expect(decimals.value).toBe("12");
+  expect(review.disabled).toBe(false);
+  expect(decimals.getAttribute("aria-invalid")).not.toBe("true");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test.each(["create", "change"])("document address reaches review intact or blocks the draft on %s", async flow => {
   const id = "c3".repeat(32);
   const uri = "https://example.invalid/".padEnd(255, "a") + "z";
@@ -241,6 +285,7 @@ test.each(["create", "change"])("document address reaches review intact or block
   }
 
   const field = screen.getByLabelText("Document address") as HTMLInputElement;
+  pasteFullHex("Document content hash", metadata.contentHash);
   const review = screen.getByRole("button", { name: "Review transaction" }) as HTMLButtonElement;
   const draft = creating ? "id_draft_asset_create" : "id_draft_asset_metadata_update";
   // A browser enforces maxlength before React receives a paste. Simulate that step here.
@@ -1232,7 +1277,7 @@ test("giving the selected want asset restores an empty asset id field", async ()
   fireEvent.click(screen.getByRole("button", { name: "Make an offer" }));
   const want = screen.getByLabelText<HTMLSelectElement>("You want");
   await within(want).findByRole("option", { name: /GOLD/ });
-  fireEvent.change(screen.getByLabelText("Asset id you want"), { target: { value: "ab".repeat(32) } });
+  pasteFullHex("Asset id you want", "ab".repeat(32));
   fireEvent.change(want, { target: { value: GOLD.id } });
   fireEvent.change(screen.getByLabelText("You give"), { target: { value: GOLD.id } });
   expect(want.selectedOptions[0].textContent).toContain("Another asset");
@@ -1531,7 +1576,7 @@ test.each(["time", "hash", "refund"] as const)("lock projection uses only verifi
       fireEvent.click(screen.getByRole("button", { name: "Claim the chosen locks" }));
     } else {
       fireEvent.click(await screen.findByRole("button", { name: refund ? /^Take back hash lock/ : /^Claim hash lock/ }));
-      if (!refund) fireEvent.change(screen.getByLabelText("Secret"), { target: { value: secret } });
+      if (!refund) pasteFullHex("Secret", secret);
     }
     const review = await screen.findByRole<HTMLButtonElement>("button", { name: "Review transaction" });
     await waitFor(() => expect(review.disabled).toBe(false));
@@ -2133,7 +2178,7 @@ test("the list of assets a wallet made is labeled Issuance history, falls back c
   expect(screen.getByRole("heading", { name: "Issuance history" })).toBeTruthy();
   expect(screen.getByText(/issuance history of assets created by this wallet, including assets whose authority it has since handed on/i)).toBeTruthy();
   expect(await screen.findByText(/does not yet list authorities held by or offered to an account/i)).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Asset id"), { target: { value: otherId } });
+  pasteFullHex("Asset id", otherId);
   fireEvent.click(screen.getByRole("button", { name: "Open" }));
   expect(onOpen).toHaveBeenCalledWith(otherId);
 });
@@ -2271,7 +2316,7 @@ test.each(["hash", "time", "authority"])("%s resolves a name again for review an
   if (!authority) fill("Amount in ROOT", "1");
   if (mode === "hash") {
     fireEvent.click(screen.getByRole("button", { name: "I have a hash" }));
-    fill("Hash lock", "b".repeat(64));
+    pasteFullHex("Hash lock", "b".repeat(64));
     fill("Expiry block", "941");
   } else if (mode === "time") {
     fireEvent.click(screen.getByRole("button", { name: "UTC" }));

@@ -9,6 +9,7 @@ import { TransactionReminderNotice, useReminderProtection } from "./TransactionR
 import { useOnLock } from "./onLock";
 import { pqErrorText, walletUpdateHint } from "./pqKeys";
 import { useOperationRead } from "./useOperationRead";
+import { useWholePaste } from "./requestKit";
 import { keyFolderText, nextSteps, onWindows, passphraseProblem, REGISTRATION_SURCHARGE, registrationBlocker, rootText, validatorNameProblem, wslDriveMount, type ResignKind } from "./validatorOps";
 import { ValidatorSession, type ValidatorReview } from "./validatorSession";
 import { stateText } from "./shared/wallet-ops/pqSend";
@@ -249,7 +250,8 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
   const askNow = useOnLock(stage === 2 || view.kept || (stage === 1 && view.busy) ? "keep" : "stay");
   const registering = action === "register";
   const typed = heldName === null ? name.trim() : heldName;
-  const nameBad = registering && heldName === null ? validatorNameProblem(name, takenNames) : null;
+  const field = useWholePaste(name, setName, 20);
+  const nameBad = registering && heldName === null ? field.problem ?? validatorNameProblem(name, takenNames) : null;
   const filesKept = view.files !== null;
   const passBad = registering && !filesKept ? passphraseProblem(passphrase) : null;
   const mismatch = registering && !filesKept && again !== "" && again !== passphrase ? "The two passphrases are not the same." : null;
@@ -334,9 +336,12 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
             <li><strong>After registration,</strong> copy the consensus file to your forger host and the node file to your relay host{windows ? ", both running Linux" : ""}.</li>
           </ul>
           {heldName === null
-            ? <label className="field"><span>Validator name</span><input value={name} onChange={event => setName(event.target.value)} maxLength={20} autoComplete="off" spellCheck={false} aria-invalid={nameBad !== null || undefined} /><small>Use 1 to 20 lowercase letters. The name is registered to this account.</small></label>
+            ? <label className="field"><span>Validator name</span>
+              <input value={field.value} onChange={event => field.onChange(event.target.value)} onPaste={field.onPaste} maxLength={field.maxLength}
+                autoComplete="off" spellCheck={false} aria-invalid={nameBad !== null || undefined} aria-describedby={nameBad ? "validator-name-error" : undefined} />
+              <small>Use 1 to 20 lowercase letters. The name is registered to this account.</small></label>
             : <p className="flow-note">This account already holds the name <strong>{safeText(heldName)}</strong>, which the validator will use.</p>}
-          {nameBad && <p className="flow-error" role="alert">{nameBad}</p>}
+          {nameBad && <p id="validator-name-error" className="flow-error" role="alert">{nameBad}</p>}
           {filesKept
             ? <p className="flow-note" role="status">Your key files are already saved. Review again to send the registration with them.</p>
             : <>

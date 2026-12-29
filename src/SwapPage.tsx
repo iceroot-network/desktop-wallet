@@ -16,7 +16,7 @@ import { OFFER_EXPIRED, offerExpiryProblem, parseOfferSummary, ROOT_ASSET_ID, ro
 import { readAccountRecord, readAssetInfo, requireNoPending } from "./chainReads";
 import { pqErrorText, walletUpdateHint } from "./pqKeys";
 import { PreSignRefusal, refuseOfferShort } from "./requestGuards";
-import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RequestFlow, Section, Unavailable, useAssetChoice, useHeldAssets, useRelease, type DataProps } from "./requestKit";
+import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RequestFlow, Section, Unavailable, useAssetChoice, useHeldAssets, useRelease, useWholePaste, type DataProps } from "./requestKit";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
 import { operationMessage } from "./walletData";
 import "./wallet-flows.css";
@@ -97,6 +97,7 @@ function MakeOffer(props: DataProps) {
   const wanted = useAssetChoice(assets.filter(item => item.id !== give.id));
   const wantPick = wanted.picked?.id ?? OTHER;
   const [wantOther, setWantOther] = useState("");
+  const wantField = useWholePaste(wantOther, setWantOther, 64);
   const [wantAmount, setWantAmount] = useState("");
   const [expiry, setExpiry] = useState("");
   const [busy, setBusy] = useState(false);
@@ -314,7 +315,7 @@ function MakeOffer(props: DataProps) {
           <div>
             <AssetSelect assets={assets} value={give.id} label="You give" onChange={id => {
               selectAsset(id);
-              if (wantPick === id) { wanted.select(null); setWantOther(""); }
+              if (wantPick === id) { wanted.select(null); wantField.onChange(""); }
             }} />
             <Field label={`Amount you give in ${safe(give.symbol)}`} value={giveAmount} onChange={setGiveAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />
             <Facts label="The asset you give" rows={[{ label: "Asset id", value: give.id, mono: true }]} />
@@ -328,7 +329,7 @@ function MakeOffer(props: DataProps) {
             </label>
             <Field label="Amount you want" value={wantAmount} onChange={setWantAmount} maxLength={60} inputMode="decimal" placeholder="0.00" />
             {wantPick === OTHER
-              ? <Field label="Asset id you want" value={wantOther} onChange={setWantOther} mono maxLength={64} />
+              ? <Field label="Asset id you want" {...wantField} mono />
               : <Facts label="The asset you want" rows={[{ label: "Asset id", value: wantPick, mono: true }]} />}
           </div>
         </div>

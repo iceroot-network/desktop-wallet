@@ -7,7 +7,7 @@ import { useCallback, useId, useState } from "react";
 import { X } from "lucide-react";
 import { assetCreateRequest, assetDecimals, assetExitRequest, assetMetadataRequest, assetNameProblem, assetSymbolProblem, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, METADATA_UNCHANGED, metadataUnchangedProblem, recipientAmount, type AssetRef, type AuthorityAction } from "./assetOps";
 import { readAssetInfo, readAuthorityAssetsFrom, readCreatedAssetsFrom, type AssetInfo, type AuthorityRoleFilter } from "./chainReads";
-import { Facts, Field, Loading, Memo, RecipientField, RequestFlow, Section, useChain, usePagedList, type DataProps, type HeldAsset } from "./requestKit";
+import { Facts, Field, Loading, Memo, RecipientField, RequestFlow, Section, useChain, usePagedList, useWholePaste, type DataProps, type HeldAsset } from "./requestKit";
 import { useRecipientNames } from "./recipientNames";
 import { RecipientImport } from "./RecipientImport";
 import { filled } from "./recipientList";
@@ -56,12 +56,15 @@ export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageA
   const set = (change: Partial<typeof form>) => setForm(before => ({ ...before, ...change }));
   const nameProblem = assetNameProblem(form.name);
   const symbolProblem = assetSymbolProblem(form.symbol);
-  const metaProblem = metadataProblem(form.metadataUri, form.metadataHash);
+  const decimalField = useWholePaste(form.decimals, decimals => set({ decimals }), 2);
+  const hashField = useWholePaste(form.metadataHash, metadataHash => set({ metadataHash }), 64);
+  const metaProblem = hashField.problem ? null : metadataProblem(form.metadataUri, form.metadataHash);
   const decimals = assetDecimals(form.decimals);
   const amountProblems = rows.map((row, index) => row.amount.trim() && Number.isInteger(decimals)
     ? recipientAmount(row.amount, decimals, index).problem : null);
   const validRows = !names.rows.some(row => row.problem) && !amountProblems.some(Boolean);
-  return <RequestFlow {...props} title="Create an asset" form={{ form, rows, memo }} ready={!nameProblem && !symbolProblem && form.supply.trim() !== "" && !metaProblem && validRows}
+  const validFields = !nameProblem && !symbolProblem && form.supply.trim() !== "" && !decimalField.problem && !hashField.problem && !metaProblem;
+  return <RequestFlow {...props} title="Create an asset" form={{ form, rows, memo }} ready={validFields && validRows}
     recipients={names} make={distribution => assetCreateRequest(props.operations.platform, { ...form, distribution }, memo, props.operations.addressCheck)}
     sentAction={onManageAsset ? sent => {
       const createdId = sent.after?.find(row => row.label === "New asset id")?.value;
@@ -72,7 +75,7 @@ export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageA
     <p className="flow-note">A native asset has a fixed supply. You hold its authority and can change its document or hand the authority on. The supply cannot increase.</p>
     <Field label="Asset name" value={form.name} onChange={name => set({ name })} problem={form.name ? nameProblem : null} />
     <Field label="Symbol" value={form.symbol} onChange={symbol => set({ symbol })} problem={form.symbol ? symbolProblem : null} />
-    <Field label="Decimals" value={form.decimals} onChange={decimals => set({ decimals })} maxLength={2} inputMode="numeric" />
+    <Field label="Decimals" {...decimalField} inputMode="numeric" />
     <Field label="Whole supply" value={form.supply} onChange={supply => set({ supply })} maxLength={60} inputMode="decimal" placeholder="0" />
     <h3>Initial distribution (optional)</h3>
     <p className="flow-note">Up to {DISTRIBUTION_MAX} initial recipients ({rows.length} of {DISTRIBUTION_MAX}).</p>
@@ -91,7 +94,7 @@ export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageA
     <p className="flow-note">Each listed recipient receives their amount at issuance. Your wallet receives the remainder plus any amount you assign to its own address.</p>
     <h3>Document (optional)</h3>
     <Field label="Document address" maxLength={null} value={form.metadataUri} onChange={metadataUri => set({ metadataUri })} placeholder="https://example.org/asset.json" />
-    <Field label="Document content hash" value={form.metadataHash} onChange={metadataHash => set({ metadataHash })} mono maxLength={64} />
+    <Field label="Document content hash" {...hashField} mono />
     {metaProblem && <p className="flow-error" role="alert">{metaProblem}</p>}
     <Memo memo={memo} onChange={setMemo} />
   </RequestFlow>;
@@ -143,10 +146,11 @@ export function MyAssets({ onOpen, onExit, ...props }: DataProps & { onOpen: (id
   const pending = usePagedAssets(props, "pending", "Pending asset authority offers could not be read.");
   const [id, setId] = useState("");
   const typed = id.trim().toLowerCase();
+  const idField = useWholePaste(id, setId, 64);
   const authorityUnsupported = held.unsupported || pending.unsupported;
   return <Section title="Issuance history & authority" onExit={onExit}>
     <p className="flow-note">Open any asset by its id to accept an authority offered to you, or to manage one you hold.</p>
-    <Field label="Asset id" value={id} onChange={setId} mono maxLength={64} />
+    <Field label="Asset id" {...idField} mono />
     <button className="button button-secondary" disabled={!ASSET_ID.test(typed)} onClick={() => onOpen(typed)}>Open</button>
     {authorityUnsupported ? <>
       <h3>Held and pending authorities</h3>
@@ -209,15 +213,16 @@ function DocumentFlow({ info, ...props }: DataProps & { info: AssetInfo }) {
   const [memo, setMemo] = useState("");
   // The form starts with the document the asset has: that is not a mistake, so the sentence about it waits for an edit.
   const [edited, setEdited] = useState(false);
-  const problem = remove ? null : metadataProblem(uri, hash) ?? metadataUnchangedProblem(info.metadata, uri, hash);
+  const hashField = useWholePaste(hash, value => { setEdited(true); setHash(value); }, 64);
+  const problem = remove || hashField.problem ? null : metadataProblem(uri, hash) ?? metadataUnchangedProblem(info.metadata, uri, hash);
   const unchanged = !remove && info.metadata !== null && problem === METADATA_UNCHANGED;
-  return <RequestFlow {...props} title={`Document of ${safe(info.symbol)}`} form={{ uri, hash, remove, memo }} ready={remove ? info.metadata !== null : uri.trim() !== "" && !problem}
+  return <RequestFlow {...props} title={`Document of ${safe(info.symbol)}`} form={{ uri, hash, remove, memo }} ready={remove ? info.metadata !== null : uri.trim() !== "" && !hashField.problem && !problem}
     make={() => assetMetadataRequest(props.operations.platform, ref(info), uri, hash, remove, memo)}>
     <Facts label="The asset" rows={[{ label: "Asset id", value: info.id, mono: true }]} />
     <label className="operation-choice"><input type="checkbox" checked={remove} onChange={event => setRemove(event.target.checked)} /><span>Remove the document pointer</span></label>
     {!remove && <>
       <Field label="Document address" maxLength={null} value={uri} onChange={value => { setEdited(true); setUri(value); }} placeholder="https://example.org/asset.json" />
-      <Field label="Document content hash" value={hash} onChange={value => { setEdited(true); setHash(value); }} mono maxLength={64} />
+      <Field label="Document content hash" {...hashField} mono />
       {problem && !(unchanged && !edited) && <p className="flow-error" role="alert">{problem}</p>}
       {unchanged && !edited && <p className="flow-note">Enter a new address or hash.</p>}
     </>}
