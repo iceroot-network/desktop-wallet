@@ -28,7 +28,10 @@ export function Contacts({ contacts, theme, onSaveIcon, privateMode, onAdd, onEd
   const [layout, setLayout] = useState(savedLayout);
   const labels = localDisplayNames(contacts, "Contact");
   const search = query.trim().toLowerCase();
-  const matches = contacts.filter(contact => `${contact.name} ${contact.address} ${contact.note}`.toLowerCase().includes(search));
+  const matches = contacts.filter(contact => {
+    const fields = privateMode ? [contact.name, contact.note] : [contact.name, contact.address, contact.note];
+    return fields.join(" ").toLowerCase().includes(search);
+  });
 
   function chooseLayout(next: Layout) {
     setLayout(next);

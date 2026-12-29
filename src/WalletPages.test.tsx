@@ -506,6 +506,73 @@ test.each([true, false])("Activity distinguishes a filtered first page from no h
   }
 });
 
+test("private address filters remove all parties from Activity rows, details and search", async () => {
+  const { net } = await recordedNetwork();
+  const [address, other] = recordedAddresses();
+  const data = await loadWalletData(net, [{ id: "wallet", name: "Example", address }]);
+  const read = net.history.forAccount.bind(net.history);
+  vi.spyOn(net.history, "forAccount").mockImplementation(async (...args) => {
+    const page = await read(...args);
+    const transfer = { ...page.items[0], sender: address, direction: "sent" as const, memo: "orchard",
+      details: { kind: "transfer" as const, recipients: [{ address: other, amount: 5n }, { address, amount: 1n }] } };
+    return { ...page, items: [transfer] };
+  });
+  const page = (hidden: boolean, compact = false) =>
+    <WalletActivity net={net} data={data} selectedWalletId="wallet" onSelectWallet={() => {}} hideBalances={hidden} compact={compact} />;
+  const { container, rerender } = render(page(false));
+  await screen.findByText("orchard");
+  const row = () => container.querySelector<HTMLDetailsElement>("details.tx-detail");
+  const id = row()!.querySelector("dd code")!.textContent!;
+  const search = (value: string) => fireEvent.change(screen.getByRole("searchbox"), { target: { value } });
+  search(other.slice(-12));
+  expect(row()).toBeTruthy();
+  rerender(page(true));
+  expect(row()).toBeNull();
+  search(address.slice(-12));
+  expect(row()).toBeNull();
+  for (const word of ["orchard", id]) {
+    search(word);
+    expect(row()).toBeTruthy();
+  }
+  const check = () => {
+    for (const party of [address, other]) {
+      expect(row()!.outerHTML.includes(party)).toBe(false);
+      expect(row()!.textContent!.includes(shortAddress(party))).toBe(false);
+    }
+    expect(row()!.querySelector(".tx-party")!.textContent).toContain("••••");
+    expect(row()!.querySelector("[aria-label^='Copy address']")).toBeNull();
+  };
+  row()!.open = true;
+  fireEvent(row()!, new Event("toggle"));
+  check();
+  rerender(page(true, true));
+  check();
+  rerender(page(false));
+  expect(row()!.outerHTML.includes(other)).toBe(true);
+});
+
+test("private address filters disable party ordering and omit the validator address from Current vote", async () => {
+  const { net } = await recordedNetwork();
+  const [address] = recordedHistories();
+  const data = await loadWalletData(net, [{ id: "wallet", name: "Example", address }]);
+  const [wallet] = data.wallets;
+  const [validator] = data.validators;
+  const info = { ...wallet.info, vote: [{ validator: validator.name, basisPoints: 10000 }] };
+  const page = (hidden: boolean) => <WalletActivity net={net} data={{ ...data, wallets: [{ ...wallet, info }] }}
+    selectedWalletId="wallet" onSelectWallet={() => {}} hideBalances={hidden} />;
+  const { rerender } = render(page(false));
+  await screen.findAllByText(/confirmed in block \d+/);
+  fireEvent.click(screen.getByRole("button", { name: "Sort by Details" }));
+  fireEvent.click(screen.getByRole("button", { name: "Current vote" }));
+  const vote = () => screen.getByRole("list", { name: "Vote allocation" });
+  expect(vote().outerHTML.includes(validator.address)).toBe(true);
+  rerender(page(true));
+  expect(vote().outerHTML.includes(validator.address)).toBe(false);
+  expect(vote().textContent).toContain(validator.name);
+  expect(screen.queryByRole("button", { name: /Sort by Details/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /Sort by (Date.*|Block), currently descending/ })).toBeTruthy();
+});
+
 test("privacy mode leaves the amount out of a collapsed row", async () => {
   const { net } = await recordedNetwork();
   const [address] = recordedHistories();

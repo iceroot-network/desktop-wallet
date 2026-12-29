@@ -526,7 +526,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
     const name = names.get(value);
     return name && <><strong className="wt-registered-name" aria-description="Current registered name">{name}</strong>{" "}</>;
   };
-  const account = (id: string, value: string) => <>
+  const account = (id: string, value: string) => props.hideBalances ? <code>{hidden}</code> : <>
     {label(value)}<code>{safeText(value)}</code>{expanded.has(id) && activityAddress(props.net, value) && <CopyAddress key={value} address={value} inline />}
   </>;
   const detail = (id: string, line: ActivityLine) => line.address
@@ -538,14 +538,20 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
     if (status && (status === "confirmed") !== !!item.record.block) return false;
     if (!filter) return true;
     const { record, kind, party } = item;
-    return [kind, record.id, record.sender, names.get(record.sender), record.memo, party && `${party.prefix} ${party.text}`, item.state, item.status,
-      ...(record.details.kind === "transfer" ? record.details.recipients.flatMap(entry => [entry.address, names.get(entry.address)]) : [])
-    ].some(value => value && value.toLowerCase().includes(filter));
+    const fields = [kind, record.id, record.memo, item.state, item.status, party?.prefix];
+    if (!props.hideBalances) {
+      fields.push(record.sender, names.get(record.sender), party && `${party.prefix} ${party.text}`);
+      if (record.details.kind === "transfer") {
+        for (const entry of record.details.recipients) fields.push(entry.address, names.get(entry.address));
+      }
+    }
+    return fields.some(value => value && value.toLowerCase().includes(filter));
   });
-  const order = props.hideBalances && sort.key === "amount" ? { key: "date" as const, desc: true } : sort;
+  const hiddenColumn = (key: ActivitySort) => props.hideBalances && (key === "amount" || key === "party");
+  const order = hiddenColumn(sort.key) ? { key: "date" as const, desc: true } : sort;
   if (order.key === "date") { if (!order.desc) shown.reverse(); }
   else shown.sort((a, b) => compareRows(a, b, order.key) * (order.desc ? -1 : 1));
-  const header = (key: ActivitySort, label: string) => props.compact || (key === "amount" && props.hideBalances)
+  const header = (key: ActivitySort, label: string) => props.compact || hiddenColumn(key)
     ? label
     : <SortControl label={label} order={order.key === key ? order.desc ? "desc" : "asc" : null}
         onClick={() => setSort({ key, desc: order.key === key ? !order.desc : key === "amount" })} />;
@@ -614,8 +620,8 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
                 {units !== undefined && <><span className="wt-sr"> · </span><strong className="tx-amount" data-flow={flow}>
                   {props.hideBalances ? hidden : transferredAmount(props.net, record, units)}
                 </strong></>}
-                {party && <><span className="wt-sr"> · </span><span className="tx-party" title={party.address}>
-                  {party.prefix} {label(party.address)}<span>{party.text}</span>
+                {party && <><span className="wt-sr"> · </span><span className="tx-party" title={props.hideBalances ? undefined : party.address}>
+                  {party.prefix} {!props.hideBalances && label(party.address)}<span>{props.hideBalances ? hidden : party.text}</span>
                 </span></>}
                 <span className="wt-sr"> · </span><span className="wt-sr">{description}</span>
                 <ChevronRight size={16} className="wt-expand" aria-hidden="true" />
@@ -668,7 +674,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
           Current vote <ArrowRight size={16} />
         </button>}
       </footer>}
-      {showVote && <div className="wt-current"><CurrentVote view={wallet} validators={props.data.validators} /></div>}
+      {showVote && <div className="wt-current"><CurrentVote view={wallet} validators={props.hideBalances ? [] : props.data.validators} /></div>}
     </div>
   </>;
 }

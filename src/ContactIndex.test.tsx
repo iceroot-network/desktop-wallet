@@ -36,6 +36,26 @@ test.each([true, false])("repeated contact labels keep their positions after fil
   expect(second.name).toBe("Aria");
 });
 
+test("private address filters follow visibility while names and notes remain searchable", () => {
+  const actions = handlers();
+  const page = (hidden: boolean) => <Contacts contacts={contacts} privateMode={hidden} {...actions} />;
+  const { rerender } = render(page(false));
+  const search = (value: string) => fireEvent.change(screen.getByRole("searchbox"), { target: { value } });
+  search(friend.address.slice(-12));
+  expect(screen.getByText(friend.name)).toBeTruthy();
+  rerender(page(true));
+  expect(screen.queryByText(friend.name)).toBeNull();
+  for (const word of [friend.name, friend.note]) {
+    search(word);
+    const card = screen.getByText(friend.name).closest("article")!;
+    expect(card.outerHTML.includes(friend.address)).toBe(false);
+  }
+  search(friend.address);
+  expect(screen.queryByText(friend.name)).toBeNull();
+  rerender(page(false));
+  expect(screen.getByText(friend.name)).toBeTruthy();
+});
+
 test("the contact icon editor saves only the selected contact id and supports reverting to initials", async () => {
   const actions = handlers();
   const entry = { ...friend, icon: "avatar-04" };
