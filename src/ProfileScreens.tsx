@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { ArrowLeft, ArrowRight, ArrowRightLeft, Check, Coins, Lock, Plus, Send, Settings2, ShieldAlert, Trash2 } from "lucide-react";
 import type { NetworkSetting } from "./network";
@@ -86,6 +86,7 @@ export function ProfileChooser({
   const [step, setStep] = useState(1);
   const [draft, setDraft] = useState("");
   const [forgotPassword, setForgotPassword] = useState(false);
+  const nameHint = useId();
   const [confirmName, setConfirmName] = useState("");
   const [showName, setShowName] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -187,19 +188,22 @@ export function ProfileChooser({
         <div className="profile-flow-content" aria-busy={busy}>
           {removing ? <form onSubmit={saveAction}>
             <span className="profile-flow-emblem profile-flow-emblem-danger"><Trash2 size={26} /></span>
-            <h2>Remove {label(profile)}?</h2>
+            <h2>Remove <bdi className="profile-removal-name">{label(profile)}</bdi>?</h2>
             <p className="profile-flow-lead">This removes the encrypted profile vault, its saved data, and any stored wallet keystores from this device.</p>
             <dl className="profile-flow-review">
-              <div><dt>Profile</dt><dd>{label(profile)}</dd></div>
+              <div><dt>Profile</dt><dd><bdi className="profile-removal-name">{label(profile)}</bdi></dd></div>
               <div><dt>Network</dt><dd>{profile.networkLabel}</dd></div>
             </dl>
             <p className="profile-flow-note">Any wallets in this profile will only be recoverable using their written recovery phrases. This cannot be undone.</p>
             {useNameConfirm ? (
               <>
                 <label className="field">
-                  <span>Type {confirmationName ?? "the profile name"} to confirm removal</span>
+                  <span>Type {confirmationName === null ? "the profile name" : <bdi className="profile-removal-name">{confirmationName}</bdi>} to confirm removal</span>
                   <input
                     key="confirm-name"
+                    aria-describedby={confirmationName === null ? undefined : nameHint}
+                    aria-invalid={!!confirmName && !nameMatches || undefined}
+                    autoCapitalize="none"
                     value={confirmName}
                     disabled={busy}
                     onChange={event => setConfirmName(event.target.value)}
@@ -207,6 +211,7 @@ export function ProfileChooser({
                     spellCheck={false}
                   />
                 </label>
+                {confirmationName !== null && <p className="profile-flow-note" id={nameHint}>Enter the profile name exactly as shown, including spaces.</p>}
                 {profile.hideName && <button type="button" className="text-link profile-remove-fallback"
                   aria-expanded={showName} disabled={busy} onClick={() => setShowName(!showName)}>
                   {showName ? "Hide name" : "Show name"}
@@ -274,7 +279,7 @@ export function ProfileChooser({
         <button className="profile-choice-open" onClick={() => onSelect(profile)}>
           <LockedProfileAvatar profile={profile} className="profile-preview-avatar" />
           <span>
-            <strong>{label(profile)}</strong>
+            <strong className="profile-choice-name">{label(profile)}</strong>
             <small className="profile-choice-meta">
               {profile.requiresMigration
                 ? <><span className="profile-upgrade-badge"><ShieldAlert size={12} aria-hidden="true" /> Upgrade needed</span> · {profile.networkLabel}</>

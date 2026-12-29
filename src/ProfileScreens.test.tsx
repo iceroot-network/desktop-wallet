@@ -21,6 +21,53 @@ function summary(overrides: Partial<ProfileSummary> = {}): ProfileSummary {
   };
 }
 
+test.each(["Pine  Hill", "Pine\u00a0Hill"])("profile spacing stays exact on removal for %s", async name => {
+  const record = summary({ id: "chosen", name });
+  const other = summary({ id: "other", name: "Pine Hill" });
+  const onRemove = vi.fn();
+  const { container } = render(<ProfileChooser theme="light" profiles={[record, other]} error={null}
+    onSelect={vi.fn()} onCreate={vi.fn()} onRename={vi.fn()} onRemove={onRemove} />);
+  const choices = container.querySelectorAll<HTMLButtonElement>('[title="Remove profile"]');
+  fireEvent.click(choices[0]);
+  fireEvent.click(screen.getByRole("button", { name: "Forgot password? Remove from device" }));
+  const input = screen.getByRole("textbox");
+  const exact = input.closest("label")!.querySelector("bdi");
+  expect(exact?.textContent).toBe(name);
+  expect(getComputedStyle(exact!).whiteSpace).toBe("break-spaces");
+  const remove = screen.getByRole<HTMLButtonElement>("button", { name: "Remove profile" });
+  fireEvent.change(input, { target: { value: other.name } });
+  expect(remove.disabled).toBe(true);
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  const hint = screen.getByText("Enter the profile name exactly as shown, including spaces.");
+  expect(input.getAttribute("aria-describedby")).toBe(hint.id);
+  fireEvent.submit(input.closest("form")!);
+  expect(onRemove).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: name } });
+  expect(remove.disabled).toBe(false);
+  expect(input.hasAttribute("aria-invalid")).toBe(false);
+  fireEvent.click(remove);
+  await vi.waitFor(() => expect(onRemove).toHaveBeenCalledWith(record.id, { forceConfirmName: name }));
+});
+
+test("profile spacing stays private until explicitly revealed and a new choice clears confirmation", () => {
+  const record = summary({ name: "Hidden  Grove", hideName: true, requiresMigration: true });
+  const onRemove = vi.fn();
+  const view = (item: ProfileSummary) => <ProfileChooser theme="light" profiles={[item]} error={null}
+    onSelect={vi.fn()} onCreate={vi.fn()} onRename={vi.fn()} onRemove={onRemove} />;
+  const { container, rerender } = render(view(record));
+  fireEvent.click(screen.getByRole("button", { name: "Remove Hidden profile" }));
+  expect(container.innerHTML.includes(record.name)).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Show name" }));
+  const input = screen.getByRole("textbox");
+  expect(input.closest("label")!.querySelector("bdi")?.textContent).toBe(record.name);
+  fireEvent.click(screen.getByRole("button", { name: "Hide name" }));
+  expect(container.innerHTML.includes(record.name)).toBe(false);
+  fireEvent.change(input, { target: { value: record.name } });
+  rerender(view({ ...record, id: "different" }));
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(onRemove).not.toHaveBeenCalled();
+});
+
 test("numbered profile choices preserve hidden labels and the actual removal name", async () => {
   const first = summary({ id: "first", name: "Studio" });
   const hidden = summary({ id: "hidden", name: "Private sample", hideName: true });

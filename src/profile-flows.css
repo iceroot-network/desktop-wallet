@@ -73,6 +73,8 @@
 .profile-choice-meta { display: inline-flex; align-items: center; gap: 5px; }
 .profile-upgrade-badge { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); font-weight: 600; }
 .profile-remove-fallback { margin-top: 12px; }
+.profile-choice-open strong.profile-choice-name { white-space: pre; }
+.profile-removal-name { white-space: break-spaces; overflow-wrap: anywhere; user-select: text; }
 .migrate-wallet-list { display: grid; gap: 16px; margin-top: 18px; }
 .migrate-wallet-item { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface-high); }
 .migrate-wallet-head { display: grid; gap: 4px; }
