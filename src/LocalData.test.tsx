@@ -160,7 +160,7 @@ test("a preference this device cannot reset is named on the result, and the scre
 
 const createdAt = "2026-01-01";
 const REVIEW_PHRASE = "This deletes the wallet from this profile, and its keystore from this device if it has one. All open wallet keys are locked too. Your funds stay on the network, and only the recovery phrase can open this wallet again.";
-const REVIEW_TRACKED = "This tracked wallet is deleted from this profile. It holds no key, and nothing on the network changes. Every open wallet key is locked, so the next signing with any wallet asks for its password or recovery phrase.";
+const REVIEW_TRACKED = "This tracked wallet is deleted from this profile. It holds no key, and nothing on the network changes. Every open wallet key is locked.";
 const REFUSE = "Finish or close the open signing or recovery-phrase step first. Nothing was deleted.";
 
 /** Loads one profile holding `wallets`, the first one in use, and `contacts`, on `network`. */
@@ -469,7 +469,7 @@ test("once Delete this wallet removed the keystore but could not save the wallet
   await screen.findByRole("button", { name: "Show recovery phrase" });
   fireEvent.change(screen.getByLabelText(/^Profile password/), { target: { value: TEST_PASSWORD } });
   fireEvent.click(await deleteButton());
-  expect(await screen.findByText(/only its recovery phrase opens it/)).toBeTruthy();
+  expect(await screen.findByText(/Finish deleting this wallet before importing its recovery phrase again\./)).toBeTruthy();
   expect(stores.remove).toHaveBeenCalledExactlyOnceWith("profile", "main");
   expect(screen.queryByRole("button", { name: "Show recovery phrase" })).toBeNull();
   expect(screen.queryByText("Not sure you wrote it down? Cancel, then show its words with your profile password from the wallet's page or its line in Settings.")).toBeNull();
@@ -591,7 +591,7 @@ test("every save during Delete all wallets lists at most one wallet whose keysto
   }
 });
 
-test("a save that fails on the second of three wallets names it as opening only with its phrase, keeps the third, and Try again finishes", async () => {
+test("a failed save identifies the second wallet awaiting removal, keeps the third and allows retry", async () => {
   loadTwoProfiles(threeWallets());
   let failed = false;
   const defaultSave = testVault.mocks.save.getMockImplementation()!;
@@ -607,7 +607,7 @@ test("a save that fails on the second of three wallets names it as opening only 
   const result = within(screen.getByRole("status"));
   const listUnder = (text: string) => [...result.getByText(text).nextElementSibling!.querySelectorAll("dt")].map(name => name.textContent);
   expect(listUnder("These wallets were deleted:")).toEqual(["Main"]);
-  expect(listUnder("Still listed, but any keystore it had is deleted: only its recovery phrase opens it now. Try again to finish.")).toEqual(["Spare"]);
+  expect(listUnder("These wallets are still listed without their keystores. Finish deleting them before importing their recovery phrases again.")).toEqual(["Spare"]);
   expect(listUnder("These wallets are unchanged, with any keystore they had:")).toEqual(["Tracked"]);
   expect(result.getByRole("alert").textContent).toBe("Your changes could not be saved.");
   expect(stores.remove.mock.calls).toEqual([["profile", "main"], ["profile", "spare"]]);

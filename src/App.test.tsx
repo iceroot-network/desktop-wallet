@@ -2615,7 +2615,7 @@ test("a keystore that cannot be removed leaves the wallet and its metadata in pl
   expect(document.querySelector(".wallet-band-address code")?.textContent).toBe(address);
 });
 
-test("a wallet whose keystore went but whose metadata could not be saved is said to open only with its phrase", async () => {
+test("a wallet whose keystore was removed must finish deletion before import", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   const [address] = recordedAddresses();
   testVault.seed({ theme: "dark", userProfiles: [{ id: "profile", name: "Test profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD", hideBalances: false, selectedWalletId: "wallet", wallets: [{ id: "wallet", name: "Main wallet", kind: "phrase", address, publicKey: "02".padEnd(66, "0"), index: 0, createdAt: "2026-01-01" }], contacts: [] }] });
@@ -2632,7 +2632,7 @@ test("a wallet whose keystore went but whose metadata could not be saved is said
 
   const alert = await screen.findByText(/could not be saved/);
   expect(stores.remove).toHaveBeenCalledExactlyOnceWith("profile", "wallet");
-  expect(alert.textContent).toMatch(/only its recovery phrase opens it/);
+  expect(alert.textContent).toContain("The keystore is gone, but the wallet is still listed. Finish deleting this wallet before importing its recovery phrase again.");
 });
 
 const emptyState = () => ({ theme: "dark" as const, userProfiles: [{ id: "empty", name: "Empty profile", createdAt: "2026-01-01", network: PQ_NETWORK, currency: "USD" as const, hideBalances: false, selectedWalletId: null, wallets: [], contacts: [] }] });

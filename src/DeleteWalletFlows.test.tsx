@@ -13,7 +13,7 @@ const ADDRESS = "dAddressOfTheWalletBeingDeletedInFull1234567890";
 const MAIN: WalletReference = { id: "main", name: "Main", kind: "phrase", address: ADDRESS, index: 0, createdAt: "2026-01-01" };
 const WATCHED: WalletReference = { id: "watched", name: "Watched", kind: "watch", address: ADDRESS, createdAt: "2026-01-01" };
 const REVIEW_PHRASE = "This deletes the wallet from this profile, and its keystore from this device if it has one. All open wallet keys are locked too. Your funds stay on the network, and only the recovery phrase can open this wallet again.";
-const REVIEW_TRACKED = "This tracked wallet is deleted from this profile. It holds no key, and nothing on the network changes. Every open wallet key is locked, so the next signing with any wallet asks for its password or recovery phrase.";
+const REVIEW_TRACKED = "This tracked wallet is deleted from this profile. It holds no key, and nothing on the network changes. Every open wallet key is locked.";
 const CONFIRM_NOTE = "Make sure you have its recovery phrase. Without it, this wallet cannot be opened again.";
 const OFFER_NOTE = "Not sure you wrote it down? Cancel, then show its words with your profile password from the wallet's page or its line in Settings.";
 const ALERT_NOTE = "Its alerts stop, and its notification settings are deleted with it.";
@@ -175,13 +175,13 @@ test("a keystore that could not be removed is said as it was given, and a reason
   expect((await screen.findByRole("alert")).textContent).toBe("The wallet list changed since this screen opened. Nothing was deleted.");
 });
 
-test("a save that failed after the keystore went says the wallet opens only with its phrase; a tracked one says only that nothing was saved", async () => {
+test("a failed save explains how to finish deleting a signing wallet and keeps the tracked wallet message", async () => {
   // The desktop's save rejects with a plain string.
   const unsaved = (id: string) => vi.fn(async () => ({ deleted: [], unsaved: [id], kept: [], metadataError: { reason: "Could not save wallet metadata: Access is denied. (os error 5)" } }));
   renderFlow(MAIN, unsaved("main"));
   toConfirm();
   fireEvent.click(danger());
-  expect((await screen.findByRole("alert")).textContent).toBe("Your changes could not be saved. Any keystore it had is deleted, but the wallet list could not be saved. Delete it again to finish; until then, only its recovery phrase opens it.");
+  expect((await screen.findByRole("alert")).textContent).toBe("Your changes could not be saved. The keystore is gone, but the wallet is still listed. Finish deleting this wallet before importing its recovery phrase again.");
   cleanup();
   renderFlow(WATCHED, unsaved("watched"));
   toConfirm();
@@ -202,7 +202,7 @@ test("once a deletion says the keystore went but the list was not saved, the con
   toConfirm();
   expect(offer()).toEqual([true, true]);
   fireEvent.click(danger());
-  expect((await screen.findByRole("alert")).textContent).toMatch(/Any keystore it had is deleted/);
+  expect((await screen.findByRole("alert")).textContent).toContain("The keystore is gone, but the wallet is still listed. Finish deleting this wallet before importing its recovery phrase again.");
   expect(offer()).toEqual([false, false]);
   expect(screen.getByText(CONFIRM_NOTE)).toBeTruthy();
   backAndContinue();
@@ -440,7 +440,7 @@ test("a new list of wallets after the flow opened changes neither what it shows 
   await screen.findByRole("heading", { name: "All wallets deleted." });
 });
 
-test("a partial result names what was deleted, what opens only with its phrase and what is unchanged, and Try again deletes only what is left", async () => {
+test("a partial result separates deleted, still listed and unchanged wallets and retries only what is left", async () => {
   const onDelete = vi.fn<DeleteWallets>()
     .mockResolvedValueOnce({ deleted: ["first"], unsaved: ["second"], kept: ["third"], metadataError: { reason: "Could not save wallet metadata" } })
     .mockResolvedValueOnce({ deleted: ["second", "third"], unsaved: [], kept: [] });
@@ -451,7 +451,7 @@ test("a partial result names what was deleted, what opens only with its phrase a
   expect(await screen.findByRole("heading", { name: "Some wallets were not deleted." })).toBeTruthy();
   const result = within(screen.getByRole("status"));
   expect(result.getByText("These wallets were deleted:")).toBeTruthy();
-  expect(result.getByText("Still listed, but any keystore it had is deleted: only its recovery phrase opens it now. Try again to finish.")).toBeTruthy();
+  expect(result.getByText("These wallets are still listed without their keystores. Finish deleting them before importing their recovery phrases again.")).toBeTruthy();
   expect(result.getByText("These wallets are unchanged, with any keystore they had:")).toBeTruthy();
   expect(rows().map(([name]) => name)).toEqual(["First", "Second", "Third"]);
   expect(result.getByRole("alert").textContent).toBe("Your changes could not be saved.");
