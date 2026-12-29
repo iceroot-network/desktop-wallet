@@ -1496,6 +1496,105 @@ test("opening time disappears on a mismatch and a later block can supply a verif
   expect(await screen.findByText("Opens 2023-11-14 22:29 UTC")).toBeTruthy();
 });
 
+test("the selected time locks mature independently without changing the memo or row order", async () => {
+  const second = "2b".repeat(32);
+  const firstLock = wireLock({});
+  const secondLock = wireLock({ lock_id: second });
+  const rows = [firstLock, secondLock];
+  const reader = lockReader(rows);
+  const { props, command } = account({}, { reader });
+  const view = render(<LocksPage {...props} />);
+  for (const id of [LOCK, second]) fireEvent.click(await screen.findByLabelText(`Claim 5 GOLD from lock ${id.slice(0, 8)}`));
+  fireEvent.click(screen.getByRole("button", { name: "Claim the chosen locks" }));
+  const memo = screen.getByLabelText<HTMLTextAreaElement>("Memo (optional)");
+  fireEvent.change(memo, { target: { value: "keep this note" } });
+  const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+  const status = (id: string) => screen.getByText(id).closest("dd")!.textContent;
+  expect(review.disabled).toBe(true);
+  rows.reverse();
+  secondLock.claimable_now = true;
+  view.rerender(<LocksPage {...props} height={41n} />);
+  await waitFor(() => expect(status(second)).toContain("Ready to claim"));
+  expect(status(LOCK)).not.toContain("Ready to claim");
+  expect(review.disabled).toBe(true);
+  firstLock.claimable_now = true;
+  view.rerender(<LocksPage {...props} height={42n} />);
+  await waitFor(() => expect(review.disabled).toBe(false));
+  expect(status(LOCK)).toContain("Ready to claim");
+  expect(memo.value).toBe("keep this note");
+  expect(screen.getByText(LOCK).compareDocumentPosition(screen.getByText(second)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(command).not.toHaveBeenCalled();
+});
+
+test.each(["missing", "changed", "offline"] as const)("the selected time locks require matching verified rows after a refresh (%s)", async scenario => {
+  const rows = [wireLock({})];
+  const reader = lockReader(rows);
+  const post = reader.post;
+  let offline = false;
+  reader.post = async (base, route, body) => {
+    if (offline && route === "/account/locks") throw new Error("offline");
+    return post(base, route, body);
+  };
+  const { props, command } = account({}, { reader });
+  const view = render(<LocksPage {...props} />);
+  fireEvent.click(await screen.findByLabelText(/Claim 5 GOLD from lock/));
+  fireEvent.click(screen.getByRole("button", { name: "Claim the chosen locks" }));
+  await act(async () => {});
+  const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+  if (scenario === "missing") rows.pop();
+  if (scenario === "changed") rows[0] = wireLock({ claimable_now: true, amount: "900" });
+  offline = scenario === "offline";
+  view.rerender(<LocksPage {...props} height={41n} />);
+  expect(await screen.findByText(/Could not verify this lock/)).toBeTruthy();
+  expect(review.disabled).toBe(true);
+  expect(screen.queryByText("Ready to claim")).toBeNull();
+  offline = false;
+  rows[0] = wireLock({ claimable_now: true });
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(review.disabled).toBe(false));
+  expect(command).not.toHaveBeenCalled();
+});
+
+test("the selected time locks identify equal payments by lock rather than amount", async () => {
+  const second = "2b".repeat(32);
+  lockPage([wireLock({}), wireLock({ lock_id: second })]);
+  for (const id of [LOCK, second]) fireEvent.click(await screen.findByLabelText(`Claim 5 GOLD from lock ${id.slice(0, 8)}`));
+  const errors = vi.spyOn(console, "error");
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Claim the chosen locks" }));
+    expect(screen.getByText(LOCK)).toBeTruthy();
+    expect(screen.getByText(second)).toBeTruthy();
+    expect(errors.mock.calls.some(([line]) => String(line).includes("same key"))).toBe(false);
+  } finally { errors.mockRestore(); }
+});
+
+test("the selected time locks stop polling once open and still verify the claim before signing", async () => {
+  const rows = [wireLock({})];
+  const reader = lockReader(rows);
+  const post = vi.spyOn(reader, "post");
+  const { props, command } = account({ kind: "time-lock-claim", operation: { asset: GOLD.id, ids: [LOCK] } }, { reader });
+  const view = render(<LocksPage {...props} />);
+  fireEvent.click(await screen.findByLabelText(/Claim 5 GOLD from lock/));
+  fireEvent.click(screen.getByRole("button", { name: "Claim the chosen locks" }));
+  await act(async () => {});
+  rows[0].claimable_now = true;
+  view.rerender(<LocksPage {...props} height={41n} />);
+  const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+  await waitFor(() => expect(review.disabled).toBe(false));
+  const calls = () => post.mock.calls.filter(([, route]) => route === "/account/locks").length;
+  const afterOpening = calls();
+  await act(async () => { view.rerender(<LocksPage {...props} height={42n} />); });
+  expect(calls()).toBe(afterOpening);
+  fireEvent.click(review);
+  const sign = await screen.findByRole("button", { name: "Sign and send" });
+  expect(calls()).toBe(afterOpening + 1);
+  rows[0].claimable_now = false;
+  fireEvent.click(sign);
+  expect(await screen.findByText(/Could not verify this lock/)).toBeTruthy();
+  expect(calls()).toBe(afterOpening + 2);
+  expect(command.mock.calls.some(([name]) => name === "id_draft_sign" || name === "id_signed_submit")).toBe(false);
+});
+
 test("a time lock that is not open yet is refused before it is reviewed, and one that is open is reviewed", async () => {
   lockPage([wireLock({})]);
   fireEvent.click(await screen.findByLabelText(`Claim 5 GOLD from lock ${LOCK.slice(0, 8)}`));

@@ -113,7 +113,7 @@ async function requireHashLock(
 type TimeSelection = { readonly locks: readonly AccountLock[]; readonly visible: number };
 
 /** Recheck the displayed range in pages. A full claim should not need 256 separate reads at each step. */
-async function requireTimeLocks(
+export async function readSelectedTimeLocks(
   reader: HeartwoodReader, address: string, asset: AssetRef, ids: readonly string[], selected?: TimeSelection,
 ) {
   const found = new Map<string, AccountLock>();
@@ -133,14 +133,15 @@ async function requireTimeLocks(
     offset = page.next;
   }
   if (total === 0) throw new PreSignRefusal(NO_OPEN_LOCK);
-  for (const [index, id] of ids.entries()) {
+  return ids.map((id, index) => {
     const current = found.get(id);
     const row = selected?.locks[index];
-    if (!current?.claimableNow || !sameAsset(current.asset, asset) ||
+    if (!current || !sameAsset(current.asset, asset) ||
       (selected && (!row || row.id !== id || row.kind !== 'time-lock' || row.role !== 'recipient' || !sameLockTerms(current, row)))) {
       throw new PreSignRefusal(UNVERIFIED_LOCK);
     }
-  }
+    return row ? { ...row, claimableNow: current.claimableNow } : current;
+  });
 }
 
 export const assetRows = (asset: AssetRef): ReviewRow[] => [
@@ -498,7 +499,10 @@ export function timeLockClaimRequest(platform: WalletPlatform, asset: AssetRef, 
       rows: [...assetRows(asset), ...ids.map((id, index) => ({ label: ids.length === 1 ? 'Lock id' : `Lock id (${index + 1})`, value: id, mono: true })),
         { label: 'What it means', value: 'The units of each lock are paid to you. A lock whose time has not come is refused by the network.' }],
     };
-  }, undefined, { requireBalance: true, precheck: (reader, address) => requireTimeLocks(reader, address, asset, ids, selected) });
+  }, undefined, { requireBalance: true, precheck: async (reader, address) => {
+    const current = await readSelectedTimeLocks(reader, address, asset, ids, selected);
+    if (!current.every(lock => lock.claimableNow)) throw new PreSignRefusal(UNVERIFIED_LOCK);
+  } });
 }
 
 // ---- hash locks ------------------------------------------------------------------------------------------

@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, CalendarClock, Inbox, KeyRound } from "lucide-react";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import { useOperationRead } from "./useOperationRead";
-import { CLAIM_MAX, EXPIRED_HASH_LOCK, LOCK_CLOCK_ERROR, OLD_BLOCK_WARNING, UNVERIFIED_LOCK, readLockClock, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, sameLockTerms, shownAsset, timeLockClaimRequest, timeLockTransferRequest, verifiedHashLock, type AssetRef } from "./assetOps";
+import { CLAIM_MAX, EXPIRED_HASH_LOCK, LOCK_CLOCK_ERROR, OLD_BLOCK_WARNING, UNVERIFIED_LOCK, readLockClock, readSelectedTimeLocks, htlcClaimRequest, htlcLockRequest, htlcRefundRequest, sameLockTerms, shownAsset, timeLockClaimRequest, timeLockTransferRequest, verifiedHashLock, type AssetRef } from "./assetOps";
 import { unlockText } from "./activityDetail";
 import { readAccountLocksFrom, readLock, readRelease, readTimeLockPage, slotAt, type AccountLock, type AssetRelease, type LockDetail } from "./chainReads";
 import { pqCommand, pqErrorText } from "./pqKeys";
@@ -337,14 +337,31 @@ function TimeLockFlow(props: DataProps) {
 }
 
 function TimeLockClaimFlow({ locks, visible, openings, release, ...props }: DataProps & OpeningProps & { locks: readonly AccountLock[]; visible: number }) {
-  const opens = useOpeningTimes(props, openings, release, locks);
+  const lists = useListReader(props.operations);
+  const address = props.operations.wallet().address;
+  const read = useMemo(() => {
+    // Stop polling once every selected lock has opened. Review and signing run independent checks.
+    let opened = locks.every(lock => lock.claimableNow && lock.recipient === address) ? locks : null;
+    return async (stopped: () => boolean) => {
+      if (opened) return opened;
+      const current = await lists.read(reader => readSelectedTimeLocks(reader, address, refOf(locks[0]!), locks.map(lock => lock.id), { locks, visible }));
+      if (!stopped() && current.every(lock => lock.claimableNow)) opened = current;
+      return current;
+    };
+  }, [lists, address, locks, visible]);
+  const status = useOperationRead(read, UNVERIFIED_LOCK, props.height, { discardOnError: true, resetOnChange: true });
+  const rows = status.value ?? locks;
+  const ready = !!status.value && rows.every(lock => lock.claimableNow);
+  const opens = useOpeningTimes(props, openings, release, rows);
   const [memo, setMemo] = useState("");
   const asset = refOf(locks[0]!);
   const ids = locks.map(lock => lock.id);
-  return <RequestFlow {...props} title={`Claim locked ${safe(asset.symbol)}`} form={{ ids, memo }} ready={locks.every(lock => lock.claimableNow)}
+  return <RequestFlow {...props} title={`Claim locked ${safe(asset.symbol)}`} form={{ ids, memo }} ready={ready}
     make={() => timeLockClaimRequest(props.operations.platform, asset, ids, memo, { locks, visible })}>
-    <Facts label="Locks to claim" rows={locks.map(lock => ({ label: lockLine(lock), value: lock.id, mono: true, note: lock.claimableNow ? "Ready to claim" : opens(lock) || "Not open yet: the network refuses it until its time" }))} />
-    {!locks.every(lock => lock.claimableNow) && <p className="flow-error" role="alert">A lock in this list is not open yet. Claim it once its time has come: the network refuses it before.</p>}
+    <Facts label="Locks to claim" rows={rows.map(lock => ({ id: lock.id, label: lockLine(lock), value: lock.id, mono: true,
+      note: status.error ? "" : lock.claimableNow ? "Ready to claim" : opens(lock) || "Not open yet: the network refuses it until its time" }))} />
+    {status.error ? <p className="flow-error" role="alert">{UNVERIFIED_LOCK} <button type="button" className="text-link" onClick={status.retry}>Retry</button></p>
+      : !rows.every(lock => lock.claimableNow) && <p className="flow-error" role="alert">A lock in this list is not open yet. Claim it once its time has come: the network refuses it before.</p>}
     <Memo memo={memo} onChange={setMemo} />
   </RequestFlow>;
 }

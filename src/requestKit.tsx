@@ -296,8 +296,8 @@ export function Confirm({ checked, onChange, children }: { checked: boolean; onC
 }
 
 /** Facts as a list: a label, a value (code when `mono`), a note beneath. */
-export function Facts({ label, rows }: { label: string; rows: readonly { readonly label: string; readonly value: string; readonly mono?: boolean; readonly note?: string }[] }) {
+export function Facts({ label, rows }: { label: string; rows: readonly { readonly id?: string; readonly label: string; readonly value: string; readonly mono?: boolean; readonly note?: string }[] }) {
   return <dl className="flow-facts" aria-label={label}>
-    {rows.map(row => <div key={row.label}><dt>{safe(row.label)}</dt><dd>{row.mono ? <code>{safe(row.value)}</code> : safe(row.value)}{row.note && <small>{safe(row.note)}</small>}</dd></div>)}
+    {rows.map(row => <div key={row.id ?? row.label}><dt>{safe(row.label)}</dt><dd>{row.mono ? <code>{safe(row.value)}</code> : safe(row.value)}{row.note && <small>{safe(row.note)}</small>}</dd></div>)}
   </dl>;
 }
