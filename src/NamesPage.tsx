@@ -23,9 +23,10 @@ type FeeRead = { readonly release: AssetRelease | null; readonly error: string }
 
 /** The sentence that states what registering or claiming a name costs, from the network's own fee schedule, or why none can be given. The draft supplies the complete fee at review. */
 function nameCost(kind: "register" | "claim", ticker: string, { release, error }: FeeRead): string {
-  if (!release) return error ? copy.nameFeeUnknown : copy.reading;
+  const unknown = kind === "register" ? copy.nameFeeUnknown : "The claim fee could not be read. You will see the full fee before you sign.";
+  if (!release) return error ? unknown : copy.reading;
   const surcharge = kind === "register" ? release.nameRegisterSurcharge : release.nameClaimSurcharge;
-  if (surcharge === null) return copy.nameFeeUnknown;
+  if (surcharge === null) return unknown;
   if (surcharge === 0n) return copy.nameFeeNone;
   const amount = exactAmount(surcharge, ROOT_DECIMALS);
   return kind === "register" ? copy.nameFee(amount, ticker) : `Claiming a name costs ${amount} ${ticker} plus the network fee.`;
@@ -33,9 +34,10 @@ function nameCost(kind: "register" | "claim", ticker: string, { release, error }
 
 /** What the new holder of a transferred name pays when they claim it. */
 function authorizationCost(ticker: string, { release, error }: FeeRead): string {
-  if (!release) return error ? copy.nameFeeUnknown : copy.reading;
+  const unknown = "You pay nothing to give permission. The new holder pays the fees when they claim the name.";
+  if (!release) return error ? unknown : copy.reading;
   const surcharge = release.nameClaimSurcharge;
-  if (surcharge === null) return copy.nameFeeUnknown;
+  if (surcharge === null) return unknown;
   if (surcharge === 0n) return "The new holder pays only the network fee when they claim.";
   return `The new holder pays ${exactAmount(surcharge, ROOT_DECIMALS)} ${ticker} plus the network fee when they claim.`;
 }

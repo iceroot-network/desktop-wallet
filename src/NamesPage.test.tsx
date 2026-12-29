@@ -375,6 +375,24 @@ test("the fee follows the network's schedule and is never a fixed number", async
   expect(screen.queryByText(/125/)).toBeNull();
 });
 
+test.each([["permission", false], ["claim", false], ["permission", true], ["claim", true]] as const)("unknown name costs explain the right payer for %s (read failed %s)", async (mode, failed) => {
+  const { props, command } = testOperationScreen({}, "testnet", { blockTime: 8 });
+  if (failed) vi.spyOn(props.operations, "read").mockRejectedValue(new Error("unavailable"));
+  const give = mode === "permission";
+  props.operations.identity.mockResolvedValue(give ? { ...identity, name: "alder", nonce: 1n } : identity);
+  render(<NamesPage {...props} canSign height={20n} />);
+  const message = give ? "You pay nothing to give permission. The new holder pays the fees when they claim the name." : "The claim fee could not be read. You will see the full fee before you sign.";
+  const action = await screen.findByRole("button", { name: give ? "Give permission to claim a name" : "Claim a name" });
+  if (!give) {
+    await screen.findByText(message);
+    expect(screen.getAllByText(/The registration fee could not be read/)).toHaveLength(1);
+  }
+  fireEvent.click(action);
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(screen.queryByText(/The registration fee could not be read/)).toBeNull();
+  expect(command).not.toHaveBeenCalled();
+});
+
 test("a network that states no fee schedule says so instead of showing a number", async () => {
   const { props } = testOperationScreen({}, "testnet", { blockTime: 8 });
   props.operations.identity.mockResolvedValue(identity);

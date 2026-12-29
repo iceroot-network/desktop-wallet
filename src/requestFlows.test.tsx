@@ -2052,6 +2052,26 @@ test.each(["success", "failure"])("peer unlock refresh keeps the current key act
   expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
 });
 
+test("missing signing members receive key guidance only for the matching refusal", async () => {
+  const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => ({
+    address: FUNDED_ADDRESS, nonce: "1", mempool_nonce: "1", block_identifier: { index: 40 },
+    authentication: { state: "key", key_id: "ab".repeat(32) },
+  }) };
+  const { props, command } = account({}, { reader });
+  vi.spyOn(props.operations, "makeSigner")
+    .mockRejectedValueOnce(keys.toPqError({ code: "BuildRefused", details: { problem: "missing-signers" } }))
+    .mockRejectedValueOnce(keys.toPqError({ code: "BuildRefused", details: { problem: "unknown" } }));
+  render(<AccountKeysPage {...props} />);
+  const sign = await screen.findByRole("button", { name: "Sign with the keys held" });
+  fireEvent.click(sign);
+  const message = "The keys held do not sign this account. Unlock the wallets that hold them.";
+  await screen.findByText(message);
+  fireEvent.click(sign);
+  await screen.findByText("The transfer could not be put together.");
+  expect(screen.queryByText(message)).toBeNull();
+  expect(command).not.toHaveBeenCalled();
+});
+
 test("Account keys directs only the affected peer to the local wallet update", async () => {
   const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => ({
     address: FUNDED_ADDRESS, nonce: "0", mempool_nonce: "0", block_identifier: { index: 40 }, authentication: { state: "none" },

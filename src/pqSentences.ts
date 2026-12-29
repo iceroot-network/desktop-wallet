@@ -23,6 +23,7 @@ export function needsDifferentMember(message: string): boolean {
 
 /** The node's refusals worded here, by their stable code: each one says what to look at, and that nothing moved. */
 const OWN_REFUSALS: Readonly<Record<string, string>> = {
+  escrow_claim_pending: "A claim for this lock is already pending. Check its status before trying again.",
   // The same code answers a short ROOT balance and a short asset balance: the sentence names both.
   insufficient_balance: "The account does not hold enough for this amount and the fee. The amount is taken from the asset being sent and the fee from ROOT: check both balances.",
   // The node's view of the account cannot place a claim of a lock that is not there, or an accept by the holder: it is not an outage.
@@ -35,7 +36,7 @@ export function lateRefusalDetail(refusal: string): string {
   // Without the form we cannot tell which balance was short.
   if (refusal === "insufficient_balance") return "";
   if (Object.hasOwn(OWN_REFUSALS, refusal)) return OWN_REFUSALS[refusal];
-  if (!refusalIsFresh(refusal) && !["pool_disabled", "verifier_unavailable", "paused", "escrow_claim_pending"].includes(refusal)) return "";
+  if (!refusalIsFresh(refusal) && !["pool_disabled", "verifier_unavailable", "paused"].includes(refusal)) return "";
   return sharedSentenceFor("NotSent", { refusal }, "send") ?? "";
 }
 

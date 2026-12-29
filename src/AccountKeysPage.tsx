@@ -77,7 +77,12 @@ function KeysHome({ onView, ...props }: DataProps & { onView: (view: View) => vo
     try {
       const made = await operations.makeSigner();
       setSigning(`This account now signs with ${made.members.length === 1 ? "one key" : `${made.members.length} keys`} until the wallet locks.`);
-    } catch (reason) { setSigning(pqErrorText(reason, "The keys held do not sign this account. Unlock the wallets that hold them.")); } finally { setBusy(false); }
+    } catch (reason) {
+      const missing = reason instanceof PqError && reason.code === "BuildRefused" && reason.details["problem"] === "missing-signers";
+      setSigning(missing
+        ? "The keys held do not sign this account. Unlock the wallets that hold them."
+        : pqErrorText(reason, "The wallet could not do that."));
+    } finally { setBusy(false); }
   }
 
   return <div className="key-workspace">
