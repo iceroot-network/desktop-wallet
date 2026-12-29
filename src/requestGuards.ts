@@ -31,6 +31,8 @@ export type GuardedRequest = DraftRequest & {
   readonly requireBalance?: boolean;
   /** Revalidate the maker after the taker's own spend and fee checks, as close as possible to confirmation. */
   readonly verifyOffer?: (reader: HeartwoodReader) => Promise<void>;
+  /** Confirm the current signing roles and local selection independently of the displayed member list. */
+  readonly verifyMembers?: (reader: HeartwoodReader, address: string) => Promise<void>;
   /** Reads the chain and throws a `PreSignRefusal` when the transaction names something that is not there to act on. */
   readonly precheck?: (reader: HeartwoodReader, address: string) => Promise<void>;
 };
@@ -87,7 +89,11 @@ export function guarded(request: GuardedRequest, read: Read, address: string): C
 
   return {
     memo: request.memo,
-    verifyBalance: request.requireBalance ? verifyBalance : undefined,
+    verifyBalance: request.requireBalance || request.verifyMembers ? async () => {
+      if (request.requireBalance) await verifyBalance();
+      const verify = request.verifyMembers;
+      if (verify) await read(reader => verify(reader, address));
+    } : undefined,
     build: async (link, key) => {
       await verifyBalance();
       return request.build(link, key);

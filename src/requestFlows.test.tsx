@@ -2164,8 +2164,9 @@ async function chooseMembers(reads: Fake["reader"] = {}, reversePreview = false)
   onTestFinished(() => { vi.mocked(invoke).mockReset(); });
   const operation = { threshold: 2, memberCount: 2, members: ["aa".repeat(32), "dd".repeat(32)] };
   if (reversePreview) operation.members.reverse();
-  const { props, command } = account({ kind: "multisig-register", operation }, { reader: { ...reader, ...reads }, peers });
-  render(<AccountKeysPage {...props} />);
+  const post = vi.fn(reader.post);
+  const { props, command } = account({ kind: "multisig-register", operation }, { reader: { ...reader, post, ...reads }, peers });
+  const view = render(<AccountKeysPage {...props} />);
   fireEvent.click(await screen.findByRole("button", { name: "Make this account multisig" }));
   const original = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Member Original" });
   expect(original.checked).toBe(false);
@@ -2177,8 +2178,58 @@ async function chooseMembers(reads: Fake["reader"] = {}, reversePreview = false)
   fireEvent.click(original);
   fireEvent.click(screen.getByLabelText("Member Spare"));
   fireEvent.click(screen.getByLabelText(/I understand that with fewer/));
-  return { command, authentication };
+  return { command, authentication, peers, post, refresh: (height = 41n) => view.rerender(<AccountKeysPage {...props} height={height} />) };
 }
+
+test("a multisig refresh failure keeps the selected members visible but blocks a new review", async () => {
+  const { command, post, refresh } = await chooseMembers();
+  const memo = screen.getByLabelText<HTMLTextAreaElement>("Memo (optional)");
+  fireEvent.change(memo, { target: { value: "member selection" } });
+  post.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => { refresh(); });
+  expect(screen.getByRole("alert")).toBeTruthy();
+  for (const name of ["Original", "Spare"]) {
+    const box = screen.getByRole<HTMLInputElement>("checkbox", { name: `Member ${name}` });
+    expect(box.checked).toBe(true);
+    expect(box.disabled).toBe(true);
+  }
+  expect(memo.value).toBe("member selection");
+  expect(screen.getByLabelText<HTMLSelectElement>("Signatures needed").value).toBe("2");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" }).disabled).toBe(true);
+  for (const byte of ["aa", "bb", "cc", "dd"]) vi.mocked(invoke).mockResolvedValueOnce(byte.repeat(32));
+  await act(async () => { refresh(42n); });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Member Original" }).checked).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Member Spare" }).checked).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" }).disabled).toBe(false);
+  expect(command).not.toHaveBeenCalled();
+});
+
+test.each(["recovered", "offline", "occupied", "other keys", "missing member", "changed member"] as const)(
+  "a multisig refresh failure needs current evidence before a signature (%s)", async mode => {
+    const { command, post, refresh, authentication, peers } = await chooseMembers();
+    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+    const sign = await screen.findByRole("button", { name: "Sign and send" });
+    post.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => { refresh(); });
+    expect(screen.getByText("Member 2").nextElementSibling?.textContent).toContain("Spare");
+    if (mode === "offline") post.mockRejectedValueOnce(new Error("offline"));
+    if (mode === "occupied") authentication.second_key_id = "dd".repeat(32);
+    if (mode === "other keys") authentication.key_id = "ee".repeat(32);
+    if (mode === "missing member") peers.pop();
+    if (mode === "changed member") peers[3].wallet.publicKey = "ee".repeat(1952);
+    const before = post.mock.calls.length;
+    await act(async () => { fireEvent.click(sign); });
+    if (mode === "recovered") {
+      await waitFor(() => expect(command.mock.calls.some(([name]) => name === "id_draft_sign")).toBe(true));
+      expect(command.mock.calls.filter(([name]) => name === "id_signed_submit")).toHaveLength(1);
+    } else {
+      expect(await screen.findByText(/signing requirements|already holds a key|details changed|key could not be checked/i)).toBeTruthy();
+      expect(command.mock.calls.some(([name]) => name === "id_draft_sign" || name === "id_signed_submit")).toBe(false);
+    }
+    expect(post.mock.calls.length).toBeGreaterThan(before);
+  },
+);
 
 test("the multisig form refuses a preview whose member order differs from the chosen keys", async () => {
   const { command } = await chooseMembers({}, true);

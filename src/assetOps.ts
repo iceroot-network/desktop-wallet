@@ -154,7 +154,7 @@ function build(
   platform: WalletPlatform, command: string, args: Record<string, unknown>, memo: string, kind: string,
   verify: (operation: Operation, preview: TransactionPreview, extras: { createdAsset?: string; escrowIds?: readonly string[] }) => AssetReview,
   before?: (link: number, key: number) => Promise<void>,
-  guards: Pick<GuardedRequest, 'spends' | 'precheck' | 'requireBalance' | 'verifyOffer'> = {},
+  guards: Pick<GuardedRequest, 'spends' | 'precheck' | 'requireBalance' | 'verifyOffer' | 'verifyMembers'> = {},
 ): GuardedRequest {
   const text = memo.trim();
   return {
@@ -808,7 +808,8 @@ export function requireMultisigAccount(account: AccountRecord | undefined): asse
 
 type MultisigMember = KeyHolder & { readonly publicKey: string; readonly keyId: string };
 
-export function multisigRequest(platform: WalletPlatform, threshold: number, selected: readonly MultisigMember[], memo: string): GuardedRequest {
+export function multisigRequest(platform: WalletPlatform, threshold: number, selected: readonly MultisigMember[], memo: string,
+  stillHeld: () => boolean): GuardedRequest {
   const members = selected.map(member => ({ ...member }));
   if (members.length < 2 || members.length > 5) throw new Error('A multisig account has 2 to 5 members.');
   if (!Number.isInteger(threshold) || threshold < 1 || threshold > members.length) throw new Error('The number of signatures needed is from 1 to the number of members.');
@@ -816,25 +817,42 @@ export function multisigRequest(platform: WalletPlatform, threshold: number, sel
   if (new Set(members.map(member => member.publicKey)).size !== members.length
     || new Set(members.map(member => member.keyId)).size !== members.length) throw new Error('Each member must be a different key.');
   let account: AccountRecord | undefined;
+  function checkMembers(current: AccountRecord) {
+    if (!stillHeld()) throw new PreSignRefusal('This wallet’s key could not be checked.');
+    if (members.some(member => isAccountKey(current, member.address, member.keyId))) {
+      throw new PreSignRefusal('A member already holds a key of this account. Choose a different member and review again.');
+    }
+  }
   return build(platform, 'id_draft_multisig_register', { threshold, members: JSON.stringify(members.map(member => member.publicKey)) }, memo, 'multisig-register', (op) => {
     const ids = Array.isArray(op['members']) ? op['members'] as unknown[] : [];
     need(op['threshold'] === threshold && op['memberCount'] === members.length && ids.length === members.length);
     need(members.every((member, index) => ids[index] === member.keyId));
     const current = account;
     requireMultisigAccount(current);
-    if (members.some(member => isAccountKey(current, member.address, member.keyId))) {
-      throw new PreSignRefusal('A member already holds a key of this account. Choose a different member and review again.');
-    }
+    checkMembers(current);
     return {
       title: `Make this account ${threshold} of ${members.length}`, rootDebit: 0n,
       rows: [{ label: 'Signatures needed', value: `${threshold} of ${members.length}` },
         ...members.map((member, index) => ({ label: `Member ${index + 1}`, value: member.name, note: `${member.address} · key id ${member.keyId}` })),
         { label: 'What it means', value: `From the next block on, this account is signed by ${threshold} of these ${members.length} keys together. If fewer than ${threshold} of the keys are kept, the funds in this account can never be moved. Keep every member wallet and its recovery words.` }],
     };
-  }, undefined, { precheck: async (reader, address) => {
-    account = await readAccountRecord(reader, address).catch(() => undefined);
-    requireMultisigAccount(account);
-  } });
+  }, undefined, {
+    precheck: async (reader, address) => {
+      account = await readAccountRecord(reader, address).catch(() => undefined);
+      requireMultisigAccount(account);
+    },
+    verifyMembers: async (reader, address) => {
+      const reviewed = account;
+      requireMultisigAccount(reviewed);
+      const current = await readAccountRecord(reader, address).catch(() => undefined);
+      requireMultisigAccount(current);
+      checkMembers(current);
+      if (current.address !== reviewed.address || current.height < reviewed.height || current.nonce !== reviewed.nonce || current.mempoolNonce !== reviewed.mempoolNonce
+        || JSON.stringify(current.authentication) !== JSON.stringify(reviewed.authentication)) {
+        throw new PreSignRefusal('The details changed after the preview. Nothing was signed. Review the transaction again.');
+      }
+    },
+  });
 }
 
 // ---- the validator's own transactions (desktop only) -----------------------------------------------------

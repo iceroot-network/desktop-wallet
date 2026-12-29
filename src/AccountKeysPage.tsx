@@ -187,7 +187,7 @@ function MultisigFlow(props: DataProps) {
   const { data, error } = useChain(props.operations, [self.address, props.height, props.revision], async reader => {
     const account = await readAccountRecord(reader, self.address);
     requireMultisigAccount(account);
-    return Promise.all(props.operations.peers().map(async ({ wallet }) => {
+    const candidates = await Promise.all(props.operations.peers().map(async ({ wallet }) => {
       const publicKey = wallet.publicKey;
       if (!publicKey) return {
         wallet, publicKey, keyId: "", reason: "This wallet has no saved public key. It cannot be selected as a member.",
@@ -197,28 +197,34 @@ function MultisigFlow(props: DataProps) {
         : isAccountKey(account, wallet.address, keyId) ? "This is already a key of this account." : "";
       return { wallet, publicKey, keyId, reason };
     }));
+    return { source: props.operations, address: self.address, candidates };
   }, "The account keys could not be read.");
   const [picked, setPicked] = useState<readonly string[]>([]);
   const [threshold, setThreshold] = useState(2);
   const [understood, setUnderstood] = useState(false);
   const [memo, setMemo] = useState("");
-  const candidates = error ? [] : data ?? [];
+  const candidates = data?.source === props.operations && data.address === self.address ? data.candidates : [];
   const members = candidates.flatMap(({ wallet, publicKey, keyId, reason }) =>
     publicKey && keyId && !reason && picked.includes(wallet.id)
       ? [{ id: wallet.id, name: wallet.name, address: wallet.address, publicKey, keyId }] : []);
   const need = Math.min(threshold, members.length);
-  return <RequestFlow {...props} title="Make this account multisig" form={{ picked: members.map(({ id, keyId }) => [id, keyId]), need, understood, memo }} ready={members.length >= 2 && members.length <= 5 && understood}
-    make={() => multisigRequest(props.operations.platform, need, members, memo)}>
+  const stillHeld = () => {
+    const peers = props.operations.peers();
+    return members.every(member => peers.some(({ wallet }) => member.id === wallet.id && member.address === wallet.address
+      && member.name === wallet.name && member.publicKey === wallet.publicKey));
+  };
+  return <RequestFlow {...props} title="Make this account multisig" form={{ picked: members.map(({ id, keyId }) => [id, keyId]), need, understood, memo }} ready={!error && members.length >= 2 && members.length <= 5 && understood}
+    make={() => multisigRequest(props.operations.platform, need, members, memo, stillHeld)}>
     <Note>Choose 2 to 5 wallets from this profile and decide how many must sign each transaction. You can only select keys held in this profile. If you lose access to too many keys to reach that number, the funds are permanently locked.</Note>
     {(!data || error) && <Loading error={error} />}
     <ul className="operation-assets">{candidates.map(({ wallet, reason }, index) => <li key={wallet.id}>
-      <label className="operation-choice"><input type="checkbox" aria-label={`Member ${wallet.name}`} disabled={!!reason}
+      <label className="operation-choice"><input type="checkbox" aria-label={`Member ${wallet.name}`} disabled={!!error || !!reason}
         aria-describedby={reason ? `${reasonId}-${index}` : undefined} checked={!reason && picked.includes(wallet.id)}
         onChange={event => setPicked(event.target.checked ? [...picked, wallet.id] : picked.filter(id => id !== wallet.id))} />
         <span><strong>{wallet.name}</strong> <code>{wallet.address}</code>{reason && <small id={`${reasonId}-${index}`}>{reason}</small>}</span></label>
     </li>)}</ul>
     <label className="field"><span>Signatures needed</span>
-      <select value={need} disabled={!members.length} onChange={event => setThreshold(Number(event.target.value))}>
+      <select value={need} disabled={!!error || !members.length} onChange={event => setThreshold(Number(event.target.value))}>
         {!members.length && <option value={0}>Choose members first</option>}
         {Array.from({ length: members.length }, (_, index) => index + 1).map(count => <option key={count} value={count}>{count} of {members.length}</option>)}
       </select>
