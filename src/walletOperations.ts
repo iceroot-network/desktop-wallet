@@ -197,7 +197,7 @@ type Operations = ReturnType<typeof walletOperations>;
 type Basic = "ticker" | "isUnlocked" | "unlock" | "requireIdentity" | "burnMinimum" | "identity" | "votingOptions" | "votingValidators" | "assetBalances" | "session";
 
 /** What the operation screens of a transfer, a burn, a name and a vote use. */
-export type WalletOperations = Pick<Operations, Basic | "accountNonces">;
+export type WalletOperations = Pick<Operations, Basic | "accountNonces" | "balance">;
 /** What the validator page needs besides: `ValidatorWalletOperations`. */
 export type ValidatorWalletOperations = Pick<Operations, Basic | "balance" | "validatorSession" | "pin">;
 /** Everything of a wallet on the connected network, for the screens of the asset group, the locks, the swaps and the keys. */

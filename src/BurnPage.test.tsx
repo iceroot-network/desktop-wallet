@@ -12,6 +12,34 @@ import { forgetUnresolved, holdUnresolved, unresolvedSend } from "./shared/walle
 
 afterEach(() => { cleanup(); forgetUnresolved(); });
 
+test.each(["short", "changed", "offline", "exact"])("native cost checks the burn plus fee when %s", async mode => {
+  const amount = 10n ** 18n;
+  const total = amount + 1000n;
+  const { props, command } = testOperationScreen({ kind: "burn", operation: { amount: String(amount) } });
+  const balance = props.operations.balance;
+  balance.mockResolvedValue(mode === "short" ? total - 1n : total);
+  render(<BurnPage {...props} privateMode />);
+  fireEvent.change(screen.getByLabelText("Amount in ROOT"), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  if (mode !== "short") {
+    const sign = await screen.findByRole("button", { name: "Sign and send" });
+    if (mode === "changed") balance.mockResolvedValue(total - 1n);
+    if (mode === "offline") balance.mockRejectedValue(new Error("Untrusted response"));
+    fireEvent.click(sign);
+  }
+  if (mode === "exact") {
+    await screen.findByText(/Waiting for a block/);
+    expect(balance).toHaveBeenCalledTimes(2);
+    return;
+  }
+  const problem = await screen.findByRole("alert");
+  expect(problem.textContent).toContain(mode === "offline" ? "Could not verify the balance. Please try again."
+    : "There is not enough ROOT to cover the amount and the network fee.");
+  expect(problem.textContent).not.toMatch(/Untrusted|[0-9]/);
+  expect(command.mock.calls.map(([name]) => name)).not.toContain("id_draft_sign");
+  if (mode === "short") expect(command.mock.calls.map(([name]) => name)).toContain("id_draft_release");
+});
+
 test("burn reviews the amount and fee before signing and sending", async () => {
   const { props, command } = testOperationScreen({
     kind: "burn", operation: { amount: "1000000000000000000" }, memo: "fixture",

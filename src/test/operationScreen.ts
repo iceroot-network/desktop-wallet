@@ -85,7 +85,8 @@ export function testOperationScreen(details: Record<string, unknown>, chain: key
         unlock: vi.fn(),
         requireIdentity: vi.fn(),
         burnMinimum: (): bigint | null => null,
-        balance: vi.fn(async () => 1_000_000_000_000_000_000n),
+        // Leave room for the sample one-coin burn and its fee.
+        balance: vi.fn(async () => details.kind === "burn" ? 2n * 10n ** 18n : 10n ** 18n),
         assetBalances: vi.fn(),
         identity: vi.fn().mockResolvedValue({ name: null, nonce: 1n, validator: false, vote: [] }),
         accountNonces: vi.fn(async (claimant?: string) => claimant === undefined ? { nonce: 1n, mempoolNonce: 1n, height: 20 } : { nonce: 0n, mempoolNonce: 0n, height: 20 }),

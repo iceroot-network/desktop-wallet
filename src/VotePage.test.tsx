@@ -72,6 +72,26 @@ test.each(["same", "reversed"])("the %s allocation cannot be reviewed again", as
   expect(screen.getByText(/Select 1 more/)).toBeTruthy();
 });
 
+test.each(["vote", "withdraw"])("native cost requires a current fee balance for %s", async action => {
+  const voting = action === "vote";
+  const { props, command } = testOperationScreen({ kind: "vote", operation: { entries: voting ? entries : [] } });
+  const vote = voting ? [] : entries;
+  props.operations.votingOptions.mockResolvedValue({ ...options, identity: { canVote: true, vote } });
+  props.operations.votingValidators.mockResolvedValue(options.validators);
+  props.operations.identity.mockResolvedValue({ name: null, validator: false, nonce: 0n, vote });
+  props.operations.balance.mockRejectedValueOnce(new Error("Sample failure")).mockResolvedValueOnce(1000n).mockResolvedValue(999n);
+  render(<VotePage {...props} canSign />);
+  fireEvent.click(await screen.findByRole("button", { name: voting ? "Vote for validators" : "Withdraw vote" }));
+  if (voting) fireEvent.click(screen.getByRole("checkbox", { name: "Select validators on this page" }));
+  const review = () => fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  review();
+  expect((await screen.findByRole("alert")).textContent).toContain("Could not verify the balance. Please try again.");
+  review();
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("There is not enough ROOT to cover the network fee.");
+  expect(command.mock.calls.map(([key]) => key)).not.toContain("id_draft_sign");
+});
+
 test("a remainder moving to another validator changes the vote", async () => {
   const { props, command } = testOperationScreen({});
   const validators = [...options.validators, { name: "cedar", address: "third" }];

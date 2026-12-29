@@ -14,7 +14,7 @@ import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED, needsDifferentMember } from ".
 import { LOOK_ALIKE_CONFIRM } from "./shared/wallet-ops/assetText";
 import { bytes, walletCopy as copy } from "./shared/wallet-ops/copy";
 import { nameExpiryProblem } from "./shared/wallet-ops/forms";
-import { exactAmount, permissionRows, type OperationForm, type ReviewRow, type VoteEntry } from "./shared/wallet-ops/pqOperations";
+import { assetUnits, exactAmount, permissionRows, type OperationForm, type ReviewRow, type VoteEntry } from "./shared/wallet-ops/pqOperations";
 import { stateText } from "./shared/wallet-ops/pqSend";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { unchangedVoteMessage, VoteReview, type VoteContext } from "./VoteReview";
@@ -55,6 +55,10 @@ export type OperationScreenProps = {
  * the one text of everything typed, so that a preview is signed only for the form it was made from.
  */
 export type RequestForm = { readonly kind: "request"; readonly key: string; readonly make: (entries: readonly TransferEntry[]) => CheckedRequest };
+
+function needsNativeBalance(form: OperationForm | RequestForm) {
+  return form.kind === "burn" || form.kind === "name-register" || form.kind === "name-claim" || form.kind === "vote";
+}
 
 type FlowProps = OperationScreenProps & {
   permissionHeight?: bigint;
@@ -246,6 +250,18 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
     setCheckingNames(false);
   }
 
+  async function checkNativeBalance(debit: bigint, fee: bigint) {
+    const available = await operations.balance().catch(() => null);
+    if (signal.aborted) return;
+    operations.requireIdentity();
+    if (typeof available !== "bigint" || available < 0n) throw new Error("Could not verify the balance. Please try again.");
+    if (available < debit + fee) {
+      throw new Error(debit > 0n
+        ? `There is not enough ${operations.ticker} to cover the amount and the network fee.`
+        : `There is not enough ${operations.ticker} to cover the network fee.`);
+    }
+  }
+
   async function checkVoteChange(entries: readonly VoteEntry[]) {
     setCheckingVote(true);
     setMatchingVote(null);
@@ -321,6 +337,10 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
         const request = draftForm.make(requestEntries);
         verifyBalance.current = request.verifyBalance;
         await session.prepareRequest(draftForm.key, request);
+      } else if (needsNativeBalance(draftForm)) {
+        // The reviewed fee already includes any name surcharge. Only a burn also debits an amount.
+        const debit = draftForm.kind === "burn" ? BigInt(assetUnits(draftForm.amount.trim(), 18)) : 0n;
+        await session.prepareOperation(draftForm, fee => checkNativeBalance(debit, fee));
       } else {
         await session.prepareOperation(draftForm, draftForm.kind === "asset-transfer" ? assetFeeCheck : undefined);
       }
@@ -360,6 +380,12 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
       if (view.review?.kind === "permission") {
         await checkPermission(view.review.preview.claimant, view.review.preview.expiry, view.review.preview.holderNonce);
         if (signal.aborted) return;
+      }
+      if (!view.kept && view.review?.kind === "transaction" && needsNativeBalance(form)) {
+        setCheckingBalance(true);
+        await checkNativeBalance(view.review.details.rootDebit, BigInt(view.review.preview.fee));
+        if (signal.aborted) return;
+        setCheckingBalance(false);
       }
       if (!view.kept && form.kind === "request" && verifyBalance.current) {
         setCheckingBalance(true);

@@ -73,9 +73,35 @@ test.each([
   expect(command.mock.calls.filter(([name]) => name === "id_draft_name_register")).toHaveLength(1);
 });
 
+test.each(["register", "claim"])("native cost includes the name surcharge for %s on both checks", async action => {
+  const register = action === "register";
+  const permission = { name: "alder", holder: other, holderNonce: "1", expiry: 20 };
+  const fee = "125000031250000000000";
+  const { props, command } = testOperationScreen({ kind: register ? "name-register" : "name-claim", fee, feeFloor: fee,
+    operation: register ? { name: permission.name } : permission }, "testnet");
+  props.operations.identity.mockResolvedValue(identity);
+  const balance = props.operations.balance;
+  balance.mockResolvedValue(BigInt(fee) - 1n);
+  render(<NamesPage {...props} canSign privateMode />);
+  fireEvent.click(await screen.findByRole("button", { name: register ? "Register a name" : "Claim a name" }));
+  const value = register ? "alder" : JSON.stringify({ ...permission, claimant: FUNDED_ADDRESS, signature: "fixture" });
+  fireEvent.change(screen.getByLabelText(register ? "Name" : "Signed permission"), { target: { value } });
+  const review = () => fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  review();
+  const text = "There is not enough tROOT to cover the network fee.";
+  expect((await screen.findByRole("alert")).textContent).toContain(text);
+  balance.mockResolvedValueOnce(BigInt(fee));
+  review();
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
+  expect((await screen.findByRole("alert")).textContent).toContain(text);
+  expect(balance).toHaveBeenCalledTimes(3);
+  expect(command.mock.calls.map(([key]) => key)).not.toContain("id_draft_sign");
+});
+
 test("register reviews the typed name before any signing", async () => {
   const fee = "125000031250000000000";
   const { props, command } = testOperationScreen({ kind: "name-register", fee, feeFloor: fee, operation: { name: "alder" } });
+  props.operations.balance.mockResolvedValue(BigInt(fee));
   props.operations.identity.mockResolvedValue(identity);
   render(<NamesPage {...props} canSign />);
   expect(await screen.findByRole("heading", { name: "Ready to name your wallet?" })).toBeTruthy();
@@ -127,6 +153,7 @@ test("claim reviews the permission holder, recipient and expiry", async () => {
   const signed = JSON.stringify({ ...permission, claimant: FUNDED_ADDRESS, signature: "fixture" });
   const fee = "125000031250000000000";
   const { props, command } = testOperationScreen({ kind: "name-claim", fee, feeFloor: fee, operation: permission }, "testnet");
+  props.operations.balance.mockResolvedValue(BigInt(fee));
   props.operations.identity.mockResolvedValue(identity);
   render(<NamesPage {...props} canSign />);
   fireEvent.click(await screen.findByRole("button", { name: "Claim a name" }));
