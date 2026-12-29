@@ -4522,6 +4522,24 @@ test.each([
   } finally { localStorage.clear(); }
 });
 
+test("the Profile editor normalizes a pasted tab before saving the name and later preferences", async () => {
+  mocks.open.mockReturnValue(new Promise(() => {}));
+  const save = testVault.mocks.save.getMockImplementation()!;
+  testVault.mocks.save.mockImplementation(profile => save(parseUserProfile(profile)));
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  fireEvent.click(await screen.findByRole("button", { name: "Profile" }));
+  const name = screen.getByRole<HTMLInputElement>("textbox", { name: "Name" });
+  fireEvent.change(name, { target: { value: "Rainy\tDay" } });
+  expect(name.value).toBe("Rainy Day");
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(testVault.currentProfile("profile")?.name).toBe("Rainy Day"));
+
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Hide balances" }));
+  await vi.waitFor(() => expect(testVault.currentProfile("profile")).toMatchObject({ name: "Rainy Day", hideBalances: true }));
+});
+
 test("saving a 0.1.10 profile name preserves its portrait, precise background, motion, wallets and contacts", async () => {
   const profile = parseUserProfile(upgradeVault.profile);
   testVault.seed({ userProfiles: [profile] });

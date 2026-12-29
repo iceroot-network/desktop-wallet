@@ -11,7 +11,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { nextNavItem, scrollItemIntoNav, useNavMore } from "./navScroll";
 import { AssetIllustration, IceLandscape } from "./Illustrations";
-import { contactsAfterRemoval, emptyProfileIndex, isPinDeclined, localDisplayNames, MAX_DEVICE_PROFILES, MAX_PROFILE_WALLETS, networkDisplayLabel, PROFILE_LIMIT_NOTICE } from "./storage";
+import { contactsAfterRemoval, emptyProfileIndex, isPinDeclined, localDisplayNames, localNameInput, MAX_DEVICE_PROFILES, MAX_PROFILE_WALLETS, networkDisplayLabel, PROFILE_LIMIT_NOTICE } from "./storage";
 import type { Contact, ProfileIndex, ProfileSummary, UnlockedProfileData, UserProfile, WalletReference } from "./storage";
 import {
   changeProfilePassword,
@@ -2125,7 +2125,7 @@ function PersonalProfile({ state, onChange, onAppearance, onSwitchProfile }: {
     </div>
     {state.hideName ? <p className="profile-name-hidden">Turn off Hide name in the profile menu to edit your name.</p>
       : <form className="profile-edit" onSubmit={saveProfile}>
-      <label className="field"><span>Name</span><input maxLength={80} required value={profileDraft} onChange={event => setProfileDraft(event.target.value)} /></label>
+      <label className="field"><span>Name</span><input maxLength={80} required value={profileDraft} onChange={event => setProfileDraft(localNameInput(event.target.value))} /></label>
       <button className="button button-secondary" disabled={!profileDraft.trim() || profileDraft.trim() === state.profileName} type="submit">Save</button>
     </form>}
     <div className="personal-appearance">
