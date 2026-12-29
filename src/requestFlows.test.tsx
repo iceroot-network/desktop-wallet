@@ -467,7 +467,9 @@ test("hash lock expiry hint includes the next block and tracks changes to the ti
 
 async function fillAssetForm(flow: "time" | "hash" | "offer") {
   const assetBalances = vi.fn(async () => [GOLD]);
-  const reader = { ...lockReader([]), assetBalances };
+  const base = lockReader([]);
+  const post = vi.fn(async (...args: Parameters<typeof base.post>): Promise<unknown> => base.post(...args));
+  const reader = { ...base, assetBalances, post };
   const hash = "b".repeat(64);
   const details = { kind: "htlc-lock", operation: { asset: GOLD.id, recipient: FUNDED_ADDRESS, amount: "125", hashLock: hash, expiryHeight: 941 } };
   const { props, command } = account(details, { reader });
@@ -498,7 +500,7 @@ async function fillAssetForm(flow: "time" | "hash" | "offer") {
     }
   }
   const review = () => fireEvent.click(screen.getByRole("button", { name: flow === "offer" ? "Review the offer" : "Review transaction" }));
-  return { assetBalances, command, selector, amount, review, unmount, operations: props.operations, refresh: (height: bigint) => rerender(<Page {...props} height={height} />) };
+  return { assetBalances, command, selector, amount, review, unmount, post, operations: props.operations, refresh: (height: bigint) => rerender(<Page {...props} height={height} />) };
 }
 
 test.each(["time", "hash", "offer"] as const)("%s keeps the selected asset when the holding disappears", async flow => {
@@ -609,6 +611,38 @@ test.each(["hash", "offer"] as const)("%s rechecks the reviewed asset before sig
   expect(await screen.findByText(/holds 1\.24 GOLD.*1\.25 GOLD.*Nothing was signed/)).toBeTruthy();
   expect(command.mock.calls.some(([name]) => name === "id_offer_sign" || name === "id_draft_sign")).toBe(false);
 });
+
+test.each(["nonce", "pending", "keys", "unavailable", "earlier", "expired"] as const)(
+  "maker rechecks account before signing after a change in %s", async change => {
+    const { command, review, post } = await fillAssetForm("offer");
+    const original = command.getMockImplementation()!;
+    command.mockImplementation(async (name, args) => {
+      if (name !== "id_draft_offer") return original(name, args);
+      return { draft: 7, preview: JSON.stringify({
+        ...JSON.parse(String(args["terms"])), kind: "offer", id: transactionId, maker: FUNDED_ADDRESS,
+        chainId: pin.chainId, genesisHash: pin.genesisHash, network: "devnet",
+      }) };
+    });
+    review();
+    const sign = await screen.findByRole("button", { name: "Sign the offer" });
+    const read = post.getMockImplementation()!;
+    post.mockImplementation(async (...args) => {
+      if (args[1] !== "/account/details") return read(...args);
+      if (change === "unavailable") throw new Error("Sample read failure");
+      return { address: FUNDED_ADDRESS, nonce: change === "nonce" ? "2" : "1",
+        mempool_nonce: change === "nonce" || change === "pending" ? "2" : "1",
+        block_identifier: { index: change === "earlier" ? 39 : change === "expired" ? 59 : 41, hash: "b".repeat(64) },
+        authentication: change === "keys" ? { state: "key", key_id: "a".repeat(64) } : { state: "none" } };
+    });
+    fireEvent.click(sign);
+    const alert = await screen.findByRole("alert");
+    const expected = change === "pending" ? /transaction waiting/ : change === "unavailable" ? /Could not verify the offer/
+      : change === "expired" ? /expiry|block/i : /The offer is out of date/;
+    expect(alert.textContent).toMatch(expected);
+    expect(command.mock.calls.some(([key]) => key === "id_offer_sign")).toBe(false);
+    expect(screen.getByRole("button", { name: "Review the offer" })).toBeTruthy();
+  },
+);
 
 async function delayedOffer(stage: "key" | "link" | "settle" | "draft" | "sign") {
   const form = await fillAssetForm("offer");

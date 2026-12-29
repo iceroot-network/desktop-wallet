@@ -9,7 +9,7 @@ import type { AssetRelease } from "./chainReads";
 import { useRelease, useWholePaste } from "./requestKit";
 import type { AccountOperations } from "./walletOperations";
 import { useOperationRead } from "./useOperationRead";
-import { WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
+import { PERMISSION_EXPIRY, WalletOperationFlow, type OperationScreenProps } from "./WalletOperationFlow";
 
 const actions = {
   "name-register": copy.register,
@@ -116,7 +116,7 @@ function NameFlow({ fees, ...props }: OperationScreenProps & { kind: NameAction;
   const expiryProblem = name.expiry !== "" && nameExpiryProblem(existingExpiry, height);
   const badName = kind === "name-register" && nameProblem(name.name.trim()) !== null;
 
-  return <WalletOperationFlow {...props} title={actions[kind]} form={name.form} ready={name.ready && !badName && !expiryProblem}>
+  return <WalletOperationFlow {...props} title={actions[kind]} form={name.form} permissionHeight={height} ready={name.ready && !badName && !expiryProblem}>
     {kind !== "name-authorization" && <div className="name-terms">
       <strong>{nameCost(kind === "name-register" ? "register" : "claim", ticker, fees)}</strong>
       <span>{permanent}</span>
@@ -149,7 +149,7 @@ function NameFlow({ fees, ...props }: OperationScreenProps & { kind: NameAction;
       <dl className="flow-facts"><div><dt>{copy.name}</dt><dd>{held}</dd></div>{height !== undefined && <div><dt>Current block</dt><dd>{height.toLocaleString("en")}</dd></div>}</dl>
       <label className="field"><span>{copy.newHolderAddress}</span><input value={name.claimant} onChange={event => name.setClaimant(event.target.value)} autoComplete="off" spellCheck={false} /></label>
       <label className="field"><span>{copy.expiry}</span><input value={name.expiry} onChange={event => name.setExpiry(event.target.value)} inputMode="numeric" aria-invalid={expiryProblem || undefined} /></label>
-      {expiryProblem && <p className="flow-error" role="alert">Enter a whole block number after the next block, up to 4,294,967,295.</p>}
+      {expiryProblem && <p className="flow-error" role="alert">{PERMISSION_EXPIRY}</p>}
     </>}
   </WalletOperationFlow>;
 }

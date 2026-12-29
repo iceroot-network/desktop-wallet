@@ -12,7 +12,7 @@ import { assetUnits, exactAmount } from "./shared/wallet-ops/pqOperations";
 import { LOOK_ALIKE_CONFIRM, lookAlikeWarning, valueText } from "./shared/wallet-ops/assetText";
 import { closeLink, openLink, previewChainProblem, readDraft, releaseDraft } from "./shared/wallet-ops/pqSend";
 import type { PqLink, TrustedChain } from "./shared/wallet-ops/pqSend";
-import { OFFER_EXPIRED, offerExpiryProblem, parseOfferSummary, ROOT_ASSET_ID, rootRef, swapTakerRequest, type AssetRef, type OfferSummary } from "./assetOps";
+import { OFFER_EXPIRED, OFFER_UNVERIFIED, offerExpiryProblem, parseOfferSummary, ROOT_ASSET_ID, rootRef, swapTakerRequest, type AssetRef, type OfferSummary } from "./assetOps";
 import { readAccountRecord, readAssetInfo, requireNoPending } from "./chainReads";
 import { pqErrorText, walletUpdateHint } from "./pqKeys";
 import { PreSignRefusal, refuseOfferShort } from "./requestGuards";
@@ -82,6 +82,8 @@ const OTHER = "other";
 const isId = (text: string) => /^[0-9a-f]{64}$/.test(text);
 
 type Review = {
+  readonly makerHeight: number;
+  readonly authentication: string;
   readonly draft: number; readonly link: PqLink; readonly id: string; readonly carry: boolean; readonly names: Record<string, AssetRef>;
   readonly terms: { give: { asset: string; amount: string }; want: { asset: string; amount: string }; expiryHeight: number; makerNonce: string };
 };
@@ -109,6 +111,8 @@ function MakeOffer(props: DataProps) {
   const [lookAlikeSeen, setLookAlikeSeen] = useState(false);
   // An operation owns its handles until a lock, cancellation or navigation detaches it.
   const held = useRef<OfferAttempt | null>(null);
+  const pageHeight = useRef(props.height);
+  useLayoutEffect(() => { pageHeight.current = props.height; }, [props.height]);
 
   async function dispose() {
     if (!held.current) return;
@@ -146,7 +150,8 @@ function MakeOffer(props: DataProps) {
     if (!status || typeof status.height !== "number" || !Number.isSafeInteger(status.height) || status.height < 0) {
       throw new Error("The current block height is unavailable. Wait for the network to sync before preparing an offer.");
     }
-    return BigInt(status.height);
+    const height = BigInt(status.height);
+    return pageHeight.current !== undefined && pageHeight.current > height ? pageHeight.current : height;
   }
 
   async function prepare() {
@@ -211,7 +216,8 @@ function MakeOffer(props: DataProps) {
         || shown.want?.asset !== terms.want.asset || shown.want?.amount !== terms.want.amount || shown.expiryHeight !== terms.expiryHeight || shown.makerNonce !== terms.makerNonce
         || !/^[0-9a-f]{64}$/.test(shown.id)) throw new Error("The preview shows a different offer. Nothing was signed.");
       setLookAlikeSeen(false);
-      setReview({ draft: made.draft, link, terms, id: shown.id, carry: record.authentication.state === "none", names: { [give.id]: give, [want.id]: want } });
+      setReview({ draft: made.draft, link, terms, id: shown.id, carry: record.authentication.state === "none",
+        makerHeight: record.height, authentication: JSON.stringify(record.authentication), names: { [give.id]: give, [want.id]: want } });
       setBusy(false);
     } catch (reason) {
       if (!active()) return;
@@ -232,9 +238,18 @@ function MakeOffer(props: DataProps) {
       const { asset, amount } = current.terms.give;
       await refuseOfferShort(query => operations.read(query), wallet.address, current.names[asset]!, BigInt(amount));
       if (!active()) return;
+      const maker = await operations.read(reader => readAccountRecord(reader, wallet.address)).catch(() => null);
+      if (!active()) return;
+      if (!maker) throw new Error(OFFER_UNVERIFIED);
+      requireNoPending(maker, "Make the offer");
+      if (maker.nonce.toString() !== current.terms.makerNonce || maker.height < current.makerHeight
+          || JSON.stringify(maker.authentication) !== current.authentication) {
+        throw new Error("The offer is out of date. Review it again.");
+      }
       const liveHeight = await readLiveHeight();
       if (!active()) return;
-      const expiryProblem = offerExpiryProblem(String(current.terms.expiryHeight), liveHeight);
+      const tip = BigInt(maker.height) > liveHeight ? BigInt(maker.height) : liveHeight;
+      const expiryProblem = offerExpiryProblem(String(current.terms.expiryHeight), tip);
       if (expiryProblem) throw new Error(expiryProblem);
       operations.requireIdentity();
       // A connection check must not discard an offer that the bridge is already signing.

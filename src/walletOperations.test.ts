@@ -147,9 +147,10 @@ test("new holder nonces require the exact address and a verified network on ever
   const uncertain = walletOperations(net, { ...setting, nethash: undefined }, "profile", wallet);
   await expect(uncertain.accountNonces(claimant)).rejects.toThrow();
   expect(requests()).toHaveLength(0);
-  await expect(account.accountNonces(claimant)).resolves.toEqual({ nonce: 0n, mempoolNonce: 0n });
+  const height = details.block_identifier.index;
+  await expect(account.accountNonces(claimant)).resolves.toEqual({ nonce: 0n, mempoolNonce: 0n, height });
   details.mempool_nonce = "1";
-  await expect(account.accountNonces(claimant)).resolves.toEqual({ nonce: 0n, mempoolNonce: 1n });
+  await expect(account.accountNonces(claimant)).resolves.toEqual({ nonce: 0n, mempoolNonce: 1n, height });
   details.address = wallet.address;
   await expect(account.accountNonces(claimant)).rejects.toThrow();
   details.address = claimant;

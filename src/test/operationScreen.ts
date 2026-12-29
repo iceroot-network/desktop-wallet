@@ -88,7 +88,7 @@ export function testOperationScreen(details: Record<string, unknown>, chain: key
         balance: vi.fn(async () => 1_000_000_000_000_000_000n),
         assetBalances: vi.fn(),
         identity: vi.fn().mockResolvedValue({ name: null, nonce: 1n, validator: false, vote: [] }),
-        accountNonces: vi.fn(async (claimant?: string) => claimant === undefined ? { nonce: 1n, mempoolNonce: 1n } : { nonce: 0n, mempoolNonce: 0n }),
+        accountNonces: vi.fn(async (claimant?: string) => claimant === undefined ? { nonce: 1n, mempoolNonce: 1n, height: 20 } : { nonce: 0n, mempoolNonce: 0n, height: 20 }),
         votingOptions: vi.fn(),
         votingValidators: vi.fn(async (): Promise<VoteCandidate[]> => []),
         session: (onSent: () => void, onVoteRefusal?: VoteRefusal) => new TransferSession({

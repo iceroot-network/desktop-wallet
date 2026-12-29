@@ -148,11 +148,12 @@ test.each(["before review", "before signing", "confirmed after review"])("a hold
   props.operations.identity.mockResolvedValue({ ...identity, name: "alder", nonce: 1n });
   const setting = { kind: "custom" as const, relay: RELAY_BASE, indexer: INDEXER_BASE,
     chainId: String(RECORDED.configuration.chain_id), nethash: RECORDED.configuration.genesis_hash };
-  const holder = { ...RECORDED.details, nonce: "1", mempool_nonce: timing === "before review" ? "2" : "1" };
+  const holder = { ...RECORDED.details, block_identifier: { ...RECORDED.details.block_identifier, index: 20 },
+    nonce: "1", mempool_nonce: timing === "before review" ? "2" : "1" };
   const { net } = await openHeartwood(setting, replay({ "/account/details": () => holder }).post);
   const account = walletOperations(net, setting, "profile", { id: "holder", name: "Holder", kind: "phrase", address: FUNDED_ADDRESS, createdAt: "" });
   props.operations.accountNonces.mockImplementation(async claimant =>
-    claimant === undefined ? account.accountNonces() : { nonce: 0n, mempoolNonce: 0n });
+    claimant === undefined ? account.accountNonces() : { nonce: 0n, mempoolNonce: 0n, height: 20 });
   render(<NamesPage {...props} canSign height={20n} />);
   fireEvent.click(await screen.findByRole("button", { name: "Give permission to claim a name" }));
   fireEvent.change(screen.getByLabelText("New holder address"), { target: { value: other } });
@@ -178,13 +179,13 @@ test.each(["used", "pending", "unavailable", "changed", "pending after review", 
     props.operations.identity.mockResolvedValue({ ...identity, name: "alder", nonce: 1n });
     let checks = 0;
     props.operations.accountNonces.mockImplementation(async (address?: string) => {
-      if (address === undefined) return { nonce: 1n, mempoolNonce: 1n };
+      if (address === undefined) return { nonce: 1n, mempoolNonce: 1n, height: 20 };
       expect(address).toBe(other);
       checks++;
       if (condition === "unavailable" || (condition === "unreadable after review" && checks > 1)) throw new Error("Unable to read");
       const nonce = condition === "used" || (condition === "changed" && checks > 1) ? 1n : 0n;
       const pending = condition === "pending" || (condition === "pending after review" && checks > 1);
-      return { nonce, mempoolNonce: pending ? 1n : nonce };
+      return { nonce, mempoolNonce: pending ? 1n : nonce, height: 20 };
     });
     render(<NamesPage {...props} canSign height={20n} />);
     fireEvent.click(await screen.findByRole("button", { name: "Give permission to claim a name" }));
@@ -216,6 +217,35 @@ test.each(["used", "pending", "unavailable", "changed", "pending after review", 
     expect(checks).toBe(before ? 1 : 2);
     expect(command.mock.calls.filter(([name]) => name === "id_name_authorization_sign")).toHaveLength(condition === "fresh" ? 1 : 0);
     expect(command.mock.calls.map(([name]) => name)).not.toContain("id_signed_submit");
+  },
+);
+
+test.each(["holder", "claimant", "page", "before review", "last usable block"] as const)(
+  "reviewed permission expiry follows the latest block from %s", async source => {
+    const { props, command } = testOperationScreen({ kind: "name-authorization", name: "alder", holder: FUNDED_ADDRESS, claimant: other, holderNonce: "1", expiry: 30 });
+    props.operations.identity.mockResolvedValue({ ...identity, name: "alder", nonce: 1n });
+    let tip = source === "before review" ? 29 : 20;
+    props.operations.accountNonces.mockImplementation(async address => address === undefined
+      ? { nonce: 1n, mempoolNonce: 1n, height: source === "claimant" ? 20 : tip }
+      : { nonce: 0n, mempoolNonce: 0n, height: source === "holder" ? 20 : tip });
+    const { rerender } = render(<NamesPage {...props} canSign height={20n} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Give permission to claim a name" }));
+    fireEvent.change(screen.getByLabelText("New holder address"), { target: { value: other } });
+    fireEvent.change(screen.getByLabelText("Expiry block"), { target: { value: "30" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review permission" }));
+    if (source !== "before review") {
+      const sign = await screen.findByRole("button", { name: "Sign permission" });
+      if (source === "page") rerender(<NamesPage {...props} canSign height={29n} />);
+      else tip = source === "last usable block" ? 28 : 29;
+      fireEvent.click(sign);
+    }
+    if (source === "last usable block") {
+      expect(await screen.findByLabelText("Signed name permission")).toBeTruthy();
+    } else {
+      await waitFor(() => expect(screen.queryAllByText(/whole block number after the next block/).length).toBeGreaterThan(0));
+      expect(command.mock.calls.some(([key]) => key === "id_name_authorization_sign")).toBe(false);
+      if (source === "before review") expect(command.mock.calls.some(([key]) => key === "id_draft_name_authorization")).toBe(false);
+    }
   },
 );
 

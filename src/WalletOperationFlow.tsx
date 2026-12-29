@@ -13,6 +13,7 @@ import type { TransferEntry } from "./pqSend";
 import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED, needsDifferentMember } from "./pqSentences";
 import { LOOK_ALIKE_CONFIRM } from "./shared/wallet-ops/assetText";
 import { bytes, walletCopy as copy } from "./shared/wallet-ops/copy";
+import { nameExpiryProblem } from "./shared/wallet-ops/forms";
 import { exactAmount, permissionRows, type OperationForm, type ReviewRow, type VoteEntry } from "./shared/wallet-ops/pqOperations";
 import { stateText } from "./shared/wallet-ops/pqSend";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
@@ -29,6 +30,7 @@ import "./wallet-flows.css";
 
 /** Shown on the details after a lock released the key while the form was open. */
 const LOCKED_NOTICE = "The wallet is locked. Your details are kept. Review again to continue.";
+export const PERMISSION_EXPIRY = "Enter a whole block number after the next block, up to 4,294,967,295.";
 
 const steps = [
   { id: "details", title: "Details" },
@@ -55,6 +57,7 @@ export type OperationScreenProps = {
 export type RequestForm = { readonly kind: "request"; readonly key: string; readonly make: (entries: readonly TransferEntry[]) => CheckedRequest };
 
 type FlowProps = OperationScreenProps & {
+  permissionHeight?: bigint;
   title: string; form: OperationForm | RequestForm; ready: boolean;
   children: ReactNode | ((onMax: FillMax, busy: boolean, reminderBlocked: boolean) => ReactNode);
   assetMax?: AssetMax;
@@ -153,7 +156,7 @@ function receiptText(sent: Sent, receipt: Receipt | undefined, waiting: boolean,
   return summary ? summary(sent.total) : copy.totalPaid(sent.total, sent.ticker);
 }
 
-function OperationPane({ operations, connectionPending, walletName, title, form, ready, children, assetMax, assetFeeCheck, recipientNames, onExit, onActivity, session, signal, locked, lockedWarning, balance, privateMode, sentSummary, sentAction, voteTable }: FlowProps & {
+function OperationPane({ operations, connectionPending, walletName, title, form, ready, children, assetMax, assetFeeCheck, recipientNames, onExit, onActivity, session, signal, locked, lockedWarning, balance, privateMode, sentSummary, sentAction, voteTable, permissionHeight }: FlowProps & {
   session: TransferSession; signal: AbortSignal; locked: boolean; lockedWarning: string;
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
@@ -218,7 +221,10 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
     }
   }
 
-  async function checkPermission(claimant: string, reviewedNonce?: string) {
+  const latestHeight = useRef(permissionHeight);
+  useLayoutEffect(() => { latestHeight.current = permissionHeight; }, [permissionHeight]);
+
+  async function checkPermission(claimant: string, expiry: number, reviewedNonce?: string) {
     setCheckingNames(true);
     const record = await operations.accountNonces();
     if (signal.aborted) return;
@@ -234,6 +240,9 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
     if (!recipient) throw new Error("Could not verify the new holder. Please try again.");
     if (recipient.nonce !== 0n) throw new Error("The new holder has already sent a transaction. Choose an account that has never sent one.");
     if (recipient.mempoolNonce !== 0n) throw new Error("The new holder has a pending transaction. Check the account again before giving permission.");
+    // The claim needs a block before expiry. Either account read or the page may be newer.
+    const height = Math.max(record.height, recipient.height, Number(latestHeight.current ?? 0n));
+    if (!Number.isSafeInteger(height) || height < 0 || nameExpiryProblem(expiry, height)) throw new Error(PERMISSION_EXPIRY);
     setCheckingNames(false);
   }
 
@@ -286,7 +295,7 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
       }
       if (signal.aborted) return;
       if (permission) {
-        await checkPermission(form.claimant.trim());
+        await checkPermission(form.claimant.trim(), form.expiry);
         if (signal.aborted) return;
       }
       let draftForm = form;
@@ -349,7 +358,7 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
       }
       if (!view.kept && form.kind === "vote" && !await checkVoteChange(form.entries)) return;
       if (view.review?.kind === "permission") {
-        await checkPermission(view.review.preview.claimant, view.review.preview.holderNonce);
+        await checkPermission(view.review.preview.claimant, view.review.preview.expiry, view.review.preview.holderNonce);
         if (signal.aborted) return;
       }
       if (!view.kept && form.kind === "request" && verifyBalance.current) {

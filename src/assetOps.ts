@@ -629,7 +629,7 @@ function swapLeg(label: string, side: OfferSummary['give'], asset: AssetRef, tic
   };
 }
 
-const OFFER_UNVERIFIED = 'Could not verify the offer. Please try again.';
+export const OFFER_UNVERIFIED = 'Could not verify the offer. Please try again.';
 export const OFFER_EXPIRED = 'This offer has expired.';
 
 /** The offer summary lists member numbers. Match them to the account's current requirements. */

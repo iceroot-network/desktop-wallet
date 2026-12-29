@@ -139,8 +139,8 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
         if (problem) throw new Error(problem);
         if (claimant.toLowerCase() === wallet.address) throw new Error("Enter the address of the new holder.");
       }
-      const { nonce, mempoolNonce } = await readAccountRecord(current, claimant?.toLowerCase() ?? wallet.address);
-      return { nonce, mempoolNonce };
+      const { nonce, mempoolNonce, height } = await readAccountRecord(current, claimant?.toLowerCase() ?? wallet.address);
+      return { nonce, mempoolNonce, height };
     }),
     resolveName: (name: string) => read(async () => {
       if (!connected) throw new Error("Confirm the network before looking up names.");
