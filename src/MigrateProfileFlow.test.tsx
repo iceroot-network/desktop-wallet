@@ -71,6 +71,54 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const missingFiles = "Some wallet files could not be found on this device. If you have them, cancel and restore them before upgrading. The new profile password will not update missing files. Keep your previous passwords and recovery phrases.";
+
+function enterUpgradeDetails() {
+  for (const label of [/^Profile password/, /^Confirm profile password/]) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value: "synthetic-upgrade-input" } });
+  }
+  fireEvent.click(screen.getByRole("checkbox"));
+  return screen.getByRole<HTMLButtonElement>("button", { name: "Set profile password" });
+}
+
+test.each(["missing", "present", "empty"] as const)("the upgrade inventory is private before setting a password (%s)", async state => {
+  const hidden = { ...SUMMARY, hideName: true };
+  const wallet = { id: "sample-wallet", name: "Private wallet label", address: "private-address", index: 0, hasKeystore: state === "present" };
+  vaultMocks.loadLegacyProfileInfo.mockResolvedValueOnce({
+    id: hidden.id, name: hidden.name, wallets: state === "empty" ? [] : [wallet, { ...wallet, id: "other", hasKeystore: true }],
+  });
+  const onComplete = vi.fn();
+  vaultMocks.beginProfileMigration.mockResolvedValueOnce({ profile: PROFILE, autoMatchedWalletIds: [], remainingLegacyWalletIds: [] });
+  render(<MigrateProfileFlow theme="dark" profile={hidden} onComplete={onComplete} onCancel={vi.fn()} />);
+  await screen.findByRole("heading", { name: "Upgrade hidden profile" });
+  if (state === "missing") expect((await screen.findByRole("alert")).textContent).toBe(missingFiles);
+  else expect(screen.queryByText(missingFiles)).toBeNull();
+  for (const text of [hidden.name, wallet.id, wallet.name, wallet.address]) expect(document.body.textContent).not.toContain(text);
+  const submit = enterUpgradeDetails();
+  await vi.waitFor(() => expect(submit.disabled).toBe(false));
+  expect(vaultMocks.beginProfileMigration).not.toHaveBeenCalled();
+  fireEvent.click(submit);
+  await vi.waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1));
+});
+
+test.each(["pending", "failed", "wrong profile", "invalid"] as const)("the upgrade inventory must be verified before continuing (%s)", async mode => {
+  if (mode === "pending") vaultMocks.loadLegacyProfileInfo.mockReturnValueOnce(new Promise(() => {}));
+  else if (mode === "failed") vaultMocks.loadLegacyProfileInfo.mockRejectedValueOnce(new Error("private file details"));
+  else vaultMocks.loadLegacyProfileInfo.mockResolvedValueOnce(mode === "invalid"
+    ? { id: SUMMARY.id, wallets: [{ name: "private wallet" }] } : { id: "other", wallets: [] });
+  const cancel = vi.fn();
+  render(<MigrateProfileFlow theme="dark" profile={SUMMARY} onComplete={vi.fn()} onCancel={cancel} />);
+  if (mode !== "pending") expect(await screen.findByText("Could not inspect this profile.")).toBeTruthy();
+  const submit = enterUpgradeDetails();
+  expect(submit.disabled).toBe(true);
+  fireEvent.submit(submit.closest("form")!);
+  expect(screen.queryByText(missingFiles)).toBeNull();
+  expect(document.body.textContent).not.toContain("private file details");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(vaultMocks.beginProfileMigration).not.toHaveBeenCalled();
+});
+
 test("validates the new profile password on Step 0 and Cancel leaves disk untouched", async () => {
   const onComplete = vi.fn();
   const onCancel = vi.fn();

@@ -1246,6 +1246,7 @@ export default function App() {
   const migratingSummary = migratingProfileId ? profileIndex.profiles.find(p => p.id === migratingProfileId) ?? null : null;
   if (!activeProfile && migratingSummary) {
     return <MigrateProfileFlow
+      key={migratingSummary.id}
       theme={profileIndex.theme}
       profile={migratingSummary}
       onComplete={handleMigrationComplete}
