@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import type { Network } from "./chainTypes";
+import { RecipientSession, useImportLookup, useRecipientNames } from "./recipientNames";
 import { RecipientImport } from "./RecipientImport";
 import { lockAll } from "./keys";
 import type { TransferEntry } from "./pqSend";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 function setup(rows: TransferEntry[] = [], resolve: (name: string) => Promise<string | null> = async () => "sample-two") {
   const add = vi.fn();
@@ -17,6 +19,145 @@ function setup(rows: TransferEntry[] = [], resolve: (name: string) => Promise<st
   const submit = () => fireEvent.click(screen.getByRole("button", { name: "Add recipients" }));
   return { add, trigger, paste, submit };
 }
+
+function nameRows(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    recipient: "entry" + String.fromCharCode(97 + Math.floor(index / 26), 97 + index % 26),
+    amount: "1",
+  }));
+}
+
+function useNamesForTest(entries: TransferEntry[], resolve: (name: string) => Promise<string | null>) {
+  return {
+    checkImport: useImportLookup(resolve, () => null),
+    form: useRecipientNames(entries, resolve),
+  };
+}
+
+async function completeLookups<T>(start: () => Promise<T>) {
+  let result!: T;
+  await act(async () => {
+    const task = start();
+    await vi.runAllTimersAsync();
+    result = await task;
+  });
+  return result;
+}
+
+test.each([100, 256])("a list of %i names shares a rolling allowance from import through final verification", async count => {
+  vi.useFakeTimers();
+  const rows = nameRows(count);
+  const names = rows.map(row => row.recipient);
+  const times: number[] = [];
+  let changed = false;
+  const resolve = async (name: string) => {
+    times.push(performance.now());
+    return changed && name === names[0] ? "sample-new" : "sample-" + name;
+  };
+  const network = {} as Network;
+  const view = renderHook((entries: TransferEntry[]) => useNamesForTest(entries, resolve), {
+    initialProps: [] as TransferEntry[],
+    wrapper: ({ children }) => <RecipientSession network={network} profile="example">{children}</RecipientSession>,
+  });
+  const active = () => true;
+  const checked = await completeLookups(() => view.result.current.checkImport(names, active));
+  expect(checked).toHaveLength(count);
+  view.rerender(rows);
+  await act(async () => { await vi.runAllTimersAsync(); });
+  expect(view.result.current.form.ready).toBe(true);
+  const payments = await completeLookups(() => view.result.current.form.prepare(active));
+  expect(payments).toHaveLength(count);
+  changed = true;
+  expect(await completeLookups(() => view.result.current.form.verify(active))).toBe(false);
+  expect(view.result.current.form.blocked).toBe(true);
+  expect(times).toHaveLength(count * 4);
+  expect(times.slice(180).every((time, i) => time - times[i] >= 60_000)).toBe(true);
+});
+
+test("concurrent imports share four slots across resolvers and the same network", async () => {
+  vi.useFakeTimers();
+  let running = 0;
+  let peak = 0;
+  const resolve = async (name: string) => {
+    peak = Math.max(peak, ++running);
+    await new Promise(done => setTimeout(done, 5));
+    running--;
+    return "sample-" + name;
+  };
+  const network = {} as Network;
+  const { result } = renderHook(() => ({
+    first: useImportLookup(resolve, () => null),
+    second: useImportLookup(name => resolve(name), () => null),
+  }), { wrapper: ({ children }) => <RecipientSession network={network} profile="example">{children}</RecipientSession> });
+  const names = nameRows(20).map(row => row.recipient);
+  const answers = await completeLookups(() => Promise.all([
+    result.current.first(names, () => true), result.current.second(names, () => true),
+  ]));
+  expect(answers.every(answer => answer?.length === names.length && answer.every(row => !row.problem))).toBe(true);
+  expect(peak).toBe(4);
+});
+
+test.each(["lock", "cancel"])("a large import stops queued name reads on %s", async action => {
+  vi.useFakeTimers();
+  const resolve = vi.fn(async (name: string) => "sample-" + name);
+  const add = vi.fn();
+  const rows = nameRows(256);
+  render(<RecipientImport rows={[]} limit={256} decimals={2} check={() => null} resolve={resolve} onAdd={add} />);
+  fireEvent.click(screen.getByRole("button", { name: "Import recipients" }));
+  fireEvent.change(screen.getByLabelText("Paste recipients"), {
+    target: { value: rows.map(row => row.recipient + ",1").join("\n") },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Add recipients" }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+  const started = resolve.mock.calls.length;
+  expect(started).toBeGreaterThan(0);
+  expect(started).toBeLessThan(rows.length);
+  expect(screen.getByText("Checking registered names. Large lists can take several minutes. Keep this page open.")).toBeTruthy();
+  if (action === "lock") await act(async () => { await lockAll(); });
+  else fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await act(async () => { await vi.runAllTimersAsync(); });
+  expect(resolve).toHaveBeenCalledTimes(started);
+  expect(add).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("editing a large list cancels queued name reads without carrying forward an old answer", async () => {
+  vi.useFakeTimers();
+  const resolve = vi.fn(async (name: string) => "sample-" + name);
+  const view = renderHook((rows: TransferEntry[]) => useRecipientNames(rows, resolve), { initialProps: nameRows(256) });
+  await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+  const started = resolve.mock.calls.length;
+  expect(started).toBeGreaterThan(0);
+  expect(started).toBeLessThan(256);
+  view.rerender([{ recipient: "changed", amount: "1" }]);
+  await act(async () => { await vi.runAllTimersAsync(); });
+  expect(resolve).toHaveBeenCalledTimes(started + 1);
+  expect(view.result.current.payments).toEqual([{ recipient: "sample-changed", amount: "1" }]);
+});
+
+test.each(["review", "confirmation"])("a failed name read during %s stops queued work instead of using earlier answers", async phase => {
+  vi.useFakeTimers();
+  const rows = nameRows(100);
+  let failing = false;
+  let reads = 0;
+  const resolve = async (name: string) => {
+    if (failing && ++reads === 5) throw new Error("unavailable");
+    return "sample-" + name;
+  };
+  const view = renderHook(() => useRecipientNames(rows, resolve));
+  await act(async () => { await vi.runAllTimersAsync(); });
+  expect(view.result.current.ready).toBe(true);
+  const active = () => true;
+  if (phase === "confirmation") {
+    expect(await completeLookups(() => view.result.current.prepare(active))).toHaveLength(rows.length);
+  }
+  failing = true;
+  if (phase === "review") expect(await completeLookups(() => view.result.current.prepare(active))).toBeNull();
+  else expect(await completeLookups(() => view.result.current.verify(active))).toBe(false);
+  expect(reads).toBe(5);
+  expect(view.result.current.ready).toBe(false);
+  expect(view.result.current.blocked).toBe(true);
+});
 
 test("the dialog explains both formats on opening without prefilling any amounts", () => {
   setup();

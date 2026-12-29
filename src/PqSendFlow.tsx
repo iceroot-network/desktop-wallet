@@ -406,6 +406,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     try {
       // Transfer amounts are fixed-width u128 values. One base unit gives the exact fee for
       // this recipient, memo and signer without risking an overflow from adding the fee.
+      if (recipients.listNotice && !fillMax) setStatus(recipients.listNotice);
       const addressed = recipients.named && !fillMax ? await recipients.prepare(stillOpen) : recipients.payments;
       if (!stillOpen()) return;
       if (!addressed) { refreshMax(); return; }
@@ -532,7 +533,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
       return;
     }
     if (recipients.named) {
-      setStatus("Checking registered names…");
+      setStatus(recipients.listNotice || "Checking registered names…");
       const unchanged = await recipients.verify(active);
       if (!active()) {
         await dropReview(review);
@@ -686,6 +687,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
           </div>
         </> : <div className="flow-recipients">
           <MultipleMax />
+          {!busy && recipients.checking && recipients.listNotice && <p role="status">{recipients.listNotice}</p>}
           <RecipientImport rows={rows} limit={TRANSFER_LIMITS.maxRecipients} decimals={net.token.decimals}
             resolve={operations?.resolveName} check={text => addressProblem(net, text)} onAdd={incoming => {
               editing();

@@ -435,6 +435,7 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
     {stage === 0 && <form onSubmit={event => { event.preventDefault(); if (!reminderBlocked) void prepare(); }}>
       <fieldset className="flow-form transaction-fields" disabled={busy || connectionPending}>
         {!voteTable && <p className="flow-intro">From {walletName}</p>}
+        {!busy && recipientNames?.checking && recipientNames.listNotice && <p role="status">{recipientNames.listNotice}</p>}
         {typeof children === "function" ? children(refresh => void (refresh ? refreshMax(refresh) : prepare(true)), busy, reminderBlocked) : children}
         {locked && !operations.isUnlocked() && <p className="flow-note" role="status">{LOCKED_NOTICE}</p>}
         {legacyPasswordNeeded && !operations.isUnlocked() && <label className="field"><span>Previous password of {walletName}</span><input ref={password} type="password" autoComplete="off" required /><small>Enter this wallet’s previous password once to update it to your profile password.</small></label>}
@@ -487,7 +488,7 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
       </div>
     </div>}
     {copied && <p role="status">{copied}</p>}
-    {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : checkingNames ? (permission ? "Checking the holder’s account…" : "Checking registered names…") : checkingMax || checkingBalance ? "Checking balances and fee…" : view.status || "Opening the wallet…"}</p>}
+    {busy && <p role="status">{checkingVote ? "Checking validator attestations…" : checkingNames ? (permission ? "Checking the holder’s account…" : recipientNames?.listNotice || "Checking registered names…") : checkingMax || checkingBalance ? "Checking balances and fee…" : view.status || "Opening the wallet…"}</p>}
     {shownMessage && <p className="flow-error" role="alert">{operationMessage(shownMessage, privateMode)}</p>}
   </>;
   if (voteTable && stage === 0) return contents;

@@ -1686,16 +1686,23 @@ test.each(["mode", "sender"])("a %s switch retains the original holder for compa
 });
 
 test("a relay outage stops a large batch after the in-flight group and retry checks all unresolved names", async () => {
+  vi.useFakeTimers();
   const entries = Array.from({ length: 256 }, (_, i) => ({
     recipient: String.fromCharCode(97 + Math.floor(i / 26), 97 + i % 26), amount: "1",
   }));
   const resolveName = vi.fn(async (_name: string) => FIRST).mockRejectedValue(new Error("unavailable"));
   const { result } = renderHook(() => useRecipientNames(entries, resolveName));
-  await waitFor(() => expect(result.current.rows.every(row => !!row.problem)).toBe(true));
+  await act(async () => { await vi.runAllTimersAsync(); });
+  expect(result.current.rows.every(row => !!row.problem)).toBe(true);
   expect(resolveName).toHaveBeenCalledTimes(4);
   expect(result.current.ready).toBe(false);
   resolveName.mockResolvedValue(FIRST);
   act(() => result.current.retry("aa"));
-  await waitFor(() => expect(result.current.ready).toBe(true));
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(result.current.ready).toBe(false);
+  expect(resolveName.mock.calls.length).toBeGreaterThan(4);
+  expect(resolveName.mock.calls.length).toBeLessThan(260);
+  await act(async () => { await vi.runAllTimersAsync(); });
+  expect(result.current.ready).toBe(true);
   expect(resolveName).toHaveBeenCalledTimes(260);
 });

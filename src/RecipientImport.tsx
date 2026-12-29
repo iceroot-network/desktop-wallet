@@ -4,7 +4,7 @@ import { InfoDialog } from "./InfoDialog";
 import { lockCount, subscribeLocks } from "./keys";
 import type { TransferEntry } from "./pqSend";
 import { filled, firstRowQuestion, importByteLimit, needsFirstRowChoice, parseRecipients, type FirstRow, type ImportError } from "./recipientList";
-import { useImportLookup } from "./recipientNames";
+import { nameCheckNotice, useImportLookup } from "./recipientNames";
 import type { AccountOperations } from "./walletOperations";
 import "./recipient-import.css";
 
@@ -49,6 +49,7 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
   const [message, setMessage] = useState("");
   const [errors, setErrors] = useState<ImportError[]>([]);
   const [busy, setBusy] = useState(false);
+  const [nameNotice, setNameNotice] = useState("");
   const file = useRef<HTMLInputElement>(null);
   const help = useId();
   const sizeError = useId();
@@ -121,7 +122,9 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
     setBusy(true);
     try {
       const existing = rows.map(row => row.recipient.trim()).filter(Boolean);
-      const checked = await lookup([...existing, ...parsed.rows.map(row => row.recipient)], active);
+      const values = [...existing, ...parsed.rows.map(row => row.recipient)];
+      setNameNotice(nameCheckNotice(values));
+      const checked = await lookup(values, active);
       if (!checked || !active()) return;
       const before = checked.slice(0, existing.length);
       if (before.some(row => row.problem)) return setMessage("Check the existing recipients before importing.");
@@ -138,7 +141,7 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
       onAdd(parsed.rows.map(({ recipient, amount }) => ({ recipient, amount })));
       close();
     } finally {
-      if (active()) setBusy(false);
+      if (active()) { setBusy(false); setNameNotice(""); }
     }
   }
 
@@ -194,7 +197,7 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
         <label className="recipient-import-shared"><input type="radio" name={choiceName} checked={firstRow === "header"}
           onChange={() => { clearErrors(); setFirstRow("header"); }} /> Skip as header</label>
       </fieldset>}
-      {busy && <p role="status">Checking recipients…</p>}
+      {busy && <p role="status">{nameNotice || "Checking recipients…"}</p>}
       {message && <p className="flow-error" role="alert">{message}</p>}
       {!!errors.length && <div role="alert" className="flow-error recipient-import-errors" tabIndex={0}>
         {errors.map(error => <div key={error.line}>Line {error.line}: {error.message}</div>)}

@@ -21,17 +21,17 @@ type NameReview = {
   problem?: string;
 };
 
-const LastHolders = createContext<Map<string, string> | null>(null);
+const NameContext = createContext<{ network: Network | null; holders: Map<string, string> } | null>(null);
 
 /** Comparisons only. Never use a previous lookup as a destination or persist it in the profile. */
 export function RecipientSession({ network, profile, children }: { network: Network | null; profile: string; children: ReactNode }) {
   const [generation, setGeneration] = useState(lockCount);
-  const holders = useMemo(() => new Map<string, string>(), [network, profile, generation]);
+  const session = useMemo(() => ({ network, holders: new Map<string, string>() }), [network, profile, generation]);
   useEffect(() => subscribeLocks(() => {
-    holders.clear();
+    session.holders.clear();
     setGeneration(lockCount());
-  }), [holders]);
-  return <LastHolders.Provider value={holders}>{children}</LastHolders.Provider>;
+  }), [session]);
+  return <NameContext.Provider value={session}>{children}</NameContext.Provider>;
 }
 
 function asName(text: string): string {
@@ -39,7 +39,38 @@ function asName(text: string): string {
   return /^[a-zA-Z]{1,20}$/.test(text) ? text.toLowerCase() : "";
 }
 
-async function lookup(names: string[], resolve: Resolve | undefined, active: () => boolean) {
+// Only timing and in-flight counts are shared. Answers must be read again at each step.
+const nameBudgets = new WeakMap<Network | Resolve, { next: number; running: number }>();
+const concurrentNames = 4;
+const burst = 30;
+const spacing = 400; // After the initial burst, allow 150 more starts per minute.
+
+async function readName(network: Network | null, resolve: Resolve, name: string, active: () => boolean) {
+  const key = network ?? resolve;
+  let budget = nameBudgets.get(key);
+  if (!budget) {
+    budget = { next: 0, running: 0 };
+    nameBudgets.set(key, budget);
+  }
+  while (active()) {
+    const now = performance.now();
+    const wait = budget.next - (burst - 1) * spacing - now;
+    if (wait <= 0 && budget.running < concurrentNames) {
+      budget.next = Math.max(now, budget.next) + spacing;
+      budget.running++;
+      try { return await resolve(name); }
+      finally { budget.running--; }
+    }
+    await new Promise(done => setTimeout(done, wait > 0 ? Math.ceil(wait) : 50));
+  }
+}
+
+export function nameCheckNotice(values: readonly string[]) {
+  return new Set(values.map(asName).filter(Boolean)).size > burst
+    ? "Checking registered names. Large lists can take several minutes. Keep this page open." : "";
+}
+
+async function lookup(names: string[], resolve: Resolve | undefined, active: () => boolean, network: Network | null) {
   const answers = new Map<string, Answer>();
   // A transfer can have many recipients. Ask once per distinct name with bounded concurrency.
   let next = 0;
@@ -48,7 +79,7 @@ async function lookup(names: string[], resolve: Resolve | undefined, active: () 
     while (active() && !unavailable && next < names.length) {
       const name = names[next++];
       try {
-        const holder = await resolve?.(name);
+        const holder = resolve && await readName(network, resolve, name, () => !unavailable && active());
         if (holder === null) answers.set(name, { address: "", problem: `No registered name found for ${name}.` });
         else if (holder) answers.set(name, { address: holder, problem: null });
         else throw new Error();
@@ -58,7 +89,7 @@ async function lookup(names: string[], resolve: Resolve | undefined, active: () 
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(names.length, 4) }, worker));
+  await Promise.all(Array.from({ length: Math.min(names.length, concurrentNames) }, worker));
   for (const name of names) {
     if (!answers.has(name)) answers.set(name, { address: "", problem: `Could not check ${name}.`, unavailable: true });
   }
@@ -67,10 +98,10 @@ async function lookup(names: string[], resolve: Resolve | undefined, active: () 
 
 /** Check an import before touching the form. The form still looks up each name independently. */
 export function useImportLookup(resolve: Resolve | undefined, check: AccountOperations["addressCheck"]) {
-  const session = useContext(LastHolders);
+  const session = useContext(NameContext);
   return async (values: string[], active: () => boolean) => {
     const labels = values.map(asName);
-    const answers = await lookup([...new Set(labels.filter(Boolean))], resolve, active);
+    const answers = await lookup([...new Set(labels.filter(Boolean))], resolve, active, session?.network ?? null);
     if (!active()) return null;
     return values.map((value, index) => {
       const name = labels[index];
@@ -78,7 +109,7 @@ export function useImportLookup(resolve: Resolve | undefined, check: AccountOper
       const address = answer?.address ?? value;
       const problem = answer?.problem ?? check(address);
       // Keep the earlier comparison until the form can display any change to the user.
-      if (name && !problem && session && !session.has(name)) session.set(name, address);
+      if (name && !problem && session && !session.holders.has(name)) session.holders.set(name, address);
       return { address, problem };
     });
   };
@@ -103,7 +134,7 @@ type NameOptions = {
 };
 
 export function useRecipientNames(entries: readonly TransferEntry[], resolve?: Resolve, check?: AccountOperations["addressCheck"], options: NameOptions = {}) {
-  const session = useContext(LastHolders);
+  const session = useContext(NameContext);
   const local = useMemo(() => new Map<string, string>(), [session]);
   const { editing = true, allEntries = entries, history = local } = options;
   const typed = entries.map(row => row.recipient.trim());
@@ -135,14 +166,14 @@ export function useRecipientNames(entries: readonly TransferEntry[], resolve?: R
     let active = true;
     const pending = () => active && generation === lockCount();
     const timer = setTimeout(async () => {
-      const found = await lookup(missing, resolve, pending);
+      const found = await lookup(missing, resolve, pending, session?.network ?? null);
       if (!pending()) return;
       for (const [name, answer] of found) {
         if (!answer.address || check?.(answer.address)) continue;
-        const previous = session?.get(name);
+        const previous = session?.holders.get(name);
         if (previous && previous !== answer.address) answer.previous = previous;
         if (!history.has(name)) history.set(name, previous ?? answer.address);
-        session?.set(name, answer.address);
+        session?.holders.set(name, answer.address);
       }
       setSaved({ resolve, session, answers: new Map([...answers, ...found]) });
     }, 300);
@@ -175,10 +206,10 @@ export function useRecipientNames(entries: readonly TransferEntry[], resolve?: R
   async function fresh(active: () => boolean) {
     const generation = lockCount();
     const pending = () => active() && generation === lockCount();
-    const answers = await lookup(key.split(","), resolve, pending);
+    const answers = await lookup(key.split(","), resolve, pending, session?.network ?? null);
     if (!pending()) return null;
     const current = recipients(answers);
-    for (const row of current) if (row.name && row.address && !row.problem) session?.set(row.name, row.address);
+    for (const row of current) if (row.name && row.address && !row.problem) session?.holders.set(row.name, row.address);
     setSaved({ resolve, session, answers });
     return current;
   }
@@ -226,7 +257,9 @@ export function useRecipientNames(entries: readonly TransferEntry[], resolve?: R
       I checked the new {review.moves.length === 1 ? "address" : "addresses"} and want to continue.</label>}
   </div>;
 
-  return { rows, ready, retry, payments: payments(rows), named: !!key, prepare, verify, blocked, warning, reviewed: review?.recipients };
+  const listNotice = nameCheckNotice(typed);
+  const checking = rows.some(row => row.name && !row.address && !row.problem);
+  return { rows, ready, retry, payments: payments(rows), named: !!key, prepare, verify, blocked, warning, reviewed: review?.recipients, listNotice, checking };
 }
 
 export type RecipientNames = ReturnType<typeof useRecipientNames>;
