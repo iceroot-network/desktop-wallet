@@ -337,6 +337,28 @@ test.each(badReads)("taking refuses %s before building or signing", async (_, ch
   f.unsigned();
 });
 
+test.each([
+  ["signSwapOffer", "nonce", "Your account has changed. Prepare a new offer."],
+  ["signSwapOffer", "balance", "You do not have enough funds for this offer."],
+  ["takeSwapOffer", "nonce", "The maker nonce has changed. Ask for a new offer."],
+  ["takeSwapOffer", "balance", "The maker no longer has enough funds for this offer."],
+  ["takeSwapOffer", "second key", "The maker must have a single-key account with a verifiable key."],
+  ["takeSwapOffer", "own key", "Swap requires a single-key account with a verifiable key."],
+  ["takeSwapOffer", "own balance", "The spendable balance does not cover this exchange and its network fee."],
+] as const)("swap guidance distinguishes the acting account in %s for %s", async (method, change, message) => {
+  const f = await fixture(method);
+  if (change === "nonce") f.a.nonce = f.a.mempool_nonce = "4";
+  if (change === "balance") f.a.balances[1].value = "499";
+  if (change === "own balance") f.b.balances[0].value = rootUnits;
+  if (change === "second key" || change === "own key") {
+    const holder = change === "second key" ? f.a : f.b;
+    Object.assign(holder.authentication, { state: "key_and_second", second_key_id: "ac".repeat(32) });
+  }
+  await expect(f.prepare()).rejects.toThrow(message);
+  expect(f.events).not.toContain("id_draft_swap");
+  f.unsigned();
+});
+
 test("a taker receiving tROOT must already have both the asset and the separate fee", async () => {
   for (const [row, amount] of [[0, "999999"], [1, "499"]] as const) {
     const f = await fixture("takeSwapOffer", true);
