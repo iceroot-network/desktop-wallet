@@ -47,7 +47,19 @@ export function parseRecipients(text: string, shared: string | null, decimals: n
       }
     }
     if (rows.length + errors.length >= available) {
-      errors.push({ line, message: "Too many recipients." });
+      if (available <= 0) {
+        errors.push({ line, message: "Too many recipients. There is no room for more recipients here." });
+        break;
+      }
+      let count = rows.length + errors.length;
+      for (let i = index; i < lines.length; i++) if (lines[i].trim()) count++;
+      const room = available === 1
+        ? "There is room for 1 more recipient here."
+        : `You can add ${available} more recipients here.`;
+      errors.push({
+        line,
+        message: `Too many recipients. The list has ${count.toLocaleString("en-US")} rows. ${room} Split the list into smaller groups.`,
+      });
       break;
     }
     const amount = shared === null ? value : shared.trim();
@@ -57,6 +69,11 @@ export function parseRecipients(text: string, shared: string | null, decimals: n
     }
     try {
       if (amount.length > 60) throw new Error("The amount is too large.");
+      if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)[eE][+-]?\d+$/.test(amount)) {
+        const places = Number.isInteger(decimals) && decimals > 0 ? Math.min(decimals, 6) : 0;
+        const example = places ? `0.${"0".repeat(places - 1)}1 instead of 1E-0${places}` : "10 instead of 1E+01";
+        throw new Error(`Enter the amount as a decimal number, for example ${example}.`);
+      }
       if (assetUnits(amount, decimals) === "0") throw new Error("The amount must be more than zero.");
     } catch (reason) {
       errors.push({ line, message: reason instanceof Error ? reason.message : "Enter a valid amount." });

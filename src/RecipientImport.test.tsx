@@ -183,7 +183,11 @@ test("invalid rows leave the entire form untouched and a correction adds just th
   expect(add).not.toHaveBeenCalled();
   paste("sample-two,1\nsample-three,2\nsample-four,4");
   submit();
-  expect(screen.getByRole("alert").textContent).toContain("Line 3: Too many recipients.");
+  expect(screen.getByRole("alert").textContent).toContain("Line 3: Too many recipients. The list has 3 rows. You can add 2 more recipients here. Split the list into smaller groups.");
+  expect(add).not.toHaveBeenCalled();
+  paste("orchard,1E-06");
+  submit();
+  expect(screen.getByRole("alert").textContent).toContain("Line 1: Enter the amount as a decimal number, for example 0.01 instead of 1E-02.");
   expect(add).not.toHaveBeenCalled();
   paste("orchard,1\nsample-three,2");
   submit();

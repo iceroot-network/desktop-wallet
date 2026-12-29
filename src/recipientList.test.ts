@@ -19,10 +19,55 @@ test.each(["address", "RECIPIENT", '"Address"'])("an ambiguous single column nee
   const named = parseRecipients(input, "2", 2, 2, "recipient");
   expect(named.errors).toEqual([]);
   expect(named.rows.map(row => row.line)).toEqual([2, 3]);
-  expect(parseRecipients(input, "2", 2, 1, "recipient").errors).toEqual([{ line: 3, message: "Too many recipients." }]);
+  expect(parseRecipients(input, "2", 2, 1, "recipient").errors).toEqual([{
+    line: 3, message: "Too many recipients. The list has 2 rows. There is room for 1 more recipient here. Split the list into smaller groups.",
+  }]);
   expect(parseRecipients(input, "2", 2, 1, "header").rows).toEqual([{ recipient: "orchard", amount: "2", line: 3 }]);
   expect(parseRecipients("orchard\naddress", "2", 2, 2, "header").rows).toHaveLength(2);
   expect(parseRecipients("recipient\t", "2", 2, 2, "header").errors[0].line).toBe(1);
+});
+
+test("an oversized list counts nonempty rows after the header and reports the first excess line", () => {
+  const list = Array.from({ length: 1400 }, (_, i) => "sample-" + i + ",1").join("\r\n");
+  const result = parseRecipients("\naddress,amount\r\n\n" + list + "\n  \n", null, 2, 256);
+  expect(result.errors).toEqual([{
+    line: 260,
+    message: "Too many recipients. The list has 1,400 rows. You can add 256 more recipients here. Split the list into smaller groups.",
+  }]);
+  const names = "recipient\n" + Array.from({ length: 17 }, (_, i) => "sample-" + i).join("\n");
+  expect(parseRecipients(names, "1", 2, 1, "header").errors).toEqual([{
+    line: 3,
+    message: "Too many recipients. The list has 17 rows. There is room for 1 more recipient here. Split the list into smaller groups.",
+  }]);
+  expect(parseRecipients("orchard,1", null, 2, 0).errors).toEqual([{
+    line: 1, message: "Too many recipients. There is no room for more recipients here.",
+  }]);
+});
+
+test("an oversized list retains earlier errors and counts the rows after the first excess", () => {
+  const result = parseRecipients("sample-one,0\n\nsample-two,2\nsample-three,3\n\nsample-four,4", null, 2, 2);
+  expect(result.errors).toEqual([
+    { line: 1, message: "The amount must be more than zero." },
+    { line: 4, message: "Too many recipients. The list has 4 rows. You can add 2 more recipients here. Split the list into smaller groups." },
+  ]);
+});
+
+test.each([
+  [0, "5E+2", "10 instead of 1E+01"],
+  [1, "2.3e4", "0.1 instead of 1E-01"],
+  [2, "9e-12", "0.01 instead of 1E-02"],
+  [6, "1E-06", "0.000001 instead of 1E-06"],
+  [18, "3e+900", "0.000001 instead of 1E-06"],
+] as const)("scientific notation stays rejected with a precision-safe example for %i decimals", (decimals, amount, example) => {
+  for (const result of [
+    parseRecipients("orchard," + amount, null, decimals, 2),
+    parseRecipients("orchard", amount, decimals, 2),
+  ]) {
+    expect(result.rows).toEqual([]);
+    expect(result.errors).toEqual([{ line: 1, message: "Enter the amount as a decimal number, for example " + example + "." }]);
+  }
+  const valid = example.split(" ")[0];
+  expect(parseRecipients("orchard," + valid, null, decimals, 1).rows[0].amount).toBe(valid);
 });
 
 test("shared amounts never replace amounts supplied on individual rows", () => {
