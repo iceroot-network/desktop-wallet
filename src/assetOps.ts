@@ -13,7 +13,7 @@ import { readDraft } from './shared/wallet-ops/pqSend';
 import type { TransactionPreview } from './shared/wallet-ops/pqSend';
 import type { WalletPlatform } from './shared/wallet-ops/platform';
 import { unlockText } from './activityDetail';
-import { sentenceFor } from './pqSentences';
+import { KEY_ALREADY_HELD, sentenceFor } from './pqSentences';
 import { readAccountLocksFrom, readAccountRecord, readAssetInfo, readLock, readOfferMaker } from './chainReads';
 import type { AccountLock, AccountRecord, AssetRelease, LockDetail, LockRole } from './chainReads';
 import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
@@ -713,13 +713,14 @@ export type SelectedKey = KeyHolder & {
 };
 
 /** Resolve the selected wallet's ID before building, then check it again against the unsigned preview. */
-function keyCheck(holder: SelectedKey) {
+function keyCheck(holder: SelectedKey, checkId?: (id: string) => void) {
   let expected: string | undefined;
   return {
     before: async () => {
       expected = undefined;
       const id = holder.isCurrent() ? await holder.readId() : null;
       if (!isKeyId(id) || !holder.isCurrent()) throw new Error('This wallet’s key could not be checked.');
+      checkId?.(id);
       expected = id;
     },
     verify: (shown: unknown) => {
@@ -729,8 +730,36 @@ function keyCheck(holder: SelectedKey) {
   };
 }
 
+/** Check the selected public key against both occupied roles, including changes during review. */
+function accountKeyChange(holder: SelectedKey, action: 'add' | 'account' | 'second') {
+  let reviewed: AccountRecord | undefined;
+  let selected: string | undefined;
+  const checkFree = (account: AccountRecord, id: string) => {
+    if (isAccountKey(account, holder.address, id)) throw new PreSignRefusal(KEY_ALREADY_HELD);
+  };
+  const key = keyCheck(holder, id => {
+    if (reviewed) checkFree(reviewed, id);
+    selected = id;
+  });
+  async function precheck(reader: HeartwoodReader, address: string) {
+    const current = await readAccountRecord(reader, address).catch(() => undefined);
+    requireMultisigAccount(current);
+    const { state } = current.authentication;
+    if (selected) checkFree(current, selected);
+    if (!holder.isCurrent() || state === 'multisig' || (action === 'add' && state === 'key_and_second')
+      || (action === 'second' && state !== 'key_and_second')
+      || (reviewed && (current.height < reviewed.height || current.nonce !== reviewed.nonce
+        || current.mempoolNonce !== reviewed.mempoolNonce
+        || JSON.stringify(current.authentication) !== JSON.stringify(reviewed.authentication)))) {
+      throw new PreSignRefusal('This wallet’s key could not be checked.');
+    }
+    reviewed ??= current;
+  }
+  return { ...key, guards: { requireBalance: true, precheck } };
+}
+
 export function secondKeyRequest(platform: WalletPlatform, holder: SelectedKey, memo: string): GuardedRequest {
-  const key = keyCheck(holder);
+  const key = accountKeyChange(holder, 'add');
   return build(platform, 'id_draft_second_key_register', { secondKey: holder.handle }, memo, 'second-key-register', (op) => {
     const keyId = key.verify(op['keyId']);
     return {
@@ -738,11 +767,11 @@ export function secondKeyRequest(platform: WalletPlatform, holder: SelectedKey, 
       rows: [{ label: 'Second key from', value: holder.name, note: holder.address }, { label: 'Second key id', value: keyId, mono: true },
         { label: 'What it means', value: 'From the next block on, every transaction of this account needs BOTH keys. If you lose either key, you can no longer send from this account and the funds stay in it. Keep both wallets and their recovery words.' }],
     };
-  }, key.before);
+  }, key.before, key.guards);
 }
 
 export function keyRotateRequest(platform: WalletPlatform, target: 'account' | 'second', holder: SelectedKey, memo: string): GuardedRequest {
-  const key = keyCheck(holder);
+  const key = accountKeyChange(holder, target);
   return build(platform, 'id_draft_key_rotate', { target, newKey: holder.handle }, memo, 'key-rotate', (op) => {
     need(op['target'] === target);
     const keyId = key.verify(op['newKeyId']);
@@ -751,7 +780,7 @@ export function keyRotateRequest(platform: WalletPlatform, target: 'account' | '
       rows: [{ label: 'New key from', value: holder.name, note: holder.address }, { label: 'New key id', value: keyId, mono: true },
         { label: 'What it means', value: 'The old key stops working for this account at once; only the new key signs from the next block on. If you lose the new key, you can no longer send from this account. Keep its wallet and recovery words.' }],
     };
-  }, key.before);
+  }, key.before, key.guards);
 }
 
 /** The first transaction carries the wallet's own key. After a replacement the address stays the same. */

@@ -426,8 +426,11 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
         : <OperationReview review={view.review} balance={privateMode || connectionPending ? null : balance ?? null} recipients={recipientNames?.reviewed} />}
       {!view.kept && recipientNames?.warning}
       {lookAlike !== undefined && !view.kept && <label className="operation-choice"><input type="checkbox" checked={!lookAlikeOpen} onChange={event => setLookAlikeSeenFor(event.target.checked ? reviewId : null)} /><span>{LOOK_ALIKE_CONFIRM}</span></label>}
-      {view.kept && !view.unknown && view.review.kind === "transaction" && view.review.preview.kind === "multisig-register" && needsDifferentMember(view.error)
-        ? <div className="flow-actions"><button className="button button-primary" onClick={() => void session.cancelSend()}>Edit members</button></div>
+      {view.kept && !view.unknown && view.review.kind === "transaction"
+        && ["multisig-register", "second-key-register", "key-rotate"].includes(view.review.preview.kind) && needsDifferentMember(view.error)
+        ? <div className="flow-actions"><button className="button button-primary" onClick={() => void session.cancelSend()}>
+          {view.review.preview.kind === "multisig-register" ? "Edit members" : copy.edit}
+        </button></div>
         : view.kept
         ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>{copy.doNotSend}</button><button className="button button-primary" disabled={connectionPending || flagged} onClick={confirm}>{copy.sendAgain}</button></div>
         : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>{copy.edit}</button><button className="button button-primary" disabled={connectionPending || signBlocked || lookAlikeOpen} onClick={confirm}>{permission ? copy.signPermission : copy.signAndSend}</button></div>}

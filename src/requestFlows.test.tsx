@@ -1714,8 +1714,67 @@ async function chooseKey(change: typeof KEY_CHANGE_CASES[number], shownId = hold
   fireEvent.change(screen.getByLabelText(/Wallet that holds/), { target: { value: wallet.id } });
   fireEvent.click(screen.getByRole("checkbox", { name: /I understand/ }));
   const review = () => fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
-  return { command, review, open, wallet, rerender, props };
+  return { command, review, open, wallet, rerender, props, authentication };
 }
+
+test.each([
+  [0, "key_id", false], [1, "key_id", false], [1, "second_key_id", false],
+  [2, "key_id", false], [2, "second_key_id", false],
+  [0, "key_id", true], [1, "second_key_id", true], [2, "key_id", true],
+] as const)("occupied signing role stops key choice %i for %s after review %s", async (index, role, late) => {
+  const change = KEY_CHANGE_CASES[index];
+  const { command, review, authentication } = await chooseKey(change);
+  if (late) {
+    review();
+    await screen.findByRole("button", { name: "Sign and send" });
+  }
+  Object.assign(authentication, role === "second_key_id" ? { state: "key_and_second", second_key_id: holderId } : { key_id: holderId });
+  if (late) fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  else review();
+  expect((await screen.findByRole("alert")).textContent).toContain("Choose a wallet that does not already hold a key of this account.");
+  if (!late) expect(command).not.toHaveBeenCalledWith(change.command, expect.anything());
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
+test.each(["missing", "changed", "incomplete", "released"] as const)("occupied signing role requires a fresh account and selection (%s)", async condition => {
+  const { command, review, authentication, open } = await chooseKey(KEY_CHANGE_CASES[1]);
+  review();
+  const sign = await screen.findByRole("button", { name: "Sign and send" });
+  if (condition === "missing") Object.assign(authentication, { state: "unavailable" });
+  if (condition === "changed") Object.assign(authentication, { key_id: "dd".repeat(32) });
+  if (condition === "incomplete") Object.assign(authentication, { state: "key_and_second" });
+  if (condition === "released") open.mockReturnValue(undefined);
+  fireEvent.click(sign);
+  expect((await screen.findByRole("alert")).textContent).toMatch(/key|signing|review/i);
+  expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+});
+
+test.each(["key_unchanged", "key_equals_other_key", "key_equals_account_key"])(
+  "occupied signing role refused after confirmation requires editing (%s)", async refusal => {
+    const { command, review } = await chooseKey(KEY_CHANGE_CASES[1]);
+    const answer = command.getMockImplementation()!;
+    command.mockImplementation(async (key, args) => {
+      if (key === "id_signed_submit") throw keys.toPqError({ code: "NotSent", details: { refusal } }, "send");
+      return answer(key, args);
+    });
+    review();
+    fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
+    const feedback = (await screen.findByRole("alert")).textContent;
+    expect(feedback).not.toContain(refusal);
+    expect(feedback).toContain("Nothing was sent.");
+    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Edit details" }));
+    expect(await screen.findByLabelText(/Wallet that holds/)).toBeTruthy();
+  },
+);
+
+test.each(KEY_CHANGE_CASES.slice(0, 3))("$action accepts an eligible key after two consistent account reads", async change => {
+  const { command, review } = await chooseKey(change);
+  review();
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
+  await waitFor(() => expect(command).toHaveBeenCalledWith("id_signed_submit", expect.anything()));
+  expect(command.mock.calls.filter(([key]) => key === "id_draft_sign")).toHaveLength(1);
+});
 
 test.each(KEY_CHANGE_CASES)("$action refuses a different key ID and releases the draft", async change => {
   const { command, review } = await chooseKey(change, "6d".repeat(32));

@@ -6,7 +6,11 @@ import { sentenceFor as sharedSentenceFor, type Details, type Phase } from "./sh
 
 export * from "./shared/wallet-ops/pqSentences";
 
+export const KEY_ALREADY_HELD = "Choose a wallet that does not already hold a key of this account.";
+
 const KEY_REFUSALS = {
+  key_unchanged: `${KEY_ALREADY_HELD} Nothing was sent.`,
+  key_equals_other_key: `${KEY_ALREADY_HELD} Nothing was sent.`,
   key_equals_account_key: "This is already a key of this account. Choose another wallet and review again. Nothing was sent.",
   key_in_use: "The network already knows this key. Choose a wallet with an unused key and review again. Nothing was sent.",
   key_is_validator_key: "A validator already uses this key. Choose another wallet and review again. Nothing was sent."
