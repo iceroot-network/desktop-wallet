@@ -451,6 +451,33 @@ test("a hash lock explains invalid expiry input without changing it or preparing
   expect(command).not.toHaveBeenCalled();
 });
 
+test.each(["hash", "offer"] as const)("settings retry restores the missing %s hint", async kind => {
+  const reader = lockReader([], {}, 40, { blockTime: 9, "htlc.minLockBlocks": 900 });
+  const original = reader.post;
+  let editing = false;
+  let lookups = 0;
+  reader.post = async (base, route, body) => {
+    if (editing && route === "/network/configuration" && ++lookups === 1) throw new Error("offline");
+    return original(base, route, body);
+  };
+  const { props, command } = account({}, { reader });
+  const Page = kind === "hash" ? LocksPage : SwapPage;
+  const name = kind === "hash" ? "Lock with a hash" : "Make an offer";
+  const hint = kind === "hash" ? /Earliest expiry: block 941\./ : /A block takes 9 seconds\./;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    render(<Page {...props} />);
+    await act(async () => {});
+    editing = true;
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
+    expect(screen.queryByText(hint)).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(screen.getByText(hint)).toBeTruthy();
+    expect(lookups).toBe(2);
+    expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+  } finally { vi.useRealTimers(); }
+});
+
 test("hash lock expiry hint includes the next block and tracks changes to the tip", async () => {
   const reader = lockReader([], {}, 40, { blockTime: 8, "htlc.minLockBlocks": 900 });
   const { props } = account({}, { reader });
@@ -802,6 +829,46 @@ test.each(["link", "draft", "sign"] as const)("a late offer %s cannot replace or
   expect(calls("id_draft_release").at(-1)).toEqual({ draft: 12 });
   await waitFor(() => expect(calls("id_link_close")).toEqual([{ link: 1 }, { link: 2 }]));
   expect(calls("id_offer_sign")).toHaveLength(stage === "sign" ? 1 : 0);
+});
+
+test.each(["recover", "fail twice", "manual", "leave"] as const)("time lock settings retry only once without losing the draft (%s)", async mode => {
+  const reader = lockReader([]);
+  const post = reader.post;
+  let attempts = 0;
+  let editing = false;
+  reader.post = async (base, route, body) => {
+    if (editing && route === "/network/configuration" && (++attempts === 1 || mode === "fail twice")) throw new Error("offline");
+    return post(base, route, body);
+  };
+  const { props, command } = account({}, { reader });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const page = render(<LocksPage {...props} />);
+    await act(async () => {});
+    editing = true;
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Lock until a time" })); });
+    expect(attempts).toBe(1);
+    const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });
+    const when = screen.getByLabelText<HTMLInputElement>("Opens at");
+    const initial = when.value;
+    fireEvent.change(screen.getByLabelText("Recipient address"), { target: { value: FUNDED_ADDRESS } });
+    fireEvent.change(screen.getByLabelText("Amount in ROOT"), { target: { value: "1" } });
+    expect(review.disabled).toBe(true);
+    const retry = screen.getByRole("button", { name: "Retry" });
+    if (mode === "leave") page.unmount();
+    if (mode === "manual") await act(async () => { fireEvent.click(retry); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(4999); });
+    expect(attempts).toBe(mode === "manual" ? 2 : 1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(attempts).toBe(mode === "leave" ? 1 : 2);
+    if (mode !== "leave") {
+      expect(when.value).toBe(initial);
+      expect(review.disabled).toBe(mode === "fail twice");
+      expect(!!screen.queryByRole("button", { name: "Retry" })).toBe(mode === "fail twice");
+    }
+    expect(command).not.toHaveBeenCalledWith("id_draft_time_lock_transfer", expect.anything());
+    expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+  } finally { vi.useRealTimers(); }
 });
 
 test.each(["ahead", "unavailable", "missing interval", "old"] as const)("time lock form preserves the chosen time while checking the block (%s)", async state => {

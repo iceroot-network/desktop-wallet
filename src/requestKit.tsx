@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
 import { ReadQueue } from "./validatorReads";
+import { useOperationRead } from "./useOperationRead";
 import { errorText } from "./network";
 import { useFlowReturn } from "./HeaderNavigation";
 import { ROOT_REF, rootRef, shownAsset, type AssetRef } from "./assetOps";
@@ -135,10 +136,13 @@ export function useChain<T>(operations: Pick<AccountOperations, "read">, deps: r
   return state;
 }
 
+export const settingsRead = { discardOnError: true, resetOnChange: true, retryOnceAfterMs: 5_000 } as const;
+
 /** The asset release's facts of the network (the clock the time locks count by, the minimums, what is switched on). */
 export function useRelease(operations: Pick<AccountOperations, "read">): { release: AssetRelease | null; error: string } {
-  const { data, error } = useChain(operations, [], readRelease, "The network settings could not be read.");
-  return { release: data, error };
+  const read = useCallback(() => operations.read(readRelease), [operations]);
+  const { value, error } = useOperationRead(read, "The network settings could not be read.", undefined, settingsRead);
+  return { release: value, error };
 }
 
 export type HeldAsset = AssetRef & { readonly balance: bigint | null };

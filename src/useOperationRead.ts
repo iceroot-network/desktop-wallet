@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { errorText } from "./network";
 
-export function useOperationRead<T>(read: (stopped: () => boolean) => Promise<T>, fallback: string, revision?: bigint, options?: { discardOnError: boolean; resetOnChange?: boolean }) {
+export function useOperationRead<T>(read: (stopped: () => boolean) => Promise<T>, fallback: string, revision?: bigint,
+  options?: { discardOnError: boolean; resetOnChange?: boolean; retryOnceAfterMs?: number }) {
   const discardOnError = options?.discardOnError;
+  const retryOnceAfterMs = options?.retryOnceAfterMs;
   // A display tied to a particular account or page cannot reuse the previous selection's result.
   // A new block alone keeps the selection and coalesces with the read already in progress.
   const scope = useMemo(() => options?.resetOnChange ? Symbol() : null, [read, fallback, options?.resetOnChange]);
@@ -15,8 +17,11 @@ export function useOperationRead<T>(read: (stopped: () => boolean) => Promise<T>
     let current = true;
     let running = false;
     let again = false;
+    let retried = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     // Show the first answer even if several blocks arrived while it was on the way.
     refresh.current = async () => {
+      clearTimeout(timer);
       if (running) { again = true; return; }
       running = true;
       do {
@@ -32,13 +37,18 @@ export function useOperationRead<T>(read: (stopped: () => boolean) => Promise<T>
           setDelivered(scope);
           if (discardOnError || scope !== null) setValue(null);
           setError(errorText(reason, fallback));
+          // A settings read has no block refresh. Allow one delayed retry for this visit or manual attempt.
+          if (retryOnceAfterMs && !again && !retried) {
+            retried = true;
+            timer = setTimeout(() => { if (current) refresh.current(); }, retryOnceAfterMs);
+          }
         }
       } while (again);
       running = false;
     };
-    return () => { current = false; };
-  }, [read, fallback, attempt, discardOnError, scope]);
-  useEffect(() => { refresh.current(); }, [read, fallback, attempt, revision, discardOnError, scope]);
+    return () => { current = false; clearTimeout(timer); };
+  }, [read, fallback, attempt, discardOnError, scope, retryOnceAfterMs]);
+  useEffect(() => { refresh.current(); }, [read, fallback, attempt, revision, discardOnError, scope, retryOnceAfterMs]);
   const current = delivered === scope;
   return { value: current ? value : null, error: current ? error : "", retry: () => { setError(""); setAttempt(count => count + 1); } };
 }

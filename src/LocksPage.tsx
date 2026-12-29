@@ -11,7 +11,7 @@ import { CLAIM_MAX, EXPIRED_HASH_LOCK, LOCK_CLOCK_ERROR, OLD_BLOCK_WARNING, UNVE
 import { unlockText } from "./activityDetail";
 import { readAccountLocksFrom, readLock, readRelease, readTimeLockPage, slotAt, type AccountLock, type AssetRelease, type LockDetail } from "./chainReads";
 import { pqCommand, pqErrorText } from "./pqKeys";
-import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RecipientField, RequestFlow, Section, Unavailable, useHeldAssets, useListReader, usePagedList, useRelease, useWholePaste, type DataProps } from "./requestKit";
+import { AssetSelect, Confirm, Facts, Field, Loading, Memo, Note, RecipientField, RequestFlow, Section, Unavailable, settingsRead, useHeldAssets, useListReader, usePagedList, useRelease, useWholePaste, type DataProps } from "./requestKit";
 import { useRecipientNames } from "./recipientNames";
 import { RecipientImport } from "./RecipientImport";
 import { filled } from "./recipientList";
@@ -256,7 +256,7 @@ function TimeLockFlow(props: DataProps) {
     if (!release.blockTimeKnown) throw new Error(LOCK_CLOCK_ERROR);
     return { parameters: release, age: await readLockClock(reader) };
   }), [props.operations]);
-  const clock = useOperationRead(readClock, LOCK_CLOCK_ERROR, undefined, { discardOnError: true, resetOnChange: true });
+  const clock = useOperationRead(readClock, LOCK_CLOCK_ERROR, undefined, settingsRead);
   const release = clock.value?.parameters;
   const [zone, setZone] = useState<TimeInputZone>("local");
   const [rows, setRows] = useState<TimeLockRow[]>([{ recipient: "", amount: "", when: toLocalInput(Date.now() + 3_600_000) }]);

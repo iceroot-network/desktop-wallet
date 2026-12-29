@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
 import { NamesPage } from "./NamesPage";
 import { toPqError } from "./pqKeys";
 import { openHeartwood } from "./heartwoodNetwork";
@@ -326,6 +326,31 @@ test("tracking a fresh address offers neither paid action", async () => {
 });
 
 const schedule = (addonBytes: unknown) => ({ ...TEST_MILESTONE, "dynamicFees.addonBytes": addonBytes });
+
+test.each(["recover", "leave", "switch"] as const)("name settings retry only once on the original network (%s)", async mode => {
+  const { props } = testOperationScreen({}, "testnet");
+  props.operations.identity.mockResolvedValue(identity);
+  const read = vi.spyOn(props.operations, "read").mockRejectedValueOnce(new Error("offline"));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const page = render(<NamesPage {...props} canSign />);
+    await act(async () => {});
+    expect(screen.getAllByText(/The registration fee could not be read/).length).toBeGreaterThan(0);
+    expect(read).toHaveBeenCalledTimes(1);
+    if (mode === "leave") page.unmount();
+    if (mode === "switch") {
+      const other = testOperationScreen({}, "devnet");
+      other.props.operations.identity.mockResolvedValue(identity);
+      await act(async () => { page.rerender(<NamesPage {...other.props} canSign />); });
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(read).toHaveBeenCalledTimes(mode === "recover" ? 2 : 1);
+    if (mode !== "leave") {
+      const unit = mode === "switch" ? "ROOT" : "tROOT";
+      expect(screen.getByText(`Registering a name costs 125 ${unit} plus the network fee.`)).toBeTruthy();
+    }
+  } finally { vi.useRealTimers(); }
+});
 
 test("the registration fee is read from the network and stated before the name field", async () => {
   const { props } = testOperationScreen({}, "testnet");
