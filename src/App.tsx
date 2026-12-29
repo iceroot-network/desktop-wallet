@@ -80,6 +80,7 @@ import { VotePage } from "./VotePage";
 import { NamesPage } from "./NamesPage";
 import { AssetPage } from "./AssetPage";
 import { walletOperations } from "./walletOperations";
+import { forgetReminders } from "./transactionReminders";
 import { forgetUnresolved } from "./shared/wallet-ops/transferSession";
 import { WalletActionFlow } from "./WalletFlows";
 import { RecipientSession } from "./recipientNames";
@@ -857,8 +858,6 @@ export default function App() {
       let cleared = false;
       try {
         empty = await resetAllProfiles({ profileId: activeProfile.id, password: change.password, confirmReset: true });
-        // Only a full reset clears every pending send. Profiles can share a sending address.
-        forgetUnresolved();
         cleared = true;
       } catch (error) {
         if (!resetNeedsRecovery(error)) throw error;
@@ -869,7 +868,11 @@ export default function App() {
         setResetError(error.message);
         setLoadFailed(true);
       }
-      if (cleared) clearSettings("reset");
+      if (cleared) {
+        forgetReminders();
+        forgetUnresolved();
+        clearSettings("reset");
+      }
       lastPersistedProfile.current = null;
       latestUnlocked.current = null;
       sessionEpoch.current += 1;
@@ -1274,6 +1277,7 @@ export default function App() {
       }}
       onRemove={async (id, auth: RemoveProfileAuth) => {
         const next = await removeProfileVault(id, auth);
+        forgetReminders(id);
         setProfileIndex(next);
       }}
     />;
@@ -1506,9 +1510,9 @@ export default function App() {
             setAction(null);
             setToast(`Tracking ${wallet.name}. Alerts are on.`);
           }} onExit={() => setAction(null)} />
-          : action?.kind === "deleteWallet" ? <DeleteWalletFlow key={`deleteWallet-${action.wallet.id}`} wallet={action.wallet} wallets={state.profiles} kindLabel={KIND_LABEL[action.wallet.kind]} privateMode={state.hideBalances} sharedFirstAddress={sharingFirstAddress(state.profiles, action.wallet)}
+          : action?.kind === "deleteWallet" ? <DeleteWalletFlow profileId={activeProfile.id} key={`deleteWallet-${action.wallet.id}`} wallet={action.wallet} wallets={state.profiles} kindLabel={KIND_LABEL[action.wallet.kind]} privateMode={state.hideBalances} sharedFirstAddress={sharingFirstAddress(state.profiles, action.wallet)}
             phraseOffered={deletionOffer.has(action.wallet.id)} onShowPhrase={() => showPhraseFrom(action)} onVerifyPassword={password => verifyProfilePassword(activeProfile.id, password)} onDelete={ids => deleteWalletsNow(ids)} onExit={() => setAction(null)} />
-          : action?.kind === "deleteAllWallets" ? <DeleteAllWalletsFlow profileName={state.profileName} wallets={state.profiles} kindLabel={kind => KIND_LABEL[kind]} privateMode={state.hideBalances} onVerifyPassword={password => verifyProfilePassword(activeProfile.id, password)} onDelete={ids => deleteWalletsNow(ids, true)} onExit={closeLocalData} />
+          : action?.kind === "deleteAllWallets" ? <DeleteAllWalletsFlow profileId={activeProfile.id} profileName={state.profileName} wallets={state.profiles} kindLabel={kind => KIND_LABEL[kind]} privateMode={state.hideBalances} onVerifyPassword={password => verifyProfilePassword(activeProfile.id, password)} onDelete={ids => deleteWalletsNow(ids, true)} onExit={closeLocalData} />
           : action?.kind === "clearSettings" ? <ClearSettingsFlow resets={Object.values(DEVICE_RESETS)} onClear={clearSettings} onExit={closeLocalData} />
           : action ? <WalletActionFlow theme={state.theme} onWallet={mode => { setAction(null); openCreateWallet(mode); }} key={`${action.kind}-${"wallet" in action ? action.wallet.id : "contact" in action ? action.contact?.id ?? "new" : "new"}`} action={action} net={net} requireResetPassword={action.kind === "reset"} onSave={applyWalletChange} onExit={() => setAction(null)} /> : <>
           {page === "overview" && (withoutWallets
@@ -1537,9 +1541,9 @@ export default function App() {
             : walletProps ? <WalletActivity {...walletProps} onManageAsset={openAuthority} /> : <ActivityPage />)}
           {page === "send" && (!selected || selected.kind !== "phrase"
             ? renderSigningPrompt("send a transfer")
-            : flowNet
+            : flowNet && operationProps
               ? <PqSendFlow key={walletViewKey} profileId={activeProfile.id} selected={selected}
-                  wallets={state.profiles} onFrom={id => openWallet(id, "send")} fromPending={persisting} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={data?.wallets.find(wallet => wallet.ref.id === selected.id)?.balance} height={data?.height} operations={operationProps?.operations} signer={operationProps ? () => operationProps.operations.signingKey() : undefined} onAssets={() => navigate("assets")} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("walletDetail")} />
+                  wallets={state.profiles} onFrom={id => openWallet(id, "send")} fromPending={persisting} contacts={state.contacts} privateMode={state.hideBalances} net={flowNet} setting={state.network} balance={data?.wallets.find(wallet => wallet.ref.id === selected.id)?.balance} height={data?.height} operations={operationProps.operations} signer={() => operationProps.operations.signingKey()} onAssets={() => navigate("assets")} onChanged={refreshData} onActivity={() => navigate("activity")} onExit={() => navigate("walletDetail")} />
               : <SendOffline selected={selected} onSetup={openSetup} />)}
           {page === "burn" && (!selected || selected.kind !== "phrase"
             ? renderSigningPrompt(`burn ${ticker}`)

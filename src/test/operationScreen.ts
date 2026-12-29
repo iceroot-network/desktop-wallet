@@ -1,4 +1,7 @@
 import { vi } from "vitest";
+import { TransactionReminders } from "../transactionReminders";
+import type { ReminderSnapshot } from "../reminderStore";
+import type { EarlierStatus } from "../reminderHistory";
 import { lockAll } from "../keys";
 import type { WalletPlatform } from "../shared/wallet-ops/platform";
 import { exactAmount } from "../shared/wallet-ops/pqOperations";
@@ -10,6 +13,26 @@ import { FUNDED_ADDRESS } from "./heartwoodReplay";
 
 export const transactionId = "1".repeat(64);
 export const pin = { chainId: "27668", genesisHash: "2".repeat(64) };
+
+/** Model a single selected wallet. Reopening a view preserves the synthetic vault. */
+export function testReminders(initial: string[] = [], sender = FUNDED_ADDRESS, chain = pin) {
+  let saved: ReminderSnapshot = { ids: [...initial], revision: "0" };
+  const replace = (before: ReminderSnapshot, ids: string[]) => {
+    if (before.revision !== saved.revision) throw new Error("Stale");
+    return saved = { revision: String(Number(saved.revision) + 1), ids };
+  };
+  const store = {
+    current: () => true,
+    list: vi.fn(async () => saved),
+    record: vi.fn(async (before: ReminderSnapshot, id: string) => ({
+      existed: before.ids.includes(id), snapshot: replace(before, [...new Set([...before.ids, id])]),
+    })),
+    resolve: vi.fn(async (before: ReminderSnapshot, id: string) => replace(before, before.ids.filter(value => value !== id))),
+  };
+  const check = vi.fn(async (ids: readonly string[]): Promise<EarlierStatus[]> => ids.map(id => ({ id, kind: "missing" })));
+  const open = () => new TransactionReminders({ profileId: "profile", sender, ...chain }, store, check);
+  return { open, store, check, ids: () => saved.ids };
+}
 
 /** The chain a test screen is connected to: devnet (the default), the public testnet, or a mainnet. */
 export const CHAINS = {

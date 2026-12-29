@@ -153,12 +153,12 @@ function VoteFlow(props: VotePageProps & {
     for (const name of next) if (!vote.names.includes(name)) vote.toggle(name, true);
   }
 
-  const actions = editing ? <>
+  const actions = (blocked: boolean) => editing ? <>
     <button type="button" onClick={onExit}>{copy.cancel}</button>
     <button type="button" disabled={!vote.names.length} onClick={() => change([])}>Clear choice</button>
     <div className="vt-review">
       <span className="vt-review-hint" role="status" id={guidanceId}>{guidance}</span>
-      <button type="submit" className="button button-primary" disabled={!ready} aria-describedby={guidance ? guidanceId : undefined}>
+      <button type="submit" className="button button-primary" disabled={!ready || blocked} aria-describedby={guidance ? guidanceId : undefined}>
         {copy.reviewTransaction} <ArrowRight size={16} />
       </button>
     </div>
@@ -167,7 +167,7 @@ function VoteFlow(props: VotePageProps & {
     <button type="button" className="button button-primary" onClick={() => change([])}>{copy.voteTitle} <ArrowRight size={16} /></button>
   </>;
   const walletLabel = localWalletLabel(props.walletName);
-  const page = <div className="vt-page">
+  const page = (blocked: boolean) => <div className="vt-page">
     <dl className="validator-metrics vt-summary">
       <div><dt>Voting balance</dt>
         <dd title={!wallet?.hideBalances && view && wallet ? formatAmount(wallet.net, view.balance) : undefined}>
@@ -206,7 +206,7 @@ function VoteFlow(props: VotePageProps & {
       net={wallet?.net} current={identity.vote} hideBalances={wallet?.hideBalances}
       choice={{ names, maximum: rules.maxEntries, change: allowed ? change : undefined,
         warning: allowed && <VoteAlert validators={validators} flagged={flagged} remove={() => remove(flagged)} /> }}
-      actions={allowed && actions} />
+      actions={allowed && actions(blocked)} />
     <div className="vt-context">
       <p>From <strong>{walletLabel}</strong> · Choose {minimum}–{rules.maxEntries} validators. {copy.voteHelp}</p>
       {!editing && wallet && <WalletSelect {...wallet} />}
@@ -216,11 +216,11 @@ function VoteFlow(props: VotePageProps & {
       <VoteEntries entries={identity.vote} validators={validators} />
     </details>
   </div>;
-  if (!allowed) return page;
+  if (!allowed) return page(false);
   return <WalletOperationFlow {...props} title={copy.voteTitle} form={vote.form} ready={ready}
     voteTable={{ validators, replacesVote: identity.vote.length > 0, refused, recheck,
       flagged: verifiedFlags, remove: () => remove(verifiedFlags), refreshFailed: unverified.length > 0,
       missingSelections: missingSelections?.filter(name => names.includes(name)) ?? [] }}>
-    {page}
+    {(_max, _busy, blocked) => page(blocked)}
   </WalletOperationFlow>;
 }

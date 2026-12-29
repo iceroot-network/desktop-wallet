@@ -19,6 +19,8 @@ import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { unchangedVoteMessage, VoteReview, type VoteContext } from "./VoteReview";
 import { RecipientAddress, type RecipientNames } from "./recipientNames";
 import { WatchStopped } from "./WatchStopped";
+import { TransactionReminders } from "./transactionReminders";
+import { TransactionReminderNotice, useReminderProtection } from "./TransactionReminderNotice";
 import { memoTooLong, type Review, type Sent, type TransferSession } from "./shared/wallet-ops/transferSession";
 import type { CheckedRequest } from "./requestGuards";
 import { operationMessage, safeText } from "./walletData";
@@ -54,7 +56,7 @@ export type RequestForm = { readonly kind: "request"; readonly key: string; read
 
 type FlowProps = OperationScreenProps & {
   title: string; form: OperationForm | RequestForm; ready: boolean;
-  children: ReactNode | ((onMax: FillMax, busy: boolean) => ReactNode);
+  children: ReactNode | ((onMax: FillMax, busy: boolean, reminderBlocked: boolean) => ReactNode);
   assetMax?: AssetMax;
   assetFeeCheck?: (fee: bigint) => Promise<void>;
   recipientNames?: RecipientNames;
@@ -182,6 +184,9 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
   const stage = checkingMax ? 0 : steps.findIndex(step => step.id === view.stage);
   const askNow = useOnLock(stage === 2 || view.kept || (stage === 1 && view.busy) ? "keep" : "stay");
   const permission = form.kind === "name-authorization";
+  const reminders = !permission && session.reminders instanceof TransactionReminders ? session.reminders : undefined;
+  const details = form.kind === "request" ? form.key : JSON.stringify(form);
+  const reminderBlocked = useReminderProtection(reminders, details);
   const { sent, permission: signedPermission } = view;
   // The session drops the review on submission. Retain only this transaction's display amounts.
   useLayoutEffect(() => {
@@ -384,18 +389,21 @@ function OperationPane({ operations, connectionPending, walletName, title, form,
 
   // An earlier send of this wallet that got no answer may already be in the pool: until it is settled the details and the review say so,
   // as the Send page does. A permission signed off-chain sends nothing.
-  const unsettled = view.unknown && !sent && !permission;
+  const unsettled = view.unknown && !sent && !permission && (!reminders || view.kept);
   const unchanged = matchingVote && form.kind === "vote" ? unchangedVoteMessage(form.entries, matchingVote) : null;
   const shownMessage = keepUncertainty(message || unchanged || (view.error && !(flagged && view.kept) ? view.error : ""), unsettled);
 
   const contents = <>
-    {stage === 0 && <form onSubmit={event => { event.preventDefault(); void prepare(); }}>
+    <TransactionReminderNotice gate={reminders} stage={view.kept ? "retry" : view.stage} form={details}
+      privateMode={privateMode} disabled={busy || connectionPending} ready={ready}
+      onActivity={onActivity} onReview={() => void prepare()} />
+    {stage === 0 && <form onSubmit={event => { event.preventDefault(); if (!reminderBlocked) void prepare(); }}>
       <fieldset className="flow-form transaction-fields" disabled={busy || connectionPending}>
         {!voteTable && <p className="flow-intro">From {walletName}</p>}
-        {typeof children === "function" ? children(refresh => void (refresh ? refreshMax(refresh) : prepare(true)), busy) : children}
+        {typeof children === "function" ? children(refresh => void (refresh ? refreshMax(refresh) : prepare(true)), busy, reminderBlocked) : children}
         {locked && !operations.isUnlocked() && <p className="flow-note" role="status">{LOCKED_NOTICE}</p>}
         {legacyPasswordNeeded && !operations.isUnlocked() && <label className="field"><span>Previous password of {walletName}</span><input ref={password} type="password" autoComplete="off" required /><small>Enter this wallet’s previous password once to update it to your profile password.</small></label>}
-        {!voteTable && <button className="button button-primary" type="submit" disabled={!ready}>{permission ? copy.reviewPermission : copy.reviewTransaction}</button>}
+        {!voteTable && <button className="button button-primary" type="submit" disabled={!ready || reminderBlocked}>{permission ? copy.reviewPermission : copy.reviewTransaction}</button>}
       </fieldset>
     </form>}
     {!checkingMax && view.review && <fieldset className="flow-form transaction-fields" disabled={busy}>

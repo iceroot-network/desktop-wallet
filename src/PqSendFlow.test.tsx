@@ -9,6 +9,8 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import type { Network } from "./chainTypes";
 import { clearSendForm, savedSendForm } from "./sendForm";
 import { askedOnLock } from "./onLock";
+import { forgetReminders } from "./transactionReminders";
+import { testReminders } from "./test/operationScreen";
 import { PqSendFlow } from "./PqSendFlow";
 import { useRecipientNames } from "./recipientNames";
 import { lockAll } from "./keys";
@@ -149,7 +151,7 @@ beforeEach(() => {
   lockAllPq();
   calls = [];
 });
-afterEach(() => { cleanup(); lockAll(); vi.unstubAllEnvs(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); forgetReminders(); lockAll(); vi.unstubAllEnvs(); vi.useRealTimers(); });
 
 function mount(wallet: WalletReference = WALLET, signer?: () => Promise<number | undefined>) {
   return render(<PqSendFlow profileId="profile" selected={wallet} contacts={[]} privateMode={false} net={net} setting={SETTING} operations={sendProps().operations} signer={signer} onChanged={onChanged} onExit={() => {}} />);
@@ -1326,22 +1328,51 @@ test("a review dropped before signing settles nothing", async () => {
   expect(unresolvedSend(OWN, CHAIN)).toBe(EARLIER);
 });
 
-test("an admitted send settles the earlier one, also when the node already holds it, and a new Send shows no warning", async () => {
-  for (const submit of [undefined, () => refuse("NotSent", { reason: "already_in_pool", refusal: "already_in_pool" })]) {
-    cleanup(); clearSendForm();
-    holdUnresolved(OWN, EARLIER, CHAIN);
-    behavior.submit = submit ? [submit] : [];
-    mount();
-    fill(FIRST, "1");
-    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
-    await findReview();
-    fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
-    await screen.findByText(/Sent to the network/);
-    expect(unresolvedSend(OWN, CHAIN)).toBeUndefined();
-    cleanup();
-    mount();
-    expect(screen.queryByRole("alert")).toBeNull();
-  }
+test.each(["returned", "already in pool"])("admission (%s) leaves both reminders for the next Send", async response => {
+  const profile = testReminders([EARLIER], OWN, CHAIN);
+  const props = sendProps();
+  const page = () => render(<PqSendFlow {...props} operations={{ ...props.operations, reminders: profile.open }} />);
+  if (response === "already in pool") behavior.submit = [() => refuse("NotSent", { reason: "already_in_pool", refusal: "already_in_pool" })];
+  page();
+  await screen.findByText(/An earlier transaction may still go through/);
+  fill(FIRST, "1");
+  expect(button("Review transaction").disabled).toBe(true);
+  fireEvent.click(button("Check again"));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /I checked Activity/ }));
+  expect(named("id_draft_transfer")).toHaveLength(0);
+  fireEvent.click(button("Review new transaction"));
+  await findReview();
+  const id = [...drafts.values()][0]!.id;
+  expect(screen.getByText(/Older wallet versions/)).toBeTruthy();
+  fireEvent.click(button("Sign and send"));
+  await screen.findByText(/Sent to the network/);
+  expect(profile.ids()).toEqual([EARLIER, id]);
+  cleanup();
+  forgetReminders();
+  page();
+  await screen.findByText(/An earlier transaction may still go through/);
+  fireEvent.click(button("Check again"));
+  await screen.findByRole("checkbox", { name: /I checked each earlier/ });
+  expect(screen.getByText(EARLIER)).toBeTruthy();
+  expect(screen.getByText(id)).toBeTruthy();
+  expect(named("id_signed_submit")).toHaveLength(1);
+});
+
+test("a failed profile write releases the signed transfer without contacting the network", async () => {
+  const profile = testReminders([], OWN, CHAIN);
+  profile.store.record.mockRejectedValueOnce(new Error("Disk"));
+  const props = sendProps();
+  render(<PqSendFlow {...props} operations={{ ...props.operations, reminders: profile.open }} />);
+  fill(FIRST, "1");
+  await waitFor(() => expect(button("Review transaction").disabled).toBe(false));
+  fireEvent.click(button("Review transaction"));
+  await findReview();
+  fireEvent.click(button("Sign and send"));
+  await screen.findByText(/This attempt was not sent/);
+  expect(named("id_signed_submit")).toHaveLength(0);
+  expect(named("id_signed_release")).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+  expect(screen.getByLabelText<HTMLInputElement>("Recipient address").value).toBe(FIRST);
 });
 
 test("a refused nonce after an answer that never came keeps the send unsettled", async () => {

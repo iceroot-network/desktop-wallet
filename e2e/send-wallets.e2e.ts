@@ -1,7 +1,7 @@
 // Offline transfer checks. Only the local bridge receives payment details.
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { checkNode, completeProfilePassword, openPage, startProfile } from "./devnet";
+import { checkNode, completeProfilePassword, openPage, startProfile, unlockProfile } from "./devnet";
 import { bridgeCalls, bridgeSent, installBridge } from "./mockBridge";
 
 const recorded = JSON.parse(readFileSync(new URL("../src/test/heartwood-answers.json", import.meta.url), "utf8"));
@@ -27,6 +27,15 @@ async function openSend(page: Page, withAsset = false, resolve?: (name: string) 
     const request = route.request();
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
     const path = new URL(request.url()).pathname.slice("/api".length);
+    if (unansweredSend && path === "/search/transactions" && request.postDataJSON().transaction_identifier) {
+      return route.fulfill({ headers, json: {
+        block_identifier: recorded.status.current_block_identifier, timestamp: recorded.status.current_block_timestamp,
+        transactions: [], total_count: 0,
+      } });
+    }
+    if (unansweredSend && path === "/mempool/transaction") {
+      return route.fulfill({ headers, status: 404, json: { code: 2001, message: "transaction_not_found" } });
+    }
     if (path === "/name" && resolve) {
       const name: string = request.postDataJSON().name;
       const holder = resolve(name);
@@ -147,8 +156,7 @@ test("Max sends all units of the chosen asset and pays the fee separately in ROO
   expect(await bridgeSent(page)).toMatchObject([{ asset: asset.currency.metadata.asset_id, outputs: [{ address: transfer.other, amount: asset.value }] }]);
 });
 
-test("an asset send that got no answer is warned about on the next review of the same wallet", async ({ page }) => {
-  const warning = /The network may already have received this transaction/;
+async function unansweredAsset(page: Page) {
   await openSend(page, true, undefined, true);
   await page.getByRole("button", { name: "Send from Assets" }).click();
   await page.getByRole("button", { name: "Send GOLD" }).click();
@@ -158,10 +166,45 @@ test("an asset send that got no answer is warned about on the next review of the
   await page.getByRole("button", { name: "Review transaction" }).click();
   await page.getByRole("button", { name: "Sign and send" }).click();
   await page.getByRole("button", { name: "Do not send" }).click();
-  await expect(page.getByRole("alert")).toContainText(warning);
-  await page.getByRole("button", { name: "Review transaction" }).click();
+  await expect(page.getByRole("alert")).toContainText(/The network may already have received this transaction/);
+  await expect(page.getByRole("button", { name: "Review transaction" })).toBeDisabled();
+  expect(await bridgeSent(page)).toEqual([]);
+}
+
+test("an asset send that got no answer is warned about on the next review of the same wallet", async ({ page }) => {
+  await unansweredAsset(page);
+  const notice = page.locator(".flow-panel.is-current .transaction-notice");
+  await notice.getByRole("button", { name: "Check again" }).click();
+  const review = notice.getByRole("button", { name: "Review new transaction" });
+  await expect(review).toBeDisabled();
+  await notice.getByRole("checkbox", { name: /I checked Activity/ }).check();
+  expect((await bridgeCalls(page)).filter(call => call.command.endsWith("id_draft_asset_transfer"))).toHaveLength(1);
+  await review.click();
   await expect(page.getByLabel("What you sign")).toBeVisible();
-  await expect(page.getByRole("alert")).toContainText(warning);
+  await expect(notice).toContainText("An earlier transaction may still go through.");
+  const calls = await bridgeCalls(page);
+  expect(calls.filter(call => call.command.endsWith("id_draft_sign"))).toHaveLength(1);
+  expect(calls.filter(call => call.command.endsWith("id_signed_submit"))).toHaveLength(1);
+  expect(await bridgeSent(page)).toEqual([]);
+});
+
+test("a reloaded profile warns in Send about an unanswered asset transfer before drafting", async ({ page }) => {
+  await unansweredAsset(page);
+  await page.reload();
+  await unlockProfile(page, "Tester");
+  await openPage(page, "Wallets");
+  await page.locator(".wallet-card").filter({ hasText: "Main wallet" }).click();
+  await page.locator(".wallet-band-actions").getByRole("button", { name: "Send", exact: true }).click();
+  const notice = page.locator(".flow-panel.is-current .transaction-notice");
+  await expect(notice).toContainText("An earlier transaction may still go through.");
+  await page.getByLabel("Recipient address").fill(transfer.other);
+  await page.getByLabel("Amount in ROOT").fill("1");
+  await expect(page.getByRole("button", { name: "Review transaction" })).toBeDisabled();
+  await notice.getByRole("button", { name: "Check again" }).click();
+  await expect(notice.getByRole("checkbox", { name: /I checked Activity/ })).not.toBeChecked();
+  await expect(notice.getByRole("button", { name: "Review new transaction" })).toBeDisabled();
+  const calls = await bridgeCalls(page);
+  expect(calls.some(call => /id_draft_|id_signed_submit/.test(call.command))).toBe(false);
   expect(await bridgeSent(page)).toEqual([]);
 });
 

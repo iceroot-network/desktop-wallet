@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { forgetReminders } from "./transactionReminders";
+import { testReminders, transactionId } from "./test/operationScreen";
 import { PqError } from "./shared/wallet-ops/errors";
 import { ValidatorSession, type ValidatorDeps } from "./validatorSession";
 import { MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
@@ -392,7 +394,7 @@ describe("the watch of the sent transaction", () => {
 });
 
 describe("an earlier send that got no answer", () => {
-  afterEach(() => { forgetUnresolved(); });
+  afterEach(() => { forgetUnresolved(); forgetReminders(); });
   const EARLIER = "ee".repeat(32);
   const unanswered = () => { throw new PqError("Timeout", "The node did not answer."); };
 
@@ -405,15 +407,37 @@ describe("an earlier send that got no answer", () => {
     expect(open().session.view.unknown).toBe(true);
   });
 
-  test("a session opened while an earlier send of the wallet is unsettled starts with the warning, and an admitted send settles it", async () => {
-    holdUnresolved(FUNDED_ADDRESS, EARLIER, pin);
-    const { session } = open();
-    expect(session.view.unknown).toBe(true);
+  test("an admitted validator action preserves the earlier reminder and the new one", async () => {
+    const profile = testReminders([EARLIER]);
+    const reminders = profile.open();
+    const { session, log } = open({}, { reminders });
+    await reminders.open();
+    expect(reminders.view.phase).toBe("unchecked");
+    await session.prepareResignation("temporary");
+    expect(log).toEqual([]);
+    expect(reminders.acknowledge("temporary")).toBe(true);
     await session.prepareResignation("temporary");
     await session.confirm("temporary");
     expect(session.view.stage).toBe("sent");
-    expect(session.view.unknown).toBe(false);
-    expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBeUndefined();
+    expect(profile.ids()).toEqual([EARLIER, transactionId]);
+    expect(log.filter(item => item === "id_signed_submit")).toHaveLength(1);
+  });
+
+  test("registration rechecks an earlier ID after key file creation and before signing", async () => {
+    const profile = testReminders([EARLIER]);
+    const reminders = profile.open();
+    const { session, log } = open({}, { reminders });
+    await reminders.checkAgain();
+    reminders.acknowledge(JSON.stringify(["alder", "alder"]));
+    await session.prepareRegistration(form);
+    profile.check.mockResolvedValueOnce([{ id: EARLIER, kind: "pending" }]);
+    await session.confirm(JSON.stringify(["alder", "alder"]));
+    expect(log).toContain("id_validator_keys_save");
+    expect(session.savedFiles).toBeTruthy();
+    expect(session.view.stage).toBe("details");
+    expect(log).not.toContain("id_draft_sign");
+    expect(log).not.toContain("id_signed_submit");
+    expect(profile.ids()).toEqual([EARLIER]);
   });
 
   test.each(["registration", "resignation", "waiting", "unavailable", "replaced", "closed"] as const)(
@@ -482,14 +506,21 @@ describe("an earlier send that got no answer", () => {
     expect(session.view.unknown).toBe(false);
   });
 
-  test("a later try that gets no answer tracks the newer send", async () => {
-    holdUnresolved(FUNDED_ADDRESS, EARLIER, pin);
-    const { session } = open({ overrides: { id_signed_submit: unanswered } });
+  test("a later timeout keeps both submissions across reopening", async () => {
+    const profile = testReminders([EARLIER]);
+    const reminders = profile.open();
+    const { session } = open({ overrides: { id_signed_submit: unanswered } }, { reminders });
+    await reminders.checkAgain();
+    reminders.acknowledge("temporary");
     await session.prepareResignation("temporary");
     await session.confirm("temporary");
     expect(session.view.kept).toBe(true);
-    expect(unresolvedSend(FUNDED_ADDRESS, pin)).not.toBe(EARLIER);
-    expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBeDefined();
+    expect(profile.ids()).toEqual([EARLIER, transactionId]);
+    await session.close();
+    forgetReminders();
+    const next = profile.open();
+    await next.checkAgain();
+    expect(next.view.rows.map(row => row.id)).toEqual([transactionId, EARLIER]);
   });
 
   test("a kept transaction that is refused with an answer leaves the earlier unanswered send tracked", async () => {

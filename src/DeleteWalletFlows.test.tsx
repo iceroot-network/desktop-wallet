@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { DeleteAllWalletsFlow, DeleteWalletFlow, merge, type DeleteWallets } from "./DeleteWalletFlows";
 import type { WalletReference } from "./storage";
 import type { DeletionOutcome } from "./walletDeletion";
 
-afterEach(cleanup);
+const affected = vi.hoisted(() => vi.fn<(profileId: string, ids: readonly string[]) => Promise<boolean>>());
+vi.mock("./reminderStore", () => ({ affectsReminders: affected }));
+afterEach(() => { cleanup(); affected.mockReset(); });
 
 const ADDRESS = "dAddressOfTheWalletBeingDeletedInFull1234567890";
 const MAIN: WalletReference = { id: "main", name: "Main", kind: "phrase", address: ADDRESS, index: 0, createdAt: "2026-01-01" };
@@ -274,6 +276,71 @@ const rows = () => [...document.querySelectorAll(".flow-panel.is-current .flow-f
 const listUnder = (text: string) => [...within(screen.getByRole("status")).getByText(text).nextElementSibling!.querySelectorAll("dt")].map(name => name.textContent);
 const deleteAll = () => screen.getByRole<HTMLButtonElement>("button", { name: "Delete all wallets" });
 const typeWord = (text: string) => fireEvent.change(screen.getByLabelText("Type DELETE ALL to confirm"), { target: { value: text } });
+
+test("removal discloses a retained reminder and declining deletes nothing", async () => {
+  affected.mockResolvedValue(true);
+  const remove = vi.fn();
+  const { onExit } = renderFlow(MAIN, remove, { profileId: "profile", privateMode: true });
+  await screen.findByText(/Deleting a wallet does not cancel/);
+  expect(affected).toHaveBeenCalledWith("profile", [MAIN.id]);
+  expect(document.body.textContent).not.toContain(ADDRESS);
+  toConfirm();
+  const confirmation = within(danger().closest("form")!);
+  expect(confirmation.getByText(/Checks stop until/)).toBeTruthy();
+  fireEvent.click(confirmation.getByRole("button", { name: "Cancel" }));
+  expect(onExit).toHaveBeenCalledOnce();
+  expect(remove).not.toHaveBeenCalled();
+  expect(document.body.textContent).not.toContain(ADDRESS);
+});
+
+test.each(["single", "all"])("tracked-only removal (%s) starts immediately without checking reminders", async scope => {
+  const remove = vi.fn(async () => ({ deleted: [WATCHED.id], unsaved: [], kept: [] }));
+  if (scope === "single") renderFlow(WATCHED, remove, { profileId: "profile" });
+  else renderAll([WATCHED], remove, { profileId: "profile" });
+  toConfirm();
+  if (scope === "all") typeWord("DELETE ALL");
+  const confirm = scope === "single" ? danger() : deleteAll();
+  expect(affected).not.toHaveBeenCalled();
+  expect(screen.queryByText(/Deleting a wallet does not cancel/)).toBeNull();
+  expect(confirm.disabled).toBe(false);
+  fireEvent.click(confirm);
+  expect(remove).toHaveBeenCalledWith([WATCHED.id]);
+  expect(affected).not.toHaveBeenCalled();
+  await screen.findByRole("heading", { name: scope === "single" ? "Wallet deleted." : "All wallets deleted." });
+});
+
+test("the confirmation must reflect the current reminder state", async () => {
+  affected.mockResolvedValueOnce(false).mockResolvedValue(true);
+  const remove = vi.fn(async () => ({ deleted: [MAIN.id], unsaved: [], kept: [] }));
+  renderFlow(MAIN, remove, { profileId: "profile" });
+  toConfirm();
+  await waitFor(() => expect(danger().disabled).toBe(false));
+  expect(screen.queryByText(/Deleting a wallet does not cancel/)).toBeNull();
+  fireEvent.click(danger());
+  await screen.findByText(/Deleting a wallet does not cancel/);
+  expect(remove).not.toHaveBeenCalled();
+  fireEvent.click(danger());
+  await screen.findByText("Wallet deleted.");
+  expect(remove).toHaveBeenCalledOnce();
+});
+
+test("Delete all blocks on a failed check and rechecks only the remaining signing wallets", async () => {
+  affected.mockRejectedValueOnce(new Error("Disk")).mockResolvedValue(true);
+  const remove = vi.fn(async () => ({ deleted: [FIRST.id], kept: [SECOND.id, THIRD.id], unsaved: [] }));
+  renderAll([FIRST, SECOND, THIRD], remove, { profileId: "profile" });
+  toConfirm();
+  typeWord("DELETE ALL");
+  await screen.findByText(/Could not read the saved transaction status/);
+  expect(deleteAll().disabled).toBe(true);
+  expect(remove).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+  await screen.findByText(/Deleting a wallet does not cancel/);
+  expect(affected).toHaveBeenLastCalledWith("profile", [FIRST.id, SECOND.id]);
+  fireEvent.click(deleteAll());
+  await screen.findByText("Some wallets were not deleted.");
+  await waitFor(() => expect(affected).toHaveBeenLastCalledWith("profile", [SECOND.id]));
+  expect(remove).toHaveBeenCalledOnce();
+});
 
 test("wallet removal distinguishes repeated names in the full list too", () => {
   renderAll([{ ...MAIN, name: "Studio" }, { ...WATCHED, name: "Studio" }], undefined, { privateMode: true });

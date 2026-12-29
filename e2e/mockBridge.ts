@@ -30,8 +30,23 @@ export type BridgeOptions = {
   readonly preview?: { readonly contacts: readonly { id: string; name: string; address: string; note: string }[] };
 };
 
+type MockReminder = { sender: string; chainId: string; genesisHash: string; transactionId: string };
+type MockScope = Omit<MockReminder, "transactionId"> & { walletId: string };
+type ReminderRequest =
+  | { kind: "affected"; walletIds: string[] }
+  | { kind: "list"; scope: MockScope }
+  | { kind: "record" | "resolve"; scope: MockScope; transactionId: string; revision: string };
+type ReminderMemory = (profileId: string | null, items?: MockReminder[]) => Promise<MockReminder[]>;
+
 /** Installs the mock before any page script runs. */
 export async function installBridge(page: Page, options: BridgeOptions) {
+  // Keep synthetic vault entries in this test only. Reloading the page clears frontend memory.
+  const reminders = new Map<string, MockReminder[]>();
+  await page.exposeFunction("__mockReminders", (id: string | null, items?: MockReminder[]) => {
+    if (id === null) { reminders.clear(); return []; }
+    if (items) reminders.set(id, items);
+    return reminders.get(id) ?? [];
+  });
   await page.addInitScript(source, options);
 }
 
@@ -67,6 +82,9 @@ function source(options: BridgeOptions) {
   const store = window.localStorage;
   const calls: { command: string; args: Record<string, string> }[] = [];
   const sent: MockTransaction[] = [];
+  const reminders = (window as unknown as { __mockReminders: ReminderMemory }).__mockReminders;
+  let reminderSession = 0;
+  let revision = 0;
   const keys = new Map<number, { index: number; address: string }>();
   const drafts = new Map<number, MockTransaction>();
   const signed = new Map<number, MockTransaction>();
@@ -242,7 +260,7 @@ function source(options: BridgeOptions) {
       index.profiles.push(summaryFor(profile, false));
       writeIndex(index);
       unlockedVault = { profileId: profile.id, password, profile, legacyPasswordWalletIds: [] };
-      return { profile, legacyPasswordWalletIds: [] };
+      return { profile, legacyPasswordWalletIds: [], reminderSession: String(++reminderSession) };
     },
     profile_unlock: args => {
       const profileId = String(args.profileId);
@@ -251,7 +269,37 @@ function source(options: BridgeOptions) {
       if (!record) return readLegacyProfiles().some(p => p.id === profileId) ? fail("LegacyProfile") : fail("ProfileNotFound");
       if (record.password !== password) return fail("WrongPassword");
       unlockedVault = { profileId, password, profile: record.profile, legacyPasswordWalletIds: [...record.legacyPasswordWalletIds] };
-      return { profile: record.profile, legacyPasswordWalletIds: [...record.legacyPasswordWalletIds] };
+      return { profile: record.profile, legacyPasswordWalletIds: [...record.legacyPasswordWalletIds], reminderSession: String(++reminderSession) };
+    },
+    transaction_reminders: async args => {
+      const { profileId, session } = args;
+      if (!unlockedVault || profileId !== unlockedVault.profileId || session !== String(reminderSession)) return fail("VaultLocked");
+      const profile = unlockedVault.profile;
+      const request = args.request as ReminderRequest;
+      const reply = (result: unknown) => ({ profileId, session, result });
+      const items = await reminders(profileId);
+      const wallets = profile.wallets.filter(wallet => wallet.kind === "phrase");
+      if (request.kind === "affected") {
+        const affected = wallets.some(wallet => request.walletIds.includes(wallet.id) && items.some(item => item.sender === wallet.address));
+        return reply({ kind: "affected", affected });
+      }
+      const { scope } = request;
+      const { sender, chainId, genesisHash } = scope;
+      if (!wallets.some(wallet => wallet.id === scope.walletId && wallet.address === sender) ||
+          chainId !== profile.network.chainId || genesisHash !== profile.network.nethash) return fail("InvalidArgument");
+      const matches = (item: MockReminder) => item.sender === sender && item.chainId === chainId && item.genesisHash === genesisHash;
+      const ids = items.filter(matches).map(item => item.transactionId);
+      if (request.kind === "list") return reply({ kind: "listed", scope, revision: String(revision), ids });
+      const { transactionId } = request;
+      if (request.revision !== String(revision)) return fail("InvalidArgument");
+      const existed = ids.includes(transactionId);
+      if (request.kind === "record") {
+        if (!existed) await reminders(profileId, [...items, { sender, chainId, genesisHash, transactionId }]);
+        return reply({ kind: "recorded", scope, transactionId, existed, revision: String(++revision) });
+      }
+      if (request.kind !== "resolve" || !existed) return fail("InvalidArgument");
+      await reminders(profileId, items.filter(item => !matches(item) || item.transactionId !== transactionId));
+      return reply({ kind: "resolved", scope, transactionId, revision: String(++revision) });
     },
     configure_system_lock: () => null,
     profile_lock: () => {
@@ -317,7 +365,7 @@ function source(options: BridgeOptions) {
       writeIndex(index);
       return index;
     },
-    profile_remove: args => {
+    profile_remove: async args => {
       const profileId = String(args.profileId);
       const record = readVault(profileId);
       if (record) {
@@ -336,18 +384,20 @@ function source(options: BridgeOptions) {
         writeLegacyProfiles(legacy.filter(profile => profile.id !== profileId));
         removeProfileKeystores(profileId);
       }
+      await reminders(profileId, []);
       if (unlockedVault?.profileId === profileId) unlockedVault = null;
       const index = readIndex();
       index.profiles = index.profiles.filter(entry => entry.id !== profileId);
       writeIndex(index);
       return index;
     },
-    profile_reset_all: args => {
+    profile_reset_all: async args => {
       if (args.confirmReset !== true) return fail("InvalidArgument");
       if (typeof args.profileId === "string") {
         const record = readVault(args.profileId);
         if (record && (!Array.isArray(args.password) || record.password !== text(args.password as number[]))) return fail("WrongPassword");
       }
+      await reminders(null);
       for (const key of Object.keys(store)) {
         if (key.startsWith("bridge-vault/") || key.startsWith("bridge-keystore/") || key === stateKey || key === indexKey) store.removeItem(key);
       }
@@ -461,7 +511,7 @@ function source(options: BridgeOptions) {
       if (!index.profiles.some(entry => entry.id === profileId)) index.profiles.push(summaryFor(found, false));
       writeIndex(index);
       unlockedVault = { profileId, password: newPassword, profile: found, legacyPasswordWalletIds: remainingLegacyWalletIds };
-      return { profile: found, autoMatchedWalletIds, remainingLegacyWalletIds };
+      return { profile: found, autoMatchedWalletIds, remainingLegacyWalletIds, reminderSession: String(++reminderSession) };
     },
     profile_migrate_wallet: args => {
       const profileId = String(args.profileId);

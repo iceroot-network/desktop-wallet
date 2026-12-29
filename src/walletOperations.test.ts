@@ -128,6 +128,8 @@ test("a tracked wallet cannot unlock or prepare a draft", async () => {
   const operations = walletOperations(net, setting, "profile", wallet);
   await expect(operations.unlock(() => true)).rejects.toThrow(/tracked wallet cannot sign/);
   const session = operations.session(() => {});
+  expect(session.reminders).toBeUndefined();
+  expect(operations.reminders()).toBeUndefined();
   await session.prepareOperation({ kind: "burn", amount: "1", memo: "" });
   expect(session.view.error).toMatch(/wallet is locked/i);
   await session.close();
@@ -187,6 +189,10 @@ test("invalid names and unconfirmed connections cannot send lookup requests", as
 });
 
 const native = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("./profileVault", async original => {
+  const session = { profileId: "profile", generation: "1" };
+  return { ...await original<typeof import("./profileVault")>(), currentVaultSession: () => session };
+});
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true, invoke: native.invoke }));
 afterEach(() => { lockAll(); native.invoke.mockReset(); });
 
@@ -197,6 +203,11 @@ async function validatorAccount(state = "key_and_second", missing = false) {
   const made = validatorPlatform({ genesisHash: setting.nethash });
   native.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
     const name = command.replace("plugin:iceroot|", "");
+    if (name === "transaction_reminders") {
+      const request = args.request as { kind: string; scope: unknown };
+      if (request.kind !== "list") throw new Error("Unexpected save");
+      return { profileId: args.profileId, session: args.session, result: { kind: "listed", scope: request.scope, revision: "0", ids: [] } };
+    }
     if (name === "vault_unlock_wallet") return { key: 2, address: wallet.address, publicKey: "cd".repeat(8) };
     if (name === "id_account_signer") {
       if (missing) throw { code: "BuildRefused", details: { problem: "missing-signers" } };
@@ -216,6 +227,9 @@ test.each(["register", "temporary", "permanent", "revoke"] as const)("validator 
   const { session, command } = await validatorAccount();
   if (kind === "register") await session.prepareRegistration(registration);
   else await session.prepareResignation(kind);
+  expect(native.invoke).toHaveBeenCalledWith("transaction_reminders", expect.objectContaining({
+    profileId: "profile", session: "1", request: expect.objectContaining({ kind: "list" }),
+  }));
   expect(command).toHaveBeenCalledWith(kind === "register" ? "id_draft_validator_register_files" : "id_draft_validator_resign", expect.objectContaining({ key: 42 }));
   expect(session.view.stage).toBe("review");
   await session.close();

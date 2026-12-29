@@ -1,11 +1,14 @@
 import { currentKey, dropSigner, makeSigner, type SignerOutcome } from "./accountSigner";
 import type { Network } from "./chainTypes";
-import { readAccountRecord, type AccountRecord } from "./chainReads";
+import { ask, readAccountRecord, type AccountRecord } from "./chainReads";
 import { heartwoodOf } from "./heartwoodNetwork";
 import { lockCount } from "./keys";
 import { identityChecked } from "./lifecycle";
 import type { NetworkSetting } from "./network";
 import { openLegacyVaultKey, openVaultKey, pqKeyFor } from "./pqKeys";
+import { ReminderHistory } from "./reminderHistory";
+import { reminderStore } from "./reminderStore";
+import { TransactionReminders } from "./transactionReminders";
 import { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import { trustedChain } from "./shared/wallet-ops/pqSend";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
@@ -56,6 +59,18 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     return query(current);
   }
 
+  function reminders() {
+    if (wallet.kind !== "phrase" || !pin) return;
+    const scope = { ...pin, sender: wallet.address, walletId: wallet.id };
+    const store = reminderStore(profileId, scope);
+    const history = new ReminderHistory();
+    return new TransactionReminders({ profileId, ...scope }, {
+      ...store, current: () => store.current() && identityChecked(net),
+    }, (ids, older, current) => read(reader => history.check(
+      (side, route, body) => ask(reader, side, route, body), wallet.address, scope, ids, older, current,
+    )), () => history.reset());
+  }
+
   const isUnlocked = () => wallet.kind === "phrase" && pqKeyFor(wallet.id) !== undefined;
   async function unlock(stillOpen: () => boolean, legacyPassword?: string) {
     requireIdentity();
@@ -92,6 +107,7 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     /** What the network's coin is shown as: "tROOT" on the test network, "ROOT" elsewhere. Decided by the chain, never by the symbol the node reports. */
     ticker: nativeTicker(net, setting),
     isUnlocked,
+    reminders,
     unlock,
     unlockPeer,
     /** Every wallet of this profile that can sign, with whether its key is open. */
@@ -143,6 +159,7 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     /** The account's ROOT balance, read fresh. */
     balance: () => read(current => current.account(wallet.address)).then(state => state.balance),
     validatorSession: (onSent: () => void) => new ValidatorSession({
+      reminders: reminders(),
       platform: walletPlatform,
       profileId,
       wallet,
@@ -158,6 +175,7 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
       onSent,
     }),
     session: (onSent: () => void, onVoteRefusal?: VoteRefusal) => new TransferSession({
+      reminders: reminders(),
       platform: onVoteRefusal ? votePlatform(walletPlatform, onVoteRefusal) : walletPlatform,
       profileId,
       wallet,

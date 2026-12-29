@@ -25,6 +25,7 @@ import { filled } from "./recipientList";
 import { clearSendForm, saveSendForm, savedSendForm } from "./sendForm";
 import { watchFinality } from "./shared/wallet-ops/finalityWatch";
 import { WatchStopped } from "./WatchStopped";
+import { TransactionReminderNotice, useReminderProtection } from "./TransactionReminderNotice";
 import { holdUnresolved, settleUnresolved, unresolvedSend } from "./shared/wallet-ops/transferSession";
 import { ContactIcon, WalletIcon } from "./WalletIcon";
 import "./transfer-pages.css";
@@ -154,7 +155,7 @@ type Sent = { readonly id: string; readonly address: string; readonly netDebit: 
 export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPending, contacts, privateMode, net, setting, balance, height, operations, signer, onAssets, onChanged, onActivity, onExit }: {
   profileId: string; selected: WalletReference | null; contacts: Contact[]; privateMode: boolean; net: Network; setting: NetworkSetting;
   wallets?: readonly WalletReference[]; onFrom?: (id: string) => void; fromPending?: boolean;
-  balance?: bigint; height?: bigint; operations?: Pick<AccountOperations, "assetBalances" | "balance"> & Partial<Pick<AccountOperations, "resolveName">>;
+  balance?: bigint; height?: bigint; operations?: Pick<AccountOperations, "assetBalances" | "balance"> & Partial<Pick<AccountOperations, "resolveName" | "reminders">>;
   /** The key that signs this account's next transaction (a rotated, second-key or multisig account is signed by the account signer, not the wallet's own key). */
   signer?: () => Promise<number | undefined>; onAssets?: () => void; onChanged: () => Promise<void>; onActivity?: () => void; onExit: () => void;
 }) {
@@ -184,7 +185,9 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   // A send that failed with its signed transaction kept: it may be sent again, or dropped.
   const [kept, setKept] = useState(false);
   // A second screen must reflect the result when the original submission finishes.
-  const unknown = selected !== null && unresolvedSend(selected.address, chain) !== undefined;
+  const reminders = useMemo(() => selected?.kind === "phrase" ? operations?.reminders?.() : undefined,
+    [operations, profileId, selected?.id, selected?.kind, account]);
+  const unknown = reminders?.unresolved ?? (selected !== null && unresolvedSend(selected.address, chain) !== undefined);
   const [copied, setCopied] = useState("");
   // Shown only if this wallet still uses a pre-migration per-wallet password.
   const [legacyPasswordNeeded, setLegacyPasswordNeeded] = useState(false);
@@ -216,7 +219,9 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   // itself and a sent transaction's outcome stays on screen.
   useEffect(() => subscribeLocks(() => {
     relock(count => count + 1);
-    if (sentNow.current || working.current) return;
+    if (sentNow.current) return;
+    reminders?.invalidate();
+    if (working.current) return;
     setLockedNotice(true);
     const held = reviewNow.current;
     if (held) { setReview(null); setKept(false); void releaseDraft(held.draft).catch(() => undefined); }
@@ -227,7 +232,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
       setError(unknownNow.current ? MAY_HAVE_BEEN_RECEIVED : "Nothing was sent.");
     }
     askNow("stay");
-  }), [askNow]);
+  }), [askNow, reminders]);
 
   // The details are kept in memory while this page is open, so that a gate that closes and reopens the page
   // does not empty them (sendForm.ts). A sent transfer ends them.
@@ -270,10 +275,13 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     // Reads every 4 s for a minute, then every 10 s, for 30 minutes: finality can come 14.4 minutes after inclusion.
     return watchFinality({
       read: () => transactionState(reader, sent.address, sent.id),
-      onState: setTxState,
+      onState: state => {
+        setTxState(state);
+        if (state.kind !== "waiting" && reminders?.unresolved) void reminders.included(sent.id);
+      },
       onStopped: () => setWatchStopped(true),
     });
-  }, [sent, net, watchRound]);
+  }, [sent, net, watchRound, reminders]);
 
   // Number the complete list before filtering out tracked wallets or the sender.
   const walletChoices = useMemo(() => {
@@ -286,6 +294,8 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   }, [contacts]);
 
   const entries: readonly Entry[] = mode === "single" ? [single] : rows;
+  const details = JSON.stringify([mode, entries, memo]);
+  const reminderBlocked = useReminderProtection(reminders, details);
   const recipients = useRecipientNames(entries, operations?.resolveName, text => addressProblem(net, text), {
     editing: !sent && !review, history: nameHistory, allEntries: [single, ...rows],
   });
@@ -377,7 +387,8 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     // Nothing is built through a connection whose chain identity a failed read left unchecked.
     if (!identityChecked(net) || needsAddress) return;
     // An earlier try of this address that got no answer is looked up first: nothing new is drafted before the chain is asked.
-    const earlier = unresolvedSend(selected.address, chain);
+    if (reminders && !fillMax && !refresh && (!await reminders.review(formKey(entries, memo)) || !stillOpen())) return;
+    const earlier = reminders ? undefined : unresolvedSend(selected.address, chain);
     const reader = heartwoodOf(net)?.reader;
     if (earlier !== undefined && reader) {
       let state: TxState;
@@ -530,7 +541,14 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
       }
       if (!unchanged) { refreshMax(); return; }
     }
-    await submitOnce(account, () => signAndSubmit(review));
+    await submitOnce(account, async () => {
+      if (!reminders) return signAndSubmit(review);
+      const started = await reminders.sign(review.form, review.preview.id, async () => {
+        if (active()) await signAndSubmit(review);
+        else if (mounted.current) await dropReview(review);
+      });
+      if (!started && mounted.current) await dropReview(review);
+    });
   });
 
   async function signAndSubmit(review: Review) {
@@ -558,22 +576,32 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     const handle = signed.current;
     if (handle === null || !link.current) return;
     const address = selected!.address;
-    const previous = unresolvedSend(address, chain);
-    // Keep the id even if this page closes. A late reply can only settle its own marker.
-    holdUnresolved(address, id, chain);
+    const previous = reminders ? undefined : unresolvedSend(address, chain);
+    if (!reminders) holdUnresolved(address, id, chain);
     setStatus("Sending to the network…");
     try {
-      await submitSigned(handle);
+      if (reminders) {
+        const send = () => submitSigned(handle);
+        const transmitted = kept ? await reminders.retry(id, send) : await reminders.submit(id, send);
+        if (!transmitted) {
+          signed.current = null;
+          await releaseSigned(handle);
+          if (mounted.current) { askNow("stay"); await dropReview(null); }
+          return;
+        }
+        if (!mounted.current) return;
+      } else await submitSigned(handle);
     } catch (reason) {
+      if (reminders && !mounted.current) return;
       if (sendWasAdmitted(reason)) {
         await releaseSigned(handle);
       } else {
-        if (!sendOutcomeUnknown(reason) && unresolvedSend(address, chain) === id) {
+        if (!reminders && !sendOutcomeUnknown(reason) && unresolvedSend(address, chain) === id) {
           if (previous !== undefined) holdUnresolved(address, previous, chain);
           else settleUnresolved(address, id, chain);
         }
-        const outstanding = unresolvedSend(address, chain);
-        const maybeSent = outstanding !== undefined;
+        const outstanding = reminders ? undefined : unresolvedSend(address, chain);
+        const maybeSent = reminders?.unresolved ?? (outstanding !== undefined);
         if (sendNeedsNewDraft(reason)) {
           await releaseSigned(handle); signed.current = null;
           askNow("stay");
@@ -583,14 +611,14 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
           // Retrying only these signed bytes cannot apply the same payment twice.
           setKept(true);
           // The first timeout already explains this retry. Also warn about any earlier unanswered payment.
-          const earlier = maybeSent && (previous !== undefined || outstanding !== id);
+          const earlier = maybeSent && (reminders ? unknown || !sendOutcomeUnknown(reason) : previous !== undefined || outstanding !== id);
           setError(keepUncertainty(pqErrorText(reason, "The transaction could not be sent.", symbol), earlier));
         }
         return;
       }
     }
     signed.current = null;
-    settleUnresolved(address, id, chain);
+    if (!reminders) settleUnresolved(address, id, chain);
     setReview(null); setKept(false);
     setSent({ id, address, netDebit: from.shown.netDebit });
     setTxState({ kind: "waiting" });
@@ -606,18 +634,22 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     askNow("stay");
     await dropReview(review);
     // After an answer that never came the node may hold the transaction: nothing is promised.
-    setError(unknown ? MAY_HAVE_BEEN_RECEIVED : "Nothing was sent.");
+    setError(unknown ? (reminders ? "" : MAY_HAVE_BEEN_RECEIVED) : "Nothing was sent.");
   };
 
   const exit = () => { clearSendForm(); onExit(); };
   const copy = (text: string, label: string) => { void navigator.clipboard.writeText(text).then(() => setCopied(label), () => setCopied("Clipboard unavailable")); };
 
   const stage = sent ? 2 : review ? 1 : 0;
-  const notice = !busy && !sent && submitting ? SUBMITTING : error || (!busy && !sent && unknown ? MAY_HAVE_BEEN_RECEIVED : "");
+  const notice = !busy && !sent && submitting ? SUBMITTING : error || (!reminders && !busy && !sent && unknown ? MAY_HAVE_BEEN_RECEIVED : "");
+  const ready = !needsAddress && !needsAmount && !memoTooLong;
   const askLegacyPassword = locked && legacyPasswordNeeded;
 
   return <Flow title="Send a transfer" steps={[{ id: "details", title: "Details" }, { id: "review", title: "Review" }, { id: "result", title: "Result" }]} current={stage} onExit={busy ? undefined : exit} exitLabel={sent ? "Close" : "Cancel"}>
     <fieldset disabled={busy} className={`flow-form transaction-fields${stage === 0 ? " send-details" : ""}`}>
+      <TransactionReminderNotice gate={reminders} stage={sent ? "sent" : kept ? "retry" : review ? "review" : "details"}
+        form={details} privateMode={privateMode} disabled={busy || submitting} ready={ready}
+        onActivity={onActivity} onReview={() => void prepare()} />
       {stage === 0 && <>
         <div className="field send-source">
           <div className="display-field">
@@ -685,7 +717,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
         {askLegacyPassword && <label className="field"><span>Previous password of {senderLabel}</span><input ref={passwordField} type="password" autoComplete="off" /><small>Enter this wallet’s previous password once to update it to your profile password.</small></label>}
         <div className="send-review">
           <p className="flow-note">Check the address, amount and network fee on the next step. Nothing is sent before you confirm.</p>
-          <button className="button button-primary" disabled={submitting || needsAddress || needsAmount || memoTooLong} onClick={() => void prepare()}>Review transaction <ArrowRight size={16} aria-hidden="true" /></button>
+          <button className="button button-primary" disabled={submitting || reminderBlocked || !ready} onClick={() => void prepare()}>Review transaction <ArrowRight size={16} aria-hidden="true" /></button>
         </div>
       </>}
       {stage === 1 && review && <div className="transfer-review">

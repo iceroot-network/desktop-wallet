@@ -5,6 +5,7 @@ import { PortalSignIn } from "./PortalSignIn";
 import { Flow } from "./Flow";
 import { lockCount, subscribeLocks } from "./keys";
 import { PRESETS } from "./shared/wallet-ops/networks";
+import { TransactionReminderNotice, useReminderProtection } from "./TransactionReminderNotice";
 import { useOnLock } from "./onLock";
 import { pqErrorText, walletUpdateHint } from "./pqKeys";
 import { useOperationRead } from "./useOperationRead";
@@ -254,10 +255,15 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
   const mismatch = registering && !filesKept && again !== "" && again !== passphrase ? "The two passphrases are not the same." : null;
   const ready = !directoryUnavailable && (!registering || (typed !== "" && nameBad === null && (filesKept || (passBad === null && passphrase === again))));
   const formKey = registering ? JSON.stringify([typed, heldName === null ? typed : null]) : action;
+  // Count edits without copying a key file passphrase into the form identity.
+  const [edits, setEdits] = useState(0);
+  const details = JSON.stringify([formKey, name, edits]);
+  const reminderBlocked = useReminderProtection(session.reminders, details);
   const returnToDetails = () => { setMessage(""); void session.editDetails(); };
 
-  async function prepare(event: FormEvent) {
-    event.preventDefault();
+  async function prepare(event?: FormEvent) {
+    event?.preventDefault();
+    if (event && reminderBlocked) return;
     if (starting.current || busy || !ready) return;
     starting.current = true;
     setMessage("");
@@ -312,11 +318,13 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
   }
   // An earlier send of this wallet that got no answer may already be in the pool: until it is settled the details and the review say so,
   // as the Send page does, whether or not a signed transaction is kept.
-  const shownMessage = keepUncertainty(message || view.error, view.unknown && !view.sent);
+  const shownMessage = keepUncertainty(message || view.error, view.unknown && !view.sent && (!session.reminders || view.kept));
   return <Flow title={TITLES[action]} steps={STEPS} current={stage} outcome={stage === 2 ? "success" : undefined}
     onExit={busy ? undefined : onExit} exitLabel={stage === 2 ? "Close" : "Cancel"}
     onStep={stage === 1 && !busy && !view.kept ? returnToDetails : undefined}>
-    {stage === 0 && <form onSubmit={prepare}>
+    <TransactionReminderNotice gate={session.reminders} stage={view.kept ? "retry" : view.stage} form={details}
+      privateMode={hideBalances} disabled={busy} ready={ready} onActivity={onActivity} onReview={() => void prepare()} />
+    {stage === 0 && <form onSubmit={prepare} onChange={() => setEdits(value => value + 1)}>
       <fieldset className="flow-form transaction-fields" disabled={busy}>
         <p className="flow-intro">From {walletName}</p>
         {registering ? <>
@@ -339,7 +347,7 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
             </>}
         </> : <p className="flow-note">{TITLES[action]}. The next screen shows exactly what you sign. Nothing is sent before you confirm.</p>}
         {locked && !operations.isUnlocked() && <p className="flow-note" role="status">{LOCKED_NOTICE}</p>}
-        <button className="button button-primary" type="submit" disabled={!ready}>Review transaction</button>
+        <button className="button button-primary" type="submit" disabled={!ready || reminderBlocked}>Review transaction</button>
       </fieldset>
     </form>}
     {view.review && <fieldset className="flow-form transaction-fields" disabled={busy}>
