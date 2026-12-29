@@ -4,8 +4,8 @@
 // Found on the wallet reads the lifecycle already makes (lifecycle.ts, `followWallets`): when a
 // wallet with a rule reads with another balance or nonce than at its last read, the newest page of
 // its history is read (walletData.ts, `historyOf`) and each confirmed transfer not seen before is
-// matched against the rule. A wallet's first read only records what is already there, so nothing
-// from before the profile connected or the rule was set is reported. One page holds 25 records:
+// matched against the rule. A delayed first history can already contain payments after monitoring
+// began. Use the first checked wallet update as the boundary for that rule. One page holds 25 records:
 // when more of a wallet's transfers arrive between two reads, the next pages are read, back to the
 // newest transfer already seen (at most `MAX_PAGES` pages). Check again when a changed account has
 // no new record or the first page predates that account read. Deliver any matching transfers now,
@@ -207,6 +207,9 @@ export function createAlertReader(read: (address: string, page: number) => Promi
   type Followed = {
     /** The target as the newest update gave it: its rule applies to what the next answer finds. */
     target: AlertTarget;
+    /** Shared tip of the first checked update for this target, independent of when its history answers. */
+    readonly startHeight: bigint;
+    readonly startState: string;
     /** `balance:nonce` at the last read the seen set stands for. */
     state: string | null;
     /** Preserve the account height that prompted the check even as the chain advances. */
@@ -214,7 +217,7 @@ export function createAlertReader(read: (address: string, page: number) => Promi
     /** The state a history read is under way for, until its answer or failure arrives: the same state is not read again meanwhile. */
     scanning: string | null;
     seen: Set<string> | null;
-    /** Fallback only if the initial page budget ended without any confirmed record. */
+    /** Keep the starting boundary when a limited or delayed initial scan found no confirmed record. */
     floor: bigint | null;
     /** A delayed lookup to resume at the next checked wallet update, without resetting its budget. */
     retry: { state: string; late: number; height: bigint } | null;
@@ -265,15 +268,16 @@ export function createAlertReader(read: (address: string, page: number) => Promi
       // Oldest first, so the seen set drops the oldest ids when it is full.
       const confirmed = records.reverse();
       const before = entry.seen;
-      if (!before && limited && !confirmed.length) entry.floor = height;
-      const fresh = before ? confirmed : [];
+      const changed = state !== entry.startState;
+      if (!before && !confirmed.length && (limited || changed)) entry.floor = entry.startHeight;
+      const fresh = before ? confirmed : confirmed.filter(record => record.block!.height > entry.startHeight);
       const seen = before ?? new Set<string>();
       for (const record of confirmed) { seen.delete(record.id); seen.add(record.id); }
       for (const id of seen) { if (seen.size <= SEEN_LIMIT) break; seen.delete(id); }
       entry.seen = seen;
       entry.failure = null;
       const behind = indexedHeight !== undefined && indexedHeight < height;
-      const needsMore = before !== null && (fresh.length === 0 || behind);
+      const needsMore = (before !== null || changed) && (fresh.length === 0 || behind);
       const checkedTwice = late > 0 || entry.recheck?.state === state;
       if (late === 0) {
         if (!needsMore || checkedTwice) { entry.state = state; entry.recheck = null; }
@@ -312,7 +316,10 @@ export function createAlertReader(read: (address: string, page: number) => Promi
         ids.add(record.id);
         records.push(record);
       }
-      if (!got.hasNext || (!entry.seen && records.length > 0)) return { records, indexedHeight, limited: false };
+      // The first successful read may span several pages of new transfers before it reaches the starting block.
+      if (!got.hasNext || (!entry.seen && records.some(record => record.block!.height <= entry.startHeight))) {
+        return { records, indexedHeight, limited: false };
+      }
     }
     return { records, indexedHeight, limited: true };
   }
@@ -321,14 +328,21 @@ export function createAlertReader(read: (address: string, page: number) => Promi
       if (stopped) return;
       // A wallet whose rule was turned off or removed stops counting, checked or not.
       const wanted = new Map(targets.map(target => [target.address, target]));
-      for (const [address, entry] of followed) if (!wanted.has(address)) { entry.reads.stop(); unschedule(entry); followed.delete(address); }
+      for (const [address, entry] of followed) if (wanted.get(address)?.id !== entry.target.id) {
+        entry.reads.stop();
+        unschedule(entry);
+        followed.delete(address);
+      }
       report();
       if (!gate.checked()) return;
       for (const view of data.wallets) {
         const target = wanted.get(view.ref.address);
         if (!target) continue;
         const state = `${view.balance}:${view.info.nonce}`;
-        const entry = followed.get(target.address) ?? { target, state: null, recheck: null, scanning: null, seen: null, floor: null, retry: null, failure: null, reads: newestOnly(), timer: null };
+        const entry = followed.get(target.address) ?? {
+          target, startHeight: data.height, startState: state, state: null, recheck: null, scanning: null,
+          seen: null, floor: null, retry: null, failure: null, reads: newestOnly(), timer: null,
+        };
         entry.target = target;
         followed.set(target.address, entry);
         const retry = entry.retry?.state === state ? entry.retry : null;

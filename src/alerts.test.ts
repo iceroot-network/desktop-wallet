@@ -242,6 +242,126 @@ const FUNDER_TARGET = () => both(FUNDER, "w2");
 /** A confirmed transfer to MAIN that the recorded history does not hold. */
 const arrived = () => ({ ...funding, id: "ab".repeat(32) });
 
+test.each(["late", "failed", "lagging", "removed"] as const)("startup alerts retain the start block for a %s first history", async mode => {
+  const { reader: alerting, history, alerts } = reader();
+  const targets = [MAIN_TARGET(), FUNDER_TARGET()];
+  const older = { ...funding, block: { ...funding.block!, height: read.height } };
+  const later = { ...arrived(), block: { ...funding.block!, height: read.height + 1n } };
+  const other = { ...later, id: "bc".repeat(32), block: { ...later.block, height: read.height + 2n } };
+  const next = { ...moved(1n), height: read.height + 2n };
+  history.state.pageSize = 1;
+  history.pages.set(FUNDER, [older]);
+  history.pages.set(MAIN, [older]);
+  if (mode === "late") history.state.held = true;
+  else history.failing.set(MAIN, new Error("offline"));
+  try {
+    alerting.update(read, targets);
+    await flush();
+    expect(alerts).toEqual([]);
+    history.failing.clear();
+    if (mode === "removed") alerting.update(next, [FUNDER_TARGET()]);
+    if (mode === "lagging") {
+      alerting.update(next, targets);
+      await flush();
+      expect(alerts).toEqual([]);
+    }
+    history.pages.set(MAIN, [other, later, older]);
+    if (mode === "late") history.release();
+    else alerting.update(next, targets);
+    await flush();
+    const expected = mode === "removed" ? [] : [`${later.id}:w1`, `${other.id}:w1`];
+    expect(alerts.flat().map(item => item.key)).toEqual(expected);
+    alerting.update({ ...moved(2n), height: next.height + 1n }, targets);
+    await flush();
+    expect(alerts.flat().map(item => item.key)).toEqual(expected);
+  } finally { alerting.stop(); }
+});
+
+test("startup alerts use the same starting height for wallets whose account reads finish in different blocks", async () => {
+  const { reader: alerting, history, alerts } = reader();
+  const { height } = read;
+  const payment = { ...arrived(), block: { ...funding.block!, height: height + 1n } };
+  const old = { ...funding, block: { ...funding.block!, height } };
+  const targets = [MAIN_TARGET(), FUNDER_TARGET()];
+  for (const target of targets) history.pages.set(target.address, [payment, old]);
+  const wallets = read.wallets.map((wallet, index) => ({
+    ...wallet, info: { ...wallet.info, heartwood: { height: Number(height) + index } },
+  }));
+  try {
+    alerting.update({ ...read, wallets }, targets);
+    await flush();
+    expect(alerts.flat().map(item => item.key).sort()).toEqual([`${payment.id}:w1`, `${payment.id}:w2`]);
+    alerting.update({ ...read, wallets }, targets);
+    await flush();
+    expect(alerts.flat()).toHaveLength(2);
+  } finally { alerting.stop(); }
+});
+
+test("startup alerts after an empty delayed response ignore earlier payments and duplicates", async () => {
+  const { reader: alerting, history, alerts } = reader();
+  const target = MAIN_TARGET();
+  const first = { ...funding, block: { ...funding.block!, height: read.height } };
+  const next = { ...moved(1n), height: read.height + 1n };
+  const payment = { ...arrived(), block: { ...funding.block!, height: next.height } };
+  try {
+    history.failing.set(MAIN, new Error("offline"));
+    alerting.update(read, [target]);
+    await flush();
+    history.failing.clear();
+    alerting.update(next, [target]);
+    await flush();
+    history.pages.set(MAIN, [payment, payment, first]);
+    alerting.update(next, [target]);
+    await flush();
+    expect(alerts.flat().map(item => item.key)).toEqual([`${payment.id}:w1`]);
+  } finally { alerting.stop(); }
+});
+
+test("startup alerts respect the history limit and wait for a verified identity", async () => {
+  const { reader: alerting, history, identity, alerts } = reader();
+  const recent = Array.from({ length: MAX_PAGES + 2 }, (_, index) => ({
+    ...arrived(), id: index.toString(16).padStart(64, "0"),
+    block: { ...funding.block!, height: read.height + BigInt(MAX_PAGES + 2 - index) },
+  }));
+  history.state.pageSize = 1;
+  history.pages.set(MAIN, recent);
+  identity.state.settled = "pending";
+  try {
+    alerting.update(read, [MAIN_TARGET()]);
+    await flush();
+    expect(history.count(MAIN)).toBe(MAX_PAGES);
+    expect(alerts).toHaveLength(0);
+    identity.pass();
+    await flush();
+    expect(alerts.flat().map(item => item.key)).toEqual(recent.slice(0, MAX_PAGES).reverse().map(item => `${item.id}:w1`));
+  } finally { alerting.stop(); }
+});
+
+test("startup alerts do not inherit an older rule when a different wallet tracks the same address", async () => {
+  const { reader: alerting, history, alerts } = reader();
+  const old = { ...arrived(), block: { ...funding.block!, height: read.height + 1n } };
+  const target = both(MAIN, "replacement");
+  const replacement = (step: bigint) => ({
+    ...read, height: read.height + step,
+    wallets: moved(step).wallets.map(row => ({ ...row, ref: { ...row.ref, id: row.ref.address === MAIN ? target.id : row.ref.id } })),
+  });
+  try {
+    history.state.held = true;
+    alerting.update(read, [MAIN_TARGET()]);
+    await flush();
+    history.pages.set(MAIN, [old]);
+    alerting.update(replacement(1n), [target]);
+    history.release();
+    await flush();
+    expect(alerts).toEqual([]);
+    const next = { ...old, id: "ba".repeat(32), block: { ...old.block, height: read.height + 2n } };
+    history.pages.set(MAIN, [next, old]);
+    alerting.update(replacement(2n), [target]);
+    await flush();
+    expect(alerts.flat().map(item => item.key)).toEqual([`${next.id}:replacement`]);
+  } finally { alerting.stop(); }
+});
+
 test("a wallet's first read only records its history, an unchanged wallet is not read again, and a new transfer alerts once", async () => {
   const { reader: alerting, history, alerts } = reader();
   history.pages.set(MAIN, [sent, funding]);
