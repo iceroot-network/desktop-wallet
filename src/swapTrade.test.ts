@@ -16,6 +16,7 @@ const pin = { chainId: String(chainId), genesisHash };
 const token = { symbol: "ROOT", decimals: 18 };
 const root = rootRef("tROOT");
 const silver = { id: "a".repeat(64), symbol: "SLV", decimals: 2 };
+const copper = { id: "f".repeat(64), symbol: "CPR", decimals: 3 };
 const offerId = "b".repeat(64);
 const transactionId = "c".repeat(64);
 const fee = "1000000";
@@ -39,7 +40,8 @@ function details(address: string, nonce: string) {
 
 // Use the actual chain readers, asset checks, transaction builder adapter and receipt code.
 // The SDK commands and the network return synthetic answers in the native wire formats.
-async function fixture(method: SwapRequest["method"] = "takeSwapOffer", reverse = false, first = false) {
+async function fixture(method: SwapRequest["method"] = "takeSwapOffer", reverse = false, first = false,
+  pair?: (id: string) => Promise<void>) {
   const time = Date.now();
   const config = {
     ...RECORDED.configuration, network, chain_id: chainId, genesis_hash: genesisHash,
@@ -70,13 +72,22 @@ async function fixture(method: SwapRequest["method"] = "takeSwapOffer", reverse 
     "/swap/list": { block_identifier: tip, timestamp: time, swaps: [], total_count: 0 },
   });
   const setting = { kind: "testnet" as const, relay: RELAY_BASE, indexer: INDEXER_BASE, ...pin, nethash: genesisHash };
-  const { net } = await openHeartwood(setting, post);
+  const read: typeof post = async (base, route, body) => {
+    if (!pair || route !== "/asset") return post(base, route, body);
+    const id = (body as Record<string, unknown>).asset_id;
+    if (id !== silver.id && id !== copper.id) throw new Error("Unexpected asset");
+    await pair(id);
+    const side = id === silver.id ? silver : copper;
+    return { block_identifier: tip, timestamp: time, asset: { ...asset, currency: currency(id, side.symbol, side.decimals) } };
+  };
+  const { net } = await openHeartwood(setting, read);
   const account = method === "takeSwapOffer" ? taker : maker;
   const wallet = { id: "w", name: "Wallet", address: account, kind: "phrase" as const, createdAt: "" };
   const link = { link: 4, network, ...pin, pinned: true, hrp: "tice", token: { ...token } };
   const native = { asset: root.id, amount: rootUnits };
   const issued = { asset: silver.id, amount: "500" };
-  const [give, want] = reverse ? [native, issued] : [issued, native];
+  if (pair) b.balances.push({ currency: currency(copper.id, copper.symbol, copper.decimals), value: "900" });
+  const [give, want] = pair ? [issued, { asset: copper.id, amount: "900" }] : reverse ? [native, issued] : [issued, native];
   const terms = { maker, makerNonce, expiryHeight: receipt.expiryHeight, give, want };
   const summary = { id: offerId, ...structuredClone(terms), signers: [0], carriedKey: first };
   const offerPreview = { ...structuredClone(terms), id: offerId, kind: "offer", ...pin, network };
@@ -152,6 +163,45 @@ async function fixture(method: SwapRequest["method"] = "takeSwapOffer", reverse 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+test.each(["signSwapOffer", "takeSwapOffer"] as const)("two issued assets are read in order for %s", async method => {
+  const order: string[] = [];
+  let pending = 0;
+  let peak = 0;
+  const f = await fixture(method, false, false, async id => {
+    order.push(id);
+    peak = Math.max(peak, ++pending);
+    await Promise.resolve();
+    pending--;
+  });
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const draft = await f.prepare();
+    expect(draft.review.trade).toMatchObject(method === "signSwapOffer"
+      ? { send: silver, receive: copper } : { send: copper, receive: silver });
+    await draft.dispose();
+    expect(peak).toBe(1);
+    expect(order).toEqual(Array.from({ length: attempt }, () => [silver.id, copper.id]).flat());
+  }
+  f.unsigned();
+});
+
+test.each(["cancelled", "locked", "failed"] as const)("two issued assets stop after the first read when %s", async mode => {
+  const order: string[] = [];
+  let active = true;
+  const f = await fixture("takeSwapOffer", false, false, async id => {
+    order.push(id);
+    if (mode === "failed") throw new Error("unavailable");
+    if (mode === "locked") f.state.unlocked = false;
+    if (mode === "cancelled") active = false;
+  });
+  await expect(prepareSwap(f.ops, f.request, () => {
+    if (!active) throw new Error("cancelled");
+  })).rejects.toThrow();
+  expect(order).toEqual([silver.id]);
+  expect(f.events).not.toContain("id_draft_swap");
+  expect(f.events.filter(event => event === "id_link_close")).toHaveLength(1);
+  f.unsigned();
 });
 
 test("connect verifies a single account without creating a draft, signing or sharing a key", async () => {

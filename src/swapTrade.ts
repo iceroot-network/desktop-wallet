@@ -181,7 +181,11 @@ export async function prepareSwap(ops: AccountOperations, request: SwapRequest, 
     requireSwap(terms.makerNonce === maker.record.nonce.toString(), "The maker nonce has changed. Ask for a new offer.");
     requireSwap(terms.expiryHeight > tip.height + 1 && terms.expiryHeight <= 0xffffffff, "This offer cannot be filled in the next block.");
     maker.checkFunds(terms.give, "0");
-    const [give, want] = await ops.read(reader => Promise.all([asset(reader, terms.give.asset), asset(reader, terms.want.asset)]));
+    // The relay serves one asset lookup at a time. A cancelled review must not start the next one.
+    check();
+    const give = await ops.read(reader => asset(reader, terms.give.asset));
+    check();
+    const want = await ops.read(reader => asset(reader, terms.want.asset));
     check();
     review.makerKey = maker.keyId;
     if (request.method === "signSwapOffer") {
