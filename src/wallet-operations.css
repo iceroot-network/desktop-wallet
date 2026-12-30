@@ -18,6 +18,7 @@
 .operation-assets li { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; padding: 14px 0; }
 .operation-assets li + li { border-top: 1px solid var(--line); }
 .operation-assets li > div { flex: 1 1 240px; display: grid; gap: 4px; min-width: 0; }
+.key-overview .operation-assets strong { overflow-wrap: anywhere; }
 .operation-assets code { color: var(--muted); overflow-wrap: anywhere; }
 .operation-assets span { font-variant-numeric: tabular-nums; }
 .operation-row-actions { display: flex; flex-wrap: wrap; gap: 8px; }

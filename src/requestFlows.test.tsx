@@ -2081,6 +2081,17 @@ test("missing signing members receive key guidance only for the matching refusal
   expect(command).not.toHaveBeenCalled();
 });
 
+test("Account keys wraps a long wallet name beside its unlock button", async () => {
+  const name = "W".repeat(80);
+  const peer = { id: "peer", kind: "phrase", name, address: "other" };
+  const { props, command } = account({}, { peers: [{ wallet: peer, open: false }] });
+  render(<AccountKeysPage {...props} />);
+  const button = screen.getByRole("button", { name: "Unlock " + name });
+  const label = within(button.closest("li")!).getByText(name);
+  expect(declared(loadSheet("wallet-operations.css"), label, "overflow-wrap")).toContain("anywhere");
+  expect(command).not.toHaveBeenCalled();
+});
+
 test("Account keys directs only the affected peer to the local wallet update", async () => {
   const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => ({
     address: FUNDED_ADDRESS, nonce: "0", mempool_nonce: "0", block_identifier: { index: 40 }, authentication: { state: "none" },
