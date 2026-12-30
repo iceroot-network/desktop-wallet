@@ -32,59 +32,12 @@ jobs:
     steps:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
-          script: |
-            const { comment, issue } = context.payload
-            const { user, body, created_at, html_url } = comment
-            const { SENTENCE, TEAM_IDS, AGREEMENT_SHA256, RECORD, BRANCH } = process.env
-            if (body !== SENTENCE || TEAM_IDS.split(',').includes(String(user.id))) return
-            const request = { ...context.repo, pull_number: issue.number }
-            const { data: pr } = await github.rest.pulls.get(request)
-            if (pr.state !== 'open') return
-            if (pr.user.id !== user.id) {
-              const commits = await github.paginate(github.rest.pulls.listCommits, { ...request, per_page: 100 })
-              if (!commits.some(c => c.author?.id === user.id)) return
-            }
-            const file = { ...context.repo, path: RECORD }
-            for (let attempt = 0; ; attempt++) {
-              const { data } = await github.rest.repos.getContent({ ...file, ref: 'refs/heads/' + BRANCH })
-              const log = JSON.parse(Buffer.from(data.content, 'base64'))
-              if (log.signedContributors.some(s => s.id === user.id && s.sha256 === AGREEMENT_SHA256)) return
-              log.signedContributors.push({
-                login: user.login, id: user.id, comment: body, url: html_url,
-                created_at, pull_request: pr.html_url, sha256: AGREEMENT_SHA256
-              })
-              try {
-                await github.rest.repos.createOrUpdateFileContents({
-                  ...file, branch: BRANCH, sha: data.sha, message: 'Record a CLA signature',
-                  content: Buffer.from(JSON.stringify(log, null, 2) + '\n').toString('base64')
-                })
-                return
-              } catch (error) {
-                if (error.status !== 409 || attempt >= 4) throw error
-                await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)))
-              }
-            }
-
-  verify:
-    needs: record
-    if: >-
-      !cancelled() && (github.event_name == 'pull_request_target' ||
-      (github.event.issue.pull_request && github.event.issue.state == 'open' &&
-      (github.event.comment.body == 'recheck' ||
-       github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA')))
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    concurrency:
-      group: cla-verify-${{ github.event.number || github.event.issue.number }}
-    permissions:
-      contents: read
-      pull-requests: write
-      statuses: write
-    steps:
-      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const { AGREEMENT, AGREEMENT_SHA256, SENTENCE, TEAM_IDS, RECORD, BRANCH } = process.env
+          script: &cla |
+            const { GITHUB_JOB, AGREEMENT, AGREEMENT_SHA256, SENTENCE, TEAM_IDS, RECORD, BRANCH } = process.env
+            const recording = GITHUB_JOB === 'record'
+            if (!recording && GITHUB_JOB !== 'verify') throw new Error('Unexpected CLA job')
+            const { comment, repository } = context.payload
+            if (recording && (comment.body !== SENTENCE || TEAM_IDS.split(',').includes(String(comment.user.id)))) return
             const number = context.issue.number
             const request = { ...context.repo, pull_number: number }
             const { data: pr } = await github.rest.pulls.get(request)
@@ -92,10 +45,89 @@ jobs:
             const status = (state, description) => github.rest.repos.createCommitStatus({
               ...context.repo, sha: pr.head.sha, context: 'CLA', state, description, target_url: AGREEMENT
             })
-            await status('pending', 'Checking contributor signatures')
-            const commits = await github.paginate(github.rest.pulls.listCommits, { ...request, per_page: 100 })
-            const unknown = commits.length !== pr.commits || commits.some(c => !c.author)
-            const missing = new Map([pr.user, ...commits.map(c => c.author)].filter(Boolean).map(u => [u.id, u.login]))
+            const validSha = sha => typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha)
+            if (!validSha(pr.head?.sha)) throw new Error('Invalid pull request head')
+            if (!recording) await status('pending', 'Checking contributor signatures')
+
+            // Both jobs require the same complete set, including the submitter.
+            async function contributors() {
+              const count = pr.commits
+              const positive = value => Number.isSafeInteger(value) && value > 0
+              const linked = user => positive(user?.id) && typeof user.login === 'string' && user.login.length > 0
+              if (!positive(count) || !linked(pr.user) || !validSha(pr.base?.sha) ||
+                  !positive(pr.head.repo?.id) || !positive(pr.base.repo?.id) || pr.base.repo.id !== repository.id) return null
+
+              const accounts = new Map([[pr.user.id, pr.user.login]])
+              const seen = new Set()
+              function add(commits, expected) {
+                if (!Array.isArray(commits) || commits.length !== expected) return false
+                for (const commit of commits) {
+                  if (!validSha(commit?.sha) || commit.sha === pr.base.sha || seen.has(commit.sha) || !linked(commit.author)) return false
+                  seen.add(commit.sha)
+                  accounts.set(commit.author.id, commit.author.login)
+                }
+                return true
+              }
+
+              // The pull request endpoint stops at 250 even when paginated.
+              if (count <= 250) {
+                const commits = await github.paginate(github.rest.pulls.listCommits, { ...request, per_page: 100 })
+                if (!add(commits, count)) return null
+              } else {
+                const basehead = pr.base.sha + '...' + pr.head.sha
+                const pages = Math.ceil(count / 100)
+                for (let page = 1; page <= pages; page++) {
+                  const { data, headers } = await github.request('GET /repos/{owner}/{repo}/compare/{basehead}', {
+                    ...context.repo, basehead, per_page: 100, page
+                  })
+                  if (data.base_commit?.sha !== pr.base.sha || data.ahead_by !== count || data.total_commits !== count ||
+                      (page === pages && /rel="next"/.test(headers.link)) ||
+                      !add(data.commits, Math.min(100, count - seen.size))) return null
+                }
+              }
+              return seen.size === count && seen.has(pr.head.sha) ? accounts : null
+            }
+
+            async function stillCurrent() {
+              const { data: now } = await github.rest.pulls.get(request)
+              return now.state === 'open' && now.commits === pr.commits && now.user?.id === pr.user?.id &&
+                now.base?.sha === pr.base?.sha && now.base?.repo?.id === pr.base?.repo?.id &&
+                now.head?.sha === pr.head.sha && now.head?.repo?.id === pr.head.repo?.id
+            }
+
+            const failure = 'See the CLA instructions on this pull request'
+            const accounts = await contributors().catch(async error => {
+              if (!recording && await stillCurrent()) await status('failure', failure)
+              throw error
+            })
+            if (recording) {
+              const { user, body, created_at, html_url } = comment
+              if (!accounts?.has(user.id)) return
+              const file = { ...context.repo, path: RECORD }
+              for (let attempt = 0; ; attempt++) {
+                const { data } = await github.rest.repos.getContent({ ...file, ref: 'refs/heads/' + BRANCH })
+                const log = JSON.parse(Buffer.from(data.content, 'base64'))
+                if (log.signedContributors.some(s => s.id === user.id && s.sha256 === AGREEMENT_SHA256)) return
+                log.signedContributors.push({
+                  login: user.login, id: user.id, comment: body, url: html_url,
+                  created_at, pull_request: pr.html_url, sha256: AGREEMENT_SHA256
+                })
+                if (!await stillCurrent()) return
+                try {
+                  await github.rest.repos.createOrUpdateFileContents({
+                    ...file, branch: BRANCH, sha: data.sha, message: 'Record a CLA signature',
+                    content: Buffer.from(JSON.stringify(log, null, 2) + '\n').toString('base64')
+                  })
+                  return
+                } catch (error) {
+                  if (error.status !== 409 || attempt >= 4) throw error
+                  await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)))
+                }
+              }
+            }
+
+            const unknown = !accounts
+            const missing = accounts || new Map()
             for (const id of TEAM_IDS.split(',')) missing.delete(Number(id))
 
             // A signature in any of these public repositories covers the same agreement.
@@ -115,9 +147,10 @@ jobs:
                 if (repo === context.repo.repo || error.status !== 404) throw error
               }
             }
+            if (!await stillCurrent()) return
             const passed = !unknown && !missing.size
             await status(passed ? 'success' : 'failure', passed
-              ? 'All contributors are covered' : 'See the CLA instructions on this pull request')
+              ? 'All contributors are covered' : failure)
             const issue = { ...context.repo, issue_number: number }
             const marker = '<!-- iceroot-cla -->'
             const comments = await github.paginate(github.rest.issues.listComments, { ...issue, per_page: 100 })
@@ -133,5 +166,26 @@ jobs:
             )
             if (unknown) lines.push('GitHub could not identify every commit author. Link your commit email to your GitHub account, or split a large pull request, then comment `recheck`.')
             const body = lines.join('\n\n')
+            if (!await stillCurrent()) return
             if (!previous) await github.rest.issues.createComment({ ...issue, body })
             else if (previous.body !== body) await github.rest.issues.updateComment({ ...context.repo, comment_id: previous.id, body })
+
+  verify:
+    needs: record
+    if: >-
+      !cancelled() && (github.event_name == 'pull_request_target' ||
+      (github.event.issue.pull_request && github.event.issue.state == 'open' &&
+      (github.event.comment.body == 'recheck' ||
+       github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: cla-verify-${{ github.event.number || github.event.issue.number }}
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: *cla

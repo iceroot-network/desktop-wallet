@@ -1,0 +1,258 @@
+import { expect, test } from "vitest";
+
+// Exercise the trusted inline script with synthetic GitHub responses and no token.
+const fsModule: string = "node:fs";
+const vmModule: string = "node:vm";
+const bufferModule: string = "node:buffer";
+const fs: { readFileSync(path: URL, encoding: "utf8"): string } = await import(/* @vite-ignore */ fsModule);
+const vm: { runInNewContext(source: string, scope: object): Promise<void> } = await import(/* @vite-ignore */ vmModule);
+const { Buffer } = await import(/* @vite-ignore */ bufferModule);
+const up: string = "../";
+const file = new URL(".github/workflows/cla.yml", new URL(up, import.meta.url));
+const workflow = fs.readFileSync(file, "utf8").replaceAll("\r\n", "\n");
+const script = workflow.match(/^ +script: &cla \|\n([\s\S]+?)^  verify:/m)?.[1];
+const sha = (n: number) => n.toString(16).padStart(40, "0");
+const person = (id: number) => ({ id, login: "member-" + id });
+type Commit = { sha: string; author: ReturnType<typeof person> | null };
+type Signature = { id: number; comment: string; sha256: string };
+
+function fixture(count = 264) {
+  const pr = {
+    state: "open", commits: count, user: person(1),
+    base: { sha: sha(count + 1), repo: { id: 8 } },
+    head: { sha: sha(count), repo: { id: 9 } },
+  };
+  const commits: Commit[] = Array.from({ length: count }, (_, i) => ({ sha: sha(i + 1), author: person(1) }));
+  const comparison = { base_commit: { sha: pr.base.sha }, total_commits: count, ahead_by: count, behind_by: 3 };
+  const signatures: Signature[] = [];
+  const pages: number[] = [];
+  const states: string[] = [];
+  const comments: string[] = [];
+  const writes: Signature[] = [];
+  const options = {
+    fail: false, extraPage: false, conflict: false, changeOnRead: 0,
+    change: (current: typeof pr) => { current.head.sha = sha(0); },
+  };
+  let reads = 0;
+  let listings = 0;
+  const github = {
+    rest: {
+      pulls: {
+        listCommits: "commits",
+        get: async () => {
+          if (++reads === options.changeOnRead) options.change(pr);
+          return { data: structuredClone(pr) };
+        },
+      },
+      issues: {
+        listComments: "comments",
+        createComment: async ({ body }: { body: string }) => comments.push(body),
+      },
+      repos: {
+        createCommitStatus: async (status: { sha: string; state: string }) => {
+          expect(status.sha).toBe(sha(count));
+          states.push(status.state);
+        },
+        getContent: async () => ({
+          data: { content: Buffer.from(JSON.stringify({ signedContributors: signatures })).toString("base64") },
+        }),
+        createOrUpdateFileContents: async ({ content }: { content: string }) => {
+          if (options.conflict) {
+            options.conflict = false;
+            throw Object.assign(new Error(), { status: 409 });
+          }
+          writes.push(JSON.parse(Buffer.from(content, "base64").toString()).signedContributors.at(-1));
+        },
+      },
+    },
+    paginate: async (method: string) => {
+      if (method === "comments") return [];
+      expect(method).toBe("commits");
+      listings++;
+      return commits.slice(-250);
+    },
+    request: async (route: string, query: { page: number }) => {
+      expect(route).toBe("GET /repos/{owner}/{repo}/compare/{basehead}");
+      const page = pages.length + 1;
+      expect(query).toEqual({
+        owner: "sample", repo: "project", basehead: pr.base.sha + "..." + pr.head.sha, page, per_page: 100,
+      });
+      pages.push(page);
+      if (options.fail && page === 2) throw new Error("Unavailable");
+      const link = page * 100 < count || options.extraPage ? '<next>; rel="next"' : "";
+      return {
+        data: { ...comparison, commits: commits.slice((page - 1) * 100, page * 100) },
+        headers: { link },
+      };
+    },
+  };
+  async function run(job: "record" | "verify", id = 2, body = "agree") {
+    if (!script) throw new Error("Missing shared CLA script");
+    const env = {
+      GITHUB_JOB: job, TEAM_IDS: "1", SENTENCE: "agree", AGREEMENT_SHA256: "current",
+      AGREEMENT: "agreement", RECORD: "record", BRANCH: "signatures",
+    };
+    const context = {
+      repo: { owner: "sample", repo: "project" }, issue: { number: 7 },
+      payload: { repository: { id: 8 }, comment: { user: person(id), body } },
+    };
+    await vm.runInNewContext("(async () => {\n" + script + "\n})()", {
+      github, context, process: { env }, Buffer, setTimeout: (retry: () => void) => retry(),
+    });
+  }
+  return { pr, commits, comparison, signatures, options, states, comments, writes, pages, listings: () => listings, run };
+}
+
+test("the two CLA jobs use one metadata-only script with separate permissions", () => {
+  expect(workflow).toContain("permissions: {}");
+  expect(workflow).toContain("      contents: write\n      pull-requests: read\n");
+  expect(workflow).toContain("      contents: read\n      pull-requests: write\n      statuses: write\n");
+  expect(workflow).toMatch(/^  verify:[\s\S]+?^ +script: \*cla$/m);
+  expect(workflow).not.toContain("actions/checkout");
+  expect(script).not.toContain("$" + "{{");
+});
+
+test.each([1, 249, 250, 251, 264, 300, 301])("checks the complete set of %i commits", async count => {
+  const f = fixture(count);
+  f.commits.reverse();
+  await f.run("verify");
+  expect(f.listings()).toBe(count <= 250 ? 1 : 0);
+  expect(f.pages).toHaveLength(count <= 250 ? 0 : Math.ceil(count / 100));
+  expect(f.states).toEqual(["pending", "success"]);
+  expect(f.comments).toEqual([]);
+  expect(f.writes).toEqual([]);
+});
+
+test("requires both the submitter and a contributor omitted from the capped listing", async () => {
+  const f = fixture();
+  f.pr.user = person(3);
+  f.commits[0].author = person(2);
+  f.signatures.push({ id: 2, comment: "agree", sha256: "old" }, { id: 3, comment: "other", sha256: "current" });
+  await f.run("verify");
+  expect(f.states).toEqual(["pending", "failure"]);
+  expect(f.comments[0]).toContain("@member-2");
+  expect(f.comments[0]).toContain("@member-3");
+});
+
+test("accepts the current agreement for a linked author from the first page", async () => {
+  const f = fixture();
+  f.commits[0].author = person(2);
+  f.signatures.push({ id: 2, comment: "agree", sha256: "current" });
+  await f.run("verify");
+  expect(f.states).toEqual(["pending", "success"]);
+});
+
+type Fixture = ReturnType<typeof fixture>;
+const invalid: [string, (f: Fixture) => void][] = [
+  ["missing page entry", f => { f.commits.pop(); }],
+  ["duplicate across pages", f => { f.commits[100] = f.commits[0]; }],
+  ["unexpected base commit", f => { f.commits[100].sha = f.pr.base.sha; }],
+  ["unlinked contributor", f => { f.commits[100].author = null; }],
+  ["invalid account", f => { f.commits[100].author = person(0); }],
+  ["malformed commit", f => { f.commits[100].sha = ""; }],
+  ["missing head", f => { f.commits[263].sha = sha(400); }],
+  ["wrong comparison base", f => { f.comparison.base_commit.sha = sha(400); }],
+  ["wrong comparison total", f => { f.comparison.total_commits++; }],
+  ["wrong ahead count", f => { f.comparison.ahead_by--; }],
+  ["unexpected next page", f => { f.options.extraPage = true; }],
+  ["foreign base repository", f => { f.pr.base.repo.id++; }],
+];
+
+test.each(invalid)("does not approve or record on %s", async (_, change) => {
+  for (const job of ["verify", "record"] as const) {
+    const f = fixture();
+    f.commits[0].author = person(2);
+    if (job === "verify") f.signatures.push({ id: 2, comment: "agree", sha256: "current" });
+    change(f);
+    await f.run(job);
+    expect(f.states).toEqual(job === "record" ? [] : ["pending", "failure"]);
+    expect(f.writes).toEqual([]);
+  }
+});
+
+const changed: [string, Fixture["options"]["change"]][] = [
+  ["state", pr => { pr.state = "closed"; }],
+  ["submitter", pr => { pr.user = person(3); }],
+  ["count", pr => { pr.commits++; }],
+  ["base", pr => { pr.base.sha = sha(0); }],
+  ["head", pr => { pr.head.sha = sha(0); }],
+  ["base repository", pr => { pr.base.repo.id++; }],
+  ["head repository", pr => { pr.head.repo.id++; }],
+];
+
+test.each(changed)("discards a decision if the PR changes its %s", async (_, change) => {
+  for (const job of ["verify", "record"] as const) {
+    const f = fixture();
+    if (job === "record") f.commits[0].author = person(2);
+    f.options.changeOnRead = 2;
+    f.options.change = change;
+    await f.run(job);
+    expect(f.states).toEqual(job === "record" ? [] : ["pending"]);
+    expect(f.writes).toEqual([]);
+    expect(f.comments).toEqual([]);
+  }
+});
+
+test("skips a stale comment after the status was posted", async () => {
+  const f = fixture();
+  f.commits[0].author = person(2);
+  f.options.changeOnRead = 3;
+  await f.run("verify");
+  expect(f.states).toEqual(["pending", "failure"]);
+  expect(f.comments).toEqual([]);
+});
+
+test("also rejects a truncated small listing", async () => {
+  const f = fixture(250);
+  f.commits.shift();
+  await f.run("verify");
+  expect(f.states).toEqual(["pending", "failure"]);
+});
+
+test("a comparison error cannot authorize the PR or a signature", async () => {
+  for (const job of ["verify", "record"] as const) {
+    const f = fixture();
+    f.commits[0].author = person(2);
+    f.options.fail = true;
+    await expect(f.run(job)).rejects.toThrow("Unavailable");
+    expect(f.states).toEqual(job === "record" ? [] : ["pending", "failure"]);
+    expect(f.writes).toEqual([]);
+    expect(f.comments).toEqual([]);
+  }
+});
+
+test("only records exact consent from a participating account", async () => {
+  const f = fixture();
+  f.commits[0].author = person(2);
+  await f.run("record", 2, "agree ");
+  await f.run("record", 1);
+  expect(f.pages).toEqual([]);
+  const unrelated = fixture();
+  await unrelated.run("record", 3);
+  expect(unrelated.writes).toEqual([]);
+  await f.run("record", 2);
+  expect(f.writes).toMatchObject([{ id: 2, comment: "agree", sha256: "current" }]);
+  expect(f.states).toEqual([]);
+  expect(f.comments).toEqual([]);
+});
+
+test("records an eligible submitter just once across a conflict and a repeated request", async () => {
+  const f = fixture(249);
+  f.pr.user = person(2);
+  f.options.conflict = true;
+  await f.run("record");
+  expect(f.writes).toHaveLength(1);
+  f.signatures.push(f.writes[0]);
+  await f.run("record");
+  expect(f.writes).toHaveLength(1);
+});
+
+test("rechecks the PR before retrying a conflicting signature write", async () => {
+  const f = fixture();
+  f.pr.user = person(2);
+  f.options.conflict = true;
+  f.options.changeOnRead = 3;
+  await f.run("record");
+  expect(f.options.conflict).toBe(false);
+  expect(f.writes).toEqual([]);
+});
