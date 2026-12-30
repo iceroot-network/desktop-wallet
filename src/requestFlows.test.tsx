@@ -492,6 +492,95 @@ test("hash lock expiry hint includes the next block and tracks changes to the ti
   expect(screen.getByText(/Choose a block well in the future/)).toBeTruthy();
 });
 
+test.each(["Lock until a time", "Lock with a hash", "Make an offer"])(
+  "%s finishes a slow asset read across blocks", async action => {
+    const pending: ((rows: typeof GOLD[]) => void)[] = [];
+    const assetBalances = vi.fn(() => new Promise<typeof GOLD[]>(resolve => pending.push(resolve)));
+    const { props } = account({}, { reader: { ...lockReader([]), assetBalances } });
+    const Page = action === "Make an offer" ? SwapPage : LocksPage;
+    const view = render(<Page {...props} />);
+    fireEvent.click(await screen.findByRole("button", { name: action }));
+    const select = screen.getByLabelText<HTMLSelectElement>(action === "Make an offer" ? "You give" : "Asset");
+    view.rerender(<Page {...props} height={41n} />);
+    view.rerender(<Page {...props} height={42n} />);
+    expect(assetBalances).toHaveBeenCalledTimes(1);
+    await act(async () => pending.shift()!([GOLD]));
+    expect(within(select).getByRole("option", { name: /GOLD/ })).toBeTruthy();
+    expect(assetBalances).toHaveBeenCalledTimes(2);
+    await act(async () => pending.shift()!([]));
+    expect(within(select).queryByRole("option", { name: /GOLD/ })).toBeNull();
+  },
+);
+
+test("asset details finish a slow read and drop a late reply for a different selection", async () => {
+  const pending: (() => void)[] = [];
+  const reader = {
+    networkName: "devnet", target: { relay: "relay" }, configuration: async () => undefined,
+    post: async () => {
+      await new Promise<void>(resolve => pending.push(resolve));
+      return { asset: { currency: { symbol: GOLD.symbol, decimals: 2, metadata: { asset_id: GOLD.id } },
+        name: "Gold", supply: "1000", authorities: { asset: { holder: FUNDED_ADDRESS, pending: null } },
+        metadata: null, created: { creator: FUNDED_ADDRESS } } };
+    },
+  };
+  const { props } = account({}, { reader });
+  const view = render(<ManageAsset {...props} id={GOLD.id} />);
+  const control = () => screen.queryByRole("button", { name: "Change the document" });
+  await waitFor(() => expect(pending).toHaveLength(1));
+  view.rerender(<ManageAsset {...props} id={GOLD.id} height={41n} />);
+  await act(async () => pending.shift()!());
+  expect(control()).toBeTruthy();
+  await waitFor(() => expect(pending).toHaveLength(1));
+  view.rerender(<ManageAsset {...props} id={"b".repeat(64)} height={41n} />);
+  expect(control()).toBeNull();
+  await act(async () => pending.shift()!());
+  expect(control()).toBeNull();
+});
+
+test("a failed refresh keeps the open document form only for the same asset", async () => {
+  const post = vi.fn().mockResolvedValueOnce({ asset: {
+    currency: { symbol: GOLD.symbol, decimals: 2, metadata: { asset_id: GOLD.id } },
+    name: "Gold", supply: "1000", authorities: { asset: { holder: FUNDED_ADDRESS, pending: null } },
+    metadata: null, created: { creator: FUNDED_ADDRESS },
+  } }).mockRejectedValue(new Error("offline"));
+  const { props, command } = account({}, { reader: {
+    networkName: "devnet", target: { relay: "relay" }, configuration: async () => undefined, post,
+  } });
+  const view = render(<ManageAsset {...props} id={GOLD.id} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Change the document" }));
+  const field = screen.getByLabelText<HTMLInputElement>("Document address");
+  fireEvent.change(field, { target: { value: "draft" } });
+  await act(async () => view.rerender(<ManageAsset {...props} id={GOLD.id} height={41n} />));
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(screen.getByLabelText<HTMLInputElement>("Document address").value).toBe("draft");
+  await act(async () => view.rerender(<ManageAsset {...props} id={"b".repeat(64)} height={41n} />));
+  expect(screen.queryByLabelText("Document address")).toBeNull();
+  expect(command).not.toHaveBeenCalled();
+});
+
+test("multisig choices finish a slow read while new blocks arrive", async () => {
+  let hold = false;
+  const pending: (() => void)[] = [];
+  const reader = { networkName: "devnet", target: { relay: "relay" }, post: async () => {
+    if (hold) await new Promise<void>(resolve => pending.push(resolve));
+    return { address: FUNDED_ADDRESS, nonce: "0", mempool_nonce: "0", block_identifier: { index: 40 }, authentication: { state: "none" } };
+  } };
+  const wallet = { id: "peer", name: "Peer", address: "other" };
+  const { props, command } = account({}, { reader, peers: [{ wallet, open: false }] });
+  const view = render(<AccountKeysPage {...props} />);
+  const choose = await screen.findByRole("button", { name: "Make this account multisig" });
+  hold = true;
+  fireEvent.click(choose);
+  await waitFor(() => expect(pending).toHaveLength(1));
+  view.rerender(<AccountKeysPage {...props} height={41n} />);
+  view.rerender(<AccountKeysPage {...props} height={42n} />);
+  await act(async () => pending.shift()!());
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Member Peer" }).disabled).toBe(true);
+  expect(pending).toHaveLength(1);
+  await act(async () => pending.shift()!());
+  expect(command).not.toHaveBeenCalled();
+});
+
 async function fillAssetForm(flow: "time" | "hash" | "offer") {
   const assetBalances = vi.fn(async () => [GOLD]);
   const base = lockReader([]);

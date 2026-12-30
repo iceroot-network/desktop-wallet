@@ -178,8 +178,10 @@ type Manage = { kind: "home" } | { kind: "document" } | { kind: "authority"; act
 export function ManageAsset({ id, onExit, ...props }: DataProps & { id: string }) {
   const [step, setStep] = useState<Manage>({ kind: "home" });
   const [refresh, setRefresh] = useState(0);
-  const { data, error } = useChain(props.operations, [id, props.height, props.revision, refresh], reader => readAssetInfo(reader, id), "This asset could not be read.");
-  if (!data) return <Section title="Asset" onExit={onExit}><Loading error={error} /></Section>;
+  // A failed background refresh must not unmount an active form for the same asset.
+  const { data, error } = useChain(props, [id, refresh], reader => readAssetInfo(reader, id),
+    "This asset could not be read.", { keepOnError: true });
+  if (!data || (error && step.kind === "home")) return <Section title="Asset" onExit={onExit}><Loading error={error} /></Section>;
   const done = () => { setStep({ kind: "home" }); setRefresh(value => value + 1); };
   if (step.kind === "document") return <DocumentFlow {...props} info={data} onExit={done} />;
   if (step.kind === "authority") return <AuthorityFlow {...props} info={data} action={step.action} onExit={done} />;

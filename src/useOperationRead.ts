@@ -17,6 +17,7 @@ export function useOperationRead<T>(read: (stopped: () => boolean) => Promise<T>
     let current = true;
     let running = false;
     let again = false;
+    let answered = false;
     let retried = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Show the first answer even if several blocks arrived while it was on the way.
@@ -29,13 +30,15 @@ export function useOperationRead<T>(read: (stopped: () => boolean) => Promise<T>
         try {
           const next = await read(() => !current);
           if (!current) return;
+          answered = true;
           setDelivered(scope);
           setValue(next);
           setError("");
         } catch (reason) {
           if (!current) return;
           setDelivered(scope);
-          if (discardOnError || scope !== null) setValue(null);
+          // Only a successful answer from this exact selection can survive a refresh error.
+          if (discardOnError || (scope !== null && !answered)) setValue(null);
           setError(errorText(reason, fallback));
           // A settings read has no block refresh. Allow one delayed retry for this visit or manual attempt.
           if (retryOnceAfterMs && !again && !retried) {
