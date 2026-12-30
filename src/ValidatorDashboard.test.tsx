@@ -648,6 +648,31 @@ test.each(["fixed", "moved", "longer head", "moved twice", "closed"])("earlier r
   }
 });
 
+test.each([3, 5])("a changed round count refreshes the first page before using new offsets (%i)", async total => {
+  const page = (ids: number[], count: number) => readRounds({
+    block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP, total_count: count,
+    rounds: ids.map(round => ({ round, snapshot_time_ms: TIP, rank: 2, seated: true, vote_weight: "0", voters: 0 })),
+  });
+  const rounds = vi.fn().mockResolvedValueOnce(page([24, 23], 4))
+    .mockResolvedValueOnce(page(total === 5 ? [23, 22] : [21], total))
+    .mockResolvedValueOnce(page([25, 24], total))
+    .mockResolvedValueOnce(page(total === 5 ? [23, 22, 21] : [21], total));
+  show(reads({ rounds }));
+  open("Ranking history");
+  fireEvent.click(await screen.findByRole("button", { name: "Show earlier rounds" }));
+  const warning = await screen.findByRole("alert");
+  expect(warning.textContent).toContain("The round list changed. Refresh the list and try again.");
+  const ids = () => screen.getAllByRole("rowheader").map(row => row.textContent);
+  expect(ids()).toEqual(["24", "23"]);
+  fireEvent.click(within(warning).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(ids()).toEqual(["25", "24"]));
+  expect(rounds).toHaveBeenLastCalledWith(expect.anything(), 0, 50);
+  expect(screen.queryByRole("alert")).toBeNull();
+  open("Show earlier rounds");
+  await waitFor(() => expect(ids()).toHaveLength(total));
+  expect(new Set(ids()).size).toBe(total);
+});
+
 test.each(["overlap", "total", "empty", "order"])("earlier ranking pages refuse inconsistent replies and allow unranked gaps (%s)", async mode => {
   const page = (ids: number[], total = 4) => readRounds({
     block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP, total_count: total,
