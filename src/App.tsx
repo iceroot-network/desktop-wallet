@@ -1111,7 +1111,7 @@ export default function App() {
     if (!applied) return;
     setWalletSetup(null);
     navigate("overview");
-    setToast("Wallet created");
+    setToast(walletSetup?.mode === "import" ? "Wallet imported" : "Wallet created");
   }
 
   function openCreateWallet(mode: "create" | "import" = "create") {
