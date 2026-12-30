@@ -5,7 +5,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import axe from "axe-core";
 import type { Network, ValidatorInfo } from "./chainTypes";
 import { ValidatorDashboard } from "./ValidatorDashboard";
-import { ChainError, type HeartwoodReader } from "./shared/wallet-ops/heartwood";
+import { ChainError } from "./heartwood";
+import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import recorded from "./test/validator-answers.json";
 import { addressFor } from "./test/addresses";
 import { recordedAddresses, recordedNetwork } from "./test/replay";
@@ -184,11 +185,20 @@ const staleNotice = "Showing the last successful read. This information may be o
 
 test.each([
   "outage", "busy", "first", "missing", "malformed", "unexpected body", "cancelled", "wrong chain", "different wallet", "different network",
+  "limited", "server", "gateway", "overloaded", "timeout", "invalid gateway", "not supported", "denied",
 ])("dashboard refresh retains only a matching successful read (%s)", async mode => {
   const initial = asValidator();
   const record = vi.fn(reads().record);
   const transient = new ChainError("unavailable", "The network is unavailable. Try again in a moment.");
   const reason = mode === "busy" ? new ChainError("refused", "Busy", { status: 503 })
+    : mode === "limited" ? new ChainError("rate-limited", "Limited", { status: 429 })
+    : mode === "server" ? new ChainError("refused", "Temporary", { status: 500 })
+    : mode === "gateway" ? new ChainError("unavailable", "Temporary", { status: 502 })
+    : mode === "overloaded" ? new ChainError("unavailable", "Temporary", { status: 503 })
+    : mode === "timeout" ? new ChainError("refused", "Temporary", { status: 504 })
+    : mode === "invalid gateway" ? new ChainError("bad-answer", "Malformed", { status: 502 })
+    : mode === "not supported" ? new ChainError("refused", "Unavailable", { status: 501 })
+    : mode === "denied" ? new ChainError("refused", "Denied", { status: 403 })
     : mode === "missing" ? new ChainError("refused", "Missing", { status: 404, nodeCode: "validator_not_found" })
     : mode === "malformed" ? new ChainError("bad-answer", "Malformed", { what: "validator.address" })
     : mode === "unexpected body" ? new ChainError("unavailable", "Unavailable", { status: 200 })
@@ -211,7 +221,7 @@ test.each([
     dashboard.rerender(view(602n));
   }
   const notice = await screen.findByRole("alert");
-  const keep = mode === "outage" || mode === "busy";
+  const keep = ["outage", "busy", "limited", "server", "gateway", "overloaded", "timeout"].includes(mode);
   expect(!!screen.queryByRole("heading", { name: "Overview" })).toBe(keep);
   expect(notice.textContent?.includes(staleNotice)).toBe(keep);
   if (!keep) return;
