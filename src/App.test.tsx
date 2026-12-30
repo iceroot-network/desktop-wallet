@@ -101,7 +101,7 @@ function wireNativeVaultHelpers() {
     native.shows += 1;
     if (password !== TEST_PASSWORD) throw new PqError("WrongPassword", "That password did not unlock this profile.");
     const stored = await stores.load(_profile, walletId);
-    if (!stored) throw new PqError("KeystoreMissing", "The saved keystore file for this wallet could not be found.");
+    if (!stored) throw toPqError({ code: "KeystoreMissing" });
     if (stored !== KEYSTORE) throw new WrongPasswordOrCorrupt();
     if (keyOf(KEYSTORE_PHRASE, place.index).address !== place.address) throw new Error("This keystore belongs to another wallet.");
     return KEYSTORE_PHRASE.split(" ");
@@ -581,7 +581,7 @@ test.each(["current", "legacy", "hidden", "missing", "stale", "closed", "wrong"]
     let finish!: () => void;
     const wait = new Promise<void>(resolve => { finish = resolve; });
     updateWallet.mockReset().mockImplementation(async (_profile: string, _wallet: string, _place: unknown, _active: () => boolean, previous?: string) => {
-      if (mode === "missing") throw new PqError("KeystoreMissing", "The saved keystore file for this wallet could not be found.");
+      if (mode === "missing") throw toPqError({ code: "KeystoreMissing" });
       if (mode === "stale") return;
       if (previous === undefined) throw new PqError("LegacyWalletPasswordRequired", "Previous password required.");
       if (mode === "wrong") throw new PqError("WrongPassword", "That password did not open this wallet.");
@@ -602,7 +602,7 @@ test.each(["current", "legacy", "hidden", "missing", "stale", "closed", "wrong"]
       fireEvent.click(detail.getByRole("button", button));
       const field = /Previous password of Main/;
       if (mode === "stale" || mode === "missing") {
-        await detail.findByText(mode === "stale" ? success : "The saved keystore file for this wallet could not be found.");
+        await detail.findByText(mode === "stale" ? success : toPqError({ code: "KeystoreMissing" }).message);
         expect(detail.queryByLabelText(field)).toBeNull();
         expect(updateWallet).toHaveBeenCalledTimes(1);
         return;
@@ -2793,12 +2793,13 @@ async function startSampleImport() {
   fireEvent.click(screen.getByRole("button", { name: "Import wallet" }));
 }
 
-test.each([false, true])("a duplicate import of a signing wallet never recommends removing it (cleanup failed %s)", async failed => {
+test.each([false, true])("a duplicate signing wallet import distinguishes an interrupted removal from failed cleanup (%s)", async failed => {
   loadHeldProfile();
   if (failed) stores.remove.mockRejectedValueOnce(new Error("unavailable"));
   await startSampleImport();
   const message = "This address is already a wallet of this profile.";
-  await screen.findByText(failed ? message + " The extra encrypted file could not be removed." : message);
+  await screen.findByText(failed ? message + " The extra encrypted file could not be removed."
+    : message + " If you started removing this wallet, finish removal before importing it again.");
   expect(screen.queryByText(/remove the tracked wallet/i)).toBeNull();
   expect(testVault.currentProfile("profile")?.wallets).toMatchObject([{ id: "held", kind: "phrase" }, { id: "tracked", kind: "watch" }]);
   expect(stores.remove).toHaveBeenCalledTimes(1);

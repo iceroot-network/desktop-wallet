@@ -65,7 +65,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   ResetCleanupPending: "Some wallet files could not be removed. Close any app using them and reopen IceRoot Wallet to finish clearing data.",
   PinNotChanged: PIN_NOT_CHANGED,
   PinChangedMeanwhile: "The saved network changed while the question was open. Nothing was saved; try again.",
-  KeystoreMissing: "The saved keystore file for this wallet could not be found.",
+  KeystoreMissing: "The saved keystore file for this wallet could not be found. Check your backups first. If removal was interrupted, make sure you have the correct recovery phrase before finishing removal and importing again.",
   KeystoreUnreadable: "The stored keystore could not be read.",
   LegacyWalletPasswordRequired: "This wallet still uses its previous wallet password. Enter it once to update it to your profile password.",
   InvalidPassword: "This password cannot be used.",

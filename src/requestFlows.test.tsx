@@ -2280,7 +2280,7 @@ test("Account keys directs only the affected peer to the local wallet update", a
   );
   expect(row("Third").queryByRole("alert")).toBeNull();
   fireEvent.click(row("Third").getByRole("button"));
-  expect((await row("Third").findByRole("alert")).textContent).toBe("The saved keystore file for this wallet could not be found.");
+  expect((await row("Third").findByRole("alert")).textContent).toBe(keys.toPqError({ code: "KeystoreMissing" }).message);
   expect(attempt).toHaveBeenCalledTimes(2);
   expect(view.container.querySelector('input[type="password"]')).toBeNull();
   expect(command).not.toHaveBeenCalled();

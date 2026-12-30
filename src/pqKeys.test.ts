@@ -155,6 +155,14 @@ test("the password rule is the wallet's: 12 characters and at most 1024 bytes", 
   for (const [password, expected] of cases) expect(pqPasswordProblem(password), password.slice(0, 12)).toBe(expected);
 });
 
+test("a missing keystore offers conditional recovery advice without exposing the native message", () => {
+  const guidance = "Check your backups first. If removal was interrupted, make sure you have the correct recovery phrase before finishing removal and importing again.";
+  const missing = toPqError({ code: "KeystoreMissing", message: "Private storage detail" });
+  expect(missing.message).toBe("The saved keystore file for this wallet could not be found. " + guidance);
+  expect(toPqError({ code: "WrongPassword" }).message).not.toContain(guidance);
+  expect(toPqError({ code: "KeystoreRead" }).message).not.toContain(guidance);
+});
+
 test("outside the desktop app every command refuses with a sentence", async () => {
   native.on = false;
   native.invoke.mockClear();
