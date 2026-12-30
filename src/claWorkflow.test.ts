@@ -496,3 +496,72 @@ test("stops after one fresh check even if the pull request keeps changing", asyn
   expect(f.failures).toEqual([incomplete]);
   expect(f.comments).toEqual([]);
 });
+
+const unrecorded = "Your CLA signature was not recorded. GitHub could not identify every commit author. " +
+  "Once all commit authors are identified, please post the signing sentence again.";
+
+test.each([2, 264])("requires fresh consent after linking the missing author in %i commits", async count => {
+  const f = fixture(count);
+  f.pr.user = person(2);
+  f.commits[0].author = null;
+  await f.run("record");
+  expect(f.failures).toEqual([unrecorded]);
+  expect(f.writes).toEqual([]);
+  expect(f.comments).toEqual([]);
+  expect(f.states).toEqual([]);
+
+  await f.run("verify");
+  expect(f.states.at(-1)).toBe("failure");
+  expect(f.comments).toHaveLength(1);
+  expect(f.comments[0]).toContain("GitHub could not identify every commit author.");
+  expect(f.comments[0]).not.toContain("signature was not recorded");
+  expect(f.comments[0]).not.toContain("@member-2");
+
+  f.commits[0].author = person(1);
+  await f.run("verify", 2, "recheck");
+  expect(f.writes).toEqual([]);
+  expect(f.states.at(-1)).toBe("failure");
+  expect(f.comments.at(-1)).toContain("@member-2");
+
+  await f.run("record");
+  expect(f.writes).toMatchObject([{ id: 2, comment: "agree", sha256: "current" }]);
+  f.signatures.push(f.writes[0]);
+  await f.run("verify");
+  expect(f.states.at(-1)).toBe("success");
+  expect(f.writes).toHaveLength(1);
+});
+
+test("recognizes a participant on a later page without accepting an incomplete set", async () => {
+  const f = fixture();
+  f.commits[0].author = null;
+  f.commits[263].author = person(2);
+  await f.run("record");
+  expect(f.pages).toEqual([1, 2, 3]);
+  expect(f.failures).toEqual([unrecorded]);
+  expect(f.writes).toEqual([]);
+});
+
+test("does not address the recording warning to an unrelated account or an inexact request", async () => {
+  const f = fixture();
+  f.commits[0].author = null;
+  f.commits[1].author = person(2);
+  await f.run("record", 2, "agree ");
+  await f.run("record", 3);
+  await f.run("record", 1);
+  expect(f.failures).toEqual([]);
+  expect(f.comments).toEqual([]);
+  expect(f.writes).toEqual([]);
+});
+
+test.each(["moved", "truncated", "invalid"])("distinguishes an unlinked author from a snapshot marked as %s", async reason => {
+  const f = fixture();
+  f.pr.user = person(2);
+  f.commits[0].author = null;
+  if (reason === "moved") f.options.changeOnRead = 2;
+  if (reason === "truncated") f.commits.pop();
+  if (reason === "invalid") f.commits[100].author = person(0);
+  await f.run("record");
+  expect(f.failures).toEqual([incomplete]);
+  expect(f.writes).toEqual([]);
+  expect(f.comments).toEqual([]);
+});

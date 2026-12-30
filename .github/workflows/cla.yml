@@ -97,12 +97,15 @@ jobs:
 
               const accounts = new Map([[pr.user.id, pr.user.login]])
               const seen = new Set()
+              let unlinked = false
               function add(commits, expected) {
                 if (!Array.isArray(commits) || commits.length !== expected) return false
                 for (const commit of commits) {
-                  if (!validSha(commit?.sha) || commit.sha === pr.base.sha || seen.has(commit.sha) || !linked(commit.author)) return false
+                  if (!validSha(commit?.sha) || commit.sha === pr.base.sha || seen.has(commit.sha)) return false
                   seen.add(commit.sha)
-                  accounts.set(commit.author.id, commit.author.login)
+                  if (commit.author === null) unlinked = true
+                  else if (linked(commit.author)) accounts.set(commit.author.id, commit.author.login)
+                  else return false
                 }
                 return true
               }
@@ -122,7 +125,7 @@ jobs:
                 if ((page === pages && /rel="next"/.test(headers.link)) ||
                     !add(count <= 250 ? data : data.commits, Math.min(100, count - seen.size))) return null
               }
-              return seen.size === count && seen.has(pr.head.sha) ? accounts : null
+              return seen.size === count && seen.has(pr.head.sha) ? { accounts, unlinked } : null
             }
 
             async function readPull() {
@@ -137,9 +140,15 @@ jobs:
                 now.head?.sha === pr.head.sha && now.head?.repo?.id === pr.head.repo?.id
             }
 
-            async function recordSignature(pr, accounts) {
+            async function recordSignature(pr, participants) {
               const { user, body, created_at, html_url } = comment
-              if (!accounts?.has(user.id)) return
+              if (!participants) return core.setFailed(incomplete)
+              if (!participants.accounts.has(user.id)) return
+              if (participants.unlinked) {
+                if (!sameRevision(pr, await readPull())) return core.setFailed(incomplete)
+                return core.setFailed('Your CLA signature was not recorded. GitHub could not identify every commit author. ' +
+                  'Once all commit authors are identified, please post the signing sentence again.')
+              }
               const file = { ...context.repo, path: RECORD }
               for (let attempt = 0; ; attempt++) {
                 const { data } = await call(() => github.rest.repos.getContent({ ...file, ref: 'refs/heads/' + BRANCH }))
@@ -256,7 +265,8 @@ jobs:
               try {
                 for (let attempt = 0; attempt < 2; attempt++) {
                   if (!active) active = await postStatus(pr.head.sha, 'pending', 'Checking contributor signatures')
-                  const result = await coverage(await contributors(pr))
+                  const participants = await contributors(pr)
+                  const result = await coverage(participants?.unlinked ? null : participants?.accounts)
                   const send = await prepareComment(result)
                   let now = await currentPull()
                   if (sameRevision(pr, now)) {
