@@ -270,6 +270,32 @@ test("dashboard refresh marks separate record and seat failures and clears each 
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
+test("reward progress reflects the new run while the last complete total stays visible", async () => {
+  const source = reads();
+  let more = false;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const rewardBlocks: ValidatorReads["rewardBlocks"] = async (address, query) => {
+    if (more && query.minTimeMs !== undefined && query.minTimeMs <= TIP - 30 * 86_400_000) await gate;
+    return source.rewardBlocks(address, query);
+  };
+  show(reads({ rewardBlocks, blockTime: async height => height === 1 ? TIP - 100 * 86_400_000 : TIP - 60_000 }));
+  open("Rewards");
+  await screen.findByText(/^Counted 30 UTC days/);
+  const totals = () => document.querySelector(".validator-totals")?.textContent;
+  const complete = totals();
+  more = true;
+  try {
+    open("Count more");
+    await screen.findByText("Counting rewards for 30 of 90 UTC days.");
+    expect(screen.queryByText(/^Counted 30 UTC days/)).toBeNull();
+    expect(totals()).toBe(complete);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Count more" }).disabled).toBe(true);
+  } finally { await act(async () => release()); }
+  await screen.findByText(/^Counted 90 UTC days/);
+  expect(screen.queryByText(/^Counting rewards for/)).toBeNull();
+});
+
 test.each(["outage", "malformed"])("dashboard refresh never reports a partial calculation as the previous total (%s)", async mode => {
   const source = reads();
   let fail = false;
