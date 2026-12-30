@@ -380,6 +380,11 @@ test.each(["single", "tracked", "all", "tracked only"] as const)(
       else expect(warning?.textContent).toBe(single
         ? "Other accounts may also rely on this wallet’s key. Keep its recovery phrase before deleting it."
         : "Other accounts may also rely on these wallets’ keys. Keep their recovery phrases before deleting them.");
+      const inverse = within(current).queryByText(single
+        ? "If another wallet’s key signs for this account, keep that wallet’s recovery phrase too."
+        : "If another wallet’s key signs for any of these accounts, keep that wallet’s recovery phrase too.");
+      if (signing) expect(inverse).toBeTruthy();
+      else expect(inverse).toBeNull();
       expect(remove).not.toHaveBeenCalled();
     }
     check();
