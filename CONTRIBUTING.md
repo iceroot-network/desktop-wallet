@@ -1,74 +1,70 @@
-# Contributing to IceRoot Desktop Wallet
+# Contributing to the IceRoot Desktop Wallet
 
-Thank you for your interest in contributing to the IceRoot Desktop Wallet.
+First read the [general IceRoot rules](https://github.com/iceroot-network/.github/blob/prod/CONTRIBUTING.md): issues, titles, tests, review. This file adds the commands
+of this repository. Open your pull request against `dev`.
 
-Please read the [Code of Conduct](CODE_OF_CONDUCT.md) and the organization-wide [contributing guidelines](https://github.com/iceroot-network/.github/blob/prod/CONTRIBUTING.md) before you work in this repository.
+**Security fault? Do not open an issue or a pull request.** See
+[SECURITY.md](SECURITY.md).
 
-## Contributor License Agreement
+Please also read the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-Sign the IceRoot [Contributor License Agreement](https://github.com/iceroot-network/.github/blob/prod/CLA.md) once, on your first pull request, by commenting with the sentence the CLA check asks for. You keep your copyright. If you contribute for an employer, read section 8 of the agreement first.
+## Set up
 
-Issues are welcome. Please open one for a bug, a question or an idea. Private
-security reports are welcome too. Send them as [SECURITY.md](SECURITY.md)
-describes. Do not put exploit details in a public issue.
-
-Everything in this repository is licensed as the [README](README.md) says.
-
-## Reporting Security Issues
-
-**Do not report security vulnerabilities in public issues or pull requests.** Follow [SECURITY.md](SECURITY.md) to report them privately through GitHub Private Vulnerability Reporting or by emailing `legal@mono-labs.org`.
-
-## Development Setup
-
-### Prerequisites
-
-- **Node.js 22** (see `.nvmrc`) and **npm**
-- **Rust** toolchain matching `src-tauri/Cargo.toml` (`rust-version`)
-- Platform [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/) (Xcode Command Line Tools on macOS 11+, WebView2 & MSVC Build Tools on Windows, GTK3 / WebKitGTK development packages on Linux)
-
-### Running Locally
+- Node.js 22 (`.nvmrc`) and npm
+- Rust 1.98 or later (`rust-version` in `src-tauri/Cargo.toml`)
+- The [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/) of your system. On Linux
+  this includes `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev` and `patchelf`.
 
 ```sh
 npm ci
-npm run tauri dev
+npm run tauri dev    # the application
+npm run dev          # only the interface in a browser, without keystore or native calls
 ```
 
-For a browser-only UI preview (no native keystore or Tauri IPC):
+## Format and type check
 
 ```sh
-npm run dev
+cargo fmt --manifest-path src-tauri/Cargo.toml             # write
+cargo fmt --manifest-path src-tauri/Cargo.toml --check     # check
+npm run build                                              # type check and build
 ```
 
-## Verification Before Opening a PR
+There is no formatter or linter for TypeScript and CSS today. Keep the style of the code around your
+change.
 
-Run the full local test and verification suite before submitting changes:
+## Before you open a pull request
 
 ```sh
-# Type-check and build the frontend
-npm run build
-
-# Run frontend unit, UI, accessibility, and guard tests
-npx vitest run --no-file-parallelism
-
-# Verify IceRoot design-system tokens and contrast rules
-node src/design-system/verify.mjs wallet
-
-# Format-check and test the Rust / Tauri backend
-cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo fmt --manifest-path src-tauri/Cargo.toml --check &&
+npm run build &&
+npx vitest run --no-file-parallelism &&
+node src/design-system/verify.mjs wallet &&
 cargo test --manifest-path src-tauri/Cargo.toml --locked
 ```
 
-## Architecture & Guardrails
+Add or update unit and interface tests for every change in behaviour. For screen changes, add
+screenshots.
 
-- **UI (`src/`):** React + TypeScript with strict compiler checks (`tsconfig.json`). Application fonts and brand artwork are bundled locally.
-- **Native Shell (`src-tauri/`):** Rust Tauri 2 shell handling encrypted keystores (`keystores/`), profile metadata (`app-state.json`), pinned-network confirmation dialogs, and restricted `node_request` transport.
-- **Post-Quantum Cryptography (`vendor/iceroot-sdk/`):** Vendored Rust plugin (`tauri-plugin-iceroot`) implementing ML-DSA-65 signing and XChaCha20-Poly1305 / Argon2id keystores in native memory. Keys and recovery phrases never leave native memory unencrypted.
-- **Native & Classical Guards:** `src/nativeGuard.v4.test.ts` pins Tauri capabilities, CSP, Permissions-Policy headers, lockfiles, Rust manifests, and CI workflows via `src/native-pins.json`. `src/classicalGuard.test.ts` ensures no classical signing code or WebAssembly SDK modules enter the build. Any intentional change to native capabilities, dependencies, or CI requires updating `src/native-pins.json` and explaining the change in the PR description.
+## Guards
 
-## Pull Request Guidelines
+- **UI** (`src/`): React and TypeScript with strict checks. Fonts and artwork are bundled locally.
+- **Native shell** (`src-tauri/`): encrypted keystores, profile data, network confirmation and a
+  restricted `node_request` transport.
+- **Post-quantum code** (`vendor/iceroot-sdk/`): ML-DSA-65 signing and keystores in native memory.
+  Keys and recovery phrases never leave native memory unencrypted.
+- **Pins:** `src/nativeGuard.v4.test.ts` and `src/native-pins.json` pin capabilities, security headers,
+  lock files, Rust manifests, CI files and the test-only Rust files in `src-tauri/tests/`. If you change
+  one of them, or add a test file there, update `src/native-pins.json` too and explain it in the pull
+  request. Without that, `npm test` fails.
+- `src/classicalGuard.test.ts` makes sure that no classical signing code enters the build.
+- CI counts the tests in `src/nativeGuard.v4.test.ts`, `src/tauriVersionPairs.test.ts` and
+  `src/config.test.ts`. If you add a test to one of them, open an issue first, although tests normally
+  need none: the count is in a pinned workflow.
 
-1. Branch from `dev` and open pull requests against `dev`. (`prod` only receives reviewed promotion PRs from `dev`.)
-2. Keep pull requests focused on a single bug fix, improvement, or feature.
-3. Add or update unit/UI tests for behavioral changes.
-4. Keep commit messages clear, factual, and descriptive.
-5. Ensure every check listed above passes cleanly.
+## Contributor License Agreement
+
+Sign the IceRoot [Contributor License Agreement](https://github.com/iceroot-network/.github/blob/prod/CLA.md) once, on your first pull request, by commenting with the sentence the CLA check asks for. You keep your copyright. If you contribute for an employer, a client or a school, read
+[this section of the general rules](https://github.com/iceroot-network/.github/blob/prod/CONTRIBUTING.md#contributor-license-agreement)
+**before** you open the pull request.
+
+Everything in this repository is licensed as the [README](README.md) says.
