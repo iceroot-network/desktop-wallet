@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useOperationRead } from "./useOperationRead";
 import { ArrowRight, ArrowUpRight, BookOpen, Copy, Plus, Wallet2, X } from "lucide-react";
 import type { Network } from "./chainTypes";
 import { Flow } from "./Flow";
@@ -191,7 +192,6 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   const [copied, setCopied] = useState("");
   // Shown only if this wallet still uses a pre-migration per-wallet password.
   const [legacyPasswordNeeded, setLegacyPasswordNeeded] = useState(false);
-  const [hasCustomAssets, setHasCustomAssets] = useState(false);
   const passwordField = useRef<HTMLInputElement>(null);
   const working = useRef(false);
   const mounted = useRef(false);
@@ -255,15 +255,11 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
     setLegacyPasswordNeeded(false);
   }, [profileId, selected?.id]);
 
-  useEffect(() => {
-    if (!operations || !onAssets) { setHasCustomAssets(false); return; }
-    let cancelled = false;
-    operations.assetBalances().then(
-      list => { if (!cancelled) setHasCustomAssets(list.some(item => item.balance > 0n)); },
-      () => { if (!cancelled) setHasCustomAssets(false); }
-    );
-    return () => { cancelled = true; };
-  }, [operations, onAssets, height]);
+  // The navigation callback can change on every render. Only its availability matters here.
+  const assets = onAssets && selected?.kind === "phrase" ? operations?.assetBalances : undefined;
+  const readAssetHint = useCallback(async () => assets ? (await assets()).some(item => item.balance > 0n) : false,
+    [assets, net, profileId, walletId, selected?.address]);
+  const { value: hasCustomAssets } = useOperationRead(readAssetHint, "", height, { discardOnError: true, resetOnChange: true });
 
   // Where the sent transaction stands, read from the indexer until it is final (or the network has no finality), or until
   // the watch gives up: then the screen says so, and "Check again" starts it over.

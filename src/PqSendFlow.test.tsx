@@ -184,6 +184,31 @@ function sendProps() {
   };
 }
 
+test("the Send asset hint finishes a slow read and ignores an earlier sender", async () => {
+  const props = sendProps();
+  const asset = { id: "a".repeat(64), symbol: "GOLD", decimals: 2, balance: 1n };
+  const pending: ((items: typeof asset[]) => void)[] = [];
+  const read = vi.fn(() => new Promise<typeof asset[]>(resolve => pending.push(resolve)));
+  const operations = { ...props.operations, assetBalances: read };
+  const form = (height: bigint, selected = WALLET) =>
+    <PqSendFlow {...props} height={height} selected={selected} operations={operations} onAssets={() => {}} />;
+  const hint = () => screen.queryByRole("button", { name: "Send from Assets" });
+  const view = render(form(1n));
+  view.rerender(form(2n));
+  view.rerender(form(3n));
+  expect(read).toHaveBeenCalledTimes(1);
+  await act(async () => pending.shift()!([asset]));
+  expect(hint()).toBeTruthy();
+  expect(read).toHaveBeenCalledTimes(2);
+  view.rerender(form(3n, SECOND_WALLET));
+  expect(hint()).toBeNull();
+  await act(async () => pending.shift()!([asset]));
+  expect(hint()).toBeNull();
+  await act(async () => pending.shift()!([]));
+  expect(hint()).toBeNull();
+  expect(named("id_draft_transfer")).toHaveLength(0);
+});
+
 test.each([false, true])("repeated wallet labels use full profile positions for Send (%s)", privateMode => {
   const props = sendProps();
   const wallets = [WALLET, WATCH, SECOND_WALLET].map(wallet => ({ ...wallet, name: "Studio" }));
