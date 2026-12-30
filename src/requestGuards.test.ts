@@ -214,7 +214,7 @@ test.each([-120_001, -120_000, 0, 120_000])("time lock keeps the selected slot a
   reader.status = async () => ({ ...await normal(), timestampMs: now + difference });
   const entries = [{ address: FIRST, amount: "1", unlockSlot: 50_000_000 }];
   const { platform } = plugin({ kind: "time-lock-transfer", operation: { asset: TNY.id, entries } }, { escrowIds: [LOCK] });
-  const warning = "The latest block is more than two minutes old. Check the opening time before signing.";
+  const warning = "The latest block is more than two minutes old, or your device clock is ahead. Check both before signing.";
   try {
     const request = guarded(timeLockTransferRequest(platform, TNY,
       [{ recipient: FIRST, amount: "1", unlockSlot: 50_000_000 }], "", undefined, okAddress), readOn(reader), OWN);

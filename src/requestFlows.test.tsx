@@ -960,6 +960,26 @@ test.each(["recover", "fail twice", "manual", "leave"] as const)("time lock sett
   } finally { vi.useRealTimers(); }
 });
 
+test("a fast device clock leaves the selected time intact without preparing a lock", async () => {
+  const reader = lockReader([], {}, 40, { blockTime: 8 });
+  const status = reader.status;
+  reader.status = async () => ({ ...await status(), timestampMs: Date.now() - 3_600_000 });
+  const { props, command } = account({}, { reader });
+  render(<LocksPage {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Lock until a time" }));
+  await screen.findByText(/latest block is more than two minutes old/i);
+  fireEvent.change(screen.getByLabelText("Recipient address"), { target: { value: FUNDED_ADDRESS } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT"), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "UTC" }));
+  const input = screen.getByLabelText<HTMLInputElement>("Opens at (UTC)");
+  const when = new Date(Date.now() - 1_200_000).toISOString().slice(0, 16);
+  fireEvent.change(input, { target: { value: when } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByText("This time has passed on your device clock. Check your clock and choose a future time.", { exact: false });
+  expect(input.value).toBe(when);
+  expect(command).not.toHaveBeenCalledWith("id_draft_time_lock_transfer", expect.anything());
+});
+
 test.each(["ahead", "unavailable", "missing interval", "old"] as const)("time lock form preserves the chosen time while checking the block (%s)", async state => {
   const milestone = { blockTime: state === "missing interval" ? 0 : 8 };
   const reader = lockReader([], {}, 40, milestone);
@@ -973,7 +993,7 @@ test.each(["ahead", "unavailable", "missing interval", "old"] as const)("time lo
   render(<LocksPage {...props} />);
   fireEvent.click(await screen.findByRole("button", { name: "Lock until a time" }));
   const error = "Could not verify the time. Check your device clock and network connection.";
-  const warning = "The latest block is more than two minutes old. Check the opening time before signing.";
+  const warning = "The latest block is more than two minutes old, or your device clock is ahead. Check both before signing.";
   const notice = await screen.findByText(state === "old" ? warning : error, { exact: false });
   expect(notice.closest(state === "old" ? '[role="status"]' : '[role="alert"]')).toBeTruthy();
   const review = screen.getByRole<HTMLButtonElement>("button", { name: "Review transaction" });

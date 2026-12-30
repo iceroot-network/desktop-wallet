@@ -276,7 +276,7 @@ function TimeLockFlow(props: DataProps) {
   const slotOf = (row: TimeLockRow): number => {
     if (!release) throw new Error("The network clock has not been read yet. Try again in a moment.");
     const ms = scheduleTimeMs(row.when, zone, row.offsetMinutes);
-    if (ms <= Date.now()) throw new Error("Choose a date and time in the future.");
+    if (ms <= Date.now()) throw new Error("This time has passed on your device clock. Check your clock and choose a future time.");
     return slotAt(ms / 1000, release);
   };
   const rowReady = (row: TimeLockRow) => {

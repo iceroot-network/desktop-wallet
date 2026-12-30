@@ -404,7 +404,7 @@ export function soonestUnlock(release: (Pick<AssetRelease, 'epochUnix' | 'blockT
 }
 
 export const LOCK_CLOCK_ERROR = 'Could not verify the time. Check your device clock and network connection.';
-export const OLD_BLOCK_WARNING = 'The latest block is more than two minutes old. Check the opening time before signing.';
+export const OLD_BLOCK_WARNING = 'The latest block is more than two minutes old, or your device clock is ahead. Check both before signing.';
 
 /** An older block may reflect a pause in production. Never shift a chosen opening to compensate. */
 export async function readLockClock(reader: HeartwoodReader): Promise<'current' | 'old'> {
