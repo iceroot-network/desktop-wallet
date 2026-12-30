@@ -49,7 +49,7 @@ import { WalletOverview, WalletAssets, WalletActivity, WalletReceive } from "./W
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { ValidatorVotingHint, WalletGovernance } from "./GovernancePage";
 import { ValidatorProfile } from "./ValidatorProfile";
-import { ValidatorDashboard } from "./ValidatorDashboard";
+import { ValidatorDashboard, type ValidatorSection } from "./ValidatorDashboard";
 import { ownValidator } from "./validator";
 import { defaultNetwork, errorText, changedIdentity, isNetworkChanged, isNodeFailure, type NetworkSetting } from "./network";
 import { lockAll, subscribeLocks } from "./keys";
@@ -429,6 +429,11 @@ export default function App() {
   const flowScope = JSON.stringify([activeProfile?.id, selected?.id, selected?.address,
     activeProfile?.network.chainId, activeProfile?.network.nethash]);
   const walletViewKey = JSON.stringify([profileEpoch, flowScope, state.network.kind, state.network.relay, state.network.indexer]);
+  // Keep only the selected section while the dashboard has to unmount for a network check.
+  const [dashboardTab, setDashboardTab] = useState<{ scope: string; section: ValidatorSection } | null>(null);
+  useEffect(() => {
+    if (page !== "validatorDashboard" || dashboardTab?.scope !== walletViewKey || identityChange) setDashboardTab(null);
+  }, [page, walletViewKey, dashboardTab, identityChange]);
   // An Activity link applies only to this visit, on the wallet and network that opened it.
   useEffect(() => {
     if (assetTarget && (page !== "assets" || assetTarget.scope !== walletViewKey)) setAssetTarget(null);
@@ -1623,7 +1628,9 @@ export default function App() {
           {((page === "validatorProfile" && !validatorProps) || (page === "validatorDashboard" && !walletProps)) && <WalletOffline>Connect to read validator details.</WalletOffline>}
           {page === "validatorProfile" && validatorProps && <ValidatorProfile key={flowScope} {...validatorProps} selected={selected} onOpenDashboard={() => navigate("validatorDashboard")}
             actions={operationProps ? { operations: operationProps.operations, account: operationProps.operations, canSign: operationProps.canSign, onVote: () => navigate("vote"), onActivity: operationProps.onActivity, onChanged: operationProps.onChanged } : undefined} />}
-          {page === "validatorDashboard" && walletProps && <ValidatorDashboard {...walletProps} selected={selected} onProfile={() => navigate("validatorProfile")} />}
+          {page === "validatorDashboard" && walletProps && <ValidatorDashboard {...walletProps} selected={selected}
+            initialSection={dashboardTab?.scope === walletViewKey ? dashboardTab.section : undefined}
+            onSection={section => setDashboardTab({ scope: walletViewKey, section })} onProfile={() => navigate("validatorProfile")} />}
           {page === "notifications" && <NotificationsPage net={net} wallets={state.profiles} alerts={listedAlerts} error={alertError} privacy={state.hideBalances}
             kindLabel={wallet => KIND_LABEL[wallet.kind]} onTrack={walletLimit ? undefined : () => setAction({ kind: "track" })} onSave={(id, alerts) => applyWalletChange({ kind: "setAlerts", id, alerts })} />}
           {page === "connection" && <ConnectionDetails snapshot={connection} network={networkLabel} calendar={calendar} />}

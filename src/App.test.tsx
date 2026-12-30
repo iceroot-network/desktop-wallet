@@ -1027,6 +1027,31 @@ test("Peers’ description takes the pointer, and a strip above it covers the ga
   } finally { box.remove(); sheet.ownerNode?.remove(); }
 });
 
+test("the dashboard section survives a disconnect only within the same visit", async () => {
+  const { net: live, node, report, fail } = await heldProfileOnSwitchableNode();
+  const [validator] = (await loadWalletData(live, [])).validators;
+  heldIsValidator(live, validator.name);
+  report(blockEvent());
+  const enter = async () => {
+    const detail = await openWalletActions("Main");
+    fireEvent.click(await detail.findByRole("button", { name: "Validator dashboard" }));
+  };
+  const sections = () => screen.findByRole("navigation", { name: "Validator sections" });
+  const selected = (el: HTMLElement) => el.querySelector('button[aria-pressed="true"]')?.textContent;
+  await enter();
+  const before = await sections();
+  fireEvent.click(within(before).getByRole("button", { name: "Rewards" }));
+  expect(selected(before)).toBe("Rewards");
+  await fail();
+  expect(before.isConnected).toBe(false);
+  expect(screen.queryByRole("navigation", { name: "Validator sections" })).toBeNull();
+  node.state = "up";
+  report(blockEvent());
+  expect(selected(await sections())).toBe("Rewards");
+  await enter();
+  expect(selected(await sections())).toBe("Overview");
+});
+
 test("Profile shows the selected wallet's validator, and nothing while a failed read waits for its check", async () => {
   const { net: live, node, report, fail } = await heldProfileOnSwitchableNode();
   const [validator] = (await loadWalletData(live, [])).validators;
