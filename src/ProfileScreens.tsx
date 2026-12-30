@@ -211,7 +211,11 @@ export function ProfileChooser({
                     spellCheck={false}
                   />
                 </label>
-                {confirmationName !== null && <p className="profile-flow-note" id={nameHint}>Enter the profile name exactly as shown, including spaces.</p>}
+                {confirmationName !== null && <p className="profile-flow-note" id={nameHint}>
+                  Enter the profile name exactly as shown, including spaces.
+                  {Array.from(confirmationName).some(char => char !== " " && /[\p{M}\p{Z}\p{Cf}]/u.test(char)) &&
+                    <> <span>Select the exact name, then copy and paste it into the field.</span></>}
+                </p>}
                 {profile.hideName && <button type="button" className="text-link profile-remove-fallback"
                   aria-expanded={showName} disabled={busy} onClick={() => setShowName(!showName)}>
                   {showName ? "Hide name" : "Show name"}
