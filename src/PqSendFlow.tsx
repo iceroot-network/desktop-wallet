@@ -63,8 +63,8 @@ const bytes = (text: string) => new TextEncoder().encode(text).length;
 
 type RecipientGroup = { label: string; items: readonly (WalletReference | Contact)[] };
 
-function RecipientField({ row, number, groups, privateMode, recipients, open, toggle, onAddress, net }: {
-  row: Entry; number?: number; groups: readonly RecipientGroup[]; privateMode: boolean; net: Network;
+function RecipientField({ row, number, groups, sender, privateMode, recipients, open, toggle, onAddress, net }: {
+  row: Entry; number?: number; groups: readonly RecipientGroup[]; sender: WalletReference; privateMode: boolean; net: Network;
   recipients: RecipientNames; open: boolean; toggle: () => void; onAddress: (address: string) => void;
 }) {
   const id = number ? `send-recipient-${row.id}` : "send-recipient";
@@ -74,7 +74,8 @@ function RecipientField({ row, number, groups, privateMode, recipients, open, to
   const hintId = problem ? `${id}-error` : `${id}-name`;
   const pickerLabel = "Choose from contacts and wallets" + (number ? ` for recipient ${number}` : "");
   const matches = privateMode || open || !row.recipient || problem ? [] :
-    groups.flatMap(group => group.items.filter(item => item.address === row.recipient));
+    row.recipient === sender.address ? [sender] :
+      groups.flatMap(group => group.items.filter(item => item.address === row.recipient));
   // A saved alias does not change which wallet owns or tracks the address.
   const wallets = matches.filter(item => "kind" in item);
   const match = wallets.length === 1 ? wallets[0] : matches.length === 1 ? matches[0] : null;
@@ -327,6 +328,7 @@ export function PqSendFlow({ profileId, selected, wallets = [], onFrom, fromPend
   };
   const updateRow = (id: string, field: "recipient" | "amount", value: string) => setRows(current => current.map(row => row.id === id ? { ...row, [field]: value } : row));
   const recipientField = (row: Entry, index?: number) => <RecipientField
+    sender={{ ...selected, name: senderLabel }}
     row={row} number={index === undefined ? undefined : index + 1} groups={groups} privateMode={privateMode} net={net}
     recipients={recipients} open={picker === row.id} toggle={() => setPicker(picker === row.id ? null : row.id)}
     onAddress={value => {
