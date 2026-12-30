@@ -4,6 +4,7 @@
 // transaction. Reads only: nothing here signs or sends. Each answer is read by shape and refused when it does not fit
 // (a `ChainError`), as the shared reader does.
 
+import { readUnits } from './amount';
 import { ChainError, postRead } from './shared/wallet-ops/heartwood';
 import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
 
@@ -15,7 +16,7 @@ const rec = (value: unknown, what: string): Json => (isRecord(value) ? value : b
 const list = (value: unknown, what: string): unknown[] => (Array.isArray(value) ? value : bad(what));
 const text = (value: unknown, what: string): string => (typeof value === 'string' ? value : bad(what));
 const count = (value: unknown, what: string): number => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : bad(what));
-const units = (value: unknown, what: string): bigint => (typeof value === 'string' && /^(0|[1-9][0-9]{0,40})$/.test(value) ? BigInt(value) : bad(what));
+const units = (value: unknown, what: string): bigint => readUnits(value) ?? bad(what);
 const hash = (value: unknown, what: string): string => (typeof value === 'string' && /^[0-9a-f]{64}$/.test(value) ? value : bad(what));
 
 /** One request to the relay or to the indexer, named by the network the reader already knows. */
@@ -36,11 +37,21 @@ export type AssetRelease = {
   /** The network epoch in seconds since 1970, and the seconds one slot lasts: an unlock slot is (time - epoch) / blockTime. */
   readonly epochUnix: number;
   readonly blockTime: number;
+  /** Distinguish an explicit network clock from the fallback used by older replies. */
+  readonly blockTimeKnown?: boolean;
+  /** A missing feature group predates lock support. Partial or malformed groups are inconclusive. */
+  readonly lockFeaturesKnown?: boolean;
   /** A time-locked entry is at least this many whole units of its asset, or null when the network states none. */
   readonly minEntryWholeUnits: bigint | null;
   /** A hash lock's expiry is at least this many blocks away, or null when the network states none. */
   readonly minLockBlocks: number | null;
   readonly burnMinimum: bigint | null;
+  /** What registering a name adds to the network fee, in base units (the minimum fee times the bytes the network adds), or null when the network states no fee schedule. */
+  readonly nameRegisterSurcharge: bigint | null;
+  /** The same for claiming a name. */
+  readonly nameClaimSurcharge: bigint | null;
+  /** The fee component for declaring the validator's reward share. */
+  readonly shareDeclareSurcharge?: bigint | null;
   /** The slots of one round (the active validators), or null when the network states none: a time lock opens only after the end of the current round. */
   readonly roundSlots: number | null;
 };
@@ -54,12 +65,26 @@ export async function readRelease(reader: HeartwoodReader): Promise<AssetRelease
   const optionalUnits = (value: unknown) => (typeof value === 'string' && /^[0-9]{1,40}$/.test(value) ? BigInt(value) : typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : null);
   const blockTime = typeof milestone['blockTime'] === 'number' && milestone['blockTime'] >= 1 ? milestone['blockTime'] : 8;
   const minLock = optionalUnits(milestone['htlc.minLockBlocks']);
+  // The surcharge is what the network adds for the kind of transaction: its minimum fee times the bytes it counts for it.
+  // A schedule that lists no such bytes adds nothing; no schedule at all is unknown, never zero.
+  const minFee = optionalUnits(milestone['dynamicFees.minFee']);
+  const addon = milestone['dynamicFees.addonBytes'];
+  const surcharge = (key: string): bigint | null => {
+    if (minFee === null || !isRecord(addon)) return null;
+    const bytes = addon[key] === undefined ? 0n : optionalUnits(addon[key]);
+    return bytes === null ? null : minFee * bytes;
+  };
   return {
     assets: flag('assets'), timeLocks: flag('time_locks'), htlc: flag('htlc'), swaps: flag('swaps'),
     epochUnix: count(answer['epoch_unix'], 'epoch_unix'), blockTime,
+    blockTimeKnown: Number.isSafeInteger(blockTime) && milestone['blockTime'] === blockTime,
+    lockFeaturesKnown: !Object.hasOwn(answer, 'seedbed')
+      || ['assets', 'time_locks', 'htlc', 'swaps'].every(name => typeof seedbed[name] === 'boolean'),
     minEntryWholeUnits: optionalUnits(milestone['timeLocks.minEntryWholeUnits']),
     minLockBlocks: minLock === null ? null : Number(minLock),
     burnMinimum: optionalUnits(milestone['burn.minimumAmount']),
+    nameRegisterSurcharge: surcharge('nameRegister'), nameClaimSurcharge: surcharge('nameClaim'),
+    shareDeclareSurcharge: surcharge('shareDeclare'),
     roundSlots: typeof milestone['activeValidators'] === 'number' && Number.isSafeInteger(milestone['activeValidators']) && milestone['activeValidators'] >= 1 ? milestone['activeValidators'] : null,
   };
 }
@@ -85,6 +110,11 @@ export type AccountRecord = {
   /** The record as the plugin reads it to make the signer: the address and the authentication, as the node wrote them. */
   readonly signerJson: string;
 };
+
+/** Offers and name permissions both depend on the holder's confirmed nonce. */
+export function requireNoPending(record: Pick<AccountRecord, 'nonce' | 'mempoolNonce'>, action: 'Make the offer' | 'Give the permission') {
+  if (record.mempoolNonce !== record.nonce) throw new Error(`You have a transaction waiting to confirm. ${action} once it is in a block.`);
+}
 
 /** The account's record: nonces and how it authenticates (`/account/details`). */
 export async function readAccountRecord(reader: HeartwoodReader, address: string): Promise<AccountRecord> {
@@ -139,6 +169,32 @@ function readCurrency(value: unknown): { id: string; symbol: string; decimals: n
   return { id: hash(metadata['asset_id'], 'asset_id'), symbol: text(currency['symbol'], 'symbol'), decimals };
 }
 
+/** Read the offer maker and its spendable units from one block, then confirm that block is still current. */
+export async function readOfferMaker(reader: HeartwoodReader, address: string, asset: { id: string; symbol: string; decimals: number }) {
+  const reply = await ask(reader, 'relay', '/account/details', { account_identifier: { address } });
+  const record = parseAccountRecord(reply, address);
+  const block = hash(rec(reply['block_identifier'], 'block_identifier')['hash'], 'hash');
+  const native = '0'.repeat(64);
+  let previous = '';
+  let available = 0n;
+  const rows = list(reply['balances'], 'balances');
+  if (reply['exists'] !== true || !rows.length) bad('maker account');
+  for (const row of rows) {
+    const item = rec(row, 'balances[]');
+    const currency = readCurrency(item['currency']);
+    const amount = units(item['value'], 'balance');
+    // Without a currency filter the relay lists ROOT first, then each holding once in asset id order.
+    if ((!previous && currency.id !== native) || currency.id <= previous) bad('balances');
+    previous = currency.id;
+    if (currency.id !== asset.id) continue;
+    if (currency.decimals !== asset.decimals || currency.symbol !== asset.symbol) bad('currency');
+    available = amount;
+  }
+  const tip = await reader.status();
+  if (!tip.synced || tip.height !== record.height || tip.hash !== block) bad('maker block');
+  return { record, available };
+}
+
 function readAsset(value: unknown): AssetInfo {
   const asset = rec(value, 'asset');
   const currency = readCurrency(asset['currency']);
@@ -177,14 +233,18 @@ async function readAssetListFrom(reader: HeartwoodReader, filter: Json, from = 0
   let total = from;
   for (let page = 0; page < 3; page += 1) {
     const answer = await ask(reader, 'relay', '/asset/list', { ...filter, offset, limit: 100 });
-    const before = found.length;
-    for (const item of list(answer['assets'], 'assets')) found.push(readAsset(item));
-    total = typeof answer['total_count'] === 'number' && Number.isSafeInteger(answer['total_count'])
-      ? Math.max(answer['total_count'], from + found.length) : from + found.length;
-    const following = answer['next_offset'];
-    if (typeof following !== 'number' || following <= offset || found.length === before) { next = null; break; }
-    offset = following;
-    next = following;
+    const entries = list(answer['assets'], 'assets');
+    const end = offset + entries.length;
+    const reported = answer['total_count'] === undefined ? end : count(answer['total_count'], 'total_count');
+    if (entries.length > 100 || !Number.isSafeInteger(end) || reported < end) bad('assets');
+    if (page > 0 && reported !== total) bad('total_count');
+    total = reported;
+    // An incomplete list must continue at the first unread asset.
+    next = end < total ? end : null;
+    if ((answer['next_offset'] ?? null) !== next || (next !== null && entries.length === 0)) bad('next_offset');
+    for (const item of entries) found.push(readAsset(item));
+    if (next === null) break;
+    offset = next;
   }
   return { assets: found, next, total };
 }
@@ -251,43 +311,68 @@ export async function readAssetExits(reader: HeartwoodReader, id: string): Promi
 
 export type LockKind = 'time-lock' | 'htlc';
 export type LockRole = 'sender' | 'recipient';
-export type AccountLock = {
-  readonly id: string;
-  readonly kind: LockKind;
-  readonly role: LockRole;
+type LockTerms = {
   readonly asset: { readonly id: string; readonly symbol: string; readonly decimals: number };
   readonly amount: bigint;
   readonly sender: string;
   readonly recipient: string;
+};
+
+export type AccountLock = LockTerms & {
+  readonly id: string;
+  readonly kind: LockKind;
+  readonly role: LockRole;
   readonly claimableNow: boolean;
 };
+
+function lockTerms(item: Json): LockTerms {
+  const asset = readCurrency(item['currency']);
+  const amount = units(item['amount'], 'amount');
+  const sender = text(item['sender'], 'sender');
+  const recipient = text(item['recipient'], 'recipient');
+  if (!sender || !recipient || !amount) bad('lock');
+  if (asset.id === '0'.repeat(64) && (asset.symbol !== 'ROOT' || asset.decimals !== 18)) bad('currency');
+  return { asset, amount, sender, recipient };
+}
 
 /** Some of the open locks of an account, from `offset` on: up to three pages of a hundred. `next` is where the rest starts (null when there is no more), `total` how many the node counts. */
 export type AccountLocks = { readonly locks: AccountLock[]; readonly next: number | null; readonly total: number };
 
-export async function readAccountLocksFrom(reader: HeartwoodReader, address: string, filter: { role?: LockRole; kind?: LockKind } = {}, from = 0): Promise<AccountLocks> {
+export async function readAccountLocksFrom(reader: HeartwoodReader, address: string, filter: { role?: LockRole; kind?: LockKind } = {}, from = 0, beforePage?: () => void): Promise<AccountLocks> {
   const found: AccountLock[] = [];
+  const seen = new Set<string>();
   let offset = from;
   let next: number | null = null;
   let total = from;
   for (let page = 0; page < 3; page += 1) {
+    beforePage?.();
     const answer = await ask(reader, 'relay', '/account/locks', { account_identifier: { address }, ...filter, offset, limit: 100 });
-    const before = found.length;
-    for (const entry of list(answer['locks'], 'locks')) {
+    const entries = list(answer['locks'], 'locks');
+    const end = offset + entries.length;
+    const reported = answer['total_count'] === undefined ? end : count(answer['total_count'], 'total_count');
+    if (entries.length > 100 || !Number.isSafeInteger(end) || (entries.length > 0 && reported < end)) bad('locks');
+    if (page > 0 && reported !== total) bad('total_count');
+    total = reported;
+    // The relay must supply the next contiguous offset exactly when more locks remain.
+    next = end < total ? end : null;
+    if ((answer['next_offset'] ?? null) !== next || (next !== null && entries.length === 0)) bad('next_offset');
+    for (const entry of entries) {
       const item = rec(entry, 'locks[]');
       const kind = text(item['kind'], 'kind');
       const role = text(item['role'], 'role');
       if ((kind !== 'time-lock' && kind !== 'htlc') || (role !== 'sender' && role !== 'recipient')) bad('lock');
-      found.push({
-        id: hash(item['lock_id'], 'lock_id'), kind, role, asset: readCurrency(item['currency']), amount: units(item['amount'], 'amount'),
-        sender: text(item['sender'], 'sender'), recipient: text(item['recipient'], 'recipient'), claimableNow: item['claimable_now'] === true,
-      });
+      if (role === 'recipient' && kind === 'htlc' && typeof item['claimable_now'] !== 'boolean') bad('claimable_now');
+      if ((filter.kind && kind !== filter.kind) || (filter.role && role !== filter.role)) bad('lock');
+      const id = hash(item['lock_id'], 'lock_id');
+      const terms = lockTerms(item);
+      // A transfer to the same account is listed once for each role.
+      const key = role + id;
+      if (terms[role] !== address || seen.has(key) || (item['state'] !== undefined && item['state'] !== 'open')) bad('lock');
+      seen.add(key);
+      found.push({ ...terms, id, kind, role, claimableNow: item['claimable_now'] === true });
     }
-    total = typeof answer['total_count'] === 'number' && Number.isSafeInteger(answer['total_count']) ? Math.max(answer['total_count'], from + found.length) : from + found.length;
-    const following = answer['next_offset'];
-    if (typeof following !== 'number' || following <= offset || found.length === before) { next = null; break; }
-    offset = following;
-    next = following;
+    if (next === null) break;
+    offset = next;
   }
   return { locks: found, next, total };
 }
@@ -298,11 +383,14 @@ export async function readAccountLocks(reader: HeartwoodReader, address: string,
 }
 
 export type LockDetail = {
+  /** Older history records can identify a transaction without enough data to authorize a lock action. */
+  readonly terms: LockTerms | null;
   readonly id: string;
   readonly kind: LockKind;
   readonly state: 'open' | 'claimed' | 'refunded';
-  /** A time lock: the first slot it can be claimed in, and when that slot starts (seconds since 1970). */
+  /** The first claimable slot and its start in seconds since the network epoch. */
   readonly unlockSlot: number | null;
+  readonly unlockTime: number | null;
   readonly hashLock: string | null;
   readonly expiryHeight: number | null;
   /** A hash lock: whether the finalized height has reached the expiry, so the sender may refund. */
@@ -315,14 +403,27 @@ export type LockDetail = {
 /** One lock by its id: the unlock slot of a time lock, the hash and expiry of a hash lock. */
 export async function readLock(reader: HeartwoodReader, id: string): Promise<LockDetail> {
   const answer = await ask(reader, 'relay', '/lock', { lock_id: id });
-  const lock = rec(answer['lock'], 'lock');
+  const detail = parseLock(answer['lock']);
+  if (detail.id !== id) bad('lock_id');
+  return detail;
+}
+
+function parseLock(value: unknown): LockDetail {
+  const lock = rec(value, 'lock');
+  const id = hash(lock['lock_id'], 'lock_id');
   const kind = text(lock['kind'], 'kind');
   const state = text(lock['state'], 'state');
   if ((kind !== 'time-lock' && kind !== 'htlc') || (state !== 'open' && state !== 'claimed' && state !== 'refunded')) bad('lock');
   const optional = <T,>(value: unknown, read: (item: unknown) => T): T | null => (value == null ? null : read(value));
   return {
-    id: hash(lock['lock_id'], 'lock_id'), kind, state,
-    unlockSlot: optional(lock['unlock_slot'], value => count(value, 'unlock_slot')),
+    id, kind, state,
+    terms: lock['currency'] == null || lock['amount'] == null || lock['sender'] == null || lock['recipient'] == null
+      ? null : lockTerms(lock),
+    unlockSlot: optional(lock['unlock_slot'], value => {
+      const slot = count(value, 'unlock_slot');
+      return slot <= 0xffffffff ? slot : bad('unlock_slot');
+    }),
+    unlockTime: optional(lock['unlock_time'], value => count(value, 'unlock_time')),
     hashLock: optional(lock['hash_lock'], value => hash(value, 'hash_lock')),
     expiryHeight: optional(lock['expiry_height'], value => count(value, 'expiry_height')),
     expiryFinal: typeof lock['expiry_final'] === 'boolean' ? lock['expiry_final'] : null,
@@ -330,6 +431,20 @@ export async function readLock(reader: HeartwoodReader, id: string): Promise<Loc
     createdBy: isRecord(lock['created']) && isRecord(lock['created']['transaction_identifier']) && typeof lock['created']['transaction_identifier']['hash'] === 'string' && /^[0-9a-f]{64}$/.test(lock['created']['transaction_identifier']['hash'])
       ? lock['created']['transaction_identifier']['hash'] : null,
   };
+}
+
+/** Opening times for display only. The relay still determines which rows are open and claimable. */
+export async function readTimeLockPage(reader: HeartwoodReader, address: string, role: LockRole, offset: number) {
+  const reply = await ask(reader, 'indexer', '/lock/list', { [role]: address, kind: 'time-lock', state: 'open', offset, limit: 100 });
+  const rows = list(reply['locks'], 'locks');
+  const total = count(reply['total_count'], 'total_count');
+  const end = offset + rows.length;
+  const next = end < total ? end : null;
+  if (rows.length > 100 || end > total || (next !== null && !rows.length) || (reply['next_offset'] ?? null) !== next) bad('locks');
+  const locks = rows.map(parseLock);
+  if (new Set(locks.map(row => row.id)).size !== locks.length ||
+      locks.some(row => row.kind !== 'time-lock' || row.state !== 'open' || row.terms?.[role] !== address)) bad('lock');
+  return { locks, next, total };
 }
 
 // ---- time ----------------------------------------------------------------------------------------

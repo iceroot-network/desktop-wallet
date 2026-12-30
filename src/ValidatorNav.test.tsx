@@ -78,6 +78,30 @@ async function choose(name: string) {
   return showActions(name);
 }
 
+test("permanent resignation restores voting on the wallet without losing the validator identity", async () => {
+  let status = "resigned_temporary";
+  const { nextBlock } = await open([{ ...wallets[0]!, kind: "phrase", index: 0 }], answers({
+    "/validator/list": { ...RECORDED.validators, next_offset: null, total_count: RECORDED.validators.validators.length },
+    "/network/configuration": {
+      ...RECORDED.configuration,
+      milestone: { ...RECORDED.configuration.milestone, vote: { minEntries: 2, maxEntries: 3, maxBasisPointsPerValidator: 5000 } },
+    },
+    "/account/details": () => ({
+      ...RECORDED.details, address: VALIDATOR_ADDRESS, name: listed.name,
+      validator: { name: listed.name, status }, ever_validator: true, vote: [],
+    }),
+  }));
+  const detail = await choose("Validator wallet");
+  expect(detail.queryByRole("button", { name: "Start voting" })).toBeNull();
+  status = "resigned_permanent";
+  nextBlock();
+  const vote = await detail.findByRole("button", { name: "Start voting" });
+  expect(detail.getByRole("button", { name: "Validator dashboard" })).toBeTruthy();
+  fireEvent.click(vote);
+  expect(await screen.findByRole("button", { name: "Vote for validators" })).toBeTruthy();
+  expect(screen.queryByText("Validator accounts cannot vote.")).toBeNull();
+});
+
 test("only the registered wallet's actions open its validator dashboard", async () => {
   await open(wallets);
   expect(screen.queryByRole("group", { name: "My validator" })).toBeNull();

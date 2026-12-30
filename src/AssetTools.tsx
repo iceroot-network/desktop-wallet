@@ -3,14 +3,17 @@
 // (the document pointer, the authority offer, accept, withdraw, give up). Every transaction goes through the wallet's
 // own review and signing (RequestFlow); no validator function is here.
 
-import { useEffect, useId, useState } from "react";
+import { useCallback, useId, useState } from "react";
 import { X } from "lucide-react";
-import { errorText } from "./network";
-import { assetCreateRequest, assetExitRequest, assetMetadataRequest, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, METADATA_UNCHANGED, metadataUnchangedProblem, type AssetRef, type AuthorityAction } from "./assetOps";
-import { readAssetInfo, readAuthorityAssetsFrom, readCreatedAssetsFrom, type AssetInfo, type AssetListPage, type AuthorityRoleFilter } from "./chainReads";
-import { Facts, Field, Loading, Memo, RequestFlow, Section, useChain, type DataProps, type HeldAsset } from "./requestKit";
+import { assetCreateRequest, assetDecimals, assetExitRequest, assetMetadataRequest, assetNameProblem, assetSymbolProblem, authorityRequest, burnAssetRequest, DISTRIBUTION_MAX, metadataProblem, METADATA_UNCHANGED, metadataUnchangedProblem, recipientAmount, type AssetRef, type AuthorityAction } from "./assetOps";
+import { readAssetInfo, readAuthorityAssetsFrom, readCreatedAssetsFrom, type AssetInfo, type AuthorityRoleFilter } from "./chainReads";
+import { Facts, Field, Loading, Memo, RecipientField, RequestFlow, Section, useChain, usePagedList, useWholePaste, type DataProps, type HeldAsset } from "./requestKit";
+import { useRecipientNames } from "./recipientNames";
+import { RecipientImport } from "./RecipientImport";
+import { filled } from "./recipientList";
 import { walletCopy as copy, safe } from "./shared/wallet-ops/copy";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
+import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 
 
 const ref = (asset: HeldAsset | AssetInfo): AssetRef => ({ id: asset.id, symbol: asset.symbol, decimals: asset.decimals });
@@ -48,11 +51,21 @@ export function ExitAsset({ asset, ...props }: DataProps & { asset: HeldAsset })
 export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageAsset?: (id: string) => void }) {
   const [form, setForm] = useState({ name: "", symbol: "", decimals: "6", supply: "", metadataUri: "", metadataHash: "" });
   const [rows, setRows] = useState<{ recipient: string; amount: string }[]>([]);
+  const names = useRecipientNames(rows, props.operations.resolveName, props.operations.addressCheck, { ignoreBlankRows: true });
   const [memo, setMemo] = useState("");
   const set = (change: Partial<typeof form>) => setForm(before => ({ ...before, ...change }));
-  const metaProblem = metadataProblem(form.metadataUri, form.metadataHash);
-  return <RequestFlow {...props} title="Create an asset" form={{ form, rows, memo }} ready={form.name.trim() !== "" && form.symbol.trim() !== "" && form.supply.trim() !== "" && !metaProblem}
-    make={() => assetCreateRequest(props.operations.platform, { ...form, distribution: rows }, memo, props.operations.addressCheck)}
+  const nameProblem = assetNameProblem(form.name);
+  const symbolProblem = assetSymbolProblem(form.symbol);
+  const decimalField = useWholePaste(form.decimals, decimals => set({ decimals }), 2);
+  const hashField = useWholePaste(form.metadataHash, metadataHash => set({ metadataHash }), 64);
+  const metaProblem = hashField.problem ? null : metadataProblem(form.metadataUri, form.metadataHash);
+  const decimals = assetDecimals(form.decimals);
+  const amountProblems = rows.map((row, index) => row.amount.trim() && Number.isInteger(decimals)
+    ? recipientAmount(row.amount, decimals, index).problem : null);
+  const validRows = !names.rows.some(row => row.problem) && !amountProblems.some(Boolean);
+  const validFields = !nameProblem && !symbolProblem && form.supply.trim() !== "" && !decimalField.problem && !hashField.problem && !metaProblem;
+  return <RequestFlow {...props} title="Create an asset" form={{ form, rows, memo }} ready={validFields && validRows}
+    recipients={names} make={distribution => assetCreateRequest(props.operations.platform, { ...form, distribution }, memo, props.operations.addressCheck)}
     sentAction={onManageAsset ? sent => {
       const createdId = sent.after?.find(row => row.label === "New asset id")?.value;
       return createdId && ASSET_ID.test(createdId)
@@ -60,16 +73,19 @@ export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageA
         : null;
     } : undefined}>
     <p className="flow-note">A native asset has a fixed supply. You hold its authority and can change its document or hand the authority on. The supply cannot increase.</p>
-    <Field label="Asset name" value={form.name} onChange={name => set({ name })} maxLength={32} />
-    <Field label="Symbol" value={form.symbol} onChange={symbol => set({ symbol })} maxLength={12} />
-    <Field label="Decimals" value={form.decimals} onChange={decimals => set({ decimals })} maxLength={2} inputMode="numeric" />
+    <Field label="Asset name" value={form.name} onChange={name => set({ name })} problem={form.name ? nameProblem : null} />
+    <Field label="Symbol" value={form.symbol} onChange={symbol => set({ symbol })} problem={form.symbol ? symbolProblem : null} />
+    <Field label="Decimals" {...decimalField} inputMode="numeric" />
     <Field label="Whole supply" value={form.supply} onChange={supply => set({ supply })} maxLength={60} inputMode="decimal" placeholder="0" />
     <h3>Initial distribution (optional)</h3>
     <p className="flow-note">Up to {DISTRIBUTION_MAX} initial recipients ({rows.length} of {DISTRIBUTION_MAX}).</p>
+    <RecipientImport rows={rows} limit={DISTRIBUTION_MAX} decimals={decimals}
+      resolve={props.operations.resolveName} check={props.operations.addressCheck}
+      onAdd={incoming => setRows(before => [...before.filter(filled), ...incoming])} />
     {rows.map((row, index) => <fieldset className="operation-recipient" key={index}>
       <legend>Recipient {index + 1}</legend>
-      <Field label={`Recipient ${index + 1} address`} value={row.recipient} onChange={recipient => setRows(before => before.map((item, at) => at === index ? { ...item, recipient } : item))} mono />
-      <Field label={`Amount for recipient ${index + 1}`} value={row.amount} onChange={amount => setRows(before => before.map((item, at) => at === index ? { ...item, amount } : item))} maxLength={60} inputMode="decimal" />
+      <RecipientField label={`Recipient ${index + 1} address`} names={names} index={index} value={row.recipient} onChange={recipient => setRows(before => before.map((item, at) => at === index ? { ...item, recipient } : item))} />
+      <Field label={`Amount for recipient ${index + 1}`} value={row.amount} problem={amountProblems[index]} onChange={amount => setRows(before => before.map((item, at) => at === index ? { ...item, amount } : item))} maxLength={60} inputMode="decimal" />
       <button type="button" className="button button-secondary" onClick={() => setRows(before => before.filter((_, at) => at !== index))}><X size={16} /> Remove recipient {index + 1}</button>
     </fieldset>)}
     {rows.length < DISTRIBUTION_MAX
@@ -77,40 +93,24 @@ export function CreateAsset({ onManageAsset, ...props }: DataProps & { onManageA
       : <p className="flow-note" role="status">Maximum of {DISTRIBUTION_MAX} initial recipients reached.</p>}
     <p className="flow-note">Each listed recipient receives their amount at issuance. Your wallet receives the remainder plus any amount you assign to its own address.</p>
     <h3>Document (optional)</h3>
-    <Field label="Document address" value={form.metadataUri} onChange={metadataUri => set({ metadataUri })} placeholder="https://example.org/asset.json" />
-    <Field label="Document content hash" value={form.metadataHash} onChange={metadataHash => set({ metadataHash })} mono maxLength={64} />
+    <Field label="Document address" maxLength={null} value={form.metadataUri} onChange={metadataUri => set({ metadataUri })} placeholder="https://example.org/asset.json" />
+    <Field label="Document content hash" {...hashField} mono />
     {metaProblem && <p className="flow-error" role="alert">{metaProblem}</p>}
     <Memo memo={memo} onChange={setMemo} />
   </RequestFlow>;
 }
 
-function usePagedAssets(
-  props: Pick<DataProps, "operations">,
-  deps: readonly unknown[],
-  load: (from: number) => Promise<AssetListPage | { readonly supported: false }>,
-  failure: string,
-) {
-  const first = useChain(props.operations, deps, () => load(0), failure);
-  const [more, setMore] = useState<AssetListPage | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState("");
-  useEffect(() => { setMore(null); setProblem(""); }, [first.data]);
-  const unsupported = first.data !== null && "supported" in first.data && first.data.supported === false;
-  const page0 = first.data && !unsupported ? (first.data as AssetListPage) : null;
-  const assets = page0 ? [...page0.assets, ...(more?.assets ?? [])] : null;
-  const next = more ? more.next : page0?.next ?? null;
-  const total = more ? more.total : page0?.total ?? 0;
-  const showMore = async () => {
-    if (next === null || busy) return;
-    setBusy(true); setProblem("");
-    try {
-      const page = await load(next);
-      if ("supported" in page && page.supported === false) return;
-      const slice = page as AssetListPage;
-      setMore(before => ({ assets: [...(before?.assets ?? []), ...slice.assets], next: slice.next, total: slice.total }));
-    } catch (reason) { setProblem(errorText(reason, failure)); } finally { setBusy(false); }
-  };
-  return { assets, unsupported, error: first.error, next, total, busy, problem, showMore };
+function usePagedAssets(props: Pick<DataProps, "operations" | "height" | "revision">, role: "creator" | AuthorityRoleFilter, failure: string) {
+  const address = props.operations.wallet().address;
+  const load = useCallback(async (reader: HeartwoodReader, from: number) => {
+    const page = role === "creator"
+      ? await readCreatedAssetsFrom(reader, address, from)
+      : await readAuthorityAssetsFrom(reader, address, role, from);
+    if (!("assets" in page)) return null;
+    return { rows: page.assets, next: page.next, total: page.total };
+  }, [address, role]);
+  const list = usePagedList(props, load, failure);
+  return { ...list, assets: list.data };
 }
 
 function AssetAuthorityList({
@@ -141,35 +141,33 @@ function AssetAuthorityList({
 
 export function MyAssets({ onOpen, onExit, ...props }: DataProps & { onOpen: (id: string) => void }) {
   const listId = useId();
-  const address = props.operations.wallet().address;
-  const deps = [address, props.height, props.revision];
-  const created = usePagedAssets(props, deps, from => props.operations.read(reader => readCreatedAssetsFrom(reader, address, from)), "The issuance history for this wallet could not be read.");
-  const loadAuthority = (role: AuthorityRoleFilter) => (from: number) => props.operations.read(reader => readAuthorityAssetsFrom(reader, address, role, from));
-  const held = usePagedAssets(props, deps, loadAuthority("holder"), "Held asset authorities could not be read.");
-  const pending = usePagedAssets(props, deps, loadAuthority("pending"), "Pending asset authority offers could not be read.");
+  const created = usePagedAssets(props, "creator", "The issuance history for this wallet could not be read.");
+  const held = usePagedAssets(props, "holder", "Held asset authorities could not be read.");
+  const pending = usePagedAssets(props, "pending", "Pending asset authority offers could not be read.");
   const [id, setId] = useState("");
   const typed = id.trim().toLowerCase();
+  const idField = useWholePaste(id, setId, 64);
   const authorityUnsupported = held.unsupported || pending.unsupported;
   return <Section title="Issuance history & authority" onExit={onExit}>
     <p className="flow-note">Open any asset by its id to accept an authority offered to you, or to manage one you hold.</p>
-    <Field label="Asset id" value={id} onChange={setId} mono maxLength={64} />
+    <Field label="Asset id" {...idField} mono />
     <button className="button button-secondary" disabled={!ASSET_ID.test(typed)} onClick={() => onOpen(typed)}>Open</button>
     {authorityUnsupported ? <>
       <h3>Held and pending authorities</h3>
       <p className="flow-note">This network node does not yet list authorities held by or offered to an account. Open a held or pending asset authority by its id above, from an Activity entry, from an asset receipt, or from Asset holdings.</p>
     </> : <>
       <h3>Pending authority offers</h3>
-      {!pending.assets && <Loading error={pending.error} />}
+      {(!pending.assets || pending.error) && <Loading error={pending.error} />}
       {pending.assets?.length === 0 && <p>No pending authority offers for this wallet.</p>}
       {pending.assets && pending.assets.length > 0 && <AssetAuthorityList prefix={`${listId}-pending`} assets={pending.assets} next={pending.next} total={pending.total} busy={pending.busy} problem={pending.problem} showMore={pending.showMore} moreLabel="Show more pending authorities" onOpen={onOpen} />}
       <h3>Authorities held</h3>
-      {!held.assets && <Loading error={held.error} />}
+      {(!held.assets || held.error) && <Loading error={held.error} />}
       {held.assets?.length === 0 && <p>This wallet holds no discovered asset authorities.</p>}
       {held.assets && held.assets.length > 0 && <AssetAuthorityList prefix={`${listId}-held`} assets={held.assets} next={held.next} total={held.total} busy={held.busy} problem={held.problem} showMore={held.showMore} moreLabel="Show more held authorities" onOpen={onOpen} />}
     </>}
     <h3>Issuance history</h3>
     <p className="flow-note">This is the issuance history of assets created by this wallet, including assets whose authority it has since handed on. An asset created by another issuer is not listed here: open it by its id above or from Activity.</p>
-    {!created.assets && <Loading error={created.error} />}
+    {(!created.assets || created.error) && <Loading error={created.error} />}
     {created.assets?.length === 0 && <p>This wallet has not made an asset.</p>}
     {created.assets && created.assets.length > 0 && <AssetAuthorityList prefix={`${listId}-created`} assets={created.assets} next={created.next} total={created.total} busy={created.busy} problem={created.problem} showMore={created.showMore} moreLabel="Show more issued assets" onOpen={onOpen} />}
   </Section>;
@@ -180,8 +178,10 @@ type Manage = { kind: "home" } | { kind: "document" } | { kind: "authority"; act
 export function ManageAsset({ id, onExit, ...props }: DataProps & { id: string }) {
   const [step, setStep] = useState<Manage>({ kind: "home" });
   const [refresh, setRefresh] = useState(0);
-  const { data, error } = useChain(props.operations, [id, props.height, props.revision, refresh], reader => readAssetInfo(reader, id), "This asset could not be read.");
-  if (!data) return <Section title="Asset" onExit={onExit}><Loading error={error} /></Section>;
+  // A failed background refresh must not unmount an active form for the same asset.
+  const { data, error } = useChain(props, [id, refresh], reader => readAssetInfo(reader, id),
+    "This asset could not be read.", { keepOnError: true });
+  if (!data || (error && step.kind === "home")) return <Section title="Asset" onExit={onExit}><Loading error={error} /></Section>;
   const done = () => { setStep({ kind: "home" }); setRefresh(value => value + 1); };
   if (step.kind === "document") return <DocumentFlow {...props} info={data} onExit={done} />;
   if (step.kind === "authority") return <AuthorityFlow {...props} info={data} action={step.action} onExit={done} />;
@@ -215,15 +215,16 @@ function DocumentFlow({ info, ...props }: DataProps & { info: AssetInfo }) {
   const [memo, setMemo] = useState("");
   // The form starts with the document the asset has: that is not a mistake, so the sentence about it waits for an edit.
   const [edited, setEdited] = useState(false);
-  const problem = remove ? null : metadataProblem(uri, hash) ?? metadataUnchangedProblem(info.metadata, uri, hash);
+  const hashField = useWholePaste(hash, value => { setEdited(true); setHash(value); }, 64);
+  const problem = remove || hashField.problem ? null : metadataProblem(uri, hash) ?? metadataUnchangedProblem(info.metadata, uri, hash);
   const unchanged = !remove && info.metadata !== null && problem === METADATA_UNCHANGED;
-  return <RequestFlow {...props} title={`Document of ${safe(info.symbol)}`} form={{ uri, hash, remove, memo }} ready={remove ? info.metadata !== null : uri.trim() !== "" && !problem}
+  return <RequestFlow {...props} title={`Document of ${safe(info.symbol)}`} form={{ uri, hash, remove, memo }} ready={remove ? info.metadata !== null : uri.trim() !== "" && !hashField.problem && !problem}
     make={() => assetMetadataRequest(props.operations.platform, ref(info), uri, hash, remove, memo)}>
     <Facts label="The asset" rows={[{ label: "Asset id", value: info.id, mono: true }]} />
     <label className="operation-choice"><input type="checkbox" checked={remove} onChange={event => setRemove(event.target.checked)} /><span>Remove the document pointer</span></label>
     {!remove && <>
-      <Field label="Document address" value={uri} onChange={value => { setEdited(true); setUri(value); }} placeholder="https://example.org/asset.json" />
-      <Field label="Document content hash" value={hash} onChange={value => { setEdited(true); setHash(value); }} mono maxLength={64} />
+      <Field label="Document address" maxLength={null} value={uri} onChange={value => { setEdited(true); setUri(value); }} placeholder="https://example.org/asset.json" />
+      <Field label="Document content hash" {...hashField} mono />
       {problem && !(unchanged && !edited) && <p className="flow-error" role="alert">{problem}</p>}
       {unchanged && !edited && <p className="flow-note">Enter a new address or hash.</p>}
     </>}
@@ -238,12 +239,13 @@ const AUTHORITY_TITLES: Record<AuthorityAction, string> = {
 function AuthorityFlow({ info, action, ...props }: DataProps & { info: AssetInfo; action: AuthorityAction }) {
   const [holder, setHolder] = useState("");
   const [memo, setMemo] = useState("");
+  const names = useRecipientNames(action === "propose" ? [{ recipient: holder, amount: "" }] : [], props.operations.resolveName, props.operations.addressCheck);
   return <RequestFlow {...props} title={`${AUTHORITY_TITLES[action]}: ${safe(info.symbol)}`} form={{ action, holder, memo }} ready={action !== "propose" || holder.trim() !== ""}
-    make={() => authorityRequest(props.operations.platform, action, ref(info), holder, memo, props.operations.addressCheck)}>
+    recipients={names} make={entries => authorityRequest(props.operations.platform, action, ref(info), entries[0]?.recipient ?? "", memo, props.operations.addressCheck)}>
     <Facts label="The asset" rows={[{ label: "Asset id", value: info.id, mono: true }]} />
     {action === "propose" && <>
       <p className="flow-note">The other account takes the authority only by accepting it. Until then you keep it.</p>
-      <Field label="New holder address" value={holder} onChange={setHolder} mono />
+      <RecipientField label="New holder address" value={holder} onChange={setHolder} names={names} />
     </>}
     {action === "renounce" && <p className="flow-note">This cannot be undone. Nobody will ever be able to change the document of this asset again.</p>}
     {action === "accept" && <p className="flow-note">You become the holder of the asset authority.</p>}

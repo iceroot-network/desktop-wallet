@@ -25,6 +25,7 @@ test("registers close on inactivity lock, validates all three password fields, a
 
   expect(askedOnLock("close")).toBe(true);
 
+  expect.soft(document.body.textContent).toContain("The change applies to this profile and its available wallet files on this device. Wallets that still use a separate password keep it.");
   const current = screen.getByLabelText<HTMLInputElement>("Current password");
   const next = screen.getByLabelText<HTMLInputElement>(/^New password/);
   const confirm = screen.getByLabelText<HTMLInputElement>(/^Confirm new password/);
@@ -61,7 +62,8 @@ test("registers close on inactivity lock, validates all three password fields, a
   fireEvent.change(confirm, { target: { value: "rotated-password-123" } });
   fireEvent.click(submit);
 
-  await screen.findByRole("heading", { name: "Profile password changed.", level: 3 });
+  await screen.findByRole("heading", { name: "Your profile password changed.", level: 3 });
+  expect(screen.getByText("Only wallet files on this device that used the previous profile password were updated.")).toBeTruthy();
   expect(onChangePassword).toHaveBeenNthCalledWith(2, "real-profile-pass-1", "rotated-password-123");
 
   fireEvent.click(screen.getByRole("button", { name: "Done" }));

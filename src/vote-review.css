@@ -95,6 +95,7 @@
 }
 .vote-facts dt { flex: none; }
 .vote-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.vote-facts dd small { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
 .vote-review code { font: 12px/1.5 var(--mono); user-select: text; overflow-wrap: anywhere; }
 .vote-footnote { color: var(--muted); font-size: 13px; padding-bottom: 0; flex-wrap: wrap; overflow-wrap: anywhere; }
 .vote-review + .flow-actions { margin: 0; padding-top: 16px; }

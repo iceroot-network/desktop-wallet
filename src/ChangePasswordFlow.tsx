@@ -97,7 +97,7 @@ export function ChangePasswordFlow({
       {step === 0 ? (
         <form className="flow-form" onSubmit={submit} aria-busy={busy}>
           <p className="flow-intro">
-            Update the password for {profileName}. Your profile vault and all wallets using this profile password will be re-encrypted.
+            Update the password for {profileName}. The change applies to this profile and its available wallet files on this device. Wallets that still use a separate password keep it.
           </p>
           <label className="field">
             <span>Current password</span>
@@ -129,8 +129,8 @@ export function ChangePasswordFlow({
       ) : (
         <div className="flow-result" role="status">
           <span className="flow-result-icon"><Check size={32} /></span>
-          <h3>Profile password changed.</h3>
-          <p>Your profile vault and wallets now use the new password.</p>
+          <h3>Your profile password changed.</h3>
+          <p>Only wallet files on this device that used the previous profile password were updated.</p>
           <div className="flow-actions">
             <button type="button" className="button button-primary" onClick={onExit}>
               Done <ArrowRight size={16} />

@@ -1,17 +1,19 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { DeleteAllWalletsFlow, DeleteWalletFlow, merge, type DeleteWallets } from "./DeleteWalletFlows";
 import type { WalletReference } from "./storage";
 import type { DeletionOutcome } from "./walletDeletion";
 
-afterEach(cleanup);
+const affected = vi.hoisted(() => vi.fn<(profileId: string, ids: readonly string[]) => Promise<boolean>>());
+vi.mock("./reminderStore", () => ({ affectsReminders: affected }));
+afterEach(() => { cleanup(); affected.mockReset(); });
 
 const ADDRESS = "dAddressOfTheWalletBeingDeletedInFull1234567890";
 const MAIN: WalletReference = { id: "main", name: "Main", kind: "phrase", address: ADDRESS, index: 0, createdAt: "2026-01-01" };
 const WATCHED: WalletReference = { id: "watched", name: "Watched", kind: "watch", address: ADDRESS, createdAt: "2026-01-01" };
 const REVIEW_PHRASE = "This deletes the wallet from this profile, and its keystore from this device if it has one. All open wallet keys are locked too. Your funds stay on the network, and only the recovery phrase can open this wallet again.";
-const REVIEW_TRACKED = "This tracked wallet is deleted from this profile. It holds no key, and nothing on the network changes. Every open wallet key is locked, so the next signing with any wallet asks for its password or recovery phrase.";
+const REVIEW_TRACKED = "This tracked wallet is deleted from this profile. It holds no key, and nothing on the network changes. Every open wallet key is locked.";
 const CONFIRM_NOTE = "Make sure you have its recovery phrase. Without it, this wallet cannot be opened again.";
 const OFFER_NOTE = "Not sure you wrote it down? Cancel, then show its words with your profile password from the wallet's page or its line in Settings.";
 const ALERT_NOTE = "Its alerts stop, and its notification settings are deleted with it.";
@@ -27,6 +29,41 @@ function renderFlow(wallet: WalletReference, onDelete: DeleteWallets = vi.fn(asy
 const facts = () => [...document.querySelectorAll(".flow-facts > div")].map(row => [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent]);
 const danger = () => screen.getByRole<HTMLButtonElement>("button", { name: "Delete this wallet" });
 const toConfirm = () => fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+
+test("wallet removal keeps the complete list number in review, confirmation and result", async () => {
+  const wallet = { ...MAIN, name: "Studio" };
+  const wallets = [{ ...WATCHED, name: "Studio" }, wallet];
+  const onDelete = vi.fn(async () => ({ deleted: [wallet.id], unsaved: [], kept: [] }));
+  renderFlow(wallet, onDelete, { wallets, privateMode: true });
+  expect(facts()[0]).toEqual(["Wallet name", "Studio · Wallet 2"]);
+  expect(document.body.textContent).not.toContain(ADDRESS);
+  toConfirm();
+  expect(screen.getByText("Delete Studio · Wallet 2 now? This cannot be undone.")).toBeTruthy();
+  fireEvent.click(danger());
+  await screen.findByText("Studio · Wallet 2 was deleted from this profile and this device.");
+  expect(onDelete).toHaveBeenCalledWith([MAIN.id]);
+  expect(wallet.name).toBe("Studio");
+});
+
+test("wallet removal stops if the list changes during password verification", async () => {
+  const wallet = { ...MAIN, name: "Studio" };
+  const other = { ...WATCHED, name: "Studio" };
+  let finish!: () => void;
+  const verify = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+  const remove = vi.fn(async () => ({ deleted: [wallet.id], unsaved: [], kept: [] }));
+  const view = (wallets: WalletReference[]) => <DeleteWalletFlow wallet={wallet} wallets={wallets}
+    kindLabel="Wallet" privateMode sharedFirstAddress={0} phraseOffered={false}
+    onVerifyPassword={verify} onShowPhrase={vi.fn()} onDelete={remove} onExit={vi.fn()} />;
+  const app = render(view([other, wallet]));
+  toConfirm();
+  fireEvent.change(screen.getByLabelText("Profile password"), { target: { value: "sample" } });
+  fireEvent.click(danger());
+  await vi.waitFor(() => expect(verify).toHaveBeenCalledOnce());
+  app.rerender(view([wallet, other]));
+  finish();
+  expect((await screen.findByRole("alert")).textContent).toContain("The wallet list changed");
+  expect(remove).not.toHaveBeenCalled();
+});
 
 test("the review names the wallet, its type and its full address, and says what goes, before any deletion", () => {
   const onDelete = vi.fn<DeleteWallets>();
@@ -138,13 +175,13 @@ test("a keystore that could not be removed is said as it was given, and a reason
   expect((await screen.findByRole("alert")).textContent).toBe("The wallet list changed since this screen opened. Nothing was deleted.");
 });
 
-test("a save that failed after the keystore went says the wallet opens only with its phrase; a tracked one says only that nothing was saved", async () => {
+test("a failed save explains how to finish deleting a signing wallet and keeps the tracked wallet message", async () => {
   // The desktop's save rejects with a plain string.
   const unsaved = (id: string) => vi.fn(async () => ({ deleted: [], unsaved: [id], kept: [], metadataError: { reason: "Could not save wallet metadata: Access is denied. (os error 5)" } }));
   renderFlow(MAIN, unsaved("main"));
   toConfirm();
   fireEvent.click(danger());
-  expect((await screen.findByRole("alert")).textContent).toBe("Your changes could not be saved. Any keystore it had is deleted, but the wallet list could not be saved. Delete it again to finish; until then, only its recovery phrase opens it.");
+  expect((await screen.findByRole("alert")).textContent).toBe("Your changes could not be saved. The keystore is gone, but the wallet is still listed. Finish deleting this wallet before importing its recovery phrase again.");
   cleanup();
   renderFlow(WATCHED, unsaved("watched"));
   toConfirm();
@@ -165,7 +202,7 @@ test("once a deletion says the keystore went but the list was not saved, the con
   toConfirm();
   expect(offer()).toEqual([true, true]);
   fireEvent.click(danger());
-  expect((await screen.findByRole("alert")).textContent).toMatch(/Any keystore it had is deleted/);
+  expect((await screen.findByRole("alert")).textContent).toContain("The keystore is gone, but the wallet is still listed. Finish deleting this wallet before importing its recovery phrase again.");
   expect(offer()).toEqual([false, false]);
   expect(screen.getByText(CONFIRM_NOTE)).toBeTruthy();
   backAndContinue();
@@ -240,6 +277,78 @@ const listUnder = (text: string) => [...within(screen.getByRole("status")).getBy
 const deleteAll = () => screen.getByRole<HTMLButtonElement>("button", { name: "Delete all wallets" });
 const typeWord = (text: string) => fireEvent.change(screen.getByLabelText("Type DELETE ALL to confirm"), { target: { value: text } });
 
+test("removal discloses a retained reminder and declining deletes nothing", async () => {
+  affected.mockResolvedValue(true);
+  const remove = vi.fn();
+  const { onExit } = renderFlow(MAIN, remove, { profileId: "profile", privateMode: true });
+  await screen.findByText(/Deleting a wallet does not cancel/);
+  expect(affected).toHaveBeenCalledWith("profile", [MAIN.id]);
+  expect(document.body.textContent).not.toContain(ADDRESS);
+  toConfirm();
+  const confirmation = within(danger().closest("form")!);
+  expect(confirmation.getByText(/Checks stop until/)).toBeTruthy();
+  fireEvent.click(confirmation.getByRole("button", { name: "Cancel" }));
+  expect(onExit).toHaveBeenCalledOnce();
+  expect(remove).not.toHaveBeenCalled();
+  expect(document.body.textContent).not.toContain(ADDRESS);
+});
+
+test.each(["single", "all"])("tracked-only removal (%s) starts immediately without checking reminders", async scope => {
+  const remove = vi.fn(async () => ({ deleted: [WATCHED.id], unsaved: [], kept: [] }));
+  if (scope === "single") renderFlow(WATCHED, remove, { profileId: "profile" });
+  else renderAll([WATCHED], remove, { profileId: "profile" });
+  toConfirm();
+  if (scope === "all") typeWord("DELETE ALL");
+  const confirm = scope === "single" ? danger() : deleteAll();
+  expect(affected).not.toHaveBeenCalled();
+  expect(screen.queryByText(/Deleting a wallet does not cancel/)).toBeNull();
+  expect(confirm.disabled).toBe(false);
+  fireEvent.click(confirm);
+  expect(remove).toHaveBeenCalledWith([WATCHED.id]);
+  expect(affected).not.toHaveBeenCalled();
+  await screen.findByRole("heading", { name: scope === "single" ? "Wallet deleted." : "All wallets deleted." });
+});
+
+test("the confirmation must reflect the current reminder state", async () => {
+  affected.mockResolvedValueOnce(false).mockResolvedValue(true);
+  const remove = vi.fn(async () => ({ deleted: [MAIN.id], unsaved: [], kept: [] }));
+  renderFlow(MAIN, remove, { profileId: "profile" });
+  toConfirm();
+  await waitFor(() => expect(danger().disabled).toBe(false));
+  expect(screen.queryByText(/Deleting a wallet does not cancel/)).toBeNull();
+  fireEvent.click(danger());
+  await screen.findByText(/Deleting a wallet does not cancel/);
+  expect(remove).not.toHaveBeenCalled();
+  fireEvent.click(danger());
+  await screen.findByText("Wallet deleted.");
+  expect(remove).toHaveBeenCalledOnce();
+});
+
+test("Delete all blocks on a failed check and rechecks only the remaining signing wallets", async () => {
+  affected.mockRejectedValueOnce(new Error("Disk")).mockResolvedValue(true);
+  const remove = vi.fn(async () => ({ deleted: [FIRST.id], kept: [SECOND.id, THIRD.id], unsaved: [] }));
+  renderAll([FIRST, SECOND, THIRD], remove, { profileId: "profile" });
+  toConfirm();
+  typeWord("DELETE ALL");
+  await screen.findByText(/Could not read the saved transaction status/);
+  expect(deleteAll().disabled).toBe(true);
+  expect(remove).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+  await screen.findByText(/Deleting a wallet does not cancel/);
+  expect(affected).toHaveBeenLastCalledWith("profile", [FIRST.id, SECOND.id]);
+  fireEvent.click(deleteAll());
+  await screen.findByText("Some wallets were not deleted.");
+  await waitFor(() => expect(affected).toHaveBeenLastCalledWith("profile", [SECOND.id]));
+  expect(remove).toHaveBeenCalledOnce();
+});
+
+test("wallet removal distinguishes repeated names in the full list too", () => {
+  renderAll([{ ...MAIN, name: "Studio" }, { ...WATCHED, name: "Studio" }], undefined, { privateMode: true });
+  expect(screen.getByText("Studio · Wallet 1")).toBeTruthy();
+  expect(screen.getByText("Studio · Wallet 2")).toBeTruthy();
+  expect(document.body.textContent).not.toContain(ADDRESS);
+});
+
 test("Delete all wallets lists every wallet on a row of its own, with the counts and what stays, before any deletion", () => {
   const onDelete = vi.fn<DeleteWallets>();
   renderAll([FIRST, SECOND, THIRD], onDelete);
@@ -256,6 +365,33 @@ test("Delete all wallets lists every wallet on a row of its own, with the counts
   expect(screen.queryByText(ALL_ALERT_NOTE)).toBeNull();
   expect(onDelete).not.toHaveBeenCalled();
 });
+
+test.each(["single", "tracked", "all", "tracked only"] as const)(
+  "key dependency guidance on review and confirmation for %s", mode => {
+    const remove = vi.fn<DeleteWallets>();
+    const single = mode === "single" || mode === "tracked";
+    const signing = mode === "single" || mode === "all";
+    if (single) renderFlow(signing ? MAIN : WATCHED, remove, { privateMode: true });
+    else renderAll(signing ? [FIRST, SECOND, THIRD] : [THIRD], remove, { privateMode: true });
+    function check() {
+      const current = document.querySelector<HTMLElement>(".flow-panel.is-current")!;
+      const warning = within(current).queryByText(/Other accounts may also rely/);
+      if (!signing) expect(warning).toBeNull();
+      else expect(warning?.textContent).toBe(single
+        ? "Other accounts may also rely on this wallet’s key. Keep its recovery phrase before deleting it."
+        : "Other accounts may also rely on these wallets’ keys. Keep their recovery phrases before deleting them.");
+      const inverse = within(current).queryByText(single
+        ? "If another wallet’s key signs for this account, keep that wallet’s recovery phrase too."
+        : "If another wallet’s key signs for any of these accounts, keep that wallet’s recovery phrase too.");
+      if (signing) expect(inverse).toBeTruthy();
+      else expect(inverse).toBeNull();
+      expect(remove).not.toHaveBeenCalled();
+    }
+    check();
+    toConfirm();
+    check();
+  },
+);
 
 test("the counts use the singular for one and leave out a kind with none", () => {
   renderAll([THIRD]);
@@ -275,7 +411,7 @@ test("the review says the wallets' alerts stop when a wallet it deletes has an a
 
 test("two wallets with the same name show as two rows, each with its address, hidden in privacy mode", () => {
   renderAll([FIRST, { ...SECOND, name: "First" }]);
-  expect(rows()).toEqual([["First", `Wallet${FIRST.address}`], ["First", `Wallet${SECOND.address}`]]);
+  expect(rows()).toEqual([["First · Wallet 1", `Wallet${FIRST.address}`], ["First · Wallet 2", `Wallet${SECOND.address}`]]);
   cleanup();
   renderAll([FIRST, SECOND], undefined, { privateMode: true });
   expect(rows()).toEqual([["First", "Wallet••••••••••••"], ["Second", "Wallet••••••••••••"]]);
@@ -309,7 +445,7 @@ test("a new list of wallets after the flow opened changes neither what it shows 
   await screen.findByRole("heading", { name: "All wallets deleted." });
 });
 
-test("a partial result names what was deleted, what opens only with its phrase and what is unchanged, and Try again deletes only what is left", async () => {
+test("a partial result separates deleted, still listed and unchanged wallets and retries only what is left", async () => {
   const onDelete = vi.fn<DeleteWallets>()
     .mockResolvedValueOnce({ deleted: ["first"], unsaved: ["second"], kept: ["third"], metadataError: { reason: "Could not save wallet metadata" } })
     .mockResolvedValueOnce({ deleted: ["second", "third"], unsaved: [], kept: [] });
@@ -320,7 +456,7 @@ test("a partial result names what was deleted, what opens only with its phrase a
   expect(await screen.findByRole("heading", { name: "Some wallets were not deleted." })).toBeTruthy();
   const result = within(screen.getByRole("status"));
   expect(result.getByText("These wallets were deleted:")).toBeTruthy();
-  expect(result.getByText("Still listed, but any keystore it had is deleted: only its recovery phrase opens it now. Try again to finish.")).toBeTruthy();
+  expect(result.getByText("These wallets are still listed without their keystores. Finish deleting them before importing their recovery phrases again.")).toBeTruthy();
   expect(result.getByText("These wallets are unchanged, with any keystore they had:")).toBeTruthy();
   expect(rows().map(([name]) => name)).toEqual(["First", "Second", "Third"]);
   expect(result.getByRole("alert").textContent).toBe("Your changes could not be saved.");

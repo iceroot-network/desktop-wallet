@@ -3,7 +3,7 @@ import { ChainError, HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import { errorText } from "./network";
 import { RECORDED, RELAY_BASE, replay, type Call } from "./test/heartwoodReplay";
 import { readVotingValidators } from "./validatorReads";
-import { refusedVote } from "./voteAttestation";
+import { refusedVote, voteBlocked } from "./voteAttestation";
 
 const roster = [
   { name: "alder", address: RECORDED.validators.validators[0].address },
@@ -75,6 +75,38 @@ test.each([{ enforced: false }, new Error("Unavailable")])("ranking is the fallb
 const attested = (name: string) => ({ name, address: name, status: "active", ranking: { round: 12, seated: false }, attestation: { round: 12, software_version: "1.0" } });
 const nameAt = (index: number) => [1000, 100, 10, 1].map(unit => "abcdefghij"[Math.floor(index / unit) % 10]).join("");
 const readerFor = (post: ReturnType<typeof replay>["post"]) => new HeartwoodReader({ relay: RELAY_BASE, indexer: null }, post);
+test("the relay vote verdict overrides the displayed attestation and skips seat lookups", async () => {
+  const { post, calls } = replay({
+    "/validator/list": { validators: [
+      { ...attested("alder"), ranking: { round: 12, seated: true }, attestation: null, vote_offline: false },
+      { ...attested("birch"), vote_offline: true },
+    ] },
+  });
+  const candidates = await readVotingValidators(readerFor(post));
+  expect(candidates.map(item => item.voteOffline)).toEqual([false, true]);
+  expect(candidates.map(voteBlocked)).toEqual([false, true]);
+  expect(calls.filter(call => call.route === "/validator/list")).toHaveLength(1);
+  expect(calls.some(call => call.route === "/finality/validator")).toBe(false);
+  expect(refusedVote(undefined, names, candidates).flagged).toEqual(["birch"]);
+});
+
+test("only validators without a boolean verdict use the seat fallback across pages", async () => {
+  const { post, calls } = replay({
+    "/validator/list": ({ body }: Call) => body.offset === 0 ? {
+      validators: [{ ...attested("alder"), attestation: null, vote_offline: false }], next_offset: 1,
+    } : { validators: [
+      { ...attested("birch"), attestation: null },
+      { ...attested("cedar"), attestation: null, vote_offline: "false" },
+      { ...attested("elm"), attestation: null, vote_offline: true },
+    ] },
+    "/finality/validator": { enforced: true, eligible: true, seated: true },
+  });
+  const candidates = await readVotingValidators(readerFor(post));
+  expect(candidates.map(voteBlocked)).toEqual([false, true, true, true]);
+  expect(calls.filter(call => call.route === "/finality/validator").map(call => call.body.validator_identifier))
+    .toEqual([{ address: "birch" }, { address: "cedar" }]);
+});
+
 const stopped = async (post: ReturnType<typeof replay>["post"]) => {
   const error = await readVotingValidators(readerFor(post)).then(() => null, reason => reason);
   expect(error).toBeInstanceOf(ChainError);

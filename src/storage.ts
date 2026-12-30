@@ -173,6 +173,41 @@ export function validContactIcon(value: unknown): value is string {
   return validAvatarId(value) || validWalletIcon(value);
 }
 
+/** Use the full list position in display text only. Never use these labels as record identifiers. */
+export function localDisplayNames(entries: readonly { id: string; name: string }[], kind: "Contact" | "Profile" | "Wallet") {
+  const normalized = (text: string) => text.trim().replace(/\s+/g, " ").normalize("NFC").toLowerCase();
+  const names = entries.map(entry => normalized(entry.name));
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const name of names) {
+    if (seen.has(name)) repeated.add(name);
+    seen.add(name);
+  }
+  const numbered = entries.map((entry, index) => `${entry.name} · ${kind} ${index + 1}`);
+  // A saved name may itself look like another entry's numbered label.
+  const reserved = new Set(numbered.map(normalized));
+  return new Map(entries.map((entry, index) => {
+    const name = names[index]!;
+    return [entry.id, repeated.has(name) || reserved.has(name) ? numbered[index]! : entry.name] as const;
+  }));
+}
+
+/** Recheck the list inside the profile write, before applying a numbered confirmation. */
+export function contactsAfterRemoval(current: readonly Contact[], reviewed: readonly Contact[], id: string): Contact[] {
+  if (current.length !== reviewed.length || !reviewed.some(row => row.id === id)
+      || current.some((row, index) => {
+        const prior = reviewed[index]!;
+        return row.id !== prior.id || row.address !== prior.address || row.name !== prior.name
+          || row.note !== prior.note || row.icon !== prior.icon;
+      })) throw new Error("Your changes could not be saved");
+  return current.filter(row => row.id !== id);
+}
+
+/** Normalize only text being entered for a local profile, wallet or contact name. */
+export function localNameInput(value: string): string {
+  return value.replace(/\p{Cc}/gu, " ");
+}
+
 function validText(value: unknown, maxChars: number, allowEmpty = false, multiline = false): value is string {
   if (typeof value !== "string") return false;
   if ((!allowEmpty && !value.trim()) || [...value].length > maxChars) return false;
@@ -209,8 +244,13 @@ function validAlertRule(value: unknown): value is AlertRule {
   return bounds.length === 1 || BigInt(value.minUnits as string) <= BigInt(value.maxUnits as string);
 }
 
+export const MAX_PROFILE_WALLETS = 100;
+export const MAX_PROFILE_CONTACTS = 1_000;
+export const MAX_DEVICE_PROFILES = 100;
+export const PROFILE_LIMIT_NOTICE = `This device already has ${MAX_DEVICE_PROFILES} profiles.`;
+
 function parseWallets(raw: unknown): WalletReference[] {
-  if (!Array.isArray(raw) || raw.length > 100) invalid("Invalid wallet references. Existing data was not changed.");
+  if (!Array.isArray(raw) || raw.length > MAX_PROFILE_WALLETS) invalid("Invalid wallet references. Existing data was not changed.");
   const ids = new Set<string>();
   return raw.map(value => {
     const optional = ["index", "publicKey", "firstAddress", "selection", "alerts", "icon"].filter(key => isRecord(value) && Object.hasOwn(value, key));
@@ -245,7 +285,7 @@ function parseWallets(raw: unknown): WalletReference[] {
 }
 
 function parseContacts(raw: unknown): Contact[] {
-  if (!Array.isArray(raw) || raw.length > 1000) invalid("Invalid contacts. Existing data was not changed.");
+  if (!Array.isArray(raw) || raw.length > MAX_PROFILE_CONTACTS) invalid("Invalid contacts. Existing data was not changed.");
   const ids = new Set<string>();
   return raw.map(value => {
     const hasIcon = isRecord(value) && Object.hasOwn(value, "icon");
@@ -347,7 +387,7 @@ function parseProfileSummary(raw: unknown): ProfileSummary {
 }
 
 export function parseProfileIndex(raw: unknown): ProfileIndex {
-  if (!isRecord(raw) || !exactKeys(raw, ["version", "theme", "profiles"]) || raw.version !== 3 || (raw.theme !== "light" && raw.theme !== "dark") || !Array.isArray(raw.profiles) || raw.profiles.length > 100) {
+  if (!isRecord(raw) || !exactKeys(raw, ["version", "theme", "profiles"]) || raw.version !== 3 || (raw.theme !== "light" && raw.theme !== "dark") || !Array.isArray(raw.profiles) || raw.profiles.length > MAX_DEVICE_PROFILES) {
     invalid();
   }
   const ids = new Set<string>();
@@ -371,7 +411,7 @@ export function parseUnlockedProfile(raw: unknown): UnlockedProfileData {
 }
 
 function parseV2(raw: Record<string, unknown>): AppState {
-  if (!exactKeys(raw, ["version", "theme", "userProfiles"]) || raw.version !== 2 || (raw.theme !== "light" && raw.theme !== "dark") || !Array.isArray(raw.userProfiles) || raw.userProfiles.length > 100) invalid();
+  if (!exactKeys(raw, ["version", "theme", "userProfiles"]) || raw.version !== 2 || (raw.theme !== "light" && raw.theme !== "dark") || !Array.isArray(raw.userProfiles) || raw.userProfiles.length > MAX_DEVICE_PROFILES) invalid();
   const ids = new Set<string>();
   const userProfiles = raw.userProfiles.map(value => {
     const profile = parseUserProfile(value);

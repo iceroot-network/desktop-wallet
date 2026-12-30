@@ -11,9 +11,9 @@
 // than the older copy in the SDK's browser wallet guide.
 
 import { heartwoodOf } from "./heartwoodNetwork";
-import { addressProblemFor } from "./heartwood";
+import { addressProblemFor, ChainError } from "./heartwood";
 import { Amount } from "./amount";
-import type { AccountInfo, Network, Page, TxRecord, ValidatorInfo, ValidatorStatus } from "./chainTypes";
+import type { AccountInfo, Network, TxRecord, ValidatorDirectoryPage, ValidatorInfo, ValidatorStatus } from "./chainTypes";
 import { BadResponse } from "./iceRootErrors";
 
 import { nativeTicker } from "./shared/wallet-ops/ticker";
@@ -37,6 +37,8 @@ export type WalletView = {
   readonly info: AccountInfo;
   /** ROOT in base units. */
   readonly balance: bigint;
+  /** The sender has been checked, but this row still belongs to the previous read. */
+  readonly awaitingRefresh?: true;
 };
 
 /** What the pages read. */
@@ -46,20 +48,63 @@ export type WalletData = {
   readonly unreadable: readonly { readonly ref: WalletRef; readonly problem: string }[];
   /** Every registered validator, in rank order. */
   readonly validators: readonly ValidatorInfo[];
-  /** The node's last block when the data was read. */
+  /** A refused directory has no usable entries. A complete, empty directory has no flag. */
+  readonly directoryUnavailable?: true;
+  /** Present only when all pages form a complete snapshot at one block. */
+  readonly directoryBlock?: string;
+  /** The node's last block and synchronization flag from the same status read. */
   readonly height: bigint;
+  readonly synced?: boolean | null;
 };
+
+const ACCOUNT_READERS = 4;
+
+/** A closed profile no longer needs queued reads. The network has not failed. */
+export class WalletReadStopped extends Error {}
+
+/** Keep at most four distinct account reads active. Never carry an answer into the next refresh. */
+async function readAccounts(net: Network, refs: readonly WalletRef[], stopped?: () => boolean): Promise<WalletView[]> {
+  const addresses = [...new Set(refs.map(ref => ref.address))];
+  const accounts = new Map<string, AccountInfo>();
+  let next = 0;
+  const worker = async () => {
+    while (!stopped?.() && next < addresses.length) {
+      const address = addresses[next++]!;
+      try {
+        accounts.set(address, await net.accounts.get(address));
+      } catch (error) {
+        // Do not start another lookup after a failure. Let the other in-flight reads settle.
+        next = addresses.length;
+        throw error;
+      }
+    }
+  };
+  const results = await Promise.allSettled(Array.from({ length: Math.min(addresses.length, ACCOUNT_READERS) }, worker));
+  const failed = results.find(result => result.status === "rejected");
+  if (failed) throw failed.reason;
+  if (stopped?.()) throw new WalletReadStopped();
+  return refs.map(ref => {
+    const info = accounts.get(ref.address)!;
+    return { ref, info, balance: info.balances.find(balance => balance.asset === net.token.assetId)?.amount ?? 0n };
+  });
+}
 
 /**
  * Reads every wallet and the validator directory. A wallet whose address belongs to another
  * network (a devnet that was reset with another address format) is listed in `unreadable`
  * instead of failing the whole read.
  */
-export async function loadWalletData(net: Network, refs: readonly WalletRef[], options: { readonly afterWatch?: boolean } = {}): Promise<WalletData> {
+export async function loadWalletData(net: Network, refs: readonly WalletRef[], options: {
+  readonly afterWatch?: boolean;
+  readonly stopped?: () => boolean;
+  /** The lifecycle can retain accounts after a directory refusal by rechecking the chain identity. */
+  readonly onDirectoryError?: (error: BadResponse | ChainError) => void;
+} = {}): Promise<WalletData> {
   // Reads the node's status: the height the pages show ("Read at block N"), which `net.rules` and
   // the fees of the next draft follow. After a `net.watch` block event the watch's poll has just
   // refreshed the network, so its height stands; every other read asks the node.
-  const height = options.afterWatch ? net.height : (await net.refresh()).height;
+  const { height, synced } = options.afterWatch ? net : await net.refresh();
+  if (options.stopped?.()) throw new WalletReadStopped();
   const readable: WalletRef[] = [];
   const unreadable: { ref: WalletRef; problem: string }[] = [];
   for (const ref of refs) {
@@ -67,28 +112,23 @@ export async function loadWalletData(net: Network, refs: readonly WalletRef[], o
     if (problem) unreadable.push({ ref, problem });
     else readable.push(ref);
   }
-  // Share an address lookup only within this read. Each block, profile or manual refresh starts fresh.
-  const accounts = new Map<string, Promise<AccountInfo>>();
-  const readingWallets = Promise.all(
-    readable.map(async (ref) => {
-      // An address the chain has never seen reads as an empty account, not as an error.
-      let lookup = accounts.get(ref.address);
-      if (!lookup) {
-        lookup = net.accounts.get(ref.address);
-        accounts.set(ref.address, lookup);
-      }
-      const info = await lookup;
-      return { ref, info, balance: info.balances.find(balance => balance.asset === net.token.assetId)?.amount ?? 0n };
-    }),
-  );
+  const readingWallets = readAccounts(net, readable, options.stopped);
   // Overlap the first directory page with the accounts. Observe an early page failure immediately,
   // but keep account errors first and never request further pages if an account failed.
-  const firstPage = Promise.allSettled([directoryPage(net, 1)]);
+  const firstPage = Promise.allSettled([net.validators.list({ page: 1, limit: DIRECTORY_PAGE, offset: 0 })]);
   const wallets = await readingWallets;
   const [first] = await firstPage;
-  if (first.status === "rejected") throw first.reason;
-  const validators = await readDirectory(net, first.value);
-  return { wallets, unreadable, validators, height };
+  if (options.stopped?.()) throw new WalletReadStopped();
+  try {
+    if (first.status === "rejected") throw first.reason;
+    const directory = await readDirectory(net, first.value, options.stopped);
+    return { wallets, unreadable, ...directory, height, synced };
+  } catch (error) {
+    // Connection, identity and account failures must still go through the normal failure path.
+    if (!options.onDirectoryError || !(error instanceof BadResponse || (error instanceof ChainError && error.code === "bad-answer"))) throw error;
+    options.onDirectoryError(error);
+    return { wallets, unreadable, height, synced, validators: [], directoryUnavailable: true };
+  }
 }
 
 /** The page size of the directory read: the node API's largest, as the SDK's own reader asks. */
@@ -96,54 +136,65 @@ const DIRECTORY_PAGE = 100;
 /** The most validators the directory read takes: as many as the SDK's vote snapshot reads. */
 const MAX_DIRECTORY = 2_000;
 
-async function directoryPage(net: Network, page: number): Promise<Page<ValidatorInfo>> {
-  return net.validators.list({ page, limit: DIRECTORY_PAGE });
-}
-
-/**
- * Every registered validator in the order the node lists them, with each guard of the SDK's own
- * every-page reader (`allPages`): a page with more items than asked for is refused
- * (`page-too-long`), the first entry of each name is kept, the read ends at the last page or at a
- * page that adds no new name, and more than `MAX_DIRECTORY` validators are refused (`too-many`).
- * Both refusals are `BadResponse`, so a relay cannot keep the read going: every page adds a name,
- * so at most 2,001 pages are asked for.
- */
-async function readDirectory(net: Network, first: Page<ValidatorInfo>): Promise<ValidatorInfo[]> {
-  const byName = new Map<string, ValidatorInfo>();
+/** Accept a contiguous list of distinct validators. Only a single block can also verify seats. */
+async function readDirectory(net: Network, first: ValidatorDirectoryPage, stopped?: () => boolean) {
+  let directoryBlock = first.block;
+  const names = new Set<string>();
+  const validators: ValidatorInfo[] = [];
+  let listing = first;
   for (let page = 1; ; page += 1) {
-    const listing = page === 1 ? first : await directoryPage(net, page);
     if (listing.items.length > DIRECTORY_PAGE) throw new BadResponse(`a page of validators has more than ${DIRECTORY_PAGE} items`, { reason: "page-too-long", page });
-    const before = byName.size;
-    for (const item of listing.items) if (!byName.has(item.name)) byName.set(item.name, item);
-    if (byName.size > MAX_DIRECTORY) throw new BadResponse(`the node lists more than ${MAX_DIRECTORY} validators`, { reason: "too-many", limit: MAX_DIRECTORY });
-    if (!listing.hasNext || byName.size === before) return [...byName.values()];
+    if (listing.total > BigInt(MAX_DIRECTORY)) throw new BadResponse(`the node lists more than ${MAX_DIRECTORY} validators`, { reason: "too-many", limit: MAX_DIRECTORY });
+    if (listing.block !== first.block) directoryBlock = undefined;
+    const end = validators.length + listing.items.length;
+    if (listing.page !== page || listing.totalIsEstimate || listing.total !== first.total || BigInt(end) > first.total) {
+      throw new BadResponse("inconsistent validator count", { reason: "total", page });
+    }
+    for (const item of listing.items) {
+      if (!item.name.trim() || names.has(item.name)) throw new BadResponse("invalid validator name in directory", { reason: "name", page });
+      names.add(item.name);
+      validators.push(item);
+    }
+    // A continuation must start at the first unread row. Each request consumes at least one
+    // entry of the bounded total, except for the valid empty directory.
+    const next = listing.nextOffset;
+    const more = BigInt(end) < first.total;
+    if (listing.hasNext !== more || (more && !listing.items.length) || next !== (more ? end : null)) {
+      throw new BadResponse("incomplete validator directory", { reason: "continuation", page });
+    }
+    if (next === null) return { validators, directoryBlock };
+    if (stopped?.()) throw new WalletReadStopped();
+    listing = await net.validators.list({ page: page + 1, limit: DIRECTORY_PAGE, offset: next });
   }
 }
 
 /** One page of a wallet's history, newest first. One transfer is one record, however many recipients it pays. */
-export async function historyOf(net: Network, address: string, page = 1): Promise<{ readonly records: readonly TxRecord[]; readonly hasNext: boolean; readonly skipped: number }> {
+export async function historyOf(net: Network, address: string, page = 1): Promise<{ readonly records: readonly TxRecord[]; readonly hasNext: boolean; readonly skipped: number; readonly indexedHeight?: bigint }> {
   const listing = await net.history.forAccount(address, { page, limit: 25 });
-  return { records: listing.items, hasNext: listing.hasNext, skipped: listing.skipped ?? 0 };
+  return { records: listing.items, hasNext: listing.hasNext, skipped: listing.skipped ?? 0, indexedHeight: listing.indexedHeight };
 }
 
-/** An amount of the network's coin with its ticker, such as "1,250.5 ROOT" ("tROOT" on the test network). */
+/** A displayed amount or sum of the network's coin with its ticker, such as "1,250.5 ROOT" ("tROOT" on the test network). */
 export function formatAmount(net: Network, units: bigint): string {
-  return `${Amount.format(units, net.token.decimals, { grouping: true })} ${nativeTicker(net)}`;
+  return `${Amount.formatTotal(units, net.token.decimals, { grouping: true })} ${nativeTicker(net)}`;
 }
 
 /**
  * Text from the chain or the node, made safe to show: a memo, a validator's name, an address in a
  * record, a node's message. Control characters, line and paragraph separators, bidirectional
- * formatting and other invisible format characters, every space but the ASCII space and every
- * space of a run of two or more ASCII spaces are written as `\uXXXX`, and a backslash as `\\`, as
+ * formatting and other invisible format characters (also the letters and marks that are drawn as nothing,
+ * such as the Hangul fillers and the variation selectors, the braille blank, and unassigned, private-use and
+ * surrogate code points), every space but the ASCII space and every
+ * space of a run of two or more ASCII spaces are written as `\u{XXXX}` (the code point in hexadecimal, at least four digits, with the closing brace), and a backslash as `\\`, as
  * the SDK writes the lines of `draft.summary`. React already escapes HTML; this stops text that
  * reorders, splits or pads what the holder reads, such as a memo with U+202E that shows an address
  * backwards, or a run of blank space that pushes text out of sight.
  */
 export function safeText(text: string): string {
   // The same characters as the SDK's own escaping of `draft.summary.lines`.
-  const escape = (char: string) => `\\u${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}`;
-  return text.replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Bidi_Control}]|(?! )\p{Zs}| {2,}/gu, (match) =>
+  // Every escape ends with a brace, so a code point above U+FFFF and a short one followed by a digit never read the same.
+  const escape = (char: string) => `\\u{${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}}`;
+  return text.replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Bidi_Control}\p{Default_Ignorable_Code_Point}\p{Cn}\p{Co}\p{Cs}\u2800]|(?! )\p{Zs}| {2,}/gu, (match) =>
     match === "\\" ? "\\\\" : match.startsWith(" ") ? escape(" ").repeat(match.length) : escape(match));
 }
 

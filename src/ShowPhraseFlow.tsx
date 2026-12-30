@@ -21,21 +21,24 @@ function unattended(): boolean {
 }
 
 /**
- * The recovery phrase of a wallet, always gated behind re-entering the profile password
- * (`revealPhraseWithVault`). If the wallet still uses a pre-migration per-wallet password, asks for
- * that previous password alongside the profile password.
+ * Saved wallets require the profile password, a matching address and any previous wallet password.
+ * An unused keystore has its own password and no saved address to compare.
  * Passwords live only in uncontrolled refs and are wiped on every submit. Words are dropped
  * immediately on Back, exit, unmount, lock, blur, visibility hide, or print.
  */
 export function ShowPhraseFlow({
   profileId,
   wallet,
+  revealOrphan,
   onExit,
 }: {
   profileId: string;
   wallet: Pick<WalletReference, "id" | "name"> & Partial<Pick<WalletReference, "index" | "address">>;
+  revealOrphan?: (password: string) => Promise<readonly string[]>;
   onExit: () => void;
 }) {
+  const passwordName = revealOrphan ? "the keystore password" : "your profile password";
+  const lockedBefore = revealOrphan ? "The wallet locked before the keystore opened. Try again." : LOCKED_BEFORE;
   const [step, setStep] = useState(0);
   const [words, setWords] = useState<readonly string[] | null>(null);
   const [legacyPasswordNeeded, setLegacyPasswordNeeded] = useState(false);
@@ -83,24 +86,29 @@ export function ShowPhraseFlow({
     setBusy(true);
     setError("");
     try {
-      if (!password) throw new Error("Enter your profile password.");
+      if (!password) throw new Error(`Enter ${passwordName}.`);
       if (legacyPasswordNeeded && !legacyPassword) {
         throw new Error(`Enter the previous password of ${wallet.name}.`);
       }
       await afterPaint();
       if (!mounted.current) return;
-      if (lockCount() !== locksBefore) throw new Error(LOCKED_BEFORE);
-      const place = wallet.address === undefined ? undefined : { index: wallet.index ?? 0, address: wallet.address };
-      if (place === undefined) throw new Error("This wallet has no saved address, so its recovery phrase cannot be checked against it.");
-      const opened = await revealPhraseWithVault(profileId, wallet.id, password, place, legacyPassword);
+      if (lockCount() !== locksBefore) throw new Error(lockedBefore);
+      let opened: readonly string[];
+      if (revealOrphan) {
+        opened = await revealOrphan(password);
+      } else {
+        if (wallet.address === undefined) throw new Error("This wallet has no saved address, so its recovery phrase cannot be checked against it.");
+        const place = { index: wallet.index ?? 0, address: wallet.address };
+        opened = await revealPhraseWithVault(profileId, wallet.id, password, place, legacyPassword);
+      }
       if (!mounted.current) return;
-      if (lockCount() !== locksBefore) throw new Error(LOCKED_BEFORE);
+      if (lockCount() !== locksBefore) throw new Error(lockedBefore);
       setLegacyPasswordNeeded(false);
       setWords(focusLost.current || unattended() ? null : opened);
       setStep(1);
     } catch (reason) {
       if (mounted.current) {
-        if (reason instanceof PqError && reason.code === "LegacyWalletPasswordRequired") {
+        if (!revealOrphan && reason instanceof PqError && reason.code === "LegacyWalletPasswordRequired") {
           setLegacyPasswordNeeded(true);
         }
         setError(pqErrorText(reason, "Could not show the recovery phrase"));
@@ -121,9 +129,9 @@ export function ShowPhraseFlow({
   return <Flow title={`Recovery phrase of ${wallet.name}`} steps={[{ id: "password", title: "Password" }, { id: "phrase", title: "Recovery phrase" }]} current={step}
     onStep={busy ? undefined : next => { if (next === 0) back(); }} onExit={busy ? undefined : onExit} exitLabel={step === 1 ? "Close" : "Cancel"}>
     {step === 0 ? <form className="flow-form" onSubmit={show}>
-      <p className="flow-intro">Re-enter your profile password to show the recovery phrase of {wallet.name}. Check that no one can see your screen and that it is not shared or recorded.</p>
+      <p className="flow-intro">{revealOrphan ? "Enter the password used to save this keystore." : `Re-enter your profile password to show the recovery phrase of ${wallet.name}.`} Check that no one can see your screen and that it is not shared or recorded.</p>
       <label className="field">
-        <span>Profile password</span>
+        <span>{revealOrphan ? "Keystore password" : "Profile password"}</span>
         <input ref={passwordField} type="password" autoComplete="off" disabled={busy} />
         <small>Shows the words on this screen only. The field is emptied as soon as you submit, and the password is never stored.</small>
       </label>
@@ -140,9 +148,10 @@ export function ShowPhraseFlow({
     </form> : returning ? null : <div className="flow-form">
       {words ? <>
         <RecoveryPhraseGuidance className="flow-intro" />
+        {revealOrphan && <p className="flow-note">These words come from the keystore alone. There is no saved address to check them against. Compare the words with your written copy.</p>}
         <PhraseCard words={words} />
-        <p className="flow-note">The words hide when you go back, when the profile locks, when you switch to another window or when printing starts. Showing them again asks for your profile password.</p>
-      </> : <p className="flow-note" role="status">Hidden because this window lost focus or was hidden, printing started, or the profile locked. Enter your profile password to show the words again.</p>}
+        <p className="flow-note">The words hide when you go back, when the profile locks, when you switch to another window or when printing starts. Showing them again asks for {passwordName}.</p>
+      </> : <p className="flow-note" role="status">Hidden because this window lost focus or was hidden, printing started, or the profile locked. Enter {passwordName} to show the words again.</p>}
       <div className="flow-actions"><button ref={stepButton} type="button" className="button button-ghost" onClick={back}><ArrowLeft size={16} /> {words ? "Back" : "Enter the password again"}</button><button type="button" className="button button-primary" onClick={onExit}>Done <Check size={16} /></button></div>
     </div>}
   </Flow>;

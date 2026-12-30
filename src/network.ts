@@ -13,6 +13,7 @@
 
 import type { Network } from "./chainTypes";
 import { isIceRootError, type IceRootError } from "./iceRootErrors";
+import { testnetNetwork } from "./networks";
 import { openHeartwood } from "./heartwoodNetwork";
 import { ChainError } from "./heartwood";
 
@@ -40,8 +41,8 @@ function rateLimitText(error: unknown): string {
  */
 export type NetworkSetting = { readonly kind: "testnet" | "custom"; readonly relay: string; readonly indexer?: string; readonly nethash?: string; readonly chainId?: string };
 
-/** The network shown where no profile is open yet: a node on this computer at the development relay port. Nothing connects to it until a profile names it. */
-export const defaultNetwork: NetworkSetting = { kind: "custom", relay: "http://127.0.0.1:27669/api" };
+/** The public preset shown before a profile opens. Existing profiles keep their saved network. */
+export const defaultNetwork: NetworkSetting = testnetNetwork()!;
 
 /**
  * How long one node request waits: written out because `NODE_REQUEST_SECONDS` in src-tauri/src/lib.rs stays at
@@ -103,11 +104,16 @@ function isServerError(error: IceRootError): boolean {
  * already and are shown as they are.
  */
 export function errorText(error: unknown, fallback: string): string {
+  const heading = fallback.endsWith(".") ? fallback.slice(0, -1) : fallback;
   if (error instanceof ChainError) {
     switch (error.code) {
       case "unavailable": return error.message;
-      case "bad-answer": return `${fallback}: the node's answer was not in the form this wallet reads.`;
-      case "refused": return `${fallback}: the node refused the request.`;
+      case "bad-answer":
+        if (error.details["what"] === "vote[]") return "Vote status unavailable";
+        return `${heading}: the node's answer was not in the form this wallet reads.`;
+      case "refused": return isNodeFailure(error)
+        ? "The network is unavailable. Try again in a moment."
+        : `${heading}: the node refused the request.`;
       case "rate-limited": return rateLimitText(error);
       case "wrong-chain": return "The node answered for two different chains. It was not used.";
     }
@@ -149,10 +155,10 @@ export function errorText(error: unknown, fallback: string): string {
       case "UnsupportedPayload":
         return "The stored keystore could not be read. Nothing was opened.";
       default:
-        return `${fallback}: ${asSentence(error.message)}`;
+        return `${heading}: ${asSentence(error.message)}`;
     }
   }
-  return error instanceof Error && error.message ? error.message : `${fallback}.`;
+  return error instanceof Error && error.message ? error.message : asSentence(fallback);
 }
 
 /** `text` ending as a sentence: a full stop added unless it ends with one, a question or an exclamation mark. */

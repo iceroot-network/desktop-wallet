@@ -112,6 +112,55 @@ test("the wallet's data loads from the node: the balance of a funded account and
   expect(data.height).toBe(BigInt(RECORDED.status.current_block_identifier.index));
 });
 
+test("a complete allocation or explicit empty vote needs no extra account read", async () => {
+  const entries = Array.from({ length: 20 }, (_, i) => ({ validator: "maple" + String.fromCharCode(97 + i), basisPoints: 500 }));
+  const split = entries.map(({ validator, basisPoints }, i) => i % 2 ? { validator, basis_points: basisPoints } : { name: validator, basisPoints });
+  for (const vote of [[], split]) {
+    const { post, calls } = replay({ "/account/details": { ...RECORDED.details, address: FUNDED_ADDRESS, vote } });
+    const { net } = await openHeartwood(setting, post);
+    const info = await net.accounts.get(FUNDED_ADDRESS);
+    expect(accountDetails(info)?.voteUnavailable).toBe(false);
+    expect(info.vote).toEqual(vote.length ? entries : []);
+    expect(calls.filter(call => call.route === "/account/details")).toHaveLength(1);
+  }
+});
+
+test("only a matching account can omit its empty vote", async () => {
+  for (const [details, unavailable] of [
+    [{ address: FUNDED_ADDRESS }, false],
+    [{ address: "another" }, true],
+    [{}, true],
+    [{ address: FUNDED_ADDRESS, vote: null }, true],
+  ] as const) {
+    const { post, calls } = replay({ "/account/details": details });
+    const { net } = await openHeartwood(setting, post);
+    const info = await net.accounts.get(FUNDED_ADDRESS);
+    expect(accountDetails(info)?.voteUnavailable).toBe(unavailable);
+    expect(info.vote).toEqual([]);
+    expect(calls.filter(call => call.route === "/account/details")).toHaveLength(1);
+  }
+});
+
+test("an unavailable vote leaves the balance intact without exposing partial rows", async () => {
+  const entry = { validator: "maple", basis_points: 10_000 };
+  const half = { validator: "elm", basis_points: 5_000 };
+  for (const fields of [
+    { vote: null }, { vote: "invalid" }, { vote: [], address: "different" },
+    { vote: [null] }, { vote: [entry, {}] }, { vote: [entry, { ...half, basis_points: 0 }] },
+    { vote: [{ ...entry, validator: "invalid name" }] }, { vote: [half, half] },
+    { vote: [half] }, { vote: [entry, half] },
+    { vote: [{ ...entry, name: "elm" }] }, { vote: [{ ...entry, basisPoints: 500 }] },
+    { vote: [{ validator: null, name: "elm", basisPoints: 10_000 }] },
+  ]) {
+    const { post } = replay({ "/account/details": { address: FUNDED_ADDRESS, ...fields } });
+    const { net } = await openHeartwood(setting, post);
+    const info = await net.accounts.get(FUNDED_ADDRESS);
+    expect(accountDetails(info)?.voteUnavailable).toBe(true);
+    expect(info.balances[0].amount).toBe(BigInt(RECORDED.balance.balances[0].value));
+    expect(info.vote).toEqual([]);
+  }
+});
+
 test("validator directory status comes from the registration regardless of the ranking cutoff", async () => {
   const [first, second] = RECORDED.validators.validators;
   const listed = [
@@ -159,6 +208,38 @@ test("pages ask the indexer for offsets: page 2 of 25 starts at 25", async () =>
   expect(calls.at(-1)?.body).toMatchObject({ offset: 25, limit: 25 });
   await net.validators.list({ page: 3, limit: 100 });
   expect(calls.at(-1)?.body).toMatchObject({ offset: 200, limit: 100 });
+});
+
+test.each([undefined, null, {}, { synced: "true" }, { synced: 1 }])("sync feedback treats an unusable report as unknown (%j)", async sync => {
+  const { net } = await openHeartwood(setting, replay({ "/network/status": { ...RECORDED.status, sync_status: sync } }).post);
+  expect(net.synced).toBeNull();
+  expect((await net.refresh()).synced).toBeNull();
+});
+
+test("sync feedback after a block reuses the poll even when the directory is unavailable", async () => {
+  let answer: unknown = RECORDED.status;
+  const { post, calls } = replay({
+    "/network/status": () => answer,
+    "/validator/list": new ChainError("bad-answer", "Invalid directory"),
+  });
+  const { net } = await openHeartwood(setting, post);
+  const events: unknown[] = [];
+  const stop = net.watch({}, event => events.push(event));
+  try {
+    const tip = { ...RECORDED.status, current_block_identifier: { ...RECORDED.status.current_block_identifier, index: TIP + 1 } };
+    answer = { ...tip, sync_status: { synced: false } };
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(events).toMatchObject([{ type: "block" }]);
+    const statusReads = () => calls.filter(call => call.route === "/network/status").length;
+    const count = statusReads();
+    const data = await loadWalletData(net, [], { afterWatch: true, onDirectoryError: () => {} });
+    expect(data).toMatchObject({ height: BigInt(TIP + 1), synced: false, directoryUnavailable: true });
+    expect(statusReads()).toBe(count);
+    answer = { ...tip, sync_status: { synced: true } };
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(events[1]).toEqual({ type: "sync", height: BigInt(TIP + 1), synced: true });
+    expect(events).toHaveLength(2);
+  } finally { stop(); }
 });
 
 test("a refresh reads the status again, and a node that now serves another chain is refused", async () => {

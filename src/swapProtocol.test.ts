@@ -114,6 +114,15 @@ test("one connection signs replies only after each claim and preserves the exact
   }
 });
 
+test("a refused take sends the existing signed rejection to Swap", async () => {
+  const session = new SwapSession();
+  const key = await connect(session);
+  const e = await exchange(takeRequest);
+  const request = await session.open(e.link, account);
+  await session.approve(request, async () => ({ ...receipt, status: "refused" as const }));
+  expect(await e.reply({ error: "rejected" })).toBe(key);
+});
+
 test("signed denials use a fresh key on first contact and the pinned key afterwards", async () => {
   const session = new SwapSession();
   const first = await exchange();

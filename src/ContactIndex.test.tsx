@@ -13,6 +13,49 @@ const friend = { id: "a", name: "Aria", address: addressFor("aria"), note: "Team
 const contacts = [friend, { id: "b", name: "Oliver", address: addressFor("oliver"), note: "" }];
 const handlers = () => ({ theme: "dark", onSaveIcon: vi.fn(), onAdd: vi.fn(), onCopy: vi.fn(), onEdit: vi.fn(), onDelete: vi.fn() });
 
+test.each([true, false])("repeated contact labels keep their positions after filtering (privacy %s)", privateMode => {
+  const actions = handlers();
+  const second = { ...contacts[1]!, name: friend.name, note: "Second entry" };
+  const third = { ...friend, id: "third", name: "Aria · Contact 2", address: addressFor("third") };
+  const items = [friend, second, third];
+  render(<Contacts contacts={items} privateMode={privateMode} {...actions} />);
+  expect(screen.getByText("Aria · Contact 1")).toBeTruthy();
+  expect(screen.getByText("Aria · Contact 2")).toBeTruthy();
+  expect(screen.getByText("Aria · Contact 2 · Contact 3")).toBeTruthy();
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Second entry" } });
+  click("List view");
+  const entry = screen.getByRole("article");
+  expect(within(entry).getByText("Aria · Contact 2")).toBeTruthy();
+  if (privateMode) expect(entry.outerHTML).not.toContain(second.address);
+  click("Edit Aria · Contact 2");
+  expect(actions.onEdit).toHaveBeenCalledWith(second);
+  click("Copy Aria · Contact 2 address reference");
+  expect(actions.onCopy).toHaveBeenCalledWith(second.address, expect.any(String));
+  click("Remove Aria · Contact 2");
+  expect(actions.onDelete).toHaveBeenCalledWith(second);
+  expect(second.name).toBe("Aria");
+});
+
+test("private address filters follow visibility while names and notes remain searchable", () => {
+  const actions = handlers();
+  const page = (hidden: boolean) => <Contacts contacts={contacts} privateMode={hidden} {...actions} />;
+  const { rerender } = render(page(false));
+  const search = (value: string) => fireEvent.change(screen.getByRole("searchbox"), { target: { value } });
+  search(friend.address.slice(-12));
+  expect(screen.getByText(friend.name)).toBeTruthy();
+  rerender(page(true));
+  expect(screen.queryByText(friend.name)).toBeNull();
+  for (const word of [friend.name, friend.note]) {
+    search(word);
+    const card = screen.getByText(friend.name).closest("article")!;
+    expect(card.outerHTML.includes(friend.address)).toBe(false);
+  }
+  search(friend.address);
+  expect(screen.queryByText(friend.name)).toBeNull();
+  rerender(page(false));
+  expect(screen.getByText(friend.name)).toBeTruthy();
+});
+
 test("the contact icon editor saves only the selected contact id and supports reverting to initials", async () => {
   const actions = handlers();
   const entry = { ...friend, icon: "avatar-04" };

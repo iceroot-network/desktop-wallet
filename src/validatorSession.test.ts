@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { forgetReminders } from "./transactionReminders";
+import { testReminders, transactionId } from "./test/operationScreen";
 import { PqError } from "./shared/wallet-ops/errors";
 import { ValidatorSession, type ValidatorDeps } from "./validatorSession";
+import { MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
+import { forgetUnresolved, holdUnresolved, unresolvedSend } from "./shared/wallet-ops/transferSession";
 import { CONSENSUS_ID, FILES, FUNDED_ADDRESS, NODE_ID_KEY, ROOT, notSent, pin, validatorPlatform } from "./test/validatorPlatform";
 
 const form = { name: "alder", heldName: null, passphrase: "correct horse battery", again: "correct horse battery" };
@@ -8,11 +12,22 @@ const form = { name: "alder", heldName: null, passphrase: "correct horse battery
 function open(platformOptions: Parameters<typeof validatorPlatform>[0] = {}, deps: Partial<ValidatorDeps> = {}) {
   const made = validatorPlatform(platformOptions);
   const session = new ValidatorSession({
-    platform: made.platform, profileId: "profile", wallet: { address: FUNDED_ADDRESS }, keyHandle: () => 2, pin,
+    platform: made.platform, profileId: "profile", wallet: { address: FUNDED_ADDRESS }, keyHandle: async () => 2, pin,
     balance: async () => 1_000n * ROOT, reader: null, ...deps,
   });
   return { ...made, session };
 }
+
+test("closing during account signer selection stops registration before opening a link", async () => {
+  let finish!: (key: number) => void;
+  const key = new Promise<number>(resolve => { finish = resolve; });
+  const { session, log } = open({}, { keyHandle: () => key });
+  const preparing = session.prepareRegistration(form);
+  await session.close();
+  finish(5);
+  await preparing;
+  expect(log).toEqual([]);
+});
 
 describe("registration", () => {
   test("the review names the keys and the money and writes nothing to disk", async () => {
@@ -275,7 +290,7 @@ describe("registration", () => {
   });
 
   test("a locked wallet cannot prepare", async () => {
-    const { session, log } = open({}, { keyHandle: () => undefined });
+    const { session, log } = open({}, { keyHandle: async () => undefined });
     await session.prepareRegistration(form);
     expect(session.view.error).toMatch(/locked/);
     expect(log).not.toContain("id_validator_keys_new");
@@ -322,6 +337,16 @@ describe("resignation", () => {
     expect(session.view.error).not.toMatch(/transfer/);
   });
 
+  test("a refused revoke explains how to restore the missing attestation", async () => {
+    const { session } = open({ overrides: { id_signed_submit: () => { throw notSent("validator_offline"); } } });
+    await session.prepareResignation("revoke");
+    await session.confirm("revoke");
+    expect(session.view.error).toBe("The relay has not received your validator’s attestation. Run the forger and try again later. Nothing was sent.");
+    expect(session.view.kept).toBe(false);
+    await session.prepareResignation("revoke");
+    expect(session.view.stage).toBe("review");
+  });
+
   test("the node's refusals are worded", async () => {
     const { session } = open({ overrides: { id_signed_submit: () => { throw notSent("revoke_too_early"); } } });
     await session.prepareResignation("revoke");
@@ -365,5 +390,147 @@ describe("the watch of the sent transaction", () => {
     await vi.advanceTimersByTimeAsync(30 * 60_000);
     expect(history.mock.calls.length).toBe(reads + 1);
     await session.close();
+  });
+});
+
+describe("an earlier send that got no answer", () => {
+  afterEach(() => { forgetUnresolved(); forgetReminders(); });
+  const EARLIER = "ee".repeat(32);
+  const unanswered = () => { throw new PqError("Timeout", "The node did not answer."); };
+
+  test("a send that got no answer is kept for the wallet, so a new session starts with the warning", async () => {
+    const { session } = open({ overrides: { id_signed_submit: unanswered } });
+    await session.prepareRegistration(form);
+    await session.confirm(JSON.stringify(["alder", "alder"]));
+    expect(session.view.unknown).toBe(true);
+    expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBeDefined();
+    expect(open().session.view.unknown).toBe(true);
+  });
+
+  test("an admitted validator action preserves the earlier reminder and the new one", async () => {
+    const profile = testReminders([EARLIER]);
+    const reminders = profile.open();
+    const { session, log } = open({}, { reminders });
+    await reminders.open();
+    expect(reminders.view.phase).toBe("unchecked");
+    await session.prepareResignation("temporary");
+    expect(log).toEqual([]);
+    expect(reminders.acknowledge("temporary")).toBe(true);
+    await session.prepareResignation("temporary");
+    await session.confirm("temporary");
+    expect(session.view.stage).toBe("sent");
+    expect(profile.ids()).toEqual([EARLIER, transactionId]);
+    expect(log.filter(item => item === "id_signed_submit")).toHaveLength(1);
+  });
+
+  test("registration rechecks an earlier ID after key file creation and before signing", async () => {
+    const profile = testReminders([EARLIER]);
+    const reminders = profile.open();
+    const { session, log } = open({}, { reminders });
+    await reminders.checkAgain();
+    reminders.acknowledge(JSON.stringify(["alder", "alder"]));
+    await session.prepareRegistration(form);
+    profile.check.mockResolvedValueOnce([{ id: EARLIER, kind: "pending" }]);
+    await session.confirm(JSON.stringify(["alder", "alder"]));
+    expect(log).toContain("id_validator_keys_save");
+    expect(session.savedFiles).toBeTruthy();
+    expect(session.view.stage).toBe("details");
+    expect(log).not.toContain("id_draft_sign");
+    expect(log).not.toContain("id_signed_submit");
+    expect(profile.ids()).toEqual([EARLIER]);
+  });
+
+  test.each(["registration", "resignation", "waiting", "unavailable", "replaced", "closed"] as const)(
+    "a previous submission is checked before a validator operation (%s)", async mode => {
+      const newer = "1".repeat(64);
+      const keyHandle = vi.fn(async () => 2);
+      const history = vi.fn(async () => {
+        if (mode === "unavailable") throw new Error("Private read details");
+        if (mode === "replaced") holdUnresolved(FUNDED_ADDRESS, newer, pin);
+        const entries = mode === "waiting" ? [] : [{ id: EARLIER, height: 2, finalized: true }];
+        return { entries, total: entries.length, nextOffset: null };
+      });
+      holdUnresolved(FUNDED_ADDRESS, EARLIER, pin);
+      const { session, log } = open({}, { reader: { history }, keyHandle });
+      const result = mode === "registration" ? session.prepareRegistration(form) : session.prepareResignation("temporary");
+      if (mode === "closed") await session.close();
+      await result;
+      expect(history).toHaveBeenCalledTimes(1);
+      expect(keyHandle).toHaveBeenCalledTimes(mode === "waiting" ? 1 : 0);
+      if (mode !== "waiting") expect(log).toEqual([]);
+      expect(session.view.stage).toBe(mode === "waiting" ? "review" : "details");
+      expect(session.view.error).not.toContain("Private read details");
+      if (mode === "registration" || mode === "resignation") {
+        expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBeUndefined();
+        expect(session.view.error).toContain("This transaction is already in a block.");
+        expect(session.view.unknown).toBe(false);
+      } else {
+        expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBe(mode === "replaced" ? newer : EARLIER);
+        expect(session.view.unknown).toBe(true);
+      }
+      await session.close();
+    },
+  );
+
+  test("a wallet without an earlier send starts without the warning", () => {
+    expect(open().session.view.unknown).toBe(false);
+  });
+
+  test("a later try that the node refuses outright does not replace the tracked send, and the sentence stays", async () => {
+    holdUnresolved(FUNDED_ADDRESS, EARLIER, pin);
+    const { session } = open({ overrides: { id_signed_submit: () => { throw notSent("bad_nonce"); } } });
+    await session.prepareResignation("temporary");
+    await session.confirm("temporary");
+    expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBe(EARLIER);
+    expect(session.view.unknown).toBe(true);
+    expect(session.view.error).toContain(MAY_HAVE_BEEN_RECEIVED);
+    expect(session.view.error).not.toContain("Nothing was sent");
+  });
+
+  test("an offline revoke does not erase uncertainty about an earlier send", async () => {
+    holdUnresolved(FUNDED_ADDRESS, EARLIER, pin);
+    const { session } = open({ overrides: { id_signed_submit: () => { throw notSent("validator_offline"); } } });
+    await session.prepareResignation("revoke");
+    await session.confirm("revoke");
+    expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBe(EARLIER);
+    expect(session.view.error).toContain("Run the forger");
+    expect(session.view.error).toContain(MAY_HAVE_BEEN_RECEIVED);
+    expect(session.view.error).not.toContain("Nothing was sent");
+  });
+
+  test("a try with no earlier send that is refused outright leaves nothing tracked", async () => {
+    const { session } = open({ overrides: { id_signed_submit: () => { throw notSent("bad_nonce"); } } });
+    await session.prepareResignation("temporary");
+    await session.confirm("temporary");
+    expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBeUndefined();
+    expect(session.view.unknown).toBe(false);
+  });
+
+  test("a later timeout keeps both submissions across reopening", async () => {
+    const profile = testReminders([EARLIER]);
+    const reminders = profile.open();
+    const { session } = open({ overrides: { id_signed_submit: unanswered } }, { reminders });
+    await reminders.checkAgain();
+    reminders.acknowledge("temporary");
+    await session.prepareResignation("temporary");
+    await session.confirm("temporary");
+    expect(session.view.kept).toBe(true);
+    expect(profile.ids()).toEqual([EARLIER, transactionId]);
+    await session.close();
+    forgetReminders();
+    const next = profile.open();
+    await next.checkAgain();
+    expect(next.view.rows.map(row => row.id)).toEqual([transactionId, EARLIER]);
+  });
+
+  test("a kept transaction that is refused with an answer leaves the earlier unanswered send tracked", async () => {
+    holdUnresolved(FUNDED_ADDRESS, EARLIER, pin);
+    const { session } = open({ overrides: { id_signed_submit: () => { throw new PqError("Internal", "the node said no"); } } });
+    await session.prepareResignation("temporary");
+    await session.confirm("temporary");
+    expect(session.view.kept).toBe(true);
+    expect(session.view.unknown).toBe(true);
+    expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBe(EARLIER);
+    expect(session.view.error).toContain(MAY_HAVE_BEEN_RECEIVED);
   });
 });

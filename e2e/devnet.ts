@@ -84,8 +84,8 @@ export function formatRoot(units: string): string {
   return `${whole.toLocaleString("en")}${fraction ? `.${fraction}` : ""}`;
 }
 
-/** Create profile, up to the Network step. */
-export async function startProfile(page: Page, name = "Tester") {
+/** Devnet fixtures enter a custom node. Start with the device preference enabled for setup only. */
+export async function startProfile(page: Page, name = "Tester", devMode = true) {
   await page.goto("/");
   await page.getByRole("button", { name: "Create profile" }).click();
   // Wait for the step heading to take focus before WebKit fills the profile name.
@@ -94,6 +94,9 @@ export async function startProfile(page: Page, name = "Tester") {
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByRole("heading", { name: "Select network." })).toBeVisible();
+  const mode = page.getByRole("switch", { name: "Dev mode" });
+  if (devMode && await mode.getAttribute("aria-checked") === "false") await mode.click();
+  await expect(mode).toHaveAttribute("aria-checked", String(devMode));
 }
 
 /** On the Network step: choose Custom, type the node (and indexer) address, read the node. */
@@ -117,6 +120,10 @@ export async function completeProfilePassword(page: Page, password = TEST_PROFIL
   await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: /^Create profile/ }).click();
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible({ timeout: 30_000 });
+  // Restore the normal sidebar, including on compact screens where the control is offscreen.
+  await page.locator("button.dev-mode-switch").evaluate(button => {
+    if (button.getAttribute("aria-checked") === "true") (button as HTMLButtonElement).click();
+  });
 }
 
 /** Select a locked profile on the chooser and unlock it with its profile password. */
@@ -134,7 +141,7 @@ export async function finishProfileAndTrack(page: Page, address: string, passwor
   await page.getByRole("button", { name: /Continue/ }).click();
   await expect(page.getByRole("heading", { name: "Name and address", level: 2 })).toBeFocused();
   await page.getByLabel("Wallet name").fill("Funded");
-  await page.getByPlaceholder("Paste an address").fill(address);
+  await page.getByRole("textbox", { name: /^Address\b/ }).fill(address);
   await page.getByRole("button", { name: /Continue/ }).click();
   await page.getByLabel("Minimum").fill("0.1");
   await page.getByRole("button", { name: "Save settings" }).click();

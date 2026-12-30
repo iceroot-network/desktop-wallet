@@ -16,6 +16,8 @@ export type AssetId = string & { readonly __assetId: true };
 
 /** One page of a listing. */
 export interface Page<T> {
+  /** Block identity when the listing can be matched to another read at the same tip. */
+  readonly block?: string;
   /** The items of this page, in the node's order. */
   readonly items: readonly T[];
   /** The page number, starting at 1. */
@@ -30,12 +32,19 @@ export interface Page<T> {
   readonly hasNext: boolean;
   /** How many records of the page were left out because their shape is not known (a history page); absent when none was. */
   readonly skipped?: number;
+  /** For a stamped history search, the indexer's height when it read this page. */
+  readonly indexedHeight?: bigint;
 }
 
 /** Which page of a listing to read, and how many items it holds. */
 export interface PageOptions {
   readonly page?: number;
   readonly limit?: number;
+}
+
+/** A relay may return fewer validators than requested. Resume at the offset it supplied. */
+export interface ValidatorDirectoryPage extends Page<ValidatorInfo> {
+  readonly nextOffset: number | null;
 }
 
 /** A balance of one asset. */
@@ -76,6 +85,7 @@ export type TxDetails =
   | { readonly kind: "transfer"; readonly recipients: readonly Payment[] }
   | { readonly kind: "vote"; readonly entries: readonly VoteEntry[] }
   | { readonly kind: "burn"; readonly amount: BaseUnits }
+  | { readonly kind: "genesis"; readonly amount: BaseUnits }
   | { readonly kind: "register-second-key"; readonly publicKey: Hex }
   | { readonly kind: "register-validator"; readonly name: string }
   | { readonly kind: "resign-validator"; readonly resignation: "temporary" | "permanent" | "revoke" }
@@ -126,6 +136,9 @@ export interface TxRecord {
 /** A validator's standing. */
 export type ValidatorStatus = "active" | "standby" | "resigned-temporary" | "resigned-permanent";
 
+/** Details supplied only for a temporary resignation imposed by the network. */
+export type ValidatorInactivity = { readonly lastRound: number; readonly earliestRevoke: number | null };
+
 /** A registered validator. */
 export interface ValidatorInfo {
   readonly name: string;
@@ -134,6 +147,7 @@ export interface ValidatorInfo {
   /** Rank by vote weight (1 is first), when ranked. */
   readonly rank?: number;
   readonly status: ValidatorStatus;
+  readonly inactivity?: ValidatorInactivity;
   /** Total vote weight in base units. */
   readonly voteWeight: BaseUnits;
   /** Vote weight as a share of the supply, in basis points. */
@@ -149,7 +163,8 @@ export interface ValidatorInfo {
 /** The node's own progress. */
 export interface NodeStatus {
   readonly height: bigint;
-  readonly synced: boolean;
+  /** Null when the node did not report a boolean synchronization flag. */
+  readonly synced: boolean | null;
   readonly blocksBehind: bigint;
   readonly chainTime: bigint;
 }
@@ -163,6 +178,7 @@ export interface BlockInfo {
 /** An update of `Network.watch`. */
 export type WatchEvent =
   | { readonly type: "block"; readonly block: BlockInfo }
+  | { readonly type: "sync"; readonly height: bigint; readonly synced: boolean | null }
   | { readonly type: "transaction"; readonly transaction: TxRecord }
   | { readonly type: "error"; readonly error: unknown };
 
@@ -198,9 +214,11 @@ export interface Network {
   readonly rules: { readonly maxAmount: bigint };
   readonly accounts: { get(address: string): Promise<AccountInfo> };
   readonly history: { forAccount(address: string, options?: PageOptions): Promise<Page<TxRecord>> };
-  readonly validators: { list(options?: PageOptions): Promise<Page<ValidatorInfo>> };
+  readonly validators: { list(options?: PageOptions & { readonly offset?: number }): Promise<ValidatorDirectoryPage> };
   /** The height of the node's last block, as last read. */
   readonly height: bigint;
+  /** The synchronization report from the same read as height, if available. */
+  readonly synced?: boolean | null;
   /** Reads the node's status, and follows its height. */
   refresh(): Promise<NodeStatus>;
   /** Follows the network by polling the node; returns a function that stops the watch. */

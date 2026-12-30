@@ -10,6 +10,7 @@ import { lockAll, lockCount, registerOpenCheck } from "./keys";
 import {
   PqError,
   enqueueNativeLock,
+  forgetOpenWalletKeys,
   lockSettled,
   passwordProblem,
   revealed,
@@ -19,7 +20,9 @@ import {
 } from "./pqKeys";
 import {
   emptyProfileIndex,
+  MAX_DEVICE_PROFILES,
   networkDisplayLabel,
+  PROFILE_LIMIT_NOTICE,
   parseProfileIndex,
   parseUnlockedProfile,
   parseUserProfile,
@@ -30,6 +33,13 @@ import {
 } from "./storage";
 
 export { secret };
+
+/** Explain a local save failure without including the device's error message. */
+export function preferenceSaveError(reason: unknown, fallback: string): string {
+  return reason instanceof PqError && reason.code === "IoError"
+    ? "Could not save this change on this device. Check available disk space and file permissions, then try again."
+    : fallback;
+}
 
 export type VaultSealedWallet = {
   readonly address: string;
@@ -64,11 +74,31 @@ export type MigrateWalletResult = {
   readonly remainingLegacyWalletIds: readonly string[];
 };
 
-let vaultUnlocked = false;
+type VaultSession = Readonly<{ profileId: string; generation: string | null }>;
+let activeVault: VaultSession | null = null;
+
+/** Retain the identity of this opening, even if the same profile is reopened later. */
+export function currentVaultSession(profileId: string): VaultSession | null {
+  return activeVault?.profileId === profileId ? activeVault : null;
+}
+
+function activate(profileId: string, generation?: unknown) {
+  activeVault = Object.freeze({
+    profileId,
+    generation: typeof generation === "string" && /^[1-9][0-9]{0,19}$/.test(generation) ? generation : null,
+  });
+}
+
+function opened(raw: { reminderSession?: unknown }): UnlockedProfileData {
+  const { reminderSession, ...payload } = raw;
+  const result = parseUnlockedProfile(payload);
+  activate(result.profile.id, reminderSession);
+  return result;
+}
 
 /** Whether a profile vault is currently unlocked in this session. */
 export function isProfileVaultUnlocked(): boolean {
-  return vaultUnlocked;
+  return activeVault !== null;
 }
 
 registerOpenCheck(isProfileVaultUnlocked);
@@ -90,7 +120,6 @@ type PreviewEntry = {
 };
 
 let previewTheme: "light" | "dark" = "dark";
-let activeVaultId: string | null = null;
 const previewVaults = new Map<string, PreviewEntry>();
 const previewLegacy = new Map<string, UserProfile>();
 
@@ -121,9 +150,8 @@ function previewIndex(): ProfileIndex {
 
 /** Test-only helper to reset the in-memory browser preview vault store between test cases. */
 export function resetPreviewVaultForTests(): void {
-  vaultUnlocked = false;
+  activeVault = null;
   previewTheme = "dark";
-  activeVaultId = null;
   previewVaults.clear();
   previewLegacy.clear();
 }
@@ -158,32 +186,26 @@ export async function createProfileVault(profile: UserProfile, password: string)
   const problem = passwordProblem(password);
   if (problem) throw new PqError("InvalidPassword", problem);
   if (isTauri()) {
-    const result = parseUnlockedProfile(await openSession(() => vaultInvoke("profile_create", {
+    return opened(await openSession(() => vaultInvoke<{ reminderSession?: unknown }>("profile_create", {
       profile: checked,
       password: secret(password),
     })));
-    activeVaultId = result.profile.id;
-    vaultUnlocked = true;
-    return result;
   }
   if (previewVaults.has(checked.id) || previewLegacy.has(checked.id)) {
     throw new PqError("ProfileExists", "A profile with this ID already exists.");
   }
+  if (previewVaults.size + previewLegacy.size >= MAX_DEVICE_PROFILES) throw new Error(PROFILE_LIMIT_NOTICE);
   previewVaults.set(checked.id, { profile: structuredClone(checked), password, legacyWalletIds: [] });
-  activeVaultId = checked.id;
-  vaultUnlocked = true;
+  activate(checked.id);
   return { profile: structuredClone(checked), legacyPasswordWalletIds: [] };
 }
 
 export async function unlockProfileVault(profileId: string, password: string): Promise<UnlockedProfileData> {
   if (isTauri()) {
-    const result = parseUnlockedProfile(await openSession(() => vaultInvoke("profile_unlock", {
+    return opened(await openSession(() => vaultInvoke<{ reminderSession?: unknown }>("profile_unlock", {
       profileId,
       password: secret(password),
     })));
-    activeVaultId = result.profile.id;
-    vaultUnlocked = true;
-    return result;
   }
   if (previewLegacy.has(profileId)) {
     throw new PqError("LegacyProfile", "This profile needs a profile password before it can be unlocked.");
@@ -191,8 +213,7 @@ export async function unlockProfileVault(profileId: string, password: string): P
   const entry = previewVaults.get(profileId);
   if (!entry) throw new PqError("ProfileNotFound", "That profile was not found.");
   if (entry.password !== password) throw new PqError("WrongPassword", "That password did not unlock this profile.");
-  activeVaultId = profileId;
-  vaultUnlocked = true;
+  activate(profileId);
   return { profile: structuredClone(entry.profile), legacyPasswordWalletIds: [...entry.legacyWalletIds] };
 }
 
@@ -201,8 +222,7 @@ export async function unlockProfileVault(profileId: string, password: string): P
  * Distinct from `lockAll()` in `keys.ts`, which locks wallet keys only.
  */
 export async function lockProfileVault(): Promise<void> {
-  vaultUnlocked = false;
-  activeVaultId = null;
+  activeVault = null;
   lockAll();
   await enqueueNativeLock(async () => {
     await invoke("profile_lock");
@@ -214,7 +234,7 @@ export async function saveUnlockedProfile(profile: UserProfile): Promise<Unlocke
   if (isTauri()) {
     return parseUnlockedProfile(await vaultInvoke("profile_save", { profile: checked }));
   }
-  if (!vaultUnlocked || activeVaultId !== checked.id) {
+  if (activeVault?.profileId !== checked.id) {
     throw new PqError("VaultLocked", "This profile is locked. Unlock it to continue.");
   }
   const entry = previewVaults.get(checked.id);
@@ -239,15 +259,19 @@ export async function changeProfilePassword(profileId: string, oldPassword: stri
   const problem = passwordProblem(newPassword);
   if (problem) throw new PqError("InvalidPassword", problem);
   if (isTauri()) {
+    const before = lockCount();
     await lockSettled();
+    if (before !== lockCount()) throw new PqError("VaultLocked", "The profile locked. Try again.");
     await vaultInvoke("profile_change_password", {
       profileId,
       oldPassword: secret(oldPassword),
       newPassword: secret(newPassword),
     });
+    // The native change closed the old keys. A later session owns its own entries.
+    if (before === lockCount()) forgetOpenWalletKeys();
     return;
   }
-  if (!vaultUnlocked || activeVaultId !== profileId) {
+  if (activeVault?.profileId !== profileId) {
     throw new PqError("VaultLocked", "This profile is locked. Unlock it to continue.");
   }
   const entry = previewVaults.get(profileId);
@@ -281,9 +305,8 @@ export async function removeProfileVault(
       password: auth.password !== undefined ? secret(auth.password) : null,
       forceConfirmName: auth.forceConfirmName ?? null,
     }));
-    if (activeVaultId === profileId) {
-      vaultUnlocked = false;
-      activeVaultId = null;
+    if (activeVault?.profileId === profileId) {
+      activeVault = null;
     }
     return next;
   }
@@ -295,9 +318,8 @@ export async function removeProfileVault(
       if (entry.password !== auth.password) throw new PqError("WrongPassword", "That password did not unlock this profile.");
     }
     previewVaults.delete(profileId);
-    if (activeVaultId === profileId) {
-      vaultUnlocked = false;
-      activeVaultId = null;
+    if (activeVault?.profileId === profileId) {
+      activeVault = null;
     }
     return previewIndex();
   }
@@ -310,31 +332,40 @@ export async function removeProfileVault(
   throw new PqError("ProfileNotFound", "That profile was not found.");
 }
 
+export function resetNeedsRecovery(error: unknown): error is PqError {
+  return error instanceof PqError && (error.code === "ResetCleanupPending" || error.code === "ResetRestorePending");
+}
+
 export async function resetAllProfiles(auth: {
   readonly profileId?: string;
   readonly password?: string;
   readonly confirmReset: boolean;
 }): Promise<ProfileIndex> {
-  if (isTauri()) {
-    const next = parseProfileIndex(await vaultInvoke("profile_reset_all", {
-      profileId: auth.profileId ?? null,
-      password: auth.password !== undefined ? secret(auth.password) : null,
-      confirmReset: auth.confirmReset,
-    }));
-    vaultUnlocked = false;
-    activeVaultId = null;
-    return next;
-  }
   if (!auth.confirmReset) throw new PqError("InvalidArgument", "Reset confirmation is required.");
-  if (auth.profileId && previewVaults.has(auth.profileId)) {
-    const entry = previewVaults.get(auth.profileId)!;
-    if (entry.password !== auth.password) throw new PqError("WrongPassword", "That password did not unlock this profile.");
+  if (!auth.profileId || !auth.password) throw new PqError("InvalidArgument", "Enter your profile password to clear all data.");
+  if (isTauri()) {
+    try {
+      const next = parseProfileIndex(await vaultInvoke("profile_reset_all", {
+        profileId: auth.profileId,
+        password: secret(auth.password),
+        confirmReset: true,
+      }));
+      activeVault = null;
+      return next;
+    } catch (error) {
+      if (resetNeedsRecovery(error)) {
+        activeVault = null;
+      }
+      throw error;
+    }
   }
+  const entry = previewVaults.get(auth.profileId);
+  if (!entry) throw new PqError("ProfileNotFound", "That profile was not found.");
+  if (entry.password !== auth.password) throw new PqError("WrongPassword", "That password did not unlock this profile.");
   previewVaults.clear();
   previewLegacy.clear();
   previewTheme = "dark";
-  activeVaultId = null;
-  vaultUnlocked = false;
+  activeVault = null;
   return emptyProfileIndex;
 }
 
@@ -395,13 +426,12 @@ export async function beginProfileMigration(profileId: string, newPassword: stri
   const problem = passwordProblem(newPassword);
   if (problem) throw new PqError("InvalidPassword", problem);
   if (isTauri()) {
-    const raw = await openSession(() => vaultInvoke<MigrateBeginResult>("profile_migrate_begin", {
+    const raw = await openSession(() => vaultInvoke<MigrateBeginResult & { reminderSession?: unknown }>("profile_migrate_begin", {
       profileId,
       newPassword: secret(newPassword),
     }));
     const profile = parseUserProfile(raw.profile);
-    activeVaultId = profile.id;
-    vaultUnlocked = true;
+    activate(profile.id, raw.reminderSession);
     return {
       profile,
       autoMatchedWalletIds: [...raw.autoMatchedWalletIds],
@@ -412,8 +442,7 @@ export async function beginProfileMigration(profileId: string, newPassword: stri
   if (!legacy) throw new PqError("ProfileNotFound", "That profile was not found.");
   previewLegacy.delete(profileId);
   previewVaults.set(profileId, { profile: structuredClone(legacy), password: newPassword, legacyWalletIds: [] });
-  activeVaultId = profileId;
-  vaultUnlocked = true;
+  activate(profileId);
   return { profile: structuredClone(legacy), autoMatchedWalletIds: [], remainingLegacyWalletIds: [] };
 }
 
@@ -427,7 +456,7 @@ export async function migrateLegacyWallet(profileId: string, walletId: string, o
     });
   }
   const entry = previewVaults.get(profileId);
-  if (!entry || !vaultUnlocked || activeVaultId !== profileId) {
+  if (!entry || activeVault?.profileId !== profileId) {
     throw new PqError("VaultLocked", "This profile is locked. Unlock it to continue.");
   }
   entry.legacyWalletIds = entry.legacyWalletIds.filter(id => id !== walletId);

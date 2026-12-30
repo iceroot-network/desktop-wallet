@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { avatarOptions } from "./Avatar";
 import { InfoDialog } from "./InfoDialog";
+import { preferenceSaveError } from "./profileVault";
 import { initials, isWalletPreset, validWalletIcon, walletIconIds, type WalletIconId } from "./walletIcons";
 import "./wallet-icon.css";
 
@@ -89,7 +90,7 @@ function IconEditor({ contact, draft, name, value, theme, trigger, onSave, onClo
   const formId = useId();
   const [choice, setChoice] = useState(value);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState("");
   const [portraits, setPortraits] = useState(Boolean(contact && !(value && isWalletPreset(value))));
   const portrait = contact && avatarOptions.some(option => option.id === choice);
   const custom = choice !== undefined && !portrait && !isWalletPreset(choice);
@@ -102,13 +103,13 @@ function IconEditor({ contact, draft, name, value, theme, trigger, onSave, onClo
     event.stopPropagation();
     if (!changed || busy) return;
     setBusy(true);
-    setError(false);
+    setError("");
     try {
       await onSave(choice);
       onClose();
-    } catch {
+    } catch (reason) {
       setBusy(false);
-      setError(true);
+      setError(preferenceSaveError(reason, "Couldn’t save your choice. Please try again."));
     }
   }
   return <InfoDialog className="icon-editor" title={contact ? "Contact icon" : "Wallet icon"} theme={theme} returnFocus={trigger}
@@ -142,7 +143,7 @@ function IconEditor({ contact, draft, name, value, theme, trigger, onSave, onClo
           </button>;
         })}
       </fieldset>
-      {error && <p role="alert">Couldn’t save your choice. Please try again.</p>}
+      {error && <p role="alert">{error}</p>}
     </form>
   </InfoDialog>;
 }

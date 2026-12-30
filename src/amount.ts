@@ -6,7 +6,14 @@
 import { InvalidAmount, InvalidArgument } from "./iceRootErrors";
 
 const MAX_DECIMALS = 38;
-const MAX_UNITS = (1n << 128n) - 1n;
+export const MAX_UNITS = (1n << 128n) - 1n;
+
+/** One wire amount. Only a debit may carry a sign, and its magnitude must still fit in u128. */
+export function readUnits(value: unknown, signed = false): bigint | null {
+  if (typeof value !== "string" || !/^(0|-?[1-9][0-9]{0,38})$/.test(value)) return null;
+  const units = BigInt(value);
+  return units >= (signed ? -MAX_UNITS : 0n) && units <= MAX_UNITS ? units : null;
+}
 
 function checkDecimals(decimals: number): number {
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > MAX_DECIMALS) {
@@ -38,16 +45,25 @@ export const Amount = {
 
   /** `units` base units as decimal text with `decimals` fraction digits, such as `"1.5"`: no trailing zeros. */
   format(units: bigint, decimals: number, options: FormatOptions = {}): string {
-    const places = checkDecimals(decimals);
-    if (typeof units !== "bigint" || units < 0n || units > MAX_UNITS) throw new InvalidAmount("an amount is a bigint from 0 to 2^128 - 1", { units: String(units) });
-    const { maxFraction } = options;
-    if (maxFraction !== undefined && (!Number.isInteger(maxFraction) || maxFraction < 0 || maxFraction > 255)) throw new InvalidArgument("maxFraction is an integer from 0 to 255", { maxFraction });
-    const digits = units.toString().padStart(places + 1, "0");
-    let whole = digits.slice(0, digits.length - places);
-    let fraction = digits.slice(digits.length - places);
-    if (maxFraction !== undefined) fraction = fraction.slice(0, maxFraction);
-    fraction = fraction.replace(/0+$/, "");
-    if (options.grouping === true) whole = whole.replace(/\B(?=(\d{3})+$)/g, ",");
-    return fraction === "" ? whole : `${whole}.${fraction}`;
+    return formatUnits(units, decimals, options, "single");
+  },
+
+  /** Display only. A sum of several valid amounts can exceed the limit for a single amount. */
+  formatTotal(units: bigint, decimals: number, options: FormatOptions = {}): string {
+    return formatUnits(units, decimals, options, "total");
   },
 };
+
+function formatUnits(units: bigint, decimals: number, options: FormatOptions, kind: "single" | "total"): string {
+  const places = checkDecimals(decimals);
+  if (typeof units !== "bigint" || units < 0n || (kind === "single" && units > MAX_UNITS)) throw new InvalidAmount("an amount is a bigint from 0 to 2^128 - 1", { units: String(units) });
+  const { maxFraction } = options;
+  if (maxFraction !== undefined && (!Number.isInteger(maxFraction) || maxFraction < 0 || maxFraction > 255)) throw new InvalidArgument("maxFraction is an integer from 0 to 255", { maxFraction });
+  const digits = units.toString().padStart(places + 1, "0");
+  let whole = digits.slice(0, digits.length - places);
+  let fraction = digits.slice(digits.length - places);
+  if (maxFraction !== undefined) fraction = fraction.slice(0, maxFraction);
+  fraction = fraction.replace(/0+$/, "");
+  if (options.grouping === true) whole = whole.replace(/\B(?=(\d{3})+$)/g, ",");
+  return fraction === "" ? whole : `${whole}.${fraction}`;
+}

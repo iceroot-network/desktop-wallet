@@ -5,14 +5,16 @@ import { PortalSignIn } from "./PortalSignIn";
 import { Flow } from "./Flow";
 import { lockCount, subscribeLocks } from "./keys";
 import { PRESETS } from "./shared/wallet-ops/networks";
+import { TransactionReminderNotice, useReminderProtection } from "./TransactionReminderNotice";
 import { useOnLock } from "./onLock";
-import { pqErrorText } from "./pqKeys";
+import { pqErrorText, walletUpdateHint } from "./pqKeys";
 import { useOperationRead } from "./useOperationRead";
-import { keyFolderText, nextSteps, onWindows, passphraseProblem, REGISTRATION_SURCHARGE, registrationBlocker, rootText, validatorNameProblem, type ResignKind } from "./validatorOps";
+import { useWholePaste } from "./requestKit";
+import { keyFolderText, nextSteps, onWindows, passphraseProblem, REGISTRATION_SURCHARGE, registrationBlocker, rootText, validatorNameProblem, wslDriveMount, type ResignKind } from "./validatorOps";
 import { ValidatorSession, type ValidatorReview } from "./validatorSession";
 import { stateText } from "./shared/wallet-ops/pqSend";
 import { WatchStopped } from "./WatchStopped";
-import { MAY_HAVE_BEEN_RECEIVED } from "./shared/wallet-ops/pqSentences";
+import { keepUncertainty } from "./shared/wallet-ops/pqSentences";
 import { openPublicPage, type PublicPageName } from "./openPage";
 import { PUBLIC_PAGES } from "./publicPages";
 import { operationMessage, safeText } from "./walletData";
@@ -32,9 +34,12 @@ export type ValidatorActionsProps = {
   canSign: boolean;
   /** The status of this account's validator as the network's list shows it, if it is listed. */
   status: ValidatorStatus | undefined;
+  directoryUnavailable?: boolean;
+  connectionPending?: boolean;
   /** The names of the validators the wallet has listed. */
   takenNames: ReadonlySet<string>;
   balance: bigint | null;
+  balancePending?: boolean;
   hideBalances?: boolean;
   height?: bigint;
   onVote: () => void;
@@ -68,14 +73,21 @@ function WalletValidatorActions(props: ValidatorActionsProps) {
   const closeOwn = () => { setOwn(null); retry(); props.onChanged(); };
   if (own && props.account) {
     if (own === "portal") return <PortalSignIn operations={props.account} onExit={() => setOwn(null)} />;
-    const data = { operations: props.account, walletName: props.walletName, height: props.height, onExit: closeOwn, onActivity: props.onActivity, onChanged: props.onChanged };
+    const data = {
+      operations: props.account, walletName: props.walletName, height: props.height, privateMode: props.hideBalances,
+      connectionPending: props.connectionPending,
+      onExit: closeOwn, onActivity: props.onActivity, onChanged: props.onChanged,
+    };
     return own === "update" && VALIDATOR_KEY_CHANGE_AVAILABLE ? <ValidatorUpdateFlow {...data} /> : <ShareDeclareFlow {...data} />;
   }
   if (action) return <ValidatorFlow {...props} action={action} heldName={value?.name ?? null} onExit={close} />;
+  // Keep an open session mounted, including its receipt or an unanswered send.
+  if (props.directoryUnavailable) return null;
   const body = () => {
     if (error) return <><p role="alert">{error}</p><button className="button button-secondary" onClick={retry}>Try again</button></>;
     if (!value) return <p role="status">Reading from the network…</p>;
     if (!value.validator) {
+      if (props.balancePending) return <p role="status">Updating…</p>;
       const blocker = registrationBlocker({ canSign: props.canSign, heldName: value.name, everValidator: value.validator, takenNames: props.takenNames, hasVote: value.vote.length > 0, balance: props.balance }, props.operations.ticker);
       return <>
         <dl className="validator-setup">
@@ -103,25 +115,29 @@ function WalletValidatorActions(props: ValidatorActionsProps) {
     }
     if (!props.canSign) return <p className="flow-note" role="status" data-refusal="watch-only"><ScanEye size={17} aria-hidden="true" />This wallet is tracked only: its key is not on this computer, so it cannot sign.</p>;
     const status = props.status;
+    const permanent = status === "resigned-permanent";
     return <>
-      {props.account && status !== "resigned-permanent" && <>
-        {VALIDATOR_KEY_CHANGE_AVAILABLE
+      {permanent && <p className="flow-note" role="status">{props.account
+        ? "Permanent resignation cannot be undone. Reward sharing is still available."
+        : "This validator resigned for good."}</p>}
+      {props.account && <>
+        {!permanent && (VALIDATOR_KEY_CHANGE_AVAILABLE
           ? <p className="flow-note">Change one of the validator's keys, or declare how much of its rewards the voters receive.</p>
-          : <><p className="flow-note" data-refusal="key-change-off"><Info size={17} aria-hidden="true" />{VALIDATOR_KEY_CHANGE_OFF_TEXT}</p><p className="flow-note">Declare how much of the validator's rewards the voters receive.</p></>}
+          : <><p className="flow-note" data-refusal="key-change-off"><Info size={17} aria-hidden="true" />{VALIDATOR_KEY_CHANGE_OFF_TEXT}</p><p className="flow-note">Declare how much of the validator's rewards the voters receive.</p></>)}
         <div className="flow-actions">
-          {VALIDATOR_KEY_CHANGE_AVAILABLE && <button className="button button-secondary" onClick={() => setOwn("update")}>Change a validator key</button>}
+          {!permanent && VALIDATOR_KEY_CHANGE_AVAILABLE && <button className="button button-secondary" onClick={() => setOwn("update")}>Change a validator key</button>}
           <button className="button button-secondary" onClick={() => setOwn("share")}>Declare the reward share</button>
         </div>
       </>}
       <p className="flow-note">After resignation, a seated validator keeps producing blocks until another validator takes its seat. You can review each action before signing.</p>
-      {status !== "resigned-permanent" && <div className="flow-actions">
-        {(status === "active" || status === "standby" || status === undefined) && <>
-          <button className="button button-secondary" onClick={() => setAction("temporary")}>{TITLES.temporary}</button>
-          <button className="button button-secondary validator-permanent" onClick={() => setAction("permanent")}>{TITLES.permanent}</button>
-        </>}
+      {!permanent && <div className="flow-actions">
+        {(status === "active" || status === "standby" || status === undefined) &&
+          <button className="button button-secondary" onClick={() => setAction("temporary")}>{TITLES.temporary}</button>}
+        {/* A temporary resignation may be made permanent (a second resignation of the other kind is accepted by the network). */}
+        {(status === "active" || status === "standby" || status === "resigned-temporary" || status === undefined) &&
+          <button className="button button-secondary validator-permanent" onClick={() => setAction("permanent")}>{TITLES.permanent}</button>}
         {(status === "resigned-temporary" || status === undefined) && <button className="button button-primary" onClick={() => setAction("revoke")}>{TITLES.revoke}</button>}
       </div>}
-      {status === "resigned-permanent" && <p className="flow-note" role="status">This validator resigned for good. Nothing more can be done with it.</p>}
     </>;
   };
   return <section className="panel validator-actions">
@@ -218,7 +234,7 @@ function ValidatorFlow(props: ValidatorActionsProps & { action: Action; heldName
   return active && <ValidatorPane key={active.id} {...props} {...active} locked={locked} />;
 }
 
-function ValidatorPane({ operations, walletName, address, action, heldName, onExit, onActivity, onVote, takenNames, session, signal, locked, hideBalances }: ValidatorActionsProps & {
+function ValidatorPane({ operations, walletName, address, action, heldName, onExit, onActivity, onVote, takenNames, directoryUnavailable, session, signal, locked, hideBalances }: ValidatorActionsProps & {
   action: Action; heldName: string | null; onExit: () => void; session: ValidatorSession; signal: AbortSignal; locked: boolean;
 }) {
   const view = useSyncExternalStore(session.subscribe, () => session.view);
@@ -236,16 +252,22 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
   const askNow = useOnLock(stage === 2 || view.kept || (stage === 1 && view.busy) ? "keep" : "stay");
   const registering = action === "register";
   const typed = heldName === null ? name.trim() : heldName;
-  const nameBad = registering && heldName === null ? validatorNameProblem(name, takenNames) : null;
+  const field = useWholePaste(name, setName, 20);
+  const nameBad = registering && heldName === null ? field.problem ?? validatorNameProblem(name, takenNames) : null;
   const filesKept = view.files !== null;
   const passBad = registering && !filesKept ? passphraseProblem(passphrase) : null;
   const mismatch = registering && !filesKept && again !== "" && again !== passphrase ? "The two passphrases are not the same." : null;
-  const ready = !registering || (typed !== "" && nameBad === null && (filesKept || (passBad === null && passphrase === again)));
+  const ready = !directoryUnavailable && (!registering || (typed !== "" && nameBad === null && (filesKept || (passBad === null && passphrase === again))));
   const formKey = registering ? JSON.stringify([typed, heldName === null ? typed : null]) : action;
+  // Count edits without copying a key file passphrase into the form identity.
+  const [edits, setEdits] = useState(0);
+  const details = JSON.stringify([formKey, name, edits]);
+  const reminderBlocked = useReminderProtection(session.reminders, details);
   const returnToDetails = () => { setMessage(""); void session.editDetails(); };
 
-  async function prepare(event: FormEvent) {
-    event.preventDefault();
+  async function prepare(event?: FormEvent) {
+    event?.preventDefault();
+    if (event && reminderBlocked) return;
     if (starting.current || busy || !ready) return;
     starting.current = true;
     setMessage("");
@@ -261,7 +283,9 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
       if (registering) await session.prepareRegistration({ name: heldName === null ? typed : null, heldName, passphrase, again });
       else await session.prepareResignation(action);
     } catch (error) {
-      if (!signal.aborted && mounted.current) setMessage(pqErrorText(error, "The wallet could not prepare this operation."));
+      if (!signal.aborted && mounted.current) {
+        setMessage(walletUpdateHint(error) ?? pqErrorText(error, "The wallet could not prepare this operation."));
+      }
     } finally {
       // The typed passphrases are not kept past the call that used them: the plugin holds the keys.
       setPassphrase("");
@@ -272,6 +296,7 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
   }
 
   function confirm() {
+    if (directoryUnavailable) return;
     setMessage("");
     try {
       operations.requireIdentity();
@@ -295,10 +320,15 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
     setMessage("");
     if (!(await openPublicPage(page)).opened) setMessage(`Your browser could not be opened. Copy ${url} to read the guide.`);
   }
+  // An earlier send of this wallet that got no answer may already be in the pool: until it is settled the details and the review say so,
+  // as the Send page does, whether or not a signed transaction is kept.
+  const shownMessage = keepUncertainty(message || view.error, view.unknown && !view.sent && (!session.reminders || view.kept));
   return <Flow title={TITLES[action]} steps={STEPS} current={stage} outcome={stage === 2 ? "success" : undefined}
     onExit={busy ? undefined : onExit} exitLabel={stage === 2 ? "Close" : "Cancel"}
     onStep={stage === 1 && !busy && !view.kept ? returnToDetails : undefined}>
-    {stage === 0 && <form onSubmit={prepare}>
+    <TransactionReminderNotice gate={session.reminders} stage={view.kept ? "retry" : view.stage} form={details}
+      privateMode={hideBalances} disabled={busy} ready={ready} onActivity={onActivity} onReview={() => void prepare()} />
+    {stage === 0 && <form onSubmit={prepare} onChange={() => setEdits(value => value + 1)}>
       <fieldset className="flow-form transaction-fields" disabled={busy}>
         <p className="flow-intro">From {walletName}</p>
         {registering ? <>
@@ -308,9 +338,12 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
             <li><strong>After registration,</strong> copy the consensus file to your forger host and the node file to your relay host{windows ? ", both running Linux" : ""}.</li>
           </ul>
           {heldName === null
-            ? <label className="field"><span>Validator name</span><input value={name} onChange={event => setName(event.target.value)} maxLength={20} autoComplete="off" spellCheck={false} aria-invalid={nameBad !== null || undefined} /><small>Use 1 to 20 lowercase letters. The name is registered to this account.</small></label>
+            ? <label className="field"><span>Validator name</span>
+              <input value={field.value} onChange={event => field.onChange(event.target.value)} onPaste={field.onPaste} maxLength={field.maxLength}
+                autoComplete="off" spellCheck={false} aria-invalid={nameBad !== null || undefined} aria-describedby={nameBad ? "validator-name-error" : undefined} />
+              <small>Use 1 to 20 lowercase letters. The name is registered to this account.</small></label>
             : <p className="flow-note">This account already holds the name <strong>{safeText(heldName)}</strong>, which the validator will use.</p>}
-          {nameBad && <p className="flow-error" role="alert">{nameBad}</p>}
+          {nameBad && <p id="validator-name-error" className="flow-error" role="alert">{nameBad}</p>}
           {filesKept
             ? <p className="flow-note" role="status">Your key files are already saved. Review again to send the registration with them.</p>
             : <>
@@ -321,14 +354,14 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
             </>}
         </> : <p className="flow-note">{TITLES[action]}. The next screen shows exactly what you sign. Nothing is sent before you confirm.</p>}
         {locked && !operations.isUnlocked() && <p className="flow-note" role="status">{LOCKED_NOTICE}</p>}
-        <button className="button button-primary" type="submit" disabled={!ready}>Review transaction</button>
+        <button className="button button-primary" type="submit" disabled={!ready || reminderBlocked}>Review transaction</button>
       </fieldset>
     </form>}
     {view.review && <fieldset className="flow-form transaction-fields" disabled={busy}>
       <Review review={view.review} address={address} hideBalances={hideBalances} />
       {view.kept
-        ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>Do not send</button><button className="button button-primary" onClick={confirm}>Send again</button></div>
-        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>Edit details</button><button className="button button-primary" onClick={confirm}>{registering ? "Save the key files, sign and send" : "Sign and send"}</button></div>}
+        ? <div className="flow-actions"><button className="button button-secondary" onClick={() => void session.cancelSend()}>Do not send</button><button className="button button-primary" disabled={directoryUnavailable} onClick={confirm}>Send again</button></div>
+        : <div className="flow-actions"><button className="button button-secondary" onClick={returnToDetails}>Edit details</button><button className="button button-primary" disabled={directoryUnavailable} onClick={confirm}>{registering ? "Save the key files, sign and send" : "Sign and send"}</button></div>}
     </fieldset>}
     {view.sent && <div className="flow-result">
       <div role="status"><h3>{stateText(view.txState)}</h3><code>{view.sent.id}</code>{view.watchStopped && <WatchStopped onAgain={() => session.checkAgain()} />}</div>
@@ -336,15 +369,31 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
         <h4>Your key files</h4>
         <p className="flow-note">Saved, opened again with your passphrase and checked before the registration was sent. {windows ? "Only your Windows user can open them: nothing is inherited from the folder and no other account is listed." : "Keep them private (mode 0600)."}</p>
         <p><code>{view.files.consensusFile}</code><br /><code>{view.files.nodeFile}</code></p>
-        {windows && <p className="flow-note">The node runs on Linux, so copy each file to its Linux host. <code>scp</code> and <code>ssh</code> are in Windows' own OpenSSH client; run the <code>ssh</code> and <code>scp</code> lines here, in PowerShell or the command prompt, and the <code>heartwood</code> line on the host. The file's mode is set on the host, as the node refuses a key file that others can read.</p>}
-        <h4>Next: the forger host</h4>
-        <pre>{steps.forger.join("\n")}</pre>
-        <h4>Next: the relay host</h4>
-        <pre>{steps.relay.join("\n")}</pre>
-        <p className="flow-note">After the registration is in a block, sync the relay. In the relay’s <code>app.json</code>, add the forger’s IP address to <code>remoteAccess</code> in <code>heartwood-p2p</code>. In the forger’s <code>app.json</code>, add the relay’s IP address, P2P port and node ID to <code>relays</code> in <code>heartwood-forger</code>.</p>
-        <p className="flow-note">Current Core releases (v0.1.0-testnet.4 and later, including v0.2.0-testnet.1) can attest a waiting validator on a relay without a hosted list. For testnet.3 or earlier, create the relay’s <code>validators.json</code> with mode 0600 using the example below. If the relay already has a hosted list, add this address to its existing entries. Keep the consensus key file and signing record on the forger host.</p>
-        <pre>{JSON.stringify({ format: "heartwood-validator-keys/1", validators: [{ address }] }, null, 2)}</pre>
-        <p className="flow-note">Restart the relay after changing its configuration.</p>
+        <h4>Set up the relay and forger</h4>
+        <p className="flow-note"><strong>Already running a forger?</strong> Keep the existing validator list, pending changes and signing history. The setup below is for a new forger. Do not replace an existing configuration to add a validator.</p>
+        <p className="flow-note">Choose one setup below. If the relay already has a key, keep its original key, <code>node-key.json</code> and passphrase. The relay commands stop the relay and replace its key reference with <code>--force</code>. If there is no existing key reference, omit <code>--force</code>. Skip the stop command if the relay is already stopped.</p>
+        <p className="flow-note">The registered key gives the relay a new node ID. Compare the output of <code>--show-node-id</code> with the ID below. In the forger’s <code>app.json</code>, use the new node ID for <code>nodeId</code> in the <code>heartwood-forger</code> plugin’s <code>relays</code> entry. The old ID no longer works.</p>
+        <p>Registered node ID<br /><code>{view.files.nodeId}</code></p>
+        <details>
+          <summary>Forger and relay on the same computer</summary>
+          {windows && <p className="flow-note">Run these commands in WSL2. WSL mounts the Windows C drive at <code>{wslDriveMount("C")}</code> by default. Adjust the paths if you use another mount point.</p>}
+          <p className="flow-note">Use the relay’s configured P2P port if you changed the default. The relay allows local connections by default.</p>
+          <pre>{steps.local.join("\n")}</pre>
+          <p className="flow-note">Keep the forger’s <code>validators.json</code> when the relay and forger share a configuration folder. It contains the consensus key reference.</p>
+        </details>
+        <details>
+          <summary>Forger and relay on separate computers</summary>
+          <p className="flow-note">Run the copy commands on this computer{windows ? " in PowerShell" : ""}. Replace the host placeholders with your own destinations. Run the <code>heartwood</code> commands on the indicated Linux hosts.</p>
+          <h4>Forger host</h4>
+          <pre>{steps.forger.join("\n")}</pre>
+          <h4>Relay host</h4>
+          <pre>{steps.relay.join("\n")}</pre>
+          <p className="flow-note">In the relay’s <code>app.json</code>, add the forger’s IP address to <code>remoteAccess</code> in <code>heartwood-p2p</code>. In the forger’s <code>relays</code> entry, use the relay’s IP address, P2P port and new node ID.</p>
+          <p className="flow-note">Current Core releases (v0.1.0-testnet.4 and later, including v0.2.0-testnet.1) can attest a waiting validator on a relay without a hosted list. For testnet.3 or earlier, create the relay’s <code>validators.json</code> with mode 0600 using the example below. If the relay already has a hosted list, add this address to its existing entries. Keep the consensus key file and signing record on the forger host.</p>
+          <pre>{JSON.stringify({ format: "heartwood-validator-keys/1", validators: [{ address }] }, null, 2)}</pre>
+        </details>
+        <p className="flow-note">The relay and the forger cannot prompt for a passphrase when running as services. Save the wallet key file passphrase separately from the keys in a private file (mode 0600) inside a private folder (mode 0700) on each host. Give each service the absolute path with <code>--passphrase-file</code> so it can start after a reboot.</p>
+        <p className="flow-note">After the registration is in a block, restart the relay and let it sync before starting the forger.</p>
         <p className="flow-note"><button type="button" className="text-link" onClick={() => void openGuide("validator-setup", PUBLIC_PAGES.validatorSetup)}>Open the validator setup guide</button></p>
         <h4>Start the forger and sign the first block</h4>
         <p className="flow-note">On a slot-based network, use <code>--never-signed</code> only if this validator has never signed a block on this chain, including a block that did not reach the chain. Keep one active forger per validator. Use the normal start with an existing signing record. If a record was lost or you moved hosts, stay stopped and follow the recovery procedure in the guide; never repeat <code>--never-signed</code> to recover a record.</p>
@@ -365,8 +414,7 @@ function ValidatorPane({ operations, walletName, address, action, heldName, onEx
     {copied && <p role="status">{copied}</p>}
     {busy && <p role="status">{view.status || "Opening the wallet…"}</p>}
     {view.refusal === "has_active_vote" && <div className="flow-actions"><button className="button button-secondary" onClick={onVote}>Withdraw the vote</button></div>}
-    {(message || view.error) && <p className="flow-error" role="alert">{operationMessage(message || view.error, hideBalances)}</p>}
-    {view.kept && view.unknown && <p className="flow-note" role="status">{MAY_HAVE_BEEN_RECEIVED}</p>}
+    {shownMessage && <p className="flow-error" role="alert">{operationMessage(shownMessage, hideBalances)}</p>}
   </Flow>;
 }
 

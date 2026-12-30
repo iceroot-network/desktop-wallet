@@ -1,6 +1,8 @@
 // The map of sends that may have reached the node and are not settled (shared/wallet-ops/transferSession.ts),
 // shared by the operation sessions and the desktop's own Send page: what keeps an entry, and what settles it.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { forgetReminders, type TransactionReminders } from "./transactionReminders";
+import { testReminders } from "./test/operationScreen";
 import type { WalletPlatform } from "./shared/wallet-ops/platform";
 import { PqError } from "./shared/wallet-ops/errors";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
@@ -13,7 +15,7 @@ const pin = { chainId: "27668", genesisHash: "2".repeat(64) };
 const entries = [{ recipient: RECIPIENT, amount: "1" }];
 
 let submits: (() => Promise<unknown>)[] = [];
-function session(reader: ConstructorParameters<typeof TransferSession>[0]["reader"] = null): TransferSession {
+function session(reader: ConstructorParameters<typeof TransferSession>[0]["reader"] = null, keyHandle = () => 2, reminders?: TransactionReminders): TransferSession {
   const network = { ...pin, network: "devnet" };
   const command = vi.fn(async (name: string, args: Record<string, unknown>) => {
     switch (name) {
@@ -30,7 +32,7 @@ function session(reader: ConstructorParameters<typeof TransferSession>[0]["reade
     }
   });
   const platform: WalletPlatform = { command: async <T>(name: string, args: Record<string, unknown>) => await command(name, args) as T, lockSettled: vi.fn(async () => {}) };
-  return new TransferSession({ platform, pin, profileId: "profile", wallet: { address: ADDRESS }, keyHandle: () => 2, addressCheck: () => null, reader });
+  return new TransferSession({ platform, pin, reminders, profileId: "profile", wallet: { address: ADDRESS }, keyHandle, addressCheck: () => null, reader });
 }
 const timeout = () => Promise.reject(new PqError("Timeout", "no answer"));
 async function sendWithNoAnswer(): Promise<TransferSession> {
@@ -44,13 +46,60 @@ async function sendWithNoAnswer(): Promise<TransferSession> {
 }
 
 beforeEach(() => { forgetUnresolved(); submits = []; });
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => { forgetReminders(); vi.useRealTimers(); });
 
 test("an entry kept by a host's own send screen makes a new session start unknown", () => {
   expect(session().view.unknown).toBe(false);
   holdUnresolved(ADDRESS, ID, pin);
   expect(unresolvedSend(ADDRESS, pin)).toBe(ID);
   expect(session().view.unknown).toBe(true);
+});
+
+test.each(["included", "waiting", "unavailable", "replaced", "closed", "elsewhere"] as const)(
+  "a previous submission is checked before drafting another transfer (%s)", async state => {
+    const earlier = "d".repeat(64), newer = "c".repeat(64);
+    const history = vi.fn(async () => {
+      if (state === "unavailable") throw new Error("Private read details");
+      if (state === "replaced") holdUnresolved(ADDRESS, newer, pin);
+      const entries = state === "waiting" ? [] : [{ id: earlier, height: 4, finalized: false }];
+      return { entries, total: entries.length, nextOffset: null };
+    });
+    const key = vi.fn(() => 2);
+    const one = session({ history }, key);
+    holdUnresolved(ADDRESS, earlier, state === "elsewhere" ? { ...pin, genesisHash: "3".repeat(64) } : pin);
+    const reading = one.prepare(entries, "");
+    if (state === "closed") await one.close();
+    await reading;
+    const allowed = state === "waiting" || state === "elsewhere";
+    expect(history).toHaveBeenCalledTimes(state === "elsewhere" ? 0 : 1);
+    expect(key).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    expect(one.view.stage).toBe(allowed ? "review" : "details");
+    expect(one.view.error).not.toContain("Private read details");
+    if (state === "included") {
+      expect(one.view.error).toContain("This transaction is already in a block.");
+      expect(unresolvedSend(ADDRESS, pin)).toBeUndefined();
+      await one.prepare(entries, "");
+      expect(one.view.stage).toBe("review");
+      expect(history).toHaveBeenCalledTimes(1);
+    } else if (state !== "elsewhere") {
+      expect(unresolvedSend(ADDRESS, pin)).toBe(state === "replaced" ? newer : earlier);
+      if (state !== "closed") expect(one.view.unknown).toBe(true);
+    }
+    await one.close();
+  },
+);
+
+test("a previous submission stays separate from retrying the same signed transfer", async () => {
+  const history = vi.fn(async () => ({ entries: [], total: 0, nextOffset: null }));
+  const one = session({ history });
+  submits = [timeout, timeout];
+  await one.prepare(entries, "");
+  await one.confirm(entries, "");
+  await one.resend();
+  expect(history).not.toHaveBeenCalled();
+  expect(one.view.kept).toBe(true);
+  expect(unresolvedSend(ADDRESS, pin)).toBe(ID);
+  await one.close();
 });
 
 test("a send with no answer stays unsettled after the session closes: the next session starts unknown", async () => {
@@ -67,13 +116,64 @@ test("dropping the kept transaction settles nothing", async () => {
   expect(unresolvedSend(ADDRESS, pin)).toBe(ID);
 });
 
-test("an admitted send settles it", async () => {
-  holdUnresolved(ADDRESS, "e".repeat(64), pin);
-  const one = session();
+test("admission through an unlocked profile retains both IDs until block inclusion", async () => {
+  const earlier = "e".repeat(64);
+  const profile = testReminders([earlier], ADDRESS);
+  const gate = profile.open();
+  const one = session(null, undefined, gate);
+  await one.prepare(entries, "");
+  expect(one.view.stage).toBe("details");
+  expect(gate.acknowledge("new transfer")).toBe(true);
+  gate.formChanged("new transfer");
   await one.prepare(entries, "");
   await one.confirm(entries, "");
   expect(one.view.stage).toBe("sent");
-  expect(unresolvedSend(ADDRESS, pin)).toBeUndefined();
+  expect(profile.ids()).toEqual([earlier, ID]);
+  await one.close();
+  const next = profile.open();
+  await next.open();
+  expect(next.view.phase).toBe("unchecked");
+  profile.check.mockResolvedValueOnce([{ id: ID, kind: "included", height: 18, finalized: null }, { id: earlier, kind: "pending" }]);
+  await next.checkAgain();
+  expect(profile.ids()).toEqual([earlier]);
+  expect(next.view.canContinue).toBe(false);
+});
+
+test("fee estimates do not check, consume or write reminders", async () => {
+  const earlier = "e".repeat(64);
+  const profile = testReminders([earlier], ADDRESS);
+  const one = session(null, undefined, profile.open());
+  expect(await one.transferFee(RECIPIENT, "")).toBe(1000n);
+  expect(one.view.review).toBeNull();
+  expect(profile.store.list).not.toHaveBeenCalled();
+  expect(profile.store.record).not.toHaveBeenCalled();
+  expect(profile.ids()).toEqual([earlier]);
+  await one.close();
+});
+
+test("a fresh pending status or failed save stops a reviewed send", async () => {
+  const earlier = "e".repeat(64);
+  const profile = testReminders([earlier], ADDRESS);
+  const gate = profile.open();
+  const one = session(null, undefined, gate);
+  const network = vi.fn(async () => ({ id: ID, broadcast: true }));
+  submits = [network];
+  for (const failure of ["pending", "save"]) {
+    await gate.checkAgain();
+    gate.formChanged("new transfer");
+    gate.acknowledge("new transfer");
+    await one.prepare(entries, "");
+    expect(one.view.stage).toBe("review");
+    if (failure === "pending") profile.check.mockResolvedValueOnce([{ id: earlier, kind: "pending" }]);
+    else profile.store.record.mockRejectedValueOnce(new Error("Disk"));
+    await one.confirm(entries, "");
+    expect(one.view.stage).toBe("details");
+    expect(one.view.kept).toBe(false);
+    expect(network).not.toHaveBeenCalled();
+    expect(profile.ids()).toEqual([earlier]);
+  }
+  expect(profile.store.record).toHaveBeenCalledOnce();
+  expect(gate.view.phase).toBe("write-error");
   await one.close();
 });
 

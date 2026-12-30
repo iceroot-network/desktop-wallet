@@ -5,8 +5,9 @@ import { accountDetails, heartwoodOf } from "./heartwoodNetwork";
 import { identityChecked } from "./lifecycle";
 import { addressProblem, type WalletData } from "./walletData";
 
-const CACHE_LIMIT = 128;
-const TTL = 30_000;
+// Keep a full 256-recipient transfer and the other visible rows across block updates.
+const CACHE_LIMIT = 512;
+const TTL = 300_000;
 const BATCH_SIZE = 4;
 
 type Names = Map<string, string | undefined>;

@@ -7,8 +7,8 @@ afterEach(() => { cleanup(); });
 
 const TITLE = "What is a recovery phrase?";
 const KEYSTORE = [
-  "Your recovery phrase, also called a seed phrase, is a list of 24 words, in a fixed order, that gives you access to and control of your IceRoot wallet. Your wallet's keys are created from it, so the words restore the wallet on another device, after it is removed from this device, or if you forget your password.",
-  "The password you set in the Password step only unlocks the encrypted copy of your recovery phrase kept on this device. It does not replace the words.",
+  "New IceRoot wallets have a recovery phrase of 24 words in a fixed order. You can also import a phrase of 18, 21 or 24 words. Your wallet's keys are created from it, so the words restore the wallet on another device, after it is removed from this device, or if you forget your password.",
+  "Your profile password protects the encrypted copy on this device. It does not replace your recovery words.",
   "Anyone who has these words has full control of your wallet, on any device and without your password. For example, they can:",
 ];
 const BULLETS = [

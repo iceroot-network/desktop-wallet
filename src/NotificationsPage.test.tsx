@@ -52,6 +52,16 @@ test("the empty state offers to track a wallet, and waits for a connection to do
   expect(screen.getByText("Connect to the network first.")).toBeTruthy();
 });
 
+test("long wallet names can wrap beside the alert toggle", () => {
+  const name = "W".repeat(78);
+  page({ wallets: [{ ...main(), name }], privacy: true });
+  const title = screen.getByText(name, { selector: ".notification-wallet strong" });
+  expect(declared(loadSheet("notifications.css"), title, "overflow-wrap")).toContain("anywhere");
+  const toggle = screen.getByRole("button", { name: "Set alerts, " + name });
+  expect(toggle.textContent).toBe("Set alerts");
+  expect(row(name).textContent).not.toContain(MAIN);
+});
+
 test("each row shows the wallet's name, kind, full address and rule", () => {
   page();
   expect(screen.getByRole("heading", { name: "Your wallets and tracked wallets" })).toBeTruthy();

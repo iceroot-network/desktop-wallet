@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { Check, ChevronDown, Layers } from "lucide-react";
+import { localDisplayNames } from "./storage";
 import { WalletIcon } from "./WalletIcon";
 import { useDismiss } from "./useDismiss";
 
@@ -12,14 +13,15 @@ export function scopedWalletId(scope: WalletScope): string | null {
 }
 
 /** The button above the portfolio total that chooses its scope, with its menu. */
-export function WalletScopePicker({ wallets, scope, onScope }: { wallets: readonly ScopeWallet[]; scope: WalletScope; onScope: (scope: WalletScope) => void }) {
+export function WalletScopePicker({ wallets, labels, scope, onScope }: { labels?: ReadonlyMap<string, string>; wallets: readonly ScopeWallet[]; scope: WalletScope; onScope: (scope: WalletScope) => void }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const close = useCallback(() => setOpen(false), []);
   useDismiss(open, close, root);
   const chosen = wallets.find(wallet => wallet.id === scopedWalletId(scope)) ?? null;
-  const label = chosen ? chosen.name : "All wallets";
+  const names = labels ?? localDisplayNames(wallets, "Wallet");
+  const label = chosen ? names.get(chosen.id) ?? chosen.name : "All wallets";
   // Closing from inside the menu (a choice, or Escape) hands the focus back to the button; a press outside leaves it where the holder put it.
   const closeToTrigger = () => { setOpen(false); trigger.current?.focus(); };
   const choose = (next: WalletScope) => { onScope(next); closeToTrigger(); };
@@ -34,7 +36,7 @@ export function WalletScopePicker({ wallets, scope, onScope }: { wallets: readon
       {wallets.map(wallet => {
         const selected = chosen?.id === wallet.id;
         return <button key={wallet.id} type="button" aria-pressed={selected} className={selected ? "selected" : ""} onClick={() => choose({ walletId: wallet.id })}>
-          <span className="scope-option-icon"><WalletIcon name={wallet.name} value={wallet.icon} /></span><span><strong>{wallet.name}</strong><small>{wallet.detail}</small></span>{selected && <Check size={15} />}
+          <span className="scope-option-icon"><WalletIcon name={wallet.name} value={wallet.icon} /></span><span><strong>{names.get(wallet.id) ?? wallet.name}</strong><small>{wallet.detail}</small></span>{selected && <Check size={15} />}
         </button>;
       })}
     </div>}

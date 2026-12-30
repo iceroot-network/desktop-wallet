@@ -42,7 +42,9 @@ export function replay(overrides: Readonly<Record<string, Answer>> = {}): { post
     "/account/details": answers.details,
     "/search/transactions": answers.history,
     "/search/blocks": answers.blocks,
-    "/validator/list": answers.validators,
+    // The recording contains the first two rows of a longer list. A default replay serves
+    // those rows as a complete directory. Paging tests supply their own responses.
+    "/validator/list": { ...answers.validators, total_count: answers.validators.validators.length, next_offset: null },
   };
   const post: Post = async (base, route, body) => {
     const call = { base, route, body: body as Record<string, unknown> };

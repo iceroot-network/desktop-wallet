@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { ROOT_ASSET_ID, rootRef } from "./assetOps";
 import { openHeartwood } from "./heartwoodNetwork";
+import { PqError } from "./shared/wallet-ops/errors";
 import { SWAP_ORIGIN, SWAP_TESTNET, type SwapRequest } from "./swapProtocol";
 import type { SwapReceipt } from "./swapReceipt";
 import { prepareSwap } from "./swapTrade";
@@ -15,6 +16,7 @@ const pin = { chainId: String(chainId), genesisHash };
 const token = { symbol: "ROOT", decimals: 18 };
 const root = rootRef("tROOT");
 const silver = { id: "a".repeat(64), symbol: "SLV", decimals: 2 };
+const copper = { id: "f".repeat(64), symbol: "CPR", decimals: 3 };
 const offerId = "b".repeat(64);
 const transactionId = "c".repeat(64);
 const fee = "1000000";
@@ -38,7 +40,8 @@ function details(address: string, nonce: string) {
 
 // Use the actual chain readers, asset checks, transaction builder adapter and receipt code.
 // The SDK commands and the network return synthetic answers in the native wire formats.
-async function fixture(method: SwapRequest["method"] = "takeSwapOffer", reverse = false, first = false) {
+async function fixture(method: SwapRequest["method"] = "takeSwapOffer", reverse = false, first = false,
+  pair?: (id: string) => Promise<void>) {
   const time = Date.now();
   const config = {
     ...RECORDED.configuration, network, chain_id: chainId, genesis_hash: genesisHash,
@@ -69,13 +72,22 @@ async function fixture(method: SwapRequest["method"] = "takeSwapOffer", reverse 
     "/swap/list": { block_identifier: tip, timestamp: time, swaps: [], total_count: 0 },
   });
   const setting = { kind: "testnet" as const, relay: RELAY_BASE, indexer: INDEXER_BASE, ...pin, nethash: genesisHash };
-  const { net } = await openHeartwood(setting, post);
+  const read: typeof post = async (base, route, body) => {
+    if (!pair || route !== "/asset") return post(base, route, body);
+    const id = (body as Record<string, unknown>).asset_id;
+    if (id !== silver.id && id !== copper.id) throw new Error("Unexpected asset");
+    await pair(id);
+    const side = id === silver.id ? silver : copper;
+    return { block_identifier: tip, timestamp: time, asset: { ...asset, currency: currency(id, side.symbol, side.decimals) } };
+  };
+  const { net } = await openHeartwood(setting, read);
   const account = method === "takeSwapOffer" ? taker : maker;
   const wallet = { id: "w", name: "Wallet", address: account, kind: "phrase" as const, createdAt: "" };
   const link = { link: 4, network, ...pin, pinned: true, hrp: "tice", token: { ...token } };
   const native = { asset: root.id, amount: rootUnits };
   const issued = { asset: silver.id, amount: "500" };
-  const [give, want] = reverse ? [native, issued] : [issued, native];
+  if (pair) b.balances.push({ currency: currency(copper.id, copper.symbol, copper.decimals), value: "900" });
+  const [give, want] = pair ? [issued, { asset: copper.id, amount: "900" }] : reverse ? [native, issued] : [issued, native];
   const terms = { maker, makerNonce, expiryHeight: receipt.expiryHeight, give, want };
   const summary = { id: offerId, ...structuredClone(terms), signers: [0], carriedKey: first };
   const offerPreview = { ...structuredClone(terms), id: offerId, kind: "offer", ...pin, network };
@@ -103,7 +115,7 @@ async function fixture(method: SwapRequest["method"] = "takeSwapOffer", reverse 
   const events: string[] = [];
   const state = {
     saved: null as SwapReceipt | null, signedId: transactionId, verifiedId: offerId, writable: true,
-    unlocked: true, signer: 5 as number | undefined, broadcast: true, returnedId: transactionId, interrupted: false,
+    unlocked: true, signer: 5 as number | undefined, broadcast: true, returnedId: transactionId, submitError: null as Error | null,
   };
   const invoke = vi.fn(async (name: string, args: Record<string, unknown>) => {
     if (name === "verify_swap_offer") {
@@ -111,10 +123,10 @@ async function fixture(method: SwapRequest["method"] = "takeSwapOffer", reverse 
       return state.verifiedId;
     }
     if (name === "swap_receipt") {
-      if (args.receipt === null) return state.saved;
-      events.push("save");
+      if (args.receipt === null && !args.clear) return state.saved;
+      events.push(args.clear ? "clear" : "save");
       if (!state.writable || args.previous !== (state.saved?.transactionId ?? null)) throw new Error("Cannot save receipt");
-      state.saved = args.receipt as SwapReceipt;
+      state.saved = args.receipt as SwapReceipt | null;
       return state.saved;
     }
     throw new Error("Unexpected IPC");
@@ -130,7 +142,7 @@ async function fixture(method: SwapRequest["method"] = "takeSwapOffer", reverse 
       case "id_offer_read": return JSON.stringify(summary);
       case "id_draft_sign": return { signed: 8, id: state.signedId };
       case "id_signed_submit":
-        if (state.interrupted) throw new Error("Connection lost");
+        if (state.submitError) throw state.submitError;
         return { broadcast: state.broadcast, id: state.returnedId };
       case "id_check_offer_expiry": case "id_link_close": case "id_draft_release": case "id_signed_release": return;
       default: throw new Error("Unexpected SDK command");
@@ -151,6 +163,45 @@ async function fixture(method: SwapRequest["method"] = "takeSwapOffer", reverse 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+test.each(["signSwapOffer", "takeSwapOffer"] as const)("two issued assets are read in order for %s", async method => {
+  const order: string[] = [];
+  let pending = 0;
+  let peak = 0;
+  const f = await fixture(method, false, false, async id => {
+    order.push(id);
+    peak = Math.max(peak, ++pending);
+    await Promise.resolve();
+    pending--;
+  });
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const draft = await f.prepare();
+    expect(draft.review.trade).toMatchObject(method === "signSwapOffer"
+      ? { send: silver, receive: copper } : { send: copper, receive: silver });
+    await draft.dispose();
+    expect(peak).toBe(1);
+    expect(order).toEqual(Array.from({ length: attempt }, () => [silver.id, copper.id]).flat());
+  }
+  f.unsigned();
+});
+
+test.each(["cancelled", "locked", "failed"] as const)("two issued assets stop after the first read when %s", async mode => {
+  const order: string[] = [];
+  let active = true;
+  const f = await fixture("takeSwapOffer", false, false, async id => {
+    order.push(id);
+    if (mode === "failed") throw new Error("unavailable");
+    if (mode === "locked") f.state.unlocked = false;
+    if (mode === "cancelled") active = false;
+  });
+  await expect(prepareSwap(f.ops, f.request, () => {
+    if (!active) throw new Error("cancelled");
+  })).rejects.toThrow();
+  expect(order).toEqual([silver.id]);
+  expect(f.events).not.toContain("id_draft_swap");
+  expect(f.events.filter(event => event === "id_link_close")).toHaveLength(1);
+  f.unsigned();
 });
 
 test("connect verifies a single account without creating a draft, signing or sharing a key", async () => {
@@ -286,6 +337,28 @@ test.each(badReads)("taking refuses %s before building or signing", async (_, ch
   f.unsigned();
 });
 
+test.each([
+  ["signSwapOffer", "nonce", "Your account has changed. Prepare a new offer."],
+  ["signSwapOffer", "balance", "You do not have enough funds for this offer."],
+  ["takeSwapOffer", "nonce", "The maker nonce has changed. Ask for a new offer."],
+  ["takeSwapOffer", "balance", "The maker no longer has enough funds for this offer."],
+  ["takeSwapOffer", "second key", "The maker must have a single-key account with a verifiable key."],
+  ["takeSwapOffer", "own key", "Swap requires a single-key account with a verifiable key."],
+  ["takeSwapOffer", "own balance", "The spendable balance does not cover this exchange and its network fee."],
+] as const)("swap guidance distinguishes the acting account in %s for %s", async (method, change, message) => {
+  const f = await fixture(method);
+  if (change === "nonce") f.a.nonce = f.a.mempool_nonce = "4";
+  if (change === "balance") f.a.balances[1].value = "499";
+  if (change === "own balance") f.b.balances[0].value = rootUnits;
+  if (change === "second key" || change === "own key") {
+    const holder = change === "second key" ? f.a : f.b;
+    Object.assign(holder.authentication, { state: "key_and_second", second_key_id: "ac".repeat(32) });
+  }
+  await expect(f.prepare()).rejects.toThrow(message);
+  expect(f.events).not.toContain("id_draft_swap");
+  f.unsigned();
+});
+
 test("a taker receiving tROOT must already have both the asset and the separate fee", async () => {
   for (const [row, amount] of [[0, "999999"], [1, "499"]] as const) {
     const f = await fixture("takeSwapOffer", true);
@@ -371,12 +444,41 @@ test.each(["sign", "save", "lock", "deadline"])("an interruption at %s withholds
   await draft.dispose();
 });
 
-test.each(["timeout", "no broadcast confirmation", "wrong returned ID"])("%s leaves one unknown submission and its receipt", async problem => {
+test.each(["with", "without"])("a refused take allows a new review %s a resolved prior receipt", async prior => {
+  const f = await fixture();
+  if (prior === "with") f.state.saved = { ...receipt, expiryHeight: tip.index - 10, offerId: "4".repeat(64), transactionId: "5".repeat(64) };
+  const draft = await f.prepare();
+  f.state.submitError = new PqError("NotSent", "Refused", { refusal: "offer_nonce_mismatch" });
+  await expect(draft.execute!(() => {}, f.record)).resolves.toEqual({ transactionId, offerId, status: "refused" });
+  await draft.dispose();
+  expect(f.events.slice(-5)).toEqual(["record", "id_signed_submit", "clear", "id_signed_release", "id_link_close"]);
+  expect(f.state.saved).toBeNull();
+  const next = await f.prepare();
+  expect(next.review.previous).toBeNull();
+  await next.dispose();
+  expect(f.events.filter(e => e === "id_signed_submit")).toHaveLength(1);
+});
+
+test("a refusal cannot clear a newer receipt", async () => {
   const f = await fixture();
   const draft = await f.prepare();
-  if (problem === "timeout") f.state.interrupted = true;
-  if (problem === "no broadcast confirmation") f.state.broadcast = false;
-  if (problem === "wrong returned ID") f.state.returnedId = offerId;
+  const newer = { ...receipt, transactionId: "5".repeat(64) };
+  f.state.submitError = new PqError("NotSent", "Refused", { reason: "pool_full" });
+  await expect(draft.execute!(() => {}, () => { f.state.saved = newer; })).rejects.toThrow(/clear/);
+  await draft.dispose();
+  expect(f.state.saved).toEqual(newer);
+  await expect(f.prepare()).rejects.toThrow(/previous take/);
+});
+
+test.each(["Timeout", "NodeUnavailable", "BadResponse", "KeyReleased", "already_in_pool", "already_confirmed",
+  "interrupted", "no broadcast confirmation", "wrong returned ID"])("%s leaves one unknown submission and its receipt", async problem => {
+  const f = await fixture();
+  const draft = await f.prepare();
+  if (problem === "interrupted") f.state.submitError = new Error("Connection lost");
+  else if (problem === "no broadcast confirmation") f.state.broadcast = false;
+  else if (problem === "wrong returned ID") f.state.returnedId = offerId;
+  else if (problem.startsWith("already_")) f.state.submitError = new PqError("NotSent", "Admitted", { refusal: problem });
+  else f.state.submitError = new PqError(problem, "Interrupted", { maybeSent: true });
   await expect(draft.execute!(() => {}, f.record)).resolves.toEqual({ transactionId, offerId, status: "unknown" });
   await draft.dispose();
   expect(f.events.slice(-6)).toEqual(["id_draft_sign", "save", "record", "id_signed_submit", "id_signed_release", "id_link_close"]);

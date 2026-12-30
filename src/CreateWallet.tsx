@@ -16,8 +16,17 @@ import type { Placements, VerifyChallenge } from "./phraseCheck";
 import { RecoveryPhraseGuidance } from "./RecoveryPhraseDialog";
 import { PhraseCard } from "./PhraseCard";
 import { PhraseFields, unknownWords } from "./PhraseFields";
-import type { WalletReference } from "./storage";
+import { localNameInput, type WalletReference } from "./storage";
 import "./create-wallet.css";
+
+/** Only the profile save can identify a duplicate. A storage error may still be retried. */
+export class DuplicateWalletError extends Error {
+  constructor(readonly extraFile: boolean, readonly tracked: boolean) {
+    super(tracked
+      ? "This profile already tracks this address. To import it, remove the tracked wallet first, then import the recovery phrase again."
+      : "This address is already a wallet of this profile.");
+  }
+}
 
 /**
  * Create or import a signing wallet inside an already-unlocked profile.
@@ -31,6 +40,7 @@ export function CreateWalletFlow({
   backgroundId,
   backgroundMotion,
   profileId,
+  existingNames = [],
   mode = "create",
   onFinish,
   onExit,
@@ -41,13 +51,20 @@ export function CreateWalletFlow({
   backgroundId?: string | null;
   backgroundMotion?: boolean;
   profileId: string;
+  existingNames?: readonly string[];
   mode?: "create" | "import";
   onFinish: (wallet: WalletReference) => Promise<void>;
   onExit: () => void;
   onLock?: () => void;
 }) {
   const [step, setStep] = useState(0);
-  const [name, setName] = useState("Main wallet");
+  const [name, setName] = useState(() => {
+    if (!existingNames.length) return "Main wallet";
+    const taken = new Set(existingNames.map(label => label.trim().replace(/\s+/g, " ").toLowerCase()));
+    let index = 2;
+    while (taken.has(`wallet ${index}`)) index++;
+    return `Wallet ${index}`;
+  });
   // A new phrase is made and held by the plugin (`handle`); this page holds its words only to show them.
   const [handle, setHandle] = useState<number | null>(null);
   const handleRef = useRef<number | null>(null);
@@ -72,6 +89,7 @@ export function CreateWalletFlow({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [phraseAttempt, setPhraseAttempt] = useState(0);
+  const [needsImport, setNeedsImport] = useState(false);
   const bankButtons = useRef(new Map<string, HTMLButtonElement>());
   const verifyButton = useRef<HTMLButtonElement>(null);
   const focusAfterPlacement = useRef<string | null>(null);
@@ -196,6 +214,7 @@ export function CreateWalletFlow({
   const typedCheck = useRef(0);
   async function checkTyped(next: string[], issue?: string) {
     const ticket = ++typedCheck.current;
+    setError("");
     setTyped(next);
     setValid(false);
     setTypedProblem(issue ?? null);
@@ -248,6 +267,17 @@ export function CreateWalletFlow({
           return;
         }
       } catch (reason) {
+        if (mode === "create" && reason instanceof PqError && reason.code === "NewWalletNotSaved") {
+          handleRef.current = null;
+          if (!mounted.current) return;
+          setHandle(null);
+          setPhrase("");
+          setChallenge(null);
+          setPlacements({});
+          setChecked(false);
+          setAnnouncement("");
+          setNeedsImport(true);
+        }
         if (mounted.current) { setError(pqErrorText(reason, "Could not protect the wallet")); setBusy(false); }
         return;
       }
@@ -260,16 +290,32 @@ export function CreateWalletFlow({
       await onFinish({ id: result.id, name: name.trim(), kind: "phrase", address: result.address, publicKey: result.publicKey, index: 0, createdAt: new Date().toISOString() });
       finishedRef.current = true;
     } catch (reason) {
-      if (!mounted.current) {
-        // The flow closed (the profile locked) while saving and the save did not go through: the sealed file is not referenced.
+      let message = errorText(reason, "Could not save the wallet");
+      if (reason instanceof DuplicateWalletError) {
+        if (mode === "import" && !reason.tracked) {
+          message = `${reason.message} If you started removing this wallet, finish removal before importing it again.`;
+        }
+        // The flow owns disposal, including when it closes during the profile save.
+        sealedRef.current = null;
+        if (reason.extraFile) {
+          try { await removeKeystore(profileId, result.id); }
+          catch { message = `${reason.message} The extra encrypted file could not be removed.`; }
+        }
+        if (!mounted.current) return;
+        setSealed(null);
+        if (mode === "import") {
+          // Sealing already cleared the words. A new import needs a fresh entry.
+          setStep(0);
+          setName("");
+          setTypedProblem(null);
+        }
+      } else if (!mounted.current) {
+        // The flow closed during a failed save. The sealed file is not referenced.
         if (!finishedRef.current) void removeKeystore(profileId, result.id).catch(() => undefined);
         return;
       }
-      if (reason instanceof Error && /already/i.test(reason.message)) {
-        sealedRef.current = null;
-        setSealed(null);
-      }
-      setError(errorText(reason, "Could not save the wallet")); setBusy(false);
+      setError(message);
+      setBusy(false);
     } finally {
       finishingRef.current = false;
     }
@@ -287,8 +333,8 @@ export function CreateWalletFlow({
       { id: "phrase", title: "Backup", summary: `${words.length || 24} words` },
       { id: "verify", title: "Verify", sensitive: true, summary: checked ? "Checked" : undefined },
       { id: "save", title: "Name & save" }
-    ]} current={mode === "import" ? (step === 2 ? 1 : 0) : step} onStep={busy || sealed ? undefined : mode === "import" ? (at => changeStep(at === 1 ? 2 : 0)) : changeStep} onExit={busy ? undefined : leave}>
-      <div className="profile-flow-content" aria-busy={busy || (mode === "create" && !phrase && !sealed)}>
+    ]} current={mode === "import" ? (step === 2 ? 1 : 0) : step} onStep={busy || sealed || needsImport ? undefined : mode === "import" ? (at => changeStep(at === 1 ? 2 : 0)) : changeStep} onExit={busy ? undefined : leave}>
+      <div className="profile-flow-content" aria-busy={busy || (mode === "create" && !phrase && !sealed && !needsImport)}>
         {step === 0 && mode === "import" && <>
           <h2>Enter your recovery phrase</h2>
           <p className="profile-flow-lead">Enter one word per field in order. You can also paste the whole phrase into any field. Only import a phrase on a device you trust.</p>
@@ -315,11 +361,18 @@ export function CreateWalletFlow({
           </PhraseFields>
           <div className="profile-flow-actions"><button className="button button-ghost" onClick={() => changeStep(0)}><ArrowLeft size={16} /> Back</button><button ref={verifyButton} className="button button-primary" disabled={!complete || !!error || mismatches.length > 0} onClick={verify}>Verify phrase <Check size={16} /></button></div>
         </>}
-        {step === 2 && <form onSubmit={saveWallet}>
+        {step === 2 && needsImport && <>
+          <h2>Name and save</h2>
+          <p className="onboarding-error create-wallet-error" role="alert">{error}</p>
+          <div className="profile-flow-actions">
+            <button className="button button-ghost" type="button" onClick={leave}><ArrowLeft size={16} /> Back</button>
+          </div>
+        </>}
+        {step === 2 && !needsImport && <form onSubmit={saveWallet}>
           <h2>Name and save</h2>
           <p className="profile-flow-lead">Give this wallet a name. Its recovery phrase is encrypted automatically under your profile password.</p>
           <div className="create-wallet-fields">
-            <label className="field"><span>Wallet name</span><input required maxLength={80} disabled={busy} value={name} onChange={event => setName(event.target.value)} /></label>
+            <label className="field"><span>Wallet name</span><input required maxLength={80} disabled={busy} value={name} onChange={event => setName(localNameInput(event.target.value))} /></label>
           </div>
           <p className="profile-flow-note">{sealed
             ? "The recovery phrase is encrypted under your profile password. Save the wallet to finish."

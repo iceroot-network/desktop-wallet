@@ -1,30 +1,41 @@
 import { currentKey, dropSigner, makeSigner, type SignerOutcome } from "./accountSigner";
 import type { Network } from "./chainTypes";
-import type { AccountRecord } from "./chainReads";
+import { ask, readAccountRecord, type AccountRecord } from "./chainReads";
 import { heartwoodOf } from "./heartwoodNetwork";
 import { lockCount } from "./keys";
 import { identityChecked } from "./lifecycle";
 import type { NetworkSetting } from "./network";
 import { openLegacyVaultKey, openVaultKey, pqKeyFor } from "./pqKeys";
+import { ReminderHistory } from "./reminderHistory";
+import { reminderStore } from "./reminderStore";
+import { TransactionReminders } from "./transactionReminders";
 import { HeartwoodReader } from "./shared/wallet-ops/heartwood";
 import { trustedChain } from "./shared/wallet-ops/pqSend";
 import { nativeTicker } from "./shared/wallet-ops/ticker";
 import { TransferSession } from "./shared/wallet-ops/transferSession";
 import type { WalletReference } from "./storage";
-import { readVotingValidators } from "./validatorReads";
+import { readVotingAccount, readVotingIdentity, readVotingValidators } from "./validatorReads";
 import { ValidatorSession } from "./validatorSession";
 import { votePlatform, type VoteRefusal } from "./voteAttestation";
 import { addressProblem } from "./walletData";
 import { walletPlatform } from "./walletPlatform";
 
+// Keep direct identity reads and payout warnings on the same allocation checks as Vote.
+class WalletReader extends HeartwoodReader {
+  override async accountIdentity(address: string) {
+    return (await readVotingAccount(this, address)).identity;
+  }
+}
+
 /**
  * The operations of one wallet on the connected network. `peers` names the wallets of the same profile and network
  * (read when asked, so a new wallet shows): their keys can be the second key, the new key or a member of this account.
  */
-export function walletOperations(net: Network, setting: NetworkSetting, profileId: string, wallet: WalletReference, peers: () => readonly WalletReference[] = () => [wallet]) {
+export function walletOperations(net: Network, setting: NetworkSetting, profileId: string, wallet: WalletReference,
+  peers: () => readonly WalletReference[] = () => [wallet], lateRefusal?: (detail: string) => void) {
   const connected = heartwoodOf(net);
   const pin = trustedChain(setting);
-  const reader = connected ? new HeartwoodReader(connected.reader.target, connected.reader.post) : null;
+  const reader = connected ? new WalletReader(connected.reader.target, connected.reader.post) : null;
   let verified: Promise<void> | undefined;
 
   function requireIdentity() {
@@ -47,6 +58,18 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     await verified;
     requireIdentity();
     return query(current);
+  }
+
+  function reminders() {
+    if (wallet.kind !== "phrase" || !pin) return;
+    const scope = { ...pin, sender: wallet.address, walletId: wallet.id };
+    const store = reminderStore(profileId, scope);
+    const history = new ReminderHistory();
+    return new TransactionReminders({ profileId, ...scope }, {
+      ...store, current: () => store.current() && identityChecked(net),
+    }, (ids, older, current) => read(reader => history.check(
+      (side, route, body) => ask(reader, side, route, body), wallet.address, scope, ids, older, current,
+    )), () => history.reset(), detail => lateRefusal?.(detail.replace(/\bROOT\b/g, nativeTicker(net, setting))));
   }
 
   const isUnlocked = () => wallet.kind === "phrase" && pqKeyFor(wallet.id) !== undefined;
@@ -85,6 +108,7 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     /** What the network's coin is shown as: "tROOT" on the test network, "ROOT" elsewhere. Decided by the chain, never by the symbol the node reports. */
     ticker: nativeTicker(net, setting),
     isUnlocked,
+    reminders,
     unlock,
     unlockPeer,
     /** Every wallet of this profile that can sign, with whether its key is open. */
@@ -109,6 +133,16 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     /** The smallest ROOT burn the connected network accepts, in base units, from its configuration; null when it does not state one. */
     burnMinimum: (): bigint | null => connected?.config.burnMinimum ?? null,
     identity: () => read(current => current.accountIdentity(wallet.address)),
+    // Only a complete claimant address, explicitly reviewed by the holder, may be sent to the node.
+    accountNonces: (claimant?: string) => read(async current => {
+      if (claimant !== undefined) {
+        const problem = addressProblem(net, claimant);
+        if (problem) throw new Error(problem);
+        if (claimant.toLowerCase() === wallet.address) throw new Error("Enter the address of the new holder.");
+      }
+      const { nonce, mempoolNonce, height } = await readAccountRecord(current, claimant?.toLowerCase() ?? wallet.address);
+      return { nonce, mempoolNonce, height };
+    }),
     resolveName: (name: string) => read(async () => {
       if (!connected) throw new Error("Confirm the network before looking up names.");
       const holder = await connected.reader.resolveName(name, connected.config.hrp);
@@ -117,7 +151,7 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     }),
     votingOptions: () => read(async current => {
       const [identity, rules, validators] = await Promise.all([
-        current.accountIdentity(wallet.address), current.votingRules(), readVotingValidators(current),
+        readVotingIdentity(current, wallet.address), current.votingRules(), readVotingValidators(current),
       ]);
       return { identity, rules, validators };
     }),
@@ -126,10 +160,11 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
     /** The account's ROOT balance, read fresh. */
     balance: () => read(current => current.account(wallet.address)).then(state => state.balance),
     validatorSession: (onSent: () => void) => new ValidatorSession({
+      reminders: reminders(),
       platform: walletPlatform,
       profileId,
       wallet,
-      keyHandle: () => identityChecked(net) && wallet.kind === "phrase" ? pqKeyFor(wallet.id)?.handle : undefined,
+      keyHandle: signingKey,
       pin,
       balance: () => read(current => current.account(wallet.address)).then(state => state.balance),
       // `lookup` asks the indexer for the sent transaction by its id: one request, whatever else the account has (block rewards,
@@ -141,6 +176,7 @@ export function walletOperations(net: Network, setting: NetworkSetting, profileI
       onSent,
     }),
     session: (onSent: () => void, onVoteRefusal?: VoteRefusal) => new TransferSession({
+      reminders: reminders(),
       platform: onVoteRefusal ? votePlatform(walletPlatform, onVoteRefusal) : walletPlatform,
       profileId,
       wallet,
@@ -162,7 +198,7 @@ type Operations = ReturnType<typeof walletOperations>;
 type Basic = "ticker" | "isUnlocked" | "unlock" | "requireIdentity" | "burnMinimum" | "identity" | "votingOptions" | "votingValidators" | "assetBalances" | "session";
 
 /** What the operation screens of a transfer, a burn, a name and a vote use. */
-export type WalletOperations = Pick<Operations, Basic>;
+export type WalletOperations = Pick<Operations, Basic | "accountNonces" | "balance">;
 /** What the validator page needs besides: `ValidatorWalletOperations`. */
 export type ValidatorWalletOperations = Pick<Operations, Basic | "balance" | "validatorSession" | "pin">;
 /** Everything of a wallet on the connected network, for the screens of the asset group, the locks, the swaps and the keys. */

@@ -27,7 +27,7 @@ async function serveRecorded(page: Page, vote: { validator: string; basis_points
       ? { ...heartwood.details, address: listed.address, validator: { name: listed.name, status: "active" }, ever_validator: true } : { ...heartwood.details, vote },
     "/search/transactions": () => heartwood.history,
     "/search/blocks": () => heartwood.blocks,
-    "/validator/list": () => heartwood.validators,
+    "/validator/list": () => ({ ...heartwood.validators, total_count: heartwood.validators.validators.length, next_offset: null }),
     "/validator": () => ({ ...validators.seated.record, validator: { ...validators.seated.record.validator, name: listed.name, address: listed.address } }),
     "/finality/validator": () => validators.seated.seat,
   };
@@ -37,12 +37,14 @@ async function serveRecorded(page: Page, vote: { validator: string; basis_points
     const path = new URL(request.url()).pathname.replace(/^.*\/api/, "");
     const answer = table[path];
     if (!answer) return route.fulfill({ status: 404, headers: cors, body: "{}" });
-    return route.fulfill({ status: 200, headers: { ...cors, "content-type": "application/json" }, body: JSON.stringify(overrides[path] ?? answer(request.postDataJSON() ?? {})) });
+    const reply = overrides[path] ?? answer;
+    const value = typeof reply === "function" ? reply(request.postDataJSON() ?? {}) : reply;
+    return route.fulfill({ status: 200, headers: { ...cors, "content-type": "application/json" }, body: JSON.stringify(value) });
   });
 }
 
-async function openWallet(page: Page) {
-  await serveRecorded(page);
+async function openWallet(page: Page, overrides: Record<string, unknown> = {}) {
+  await serveRecorded(page, [], overrides);
   await startProfile(page);
   await checkNode(page, "127.0.0.1:27669", "127.0.0.1:28670");
   await finishProfileAndTrack(page, listed.address);
@@ -52,6 +54,36 @@ async function openWallet(page: Page) {
 }
 
 const destinations = ["Overview", "Wallets", "Contacts", "Validators"];
+
+test("an incomplete validator list keeps the wallet available and Retry follows short pages", async ({ page }) => {
+  let complete = false;
+  const offsets: number[] = [];
+  await openWallet(page, { "/validator/list": ({ offset }: { offset: number }) => {
+    offsets.push(offset);
+    const rows = heartwood.validators.validators;
+    const row = complete ? rows[offset] : rows[0];
+    return { ...heartwood.validators, validators: row ? [row] : [], total_count: rows.length, next_offset: offset === 0 ? 1 : null };
+  } });
+  const warning = page.getByText("Could not load all validators. Check your connection and try again.");
+  await openWalletAction(page, "Validator profile");
+  await expect(warning).toBeVisible();
+  await expect(page.getByText("Not registered")).toHaveCount(0);
+  await openPage(page, "Validators");
+  await expect(warning).toBeVisible();
+  const table = page.getByRole("table", { name: "Validator directory" });
+  await expect(table).toHaveCount(0);
+  await expect(page.locator(".validator-metrics dd")).toHaveText(["—", "—", "—", "—"]);
+  complete = true;
+  offsets.length = 0;
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(warning).toHaveCount(0);
+  await expect(table.locator("tbody tr")).toHaveCount(2);
+  await expect(page.locator(".validator-metrics dd").first()).toHaveText("2");
+  expect(offsets.slice(0, 2)).toEqual([0, 1]);
+  await openWalletAction(page, "Validator dashboard");
+  await expect(page.getByRole("heading", { name: "Validator", level: 1 })).toBeVisible();
+});
+
 const menuItems = (page: Page) => page.locator("nav[aria-label='Main navigation'] button")
   .evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label")));
 
@@ -100,6 +132,75 @@ const SIZES: ReadonlyArray<readonly [number, number, string]> = [
   [1093, 614, "1366x768-at-125pct"],
   [1024, 480, "1280x600-at-125pct"],
 ];
+
+test("fresh setup preselects Testnet without offering custom addresses", async ({ page }) => {
+  await startProfile(page, "Tester", false);
+  await expect(page.getByRole("radio", { name: /^Testnet/ })).toBeChecked();
+  await expect(page.getByRole("radio", { name: /^Devnet/ })).toBeEnabled();
+  await expect(page.getByRole("radio", { name: /^Custom/ })).toHaveCount(0);
+  await expect(page.getByLabel(/^Node address/)).toHaveCount(0);
+  const mode = page.getByRole("switch", { name: "Dev mode" });
+  await mode.click();
+  await page.getByRole("radio", { name: /^Custom/ }).click();
+  await expect(page.getByLabel(/^Node address/)).toBeVisible();
+  await mode.click();
+  await expect(page.getByRole("radio", { name: /^Testnet/ })).toBeChecked();
+  await expect(page.getByLabel(/^Node address/)).toHaveCount(0);
+});
+
+/** Relative luminance of an opaque sRGB color from getComputedStyle. */
+function luminance(color: string) {
+  const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color);
+  if (!rgb) throw new Error(`Expected an opaque RGB color, got ${color}`);
+  const [r, g, b] = rgb.slice(1).map(channel => {
+    const c = Number(channel) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(foreground: string, background: string) {
+  const a = luminance(foreground), b = luminance(background);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+for (const theme of ["dark", "light"]) {
+  test(`Dev mode indicators stay visible in the ${theme} theme`, async ({ page }) => {
+    await openWallet(page);
+    if (theme === "light") await page.getByRole("button", { name: "Use light theme" }).click();
+    await expect(page.locator(".app-shell")).toHaveAttribute("data-theme", theme);
+    const mode = page.getByRole("switch", { name: "Dev mode" });
+    await page.getByRole("button", { name: "Show labels" }).click();
+    const track = mode.locator(".dev-switch-track");
+    await expect(track).toBeVisible();
+    for (const on of [false, true]) {
+      if (on) await mode.press("Space");
+      await expect(mode).toHaveAttribute("aria-checked", String(on));
+      const colors = await track.evaluate(async element => {
+        await Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished));
+        return {
+          track: getComputedStyle(element).backgroundColor,
+          thumb: getComputedStyle(element, "::after").backgroundColor,
+        };
+      });
+      expect.soft(luminance(colors.track) > 0.5, "track follows the theme").toBe(theme === "light");
+      expect.soft(contrast(colors.thumb, colors.track), "thumb against track").toBeGreaterThanOrEqual(3);
+    }
+
+    await page.getByRole("button", { name: "Hide labels" }).click();
+    await expect(track).toBeHidden();
+    const dot = await mode.evaluate(button => ({
+      content: getComputedStyle(button, "::after").content,
+      color: getComputedStyle(button, "::after").backgroundColor,
+      background: getComputedStyle(button).backgroundColor,
+    }));
+    expect(dot.content).not.toBe("none");
+    expect.soft(contrast(dot.color, dot.background), "dot against button").toBeGreaterThanOrEqual(3);
+    await mode.click();
+    await expect(mode).toHaveAttribute("aria-checked", "false");
+    expect(await mode.evaluate(button => getComputedStyle(button, "::after").content)).toBe("none");
+  });
+}
 
 test.describe("the app shell on small windows", () => {
   for (const [width, height, name] of SIZES) {
@@ -220,7 +321,10 @@ test.describe("the app shell on small windows", () => {
     const label = hasVote ? "Change Vote" : "Start voting";
     test(`the signing wallet offers ${label} for the recorded vote state`, async ({ page }) => {
       await installBridge(page, { address: heartwood.address, preview: { contacts: [] } });
-      await serveRecorded(page, hasVote ? [{ validator: listed.name, basis_points: 500 }] : []);
+      const allocation = Array.from({ length: 20 }, (_, i) => ({
+        validator: i === 0 ? listed.name : "maple" + String.fromCharCode(97 + i), basis_points: 500,
+      }));
+      await serveRecorded(page, hasVote ? allocation : []);
       await startProfile(page);
       await checkNode(page, "127.0.0.1:27669", "127.0.0.1:28670");
       await completeProfilePassword(page);

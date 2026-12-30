@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { keyFileText, keyFolderText, nextSteps, onWindows, passphraseProblem, refusalSentence, registrationBlocker, REGISTRATION_SURCHARGE, rootText, sentence, validatorNameProblem, validatorRefusal } from "./validatorOps";
+import { WINDOWS_FILES } from "./test/validatorPlatform";
+import { keyFileText, keyFolderText, nextSteps, onWindows, passphraseProblem, refusalSentence, registrationBlocker, REGISTRATION_SURCHARGE, rootText, sentence, validatorNameProblem, validatorRefusal, wslDriveMount } from "./validatorOps";
 import { PqError } from "./shared/wallet-ops/errors";
 
 const base = { canSign: true, heldName: null, everValidator: false, takenNames: new Set<string>(), hasVote: false, balance: 1_000n * 10n ** 18n };
@@ -116,9 +117,22 @@ test("the commands name the files and the hosts", () => {
   expect(steps.forger.join("\n")).toContain("heartwood config forger --network testnet --address iceroot1abc --consensus-keystore alder-consensus.key");
   expect(steps.relay.join("\n")).toContain("heartwood config node-key --network testnet --keystore alder-node.key");
   expect(steps.forger.join("\n")).toContain("scp -p /h/iceroot-validator-keys/alder-consensus.key");
+  const local = steps.local.join("\n");
+  expect(local).toContain("cp /h/iceroot-validator-keys/alder-consensus.key ~/.config/heartwood/testnet/");
+  expect(local).toContain("chmod 600");
+  expect(local).toContain("alder-consensus.key &&\nheartwood stop relay");
+  expect(local).toContain("alder-node.key &&\nchmod 600");
+  expect(local).toContain("127.0.0.1");
+  expect(local).toContain("17668");
+  expect(local).not.toMatch(/ssh|scp|<user>@/);
+  for (const lines of [steps.local, steps.relay]) {
+    const commands = lines.join("\n");
+    expect(commands).toContain("heartwood config node-key --network testnet --keystore alder-node.key --force");
+    expect(commands).toContain("heartwood config node-key --network testnet --show-node-id");
+  }
 });
 test("for files made on Windows the commands copy each file to its Linux host and set its mode there", () => {
-  const steps = nextSteps({ folder: "C:\\Users\\tymt\\iceroot-validator-keys", consensusFile: "C:\\Users\\tymt\\iceroot-validator-keys\\alder-consensus.key", nodeFile: "C:\\Users\\tymt\\iceroot-validator-keys\\alder-node.key", consensusKeyId: "a", nodeKeyId: "b" }, "iceroot1abc", "testnet");
+  const steps = nextSteps({ ...WINDOWS_FILES, consensusKeyId: "a", nodeKeyId: "b" }, "iceroot1abc", "testnet");
   expect(steps.forger).toEqual([
     'ssh <user>@<forger-host> "mkdir -p -m 700 ~/.config/heartwood/testnet"',
     'scp "C:\\Users\\tymt\\iceroot-validator-keys\\alder-consensus.key" <user>@<forger-host>:.config/heartwood/testnet/alder-consensus.key',
@@ -126,7 +140,11 @@ test("for files made on Windows the commands copy each file to its Linux host an
     "heartwood config forger --network testnet --address iceroot1abc --consensus-keystore alder-consensus.key   # on the forger host",
   ]);
   expect(steps.relay.join("\n")).toContain('scp "C:\\Users\\tymt\\iceroot-validator-keys\\alder-node.key" <user>@<relay-host>:.config/heartwood/testnet/alder-node.key');
-  expect(steps.relay.join("\n")).toContain("heartwood config node-key --network testnet --keystore alder-node.key   # on the relay host");
+  expect(steps.relay.join("\n")).toContain("heartwood config node-key --network testnet --keystore alder-node.key --force");
+  expect(steps.relay.join("\n")).toContain("heartwood config node-key --network testnet --show-node-id");
+  const relative = WINDOWS_FILES.nodeFile.slice(3).replaceAll("\\", "/");
+  expect(steps.local.join("\n")).toContain("cp " + wslDriveMount("C") + "/" + relative);
+  expect(steps.local.join("\n")).not.toMatch(/ssh|scp|<user>@/);
   expect(steps.forger.join("\n")).not.toContain("scp -p");
 });
 test("files on Linux and macOS keep the mode with scp -p and need no chmod", () => {
@@ -151,4 +169,13 @@ test("the forger service keeps its passphrase file after the first block and dro
   expect(steps.firstService).toContain(`heartwood service install --role forger --never-signed iceroot1abc --network testnet ${file}`);
   expect(steps.afterFirstBlock).toContain(`heartwood service install --role forger --network testnet ${file}`);
   expect(steps.afterFirstBlock).not.toContain("--never-signed");
+});
+
+test.each(["D", "Z"])("local setup quotes paths on WSL drive %s and names the devnet port", drive => {
+  const folder = [drive + ":", "My Keys"].join("\\");
+  const steps = nextSteps({ folder, consensusFile: folder + "\\a-consensus.key", nodeFile: folder + "\\a-node.key", consensusKeyId: "a", nodeKeyId: "b" }, "iceroot1abc", "devnet");
+  const mount = wslDriveMount(drive);
+  expect(mount.split("/")).toEqual(["", "mnt", drive.toLowerCase()]);
+  expect(steps.local.join("\n")).toContain("cp '" + mount + "/My Keys/a-node.key'");
+  expect(steps.local.join("\n")).toContain("27668");
 });

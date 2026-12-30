@@ -57,12 +57,22 @@ export function MigrateProfileFlow({
   const mounted = useRef(true);
 
   useEffect(() => {
+    let current = true;
     mounted.current = true;
+    const failed = () => { if (current) setLoadError("Could not inspect this profile."); };
     loadLegacyProfileInfo(profile.id).then(
-      loaded => { if (mounted.current) setInfo(loaded); },
-      reason => { if (mounted.current) setLoadError(pqErrorText(reason, "Could not inspect this profile.")); },
+      loaded => {
+        if (!current) return;
+        if (loaded?.id !== profile.id || !Array.isArray(loaded.wallets) ||
+            loaded.wallets.some(wallet => typeof wallet?.hasKeystore !== "boolean")) {
+          failed();
+          return;
+        }
+        setInfo(loaded);
+      },
+      failed,
     );
-    return () => { mounted.current = false; };
+    return () => { current = false; mounted.current = false; };
   }, [profile.id]);
 
   function checkPassword() {
@@ -81,7 +91,8 @@ export function MigrateProfileFlow({
     setPasswordCheck({ problem: null, matches: false, mismatch: false });
   }
 
-  const step0Ready = passwordCheck.problem === null && passwordCheck.matches && ack;
+  const inspected = info?.id === profile.id && !loadError;
+  const step0Ready = inspected && passwordCheck.problem === null && passwordCheck.matches && ack;
 
   async function submitPassword(event: FormEvent) {
     event.preventDefault();
@@ -166,7 +177,7 @@ export function MigrateProfileFlow({
         onExit={busy || walletBusyId !== null || step === 1 ? undefined : onCancel}
         exitLabel="Back"
       >
-        <div className="profile-flow-content" aria-busy={busy || walletBusyId !== null}>
+        <div className="profile-flow-content" aria-busy={busy || walletBusyId !== null || (!info && !loadError)}>
           {step === 0 ? (
             <form onSubmit={submitPassword}>
               <span className="profile-flow-emblem"><ShieldCheck size={26} /></span>
@@ -175,6 +186,9 @@ export function MigrateProfileFlow({
                 If you reuse an existing wallet password here, matching wallets update automatically.
               </p>
               {loadError && <p className="onboarding-error" role="alert">{loadError}</p>}
+              {inspected && info.wallets.some(wallet => !wallet.hasKeystore) && <p className="onboarding-error" role="alert">
+                Some wallet files could not be found on this device. If you have them, cancel and restore them before upgrading. The new profile password will not update missing files. Keep your previous passwords and recovery phrases.
+              </p>}
               <div className="create-wallet-fields">
                 <label className="field">
                   <span>Profile password</span>

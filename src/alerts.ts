@@ -4,13 +4,12 @@
 // Found on the wallet reads the lifecycle already makes (lifecycle.ts, `followWallets`): when a
 // wallet with a rule reads with another balance or nonce than at its last read, the newest page of
 // its history is read (walletData.ts, `historyOf`) and each confirmed transfer not seen before is
-// matched against the rule. A wallet's first read only records what is already there, so nothing
-// from before the profile connected or the rule was set is reported. One page holds 25 records:
+// matched against the rule. A delayed first history can already contain payments after monitoring
+// began. Use the first checked wallet update as the boundary for that rule. One page holds 25 records:
 // when more of a wallet's transfers arrive between two reads, the next pages are read, back to the
-// newest transfer already seen (at most `MAX_PAGES` pages). A read that finds no new record after
-// the balance or nonce moved is made once more, at the next wallet read, and then again after
-// `CATCH_UP_MS`, whatever the balance and nonce do, for an indexer that lags the account by
-// more than a block; then the new state is kept.
+// newest transfer already seen (at most `MAX_PAGES` pages). Check again when a changed account has
+// no new record or the first page predates that account read. Deliver any matching transfers now,
+// then look again at the next wallet read and after the bounded waits in `CATCH_UP_MS`.
 //
 // History is read only while the connection's chain identity is checked (lifecycle.ts,
 // `identityChecked`), and an answer or a failed read is used only once a check covers every
@@ -28,7 +27,7 @@ import { InvalidAmount } from "./iceRootErrors";
 import { newestOnly } from "./lifecycle";
 import { errorText } from "./network";
 import type { AlertRule, Contact, WalletReference } from "./storage";
-import { recordAsset } from "./heartwoodNetwork";
+import { accountDetails, recordAsset } from "./heartwoodNetwork";
 import { formatAmount, safeText, type WalletData } from "./walletData";
 
 import { nativeTicker } from "./shared/wallet-ops/ticker";
@@ -181,7 +180,7 @@ export const MAX_PAGES = 8;
 /** The waits, from the read that found nothing new, of the reads made again for an indexer that lags: independent of the wallet's balance and nonce. */
 export const CATCH_UP_MS: readonly number[] = [10_000, 30_000, 90_000];
 /** A page of a wallet's history, newest first, as `historyOf` reads it. */
-export type HistoryPage = { readonly records: readonly TxRecord[]; readonly hasNext: boolean };
+export type HistoryPage = { readonly records: readonly TxRecord[]; readonly hasNext: boolean; readonly indexedHeight?: bigint };
 
 /** Whether the connection's chain identity is checked now, and a wait until a check covers every failure so far (lifecycle.ts). */
 export type IdentityGate = { readonly checked: () => boolean; readonly settled: () => Promise<void> };
@@ -208,11 +207,20 @@ export function createAlertReader(read: (address: string, page: number) => Promi
   type Followed = {
     /** The target as the newest update gave it: its rule applies to what the next answer finds. */
     target: AlertTarget;
+    /** Shared tip of the first checked update for this target, independent of when its history answers. */
+    readonly startHeight: bigint;
+    readonly startState: string;
     /** `balance:nonce` at the last read the seen set stands for. */
     state: string | null;
-    /** A moved state whose read found no new record: read once more, then kept. */
-    retried: string | null;
+    /** Preserve the account height that prompted the check even as the chain advances. */
+    recheck: { state: string; height: bigint } | null;
+    /** The state a history read is under way for, until its answer or failure arrives: the same state is not read again meanwhile. */
+    scanning: string | null;
     seen: Set<string> | null;
+    /** Keep the starting boundary when a limited or delayed initial scan found no confirmed record. */
+    floor: bigint | null;
+    /** A delayed lookup to resume at the next checked wallet update, without resetting its budget. */
+    retry: { state: string; late: number; height: bigint } | null;
     /** The failure of this wallet's newest read, numbered in the order failures happened. */
     failure: { readonly message: string; readonly order: number } | null;
     readonly reads: ReturnType<typeof newestOnly>;
@@ -233,73 +241,119 @@ export function createAlertReader(read: (address: string, page: number) => Promi
   };
   const unschedule = (entry: Followed) => { if (entry.timer !== null) { clearTimeout(entry.timer); entry.timer = null; } };
   const stop = () => { stopped = true; for (const entry of followed.values()) { entry.reads.stop(); unschedule(entry); } followed.clear(); };
+  function schedule(entry: Followed, state: string, late: number, height: bigint) {
+    if (late >= CATCH_UP_MS.length || stopped || followed.get(entry.target.address) !== entry) return;
+    entry.timer = setTimeout(() => {
+      entry.timer = null;
+      if (stopped || followed.get(entry.target.address) !== entry) return;
+      if (gate.checked()) scan(entry, state, late + 1, height);
+      else entry.retry = { state, late: late + 1, height };
+    }, CATCH_UP_MS[late]);
+  }
   /**
    * Reads the newest history of a followed wallet, page after page back to a transfer already seen, and alerts on
    * each confirmed transfer not seen before. `late` is the number of waits of `CATCH_UP_MS` that came before this
    * read, which is made for a lagging indexer and leaves the wallet's state as it is.
    */
-  function scan(entry: Followed, state: string, late: number) {
+  function scan(entry: Followed, state: string, late: number, height: bigint) {
+    entry.retry = null;
+    entry.scanning = state;
     void entry.reads.run(async () => {
-      const outcome = await readBack(entry).then(records => ({ records }), (error: unknown) => ({ error }));
+      const outcome = await readBack(entry).catch((error: unknown) => ({ error }));
       try { await gate.settled(); } catch { throw REFUSED; }
       if ("error" in outcome) throw outcome.error;
-      return outcome.records;
-    }, records => {
+      return outcome;
+    }, ({ records, limited, indexedHeight }) => {
+      entry.scanning = null;
       // Oldest first, so the seen set drops the oldest ids when it is full.
-      const confirmed = records.filter(record => record.block !== undefined).reverse();
+      const confirmed = records.reverse();
       const before = entry.seen;
-      const fresh = before ? confirmed.filter(record => !before.has(record.id)) : [];
+      const changed = state !== entry.startState;
+      if (!before && !confirmed.length && (limited || changed)) entry.floor = entry.startHeight;
+      const fresh = before ? confirmed : confirmed.filter(record => record.block!.height > entry.startHeight);
       const seen = before ?? new Set<string>();
       for (const record of confirmed) { seen.delete(record.id); seen.add(record.id); }
       for (const id of seen) { if (seen.size <= SEEN_LIMIT) break; seen.delete(id); }
       entry.seen = seen;
       entry.failure = null;
-      const settledEmpty = fresh.length === 0 && (late > 0 || (before !== null && entry.retried === state));
+      const behind = indexedHeight !== undefined && indexedHeight < height;
+      const needsMore = (before !== null || changed) && (fresh.length === 0 || behind);
+      const checkedTwice = late > 0 || entry.recheck?.state === state;
       if (late === 0) {
-        if (!before || fresh.length > 0 || entry.retried === state) { entry.state = state; entry.retried = null; }
-        else entry.retried = state;
+        if (!needsMore || checkedTwice) { entry.state = state; entry.recheck = null; }
+        else entry.recheck = { state, height };
       }
       report();
       const alerts = fresh.flatMap(record => transferAlert(record, entry.target) ?? []);
       if (alerts.length) handlers.onAlerts(alerts);
-      // Nothing new after the state moved and was read twice: the indexer may still lag, so read again later.
-      if (settledEmpty && late < CATCH_UP_MS.length) {
-        entry.timer = setTimeout(() => { entry.timer = null; if (!stopped && followed.get(entry.target.address) === entry) scan(entry, state, late + 1); }, CATCH_UP_MS[late]);
-      }
+      if (needsMore && checkedTwice) schedule(entry, state, late, height);
     }, error => {
+      entry.scanning = null;
       if (error === REFUSED) { stop(); return; }
+      if (late > 0) {
+        entry.retry = { state, late, height };
+        schedule(entry, state, late, height);
+      }
       entry.failure = { message: errorText(error, "The history could not be read"), order: ++failures };
       report();
     });
   }
-  /** The newest pages of a wallet's history, until one holds a transfer already seen, or `MAX_PAGES`. */
-  async function readBack(entry: Followed): Promise<readonly TxRecord[]> {
+  /** The indexer returns newest first. Never surface older rows on the page containing our boundary. */
+  async function readBack(entry: Followed) {
     const records: TxRecord[] = [];
+    const ids = new Set<string>();
+    let indexedHeight: bigint | undefined;
     for (let page = 1; page <= MAX_PAGES; page += 1) {
       const got = await read(entry.target.address, page);
-      records.push(...got.records);
-      if (!got.hasNext || !entry.seen || got.records.some(record => entry.seen!.has(record.id))) break;
+      // A later page can catch up while we read. It cannot add rows to the first page we already have.
+      if (page === 1) indexedHeight = got.indexedHeight;
+      for (const record of got.records) {
+        if (!record.block) continue;
+        if (entry.seen?.has(record.id) || (entry.floor !== null && record.block.height <= entry.floor)) {
+          return { records, indexedHeight, limited: false };
+        }
+        if (ids.has(record.id)) continue;
+        ids.add(record.id);
+        records.push(record);
+      }
+      // The first successful read may span several pages of new transfers before it reaches the starting block.
+      if (!got.hasNext || (!entry.seen && records.some(record => record.block!.height <= entry.startHeight))) {
+        return { records, indexedHeight, limited: false };
+      }
     }
-    return records;
+    return { records, indexedHeight, limited: true };
   }
   return {
     update(data, targets) {
       if (stopped) return;
       // A wallet whose rule was turned off or removed stops counting, checked or not.
       const wanted = new Map(targets.map(target => [target.address, target]));
-      for (const [address, entry] of followed) if (!wanted.has(address)) { entry.reads.stop(); unschedule(entry); followed.delete(address); }
+      for (const [address, entry] of followed) if (wanted.get(address)?.id !== entry.target.id) {
+        entry.reads.stop();
+        unschedule(entry);
+        followed.delete(address);
+      }
       report();
       if (!gate.checked()) return;
       for (const view of data.wallets) {
+        if (view.awaitingRefresh) continue;
         const target = wanted.get(view.ref.address);
         if (!target) continue;
         const state = `${view.balance}:${view.info.nonce}`;
-        const entry = followed.get(target.address) ?? { target, state: null, retried: null, seen: null, failure: null, reads: newestOnly(), timer: null };
+        const entry = followed.get(target.address) ?? {
+          target, startHeight: data.height, startState: state, state: null, recheck: null, scanning: null,
+          seen: null, floor: null, retry: null, failure: null, reads: newestOnly(), timer: null,
+        };
         entry.target = target;
         followed.set(target.address, entry);
-        if (entry.seen && entry.state === state) continue;
+        const retry = entry.retry?.state === state ? entry.retry : null;
+        if (entry.seen && entry.state === state && !retry) continue;
+        // A read for this very state is still under way: restarting it at every block would drop its answer each time.
+        if (entry.scanning === state) continue;
         unschedule(entry);
-        scan(entry, state, 0);
+        const recheck = entry.recheck?.state === state ? entry.recheck : null;
+        const height = retry?.height ?? recheck?.height ?? BigInt(accountDetails(view.info)?.height ?? data.height);
+        scan(entry, state, retry?.late ?? 0, height);
       }
     },
     stop,

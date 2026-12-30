@@ -4,9 +4,41 @@ import { afterEach, expect, test, vi } from "vitest";
 import { BurnPage, burnProblem } from "./BurnPage";
 import { shownRow } from "./WalletOperationFlow";
 import { askedOnLock } from "./onLock";
-import { testOperationScreen } from "./test/operationScreen";
+import { pin, testOperationScreen } from "./test/operationScreen";
+import { FUNDED_ADDRESS } from "./test/heartwoodReplay";
+import { PqError } from "./pqKeys";
+import { MAY_HAVE_BEEN_RECEIVED } from "./pqSentences";
+import { forgetUnresolved, holdUnresolved, unresolvedSend } from "./shared/wallet-ops/transferSession";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); forgetUnresolved(); });
+
+test.each(["short", "changed", "offline", "exact"])("native cost checks the burn plus fee when %s", async mode => {
+  const amount = 10n ** 18n;
+  const total = amount + 1000n;
+  const { props, command } = testOperationScreen({ kind: "burn", operation: { amount: String(amount) } });
+  const balance = props.operations.balance;
+  balance.mockResolvedValue(mode === "short" ? total - 1n : total);
+  render(<BurnPage {...props} privateMode />);
+  fireEvent.change(screen.getByLabelText("Amount in ROOT"), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  if (mode !== "short") {
+    const sign = await screen.findByRole("button", { name: "Sign and send" });
+    if (mode === "changed") balance.mockResolvedValue(total - 1n);
+    if (mode === "offline") balance.mockRejectedValue(new Error("Untrusted response"));
+    fireEvent.click(sign);
+  }
+  if (mode === "exact") {
+    await screen.findByText(/Waiting for a block/);
+    expect(balance).toHaveBeenCalledTimes(2);
+    return;
+  }
+  const problem = await screen.findByRole("alert");
+  expect(problem.textContent).toContain(mode === "offline" ? "Could not verify the balance. Please try again."
+    : "There is not enough ROOT to cover the amount and the network fee.");
+  expect(problem.textContent).not.toMatch(/Untrusted|[0-9]/);
+  expect(command.mock.calls.map(([name]) => name)).not.toContain("id_draft_sign");
+  if (mode === "short") expect(command.mock.calls.map(([name]) => name)).toContain("id_draft_release");
+});
 
 test("burn reviews the amount and fee before signing and sending", async () => {
   const { props, command } = testOperationScreen({
@@ -91,4 +123,51 @@ test("a review never says '1 base units': one unit is singular and a burn is wri
   expect(shownRow({ label: "Other", value: "1 base units" }).value).toBe("1 base unit");
   expect(shownRow({ label: "Other", value: "12 base units" }).value).toBe("12 base units");
   expect(shownRow({ label: "Memo", value: "no memo" }).value).toBe("no memo");
+});
+
+const EARLIER = "ee".repeat(32);
+
+test("a burn opened while an earlier send of the wallet is unsettled shows the warning on the form and on the review", async () => {
+  holdUnresolved(FUNDED_ADDRESS, EARLIER, pin);
+  const { props, command } = testOperationScreen({ kind: "burn", operation: { amount: "1000000000000000000" } });
+  render(<BurnPage {...props} />);
+  expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
+  fireEvent.change(screen.getByLabelText("Amount in ROOT"), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
+  // Settled by an admitted send: the result carries no warning and the record is cleared.
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  await screen.findByRole("button", { name: "View activity" });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(unresolvedSend(FUNDED_ADDRESS, pin)).toBeUndefined();
+  expect(command.mock.calls.map(call => call[0])).toContain("id_signed_submit");
+});
+
+test("a burn without an unsettled send shows no warning", async () => {
+  const { props } = testOperationScreen({ kind: "burn", operation: { amount: "1000000000000000000" } });
+  render(<BurnPage {...props} />);
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Amount in ROOT"), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("after a send that got no answer and Do not send, the next review of a burn still shows the warning", async () => {
+  const { props, command } = testOperationScreen({ kind: "burn", operation: { amount: "1000000000000000000" } });
+  const normal = command.getMockImplementation()!;
+  command.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+    if (name === "id_signed_submit") throw new PqError("Timeout", "no answer");
+    return normal(name, args);
+  });
+  render(<BurnPage {...props} />);
+  fireEvent.change(screen.getByLabelText("Amount in ROOT"), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign and send" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Do not send" }));
+  await vi.waitFor(() => expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED));
+  fireEvent.click(await screen.findByRole("button", { name: "Review transaction" }));
+  await screen.findByRole("button", { name: "Sign and send" });
+  expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
 });

@@ -5,10 +5,13 @@
 .no-wallet-note { padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-low); color: var(--text); font-size: 12.5px; }
 .no-wallet-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
 .signing-wallet-head { display: flex; align-items: flex-start; gap: 16px; }
+.signing-wallet-head > div { min-width: 0; }
+.signing-wallet-head h2 { overflow-wrap: anywhere; }
 .signing-wallet-icon { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 13px; background: var(--accent-soft); color: var(--accent); }
 .signing-wallet-switcher { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
 .signing-wallet-label { display: block; margin-bottom: 10px; color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
 .signing-wallet-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.signing-wallet-list button { min-width: 0; max-width: 100%; padding-block: 8px; white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 600px) {
   .empty-wallet-card, .signing-wallet-prompt { padding: 22px 18px 20px; }
   .no-wallet-actions > .button { flex: 1 1 100%; justify-content: center; }

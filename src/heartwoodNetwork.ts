@@ -8,7 +8,7 @@
 //
 // Desktop and tests alike: the transport is a parameter of `HeartwoodReader`.
 
-import type { AccountInfo, AssetId, Network, Page, TxRecord, ValidatorInfo } from "./chainTypes";
+import type { AccountInfo, AssetId, Network, Page, PageOptions, TxRecord, ValidatorDirectoryPage, ValidatorInfo } from "./chainTypes";
 import { ChainError, HeartwoodReader, ROOT_TOKEN, nodePost, type AccountState, type ChainConfiguration, type HistoryEntry, type Post, type RelayStatus, type ValidatorEntry } from "./heartwood";
 import { NetworkMismatch } from "./iceRootErrors";
 import { indexerOf, PRESET_ENDPOINTS, type NodeBase } from "./networks";
@@ -132,6 +132,11 @@ export function accountDetails(info: AccountInfo): AccountState | null {
   return found ?? null;
 }
 
+/** Older account views have only the validator name. */
+export function canVote(info: AccountInfo): boolean {
+  return accountDetails(info)?.canVote ?? !info.validatorName;
+}
+
 function txRecord(entry: HistoryEntry): TxRecord {
   const record = {
     id: entry.id,
@@ -147,6 +152,9 @@ function txRecord(entry: HistoryEntry): TxRecord {
     version: 1,
     details: entry.type === "TRANSFER"
       ? { kind: "transfer", recipients: entry.payments.map(payment => ({ address: payment.address, amount: payment.amount })) }
+      : entry.type === "BURN" && entry.amount !== undefined ? { kind: "burn", amount: entry.amount }
+      : entry.type === "GENESIS_ISSUE" && entry.amount !== undefined ? { kind: "genesis", amount: entry.amount }
+      : entry.resignation ? { kind: "resign-validator", resignation: entry.resignation }
       : { kind: "other", typeGroup: 0, typeId: 0, typeName: entry.type },
     typeName: entry.type,
     finalized: entry.finalized,
@@ -162,7 +170,7 @@ export function recordCredit(record: TxRecord): { readonly reward: bigint; reado
   return value ?? null;
 }
 
-/** The custom native asset carried by a non-ROOT transfer record, or null for ROOT. */
+/** The custom native asset carried by a non-ROOT transfer or burn, or null for ROOT. */
 export function recordAsset(record: TxRecord): { readonly id: string; readonly symbol: string; readonly decimals: number } | null {
   const value = (record as unknown as { asset?: { readonly id: string; readonly symbol: string; readonly decimals: number } }).asset;
   return value ?? null;
@@ -181,6 +189,7 @@ function validatorInfo(entry: ValidatorEntry): ValidatorInfo {
     publicKey: "",
     rank: entry.rank ?? undefined,
     status: entry.status === "active" ? "active" : entry.status === "resigned_temporary" ? "resigned-temporary" : "resigned-permanent",
+    inactivity: entry.inactivity,
     voteWeight: entry.voteWeight,
     voteShareBasisPoints: 0,
     voters: BigInt(entry.voters),
@@ -230,18 +239,21 @@ function buildNetwork(state: HeartwoodState, setting: HeartwoodSetting): Network
         const limit = Math.min(options.limit ?? 25, 100);
         const number = Math.max(1, options.page ?? 1);
         const result = await reader.history(String(address), (number - 1) * limit, limit);
-        return page(result.entries.map(txRecord), number, limit, result.total, result.nextOffset, result.skipped);
+        const listing = page(result.entries.map(txRecord), number, limit, result.total, result.nextOffset, result.skipped);
+        return result.indexedHeight === undefined ? listing : { ...listing, indexedHeight: BigInt(result.indexedHeight) };
       },
     },
     validators: {
-      list: async (options: { page?: number; limit?: number } = {}) => {
+      list: async (options: PageOptions & { offset?: number } = {}): Promise<ValidatorDirectoryPage> => {
         const limit = Math.min(options.limit ?? 100, 100);
         const number = Math.max(1, options.page ?? 1);
-        const result = await reader.validators((number - 1) * limit, limit);
-        return page(result.validators.map(validatorInfo), number, limit, result.total, result.nextOffset);
+        const result = await reader.validators(options.offset ?? (number - 1) * limit, limit);
+        const listing = page(result.validators.map(validatorInfo), number, limit, result.total, result.nextOffset);
+        return { ...listing, block: result.block, nextOffset: result.nextOffset };
       },
     },
     get height() { return BigInt(state.status.height); },
+    get synced() { return state.status.synced; },
     refresh: read,
     watch(_filter: unknown, handler: (event: unknown) => void, options: { intervalMs?: number } = {}) {
       let last = state.status.height;
@@ -250,9 +262,17 @@ function buildNetwork(state: HeartwoodState, setting: HeartwoodSetting): Network
       const timer = setInterval(() => {
         if (busy || stopped) return;
         busy = true;
+        const previousSync = state.status.synced;
         read().then(
           status => {
-            if (!stopped && Number(status.height) > last) { last = Number(status.height); handler({ type: "block", block: { height: status.height, id: state.status.hash } }); }
+            if (stopped) return;
+            if (Number(status.height) > last) {
+              last = Number(status.height);
+              handler({ type: "block", block: { height: status.height, id: state.status.hash } });
+            } else if (Number(status.height) === last && status.synced !== previousSync) {
+              // A change at the same tip updates the chip without another wallet read.
+              handler({ type: "sync", height: status.height, synced: status.synced });
+            }
           },
           (error: unknown) => { if (!stopped) handler({ type: "error", error }); },
         ).finally(() => { busy = false; });

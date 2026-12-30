@@ -8,13 +8,14 @@ import { RewardsSection } from "./ValidatorRewards";
 import { ppmText, reliabilityReasonText, seatText } from "./validatorFigures";
 import { validatorReads, type SeatState, type ValidatorReads, type ValidatorRecord } from "./validatorReads";
 import { ProductionSection, RoundsSection, SharingSection, VotersSection } from "./ValidatorSections";
-import { HIDDEN, ReadAt, ReadStatus, money, useQueueBusy, useRead, type ReadState } from "./validatorUi";
+import { DirectoryError, HIDDEN, InactivityNotice, ReadAt, ReadStatus, money, useQueueBusy, useRead, type ReadState } from "./validatorUi";
 import { STATUS_WORDS, safeText } from "./walletData";
 import { WalletSelect, type WalletPageProps } from "./WalletPages";
 import "./validator-dashboard.css";
 
-type Section = "overview" | "rewards" | "production" | "rounds" | "voters" | "sharing";
-const SECTIONS: readonly { readonly id: Section; readonly label: string }[] = [
+export type ValidatorSection = "overview" | "rewards" | "production" | "rounds" | "voters" | "sharing";
+type SectionChoice = { initialSection?: ValidatorSection; onSection?: (section: ValidatorSection) => void };
+const SECTIONS: readonly { readonly id: ValidatorSection; readonly label: string }[] = [
   { id: "overview", label: "Overview" }, { id: "rewards", label: "Rewards" }, { id: "production", label: "Production" },
   { id: "rounds", label: "Ranking history" }, { id: "voters", label: "Voters" }, { id: "sharing", label: "Sharing" },
 ];
@@ -65,11 +66,15 @@ function Overview(props: { net: WalletPageProps["net"]; record: ValidatorRecord;
   </div>;
 }
 
-function Body(props: WalletPageProps & { address: string; reads: ValidatorReads; cacheKey: string; onProfile: () => void }) {
+function Body(props: WalletPageProps & SectionChoice & { address: string; reads: ValidatorReads; cacheKey: string; onProfile: () => void }) {
   const { net, reads, address, onProfile } = props;
   const privacy = props.hideBalances === true;
   const height = props.data.height;
-  const [section, setSection] = useState<Section>("overview");
+  const [section, setSection] = useState<ValidatorSection>(props.initialSection ?? "overview");
+  function select(next: ValidatorSection) {
+    setSection(next);
+    props.onSection?.(next);
+  }
   const [rate, setRate] = useState<{ ppm: number | null; reason: string | null } | null>(null);
   const [tick, setTick] = useState(0);
   const busy = useQueueBusy(reads.queue);
@@ -84,13 +89,14 @@ function Body(props: WalletPageProps & { address: string; reads: ValidatorReads;
   const note = data ? resignedNote(data.status) : null;
   return <div>
     <nav className="wallet-tabs" aria-label="Validator sections">{SECTIONS.map(item =>
-      <button key={item.id} type="button" aria-pressed={section === item.id} className={section === item.id ? "active" : ""} onClick={() => setSection(item.id)}>{item.label}</button>)}</nav>
+      <button key={item.id} type="button" aria-pressed={section === item.id} className={section === item.id ? "active" : ""} onClick={() => select(item.id)}>{item.label}</button>)}</nav>
     <div className="validator-body">
       <ReadStatus state={record.state} retry={record.retry} reading="Reading the validator…" busyNow={busy} />
-      {note && <p className="flow-note validator-banner" role="note">{note}</p>}
+      {data?.inactivity ? <InactivityNotice details={data.inactivity} />
+        : note && <p className="flow-note validator-banner" role="note">{note}</p>}
       {data && section === "overview" && <>
         <Overview net={net} record={data} seat={seat.state} refreshing={record.refreshing || seat.refreshing} privacy={privacy} calendar={props.calendar} appHeight={height} rate={rate} />
-        {seat.state.status === "error" && <ReadStatus state={seat.state} retry={seat.retry} reading="" />}
+        {seat.state.status !== "loading" && <ReadStatus state={seat.state} retry={seat.retry} reading="" />}
       </>}
       {data && section === "rewards" && <RewardsSection {...common} record={data} cacheKey={props.cacheKey} tick={tick} />}
       {data && section === "production" && <ProductionSection {...common} record={data} refresh={round} onRate={onRate} />}
@@ -108,7 +114,7 @@ function Body(props: WalletPageProps & { address: string; reads: ValidatorReads;
  * sees the same, as the page builds nothing and signs nothing (it imports nothing from session.ts). `reads` is the
  * reads of the connected network; a test gives its own.
  */
-export function ValidatorDashboard(props: WalletPageProps & { selected: WalletReference | null; reads?: ValidatorReads | null; cacheKey?: string; onProfile: () => void }) {
+export function ValidatorDashboard(props: WalletPageProps & SectionChoice & { selected: WalletReference | null; reads?: ValidatorReads | null; cacheKey?: string; onProfile: () => void }) {
   const { net, data, selected } = props;
   const view = data.wallets.find(wallet => wallet.ref.id === selected?.id);
   const own = view ? ownValidator(view.info, data.validators) : undefined;
@@ -116,9 +122,14 @@ export function ValidatorDashboard(props: WalletPageProps & { selected: WalletRe
   let body;
   if (!selected) body = <p className="flow-note">No wallet yet, so there is no validator to show. Create, import or track a wallet first.</p>;
   else if (!view) body = <p className="flow-note">Select a wallet that can be read on this network.</p>;
+  else if (data.directoryUnavailable) body = <DirectoryError retry={props.retryDirectory} />;
   else if (!own) body = <p className="flow-note">This wallet's account is not a validator. <button type="button" className="text-link" onClick={props.onProfile}>Open validator profile</button></p>;
   else if (!reads) body = <p className="flow-note">Connect to the confirmed network to read this validator.</p>;
-  else body = <Body key={`${net.chain.nethash}:${selected.id}:${own.address}`} {...props} address={own.address} reads={reads} cacheKey={props.cacheKey ?? `${heartwoodOf(net)?.config.genesisHash ?? "network"}:${own.address}`} />;
+  else {
+    const cacheKey = props.cacheKey ?? `${heartwoodOf(net)?.config.genesisHash ?? "network"}:${own.address}`;
+    body = <Body key={JSON.stringify([net.chain.nethash, selected.id, own.address, cacheKey])}
+      {...props} address={own.address} reads={reads} cacheKey={cacheKey} />;
+  }
   return <div><section className="panel validator-panel">
     <div className="panel-head"><h2><ChartNoAxesCombined size={19} aria-hidden="true" />This wallet's validator</h2><WalletSelect {...props} /></div>
     <div className="panel-body">{body}</div>

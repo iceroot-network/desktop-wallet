@@ -10,7 +10,7 @@ afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); });
 
 test("every device preference has a key of its own under the wallet's prefix, and none is the profiles' key", () => {
   const keys = Object.values(DEVICE_SETTINGS);
-  expect(SETTINGS).toEqual(["sidebarLabels", "devMode", "lockMinutes", "lockOnSleep", "calendar", "contactLayout"]);
+  expect(SETTINGS).toEqual(["sidebarLabels", "devMode", "lockMinutes", "lockOnSleep", "calendar", "contactLayout", "walletLayout"]);
   expect(new Set(keys).size).toBe(keys.length);
   for (const key of keys) {
     expect(key.startsWith("iceroot.wallet.preview.")).toBe(true);
@@ -49,6 +49,26 @@ test("clearing removes each listed key, one at a time, and never the whole stora
   for (const setting of SETTINGS) expect(readSetting(setting)).toBeNull();
   expect(window.localStorage.getItem(PROFILES_KEY)).toBe('{"version":2}');
   expect(window.localStorage.getItem("another.key")).toBe("kept");
+});
+
+test("a confirmed reset masks refused preferences and retries only the ones still awaiting removal", () => {
+  writeSetting("devMode", "1");
+  writeSetting("lockMinutes", "session");
+  const removeItem = Storage.prototype.removeItem;
+  const blocked = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (this: Storage, key: string) {
+    if (key === DEVICE_SETTINGS.devMode || key === DEVICE_SETTINGS.lockMinutes) throw new Error("Unavailable");
+    removeItem.call(this, key);
+  });
+  expect(clearDeviceSettings("reset").sort()).toEqual(["devMode", "lockMinutes"]);
+  expect(readSetting("devMode")).toBeNull();
+  expect(readSetting("lockMinutes")).toBeNull();
+  writeSetting("lockMinutes", "15");
+  blocked.mockRestore();
+  const retry = vi.spyOn(Storage.prototype, "removeItem");
+  expect(clearDeviceSettings("retry")).toEqual([]);
+  expect(retry.mock.calls).toEqual([[DEVICE_SETTINGS.devMode]]);
+  expect(readSetting("lockMinutes")).toBe("15");
+  expect(window.localStorage.getItem(DEVICE_SETTINGS.devMode)).toBeNull();
 });
 
 test("a preference whose removal throws is returned, and every other one is still removed", () => {

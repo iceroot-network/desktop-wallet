@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { nextPhrase } from "./test/phrases";
-import { loadAppState, parseProfileIndex, parseUserProfile, saveAppState, type AppState, type WalletReference } from "./storage";
+import { contactsAfterRemoval, loadAppState, parseProfileIndex, parseUserProfile, saveAppState, type AppState, type WalletReference } from "./storage";
 import { walletIconIds } from "./walletIcons";
 import { defaultNetwork } from "./network";
 import { lockAll } from "./keys";
@@ -12,6 +12,18 @@ import vaultFixture from "./test/fixtures/upgrade-0.1.10/vault-payload.json";
 const bridge = vi.hoisted(() => ({ native: false, invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => bridge.native, invoke: bridge.invoke }));
 
+test("numbered contact removal refuses a changed list or destination", () => {
+  const first = { id: "first", name: "Desk", address: "one", note: "" };
+  const second = { id: "second", name: "Desk", address: "two", note: "" };
+  const reviewed = [first, second];
+  expect(contactsAfterRemoval([{ ...first }, { ...second }], reviewed, second.id)).toEqual([first]);
+  for (const changed of [[second, first], [second], [first, { ...second, address: "other" }], [first, { ...second, name: "Other" }]]) {
+    expect(() => contactsAfterRemoval(changed, reviewed, second.id)).toThrow("Your changes could not be saved");
+  }
+  expect(() => contactsAfterRemoval(reviewed, reviewed, "unknown")).toThrow("Your changes could not be saved");
+  expect(reviewed).toEqual([first, second]);
+});
+
 let saved: string | null;
 beforeEach(() => {
   saved = null; bridge.native = false; bridge.invoke.mockReset();
@@ -22,6 +34,21 @@ afterEach(() => { lockAll(); vi.unstubAllGlobals(); });
 function profileWith(wallets: WalletReference[]): AppState {
   return { version: 2, theme: "dark", userProfiles: [{ id: "profile", name: "Profile", network: { ...defaultNetwork, nethash: "ab".repeat(32) }, createdAt: "2026-01-01", currency: "USD", hideBalances: false, selectedWalletId: wallets[0]?.id ?? null, contacts: [], wallets }] };
 }
+
+test("local names must already be valid when read from storage", () => {
+  const [profile] = profileWith([]).userProfiles;
+  expect(() => parseUserProfile({ ...profile, name: "Two\twords" })).toThrow();
+  expect(parseUserProfile({ ...profile, name: "Two  words" }).name).toBe("Two  words");
+});
+
+test("the profile accepts 1,000 contacts and refuses the next entry", () => {
+  const [profile] = profileWith([]).userProfiles;
+  const contacts = Array.from({ length: 1001 }, (_, i) => ({
+    id: `c${i}`, name: `Contact ${i}`, address: `dAddress${i}`, note: "",
+  }));
+  expect(parseUserProfile({ ...profile, contacts: contacts.slice(0, 1000) }).contacts).toHaveLength(1000);
+  expect(() => parseUserProfile({ ...profile, contacts })).toThrow("Invalid contacts.");
+});
 
 test("contact portraits, presets and labels round-trip alongside contacts with automatic initials", async () => {
   const state = profileWith([]);

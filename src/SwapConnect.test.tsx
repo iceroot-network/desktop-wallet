@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { lockAll } from "./keys";
+import { PqError } from "./pqKeys";
 import { SwapConnect } from "./SwapConnect";
 import { SWAP_ORIGIN, SWAP_TESTNET, SwapSession, type SwapRequest } from "./swapProtocol";
 import * as receipts from "./swapReceipt";
@@ -74,7 +75,7 @@ function setup() {
   const { unmount } = render(<SwapConnect operations={operations} walletName="Selected"
     onExit={onExit} onChanged={onChanged} onActivity={vi.fn()} />);
 
-  async function review(action: "Connect" | "Sign offer" | "Take offer") {
+  async function review(action: "Connect" | "Sign offer" | "Take offer", shownTrade?: trades.Trade) {
     const id = String(open.mock.calls.length + 1).repeat(64);
     const common = {
       version: 1, kind: "desktop", origin: SWAP_ORIGIN, ...SWAP_TESTNET, sessionId: "f".repeat(64),
@@ -83,7 +84,7 @@ function setup() {
     const request: SwapRequest = action === "Connect" ? { ...common, method: "connectSwap", account: null, payload: {} }
       : action === "Sign offer" ? { ...common, method: "signSwapOffer", account, payload: terms }
       : { ...common, method: "takeSwapOffer", account, payload: take };
-    const trade = action === "Connect" ? undefined : action === "Sign offer" ? signing : taking;
+    const trade = action === "Connect" ? undefined : shownTrade ?? (action === "Sign offer" ? signing : taking);
     const draft = { review: { account, accountKey: null, trade }, dispose, execute: trade ? execute : undefined };
     if (action === "Sign offer") execute.mockResolvedValue(offer);
     open.mockResolvedValueOnce(request);
@@ -123,6 +124,37 @@ function setup() {
   return { review, open, prepare, dispose, execute, approve, deny, disconnect, cancel, onExit, onChanged, unmount };
 }
 
+test("an older active wallet needs a local update before opening a Desktop link", async () => {
+  const unlock = vi.fn().mockRejectedValue(new PqError("LegacyWalletPasswordRequired", "Update needed"));
+  const ops = {
+    wallet: () => ({ address: account, kind: "phrase" }), requireIdentity: vi.fn(), isUnlocked: () => false, unlock,
+    pin: () => ({ chainId: "17668", genesisHash: SWAP_TESTNET.genesisHash }), hrp: () => "tice",
+  };
+  const request = vi.spyOn(SwapSession.prototype, "open").mockRejectedValue(new Error("Unexpected request"));
+  vi.spyOn(receipts, "loadReceipt").mockResolvedValue(null);
+  vi.spyOn(SwapSession.prototype, "cancel").mockImplementation(() => {});
+  vi.spyOn(SwapSession.prototype, "disconnect").mockImplementation(() => {});
+  const view = render(<SwapConnect operations={ops as unknown as AccountOperations} walletName="Selected"
+    onExit={vi.fn()} onChanged={vi.fn()} onActivity={vi.fn()} />);
+  const link = screen.getByLabelText<HTMLInputElement>("Desktop link");
+  fireEvent.change(link, { target: { value: "offline placeholder" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review request" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Open the selected wallet in Wallets and choose Update this wallet. Then return here and try again.",
+  );
+  expect(unlock).toHaveBeenCalledTimes(1);
+  expect(request).not.toHaveBeenCalled();
+  expect(link.value).toBe("");
+  // The one-use Desktop link stays masked. No wallet password field should appear.
+  expect(screen.getByLabelText("Desktop link")).toBe(link);
+  expect(link.type).toBe("password");
+  expect(link.autocomplete).toBe("off");
+  const inputs = view.container.querySelectorAll("input");
+  expect(inputs).toHaveLength(1);
+  expect(inputs[0]).toBe(link);
+  expect(screen.queryByLabelText(/previous password/i)).toBeNull();
+});
+
 test("an overlong paste clears the previous link and cannot reach the relay", () => {
   const { open } = setup();
   const field = screen.getByLabelText<HTMLInputElement>("Desktop link");
@@ -156,9 +188,9 @@ test("connecting only shares an address and leaves the next maker review uncheck
   expect(page.approve).toHaveBeenCalledExactlyOnceWith(connect.request, undefined);
   const sign = await page.review("Sign offer");
   fact("Maker", account);
-  fact("You send", "12.5 ICE", "1250 base units");
+  fact("You send", "12.5 ICE (asset aaaa…aaaa, named by its creator)", "1250 base units");
   fact("Send asset ID", left.id);
-  fact("You receive", "3.000001 ICE", "3000001 base units");
+  fact("You receive", "3.000001 ICE (asset aaaa…aaab, named by its creator)", "3000001 base units");
   fact("Receive asset ID", right.id);
   fact("Network fee", "0 tROOT", "Signing is free. The taker pays the fee.");
   fact("Maker nonce", terms.makerNonce);
@@ -183,9 +215,9 @@ test("a taker sees reversed terms and a separate fee, then keeps the receipt if 
   const { confirm } = await page.review("Take offer");
   fact("Maker", maker);
   fact("Send asset ID", right.id);
-  fact("You send", "3.000001 ICE", "3000001 base units");
+  fact("You send", "3.000001 ICE (asset aaaa…aaab, named by its creator)", "3000001 base units");
   fact("Receive asset ID", left.id);
-  fact("You receive", "12.5 ICE", "1250 base units");
+  fact("You receive", "12.5 ICE (asset aaaa…aaaa, named by its creator)", "1250 base units");
   fact("Network fee", "0.00125 tROOT", "Paid separately by you");
   fact("Maker nonce", terms.makerNonce);
   fact("Your next nonce", take.takerNonce);
@@ -205,6 +237,25 @@ test("a taker sees reversed terms and a separate fee, then keeps the receipt if 
   fact("Taker", account);
   expect(page.execute).toHaveBeenCalledTimes(1);
   expect(page.onChanged).toHaveBeenCalledTimes(1);
+  expect(page.deny).not.toHaveBeenCalled();
+});
+
+test.each(["delivered", "lost"])("a refused take stops polling when the reply is %s", async delivery => {
+  const page = setup();
+  const { confirm } = await page.review("Take offer");
+  page.execute.mockImplementationOnce(async (_, record) => {
+    record(receipt);
+    return { offerId: offer.offerId, transactionId: receipt.transactionId, status: "refused" };
+  });
+  if (delivery === "lost") page.approve.mockImplementationOnce(async (_, perform) => {
+    await perform!(() => {});
+    throw new Error("Interrupted");
+  });
+  confirm();
+  await screen.findByText(/The node refused this take.*review another offer/);
+  expect(screen.queryByText("Latest Testnet take")).toBeNull();
+  expect(receipts.trackReceipt).not.toHaveBeenCalled();
+  expect(page.execute).toHaveBeenCalledTimes(1);
   expect(page.deny).not.toHaveBeenCalled();
 });
 
@@ -252,4 +303,45 @@ test.each(["lock", "leave"])("%s during the final check invalidates even a match
   expect(page.approve).not.toHaveBeenCalled();
   expect(page.execute).not.toHaveBeenCalled();
   expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+test("a connected review names a made asset by its creator and asks for one more box when it reads like the coin", async () => {
+  const coin = { id: "0".repeat(64), symbol: "tROOT", decimals: 18 };
+  const fake = { id: "c".repeat(64), symbol: "TROOT", decimals: 18 };
+  for (const [action, trade] of [
+    ["Sign offer", { ...signing, give: { asset: fake.id, amount: "1000" }, want: { asset: coin.id, amount: "500" }, send: fake, receive: coin }],
+    ["Take offer", { ...taking, give: { asset: fake.id, amount: "1000" }, want: { asset: coin.id, amount: "500" }, send: coin, receive: fake }],
+  ] as const) {
+    const page = setup();
+    const { request } = await page.review(action, trade);
+    const fakeLabel = action === "Sign offer" ? "You send" : "You receive";
+    const coinLabel = action === "Sign offer" ? "You receive" : "You send";
+    fact(fakeLabel, "0.000000000000001 TROOT (asset cccc…cccc, named by its creator)");
+    fact(coinLabel, "0.0000000000000005 tROOT");
+    expect(screen.getByText("Check the asset", { selector: "dt" }).nextElementSibling?.textContent).toContain("is a different asset");
+    const matches = screen.getByRole<HTMLInputElement>("checkbox", { name: /I started this request and the code matches/ });
+    const assets = screen.getByRole<HTMLInputElement>("checkbox", { name: /I checked the asset ids/ });
+    expect(button(action).disabled).toBe(true);
+    fireEvent.click(matches);
+    expect(button(action).disabled).toBe(true);
+    fireEvent.click(assets);
+    expect(button(action).disabled).toBe(false);
+    fireEvent.click(assets);
+    expect(button(action).disabled).toBe(true);
+    fireEvent.click(assets);
+    expect(page.approve).not.toHaveBeenCalled();
+    fireEvent.click(button(action));
+    await act(async () => {});
+    expect(page.approve).toHaveBeenCalledTimes(1);
+    expect(request.method).toBe(action === "Sign offer" ? "signSwapOffer" : "takeSwapOffer");
+    cleanup();
+    vi.restoreAllMocks();
+  }
+});
+
+test("an ordinary asset in a connected review raises no warning and needs no extra box", async () => {
+  const page = setup();
+  await page.review("Sign offer");
+  expect(screen.queryByText("Check the asset")).toBeNull();
+  expect(screen.queryByRole("checkbox", { name: /I checked the asset ids/ })).toBeNull();
 });

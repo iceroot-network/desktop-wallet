@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { LockKeyhole } from "lucide-react";
 import Brand from "./Brand";
-import { listOrphanKeystores, startOver, type OrphanKeystore } from "./keystores";
+import { listOrphanKeystores, revealOrphanPhrase, startOver, type OrphanKeystore } from "./keystores";
 import { errorText } from "./network";
 import { ProfileFlowScreen } from "./ProfileScreens";
 import { ShowPhraseFlow } from "./ShowPhraseFlow";
@@ -25,7 +25,8 @@ export function OrphanKeystores({ theme, onClose }: { theme: Theme; onClose: () 
     return () => { cancelled = true; };
   }, []);
   if (chosen) return <ProfileFlowScreen theme={theme}>
-    <ShowPhraseFlow profileId={chosen.profileId} wallet={{ id: chosen.walletId, name: "an unused keystore" }} onExit={() => setChosen(null)} />
+    <ShowPhraseFlow profileId={chosen.profileId} wallet={{ id: chosen.walletId, name: "an unused keystore" }}
+      revealOrphan={password => revealOrphanPhrase(chosen.profileId, chosen.walletId, password)} onExit={() => setChosen(null)} />
   </ProfileFlowScreen>;
   return <div className="load-failure" data-theme={theme}><Brand /><div className="load-failure-card">
     <LockKeyhole size={28} /><span className="eyebrow">UNUSED KEYSTORES</span>
@@ -63,7 +64,7 @@ export function LocalDataRecovery({ theme, error }: { theme: Theme; error: strin
     try { setAside(await startOver()); setStage("done"); }
     catch (reason) { setFailure(errorText(reason, "Could not start over")); setStage("confirm"); }
   }
-  if (stage === "keystores") return <OrphanKeystores theme={theme} onClose={() => setStage(aside ? "done" : "error")} />;
+  if (stage === "keystores") return <OrphanKeystores theme={theme} onClose={() => setStage("done")} />;
   return <div className="load-failure" data-theme={theme}><Brand /><div className="load-failure-card"><LockKeyhole size={28} />
     <span className="eyebrow">LOCAL DATA ERROR</span>
     {stage === "done" ? <>
@@ -74,6 +75,7 @@ export function LocalDataRecovery({ theme, error }: { theme: Theme; error: strin
       <h1>Wallet data could not be opened.</h1>
       <p>{error}</p>
       <p>Your existing local file has been left untouched. The wallet is locked until the read error is resolved.</p>
+      {stage === "error" && <p>To see unused keystores, choose Start over and set the old wallet data file aside first.</p>}
       {stage !== "error" && <div role="alertdialog" aria-labelledby="start-over-title" onKeyDown={event => { if (event.key === "Escape" && stage === "confirm") setStage("error"); }}>
         <p id="start-over-title" ref={confirmTitle} tabIndex={-1}><strong>Start over?</strong></p>
         <p>The old wallet data file is renamed, not deleted, and the wallet opens empty. Your keystores stay as they are. Wallets and contacts in the old file will not show until you add them again; a wallet that has a keystore can show its recovery phrase from the list of unused keystores.</p>
@@ -82,8 +84,7 @@ export function LocalDataRecovery({ theme, error }: { theme: Theme; error: strin
       </div>}
       {stage === "error" && <p>
         <button className="button button-primary" onClick={() => window.location.reload()}>Try again</button>{" "}
-        <button className="button button-ghost" ref={startOverButton} onClick={() => setStage("confirm")}>Start over</button>{" "}
-        <button className="button button-ghost" onClick={() => setStage("keystores")}>Show unused keystores</button>
+        <button className="button button-ghost" ref={startOverButton} onClick={() => setStage("confirm")}>Start over</button>
       </p>}
     </>}
   </div></div>;

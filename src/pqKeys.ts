@@ -52,14 +52,21 @@ export { PqError };
 const SENTENCES: Readonly<Record<string, string>> = {
   WrongPasswordOrCorrupt: "The password is wrong, or this keystore is damaged.",
   WrongPassword: "That password did not unlock this profile.",
+  VaultChanged: "The wallet data changed in another window. Lock and open this profile again.",
+  UpgradeAuthenticationFailed: "Enter the password you used when you first tried to upgrade this profile.",
+  UpgradeConflict: "The saved vault does not match this profile. Both copies were kept.",
   VaultLocked: "This profile is locked. Unlock it to continue.",
   ProfileNotFound: "That profile was not found.",
   ProfileExists: "A profile with this ID already exists.",
   LegacyProfile: "This profile needs a profile password before it can be unlocked.",
   VaultCorrupt: "The encrypted profile vault could not be read.",
+  ResetFailed: "Could not clear wallet data. Your files were kept. Please try again.",
+  ResetRestorePending: "Could not clear wallet data. Your files were kept. Please try again.",
+  ResetCleanupPending: "Some wallet files could not be removed. Close any app using them and reopen IceRoot Wallet to finish clearing data.",
   PinNotChanged: PIN_NOT_CHANGED,
   PinChangedMeanwhile: "The saved network changed while the question was open. Nothing was saved; try again.",
-  KeystoreMissing: "The saved keystore file for this wallet could not be found.",
+  KeystoreMissing: "The saved keystore file for this wallet could not be found. Check your backups first. If removal was interrupted, make sure you have the correct recovery phrase before finishing removal and importing again.",
+  KeystoreUnreadable: "The stored keystore could not be read.",
   LegacyWalletPasswordRequired: "This wallet still uses its previous wallet password. Enter it once to update it to your profile password.",
   InvalidPassword: "This password cannot be used.",
   InvalidPhrase: "This is not a valid recovery phrase.",
@@ -79,12 +86,21 @@ export function toPqError(reason: unknown, phase: Phase = "read"): PqError {
   if (typeof reason === "object" && reason !== null && "code" in reason && typeof reason.code === "string") {
     const message = "message" in reason && typeof reason.message === "string" ? reason.message : "";
     const details = "details" in reason && typeof reason.details === "object" && reason.details !== null ? reason.details as Details : {};
-    const sentence = reason.code === "TooManyAttempts" ? (message || "Too many wrong password attempts. Try again in a moment.") : (SENTENCES[reason.code] ?? sentenceFor(reason.code, details, phase) ?? (message || "The wallet could not do that."));
+    const sentence = reason.code === "TooManyAttempts" ? (message || "Too many wrong password attempts. Try again in a moment.")
+      : reason.code === "WrongPassword" && message === "That password did not open this wallet." ? message
+      : SENTENCES[reason.code] ?? sentenceFor(reason.code, details, phase) ?? (message || "The wallet could not do that.");
     return new PqError(reason.code, sentence, details);
   }
   return new PqError("Unavailable", reason instanceof Error && reason.message ? reason.message : "The wallet could not do that.");
 }
 const refusal = toPqError;
+
+/** Views without a password form send the user back to the selected wallet. */
+export function walletUpdateHint(reason: unknown): string | undefined {
+  return reason instanceof PqError && reason.code === "LegacyWalletPasswordRequired"
+    ? "Open the selected wallet in Wallets and choose Update this wallet. Then return here and try again."
+    : undefined;
+}
 
 /** The words for a `PqError` or any error, never a secret. `ticker` is what the network's coin is shown as (`nativeTicker`). */
 export function pqErrorText(error: unknown, fallback: string, ticker: string = NATIVE_SYMBOL): string {
@@ -324,13 +340,51 @@ export async function openLegacyVaultKey(walletId: string, profileId: string, ol
   return key;
 }
 
+/** Confirm or update one old wallet without leaving a signing key open. */
+export async function updateLocalWallet(
+  profileId: string, walletId: string, place: PqPlace, stillOpen: () => boolean, previous?: string,
+): Promise<void> {
+  if (!isTauri()) throw new PqError("Unavailable", "Post-quantum keys need the desktop app.");
+  const epoch = locks;
+  const requireSession = () => {
+    if (locks !== epoch || !stillOpen()) throw toPqError({ code: "KeyReleased" });
+  };
+  await lockSettled();
+  requireSession();
+  const target = { profileId, walletId, index: place.index, address: place.address };
+  const bytes = previous === undefined ? undefined : secret(previous);
+  try {
+    const opened = await invoke<{ key: number; address: string }>(
+      bytes ? "vault_unlock_legacy_wallet" : "vault_unlock_wallet",
+      bytes ? { ...target, oldPassword: bytes } : target,
+    );
+    try {
+      requireSession();
+      if (opened.address !== place.address) throw toPqError({ code: "WrongWallet" });
+    } finally {
+      try { await command("id_key_release", { key: opened.key }); }
+      catch { throw toPqError({ code: "LockFailed" }); }
+    }
+    requireSession();
+  } catch (reason) {
+    throw toPqError(reason, "read");
+  } finally {
+    bytes?.fill(0);
+  }
+}
+
+/** Invalidate client entries and pending openings without changing native lock confirmation. */
+export function forgetOpenWalletKeys(): void {
+  open.clear();
+  locks += 1;
+}
+
 /**
  * Serializes a native lock command (`wallet_lock` or `profile_lock`) onto the shared lock chain so
  * `lockSettled()` always reflects the latest lock request without races.
  */
 export function enqueueNativeLock(runNative: () => Promise<void>): Promise<void> {
-  open.clear();
-  locks += 1;
+  forgetOpenWalletKeys();
   if (!isTauri()) return Promise.resolve();
   const seq = ++lockSeq;
   const run = async () => {

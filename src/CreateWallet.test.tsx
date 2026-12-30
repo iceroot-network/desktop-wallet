@@ -150,6 +150,35 @@ function visibleText(element: Element): string {
   return shown.textContent ?? "";
 }
 
+test.each([
+  ["create", [], "Main wallet"],
+  ["create", ["Savings"], "Wallet 2"],
+  ["import", ["Main wallet", "wallet 2", "Wallet 4"], "Wallet 3"],
+  ["import", ["Wallet 2", "Wallet 3", " Wallet 4 "], "Wallet 5"],
+] as const)("a suggested wallet name is unused in this profile (%s, %j)", async (mode, existingNames, expected) => {
+  const onFinish = vi.fn<Finish>();
+  const view = (names: readonly string[]) => <CreateWalletFlow theme="dark" mode={mode} profileId="sample"
+    existingNames={names} onFinish={onFinish} onExit={() => {}} />;
+  const { rerender } = render(view(existingNames));
+  if (mode === "create") {
+    const words = await backupWords();
+    confirmBackup();
+    verifyWords(words);
+  } else {
+    const first = await screen.findByLabelText("Word 1 of 24");
+    fireEvent.paste(first, { clipboardData: { getData: () => Array(24).fill("test").join(" ") } });
+    const next = screen.getByRole<HTMLButtonElement>("button", { name: "Continue" });
+    await vi.waitFor(() => expect(next.disabled).toBe(false));
+    fireEvent.click(next);
+  }
+  const input = await screen.findByLabelText<HTMLInputElement>("Wallet name");
+  expect(input.value).toBe(expected);
+  fireEvent.change(input, { target: { value: "Personal" } });
+  rerender(view(["Wallet 2"]));
+  expect(input.value).toBe("Personal");
+  expect(onFinish).not.toHaveBeenCalled();
+});
+
 test("shows the phrase, checks it, then seals it under the unlocked profile vault with no extra password step", async () => {
   const onFinish = vi.fn<Finish>(async () => {});
   render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={() => {}} />);
@@ -298,7 +327,8 @@ test("the backup step asks to save the recovery phrase, and its first mention op
     // A wallet with a password: the keystore variant.
     fireEvent.click(link);
     const dialog = screen.getByRole("dialog", { name: "What is a recovery phrase?" });
-    expect(within(dialog).getByText(/^The password you set in the Password step only unlocks/)).toBeTruthy();
+    expect(within(dialog).getByText("Your profile password protects the encrypted copy on this device. It does not replace your recovery words.")).toBeTruthy();
+    expect(within(dialog).getByText(/You can also import a phrase of 18, 21 or 24 words\./)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Got it" }));
     expect(document.activeElement).toBe(link);
 
@@ -380,6 +410,73 @@ test("Back from Verify shows the same words, and Back from Backup leaves without
   fireEvent.click(screen.getAllByRole("button", { name: /^Back$/ }).find(button => !button.closest("[inert]"))!);
   expect(onExit).toHaveBeenCalledOnce();
   expect(onFinish).not.toHaveBeenCalled();
+});
+
+test.each(["new", "import"] as const)("local names are checked on the %s wallet screen", async mode => {
+  const onFinish = vi.fn<Finish>(async () => {});
+  render(<CreateWalletFlow mode={mode === "import" ? "import" : undefined} theme="dark" profileId="profile"
+    onFinish={onFinish} onExit={() => {}} />);
+  if (mode === "new") {
+    const words = await backupWords();
+    confirmBackup();
+    verifyWords(words);
+  } else {
+    const first = await screen.findByLabelText("Word 1 of 24");
+    fireEvent.paste(first, { clipboardData: { getData: () => Array(24).fill("test").join(" ") } });
+    const next = screen.getByRole<HTMLButtonElement>("button", { name: "Continue" });
+    await vi.waitFor(() => expect(next.disabled).toBe(false));
+    fireEvent.click(next);
+  }
+  const field = await screen.findByLabelText<HTMLInputElement>("Wallet name");
+  fireEvent.change(field, { target: { value: "Savings\taccount" } });
+  expect(field.value).toBe("Savings account");
+  expect(onFinish).not.toHaveBeenCalled();
+});
+
+test("a duplicate import is distinct from a store that is already busy", async () => {
+  const onFinish = vi.fn<Finish>().mockRejectedValueOnce(new Error("Storage is already busy.")).mockResolvedValue(undefined);
+  render(<CreateWalletFlow mode="import" theme="dark" profileId="profile" onFinish={onFinish} onExit={() => {}} />);
+  const first = await screen.findByLabelText("Word 1 of 24");
+  fireEvent.paste(first, { clipboardData: { getData: () => Array(24).fill("test").join(" ") } });
+  const next = screen.getByRole<HTMLButtonElement>("button", { name: "Continue" });
+  await vi.waitFor(() => expect(next.disabled).toBe(false));
+  fireEvent.click(next);
+  fireEvent.change(await screen.findByLabelText("Wallet name"), { target: { value: "Sample" } });
+  fireEvent.click(screen.getByRole("button", { name: "Import wallet" }));
+  await screen.findByText("Storage is already busy.");
+  fireEvent.click(screen.getByRole("button", { name: "Save wallet" }));
+  await vi.waitFor(() => expect(onFinish).toHaveBeenCalledTimes(2));
+  expect(made.sealed).toHaveLength(1);
+  expect(onFinish.mock.calls[0]![0].id).toBe(onFinish.mock.calls[1]![0].id);
+});
+
+test.each(["early", "late"] as const)("new wallet save respects when the held item was consumed (%s)", async stage => {
+  const { toPqError } = await import("./pqKeys");
+  const message = "The wallet could not be saved. Keep your written recovery phrase. Leave setup and use Import wallet to try again.";
+  made.sealFailure = stage === "early" ? new Error("Try again.") : toPqError({ code: "NewWalletNotSaved", message });
+  const onFinish = vi.fn<Finish>().mockResolvedValue(undefined);
+  const exit = vi.fn();
+  render(<CreateWalletFlow theme="dark" profileId="profile-1" onFinish={onFinish} onExit={exit} />);
+  const words = await backupWords();
+  confirmBackup();
+  verifyWords(words);
+  await screen.findByRole("heading", { name: "Name and save" });
+  fireEvent.click(createButton());
+  if (stage === "early") {
+    await screen.findByText("Try again.");
+    made.sealFailure = null;
+    fireEvent.click(createButton());
+    await vi.waitFor(() => expect(onFinish).toHaveBeenCalledTimes(1));
+    return;
+  }
+  await screen.findByText(message);
+  expect(screen.queryByRole("button", { name: "Create wallet" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Return to step/ })).toBeNull();
+  expect(screen.queryByLabelText("Wallet name")).toBeNull();
+  expect(document.querySelector('[aria-busy="true"]')).toBeNull();
+  expect(onFinish).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  expect(exit).toHaveBeenCalledTimes(1);
 });
 
 test("after a failed save the sealed wallet is kept, and saving again reuses the sealed wallet without re-sealing", async () => {

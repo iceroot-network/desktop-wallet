@@ -15,7 +15,9 @@
 // Porting: the browser and mobile wallets pass their own `post` and keep everything else.
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { MAX_UNITS, readUnits } from "./amount";
 import { ChainError as SharedChainError, decodeNodeAnswer, postRead, transactionFinality } from "./shared/wallet-ops/heartwood";
+import type { ValidatorInactivity } from "./chainTypes";
 import type { NodeBase } from "./networks";
 import { readPayoutSources, type PayoutSource } from "./blockPayout";
 
@@ -137,13 +139,49 @@ function accountName(details: Json, address: string): string | undefined {
   const name = details["name"];
   return details["address"] === address && typeof name === "string" && /^[a-z]{1,20}$/.test(name) ? name : undefined;
 }
+
+/** Core omits the vote for a non-voter. A present allocation is usable only as a whole. */
+export function accountVote(details: Json, address: string) {
+  if (!address || details["address"] !== address) return null;
+  if (!("vote" in details)) return [];
+  const rows = details["vote"];
+  if (!Array.isArray(rows) || rows.length > 10_000) return null;
+  const vote: { validator: string; basisPoints: number }[] = [];
+  const names = new Set<string>();
+  let total = 0;
+  for (const row of rows) {
+    if (!isRecord(row)) return null;
+    const validator = "validator" in row ? row["validator"] : row["name"];
+    const basisPoints = "basis_points" in row ? row["basis_points"] : row["basisPoints"];
+    if (typeof validator !== "string" || !/^[a-z]{1,20}$/.test(validator) || names.has(validator) ||
+        typeof basisPoints !== "number" || !Number.isSafeInteger(basisPoints) || basisPoints <= 0 ||
+        ("name" in row && row["name"] !== validator) ||
+        ("basisPoints" in row && row["basisPoints"] !== basisPoints)) return null;
+    total += basisPoints;
+    if (total > 10_000) return null;
+    names.add(validator);
+    vote.push({ validator, basisPoints });
+  }
+  return vote.length === 0 || total === 10_000 ? vote : null;
+}
+
+/** Permanent resignation restores voting only. The account keeps its validator name and history. */
+export function accountAllowsVoting(details: Json, address: string): boolean {
+  if (details["address"] !== address) return false;
+  const validator = details["validator"];
+  if (details["ever_validator"] === false) return validator == null && details["validator_name"] == null;
+  if (details["ever_validator"] !== true || !isRecord(validator) || validator["status"] !== "resigned_permanent") return false;
+  const name = validator["name"] ?? details["validator_name"];
+  return name == null || (typeof name === "string" && /^[a-z]{1,20}$/.test(name) &&
+    (details["name"] == null || name === details["name"]));
+}
+
 function count(value: unknown, what: string): number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : bad(what);
 }
 /** A decimal string of base units, optionally negative. */
 function units(value: unknown, what: string, signed = false): bigint {
-  if (typeof value !== "string" || !(signed ? /^-?(0|[1-9][0-9]{0,40})$/ : /^(0|[1-9][0-9]{0,40})$/).test(value)) return bad(what);
-  return BigInt(value);
+  return readUnits(value, signed) ?? bad(what);
 }
 function hash(value: unknown, what: string): string {
   return typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : bad(what);
@@ -155,6 +193,11 @@ function optionalBool(value: unknown, what: string): boolean | null {
 function blockIdentifier(value: unknown, what: string): { height: number; hash: string } {
   const entry = rec(value, what);
   return { height: count(entry["index"], `${what}.index`), hash: hash(entry["hash"], `${what}.hash`) };
+}
+
+function directoryBlock(answer: Json): string {
+  const { height, hash } = blockIdentifier(answer["block_identifier"], "block_identifier");
+  return `${height}:${hash}`;
 }
 
 /** The chain as `/network/configuration` describes it. */
@@ -178,7 +221,7 @@ export type RelayStatus = {
   readonly height: number;
   readonly hash: string;
   readonly timestampMs: number;
-  readonly synced: boolean;
+  readonly synced: boolean | null;
   readonly chainId: number;
   readonly genesisHash: string;
   readonly round: number;
@@ -204,15 +247,19 @@ export type AccountState = {
   readonly balance: bigint;
   /** The nonce of the account's last confirmed transaction. */
   readonly nonce: bigint;
-  /** The nonce counting the transactions waiting in the relay's pool, when it reported it. */
+  /** Highest nonce in this node's pool, or the confirmed nonce when its pool is empty. */
   readonly pendingNonce: bigint | null;
+  readonly pendingAtNode?: true;
   /** Whether the chain has seen the account. */
   readonly exists: boolean;
   /** How the account is authenticated (`key`, or another state), and the id of its key. */
   readonly authentication: { readonly state: string; readonly keyId: string | null } | null;
   readonly everValidator: boolean | null;
+  readonly canVote: boolean;
   /** The validator vote entries reported by `/account/details`, when present. */
   readonly vote?: readonly { readonly validator: string; readonly basisPoints: number }[];
+  /** A mismatched account or malformed allocation cannot support a vote status. */
+  readonly voteUnavailable?: boolean;
   /** The validator name when this account is a validator, or null. */
   readonly validatorName?: string | null;
   /** The public name held by this account, whether or not it is a validator. */
@@ -239,7 +286,10 @@ export type HistoryEntry = {
   readonly direction: "sent" | "received" | "to-self" | "other";
   /** The recipients of a transfer, with their amounts. */
   readonly payments: readonly { readonly address: string; readonly amount: bigint }[];
-  /** Non-ROOT native asset metadata when this transfer moved a custom asset. */
+  /** The amount burned or the selected account's genesis allocation. Fees are separate. */
+  readonly amount?: bigint;
+  readonly resignation?: "temporary" | "permanent" | "revoke";
+  /** Non-ROOT native asset metadata for a transfer or burn. */
   readonly asset?: { readonly id: string; readonly symbol: string; readonly decimals: number };
   /**
    * Set on a block-level record, the credits the chain itself pays at the end of a block (`metadata.kind` is `block`): the
@@ -247,14 +297,13 @@ export type HistoryEntry = {
    * no sender, no type and no fee: `type` is `BLOCK_FEE_SHARE`, `BLOCK_REWARD`, `BLOCK_PAYOUT` or `BLOCK_DONATION`, `sender`
    * is empty, `fee` is 0, `id` and `blockId` are the block's, and the amounts are only the credits of the account the history
    * was read for. A record that credits the account nothing is not an entry. `source` is where a payout above 0 came from, by
-   * the block's header: a fee share, a block reward, or unknown when the header was not read.
+   * matching the credit with its header. The source can remain unknown.
    */
   readonly credit?: { readonly reward: bigint; readonly donation: bigint; readonly source?: PayoutSource };
 };
 
 /**
- * The `type` of a block-level history entry: the producer's payout (a fee share when the block's reward is 0, a block reward when
- * it is above 0, a block payout when the header was not read), or, for an account paid no payout, a donation.
+ * The producer's recorded credit, classified only when unambiguous, or a donation without a producer credit.
  */
 export const BLOCK_REWARD = "BLOCK_REWARD";
 export const BLOCK_FEE_SHARE = "BLOCK_FEE_SHARE";
@@ -270,7 +319,14 @@ export function payoutType(source: PayoutSource): string {
  * A page of history. `skipped` counts the records of the page whose shape this reader does not know (kept out of
  * `entries`): one record it cannot read never makes the page fail.
  */
-export type HistoryPage = { readonly entries: readonly HistoryEntry[]; readonly total: number; readonly nextOffset: number | null; readonly skipped: number };
+export type HistoryPage = {
+  readonly entries: readonly HistoryEntry[];
+  readonly total: number;
+  readonly nextOffset: number | null;
+  readonly skipped: number;
+  /** The indexer's tip at the time of the search, independent of the individual records. */
+  readonly indexedHeight?: number;
+};
 
 /** A block as the indexer's search lists it. */
 export type BlockSummary = {
@@ -286,18 +342,34 @@ export type BlockSummary = {
 };
 export type BlockPage = { readonly blocks: readonly BlockSummary[]; readonly total: number; readonly nextOffset: number | null };
 
+/** Only the relay's explicit inactivity record explains a temporary resignation. */
+export function readInactivity(item: Json, block: unknown): ValidatorInactivity | undefined {
+  if (item["status"] !== "resigned_temporary" || !isRecord(block)) return;
+  const details = item["resignation"];
+  if (!isRecord(details) || details["reason"] !== "inactivity") return;
+  const valid = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  const registered = item["registration_height"];
+  const height = details["height"];
+  const at = block["index"];
+  const round = details["last_inactive_round"];
+  const earliest = details["earliest_revoke_height"];
+  if (!valid(registered) || !valid(height) || !valid(at) || !valid(round) || height < registered || height > at) return;
+  return { lastRound: round, earliestRevoke: valid(earliest) && earliest > height ? earliest : null };
+}
+
 /** A validator of the directory. */
 export type ValidatorEntry = {
   readonly name: string;
   readonly address: string;
   readonly status: "active" | "resigned_temporary" | "resigned_permanent";
+  readonly inactivity?: ValidatorInactivity;
   readonly registrationHeight: number;
   readonly rank: number | null;
   readonly voteWeight: bigint;
   readonly voters: number;
   readonly softwareVersion: string | null;
 };
-export type ValidatorPage = { readonly validators: readonly ValidatorEntry[]; readonly total: number; readonly nextOffset: number | null };
+export type ValidatorPage = { readonly block?: string; readonly validators: readonly ValidatorEntry[]; readonly total: number; readonly nextOffset: number | null };
 
 const ROOT_ASSET = "0".repeat(64);
 
@@ -421,20 +493,19 @@ export class HeartwoodReader {
     for (const entry of list(balance["balances"], "balances")) {
       const item = rec(entry, "balances[]");
       if (isRoot(item["currency"])) total += units(item["value"], "balances[].value");
+      if (total > MAX_UNITS) bad("balances");
     }
     const metadata = isRecord(balance["metadata"]) ? balance["metadata"] : {};
     const details = await this.#ask(this.target.relay, "/account/details", identifier);
     const authentication = isRecord(details["authentication"]) ? details["authentication"] : null;
-    const rawVote = Array.isArray(details["vote"]) ? details["vote"] : [];
-    const vote: { validator: string; basisPoints: number }[] = [];
-    for (const item of rawVote) {
-      if (!isRecord(item)) continue;
-      const validator = typeof item["validator"] === "string" ? item["validator"] : typeof item["name"] === "string" ? item["name"] : null;
-      const bp = typeof item["basis_points"] === "number" ? item["basis_points"] : typeof item["basisPoints"] === "number" ? item["basisPoints"] : null;
-      if (validator !== null && bp !== null && Number.isSafeInteger(bp) && bp >= 0) vote.push({ validator, basisPoints: bp });
-    }
+    const vote = accountVote(details, address);
     const validatorObj = isRecord(details["validator"]) ? details["validator"] : null;
     const registeredName = accountName(details, address);
+    // Compare only values from the same details response. A nonce gap is not a transaction count.
+    const confirmed = readUnits(details["nonce"]);
+    const pendingNonce = typeof details["mempool_nonce"] === "string" ? units(details["mempool_nonce"], "mempool_nonce") : null;
+    const waiting = details["address"] === address && confirmed !== null && pendingNonce !== null &&
+      pendingNonce > confirmed && pendingNonce < (1n << 64n);
     const validatorName = typeof validatorObj?.["name"] === "string"
       ? validatorObj["name"]
       : typeof details["validator_name"] === "string"
@@ -446,11 +517,14 @@ export class HeartwoodReader {
       address,
       balance: total,
       nonce: metadata["nonce"] === undefined ? units(details["nonce"] ?? "0", "nonce") : units(metadata["nonce"], "metadata.nonce"),
-      pendingNonce: typeof details["mempool_nonce"] === "string" ? units(details["mempool_nonce"], "mempool_nonce") : null,
+      pendingNonce,
+      ...(waiting ? { pendingAtNode: true } : {}),
       exists: details["exists"] === true || metadata["exists"] === true,
       authentication: authentication ? { state: text(authentication["state"], "authentication.state"), keyId: typeof authentication["key_id"] === "string" ? authentication["key_id"] : null } : null,
       everValidator: optionalBool(details["ever_validator"], "ever_validator"),
-      vote,
+      canVote: accountAllowsVoting(details, address),
+      vote: vote ?? [],
+      voteUnavailable: vote === null,
       validatorName,
       ...(registeredName ? { registeredName } : {}),
       height: stamp.height,
@@ -460,17 +534,20 @@ export class HeartwoodReader {
   /** A page of the transactions that touch `address`, newest first (`/search/transactions` of the indexer). */
   async history(address: string, offset = 0, limit = 25): Promise<HistoryPage> {
     const answer = await this.#ask(this.#indexer(), "/search/transactions", { address, offset, limit });
+    const stamp = answer["block_identifier"];
+    const indexedHeight = stamp === undefined ? undefined : blockIdentifier(stamp, "block_identifier").height;
     const read = readHistory(answer, address);
-    const entries = await this.#withPayoutSources(read.entries, address);
-    const skipped = read.skipped;
-    return { entries, total: count(answer["total_count"], "total_count"), nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null, skipped };
+    const entries = await this.#withPayoutSources(read.entries, address, list(answer["transactions"], "transactions"));
+    return {
+      entries, indexedHeight, skipped: read.skipped, total: count(answer["total_count"], "total_count"),
+      nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null,
+    };
   }
 
   /** The payouts of a page, named by where they came from (blockPayout.ts); the page is the same when the block headers cannot be read. */
-  async #withPayoutSources(entries: HistoryEntry[], address: string): Promise<HistoryEntry[]> {
-    const paid = entries.filter(entry => entry.credit !== undefined && entry.credit.reward > 0n);
-    if (paid.length === 0) return entries;
-    const sources = await readPayoutSources(body => this.#ask(this.#indexer(), "/search/blocks", body), address, paid.map(entry => entry.height));
+  async #withPayoutSources(entries: HistoryEntry[], address: string, items: readonly unknown[]): Promise<HistoryEntry[]> {
+    if (!entries.some(entry => entry.credit && entry.credit.reward > 0n)) return entries;
+    const sources = await readPayoutSources(body => this.#ask(this.#indexer(), "/search/blocks", body), address, items);
     return entries.map(entry => {
       if (entry.credit === undefined || entry.credit.reward === 0n) return entry;
       const source = sources.get(entry.height) ?? "unknown";
@@ -495,7 +572,7 @@ export class HeartwoodReader {
         if (hash(rec(transaction["transaction_identifier"], "transaction_identifier")["hash"], "hash") === id) bad("transaction lookup");
       }
     }
-    return this.#withPayoutSources(entries, address);
+    return this.#withPayoutSources(entries, address, list(answer["transactions"], "transactions"));
   }
 
   /** A page of the newest blocks (`/search/blocks` of the indexer). */
@@ -525,13 +602,36 @@ export class HeartwoodReader {
       return {
         name: text(found["name"], "name"), address: text(found["address"], "address"), status,
         registrationHeight: count(found["registration_height"], "registration_height"),
+        inactivity: readInactivity(found, answer["block_identifier"]),
         rank: typeof ranking["rank"] === "number" ? count(ranking["rank"], "ranking.rank") : null,
         voteWeight: units(ranking["vote_weight"] ?? "0", "ranking.vote_weight"),
         voters: typeof ranking["voters"] === "number" ? count(ranking["voters"], "ranking.voters") : 0,
         softwareVersion: typeof attestation["software_version"] === "string" ? attestation["software_version"] : null,
       };
     });
-    return { validators, total: count(answer["total_count"], "total_count"), nextOffset: typeof answer["next_offset"] === "number" ? count(answer["next_offset"], "next_offset") : null };
+    // Older relays can still supply registration data without a usable block identifier.
+    let block: string | undefined;
+    try { block = directoryBlock(answer); } catch { /* Leave seat information unavailable. */ }
+    const nextOffset = answer["next_offset"] == null ? null : count(answer["next_offset"], "next_offset");
+    return { block, validators, total: count(answer["total_count"], "total_count"), nextOffset };
+  }
+
+  /** The actual seat holders at the directory's block, including any awaiting replacement. */
+  async roundValidators(block: string): Promise<ReadonlyMap<string, string>> {
+    const answer = await this.#ask(this.target.relay, "/round/validators");
+    const rows = list(answer["validators"], "validators");
+    if (directoryBlock(answer) !== block || count(answer["seats"], "seats") !== rows.length) bad("round validators");
+    const roster = new Map<string, string>();
+    const names = new Set<string>();
+    for (const row of rows) {
+      const seat = rec(row, "validators[]");
+      const address = text(seat["address"], "address");
+      const name = text(seat["name"], "name");
+      if (!address || !name || roster.has(address) || names.has(name)) bad("round validator");
+      roster.set(address, name);
+      names.add(name);
+    }
+    return roster;
   }
 }
 
@@ -595,6 +695,15 @@ function readBlockCredit(found: Json, transaction: Json, block: { height: number
   };
 }
 
+/** A claim or refund can pay the account that submitted it. Fees are separate. */
+export function lockPayoutDirection(type: string, sender: string, viewer: string, operations: readonly unknown[]): HistoryEntry["direction"] | null {
+  if (type !== "TIME_LOCK_CLAIM" && type !== "HTLC_CLAIM" && type !== "HTLC_REFUND") return null;
+  const received = operations.some(op => isRecord(op) && op["type"] === type &&
+    isRecord(op["account"]) && op["account"]["address"] === viewer &&
+    isRecord(op["amount"]) && (readUnits(op["amount"]["value"]) ?? 0n) > 0n);
+  return received ? "received" : sender === viewer ? "sent" : "other";
+}
+
 function readTransaction(found: Json, transaction: Json, block: { height: number; hash: string }, address: string): HistoryEntry {
   const id = hash(rec(transaction["transaction_identifier"], "transaction_identifier")["hash"], "hash");
   const meta = rec(transaction["metadata"], "metadata");
@@ -606,8 +715,18 @@ function readTransaction(found: Json, transaction: Json, block: { height: number
   const payments = typeName === "TRANSFER"
     ? outputs.map(output => ({ address: text(rec(output, "outputs[]")["recipient"], "recipient"), amount: units(rec(output, "outputs[]")["amount"], "amount") }))
     : [];
+  let amount: bigint | undefined;
+  if (typeName === "BURN" && body["amount"] !== undefined) amount = units(body["amount"], "burn amount");
+  if (typeName === "GENESIS_ISSUE") {
+    for (const op of operations) {
+      if (op["type"] !== "GENESIS_ISSUE" || !isRecord(op["account"]) || op["account"]["address"] !== address) continue;
+      const value = units(rec(op["amount"], "amount")["value"], "genesis amount", true);
+      if (value > 0n) amount = (amount ?? 0n) + value;
+    }
+  }
+  const kind = typeName === "VALIDATOR_RESIGN" ? body["kind"] : undefined;
   let asset: HistoryEntry["asset"] | undefined;
-  if (typeName === "TRANSFER") {
+  if (typeName === "TRANSFER" || typeName === "BURN") {
     const assetOp = operations.find(operation => operation["type"] !== "FEE" && isRecord(operation["amount"]) && isRecord(operation["amount"]["currency"]) && !isRoot(operation["amount"]["currency"]));
     const currency = assetOp && isRecord(assetOp["amount"]) && isRecord(assetOp["amount"]["currency"]) ? assetOp["amount"]["currency"] : null;
     const bodyAssetId = typeof body["asset_id"] === "string" ? body["asset_id"] : typeof body["asset"] === "string" ? body["asset"] : null;
@@ -615,21 +734,26 @@ function readTransaction(found: Json, transaction: Json, block: { height: number
       const curMeta = isRecord(currency["metadata"]) ? currency["metadata"] : null;
       const id = (typeof curMeta?.["asset_id"] === "string" ? curMeta["asset_id"] : bodyAssetId) ?? "";
       const symbol = typeof currency["symbol"] === "string" && currency["symbol"] !== "" ? currency["symbol"] : "ASSET";
-      const decimals = typeof currency["decimals"] === "number" && Number.isSafeInteger(currency["decimals"]) && currency["decimals"] >= 0 ? currency["decimals"] : 0;
-      if (id || symbol !== ROOT_TOKEN.symbol) asset = { id, symbol, decimals };
+      if (id || symbol !== ROOT_TOKEN.symbol) {
+        const decimals = count(currency["decimals"], "decimals");
+        if (decimals > 18) bad("decimals");
+        asset = { id, symbol, decimals };
+      }
     } else if (bodyAssetId && !/^0+$/.test(bodyAssetId)) {
       asset = { id: bodyAssetId, symbol: "ASSET", decimals: 0 };
     }
   }
   const received = operations.some(operation => isRecord(operation["account"]) && operation["account"]["address"] === address && operation["type"] !== "FEE" && isRecord(operation["amount"]) && typeof operation["amount"]["value"] === "string" && !operation["amount"]["value"].startsWith("-") && operation["amount"]["value"] !== "0");
-  const direction: HistoryEntry["direction"] = sender === address
+  const direction: HistoryEntry["direction"] = lockPayoutDirection(typeName, sender, address, operations) ?? (sender === address
     ? (payments.length > 0 && payments.every(payment => payment.address === address) ? "to-self" : "sent")
-    : received ? "received" : "other";
+    : received ? "received" : "other");
   return {
     id, height: block.height, blockId: block.hash, type: typeName, sender,
     nonce: units(meta["nonce"], "nonce"), fee: units(meta["fee"], "fee"), memo: typeof meta["memo"] === "string" ? meta["memo"] : "",
     confirmations: typeof meta["confirmations"] === "number" ? count(meta["confirmations"], "confirmations") : null,
     finalized: optionalBool(transactionFinality(meta, found), "finalized"), direction, payments,
+    ...(amount !== undefined ? { amount } : {}),
+    ...(kind === "temporary" || kind === "permanent" || kind === "revoke" ? { resignation: kind } : {}),
     ...(asset ? { asset } : {}),
   };
 }
@@ -638,11 +762,12 @@ function readTransaction(found: Json, transaction: Json, block: { height: number
 export function readStatus(answer: Json): RelayStatus {
   const tip = blockIdentifier(answer["current_block_identifier"], "current_block_identifier");
   const genesis = blockIdentifier(answer["genesis_block_identifier"], "genesis_block_identifier");
-  const sync = rec(answer["sync_status"], "sync_status");
+  const sync = answer["sync_status"];
+  const synced = isRecord(sync) ? sync["synced"] : null;
   const metadata = rec(answer["metadata"], "metadata");
   return {
     height: tip.height, hash: tip.hash, timestampMs: count(answer["current_block_timestamp"], "current_block_timestamp"),
-    synced: sync["synced"] === true, chainId: count(metadata["chain_id"], "metadata.chain_id"), genesisHash: genesis.hash,
+    synced: typeof synced === "boolean" ? synced : null, chainId: count(metadata["chain_id"], "metadata.chain_id"), genesisHash: genesis.hash,
     round: count(metadata["round"], "metadata.round"), seats: count(metadata["seats"], "metadata.seats"),
     softwareVersion: text(metadata["software_version"], "metadata.software_version"),
     finalizedHeight: metadata["finalized_height"] === undefined ? null : count(metadata["finalized_height"], "metadata.finalized_height"),

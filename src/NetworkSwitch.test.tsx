@@ -130,8 +130,14 @@ test("the note on the question of a pinned profile names the two buttons of the 
   const [, keep, accept] = words!;
   await openSettingsNetwork();
   fireEvent.click(await screen.findByRole("button", { name: "Use this network" }));
-  await screen.findByRole("heading", { name: "Switch to Custom network?" });
-  const note = document.querySelector(".profile-flow-note")!.textContent!;
+  const question = await screen.findByRole("heading", { name: "Switch to Custom network?" });
+  // The picker can still be leaving. Only the active question explains the native decision.
+  const notice = question.closest(".flow-form")!.querySelector(".profile-flow-note")!;
+  expect(notice.closest('[aria-hidden="true"], [inert]')).toBeNull();
+  for (const hint of screen.queryAllByText("Turn on Dev mode in Settings to edit your custom network.")) {
+    expect(hint.closest('[aria-hidden="true"][inert]')).not.toBeNull();
+  }
+  const note = notice.textContent!;
   expect(note).toContain(`choose ${accept} there to switch, or ${keep} to stay`);
   // The switch is not a reset, and the note no longer names the reset dialog's buttons.
   expect(note).not.toMatch(/reset|Pin the new identity|Keep the old one/i);

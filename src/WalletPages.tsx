@@ -1,19 +1,21 @@
-import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useCallback, useState, type CSSProperties, type ReactNode } from "react";
 import { Activity, ArrowDown, ArrowDownLeft, ArrowRight, ArrowRightLeft, ArrowUp, ArrowUpDown, ArrowUpRight, AtSign,
   BadgeCheck, Check, ChevronLeft, ChevronRight, ChevronsUpDown, CircleMinus, Coins, Copy, Flame, Globe2, HandCoins, KeyRound, Layers,
   ListFilter, LockKeyhole, LockKeyholeOpen, Search, Server, ShieldCheck, Vote, WalletMinimal } from "lucide-react";
 import { formatCalendarTime, gregorianToIfc, parseTimestamp, type CalendarMode } from "./calendar";
 import type { Network, TxRecord, ValidatorInfo, VoteEntry } from "./chainTypes";
+import { localDisplayNames } from "./storage";
 import { ValidatorBadge } from "./ValidatorBadge";
 import { WalletIcon } from "./WalletIcon";
 import { IceLandscape } from "./Illustrations";
-import { errorText } from "./network";
 import { accountDetails, heartwoodOf, recordAsset, recordCredit, recordFinality } from "./heartwoodNetwork";
+import { lookAlikeWarning, NATIVE_ASSET_ID, valueText } from "./shared/wallet-ops/assetText";
 import { exactAmount } from "./shared/wallet-ops/pqOperations";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { QrCode } from "./QrCode";
 import { TEST_ROOT_URL, isTestNetwork } from "./testRoot";
 import { canOpenPages, openPublicPage } from "./openPage";
+import { useOperationRead } from "./useOperationRead";
 import { activityRowsOf, incomingLockRows } from "./activityRows";
 import { typeLabel, type ActivityLine, type ActivityRow } from "./activityDetail";
 import { activityAddress, useActivityNames } from "./activityNames";
@@ -27,14 +29,15 @@ import "./transfer-pages.css";
 
 /** What every page of a connected profile reads: the network, the wallet data and the selection. */
 /** `heldIds`: the wallets from a recovery phrase. The portfolio total counts only these; Receive also shows tracked addresses with a view-only note. */
-export type WalletPageProps = { fixedWallet?: boolean; net: Network; data: WalletData; selectedWalletId: string; onSelectWallet: (id: string) => void; hideBalances?: boolean; heldIds?: ReadonlySet<string>; calendar?: CalendarMode };
+export type WalletPageProps = { walletLabels?: ReadonlyMap<string, string>; fixedWallet?: boolean; net: Network; data: WalletData; selectedWalletId: string; onSelectWallet: (id: string) => void; retryDirectory?: () => Promise<void>; hideBalances?: boolean; heldIds?: ReadonlySet<string>; calendar?: CalendarMode };
 
 const walletFor = (props: WalletPageProps) => props.data.wallets.find(wallet => wallet.ref.id === props.selectedWalletId);
 const hidden = "••••";
 
 export function WalletSelect(props: WalletPageProps) {
   if (props.fixedWallet || props.data.wallets.length < 2) return null;
-  return <label className="wallet-select">Wallet<select value={props.selectedWalletId} onChange={event => props.onSelectWallet(event.target.value)}>{props.data.wallets.map(wallet => <option key={wallet.ref.id} value={wallet.ref.id}>{wallet.ref.name}</option>)}</select></label>;
+  const names = props.walletLabels ?? localDisplayNames(props.data.wallets.map(wallet => wallet.ref), "Wallet");
+  return <label className="wallet-select">Wallet<select value={props.selectedWalletId} onChange={event => props.onSelectWallet(event.target.value)}>{props.data.wallets.map(wallet => <option key={wallet.ref.id} value={wallet.ref.id}>{names.get(wallet.ref.id) ?? wallet.ref.name}</option>)}</select></label>;
 }
 
 /**
@@ -69,6 +72,7 @@ export function WalletPanel<F>({ heading, walletId, body, ...props }: WalletPage
  */
 export function CurrentVote({ view, validators }: { view: WalletView | undefined; validators: readonly ValidatorInfo[] }) {
   if (!view) return <p>Select a wallet that can be read on this network.</p>;
+  if (accountDetails(view.info)?.voteUnavailable) return <p>Vote status unavailable</p>;
   return <VoteEntries entries={view.info.vote} validators={validators} />;
 }
 
@@ -95,9 +99,9 @@ export function VoteEntries({ entries, validators }: {
 }
 
 /** Wallets the network cannot read, with the reason: never shown with a balance. */
-function Unreadable({ data }: { data: WalletData }) {
+function Unreadable({ data, labels }: { data: WalletData; labels: ReadonlyMap<string, string> }) {
   if (!data.unreadable.length) return null;
-  return <div className="error-banner" role="note"><div>{data.unreadable.map(({ ref, problem }) => <p key={ref.id}>{ref.name}: {problem}</p>)}</div></div>;
+  return <div className="error-banner" role="note"><div>{data.unreadable.map(({ ref, problem }) => <p key={ref.id}>{labels.get(ref.id) ?? ref.name}: {problem}</p>)}</div></div>;
 }
 
 export function WalletOverview(props: WalletPageProps & {
@@ -107,21 +111,25 @@ export function WalletOverview(props: WalletPageProps & {
   const held = props.heldIds;
   const tracked = (id: string) => held !== undefined && !held.has(id);
   const wallets = props.data.wallets.map(({ ref }) => ({ id: ref.id, name: ref.name, icon: ref.icon, detail: tracked(ref.id) ? "Tracked" : "Wallet" }));
+  const labels = props.walletLabels ?? localDisplayNames(wallets, "Wallet");
   const scoped = props.data.wallets.find(wallet => wallet.ref.id === scopedWalletId(scope));
   const counted = props.data.wallets.filter(wallet => !tracked(wallet.ref.id));
-  const total = counted.reduce((sum, wallet) => sum + wallet.balance, 0n);
-  const amount = props.hideBalances ? hidden : scoped ? formatAmount(props.net, scoped.balance) : props.data.wallets.length ? formatAmount(props.net, total) : "No wallets yet";
+  const updating = scoped ? !!scoped.awaitingRefresh : counted.some(wallet => wallet.awaitingRefresh);
+  const amount = props.hideBalances ? hidden
+    : updating ? "Updating…"
+      : scoped ? formatAmount(props.net, scoped.balance)
+        : props.data.wallets.length ? formatAmount(props.net, counted.reduce((sum, wallet) => sum + wallet.balance, 0n)) : "No wallets yet";
   // The scope only changes this summary. A previous sender must never determine whose history is shown.
   const preview = scoped ?? (wallets.length === 1 ? props.data.wallets[0] : undefined);
   const previewProps = preview && { ...props, selectedWalletId: preview.ref.id, fixedWallet: true };
   return <div className="dashboard-view wallet-dashboard">
-    <Unreadable data={props.data} />
+    <Unreadable data={props.data} labels={labels} />
     <section className="portfolio-hero">
       <div className="portfolio-copy">
-        {wallets.length > 0 && <WalletScopePicker wallets={wallets} scope={scope} onScope={setScope} />}
+        {wallets.length > 0 && <WalletScopePicker wallets={wallets} labels={labels} scope={scope} onScope={setScope} />}
         <span className="eyebrow">{scoped ? "WALLET BALANCE" : "TOTAL PORTFOLIO"}</span>
         <h2><PortfolioAmount amount={amount} symbol={nativeTicker(props.net)} /></h2>
-        <span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Tracked addresses are not counted." : ""}</span>
+        {!updating && <span className="connection-note">Read at block {String(props.data.height)}{!scoped && counted.length < props.data.wallets.length ? ". Tracked addresses are not counted." : ""}</span>}
         <div className="portfolio-actions">
           <button type="button" className="button button-primary" onClick={() => scoped ? props.onOpenWallet(scoped.ref.id) : props.onWallets()}>
             <WalletMinimal size={17} />{scoped ? "Open wallet" : "View wallets"}
@@ -133,20 +141,21 @@ export function WalletOverview(props: WalletPageProps & {
     </section>
     {preview && previewProps ? <>
       <div className="wt-preview-identity">
-        <span className="wt-icon"><WalletIcon name={preview.ref.name} value={preview.ref.icon} /></span><strong>{preview.ref.name}</strong>
+        <span className="wt-icon"><WalletIcon name={preview.ref.name} value={preview.ref.icon} /></span><strong>{labels.get(preview.ref.id) ?? preview.ref.name}</strong>
         {tracked(preview.ref.id) && <small>Tracked · View only</small>}
         {!props.hideBalances && <code>{shortAddress(preview.ref.address)}</code>}
       </div>
       <WalletActivity {...previewProps} compact />
     </> : wallets.length > 0 && <section className="panel wt-breakdown">
       <div className="panel-head"><h2>Wallet balances</h2><span>{wallets.length} wallets</span></div>
-      {props.data.wallets.map(({ ref, balance }) => {
+      {props.data.wallets.map(({ ref, balance, awaitingRefresh }) => {
         const kind = tracked(ref.id) ? "Tracked · View only" : "In portfolio";
-        const value = props.hideBalances ? hidden : formatAmount(props.net, balance);
-        const label = props.hideBalances ? `Open ${ref.name}, ${kind}` : `Open ${ref.name}, ${kind}, ${shortAddress(ref.address)}, ${value}`;
+        const value = props.hideBalances ? hidden : awaitingRefresh ? "Updating…" : formatAmount(props.net, balance);
+        const name = labels.get(ref.id) ?? ref.name;
+        const label = props.hideBalances ? `Open ${name}, ${kind}` : `Open ${name}, ${kind}, ${shortAddress(ref.address)}, ${value}`;
         return <button type="button" key={ref.id} aria-label={label} onClick={() => props.onOpenWallet(ref.id)}>
           <span className="wt-icon"><WalletIcon name={ref.name} value={ref.icon} /></span>
-          <span><strong>{ref.name}</strong>{!props.hideBalances && <code>{shortAddress(ref.address)}</code>}</span>
+          <span><strong>{name}</strong>{!props.hideBalances && <code>{shortAddress(ref.address)}</code>}</span>
           <small>{kind}</small>
           <strong>{value}</strong>
           <ChevronRight size={16} aria-hidden="true" />
@@ -175,7 +184,7 @@ function PortfolioAmount({ amount, symbol }: { amount: string; symbol: string })
  */
 export function ZeroBalanceNote({ net, wallet, hidden: concealed = false, url = TEST_ROOT_URL }: { net: Network; wallet: WalletView | undefined; hidden?: boolean; url?: string | null }) {
   const [failed, setFailed] = useState(false);
-  if (!wallet || concealed || wallet.balance !== 0n || !isTestNetwork(net.chain.name)) return null;
+  if (!wallet || wallet.awaitingRefresh || concealed || wallet.balance !== 0n || !isTestNetwork(net.chain.name)) return null;
   // Inside the app the address can be opened in the system browser by the page's name; the address stays on the line, to copy, whatever happens.
   const open = async () => { setFailed(false); setFailed(!(await openPublicPage("test-root")).opened); };
   return <p className="settings-copy zero-balance-note" role="note">This wallet holds no test {nativeTicker(net)} yet.{url !== null && <> How to get some is explained at <code>{url}</code>.{canOpenPages() && <> <button type="button" className="zero-balance-open" onClick={() => { void open(); }}>Open in browser</button></>}{failed && <> Your browser could not be opened. Copy the address instead.</>}</>}</p>;
@@ -189,7 +198,7 @@ export function WalletAssets(props: WalletPageProps & { heading?: string }) {
     <div className="asset-row">
       <span className="wt-icon"><img src="/brand/iceroot-symbol.png" alt="" /></span>
       <div><h2>{props.heading ?? nativeTicker(props.net)}</h2><small>Network currency for transfers and fees</small></div>
-      <div><small>Available balance</small><strong>{props.hideBalances ? hidden : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</strong></div>
+      <div><small>Available balance</small><strong>{props.hideBalances ? hidden : wallet?.awaitingRefresh ? "Updating…" : wallet ? formatAmount(props.net, wallet.balance) : "No wallet selected"}</strong></div>
     </div>
     <ZeroBalanceNote net={props.net} wallet={wallet} hidden={props.hideBalances === true} />
     {tracked && <p className="settings-copy">Native assets are made and managed from a wallet that can sign.</p>}
@@ -199,7 +208,7 @@ export function WalletAssets(props: WalletPageProps & { heading?: string }) {
 
 /** What the current API reports about an account besides its balance: nonces and how it is authenticated. */
 function AccountFacts({ wallet, hidden: concealed }: { wallet: WalletView | undefined; hidden: boolean }) {
-  const details = wallet ? accountDetails(wallet.info) : null;
+  const details = wallet && !wallet.awaitingRefresh ? accountDetails(wallet.info) : null;
   if (!wallet || !details) return null;
   return <details className="wt-account-facts">
     <summary>Account details<ChevronRight size={16} aria-hidden="true" /></summary>
@@ -216,6 +225,7 @@ function AccountFacts({ wallet, hidden: concealed }: { wallet: WalletView | unde
 
 export function WalletReceive(props: WalletPageProps) {
   const wallet = walletFor(props) ?? (props.fixedWallet ? undefined : props.data.wallets[0]);
+  const labels = props.walletLabels ?? localDisplayNames(props.data.wallets.map(row => row.ref), "Wallet");
   const isTracked = wallet !== undefined && props.heldIds !== undefined && !props.heldIds.has(wallet.ref.id);
   const networkName = safeText(heartwoodOf(props.net)?.config.name ?? props.net.chain.name ?? "this network");
   if (!wallet) return <section className="panel receive-card"><p>{props.fixedWallet ? "This wallet cannot receive on this network." : "Add a wallet first."}</p></section>;
@@ -230,14 +240,14 @@ export function WalletReceive(props: WalletPageProps) {
       <div className="receive-qr">
         {props.hideBalances
           ? <><LockKeyhole size={28} aria-hidden="true" /><span>Address and QR code hidden</span></>
-          : <QrCode text={wallet.ref.address} label={`QR code of the address of ${wallet.ref.name}`} />}
+          : <QrCode text={wallet.ref.address} label={`QR code of the address of ${labels.get(wallet.ref.id) ?? wallet.ref.name}`} />}
       </div>
       <div className="receive-details">
         <div className="receive-identity">
           <div>
             <span className="wallet-avatar" aria-hidden="true"><WalletIcon name={wallet.ref.name} value={wallet.ref.icon} /></span>
             <span>Wallet</span>
-            <strong className="receive-name">{wallet.ref.name}</strong>
+            <strong className="receive-name">{labels.get(wallet.ref.id) ?? wallet.ref.name}</strong>
           </div>
           <div>
             <Globe2 size={21} aria-hidden="true" />
@@ -295,6 +305,7 @@ function activityType(record: TxRecord, row?: ActivityRow) {
   switch (record.details.kind) {
     case "transfer": return "TRANSFER";
     case "burn": return "BURN";
+    case "genesis": return "GENESIS_ISSUE";
     case "vote": return "VOTE";
     case "register-validator": return "VALIDATOR_REGISTER";
     case "resign-validator": return "VALIDATOR_RESIGN";
@@ -340,11 +351,12 @@ function activityItem(record: TxRecord, own: string | undefined, row: ActivityRo
   const credit = recordCredit(record);
   const type = activityType(record, row);
   const registration = type === "VALIDATOR_REGISTER";
-  const kind = safeText(typeLabel(type));
+  const resignation = details.kind === "resign-validator" ? details.resignation : undefined;
+  const kind = safeText(typeLabel(type, resignation));
   let units: bigint | undefined;
   let party: { prefix: string; text: string; address: string } | undefined;
   if (credit) units = credit.reward > 0n ? credit.reward : credit.donation;
-  if (details.kind === "burn") units = BigInt(details.amount);
+  if (details.kind === "burn" || details.kind === "genesis") units = BigInt(details.amount);
   // The recorded fee includes the registration surcharge.
   if (registration) units = record.fee;
   if (details.kind === "transfer" && details.recipients.length) {
@@ -363,17 +375,19 @@ function activityItem(record: TxRecord, own: string | undefined, row: ActivityRo
   const final = !block || credit ? "" : finality === null ? notFinalText(net) : finality ? "Final." : "Not final yet.";
   const status = block ? `confirmed in block ${block.height}${final ? ` · ${final}` : ""}` : "pending";
   const state = !block ? "Pending" : credit ? "Confirmed" : finality ? "Final" : "Not final";
-  return { record, kind, direction, credit, registration, party, units, time, state, status, ...activitySymbol(type, direction) };
+  const symbol = resignation === "revoke" ? { Icon: BadgeCheck, tone: "validator" } : activitySymbol(type, direction);
+  return { record, kind, direction, credit, registration, party, units, time, state, status, ...symbol };
 }
 
 const dayMonth = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 
-function shortDate(date: Date, calendar: CalendarMode | undefined) {
+function shortDate(date: Date, calendar: CalendarMode | undefined, currentYear: number) {
+  const year = date.getUTCFullYear() === currentYear ? "" : ` ${date.getUTCFullYear()}`;
   const clock = date.toISOString().slice(11, 16);
-  if (calendar !== "ifc") return `${dayMonth.format(date)}, ${clock}`;
+  if (calendar !== "ifc") return `${dayMonth.format(date)}${year}, ${clock}`;
   const fixed = gregorianToIfc(date);
   const label = fixed.kind === "regular" ? `${fixed.day} ${fixed.month}` : fixed.kind === "leap-day" ? "Leap Day" : "Year Day";
-  return `${label}, ${clock}`;
+  return `${label}${year}, ${clock}`;
 }
 
 export function TableSearch({ label, value, onChange }: { label: string; value: string; onChange: (text: string) => void }) {
@@ -418,10 +432,20 @@ function compareRows(a: ActivityItem, b: ActivityItem, column: ActivitySort) {
   }
 }
 
-/** An amount a transfer moved: in the transferred asset and its precision, or in the network coin for a plain transfer. */
+/**
+ * An amount a transfer moved: in the transferred asset and its precision, or in the network coin for a plain transfer. An
+ * asset other than the coin carries its short id and the words "named by its creator", so it never reads like the coin.
+ */
 function transferredAmount(net: Network, record: TxRecord, units: bigint): string {
   const asset = recordAsset(record);
-  return asset ? `${exactAmount(units, asset.decimals)} ${safeText(asset.symbol)}` : formatAmount(net, units);
+  if (!asset || asset.id === NATIVE_ASSET_ID) return formatAmount(net, units);
+  return valueText({ id: asset.id, symbol: safeText(asset.symbol) }, nativeTicker(net), exactAmount(units, asset.decimals));
+}
+
+/** The sentence for a transferred asset whose symbol equals or resembles the coin's ticker; null for the coin and for any other asset. */
+function transferredLookAlike(net: Network, record: TxRecord): string | null {
+  const asset = recordAsset(record);
+  return asset ? lookAlikeWarning([{ id: asset.id, symbol: safeText(asset.symbol) }], nativeTicker(net)) : null;
 }
 
 const DIRECTION: Record<string, string> = { sent: "Sent", received: "Received", "to-self": "To yourself", other: "Other" };
@@ -431,50 +455,40 @@ const DIRECTION: Record<string, string> = { sent: "Sent", received: "Received", 
  * comes from the node, so its text (memo, addresses) is shown through `safeText`.
  */
 export function WalletActivity(props: WalletPageProps & { compact?: boolean; embedded?: boolean; onManageAsset?: (id: string) => void }) {
-  const address = walletFor(props)?.ref.address;
+  const wallet = walletFor(props)?.ref;
+  const address = wallet?.address;
   return <section className={props.compact ? "wt-history wt-compact panel" : "wt-history"}>
     <div className={props.compact ? "panel-head" : "wt-activity-heading"}>
       <h2 className={props.compact ? undefined : "wt-sr"}>{props.compact ? "Recent activity" : "Activity"}</h2>
       <WalletSelect {...props} />
     </div>
-    <ActivityRows key={`${props.net.chain.nethash}:${address ?? ""}`} {...props} address={address} />
+    <ActivityRows key={`${props.net.chain.nethash}:${wallet?.id ?? ""}:${address ?? ""}`} {...props} address={address} />
   </section>;
 }
 
 function ActivityRows(props: WalletPageProps & { address: string | undefined; compact?: boolean; embedded?: boolean; onManageAsset?: (id: string) => void }) {
   const { address } = props;
   const [page, setPage] = useState(1);
-  const [loaded, setLoaded] = useState<{ page: number; records: readonly TxRecord[]; hasNext: boolean; skipped: number } | null>(null);
-  const [error, setError] = useState("");
-  const current = loaded?.page === page ? loaded : null;
+  const [retry, setRetry] = useState(0);
+  const readHistory = useCallback(async () => address ? historyOf(props.net, address, page) : null,
+    [props.net, address, page, retry]);
+  const options = { discardOnError: true, resetOnChange: true };
+  const { value: current, error } = useOperationRead(readHistory, "The history could not be read", props.data.height, options);
   const records = current?.records ?? null;
   const hasNext = current?.hasNext ?? false;
   const skipped = current?.skipped ?? 0;
-  const [retry, setRetry] = useState(0);
-  // Every kind of transaction in words (activityRows.ts); the list reads without it.
-  const [words, setWords] = useState<ReadonlyMap<string, ActivityRow>>(() => new Map());
-  // The locks others opened for this address that are not claimed yet: the indexer lists no history of them (activityRows.ts).
-  const [incoming, setIncoming] = useState<readonly ActivityRow[]>([]);
-  useEffect(() => {
-    let cancelled = false;
-    if (address && !props.compact && page === 1) void incomingLockRows(props.net, address).then(rows => { if (!cancelled) setIncoming(rows); }, () => { if (!cancelled) setIncoming([]); });
-    else setIncoming([]);
-    return () => { cancelled = true; };
-  }, [props.net, address, props.data.height, page, retry, props.compact]);
-  useEffect(() => {
-    let cancelled = false;
-    if (address) void activityRowsOf(props.net, address, page).then(rows => { if (!cancelled) setWords(rows); }, () => { if (!cancelled) setWords(new Map()); });
-    return () => { cancelled = true; };
-  }, [props.net, address, props.data.height, page, retry]);
-  useEffect(() => {
-    let cancelled = false; setError("");
-    if (address) {
-      void historyOf(props.net, address, page).then(
-        result => { if (!cancelled) { setLoaded({ page, records: result.records, hasNext: result.hasNext, skipped: result.skipped }); } },
-        reason => { if (!cancelled) { setLoaded(null); setError(errorText(reason, "The history could not be read")); } });
-    }
-    return () => { cancelled = true; };
-  }, [props.net, address, props.data.height, page, retry]);
+  // Every kind of transaction in words (activityRows.ts). The list reads without it.
+  const readWords = useCallback(async () => address ? activityRowsOf(props.net, address, page) : null,
+    [props.net, address, page, retry]);
+  const details = useOperationRead(readWords, "", props.data.height, options);
+  const words = details.value ?? new Map<string, ActivityRow>();
+  // The indexer does not list incoming locks in the account history.
+  const lockWarning = "Some incoming locks could not be checked. Please try again.";
+  const readIncoming = useCallback(async (stopped: () => boolean) =>
+    address && !props.compact && page === 1 ? incomingLockRows(props.net, address, 10, stopped) : [],
+  [props.net, address, props.compact, page, retry]);
+  const locks = useOperationRead(readIncoming, lockWarning, props.data.height, options);
+  const incoming = locks.value ?? [];
   const [direction, setDirection] = useState("all");
   const [query, setQuery] = useState("");
   const [filterOpen, setFilterOpen] = useState(false);
@@ -482,6 +496,9 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
   const [showVote, setShowVote] = useState(false);
   const [sort, setSort] = useState<{ key: ActivitySort; desc: boolean }>({ key: "date", desc: true });
   const wallet = walletFor(props);
+  const activityAccount = wallet && !wallet.awaitingRefresh && !props.compact && !props.hideBalances ? accountDetails(wallet.info) : null;
+  const pendingAtNode = activityAccount?.pendingAtNode === true && activityAccount.address === address;
+  const currentYear = new Date().getUTCFullYear();
   const data = (props.compact ? records?.slice(0, 5) : records)?.map(record => activityItem(record, address, words.get(record.id), props.net)) ?? [];
   const [expanded, setExpanded] = useState(() => new Set<string>());
   const toggle = (id: string, open: boolean) => setExpanded(previous => {
@@ -512,7 +529,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
     const name = names.get(value);
     return name && <><strong className="wt-registered-name" aria-description="Current registered name">{name}</strong>{" "}</>;
   };
-  const account = (id: string, value: string) => <>
+  const account = (id: string, value: string) => props.hideBalances ? <code>{hidden}</code> : <>
     {label(value)}<code>{safeText(value)}</code>{expanded.has(id) && activityAddress(props.net, value) && <CopyAddress key={value} address={value} inline />}
   </>;
   const detail = (id: string, line: ActivityLine) => line.address
@@ -524,21 +541,27 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
     if (status && (status === "confirmed") !== !!item.record.block) return false;
     if (!filter) return true;
     const { record, kind, party } = item;
-    return [kind, record.id, record.sender, names.get(record.sender), record.memo, party && `${party.prefix} ${party.text}`, item.state, item.status,
-      ...(record.details.kind === "transfer" ? record.details.recipients.flatMap(entry => [entry.address, names.get(entry.address)]) : [])
-    ].some(value => value && value.toLowerCase().includes(filter));
+    const fields = [kind, record.id, record.memo, item.state, item.status, party?.prefix];
+    if (!props.hideBalances) {
+      fields.push(record.sender, names.get(record.sender), party && `${party.prefix} ${party.text}`);
+      if (record.details.kind === "transfer") {
+        for (const entry of record.details.recipients) fields.push(entry.address, names.get(entry.address));
+      }
+    }
+    return fields.some(value => value && value.toLowerCase().includes(filter));
   });
-  const order = props.hideBalances && sort.key === "amount" ? { key: "date" as const, desc: true } : sort;
+  const hiddenColumn = (key: ActivitySort) => props.hideBalances && (key === "amount" || key === "party");
+  const order = hiddenColumn(sort.key) ? { key: "date" as const, desc: true } : sort;
   if (order.key === "date") { if (!order.desc) shown.reverse(); }
   else shown.sort((a, b) => compareRows(a, b, order.key) * (order.desc ? -1 : 1));
-  const header = (key: ActivitySort, label: string) => props.compact || (key === "amount" && props.hideBalances)
+  const header = (key: ActivitySort, label: string) => props.compact || hiddenColumn(key)
     ? label
     : <SortControl label={label} order={order.key === key ? order.desc ? "desc" : "asc" : null}
         onClick={() => setSort({ key, desc: order.key === key ? !order.desc : key === "amount" })} />;
   const clear = () => { setQuery(""); setDirection("all"); setStatus(""); };
   return <>
     {!props.compact && !props.embedded && <dl className="wt-stats">
-      <div><dt>Available balance</dt><dd>{props.hideBalances ? hidden : wallet
+      <div><dt>Available balance</dt><dd>{props.hideBalances ? hidden : wallet?.awaitingRefresh ? "Updating…" : wallet
         ? <PortfolioAmount amount={formatAmount(props.net, wallet.balance)} symbol={nativeTicker(props.net)} /> : "—"}</dd></div>
       <div><dt>Transactions on page</dt><dd>{records?.length ?? "—"}</dd></div>
       <div><dt>Pending on page</dt><dd>{records?.filter(record => !record.block).length ?? "—"}</dd></div>
@@ -551,7 +574,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
         </div>
         {props.embedded && records && <button type="button" className="wt-pending" aria-pressed={status === "pending"}
           title="Pending transactions on this page" onClick={() => { setDirection("all"); setStatus(status === "pending" ? "" : "pending"); }}>
-          {records.filter(record => !record.block).length} pending
+          {records.filter(record => !record.block).length} pending on this page
         </button>}
         <TableSearch label="Search this page" value={query} onChange={setQuery} />
         <button type="button" className="wt-outline" aria-expanded={filterOpen} onClick={() => setFilterOpen(!filterOpen)}>
@@ -564,10 +587,12 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
         </select></label>
         <button type="button" className="text-link" onClick={clear}>Reset filters</button>
       </div>}
+      {pendingAtNode && <p className="wt-message" role="status">This node reports pending transactions for this wallet. They appear here once included in a block.</p>}
       {error && <p className="wt-message" role="alert">{error} <button className="text-link" onClick={() => setRetry(retry + 1)}>Retry</button></p>}
       {!error && !records && address && <p className="wt-message" role="status">Reading the history…</p>}
-      {!address && <p className="wt-message">Select a wallet to read its activity.</p>}
-      {records?.length === 0 && skipped === 0 && (page === 1 ? <div className="wt-welcome">
+      {!address && <p className="wt-message">{props.data.unreadable.some(item => item.ref.id === props.selectedWalletId)
+        ? "Select a wallet that can be read on this network." : "Select a wallet to read its activity."}</p>}
+      {records?.length === 0 && skipped === 0 && (page === 1 && !hasNext && !pendingAtNode ? <div className="wt-welcome">
         <span className="wt-icon"><Activity aria-hidden="true" /></span>
         <div><strong>No transactions yet.</strong><p>When this wallet sends or receives funds, you’ll see the details here.</p></div>
       </div> : <p className="wt-message">No transactions on this page.</p>)}
@@ -582,7 +607,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
         </div>
         {shown.map(({ record, kind, time, direction: flow, units, party, state, status: description, credit, registration, Icon, tone }) =>
           <div className="wt-entry" key={record.id}>
-            <span className="wt-when">{time ? <time dateTime={time.toISOString()}>{shortDate(time, props.calendar)}</time> :
+            <span className="wt-when">{time ? <time dateTime={time.toISOString()}>{shortDate(time, props.calendar, currentYear)}</time> :
               record.block ? `Block ${record.block.height.toLocaleString("en")}` : "—"}</span>
             <span className="wt-state" data-state={state} aria-hidden="true">
               {state === "Not final" ? <span><span className="wt-confirmed">Confirmed</span><small>Not final</small></span> : state}
@@ -598,8 +623,8 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
                 {units !== undefined && <><span className="wt-sr"> · </span><strong className="tx-amount" data-flow={flow}>
                   {props.hideBalances ? hidden : transferredAmount(props.net, record, units)}
                 </strong></>}
-                {party && <><span className="wt-sr"> · </span><span className="tx-party" title={party.address}>
-                  {party.prefix} {label(party.address)}<span>{party.text}</span>
+                {party && <><span className="wt-sr"> · </span><span className="tx-party" title={props.hideBalances ? undefined : party.address}>
+                  {party.prefix} {!props.hideBalances && label(party.address)}<span>{props.hideBalances ? hidden : party.text}</span>
                 </span></>}
                 <span className="wt-sr"> · </span><span className="wt-sr">{description}</span>
                 <ChevronRight size={16} className="wt-expand" aria-hidden="true" />
@@ -620,7 +645,9 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
                 {!props.hideBalances && words.get(record.id) && record.details.kind !== "transfer" && words.get(record.id)!.lines.map((line, index) => <div key={`word-${index}`}><dt>{safeText(line.label)}</dt><dd>{detail(record.id, line)}</dd></div>)}
                 {record.details.kind === "transfer" && record.details.recipients.map((recipient, index) => <div key={index}><dt>{account(record.id, recipient.address)}</dt><dd>{props.hideBalances ? hidden : transferredAmount(props.net, record, BigInt(recipient.amount))}</dd></div>)}
                 {record.details.kind === "transfer" && recordAsset(record) && <div><dt>Asset</dt><dd><code>{safeText(recordAsset(record)!.id)}</code></dd></div>}
-                {record.details.kind === "vote" && <div><dt>Vote</dt><dd>{record.details.entries.length ? `${record.details.entries.length} validators` : "Withdrawn"}</dd></div>}
+                {record.details.kind === "transfer" && transferredLookAlike(props.net, record) !== null && <div><dt>Check the asset</dt><dd>{transferredLookAlike(props.net, record)}</dd></div>}
+                {record.details.kind === "vote" && <div><dt>Vote</dt><dd>{record.details.entries.length === 1
+                  ? "1 validator" : record.details.entries.length ? `${record.details.entries.length} validators` : "Withdrawn"}</dd></div>}
               </dl>
               {props.onManageAsset && words.get(record.id)?.assetId && <div className="flow-actions">
                 <button type="button" className="button button-secondary" onClick={() => props.onManageAsset!(words.get(record.id)!.assetId!)}>Manage asset authority</button>
@@ -629,9 +656,12 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
           </div>)}
       </div>}
       {skipped > 0 && <p className="wt-message" role="status">{entriesNotShown(skipped)}</p>}
-      {!props.hideBalances && !props.compact && page === 1 && incoming.length > 0 && <div className="wt-locks">
-        <h3>Locks sent to you, not claimed yet</h3>
-        {incoming.map(row => <details className="tx-detail" key={`lock-${row.id}`} onToggle={event => toggle(row.id, event.currentTarget.open)}>
+      {!props.compact && page === 1 && (locks.error || incoming.length > 0) && <div className="wt-locks">
+        {props.hideBalances ? <h3>Incoming locks</h3> : !locks.error && <h3>Locks sent to you, not claimed yet</h3>}
+        {locks.error && <p className="wt-message" role="alert">
+          {lockWarning} <button type="button" className="text-link" onClick={locks.retry}>Retry</button>
+        </p>}
+        {!props.hideBalances && incoming.map(row => <details className="tx-detail" key={`lock-${row.id}`} onToggle={event => toggle(row.id, event.currentTarget.open)}>
           <summary>{safeText(row.headline)} · Received <span title={safeText(row.sender)}>from {label(row.sender)}{shortAddress(safeText(row.sender))}</span> · confirmed in block {row.height}</summary>
           <dl className="tx-facts">
             <div><dt>Transaction</dt><dd><code>{safeText(row.id)}</code></dd></div>
@@ -647,7 +677,7 @@ function ActivityRows(props: WalletPageProps & { address: string | undefined; co
           Current vote <ArrowRight size={16} />
         </button>}
       </footer>}
-      {showVote && <div className="wt-current"><CurrentVote view={wallet} validators={props.data.validators} /></div>}
+      {showVote && <div className="wt-current"><CurrentVote view={wallet} validators={props.hideBalances ? [] : props.data.validators} /></div>}
     </div>
   </>;
 }

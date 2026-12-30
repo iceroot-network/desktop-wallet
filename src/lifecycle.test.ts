@@ -4,7 +4,9 @@ import { NetworkMismatch } from "./iceRootErrors";
 import { ChainError, type Post } from "./heartwood";
 import { openHeartwood } from "./heartwoodNetwork";
 import { NodeUnavailable, RateLimited, Timeout } from "./test/chainErrors";
-import { connectProfile, followWallets, identityChecked, identitySettled, keepConnecting, newestOnly, reconnectDelay, retriesConnect, startInactivityLock } from "./lifecycle";
+import { connectProfile, followWallets, identityChecked, identitySettled, keepConnecting, newestOnly, readWallets, reconnectDelay, retriesConnect, startInactivityLock } from "./lifecycle";
+import { addressFor } from "./test/addresses";
+import { RECORDED } from "./test/heartwoodReplay";
 import { anyOpen, lockAll, lockCount } from "./keys";
 import { holdKey } from "./test/openKey";
 import { LOCK_MINUTES, lockMs } from "./autoLock";
@@ -33,6 +35,48 @@ afterEach(() => { lockAll(); vi.useRealTimers(); opened.failures = []; opened.ca
 function anotherChain(pinned: string): NetworkMismatch {
   return new NetworkMismatch(`another network: network hash ${net.chain.nethash}, expected ${pinned}`, { reason: "nethash", expected: pinned, actual: net.chain.nethash });
 }
+
+test("a repeated directory page keeps verified accounts and a refresh restores the complete list", async () => {
+  const [address] = recordedAddresses();
+  const refs = [{ id: "one", name: "One", address }];
+  const page = RECORDED.validators;
+  let complete = false;
+  const { net: local } = await recordedNetwork({ balances: { [address]: 37n }, overrides: {
+    "/validator/list": () => complete ? { ...page, total_count: page.validators.length, next_offset: null } : page,
+  } });
+  const check = vi.spyOn(local.node, "configuration");
+  const data = await readWallets(local, refs);
+  expect(data.wallets[0].balance).toBe(37n);
+  expect(data.validators).toEqual([]);
+  expect(data.directoryBlock).toBeUndefined();
+  expect(data.directoryUnavailable).toBe(true);
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(identityChecked(local)).toBe(true);
+  complete = true;
+  const refreshed = await readWallets(local, refs);
+  expect(refreshed.directoryUnavailable).toBeUndefined();
+  expect(refreshed.validators).toHaveLength(page.validators.length);
+  expect(check).toHaveBeenCalledTimes(1);
+});
+
+test("a malformed directory cannot bypass a failed network identity check", async () => {
+  const { net: local } = await recordedNetwork({ overrides: {
+    "/validator/list": { ...RECORDED.validators, next_offset: "invalid" },
+  } });
+  const mismatch = anotherChain("pinned");
+  vi.spyOn(local.node, "configuration").mockRejectedValue(mismatch);
+  await expect(readWallets(local, [])).rejects.toBe(mismatch);
+  expect(identityChecked(local)).toBe(false);
+  await expect(identitySettled(local)).rejects.toBe(mismatch);
+});
+
+test("directory transport failures still use the normal retry and identity path", async () => {
+  const { net: local } = await recordedNetwork();
+  const failure = new ChainError("unavailable", "offline");
+  vi.spyOn(local.validators, "list").mockRejectedValueOnce(failure);
+  await expect(readWallets(local, [])).rejects.toBe(failure);
+  expect(identityChecked(local)).toBe(false);
+});
 
 test("pins the chain identity on first contact, before the network is handed out", async () => {
   const pin = vi.fn(async (_nethash: string) => {});
@@ -207,6 +251,28 @@ async function holdingNetwork() {
   };
 }
 
+test("stopping a large profile cancels account reads still waiting for a slot", async () => {
+  const { net: followed, hold, release, heldAnswers } = await holdingNetwork();
+  const refs = [...recordedAddresses(), ...MORE_ADDRESSES].slice(0, 12).map((address, index) =>
+    ({ id: String(index), name: "Sample", address }));
+  const get = vi.spyOn(followed.accounts, "get");
+  const onData = vi.fn();
+  const onError = vi.fn();
+  hold();
+  const { stop, refresh } = followWallets(followed, refs, { onData, onError });
+  try {
+    await vi.waitFor(() => expect(heldAnswers()).toBeGreaterThan(0));
+    const queued = refresh();
+    stop();
+    release();
+    await queued;
+    expect(get).toHaveBeenCalledTimes(4);
+    expect(identityChecked(followed)).toBe(true);
+    expect(onData).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  } finally { stop(); release(); }
+});
+
 test("keeps at most one wallet read in flight and one waiting, however many blocks arrive during a read", async () => {
   const { net: followed, requests, hold, release, heldAnswers } = await holdingNetwork();
   let report: ((event: WatchEvent) => void) | undefined;
@@ -228,7 +294,7 @@ test("keeps at most one wallet read in flight and one waiting, however many bloc
   for (let block = 0; block < 20; block += 1) report!(blockEvent());
   await vi.waitFor(() => {
     expect(readsStarted()).toBeGreaterThan(0);
-    expect(heldAnswers()).toBe(12 * readsStarted());
+    expect(heldAnswers()).toBe(4 * readsStarted());
   });
   expect(readsStarted()).toBe(1);
   // A refresh meanwhile starts no read either: it settles with the read after the held one.
@@ -240,6 +306,172 @@ test("keeps at most one wallet read in flight and one waiting, however many bloc
   expect(onData.mock.lastCall?.[0].wallets).toHaveLength(12);
   expect(onError).not.toHaveBeenCalled();
   stop();
+});
+
+test.each([16, 18, 50, 100])("automatic reads keep the most recent block for %i accounts", async size => {
+  const { net: followed } = await recordedNetwork();
+  expect(followed.configuration.blockTime).toBe(8);
+  const refs = Array.from({ length: size }, (_, i) => ({ id: String(i), name: "Sample", address: addressFor("many-" + i) }));
+  let report!: (event: WatchEvent) => void;
+  vi.spyOn(followed, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  vi.useFakeTimers();
+  const onData = vi.fn();
+  const onError = vi.fn();
+  const { stop } = followWallets(followed, refs, { onData, onError });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData).toHaveBeenCalledTimes(1);
+    const interval = size === 100 ? 60_000 : size === 50 ? 30_000 : size === 18 ? 8_572 : 8_000;
+    await vi.advanceTimersByTimeAsync(8_000);
+    report(blockEvent());
+    await vi.advanceTimersByTimeAsync(0);
+    if (interval > 8_000) {
+      expect(onData).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(interval - 8_001);
+      report(blockEvent());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onData).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(onData).toHaveBeenCalledTimes(2);
+    expect(onData.mock.lastCall?.[0].height).toBe(followed.height);
+    expect(onData.mock.lastCall?.[0].wallets).toHaveLength(size);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(onData).toHaveBeenCalledTimes(2);
+    expect(onError).not.toHaveBeenCalled();
+  } finally { stop(); }
+});
+
+test.each([16, 20, 30, 40, 60, 100])("a payment reads its sender first and paces the other %i accounts", async size => {
+  const { net: followed, requests } = await recordedNetwork();
+  const refs = Array.from({ length: size }, (_, i) => ({
+    id: String(i), name: "Sample", address: addressFor("member-" + i),
+  }));
+  const get = vi.spyOn(followed.accounts, "get");
+  let report!: (event: WatchEvent) => void;
+  vi.spyOn(followed, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  vi.useFakeTimers();
+  requests.length = 0;
+  const onData = vi.fn<(data: WalletData) => void>();
+  const onError = vi.fn();
+  const { stop, refresh } = followWallets(followed, refs, { onData, onError });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get).toHaveBeenCalledTimes(size);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await refresh(refs[2]!.address);
+    expect(get).toHaveBeenCalledTimes(size + 1);
+    expect(get).toHaveBeenLastCalledWith(refs[2]!.address);
+    expect(onData.mock.lastCall![0].wallets.map(row => row.ref.id)).toEqual(refs.map(ref => ref.id));
+    expect(onData.mock.lastCall![0].wallets.filter(row => !row.awaitingRefresh).map(row => row.ref.id)).toEqual(["2"]);
+    report(blockEvent());
+    await refresh(refs[4]!.address);
+    expect(get).toHaveBeenCalledTimes(size + 2);
+    await vi.advanceTimersByTimeAsync(58_999);
+    const reads = requests.filter(item => item.startsWith("POST /account/details ") || item.startsWith("POST /account/balance "));
+    expect(reads.length).toBeLessThan(300);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(get).toHaveBeenCalledTimes(size * 2 + 2);
+    expect(onData.mock.lastCall![0].wallets.some(row => row.awaitingRefresh)).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+  } finally { stop(); }
+});
+
+test("a payment refresh stays scoped to watched addresses and the current session", async () => {
+  const { net: followed } = await recordedNetwork();
+  const refs = Array.from({ length: 40 }, (_, i) => ({
+    id: String(i), name: "Sample", address: addressFor("member-" + i),
+  }));
+  const get = vi.spyOn(followed.accounts, "get");
+  vi.spyOn(followed, "watch").mockImplementation(() => () => {});
+  vi.useFakeTimers();
+  const onData = vi.fn();
+  const { stop, refresh } = followWallets(followed, refs, { onData, onError: vi.fn() });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    await refresh(addressFor("outside this profile"));
+    expect(get).toHaveBeenCalledTimes(refs.length);
+    await refresh(refs[1]!.address);
+    expect(get).toHaveBeenCalledTimes(refs.length + 1);
+    stop();
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(onData).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledTimes(refs.length + 1);
+  } finally { stop(); }
+});
+
+test("a payment refresh coalesces queued senders and lets manual refresh replace the deadline", async () => {
+  const { net: followed, hold, release } = await holdingNetwork();
+  const refs = Array.from({ length: 40 }, (_, i) => ({ id: String(i), name: "Item", address: addressFor("paced-" + i) }));
+  const get = vi.spyOn(followed.accounts, "get");
+  vi.spyOn(followed, "watch").mockImplementation(() => () => {});
+  vi.useFakeTimers();
+  const onData = vi.fn<(data: WalletData) => void>();
+  const { stop, refresh } = followWallets(followed, refs, { onData, onError: vi.fn() });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get).toHaveBeenCalledTimes(refs.length);
+    hold();
+    const first = refresh(refs[2].address);
+    await vi.advanceTimersByTimeAsync(0);
+    const next = [refresh(refs[3].address), refresh(refs[4].address), refresh(refs[4].address)];
+    expect(get).toHaveBeenCalledTimes(refs.length + 1);
+    release();
+    await Promise.all([first, ...next]);
+    expect(get).toHaveBeenCalledTimes(refs.length + 3);
+    expect(onData.mock.lastCall![0].wallets.filter(w => !w.awaitingRefresh).map(w => w.ref.id)).toEqual(["3", "4"]);
+    await refresh();
+    expect(get).toHaveBeenCalledTimes(2 * refs.length + 3);
+    expect(onData.mock.lastCall![0].wallets.some(w => w.awaitingRefresh)).toBe(false);
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(get).toHaveBeenCalledTimes(2 * refs.length + 3);
+  } finally { stop(); }
+});
+
+test("a failed payment refresh cannot turn a previous wallet read into a successful result", async () => {
+  const { net: followed } = await recordedNetwork();
+  const refs = Array.from({ length: 40 }, (_, i) => ({ id: String(i), name: "Item", address: addressFor("retry-" + i) }));
+  const get = vi.spyOn(followed.accounts, "get");
+  vi.spyOn(followed, "watch").mockImplementation(() => () => {});
+  vi.useFakeTimers();
+  const onData = vi.fn<(data: WalletData) => void>();
+  const onError = vi.fn();
+  const { stop, refresh } = followWallets(followed, refs, { onData, onError });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    get.mockRejectedValueOnce(new Error("account read failed"));
+    await refresh(refs[2].address);
+    expect(get).toHaveBeenCalledTimes(refs.length + 1);
+    expect(onData).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    await refresh(refs[2].address);
+    expect(get).toHaveBeenCalledTimes(2 * refs.length + 1);
+    expect(onData.mock.lastCall![0].wallets.some(w => w.awaitingRefresh)).toBe(false);
+  } finally { stop(); }
+});
+
+test.each(["refresh", "stop", "aliases"] as const)("automatic reads respect %s during a large refresh interval", async mode => {
+  const { net: followed } = await recordedNetwork();
+  const refs = Array.from({ length: 100 }, (_, i) => ({
+    id: String(i), name: "Sample", address: addressFor("many-" + (mode === "aliases" ? i % 2 : i)),
+  }));
+  let report!: (event: WatchEvent) => void;
+  vi.spyOn(followed, "watch").mockImplementation((_filter, handler) => { report = handler; return () => {}; });
+  vi.useFakeTimers();
+  const onData = vi.fn();
+  const onError = vi.fn();
+  const { stop, refresh } = followWallets(followed, refs, { onData, onError });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    report(blockEvent());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData).toHaveBeenCalledTimes(mode === "aliases" ? 2 : 1);
+    if (mode === "refresh") await refresh();
+    if (mode === "stop") stop();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(onData).toHaveBeenCalledTimes(mode === "stop" ? 1 : 2);
+    expect(onError).not.toHaveBeenCalled();
+  } finally { stop(); }
 });
 
 test("takes a block's height from the watch, and asks the node for it on the first read and on refresh", async () => {

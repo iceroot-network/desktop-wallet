@@ -16,7 +16,7 @@ import {
 } from './pqSend.ts';
 import type { DraftExtras, PqLink, StateReader, TransactionPreview, TransferEntry, TrustedChain, TxState } from './pqSend.ts';
 import { watchFinality } from './finalityWatch.ts';
-import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED } from './pqSentences.ts';
+import { keepUncertainty, MAY_HAVE_BEEN_RECEIVED, sentenceFor } from './pqSentences.ts';
 import type { WalletPlatform } from './platform.ts';
 import { exactAmount, requestOperation, requestPermission, signNamePermission, transferRows } from './pqOperations.ts';
 import type { Asset, OperationForm, OperationReview, PermissionPreview, ReviewRow } from './pqOperations.ts';
@@ -68,7 +68,19 @@ export type SessionView = {
   readonly unknown: boolean;
 };
 
+/** A host can bind each attempt to its unlocked profile instead of the legacy single-ID store. */
+export type SubmissionGuard = {
+  readonly unresolved: boolean;
+  review(form: string): Promise<boolean>;
+  sign(form: string, id: string, send: () => Promise<void>): Promise<boolean>;
+  submit(id: string, send: () => Promise<{ id: string }>): Promise<boolean>;
+  retry(id: string, send: () => Promise<{ id: string }>): Promise<boolean>;
+  included(id: string): Promise<void>;
+  invalidate(): void;
+};
+
 export type SessionDeps = {
+  readonly reminders?: SubmissionGuard;
   readonly platform: WalletPlatform;
   readonly profileId: string;
   readonly wallet: { readonly address: string };
@@ -121,7 +133,7 @@ export class TransferSession {
   constructor(deps: SessionDeps) {
     this.#deps = deps;
     // An earlier try that may have reached the node is still unsettled in a new session.
-    if (this.#pending()) this.#view = { ...this.#view, unknown: true };
+    if (!deps.reminders && this.#pending()) this.#view = { ...this.#view, unknown: true };
   }
 
   get #pendingKey(): string { return `iceroot.wallet.pending.v1:${keyOf(this.#deps.wallet.address, this.#deps.pin)}`; }
@@ -147,6 +159,7 @@ export class TransferSession {
     } catch { /* The in-memory warning is still available until the app closes. */ }
   }
 
+  get reminders() { return this.#deps.reminders; }
   get view(): SessionView { return this.#view; }
   /** What the coin of the chain the holder pinned is shown as (`nativeTicker`). */
   get #ticker(): string { return nativeTicker(this.#deps.pin); }
@@ -159,6 +172,7 @@ export class TransferSession {
   /** Closing the link drops every draft and signed transaction made on it, natively. A lock does the same. */
   async close(): Promise<void> {
     this.#closed = true;
+    this.reminders?.invalidate();
     this.#stopWatch?.();
     this.#signed = null;
     if (this.#link) { const { link } = this.#link; this.#link = null; await closeLink(this.#deps.platform, link); }
@@ -178,13 +192,30 @@ export class TransferSession {
   }
 
   /** Builds a draft natively and keeps it only if its preview was checked and can be shown. */
-  #prepare(form: string, memo: string, build: (context: DraftContext, hold: (draft: number) => void) => Promise<TransactionReview | PermissionReview>, checkFee?: FeeCheck): Promise<void> {
+  #prepare(form: string, memo: string, build: (context: DraftContext, hold: (draft: number) => void) => Promise<TransactionReview | PermissionReview>, checkFee?: FeeCheck, localPermission = false): Promise<void> {
     return this.#step(async () => {
       let draft: number | null = null;
       try {
         if (memoTooLong(memo)) throw new Error(memoLimitText);
-        const { pin } = this.#deps;
+        const { pin, reader, wallet } = this.#deps;
         if (pin === null) throw new Error("This network's chain is not confirmed yet. Confirm the network first.");
+        // A local permission never submits a transaction. Check earlier sends before any new network draft.
+        if (!localPermission && this.reminders && (!await this.reminders.review(form) || this.#closed)) return;
+        const earlier = !this.reminders && !localPermission && reader ? this.#pending() : undefined;
+        if (earlier && reader) {
+          const state = await transactionState(reader, wallet.address, earlier).catch(() => null);
+          if (this.#closed) return;
+          if (!state || this.#pending() !== earlier) {
+            this.#set({ unknown: true, error: MAY_HAVE_BEEN_RECEIVED });
+            return;
+          }
+          if (state.kind !== 'waiting') {
+            this.#savePending(undefined);
+            this.#set({ unknown: false, error: sentenceFor('NotSent', { refusal: 'already_confirmed' }, 'send')! });
+            return;
+          }
+          this.#set({ unknown: true });
+        }
         const key = await this.#deps.keyHandle();
         if (this.#closed) return;
         if (key === undefined) throw new PqError('KeyReleased', 'The wallet is locked. Enter its password again.');
@@ -228,12 +259,13 @@ export class TransferSession {
    * and 16 amount bytes. One base unit avoids overflow, and the wallet address works before a recipient
    * is entered. Only the actual transfer can reach this session's review.
    */
-  async transferFee(recipient: string, memo: string, asset?: Asset, signal?: AbortSignal): Promise<bigint> {
+  async transferFee(recipient: string, memo: string, asset?: Asset, signal?: AbortSignal, amount?: string): Promise<bigint> {
     if (this.#closed || signal?.aborted) throw new Error('Transfer cancelled.');
-    const probe = new TransferSession(this.#deps);
+    // A fee estimate cannot be sent and must not consume the earlier transaction's warning.
+    const probe = new TransferSession({ ...this.#deps, reader: null, reminders: undefined });
     const cancel = () => { void probe.close(); };
     signal?.addEventListener('abort', cancel, { once: true });
-    const entries = [{ recipient: recipient.trim() || this.#deps.wallet.address, amount: exactAmount(1n, asset?.decimals ?? 18) }];
+    const entries = [{ recipient: recipient.trim() || this.#deps.wallet.address, amount: amount ?? exactAmount(1n, asset?.decimals ?? 18) }];
     try {
       if (asset) await probe.prepareOperation({ kind: 'asset-transfer', asset, entries, memo });
       else await probe.prepare(entries, memo);
@@ -285,7 +317,7 @@ export class TransferSession {
         return this.#transaction(draft, preview, { ...details, amount: { label: 'BURN AMOUNT', value: burned, symbol: this.#ticker, native: true } }, burned);
       }
       return this.#transaction(draft, preview, details);
-    }, checkFee);
+    }, checkFee, form.kind === 'name-authorization');
   }
 
   /** Prepares a transaction of the host's own (`DraftRequest`); `form` is the one text of everything the holder typed. */
@@ -343,52 +375,70 @@ export class TransferSession {
         }
         return;
       }
-      let id: string;
-      try {
-        // The plugin signs this draft only and reads the signed bytes back: a difference from the preview
-        // refuses here (`PreviewMismatch`), and nothing is sent.
-        const made = await signDraft(this.#deps.platform, review.draft);
-        this.#signed = made.signed;
-        id = made.id;
-        if (id !== review.preview.id) throw new Error('The signed transaction is not the one that was shown, so it was not sent.');
-      } catch (reason) {
-        if (this.#signed !== null) { const held = this.#signed; this.#signed = null; await releaseSigned(this.#deps.platform, held); }
-        await this.#dropReview(review);
-        this.#set({ error: pqErrorText(reason, 'The transaction could not be signed.', this.#ticker) });
-        return;
-      }
-      await this.#send(id, review);
+      if (!this.reminders) return this.#sign(review);
+      const started = await this.reminders.sign(form, review.preview.id, () => this.#sign(review));
+      if (!started && !this.#closed) await this.#dropReview(review);
     });
+  }
+
+  async #sign(review: Extract<Review, { kind: 'transaction' }>): Promise<void> {
+    if (this.#closed) return;
+    let id: string;
+    try {
+      // The plugin signs this draft only and reads the signed bytes back: a difference from the preview
+      // refuses here (`PreviewMismatch`), and nothing is sent.
+      const made = await signDraft(this.#deps.platform, review.draft);
+      this.#signed = made.signed;
+      id = made.id;
+      if (id !== review.preview.id) throw new Error('The signed transaction is not the one that was shown, so it was not sent.');
+    } catch (reason) {
+      if (this.#signed !== null) { const held = this.#signed; this.#signed = null; await releaseSigned(this.#deps.platform, held); }
+      await this.#dropReview(review);
+      this.#set({ error: pqErrorText(reason, 'The transaction could not be signed.', this.#ticker) });
+      return;
+    }
+    await this.#send(id, review);
   }
 
   async #send(id: string, from: TransactionReview): Promise<void> {
     const handle = this.#signed;
     if (handle === null || !this.#link) return;
-    const previous = this.#pending();
-    // Record the ID before submitting so a restart during the request also leaves a warning.
-    this.#savePending(id);
+    const guard = this.reminders;
+    const previous = guard ? undefined : this.#pending();
+    if (!guard) this.#savePending(id);
     this.#set({ status: 'Sending to the network…' });
     const done = () => {
-      if (this.#pending() === id) this.#savePending(undefined);
+      if (!guard && this.#pending() === id) this.#savePending(undefined);
       this.#set({ review: null, kept: false, unknown: false, stage: 'sent', sent: { id, address: this.#deps.wallet.address, total: from.shown.total, fee: from.shown.fee, ticker: nativeTicker(from.preview), ...(from.details.after ? { after: from.details.after } : {}) }, txState: { kind: 'waiting' }, watchStopped: false });
       this.#deps.onSent?.();
       this.#watch();
     };
     try {
-      await submitSigned(this.#deps.platform, handle);
+      const send = () => submitSigned(this.#deps.platform, handle);
+      if (guard) {
+        const sent = this.#view.kept ? await guard.retry(id, send) : await guard.submit(id, send);
+        if (!sent) {
+          this.#signed = null;
+          await releaseSigned(this.#deps.platform, handle);
+          if (!this.#closed) await this.#dropReview(null);
+          return;
+        }
+      } else await send();
+      if (this.#closed) return;
       this.#signed = null;
       done();
     } catch (reason) {
+      if (this.#closed) return;
       if (sendWasAdmitted(reason)) {
         // The node already holds this very transaction (in its waiting list or in a block): it was admitted.
         this.#signed = null;
         await releaseSigned(this.#deps.platform, handle);
         done();
       } else {
-        const earlier = previous !== undefined || this.#view.unknown;
+        const earlier = previous !== undefined || this.#view.unknown || !!guard?.unresolved;
         const unanswered = sendOutcomeUnknown(reason);
         const maybe = earlier || unanswered;
-        if (!unanswered && this.#pending() === id) this.#savePending(previous);
+        if (!guard && !unanswered && this.#pending() === id) this.#savePending(previous);
         if (sendNeedsNewDraft(reason)) {
           this.#signed = null;
           await releaseSigned(this.#deps.platform, handle);
@@ -424,7 +474,10 @@ export class TransferSession {
     this.#stopWatch?.();
     this.#stopWatch = watchFinality({
       read: () => transactionState(reader, sent.address, sent.id),
-      onState: (txState) => this.#set({ txState }),
+      onState: txState => {
+        if (txState.kind !== 'waiting' && this.#view.txState.kind === 'waiting') void this.reminders?.included(sent.id);
+        this.#set({ txState });
+      },
       onStopped: () => this.#set({ watchStopped: true }),
     });
   }

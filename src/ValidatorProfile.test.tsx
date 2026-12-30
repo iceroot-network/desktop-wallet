@@ -3,6 +3,8 @@ import { createElement } from "react";
 import { afterEach, beforeAll, expect, test } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { PUBLIC_PAGES } from "./publicPages";
+import { openHeartwood } from "./heartwoodNetwork";
+import { INDEXER_BASE, RECORDED, RELAY_BASE, replay } from "./test/heartwoodReplay";
 import type { Network, ValidatorInfo, ValidatorStatus } from "./chainTypes";
 import { ValidatorProfile } from "./ValidatorProfile";
 import { formatAmount, loadWalletData, type WalletData, type WalletView } from "./walletData";
@@ -54,6 +56,13 @@ function show(given: WalletData, selected: WalletReference | null = ref, hideBal
 /** The facts shown, as [label, value] pairs in order. */
 const facts = () => [...document.querySelectorAll("dl.flow-facts > div")].map(row => [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent]);
 
+test.each([true, false])("a missing directory does not infer registration from the account name (%s)", named => {
+  show({ ...(named ? asValidator({}) : withInfo({ validatorName: undefined })), validators: [], directoryUnavailable: true });
+  expect(screen.getByRole("alert").textContent).toContain("Could not load all validators.");
+  expect(screen.queryByText("Not registered")).toBeNull();
+  expect(screen.queryByText(/does not show it under/)).toBeNull();
+});
+
 test("the account's own validator, as the network lists it under the account's address", () => {
   const address = data.wallets[0].info.address;
   const status: ValidatorStatus = "active";
@@ -69,6 +78,32 @@ test("the account's own validator, as the network lists it under the account's a
   // The whole address, in a code element.
   expect(document.querySelector("dl.flow-facts code")?.textContent).toBe(address);
 });
+
+test.each(["automatic", "missing height", "other reason", "absent", "permanent", "future"] as const)(
+  "the profile explains only verified network inactivity (%s)", async mode => {
+    const setting = { kind: "custom" as const, relay: RELAY_BASE, indexer: INDEXER_BASE,
+      chainId: String(RECORDED.configuration.chain_id), nethash: RECORDED.configuration.genesis_hash };
+    const entry = { ...RECORDED.validators.validators[0]!, registration_height: 20,
+      status: mode === "permanent" ? "resigned_permanent" : "resigned_temporary", ranking: null,
+      resignation: mode === "absent" ? undefined : {
+        reason: mode === "other reason" ? "unknown" : "inactivity", height: mode === "future" ? 1201 : 1100,
+        last_inactive_round: 110, earliest_revoke_height: mode === "missing height" ? null : 1299,
+      },
+    };
+    const page = { ...RECORDED.validators, block_identifier: { index: 1200, hash: "b".repeat(64) },
+      validators: [entry], total_count: 1, next_offset: null };
+    const { net: local } = await openHeartwood(setting, replay({ "/validator/list": page }).post);
+    const listing = (await loadWalletData(local, [])).validators;
+    expect(listing).toHaveLength(1);
+    const own = listing[0]!;
+    show(asValidator({ ...own, name: recorded.name, address: data.wallets[0]!.info.address }));
+    const explained = mode === "automatic" || mode === "missing height";
+    expect(!!screen.queryByText("The network temporarily resigned this validator for inactivity.")).toBe(explained);
+    expect(!!screen.queryByText("Revocation still depends on the network’s other checks.")).toBe(explained);
+    expect(facts().find(([key]) => key === "Last inactive round")?.[1]).toBe(explained ? "110" : undefined);
+    expect(facts().find(([key]) => key === "Earliest block to revoke")?.[1]).toBe(mode === "automatic" ? "1299" : undefined);
+  },
+);
 
 test("each status in words and the rank or its absence", () => {
   const words: [ValidatorStatus, string][] = [["active", "registered"], ["standby", "on standby"], ["resigned-temporary", "resigned for now"], ["resigned-permanent", "resigned for good"]];
@@ -167,6 +202,24 @@ test("the operations are offered only when the page is given them, and the profi
     actions: { operations: operations as never, canSign: true, onVote: () => {}, onActivity: () => {}, onChanged: () => {} } }));
   expect(await screen.findByRole("button", { name: "Resign as a validator for now" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Resign as a validator for good" })).toBeTruthy();
+});
+
+test("a payment refresh withholds registration advice from an old balance", async () => {
+  const operations = {
+    pin: () => null, ticker: "ROOT",
+    identity: async () => ({ name: null, vote: [], validator: false, nonce: 0n }),
+  };
+  const current = { ...data, wallets: [{ ...data.wallets[0], balance: 0n }] };
+  function profile(snapshot: WalletData) {
+    return createElement(ValidatorProfile, { net, data: snapshot, selectedWalletId: ref.id, onSelectWallet: () => {}, selected: ref,
+      actions: { operations: operations as never, canSign: true, onVote: () => {}, onActivity: () => {}, onChanged: () => {} } });
+  }
+  const view = render(profile({ ...current, wallets: [{ ...current.wallets[0], awaitingRefresh: true }] }));
+  await screen.findByText("Updating…");
+  expect(screen.queryByText(/this account holds/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Register as a validator" })).toBeNull();
+  view.rerender(profile(current));
+  expect(await screen.findByText(/this account holds/)).toBeTruthy();
 });
 
 test("a wallet that is no validator is offered the registration", async () => {

@@ -4,10 +4,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { parseOfferSummary, ROOT_ASSET_ID, rootRef, swapTakerRequest, type AssetRef, type OfferSummary } from "./assetOps";
 import { ask, parseAccountRecord, readAssetInfo, readRelease } from "./chainReads";
 import { addressProblemFor } from "./heartwood";
+import { PqError } from "./shared/wallet-ops/errors";
 import type { HeartwoodReader } from "./shared/wallet-ops/heartwood";
-import { closeLink, openLink, previewChainProblem, readDraft, releaseDraft, releaseSigned, type TrustedChain } from "./shared/wallet-ops/pqSend";
+import {
+  closeLink, openLink, previewChainProblem, readDraft, releaseDraft, releaseSigned,
+  sendOutcomeUnknown, sendWasAdmitted, type TrustedChain,
+} from "./shared/wallet-ops/pqSend";
 import { assertDeadline, currentSwapTip, SWAP_TESTNET, type SwapRequest, type SwapResult } from "./swapProtocol";
-import { loadReceipt, saveReceipt, trackReceipt, type SwapReceipt } from "./swapReceipt";
+import { clearReceipt, loadReceipt, saveReceipt, trackReceipt, type SwapReceipt } from "./swapReceipt";
 import type { AccountOperations } from "./walletOperations";
 
 type Terms = Pick<OfferSummary, "maker" | "makerNonce" | "give" | "want" | "expiryHeight">;
@@ -50,7 +54,7 @@ async function checkTip(reader: HeartwoodReader) {
 
 const hash = (id: unknown): id is string => typeof id === "string" && /^[0-9a-f]{64}$/.test(id);
 
-async function readTrader(reader: HeartwoodReader, address: string, trading: boolean) {
+async function readTrader(reader: HeartwoodReader, address: string, role: SwapRequest["method"] | "counterparty") {
   const answer = await ask(reader, "relay", "/account/details", { account_identifier: { address }, include_keys: true });
   const record = parseAccountRecord(answer, address);
   const auth = answer.authentication as { key?: unknown };
@@ -58,10 +62,11 @@ async function readTrader(reader: HeartwoodReader, address: string, trading: boo
   const key = auth.key;
   requireSwap((state === "none" && record.nonce === 0n && key === undefined && keyId === undefined) ||
     (state === "key" && record.nonce > 0n && hash(keyId) && typeof key === "string" && /^[0-9a-f]{3904}$/.test(key)),
-    "Swap requires a single-key account with a verifiable key.");
+    role === "counterparty" ? "The maker must have a single-key account with a verifiable key."
+      : "Swap requires a single-key account with a verifiable key.");
   requireSwap(record.nonce < (1n << 64n) - 1n && record.nonce === record.mempoolNonce,
     "An account has pending activity or cannot use another nonce. Wait and request fresh terms.");
-  requireSwap(!trading || answer.exists === true, "Fund both Testnet accounts before trading.");
+  requireSwap(role === "connectSwap" || answer.exists === true, "Fund both Testnet accounts before trading.");
   const balances = new Map<string, bigint>();
   requireSwap(Array.isArray(answer.balances));
   for (const row of answer.balances) {
@@ -75,9 +80,11 @@ async function readTrader(reader: HeartwoodReader, address: string, trading: boo
     checkFunds(side: Terms["give"], fee: string) {
       const root = balances.get(ROOT_ASSET_ID) ?? 0n;
       const amount = BigInt(side.amount);
+      const short = role === "signSwapOffer" ? "You do not have enough funds for this offer."
+        : role === "counterparty" ? "The maker no longer has enough funds for this offer."
+        : "The spendable balance does not cover this exchange and its network fee.";
       requireSwap(side.asset === ROOT_ASSET_ID ? root >= amount + BigInt(fee)
-        : (balances.get(side.asset) ?? 0n) >= amount && root >= BigInt(fee),
-      "The spendable balance does not cover this exchange and its network fee.");
+        : (balances.get(side.asset) ?? 0n) >= amount && root >= BigInt(fee), short);
     },
   };
 }
@@ -145,8 +152,8 @@ export async function prepareSwap(ops: AccountOperations, request: SwapRequest, 
     }
     const other = imported?.maker;
     const [tip, me, them] = await ops.read(reader => Promise.all([
-      checkTip(reader), readTrader(reader, account, request.method !== "connectSwap"),
-      other ? readTrader(reader, other, true) : undefined,
+      checkTip(reader), readTrader(reader, account, request.method),
+      other ? readTrader(reader, other, "counterparty") : undefined,
     ]));
     for (const trader of [me, them]) {
       if (trader) requireSwap(trader.record.height === tip.height && trader.block === tip.hash,
@@ -174,10 +181,15 @@ export async function prepareSwap(ops: AccountOperations, request: SwapRequest, 
       await verifyOffer(p.offerFile, maker, p.takerNonce, imported.id);
       me.checkFunds(terms.want, p.fee);
     }
-    requireSwap(terms.makerNonce === maker.record.nonce.toString(), "The maker nonce has changed. Ask for a new offer.");
+    requireSwap(terms.makerNonce === maker.record.nonce.toString(),
+      them ? "The maker nonce has changed. Ask for a new offer." : "Your account has changed. Prepare a new offer.");
     requireSwap(terms.expiryHeight > tip.height + 1 && terms.expiryHeight <= 0xffffffff, "This offer cannot be filled in the next block.");
     maker.checkFunds(terms.give, "0");
-    const [give, want] = await ops.read(reader => Promise.all([asset(reader, terms.give.asset), asset(reader, terms.want.asset)]));
+    // The relay serves one asset lookup at a time. A cancelled review must not start the next one.
+    check();
+    const give = await ops.read(reader => asset(reader, terms.give.asset));
+    check();
+    const want = await ops.read(reader => asset(reader, terms.want.asset));
     check();
     review.makerKey = maker.keyId;
     if (request.method === "signSwapOffer") {
@@ -238,7 +250,12 @@ export async function prepareSwap(ops: AccountOperations, request: SwapRequest, 
         try {
           const sent = await platform.command<{ id: string; broadcast: boolean }>("id_signed_submit", { signed }, "send");
           if (sent.id === id && sent.broadcast === true) status = "submitted";
-        } catch { /* An interrupted send may have reached the relay. Keep the receipt. */ }
+        } catch (error) {
+          if (error instanceof PqError && error.code === "NotSent" && !sendWasAdmitted(error) && !sendOutcomeUnknown(error)) {
+            await clearReceipt(ops, receipt);
+            return { offerId, transactionId: id, status: "refused" };
+          }
+        }
         return { offerId, transactionId: id, status };
       } finally { await releaseSigned(platform, signed); }
     } };

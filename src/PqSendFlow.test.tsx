@@ -9,6 +9,8 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import type { Network } from "./chainTypes";
 import { clearSendForm, savedSendForm } from "./sendForm";
 import { askedOnLock } from "./onLock";
+import { forgetReminders } from "./transactionReminders";
+import { testReminders } from "./test/operationScreen";
 import { PqSendFlow } from "./PqSendFlow";
 import { useRecipientNames } from "./recipientNames";
 import { lockAll } from "./keys";
@@ -149,10 +151,10 @@ beforeEach(() => {
   lockAllPq();
   calls = [];
 });
-afterEach(() => { cleanup(); lockAll(); vi.unstubAllEnvs(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); forgetReminders(); lockAll(); vi.unstubAllEnvs(); vi.useRealTimers(); });
 
 function mount(wallet: WalletReference = WALLET, signer?: () => Promise<number | undefined>) {
-  return render(<PqSendFlow profileId="profile" selected={wallet} contacts={[]} privateMode={false} net={net} setting={SETTING} signer={signer} onChanged={onChanged} onExit={() => {}} />);
+  return render(<PqSendFlow profileId="profile" selected={wallet} contacts={[]} privateMode={false} net={net} setting={SETTING} operations={sendProps().operations} signer={signer} onChanged={onChanged} onExit={() => {}} />);
 }
 const fill = (recipient: string, amount: string) => {
   fireEvent.change(screen.getByLabelText("Recipient address"), { target: { value: recipient } });
@@ -182,6 +184,52 @@ function sendProps() {
   };
 }
 
+test("the Send asset hint finishes a slow read and ignores an earlier sender", async () => {
+  const props = sendProps();
+  const asset = { id: "a".repeat(64), symbol: "GOLD", decimals: 2, balance: 1n };
+  const pending: ((items: typeof asset[]) => void)[] = [];
+  const read = vi.fn(() => new Promise<typeof asset[]>(resolve => pending.push(resolve)));
+  const operations = { ...props.operations, assetBalances: read };
+  const form = (height: bigint, selected = WALLET) =>
+    <PqSendFlow {...props} height={height} selected={selected} operations={operations} onAssets={() => {}} />;
+  const hint = () => screen.queryByRole("button", { name: "Send from Assets" });
+  const view = render(form(1n));
+  view.rerender(form(2n));
+  view.rerender(form(3n));
+  expect(read).toHaveBeenCalledTimes(1);
+  await act(async () => pending.shift()!([asset]));
+  expect(hint()).toBeTruthy();
+  expect(read).toHaveBeenCalledTimes(2);
+  view.rerender(form(3n, SECOND_WALLET));
+  expect(hint()).toBeNull();
+  await act(async () => pending.shift()!([asset]));
+  expect(hint()).toBeNull();
+  await act(async () => pending.shift()!([]));
+  expect(hint()).toBeNull();
+  expect(named("id_draft_transfer")).toHaveLength(0);
+});
+
+test.each([false, true])("repeated wallet labels use full profile positions for Send (%s)", privateMode => {
+  const props = sendProps();
+  const wallets = [WALLET, WATCH, SECOND_WALLET].map(wallet => ({ ...wallet, name: "Studio" }));
+  render(<PqSendFlow {...props} wallets={wallets} selected={wallets[0]!} privateMode={privateMode} contacts={[]} />);
+  const sender = screen.getByRole<HTMLSelectElement>("combobox", { name: "From wallet" });
+  expect(Array.from(sender.options, option => option.value)).toEqual([WALLET.id, SECOND_WALLET.id]);
+  expect(sender.options[0]?.textContent).toContain("Studio · Wallet 1");
+  expect(sender.options[1]?.textContent).toContain("Studio · Wallet 3");
+  fireEvent.click(button("Choose from contacts and wallets"));
+  const owned = within(screen.getByRole("group", { name: "My wallets" })).getByRole("button", { name: /Studio · Wallet 3/ });
+  const tracked = within(screen.getByRole("group", { name: "Tracked wallets" })).getByRole("button", { name: /Studio · Wallet 2/ });
+  if (privateMode) {
+    expect(sender.outerHTML).not.toContain(SECOND);
+    expect(owned.outerHTML).not.toContain(SECOND);
+    expect(tracked.outerHTML).not.toContain(FIRST);
+  }
+  fireEvent.click(owned);
+  expect(screen.getByLabelText<HTMLInputElement>("Recipient address").value).toBe(SECOND);
+  expect(wallets.map(wallet => wallet.name)).toEqual(["Studio", "Studio", "Studio"]);
+});
+
 test("the sender picker offers signing wallets only and preserves entered details on an explicit switch", () => {
   const props = sendProps();
   const view = render(<PqSendFlow {...props} key={WALLET.id} />);
@@ -193,8 +241,54 @@ test("the sender picker offers signing wallets only and preserves entered detail
   view.rerender(<PqSendFlow {...props} key={SECOND_WALLET.id} selected={SECOND_WALLET} />);
   expect(screen.getByLabelText<HTMLInputElement>("Recipient address").value).toBe(FIRST);
   expect(readAmount()).toBe("1.5");
-  expect(savedSendForm("profile", WALLET.id)).toBeNull();
+  expect(savedSendForm("profile", WALLET.id, SETTING)).toBeNull();
   expect(named("vault_unlock_wallet")).toHaveLength(0);
+});
+
+test.each(["single", "multiple", "private", "saved name", "same network"] as const)(
+  "recipient choices respect the active network (%s)", mode => {
+    const props = sendProps();
+    const saved = { ...CONTACT, id: "second", name: "Other network", address: mode === "saved name" ? "orchard" : "sample" + FIRST.slice(4) };
+    const hidden = mode === "private";
+    render(<PqSendFlow {...props} privateMode={hidden} contacts={[CONTACT, saved]} />);
+    if (mode === "multiple") fireEvent.click(button("Multiple recipients"));
+    const input = screen.getByLabelText<HTMLInputElement>(mode === "multiple" ? "Recipient 1" : "Recipient address");
+    fireEvent.change(input, { target: { value: SECOND } });
+    fireEvent.click(button("Choose from contacts and wallets" + (mode === "multiple" ? " for recipient 1" : "")));
+    const group = within(screen.getByRole("group", { name: "Contacts" }));
+    const current = group.getByRole<HTMLButtonElement>("button", { name: /Ari/ });
+    expect(current.disabled).toBe(false);
+    if (mode === "same network") {
+      fireEvent.click(current);
+      expect(input.value).toBe(FIRST);
+      return;
+    }
+    const choice = group.getByRole<HTMLButtonElement>("button", { name: /Other network/ });
+    fireEvent.click(choice);
+    expect(input.value).toBe(SECOND);
+    expect(choice.disabled).toBe(true);
+    expect(choice.textContent).toContain("Unavailable on this network.");
+    if (hidden) expect(choice.outerHTML).not.toContain(saved.address);
+    expect(named("id_draft_sign")).toHaveLength(0);
+  },
+);
+
+test.each([true, false])("repeated contact labels select the intended address in Send (privacy %s)", privateMode => {
+  const props = sendProps();
+  const second = { ...CONTACT, id: "b", address: SECOND };
+  render(<PqSendFlow {...props} wallets={[WALLET]} privateMode={privateMode} contacts={[CONTACT, second]} />);
+  fireEvent.click(button("Choose from contacts and wallets"));
+  const list = screen.getByRole("group", { name: "Contacts" });
+  const choices = within(list);
+  if (privateMode) {
+    expect(list.outerHTML).not.toContain(FIRST);
+    expect(list.outerHTML).not.toContain(SECOND);
+  }
+  expect(choices.getByRole("button", { name: /Ari · Contact 1/ })).toBeTruthy();
+  fireEvent.click(choices.getByRole("button", { name: /Ari · Contact 2/ }));
+  expect(screen.getByLabelText<HTMLInputElement>("Recipient address").value).toBe(SECOND);
+  if (!privateMode) expect(screen.getByText("Ari · Contact 2")).toBeTruthy();
+  expect(second.name).toBe("Ari");
 });
 
 test("wallets and contacts are distinct choices on every recipient, without creating contacts", async () => {
@@ -275,7 +369,8 @@ test("Max uses the current signer, memo, fresh balance and an unsigned fixed-siz
   const facts = within(await findReview());
   expect(props.operations.balance).toHaveBeenCalledTimes(2);
   expect(signer).toHaveBeenCalledTimes(2);
-  expect(facts.getByText("249.872625000000000001 ROOT")).toBeTruthy();
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("249.872625000000000001 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("249.872625000000000001 ROOT");
   expect(facts.getByText(/249\.832250000000000001 ROOT · 249832250000000000001 base units/)).toBeTruthy();
   expect(named("id_draft_sign")).toHaveLength(0);
   const reviewed = [...drafts.keys()][0];
@@ -444,8 +539,47 @@ test("a computed amount belongs to its sender and a manual amount cancels Max", 
   fill(FIRST, "2");
   fireEvent.click(button("Review transaction"));
   expect(within(await findReview()).getByText(/2 ROOT · 2000000000000000000 base units/)).toBeTruthy();
-  expect(props.operations.balance).toHaveBeenCalledTimes(2);
+  // Two Max quotes and a fresh check for the typed amount.
+  expect(props.operations.balance).toHaveBeenCalledTimes(3);
 });
+
+test.each([true, false])("the current sender as a recipient keeps its wallet identity (contact %s)", saved => {
+  const alias = { ...CONTACT, address: WALLET.address };
+  const props = { ...sendProps(), wallets: [WALLET, SECOND_WALLET], contacts: saved ? [alias] : [], privateMode: false };
+  const view = render(<PqSendFlow {...props} />);
+  fill(WALLET.address, "1");
+  const hint = () => document.querySelector(".send-contact");
+  expect(hint()?.textContent).toContain("My wallet " + WALLET.name);
+  expect(hint()?.textContent).not.toContain("Saved as");
+  expect(screen.getByLabelText<HTMLInputElement>("Recipient address").value).toBe(WALLET.address);
+  fireEvent.click(screen.getByRole("button", { name: "Choose from contacts and wallets" }));
+  const choices = within(screen.getByRole("group", { name: "My wallets" })).getAllByRole("button");
+  expect(choices).toHaveLength(1);
+  expect(choices[0]?.textContent).toContain(SECOND_WALLET.name);
+  fireEvent.keyDown(screen.getByLabelText("Recipient address"), { key: "Escape" });
+  expect(hint()?.textContent).toContain("My wallet");
+  view.rerender(<PqSendFlow {...props} privateMode />);
+  expect(hint()).toBeNull();
+  expect(named("id_draft_transfer")).toHaveLength(0);
+});
+
+test.each([["My wallet", SECOND_WALLET], ["Tracked wallet", WATCH]] as const)(
+  "wallet identity takes priority over an exact contact alias (%s)", (label, wallet) => {
+    const alias = { ...CONTACT, address: wallet.address };
+    const props = { ...sendProps(), wallets: [WALLET, wallet], contacts: [alias], privateMode: false };
+    const view = render(<PqSendFlow {...props} />);
+    fill(wallet.address, "1");
+    const hint = () => document.querySelector(".send-contact");
+    expect(hint()?.textContent).toContain(label + " " + wallet.name);
+    expect(hint()?.textContent).not.toContain(alias.name);
+    expect(screen.getByLabelText<HTMLInputElement>("Recipient address").value).toBe(wallet.address);
+    view.rerender(<PqSendFlow {...props} privateMode />);
+    expect(hint()).toBeNull();
+    view.rerender(<PqSendFlow {...props} wallets={[...props.wallets, { ...wallet, id: "extra", name: "Spare" }]} />);
+    expect(hint()).toBeNull();
+    expect(named("id_draft_transfer")).toHaveLength(0);
+  },
+);
 
 test("Send identifies a single saved contact only for an exact address when balances are visible", () => {
   const contact = { id: "a", name: "Ari", address: FIRST, note: "" };
@@ -482,11 +616,139 @@ test("the review shows the id, the operation, the sender, every recipient and am
   expect(facts.getByText(/network's fee floor \(0\.040375 ROOT\)/)).toBeTruthy();
   expect(facts.getByText("7")).toBeTruthy();
   expect(facts.getByText("devnet · chain 27668")).toBeTruthy();
-  expect(facts.getByText("1.540375 ROOT")).toBeTruthy();
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("1.540375 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("1.540375 ROOT");
   expect(document.body.textContent).not.toMatch(/signature|witness|signingPayload/i);
   // Nothing was signed or sent to reach the review.
   expect(named("id_draft_sign")).toHaveLength(0);
   expect(named("id_signed_submit")).toHaveLength(0);
+});
+
+test.each(["short", "error", "negative", "overflow", "missing"] as const)("manual payment stops at review on a %s balance", async failure => {
+  const props = sendProps();
+  const required = 10n ** 18n + BigInt(FLOOR);
+  const read = props.operations.balance;
+  if (failure === "error") read.mockRejectedValue(new Error("Private account data"));
+  else read.mockResolvedValue(failure === "short" ? required - 1n : failure === "negative" ? -1n : 1n << 128n);
+  render(<PqSendFlow {...props} privateMode balance={required} operations={failure === "missing" ? undefined : props.operations} />);
+  fill(FIRST, "1");
+  fireEvent.click(button("Review transaction"));
+  expect((await screen.findByRole("alert")).textContent).toBe(failure === "short"
+    ? "The account does not hold enough ROOT for this amount and the fee."
+    : "The available balance could not be checked.");
+  expect(screen.queryByLabelText("What you sign")).toBeNull();
+  expect(drafts.size).toBe(0);
+  expect(named("id_draft_sign")).toHaveLength(0);
+  expect(readAmount()).toBe("1");
+});
+
+test("manual payment funds all recipients before any credits to the sender", async () => {
+  const props = sendProps();
+  props.operations.balance.mockResolvedValue(10n ** 18n + BigInt(FLOOR));
+  render(<PqSendFlow {...props} />);
+  fireEvent.click(button("Multiple recipients"));
+  [[OWN, "1"], [FIRST, "0.000000000000000001"]].forEach(([address, amount], index) => {
+    fireEvent.change(screen.getByLabelText(`Recipient ${index + 1}`), { target: { value: address } });
+    fireEvent.change(screen.getByLabelText(`Amount in ROOT for recipient ${index + 1}`), { target: { value: amount } });
+  });
+  fireEvent.click(button("Review transaction"));
+  expect((await screen.findByRole("alert")).textContent).toBe("The account does not hold enough ROOT for this amount and the fee.");
+  expect(drafts.size).toBe(0);
+  expect(named("id_draft_sign")).toHaveLength(0);
+});
+
+test.each(["exact", "short", "error", "lock"] as const)("manual payment rechecks the balance before signing with %s funds", async mode => {
+  const props = sendProps();
+  const required = 10n ** 18n + BigInt(FLOOR);
+  const read = props.operations.balance.mockResolvedValueOnce(required);
+  if (mode === "error") read.mockRejectedValueOnce(new Error("Private account data"));
+  else if (mode === "lock") read.mockImplementationOnce(async () => { lockAll(); return required; });
+  else read.mockResolvedValueOnce(mode === "exact" ? required : required - 1n);
+  render(<PqSendFlow {...props} privateMode />);
+  fill(FIRST, "1");
+  fireEvent.click(button("Review transaction"));
+  await findReview();
+  fireEvent.click(button("Sign and send"));
+  if (mode === "exact") {
+    await screen.findByText(/Sent to the network/);
+    expect(named("id_draft_sign")).toHaveLength(1);
+    expect(named("id_signed_submit")).toHaveLength(1);
+  } else {
+    expect((await screen.findByRole("alert")).textContent).toBe(mode === "error"
+      ? "The available balance could not be checked."
+      : mode === "lock" ? "The wallet or connection changed. Review the transfer again."
+      : "The account does not hold enough ROOT for this amount and the fee.");
+    expect(named("id_draft_sign")).toHaveLength(0);
+    expect(named("id_signed_submit")).toHaveLength(0);
+    expect(readAmount()).toBe("1");
+  }
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(drafts.size).toBe(0);
+});
+
+test("a self-payment requires the full amount and fee but only debits the fee", async () => {
+  const facts = within(await reachReview(OWN, "100"));
+  expect(facts.getByText("Network fee").nextElementSibling?.textContent).toMatch(/^0\.040375 ROOT/);
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("100.040375 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("0.040375 ROOT");
+  expect([...drafts.values()][0].outputs).toEqual([{ address: OWN, amount: "100000000000000000000" }]);
+  fireEvent.click(button("Sign and send"));
+  const receipt = (await screen.findByText(/Waiting for a block/)).parentElement!;
+  expect(receipt.textContent).toContain("If included, 0.040375 ROOT will leave the account, fee included.");
+  expect(receipt.textContent).not.toContain("100.040375 ROOT");
+});
+
+test("repeated self-payments leave a single external base unit and the fee in the net debit", async () => {
+  mount();
+  fireEvent.click(button("Multiple recipients"));
+  fireEvent.click(button("Add recipient"));
+  const rows = [[OWN, "60"], [FIRST, "0.000000000000000001"], [OWN, "40"]];
+  rows.forEach(([address, amount], index) => {
+    fireEvent.change(screen.getByLabelText(`Recipient ${index + 1}`), { target: { value: address } });
+    fireEvent.change(screen.getByLabelText(`Amount in ROOT for recipient ${index + 1}`), { target: { value: amount } });
+  });
+  fireEvent.click(button("Review transaction"));
+  const facts = within(await findReview());
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("100.040375000000000001 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("0.040375000000000001 ROOT");
+  expect(facts.getAllByText(OWN)).toHaveLength(3);
+  expect(facts.getByText(FIRST)).toBeTruthy();
+  expect([...drafts.values()][0].outputs).toEqual(rows.map(([address, amount]) => ({ address, amount: parse(amount)!.baseUnits })));
+  expect(named("id_draft_sign")).toHaveLength(0);
+});
+
+test("Max to the sender still reserves the full balance before crediting the payment back", async () => {
+  render(<PqSendFlow {...sendProps()} />);
+  fill(OWN, "");
+  fireEvent.click(button("Max"));
+  await waitFor(() => expect(readAmount()).toBe("249.832250000000000001"));
+  fireEvent.click(button("Review transaction"));
+  const facts = within(await findReview());
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("249.872625000000000001 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("0.040375 ROOT");
+  expect(named("id_draft_sign")).toHaveLength(0);
+});
+
+test("a registered name resolving to the sender credits the same account", async () => {
+  namedSend(vi.fn(async () => OWN));
+  fill("alder", "1");
+  await screen.findByText("alder");
+  fireEvent.click(button("Review transaction"));
+  const facts = within(await findReview());
+  expect(facts.getByText("Required balance").nextElementSibling?.textContent).toBe("1.040375 ROOT");
+  expect(facts.getByText("Net debit").nextElementSibling?.textContent).toBe("0.040375 ROOT");
+});
+
+test("the review writes a hidden character of the memo as its code point and says how many bytes the memo is", async () => {
+  mount();
+  fill(FIRST, "1.5");
+  // "42" followed by the Hangul filler, drawn as a blank: five bytes, not two.
+  fireEvent.change(screen.getByPlaceholderText("A note for this transfer"), { target: { value: "42\u3164" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  const facts = within(await findReview());
+  expect(facts.getByText("42\\u{3164}")).toBeTruthy();
+  expect(facts.queryByText("42")).toBeNull();
+  expect(facts.getByText("5 bytes, shown exactly as signed")).toBeTruthy();
 });
 
 test("an account signed by other keys than its own (a rotation, a second key, a multisig) drafts the send with the account signer", async () => {
@@ -499,23 +761,34 @@ test("an account signed by other keys than its own (a rotation, a second key, a 
   expect(named("id_draft_transfer")[0]!.args["key"]).toBe(77);
 });
 
-test("the draft is made from base units the SDK parsed, in the order of the form, at the floor the plugin read", async () => {
-  mount();
+test.each(["funded", "over limit"] as const)("the draft preserves parsed base units and output order (%s)", async mode => {
+  const props = sendProps();
+  const maximum = (1n << 128n) - 1n;
+  props.operations.balance.mockResolvedValue(maximum);
+  render(<PqSendFlow {...props} />);
+  // The largest single amount can be parsed, but cannot also fund another output and a fee.
+  const amount = mode === "funded" ? maximum - BigInt(FLOOR) - 1n : maximum;
+  const decimal = format(String(amount));
   fireEvent.click(screen.getByRole("button", { name: "Multiple recipients" }));
   fireEvent.change(screen.getByLabelText("Recipient 1"), { target: { value: FIRST } });
   fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 1"), { target: { value: "0.000000000000000001" } });
   fireEvent.change(screen.getByLabelText("Recipient 2"), { target: { value: SECOND } });
-  fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 2"), { target: { value: "340282366920938463463.374607431768211455" } });
+  fireEvent.change(screen.getByLabelText("Amount in ROOT for recipient 2"), { target: { value: decimal } });
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
-  const facts = within(await findReview());
-  // One base unit and the largest amount the chain holds, each through the SDK's parser.
-  expect(named("id_amount_parse").map(call => call.args["text"])).toEqual(["0.000000000000000001", "340282366920938463463.374607431768211455"]);
+  if (mode === "over limit") {
+    expect((await screen.findByRole("alert")).textContent).toBe("The account does not hold enough ROOT for this amount and the fee.");
+    expect(screen.queryByRole("button", { name: "Sign and send" })).toBeNull();
+    expect(drafts.size).toBe(0);
+  } else {
+    const facts = within(await findReview());
+    expect(facts.getByText("0.000000000000000001 ROOT · 1 base units")).toBeTruthy();
+    expect(facts.getByText(`${decimal} ROOT · ${amount} base units`)).toBeTruthy();
+  }
+  expect(named("id_amount_parse").map(call => call.args["text"])).toEqual(["0.000000000000000001", decimal]);
   const sent = named("id_draft_transfer");
   expect(sent).toHaveLength(1);
-  expect(JSON.parse(sent[0]!.args["outputs"] as string)).toEqual([{ address: FIRST, amount: "1" }, { address: SECOND, amount: "340282366920938463463374607431768211455" }]);
+  expect(JSON.parse(sent[0]!.args["outputs"] as string)).toEqual([{ address: FIRST, amount: "1" }, { address: SECOND, amount: amount.toString() }]);
   expect(sent[0]!.args["memo"]).toBeNull();
-  expect(facts.getByText("0.000000000000000001 ROOT · 1 base units")).toBeTruthy();
-  expect(facts.getByText("340282366920938463463.374607431768211455 ROOT · 340282366920938463463374607431768211455 base units")).toBeTruthy();
 });
 
 test("while the profile vault is unlocked, the key opens natively via vault_unlock_wallet with no password prompt", async () => {
@@ -626,13 +899,18 @@ test("sending: the plugin signs the confirmed draft, sends it, and the result fo
   expect(named("id_signed_submit")).toHaveLength(1);
   expect(screen.getAllByText(id).length).toBeGreaterThan(0);
   expect(onChanged).toHaveBeenCalled();
+  expect(screen.getByText("If included, 1.040375 ROOT will leave the account, fee included.")).toBeTruthy();
+  expect(screen.queryByText(/left the account/)).toBeNull();
   // The sender's history is asked for the id; first nothing, then in a block, then final.
   chain.history.mockResolvedValueOnce({ entries: [{ id, height: 12, finalized: false }], total: 1, nextOffset: null });
   await act(async () => { await vi.advanceTimersByTimeAsync(4_100); });
   expect(await screen.findByText("In block 12. Not final yet.")).toBeTruthy();
+  expect(screen.getByText("1.040375 ROOT left the account, fee included.")).toBeTruthy();
+  expect(screen.queryByText(/If included/)).toBeNull();
   chain.history.mockResolvedValue({ entries: [{ id, height: 12, finalized: true }], total: 1, nextOffset: null });
   await act(async () => { await vi.advanceTimersByTimeAsync(4_100); });
   expect(await screen.findByText("In block 12, and final.")).toBeTruthy();
+  expect(screen.getByText("1.040375 ROOT left the account, fee included.")).toBeTruthy();
   expect(chain.history.mock.calls[0]![0]).toBe(OWN);
   // Settled: no more reads.
   const reads = chain.history.mock.calls.length;
@@ -649,6 +927,7 @@ test("a network without finality is never called final", async () => {
   chain.history.mockResolvedValue({ entries: [{ id, height: 9, finalized: null }], total: 1, nextOffset: null });
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
   expect(await screen.findByText("In block 9. Not final: this network has no finality.")).toBeTruthy();
+  expect(screen.getByText("1.040375 ROOT left the account, fee included.")).toBeTruthy();
 });
 
 test("finality that comes 14.4 minutes after inclusion is still shown; a watch that ends unsettled says so and checks again on request", async () => {
@@ -775,6 +1054,20 @@ test("a failed retry after an answer that never came keeps the uncertainty, and 
   expect(document.body.textContent).not.toMatch(/Nothing was sent/);
 });
 
+test("a self-payment already in the pool keeps its conditional net debit until inclusion", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  behavior.submit = [() => refuse("NotSent", { refusal: "already_in_pool" })];
+  await reachReview(OWN, "100");
+  const id = [...drafts.values()][0].id;
+  fireEvent.click(button("Sign and send"));
+  expect(await screen.findByText("If included, 0.040375 ROOT will leave the account, fee included.")).toBeTruthy();
+  chain.history.mockResolvedValue({ entries: [{ id, height: 12, finalized: false }], total: 1, nextOffset: null });
+  await act(async () => { await vi.advanceTimersByTimeAsync(4_100); });
+  expect(await screen.findByText("In block 12. Not final yet.")).toBeTruthy();
+  expect(screen.getByText("0.040375 ROOT left the account, fee included.")).toBeTruthy();
+  expect(named("id_signed_submit")).toHaveLength(1);
+});
+
 test("a node that says it already holds the transaction admitted it: the screen follows it instead of failing", async () => {
   for (const refusal of ["already_in_pool", "already_confirmed"]) {
     cleanup(); lockAll(); calls = []; drafts = new Map(); signedFor = new Map();
@@ -854,6 +1147,29 @@ test("a lock after the transfer was sent leaves its outcome on screen", async ()
   expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
 });
 
+test.each(["same", "profile", "wallet", "genesis", "chain", "node", "indexer", "kind"] as const)(
+  "the unsent payment stays with the same wallet and network after reconnecting (%s)", change => {
+    const props = sendProps();
+    const first = render(<PqSendFlow {...props} />);
+    fill(FIRST, "7");
+    fireEvent.change(screen.getByLabelText(/^Memo/), { target: { value: "lunch" } });
+    first.unmount();
+
+    const changes: Partial<Record<typeof change, Partial<NetworkSetting>>> = {
+      genesis: { nethash: "cd".repeat(32) }, chain: { chainId: "17668" },
+      node: { relay: SETTING.relay + "/another" }, indexer: { indexer: SETTING.relay + "/history" },
+      kind: { kind: "testnet" },
+    };
+    render(<PqSendFlow {...props} profileId={change === "profile" ? "second" : props.profileId}
+      selected={change === "wallet" ? SECOND_WALLET : WALLET} setting={{ ...SETTING, ...changes[change] }} />);
+
+    const label = change === "chain" ? "Amount in tROOT" : "Amount in ROOT";
+    expect(screen.getByLabelText<HTMLInputElement>(label).value).toBe(change === "same" ? "7" : "");
+    expect(screen.getByLabelText<HTMLInputElement>("Recipient address").value).toBe(change === "same" ? FIRST : "");
+    expect(screen.getByLabelText<HTMLTextAreaElement>(/^Memo/).value).toBe(change === "same" ? "lunch" : "");
+  },
+);
+
 test("the details survive the page going away and coming back, and end with the flow", async () => {
   const first = mount();
   fill(FIRST, "3");
@@ -864,10 +1180,21 @@ test("the details survive the page going away and coming back, and end with the 
   expect((screen.getByLabelText("Amount in ROOT") as HTMLInputElement).value).toBe("3");
   expect((screen.getByLabelText("Memo", { exact: false }) as HTMLTextAreaElement).value).toBe("lunch");
   // Another wallet or profile does not see it, and Cancel drops it.
-  expect(savedSendForm("profile", "other-wallet")).toBeNull();
-  expect(savedSendForm("other-profile", WALLET.id)).toBeNull();
+  expect(savedSendForm("profile", "other-wallet", SETTING)).toBeNull();
+  expect(savedSendForm("other-profile", WALLET.id, SETTING)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Cancel/ }));
-  expect(savedSendForm("profile", WALLET.id)).toBeNull();
+  expect(savedSendForm("profile", WALLET.id, SETTING)).toBeNull();
+});
+
+test("a payment refresh withholds the balance and block on another send form", () => {
+  const page = (privateMode: boolean) => <PqSendFlow profileId="profile" selected={WALLET} contacts={[]} privateMode={privateMode}
+    net={net} setting={SETTING} balance={null} height={83n} onChanged={onChanged} onExit={() => {}} />;
+  const view = render(page(false));
+  expect(screen.getByText("Updating…")).toBeTruthy();
+  expect(screen.queryByText(/Read at block/)).toBeNull();
+  view.rerender(page(true));
+  expect(screen.queryByText("Updating…")).toBeNull();
+  expect(screen.getByText("••••")).toBeTruthy();
 });
 
 test("the balance says at which block it was read and that the fee is on top", async () => {
@@ -921,6 +1248,60 @@ async function timeoutThenDoNotSend() {
   await waitFor(() => expect(signedFor.size).toBe(0));
   return { view, id };
 }
+
+test.each(["accepted", "refused", "timeout", "prior", "newer"] as const)("a pending payment blocks a second send on the same account until %s", async outcome => {
+  if (outcome === "prior") holdUnresolved(OWN, EARLIER, CHAIN);
+  let finish!: () => void;
+  const reply = new Promise<void>(resolve => { finish = resolve; });
+  behavior.submit = [async () => {
+    await reply;
+    if (outcome === "timeout") return refuse("Timeout");
+    if (outcome === "refused" || outcome === "prior") return refuse("NotSent", { refusal: "pool_full" });
+    return { id, broadcast: true };
+  }];
+  const view = mount();
+  fill(FIRST, "1");
+  fireEvent.click(button("Review transaction"));
+  await findReview();
+  const id = [...drafts.values()][0]!.id;
+  fireEvent.click(button("Sign and send"));
+  await waitFor(() => expect(named("id_signed_submit")).toHaveLength(1));
+  view.unmount();
+  const tracked = unresolvedSend(OWN, CHAIN);
+  const another = mount(SECOND_WALLET);
+  expect(screen.queryByRole("alert")).toBeNull();
+  another.unmount();
+  const elsewhere = render(<PqSendFlow {...sendProps()} setting={{ ...SETTING, nethash: "cd".repeat(32) }} />);
+  expect(screen.queryByRole("alert")).toBeNull();
+  elsewhere.unmount();
+  mount();
+  fill(FIRST, "1");
+  const note = screen.queryByRole("alert")?.textContent;
+  const blocked = button("Review transaction").disabled;
+  fireEvent.click(button("Review transaction"));
+  if (outcome === "newer") holdUnresolved(OWN, EARLIER, CHAIN);
+  await act(async () => { finish(); await reply; });
+  expect(tracked).toBe(id);
+  expect(note).toBe("A payment is still being submitted. Wait for the result before sending again.");
+  expect(blocked).toBe(true);
+  expect(named("id_draft_transfer")).toHaveLength(1);
+  expect(named("id_draft_sign")).toHaveLength(1);
+  expect(named("id_signed_submit")).toHaveLength(1);
+  const pending = outcome === "prior" || outcome === "newer" ? EARLIER : outcome === "timeout" ? id : undefined;
+  expect(unresolvedSend(OWN, CHAIN)).toBe(pending);
+  expect(screen.queryByRole("alert")?.textContent).toBe(pending ? MAY_HAVE_BEEN_RECEIVED : undefined);
+  expect(button("Review transaction").disabled).toBe(false);
+});
+
+test("a pending payment guard ends when signing fails before submission", async () => {
+  await reachReview();
+  behavior.sign = () => refuse("KeyReleased");
+  fireEvent.click(button("Sign and send"));
+  await screen.findByRole("alert");
+  expect(named("id_signed_submit")).toHaveLength(0);
+  expect(unresolvedSend(OWN, CHAIN)).toBeUndefined();
+  expect(button("Review transaction").disabled).toBe(false);
+});
 
 test("an answer that never came outlives the page: a new Send says so and looks the transaction up before anything new is drafted", async () => {
   const { view, id } = await timeoutThenDoNotSend();
@@ -981,6 +1362,7 @@ test("Do not send and Edit details settle nothing: the earlier send stays unsett
   await findReview();
   fireEvent.click(screen.getByRole("button", { name: "Edit details" }));
   await waitFor(() => expect(screen.queryByLabelText("What you sign")).toBeNull());
+  expect(screen.getByRole("alert").textContent).toBe(MAY_HAVE_BEEN_RECEIVED);
   expect(unresolvedSend(OWN, CHAIN)).toBe(id);
   fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
   await findReview();
@@ -1002,22 +1384,51 @@ test("a review dropped before signing settles nothing", async () => {
   expect(unresolvedSend(OWN, CHAIN)).toBe(EARLIER);
 });
 
-test("an admitted send settles the earlier one, also when the node already holds it, and a new Send shows no warning", async () => {
-  for (const submit of [undefined, () => refuse("NotSent", { reason: "already_in_pool", refusal: "already_in_pool" })]) {
-    cleanup(); clearSendForm();
-    holdUnresolved(OWN, EARLIER, CHAIN);
-    behavior.submit = submit ? [submit] : [];
-    mount();
-    fill(FIRST, "1");
-    fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
-    await findReview();
-    fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
-    await screen.findByText(/Sent to the network/);
-    expect(unresolvedSend(OWN, CHAIN)).toBeUndefined();
-    cleanup();
-    mount();
-    expect(screen.queryByRole("alert")).toBeNull();
-  }
+test.each(["returned", "already in pool"])("admission (%s) leaves both reminders for the next Send", async response => {
+  const profile = testReminders([EARLIER], OWN, CHAIN);
+  const props = sendProps();
+  const page = () => render(<PqSendFlow {...props} operations={{ ...props.operations, reminders: profile.open }} />);
+  if (response === "already in pool") behavior.submit = [() => refuse("NotSent", { reason: "already_in_pool", refusal: "already_in_pool" })];
+  page();
+  await screen.findByText(/An earlier transaction may still go through/);
+  fill(FIRST, "1");
+  expect(button("Review transaction").disabled).toBe(true);
+  fireEvent.click(button("Check again"));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /I checked Activity/ }));
+  expect(named("id_draft_transfer")).toHaveLength(0);
+  fireEvent.click(button("Review new transaction"));
+  await findReview();
+  const id = [...drafts.values()][0]!.id;
+  expect(screen.getByText(/Older wallet versions/)).toBeTruthy();
+  fireEvent.click(button("Sign and send"));
+  await screen.findByText(/Sent to the network/);
+  expect(profile.ids()).toEqual([EARLIER, id]);
+  cleanup();
+  forgetReminders();
+  page();
+  await screen.findByText(/An earlier transaction may still go through/);
+  fireEvent.click(button("Check again"));
+  await screen.findByRole("checkbox", { name: /I checked each earlier/ });
+  expect(screen.getByText(EARLIER)).toBeTruthy();
+  expect(screen.getByText(id)).toBeTruthy();
+  expect(named("id_signed_submit")).toHaveLength(1);
+});
+
+test("a failed profile write releases the signed transfer without contacting the network", async () => {
+  const profile = testReminders([], OWN, CHAIN);
+  profile.store.record.mockRejectedValueOnce(new Error("Disk"));
+  const props = sendProps();
+  render(<PqSendFlow {...props} operations={{ ...props.operations, reminders: profile.open }} />);
+  fill(FIRST, "1");
+  await waitFor(() => expect(button("Review transaction").disabled).toBe(false));
+  fireEvent.click(button("Review transaction"));
+  await findReview();
+  fireEvent.click(button("Sign and send"));
+  await screen.findByText(/This attempt was not sent/);
+  expect(named("id_signed_submit")).toHaveLength(0);
+  expect(named("id_signed_release")).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+  expect(screen.getByLabelText<HTMLInputElement>("Recipient address").value).toBe(FIRST);
 });
 
 test("a refused nonce after an answer that never came keeps the send unsettled", async () => {
@@ -1029,8 +1440,40 @@ test("a refused nonce after an answer that never came keeps the send unsettled",
   await findReview();
   fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(MAY_HAVE_BEEN_RECEIVED));
-  expect(unresolvedSend(OWN, CHAIN)).toBeDefined();
+  expect(unresolvedSend(OWN, CHAIN)).toBe(EARLIER);
   expect(document.body.textContent).not.toMatch(/Nothing was sent/);
+});
+
+test("a definite refusal of a new transfer leaves the earlier unanswered send tracked, and the next review finds it in a block", async () => {
+  holdUnresolved(OWN, EARLIER, CHAIN);
+  behavior.submit = [() => refuse("NotSent", { reason: "bad_nonce", refusal: "bad_nonce" })];
+  mount();
+  fill(FIRST, "1");
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await findReview();
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(MAY_HAVE_BEEN_RECEIVED));
+  expect(unresolvedSend(OWN, CHAIN)).toBe(EARLIER);
+  // The earlier send is final on the chain: the next review says so and drafts nothing.
+  calls = [];
+  chain.history.mockResolvedValueOnce({ entries: [{ id: EARLIER, height: 5, finalized: true }], total: 1, nextOffset: null });
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(ALREADY_IN_BLOCK));
+  expect(drafted()).toBe(0);
+  expect(unresolvedSend(OWN, CHAIN)).toBeUndefined();
+});
+
+test("a refusal that keeps the signed transaction also leaves the earlier unanswered send tracked", async () => {
+  holdUnresolved(OWN, EARLIER, CHAIN);
+  behavior.submit = [() => refuse("NotSent", { reason: "pool_full" })];
+  mount();
+  fill(FIRST, "1");
+  fireEvent.click(screen.getByRole("button", { name: "Review transaction" }));
+  await findReview();
+  fireEvent.click(screen.getByRole("button", { name: "Sign and send" }));
+  await screen.findByRole("button", { name: "Send again" });
+  expect(unresolvedSend(OWN, CHAIN)).toBe(EARLIER);
+  expect(screen.getByRole("alert").textContent).toContain(MAY_HAVE_BEEN_RECEIVED);
 });
 
 test("the unsettled send belongs to the address: another wallet entry or profile with that address starts unknown, another address does not", async () => {
@@ -1262,8 +1705,8 @@ test("a partial lookup failure keeps comparisons for both the changed recipient 
   await waitFor(() => expect(button("Review transaction").disabled).toBe(false));
   fireEvent.click(button("Review transaction"));
   await findReview();
-  expect(screen.getByRole("alert").textContent).toContain("everpine changed hands");
-  expect(screen.getByRole("alert").textContent).toContain("genesisbr changed hands");
+  expect(screen.getByRole("alert").textContent).toContain("The registered owner of everpine has changed.");
+  expect(screen.getByRole("alert").textContent).toContain("The registered owner of genesisbr has changed.");
   expect(button("Sign and send").disabled).toBe(true);
   expect([...drafts.values()][0].outputs.map(row => row.address)).toEqual([SECOND, FIRST]);
   expect(named("id_draft_sign")).toHaveLength(0);
@@ -1295,20 +1738,27 @@ test.each(["mode", "sender"])("a %s switch retains the original holder for compa
   expect([...drafts.values()][0].outputs[0].address).toBe(SECOND);
   fireEvent.click(button("Edit details"));
   fill("", "1");
-  expect(savedSendForm("profile", WALLET.id)?.nameHistory.size).toBe(0);
+  expect(savedSendForm("profile", WALLET.id, SETTING)?.nameHistory.size).toBe(0);
 });
 
 test("a relay outage stops a large batch after the in-flight group and retry checks all unresolved names", async () => {
+  vi.useFakeTimers();
   const entries = Array.from({ length: 256 }, (_, i) => ({
     recipient: String.fromCharCode(97 + Math.floor(i / 26), 97 + i % 26), amount: "1",
   }));
   const resolveName = vi.fn(async (_name: string) => FIRST).mockRejectedValue(new Error("unavailable"));
   const { result } = renderHook(() => useRecipientNames(entries, resolveName));
-  await waitFor(() => expect(result.current.rows.every(row => !!row.problem)).toBe(true));
+  await act(async () => { await vi.runAllTimersAsync(); });
+  expect(result.current.rows.every(row => !!row.problem)).toBe(true);
   expect(resolveName).toHaveBeenCalledTimes(4);
   expect(result.current.ready).toBe(false);
   resolveName.mockResolvedValue(FIRST);
   act(() => result.current.retry("aa"));
-  await waitFor(() => expect(result.current.ready).toBe(true));
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(result.current.ready).toBe(false);
+  expect(resolveName.mock.calls.length).toBeGreaterThan(4);
+  expect(resolveName.mock.calls.length).toBeLessThan(260);
+  await act(async () => { await vi.runAllTimersAsync(); });
+  expect(result.current.ready).toBe(true);
   expect(resolveName).toHaveBeenCalledTimes(260);
 });

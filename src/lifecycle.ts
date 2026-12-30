@@ -6,7 +6,7 @@
 //      anything is read. A later reset devnet fails with `NetworkMismatch` until the holder
 //      approves the new identity (network.ts, `changedIdentity`). `keepConnecting` connects
 //      again by itself after any other failure, waiting longer each time.
-//   2. `followWallets`: read the wallets now, after every new block and on `refresh`, delivering
+//   2. `followWallets`: read the wallets now, on block updates and on `refresh`, delivering
 //      only the newest read (`newestOnly`), so a slow answer for an earlier block never replaces a
 //      newer one. After a failed read or poll, `readWallets` checks the chain identity again
 //      before an answer is used, and `identityChecked` is false until it did; `identitySettled`
@@ -25,7 +25,7 @@ import type { Network } from "./chainTypes";
 import { isIceRootError } from "./iceRootErrors";
 import { anyOpen, lockAll } from "./keys";
 import { errorText, isNetworkChanged, openNetwork, retryAfterOf, type NetworkSetting } from "./network";
-import { loadWalletData, type WalletData, type WalletRef } from "./walletData";
+import { addressProblem, loadWalletData, WalletReadStopped, type WalletData, type WalletRef } from "./walletData";
 
 /**
  * Step 1. Connects to the profile's network. Without a pinned identity, `pin` stores the one the
@@ -183,14 +183,18 @@ export function identitySettled(net: Network): Promise<void> {
  * configuration again, which refuses a node that now serves another chain with `NetworkMismatch`
  * (network.ts, `changedIdentity`). Reads with no failure before them ask nothing more.
  */
-export async function readWallets(net: Network, refs: readonly WalletRef[], options: { readonly afterWatch?: boolean } = {}): Promise<WalletData> {
+export async function readWallets(net: Network, refs: readonly WalletRef[], options: { readonly afterWatch?: boolean; readonly stopped?: () => boolean } = {}): Promise<WalletData> {
   let data: WalletData;
   try {
-    data = await loadWalletData(net, refs, options);
+    data = await loadWalletData(net, refs, {
+      ...options,
+      onDirectoryError: error => countFailure(net, error),
+    });
   } catch (error) {
-    countFailure(net, error);
+    if (!(error instanceof WalletReadStopped)) countFailure(net, error);
     throw error;
   }
+  if (options.stopped?.()) throw new WalletReadStopped();
   await checkIdentity(net);
   return data;
 }
@@ -221,17 +225,32 @@ async function checkIdentity(net: Network): Promise<void> {
 /** Wallets followed by `followWallets`. */
 export type FollowedWallets = {
   /**
-   * Reads the wallets now, as after a new block, such as after a confirmed transaction. Settles
-   * once that read was delivered or dropped; a failure goes to the handler as any other.
+   * Manual refresh reads all wallets now. After a transaction, give its watched address
+   * priority if the other accounts would have to wait for the next poll.
    */
-  readonly refresh: () => Promise<void>;
+  readonly refresh: (changedAddress?: string) => Promise<void>;
   /** Nothing more is read, checked or delivered. */
   readonly stop: () => void;
 };
 
+/** Reserve room for status polls and other reads within the default relay allowance.
+ * One directory page and two requests per distinct account are the usual refresh cost.
+ * The actual service limits may differ. Pace boundary cases to leave room for payments.
+ */
+function automaticInterval(net: Network, refs: readonly WalletRef[]): number {
+  const unique = new Set(refs.map(ref => ref.address));
+  const count = [...unique].filter(address => !addressProblem(net, address)).length;
+  const polls = Math.ceil(60 / Math.max(1, net.configuration.blockTime));
+  // Leave at least twenty requests for other pages.
+  const allowance = 300 - polls - 20;
+  const reads = Math.max(1, Math.floor(allowance / (2 * count + 1)));
+  return reads > polls ? 0 : Math.ceil(60_000 / reads);
+}
+
 /**
- * Step 2. Reads the wallets of `refs` with `readWallets` now, after every new block and on
- * `refresh`, until `stop`. `net.watch` polls the node's height once per block time and reports a
+ * Step 2. Reads the wallets of `refs` with `readWallets` now, on blocks and on `refresh`.
+ * A large profile combines blocks until its next automatic read. Manual reads and the
+ * paying account do not wait. `net.watch` polls the node's height once per block time and reports a
  * block only when the height moved; a failed poll is an error event and the watch goes on. On an
  * error the handler gets a sentence and the error itself, which tells a node that did not answer
  * from any other failure (network.ts, `isNodeFailure`) and from a node that now serves another
@@ -247,20 +266,37 @@ export type FollowedWallets = {
  * nothing more is asked of it, since the holder decides (`retriesConnect`). With no failed read or
  * poll, nothing more is asked.
  */
-export function followWallets(net: Network, refs: readonly WalletRef[], handlers: { readonly onData: (data: WalletData) => void; readonly onError: (message: string, error: unknown) => void }): FollowedWallets {
+export function followWallets(net: Network, refs: readonly WalletRef[], handlers: {
+  readonly onData: (data: WalletData) => void;
+  readonly onError: (message: string, error: unknown) => void;
+  readonly onSync?: (height: bigint, synced: boolean | null) => void;
+}): FollowedWallets {
   const reads = newestOnly();
+  const interval = automaticInterval(net, refs);
+  let latest: WalletData | undefined;
+  let lastStart = -Infinity;
+  let automatic: ReturnType<typeof setTimeout> | undefined;
+  const cancelAutomatic = () => { clearTimeout(automatic); automatic = undefined; };
   let stopped = false;
   // Failures that led to a check since the last answer, for the wait before the next check.
   let failures = 0;
   let next: ReturnType<typeof setTimeout> | undefined;
   let checking = false;
+  let syncDuringRead: { height: bigint; synced: boolean | null } | undefined;
   const answered = (data: WalletData) => {
     failures = 0;
     clearTimeout(next);
     next = undefined;
-    handlers.onData(data);
+    // A poll can finish while accounts are loading. Only carry its flag into the same
+    // height, and only if a later status read has not superseded it.
+    const notice = syncDuringRead;
+    const newer = notice?.height === data.height && net.height === data.height && net.synced === notice.synced;
+    latest = newer ? { ...data, synced: notice.synced } : data;
+    handlers.onData(latest);
   };
   const failed = (error: unknown, fallback: string) => {
+    latest = undefined;
+    cancelAutomatic();
     handlers.onError(errorText(error, fallback), error);
     if (!retriesConnect(error)) {
       clearTimeout(next);
@@ -280,7 +316,7 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
     );
   };
   // A failure is reported as the read fails. No read starts while one runs, so none is superseded.
-  const read = (afterWatch: boolean) => readWallets(net, refs, { afterWatch }).catch((error: unknown) => {
+  const read = (accounts: readonly WalletRef[], afterWatch: boolean) => readWallets(net, accounts, { afterWatch, stopped: () => stopped }).catch((error: unknown) => {
     if (!stopped) failed(error, "Could not read the wallets");
     throw error;
   });
@@ -290,26 +326,70 @@ export function followWallets(net: Network, refs: readonly WalletRef[], handlers
   // one that also covers a `refresh` or a check asks the node.
   let running: Promise<void> | null = null;
   let queued: Promise<void> | null = null;
-  let queuedAfterWatch = true;
-  const reload = (afterWatch = false): Promise<void> => {
+  type Request = "all" | "block" | ReadonlySet<string>;
+  let waiting: Request = "block";
+  const reload = (request: Request = "all"): Promise<void> => {
     if (stopped) return Promise.resolve();
-    if (!running) {
-      running = reads.run(() => read(afterWatch), answered, () => {}).finally(() => { running = null; });
-      return running;
+    const remaining = Math.ceil(lastStart + interval - performance.now());
+    if (interval > 0 && remaining > 0 && request === "block") {
+      automatic ??= setTimeout(() => { automatic = undefined; void reload("block"); }, remaining);
+      return Promise.resolve();
     }
-    queuedAfterWatch = queued ? queuedAfterWatch && afterWatch : afterWatch;
-    queued ??= running.then(() => { queued = null; return reload(queuedAfterWatch); });
-    return queued;
+    if (running) {
+      if (!queued || request === "all" || waiting === "block") waiting = request;
+      else if (waiting !== "all" && request !== "block") waiting = new Set([...waiting, ...request]);
+      queued ??= running.then(() => { queued = null; return reload(waiting); });
+      return queued;
+    }
+    syncDuringRead = undefined;
+    if (typeof request !== "string" && interval > 0 && remaining > 0 && latest) {
+      const priority = refs.filter(ref => request.has(ref.address));
+      const previous = latest;
+      // Keep the original deadline even without a block. Ask for status at that point.
+      cancelAutomatic();
+      automatic = setTimeout(() => { automatic = undefined; void reload(); }, remaining);
+      running = reads.run(() => read(priority, false), fresh => {
+        if (latest !== previous) return;
+        if (fresh.height < previous.height) {
+          void reload();
+          return;
+        }
+        const updated = new Map(fresh.wallets.map(row => [row.ref.id, row]));
+        const wallets = previous.wallets.map(row => updated.get(row.ref.id) ?? { ...row, awaitingRefresh: true as const });
+        answered({ ...fresh, wallets, unreadable: previous.unreadable });
+      }, () => {}).finally(() => { running = null; });
+    } else {
+      cancelAutomatic();
+      lastStart = performance.now();
+      running = reads.run(() => read(refs, request === "block"), answered, () => {}).finally(() => { running = null; });
+    }
+    return running;
   };
   void reload();
   const unwatch = net.watch({}, (event) => {
-    if (event.type === "block") void reload(true);
+    if (stopped) return;
+    if (event.type === "block") void reload("block");
+    if (event.type === "sync") {
+      if (running) syncDuringRead = event;
+      handlers.onSync?.(event.height, event.synced);
+    }
     if (event.type === "error") {
       countFailure(net, event.error);
       failed(event.error, "Could not read the network");
     }
   });
-  return { refresh: () => reload(), stop: () => { stopped = true; clearTimeout(next); reads.stop(); unwatch(); } };
+  const refresh = (address?: string) => {
+    if (address === undefined) return reload();
+    if (!refs.some(ref => ref.address === address) || addressProblem(net, address)) return Promise.resolve();
+    return reload(new Set([address]));
+  };
+  return { refresh, stop: () => {
+    stopped = true;
+    cancelAutomatic();
+    clearTimeout(next);
+    reads.stop();
+    unwatch();
+  } };
 }
 
 export type LockReason = "idle" | "system" | "pagehide";

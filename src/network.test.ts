@@ -64,6 +64,35 @@ test("words a relay's limits in the wallet's own sentences, never in the node's 
   expect((failed as ChainError).message).toBe("The network is unavailable. Try again in a moment.");
 });
 
+test.each([422, 500])("wrapped account failures keep the HTTP status category (%i)", async status => {
+  const failure = await replayedError(status === 500 ? { serverError: ACCOUNT } : { unprocessable: ACCOUNT });
+  expect(failure).toMatchObject({ code: "refused", details: { status } });
+  expect(errorText(failure, "Could not read the account")).toBe(status === 500
+    ? "The network is unavailable. Try again in a moment."
+    : "Could not read the account: the node refused the request.");
+});
+
+test.each(["Could not load", "Could not load."])("error punctuation uses one separator for %s", async heading => {
+  const refused = await replayedError({ unprocessable: ACCOUNT });
+  expect(errorText(refused, heading)).toBe("Could not load: the node refused the request.");
+  const malformed = new ChainError("bad-answer", "ignored", { what: "account" });
+  expect(errorText(malformed, heading)).toBe("Could not load: the node's answer was not in the form this wallet reads.");
+  expect(errorText(new IceRootError("InvalidName", "invalid name"), heading)).toBe("Could not load: invalid name.");
+});
+
+test.each(["Could not load", "Could not load."])("error punctuation leaves one final period for %s", heading => {
+  expect(errorText(null, heading)).toBe("Could not load.");
+});
+
+test("error punctuation preserves dedicated messages and internal periods", async () => {
+  const subject = "Reading version 1.2 failed.";
+  const refused = await replayedError({ unprocessable: ACCOUNT });
+  expect(errorText(refused, subject)).toBe("Reading version 1.2 failed: the node refused the request.");
+  const failed = await replayedError({ serverError: ACCOUNT });
+  expect(errorText(failed, subject)).toBe("The network is unavailable. Try again in a moment.");
+  expect(errorText(new ChainError("bad-answer", "ignored", { what: "vote[]" }), subject)).toBe("Vote status unavailable");
+});
+
 test("tells a node that does not answer from every other failure", async () => {
   const refused = await replayedError({ unprocessable: ACCOUNT });
   // The only relay's server error is `refused` with the HTTP status.

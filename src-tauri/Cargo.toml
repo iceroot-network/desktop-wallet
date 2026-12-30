@@ -1,6 +1,6 @@
 [package]
 name = "iceroot-wallet"
-version = "0.2.10"
+version = "0.2.12"
 description = "IceRoot desktop wallet shell"
 authors = ["IceRoot"]
 edition = "2021"
@@ -14,9 +14,11 @@ name = "iceroot_wallet_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "=2.7.3", features = [] }
+tauri-build = { version = "=2.8.1", features = [] }
 
 [dependencies]
+# Resolve the same data directory as Tauri before starting the desktop app.
+dirs = "=7.0.0"
 # Check offer witnesses with the same crates already locked by the native signer.
 heartwood-crypto = { path = "../vendor/iceroot-sdk/vendor/heartwood/packages/crypto" }
 heartwood-primitives = { path = "../vendor/iceroot-sdk/vendor/heartwood/packages/primitives" }
@@ -25,20 +27,21 @@ heartwood-primitives = { path = "../vendor/iceroot-sdk/vendor/heartwood/packages
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-native-roots", "socks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
-tauri = { version = "=2.12.4", features = [] }
+tauri = { version = "=2.13.1", features = [] }
 tempfile = "3"
 # Bound the whole check, including desktop proxy discovery, on Tauri's runtime.
 tokio = { version = "=1.53.3", default-features = false, features = ["time"] }
 # The IceRoot SDK's Tauri plugin: post-quantum keys, the keystore and recovery phrases, held in
 # native memory. Vendored with the SDK crates it needs and the node's key crates (vendor/iceroot-sdk,
 # see its SOURCE file), so this repository builds on its own.
+iceroot-sdk-bindings = { path = "../vendor/iceroot-sdk/crates/iceroot-sdk-bindings" }
 tauri-plugin-iceroot = { path = "../vendor/iceroot-sdk/crates/tauri-plugin-iceroot" }
 
 # The native confirmation shown before a saved network pin is changed (src/lib.rs, the pin check). Rust-side
 # only: no Tauri plugin, no page permission, no capability or CSP entry. The same release the official
 # dialog plugin builds on; the GTK 3 backend on Linux (the one the webview already loads), the native
 # message box on Windows and macOS. `common-controls-v6` only matters on Windows (button labels); it adds nothing elsewhere.
-rfd = { version = "=0.17.2", default-features = false, features = ["gtk3", "common-controls-v6"] }
+rfd = { version = "=0.18.0", default-features = false, features = ["gtk3", "common-controls-v6"] }
 
 # Opens one of the wallet's fixed public pages (`open_public_page` in src/lib.rs) in the system browser. Used
 # only through that command, which maps a page name to its https address held in this crate, so a page of
@@ -48,7 +51,7 @@ opener = { version = "=0.9.0", default-features = false }
 
 # Native proxy discovery for the fixed GitHub release URL.
 [target.'cfg(target_os = "linux")'.dependencies]
-gio = "=0.18.4"
+gio = "=0.22.11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 system-configuration = "=0.8.0"
@@ -64,7 +67,7 @@ rightkit-power = "=0.1.0"
 time = { version = "=0.3.55", features = ["formatting"] }
 # The mock runtime of tests/native_flow.rs, which sends the page's plugin commands through the real
 # capability file without a display. Only `cargo test` builds it; the app does not.
-tauri = { version = "=2.12.4", features = ["test"] }
+tauri = { version = "=2.13.1", features = ["test"] }
 
 # The crates that decide whether an ML-DSA-65 signature is valid, exactly as the node builds them.
 # A patch applies only in the root manifest of a build, so it is repeated here from the SDK's.

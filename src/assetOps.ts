@@ -4,18 +4,21 @@
 // key, signature and byte; this file only words the review and compares. No validator operation is here, by rule: they
 // stay on the desktop wallet.
 
+import { lookAlikeWarning, valueText } from './shared/wallet-ops/assetText';
+import { safe } from './shared/wallet-ops/copy';
+import { PqError } from './shared/wallet-ops/errors';
 import { assetUnits, exactAmount } from './shared/wallet-ops/pqOperations';
 import type { OperationReview, ReviewRow } from './shared/wallet-ops/pqOperations';
 import { readDraft } from './shared/wallet-ops/pqSend';
 import type { TransactionPreview } from './shared/wallet-ops/pqSend';
 import type { WalletPlatform } from './shared/wallet-ops/platform';
 import { unlockText } from './activityDetail';
-import { sentenceFor } from './pqSentences';
-import { readAssetInfo, readLock } from './chainReads';
-import type { AssetRelease } from './chainReads';
+import { KEY_ALREADY_HELD, sentenceFor } from './pqSentences';
+import { readAccountLocksFrom, readAccountRecord, readAssetInfo, readLock, readOfferMaker } from './chainReads';
+import type { AccountLock, AccountRecord, AssetRelease, LockDetail, LockRole } from './chainReads';
 import type { HeartwoodReader } from './shared/wallet-ops/heartwood';
 import { PreSignRefusal } from './requestGuards';
-import type { GuardedRequest, Spend } from './requestGuards';
+import type { GuardedRequest } from './requestGuards';
 
 export const ROOT_ASSET_ID = '0'.repeat(64);
 export type AssetRef = { readonly id: string; readonly symbol: string; readonly decimals: number };
@@ -26,6 +29,14 @@ export const rootRef = (ticker: string): AssetRef => ({ ...ROOT_REF, symbol: tic
 /** An asset as the holder reads it: the native asset (by its id, never by its symbol) is shown with the ticker; any other asset keeps the name it was made with. */
 export const shownAsset = <T extends AssetRef>(asset: T, ticker: string): T => (asset.id === ROOT_ASSET_ID && asset.symbol !== ticker ? { ...asset, symbol: ticker } : asset);
 
+/** Amounts for display only, derived from a preview that matched the selected offer. */
+type SwapLeg = { readonly row: ReviewRow; readonly summary: string };
+export type AssetReview = OperationReview & {
+  readonly swap?: { readonly pay: SwapLeg; readonly receive: SwapLeg; readonly paysNative: boolean };
+  /** A null credit means the preview confirms the lock, but not its native proceeds. */
+  readonly rootCredit?: bigint | null;
+};
+
 type Operation = Record<string, unknown>;
 const mismatch = () => new Error('The preview shows different transaction details. Nothing was signed.');
 const need = (condition: boolean): void => { if (!condition) throw mismatch(); };
@@ -34,10 +45,24 @@ const isId = (value: string) => /^[0-9a-f]{64}$/.test(value);
 const operationOf = (preview: TransactionPreview): Operation => (preview.operation !== null && typeof preview.operation === 'object' ? preview.operation as Operation : {});
 
 /** The base units of an asset amount the holder typed, never zero. */
-export function positiveUnits(text: string, asset: AssetRef, what = 'the amount'): string {
+export function positiveUnits(text: string, asset: Pick<AssetRef, 'decimals'>, what = 'the amount'): string {
   const units = assetUnits(text.trim(), asset.decimals);
   if (BigInt(units) === 0n) throw new Error(`${what[0]!.toUpperCase()}${what.slice(1)} must be more than zero.`);
   return units;
+}
+
+/** Keep the visible form position even when earlier rows are empty. */
+export function recipientAmount(text: string, decimals: number, index: number) {
+  try {
+    return { units: positiveUnits(text, { decimals }), problem: null };
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return { units: null, problem: `Recipient ${index + 1}: ${error.message}` };
+  }
+}
+
+export function assetDecimals(text: string): number {
+  return /^(0|[1-9][0-9]?)$/.test(text.trim()) && Number(text) <= 18 ? Number(text) : NaN;
 }
 
 /** Whether a read failed because the node says the lock does not exist (matched by shape: the shared reader and the app's own reader each have a `ChainError`). */
@@ -47,17 +72,76 @@ function lockNotFound(reason: unknown): boolean {
   return code === 'refused' && details?.['status'] === 404 && details['nodeCode'] === 'lock_not_found';
 }
 
+export const EXPIRED_HASH_LOCK = 'This hash lock has expired.';
+export const UNVERIFIED_LOCK = 'Could not verify this lock. Please try again.';
 const NO_OPEN_LOCK = 'This lock is not open any more: it was claimed or taken back, or it never existed.';
 
-/** Throws a `PreSignRefusal` when the lock `id` is not an open lock of `kind` (a time lock is claimed one way, a hash lock another). */
-async function requireOpenLock(reader: HeartwoodReader, id: string, kind: 'time-lock' | 'htlc'): Promise<void> {
+// The API names the native asset ROOT, while the list shows the connected network's ticker.
+function sameAsset(raw: AssetRef, shown: AssetRef) {
+  return raw.id === shown.id && raw.decimals === shown.decimals && (raw.id === ROOT_ASSET_ID || raw.symbol === shown.symbol);
+}
+
+export function sameLockTerms(raw: NonNullable<LockDetail['terms']>, selected: AccountLock) {
+  return sameAsset(raw.asset, selected.asset) && raw.amount === selected.amount &&
+    raw.sender === selected.sender && raw.recipient === selected.recipient;
+}
+
+/** The wallet offers a claim to the selected recipient and a refund to the original sender. */
+export function verifiedHashLock(
+  lock: LockDetail, address: string, role: LockRole, asset: AssetRef, selected?: AccountLock,
+): boolean {
+  return lock.state === 'open' && lock.kind === 'htlc' && lock.expiryFinal !== null &&
+    lock.expiryHeight !== null && lock.expiryHeight > 0 && lock.expiryHeight <= 0xffff_ffff &&
+    lock.terms !== null && lock.terms[role] === address && sameAsset(lock.terms.asset, asset) &&
+    (!selected || (selected.id === lock.id && selected.role === role && selected.kind === lock.kind && sameLockTerms(lock.terms, selected)));
+}
+
+async function requireHashLock(
+  reader: HeartwoodReader, id: string, address: string, role: LockRole, asset: AssetRef, selected?: AccountLock,
+): Promise<void> {
   let lock;
   try { lock = await readLock(reader, id); } catch (reason) {
-    if (lockNotFound(reason)) throw new PreSignRefusal(NO_OPEN_LOCK);
-    throw reason;
+    throw new PreSignRefusal(lockNotFound(reason) ? NO_OPEN_LOCK : UNVERIFIED_LOCK);
   }
   if (lock.state !== 'open') throw new PreSignRefusal(NO_OPEN_LOCK);
-  if (lock.kind !== kind) throw new PreSignRefusal('This lock is of the other kind: a time lock and a hash lock are claimed differently.');
+  if (lock.kind !== 'htlc') throw new PreSignRefusal('This lock is of the other kind: a time lock and a hash lock are claimed differently.');
+  if (!verifiedHashLock(lock, address, role, asset, selected)) throw new PreSignRefusal(UNVERIFIED_LOCK);
+  if (role === 'recipient' && lock.expiryFinal) throw new PreSignRefusal(EXPIRED_HASH_LOCK);
+  if (role === 'sender' && !lock.expiryFinal) throw new PreSignRefusal('The expiry is not final yet. The network refuses a refund until it is.');
+}
+
+type TimeSelection = { readonly locks: readonly AccountLock[]; readonly visible: number };
+
+/** Recheck the displayed range in pages. A full claim should not need 256 separate reads at each step. */
+export async function readSelectedTimeLocks(
+  reader: HeartwoodReader, address: string, asset: AssetRef, ids: readonly string[], selected?: TimeSelection,
+) {
+  const found = new Map<string, AccountLock>();
+  const batches = Math.ceil((selected?.visible ?? ids.length) / 300);
+  let offset = 0;
+  let total: number | undefined;
+  for (let batch = 0; batch < batches; batch += 1) {
+    const page = await readAccountLocksFrom(reader, address, { role: 'recipient', kind: 'time-lock' }, offset)
+      .catch(() => { throw new PreSignRefusal(UNVERIFIED_LOCK); });
+    if (total !== undefined && page.total !== total) throw new PreSignRefusal(UNVERIFIED_LOCK);
+    total = page.total;
+    for (const lock of page.locks) {
+      if (found.has(lock.id)) throw new PreSignRefusal(UNVERIFIED_LOCK);
+      found.set(lock.id, lock);
+    }
+    if (page.next === null || ids.every(id => found.has(id))) break;
+    offset = page.next;
+  }
+  if (total === 0) throw new PreSignRefusal(NO_OPEN_LOCK);
+  return ids.map((id, index) => {
+    const current = found.get(id);
+    const row = selected?.locks[index];
+    if (!current || !sameAsset(current.asset, asset) ||
+      (selected && (!row || row.id !== id || row.kind !== 'time-lock' || row.role !== 'recipient' || !sameLockTerms(current, row)))) {
+      throw new PreSignRefusal(UNVERIFIED_LOCK);
+    }
+    return row ? { ...row, claimableNow: current.claimableNow } : current;
+  });
 }
 
 export const assetRows = (asset: AssetRef): ReviewRow[] => [
@@ -68,9 +152,9 @@ const amountNote = (units: string | bigint) => `${units} base units`;
 
 function build(
   platform: WalletPlatform, command: string, args: Record<string, unknown>, memo: string, kind: string,
-  verify: (operation: Operation, preview: TransactionPreview, extras: { createdAsset?: string; escrowIds?: readonly string[] }) => OperationReview,
+  verify: (operation: Operation, preview: TransactionPreview, extras: { createdAsset?: string; escrowIds?: readonly string[] }) => AssetReview,
   before?: (link: number, key: number) => Promise<void>,
-  guards: { readonly spends?: readonly Spend[]; readonly precheck?: GuardedRequest['precheck'] } = {},
+  guards: Pick<GuardedRequest, 'spends' | 'precheck' | 'requireBalance' | 'verifyOffer' | 'verifyMembers'> = {},
 ): GuardedRequest {
   const text = memo.trim();
   return {
@@ -157,23 +241,35 @@ export function metadataUnchangedProblem(current: { readonly uri: string; readon
   return current.uri === uri.trim() && current.contentHash.toLowerCase() === hash.trim().toLowerCase() ? METADATA_UNCHANGED : null;
 }
 
+export function assetNameProblem(value: string): string | null {
+  const bytes = new TextEncoder().encode(value.trim()).length;
+  return bytes >= 1 && bytes <= 32 ? null : 'Enter a name of 1 to 32 UTF-8 bytes.';
+}
+
+export function assetSymbolProblem(value: string): string | null {
+  return /^[A-Z0-9]{1,12}$/.test(value) ? null : 'Use 1 to 12 uppercase letters (A-Z) or digits (0-9).';
+}
+
 /** A new native asset whose authority is this account; listed recipients receive their amounts at issuance and the creator receives the remainder plus any explicit self-allocation. */
 export function assetCreateRequest(platform: WalletPlatform, form: AssetSpecForm, memo: string, addressCheck: (text: string) => string | null): GuardedRequest {
   const name = form.name.trim();
-  const symbol = form.symbol.trim();
-  if (name === '' || new TextEncoder().encode(name).length > 32) throw new Error('Enter a name of 1 to 32 characters.');
-  if (symbol === '') throw new Error('Enter a symbol, such as GOLD.');
-  if (!/^(0|[1-9][0-9]?)$/.test(form.decimals.trim()) || Number(form.decimals) > 18) throw new Error('Decimals is a whole number from 0 to 18.');
-  const decimals = Number(form.decimals);
+  const symbol = form.symbol;
+  const fieldProblem = assetNameProblem(name) ?? assetSymbolProblem(symbol);
+  if (fieldProblem) throw new Error(fieldProblem);
+  const decimals = assetDecimals(form.decimals);
+  if (!Number.isInteger(decimals)) throw new Error('Decimals is a whole number from 0 to 18.');
   const asset: AssetRef = { id: '', symbol, decimals };
   const supply = positiveUnits(form.supply, asset, 'the supply');
   const problem = metadataProblem(form.metadataUri, form.metadataHash);
   if (problem) throw new Error(problem);
-  const distribution = form.distribution.filter(row => row.recipient.trim() !== '' || row.amount.trim() !== '').map((row, index) => {
+  const distribution = form.distribution.flatMap((row, index) => {
+    if (!row.recipient.trim() && !row.amount.trim()) return [];
     const address = row.recipient.trim();
     const why = addressCheck(address);
     if (why) throw new Error(`Recipient ${index + 1}: ${why}`);
-    return { address, amount: positiveUnits(row.amount, asset, `the amount of recipient ${index + 1}`) };
+    const parsed = recipientAmount(row.amount, decimals, index);
+    if (parsed.units === null) throw new Error(parsed.problem);
+    return [{ address, amount: parsed.units }];
   });
   if (distribution.length > DISTRIBUTION_MAX) throw new Error(`An asset can start with at most ${DISTRIBUTION_MAX} recipients.`);
   if (new Set(distribution.map(entry => lower(entry.address))).size !== distribution.length) throw new Error('Each recipient can appear once. Add their amounts together.');
@@ -307,6 +403,26 @@ export function soonestUnlock(release: (Pick<AssetRelease, 'epochUnix' | 'blockT
   return { slot, minutes: Math.max(1, Math.ceil((release.epochUnix + slot * release.blockTime - now / 1000) / 60)) };
 }
 
+export const LOCK_CLOCK_ERROR = 'Could not verify the time. Check your device clock and network connection.';
+export const OLD_BLOCK_WARNING = 'The latest block is more than two minutes old, or your device clock is ahead. Check both before signing.';
+
+/** An older block may reflect a pause in production. Never shift a chosen opening to compensate. */
+export async function readLockClock(reader: HeartwoodReader): Promise<'current' | 'old'> {
+  const tolerance = 120_000;
+  let tip;
+  try {
+    tip = await reader.status();
+  } catch {
+    throw new PreSignRefusal(LOCK_CLOCK_ERROR);
+  }
+  const now = Date.now();
+  if (tip?.synced !== true || !Number.isSafeInteger(tip.timestampMs) || tip.timestampMs <= 0 ||
+      !Number.isSafeInteger(now) || now <= 0 || tip.timestampMs - now > tolerance) {
+    throw new PreSignRefusal(LOCK_CLOCK_ERROR);
+  }
+  return now - tip.timestampMs > tolerance ? 'old' : 'current';
+}
+
 export type LockEntryForm = { readonly recipient: string; readonly amount: string; readonly unlockSlot: number };
 
 /** A transfer whose entries open at a time each: the units are held until then and the recipient claims them. */
@@ -324,6 +440,7 @@ export function timeLockTransferRequest(platform: WalletPlatform, asset: AssetRe
   const json = JSON.stringify(wire);
   const sum = wire.reduce((total, entry) => total + BigInt(entry.amount), 0n);
   const root = asset.id === ROOT_ASSET_ID;
+  let clock: 'current' | 'old' | undefined;
   return build(platform, 'id_draft_time_lock_transfer', { asset: asset.id, entries: json }, memo, 'time-lock-transfer', (op, _preview, extras) => {
     const shown = Array.isArray(op['entries']) ? op['entries'] as Operation[] : [];
     need(op['asset'] === asset.id && shown.length === wire.length
@@ -336,18 +453,40 @@ export function timeLockTransferRequest(platform: WalletPlatform, asset: AssetRe
       rows: [...assetRows(asset), ...wire.map((entry, index) => ({
         label: wire.length === 1 ? 'To' : `To (${index + 1})`, value: entry.address, mono: true,
         note: `${exactAmount(BigInt(entry.amount), asset.decimals)} ${asset.symbol} · ${amountNote(entry.amount)} · opens ${unlockText(entry.unlockSlot, release)} (slot ${entry.unlockSlot})`,
-      })), { label: 'What it means', value: 'The units leave your balance now and are held by the network. The recipient claims each entry once its time has come; you cannot take it back.' }],
+      })), { label: 'What it means', value: 'The units leave your balance now and are held by the network. The recipient claims each entry once its time has come; you cannot take it back.',
+        ...(clock === 'old' ? { note: OLD_BLOCK_WARNING } : {}) }],
       after: ids.map((id, index) => ({ label: ids.length === 1 ? 'Lock id' : `Lock id (${index + 1})`, value: id, mono: true, note: 'The recipient claims with this id.' })),
     };
   }, async (link, key) => {
-    await platform.command('id_check_time_lock_minimum', { link, key, decimals: asset.decimals, entries: json });
-  }, { spends: [{ asset, amount: sum }] });
+    try {
+      await platform.command('id_check_time_lock_minimum', { link, key, decimals: asset.decimals, entries: json });
+    } catch (error) {
+      if (!(error instanceof PqError) || error.code !== 'BuildRefused' || error.details['problem'] !== 'time-lock-entry-below-minimum') throw error;
+      const { amount, minimum } = error.details;
+      if (typeof minimum !== 'string' || !/^[1-9][0-9]{0,38}$/.test(minimum)) throw error;
+      const limit = BigInt(minimum);
+      if (limit >= 1n << 128n) throw error;
+      // The plugin checks entries in order. Only name a row when the refused amount agrees.
+      const index = wire.findIndex(entry => BigInt(entry.amount) < limit);
+      if (index < 0 || wire[index]!.amount !== amount) throw error;
+      const message = `Recipient ${index + 1}: Enter at least ${exactAmount(limit, asset.decimals)} ${safe(asset.symbol)}.`;
+      throw new PqError(error.code, message, error.details);
+    }
+  }, {
+    requireBalance: true, spends: [{ asset, amount: sum }],
+    precheck: async reader => {
+      const previous = clock;
+      clock = await readLockClock(reader);
+      // A new warning after review must be seen before a fresh confirmation.
+      if (previous === 'current' && clock === 'old') throw new PreSignRefusal(OLD_BLOCK_WARNING);
+    },
+  });
 }
 
 /** The most locks one claim can name (the protocol's limit of 256 ids). */
 export const CLAIM_MAX = 256;
 
-export function timeLockClaimRequest(platform: WalletPlatform, asset: AssetRef, ids: readonly string[], memo: string): GuardedRequest {
+export function timeLockClaimRequest(platform: WalletPlatform, asset: AssetRef, ids: readonly string[], memo: string, selected?: TimeSelection): GuardedRequest {
   if (ids.length < 1) throw new Error('Choose at least one lock to claim.');
   if (ids.length > CLAIM_MAX) throw new Error(`One claim takes at most ${CLAIM_MAX} locks. Choose fewer and claim the rest in another step.`);
   if (!ids.every(isId) || new Set(ids).size !== ids.length) throw new Error('A lock id is 64 digits, 0 to 9 and a to f, and is named once.');
@@ -356,15 +495,20 @@ export function timeLockClaimRequest(platform: WalletPlatform, asset: AssetRef, 
     need(op['asset'] === asset.id && shown.length === ids.length && shown.every((id, index) => id === ids[index]));
     return {
       title: `Claim locked ${asset.symbol}`, rootDebit: 0n,
+      rootCredit: asset.id === ROOT_ASSET_ID ? null : 0n,
       rows: [...assetRows(asset), ...ids.map((id, index) => ({ label: ids.length === 1 ? 'Lock id' : `Lock id (${index + 1})`, value: id, mono: true })),
         { label: 'What it means', value: 'The units of each lock are paid to you. A lock whose time has not come is refused by the network.' }],
     };
-  }, undefined, { precheck: async reader => { for (const id of ids) await requireOpenLock(reader, id, 'time-lock'); } });
+  }, undefined, { requireBalance: true, precheck: async (reader, address) => {
+    const current = await readSelectedTimeLocks(reader, address, asset, ids, selected);
+    if (!current.every(lock => lock.claimableNow)) throw new PreSignRefusal(UNVERIFIED_LOCK);
+  } });
 }
 
 // ---- hash locks ------------------------------------------------------------------------------------------
 
-export function htlcLockRequest(platform: WalletPlatform, asset: AssetRef, recipient: string, amountText: string, hashLock: string, expiryHeight: number, memo: string, addressCheck: (text: string) => string | null): GuardedRequest {
+export function htlcLockRequest(platform: WalletPlatform, asset: AssetRef, recipient: string, amountText: string, hashLock: string, expiryHeight: number, memo: string,
+  addressCheck: (text: string) => string | null, onEarliest?: (block: bigint) => void): GuardedRequest {
   const to = recipient.trim();
   const problem = addressCheck(to);
   if (problem) throw new Error(problem);
@@ -386,11 +530,21 @@ export function htlcLockRequest(platform: WalletPlatform, asset: AssetRef, recip
       after: [{ label: 'Lock id', value: id, mono: true, note: 'The recipient claims with this id and the secret.' }],
     };
   }, async (link, key) => {
-    await platform.command('id_check_htlc_expiry', { link, key, expiryHeight });
-  }, { spends: [{ asset, amount: BigInt(amount) }] });
+    try {
+      await platform.command('id_check_htlc_expiry', { link, key, expiryHeight });
+    } catch (error) {
+      if (!(error instanceof PqError) || error.code !== 'BuildRefused' || error.details['problem'] !== 'htlc-expiry-too-soon') throw error;
+      const { expiry, earliest } = error.details;
+      if (expiry !== expiryHeight || typeof earliest !== 'string' || !/^[1-9][0-9]{0,9}$/.test(earliest)) throw error;
+      const block = Number(earliest);
+      if (block <= expiryHeight || block > 0xffff_ffff) throw error;
+      onEarliest?.(BigInt(block));
+      throw new PqError(error.code, `Enter block ${block} or later.`, error.details);
+    }
+  }, { requireBalance: true, spends: [{ asset, amount: BigInt(amount) }] });
 }
 
-export function htlcClaimRequest(platform: WalletPlatform, asset: AssetRef, lockId: string, secret: string, memo: string): GuardedRequest {
+export function htlcClaimRequest(platform: WalletPlatform, asset: AssetRef, lockId: string, secret: string, memo: string, selected?: AccountLock): GuardedRequest {
   const id = lockId.trim().toLowerCase(); const hex = secret.trim().toLowerCase();
   if (!isId(id)) throw new Error('A lock id is 64 digits, 0 to 9 and a to f.');
   if (!isId(hex)) throw new Error('The secret is 64 digits, 0 to 9 and a to f.');
@@ -398,23 +552,25 @@ export function htlcClaimRequest(platform: WalletPlatform, asset: AssetRef, lock
     need(op['asset'] === asset.id && op['lockId'] === id && op['secret'] === hex);
     return {
       title: `Claim a hash lock of ${asset.symbol}`, rootDebit: 0n,
+      rootCredit: asset.id === ROOT_ASSET_ID ? null : 0n,
       rows: [...assetRows(asset), { label: 'Lock id', value: id, mono: true },
         { label: 'What it means', value: 'The units are paid to you. Claiming writes the secret into the transaction, and then everybody can read it.' }],
     };
-  }, undefined, { precheck: reader => requireOpenLock(reader, id, 'htlc') });
+  }, undefined, { requireBalance: true, precheck: (reader, address) => requireHashLock(reader, id, address, 'recipient', asset, selected) });
 }
 
-export function htlcRefundRequest(platform: WalletPlatform, asset: AssetRef, lockId: string, memo: string): GuardedRequest {
+export function htlcRefundRequest(platform: WalletPlatform, asset: AssetRef, lockId: string, memo: string, selected?: AccountLock): GuardedRequest {
   const id = lockId.trim().toLowerCase();
   if (!isId(id)) throw new Error('A lock id is 64 digits, 0 to 9 and a to f.');
   return build(platform, 'id_draft_htlc_refund', { asset: asset.id, lockId: id }, memo, 'htlc-refund', (op) => {
     need(op['asset'] === asset.id && op['lockId'] === id);
     return {
       title: `Take back a hash lock of ${asset.symbol}`, rootDebit: 0n,
+      rootCredit: asset.id === ROOT_ASSET_ID ? null : 0n,
       rows: [...assetRows(asset), { label: 'Lock id', value: id, mono: true },
         { label: 'What it means', value: 'The units come back to you. The network allows it only once the expiry block is final, and refuses it before.' }],
     };
-  }, undefined, { precheck: reader => requireOpenLock(reader, id, 'htlc') });
+  }, undefined, { requireBalance: true, precheck: (reader, address) => requireHashLock(reader, id, address, 'sender', asset, selected) });
 }
 
 // ---- swaps ---------------------------------------------------------------------------------------------
@@ -468,70 +624,236 @@ export function offerExpiryProblem(expiry: string, tip: bigint | undefined): str
 }
 
 const named = (names: Readonly<Record<string, AssetRef>>, id: string, ticker: string = ROOT_REF.symbol): AssetRef => (names[id] ? shownAsset(names[id]!, ticker) : id === ROOT_ASSET_ID ? rootRef(ticker) : { id, symbol: 'unknown asset', decimals: 0 });
-const sideRows = (label: string, side: { asset: string; amount: string }, names: Readonly<Record<string, AssetRef>>, ticker: string): ReviewRow[] => {
-  const asset = named(names, side.asset, ticker);
-  return [{ label, value: `${exactAmount(BigInt(side.amount), asset.decimals)} ${asset.symbol}`, note: `${amountNote(side.amount)} · asset id ${side.asset}` }];
-};
+function swapLeg(label: string, side: OfferSummary['give'], asset: AssetRef, ticker: string, distinguish: boolean): SwapLeg {
+  const amount = exactAmount(BigInt(side.amount), asset.decimals);
+  const value = valueText(asset, ticker, amount);
+  return {
+    row: { label, value, note: `${amountNote(side.amount)} · asset id ${side.asset}` },
+    summary: distinguish ? value : `${amount} ${asset.symbol}`,
+  };
+}
+
+export const OFFER_UNVERIFIED = 'Could not verify the offer. Please try again.';
+export const OFFER_EXPIRED = 'This offer has expired.';
+
+/** The offer summary lists member numbers. Match them to the account's current requirements. */
+function matchesMaker(offer: OfferSummary, maker: AccountRecord): boolean {
+  const { signers, carriedKey } = offer;
+  const { state, keyId, secondKeyId, threshold, members } = maker.authentication;
+  if (state === 'none') return maker.nonce === 0n && carriedKey && signers.length === 1 && signers[0] === 0;
+  if (carriedKey || maker.nonce === 0n) return false;
+  if (state === 'key') return !!keyId && signers.length === 1 && signers[0] === 0;
+  if (state === 'key_and_second') return !!keyId && !!secondKeyId && signers.length === 2 && signers[0] === 0 && signers[1] === 1;
+  return threshold !== undefined && threshold > 0 && signers.length >= threshold && signers.length <= members.length &&
+    members.every((entry, index) => entry.member === index) &&
+    signers.every((member, index) => Number.isInteger(member) && member >= 0 && member < members.length &&
+      (index === 0 || member > signers[index - 1]!));
+}
+
+async function requireOfferMaker(reader: HeartwoodReader, offer: OfferSummary, asset: AssetRef | undefined, expired?: () => boolean): Promise<void> {
+  if (!asset || asset.id !== offer.give.asset) throw new PreSignRefusal(OFFER_UNVERIFIED);
+  const { record, available } = await readOfferMaker(reader, offer.maker, asset).catch(() => {
+    throw new PreSignRefusal(OFFER_UNVERIFIED);
+  });
+  // The expiry block itself cannot include the swap. Either fresh observation may have moved ahead.
+  if (record.height + 1 >= offer.expiryHeight || expired?.()) throw new PreSignRefusal(OFFER_EXPIRED);
+  if (record.nonce.toString() !== offer.makerNonce) {
+    throw new PreSignRefusal('The maker nonce has changed. Ask for a new offer.');
+  }
+  if (record.nonce >= (1n << 64n) - 1n || record.mempoolNonce !== record.nonce || !matchesMaker(offer, record)) {
+    throw new PreSignRefusal(OFFER_UNVERIFIED);
+  }
+  if (available < BigInt(offer.give.amount)) {
+    throw new PreSignRefusal('The maker no longer has enough funds for this offer.');
+  }
+}
 
 /** The taker's side of a swap: this account takes the maker's offer file. `ticker` is what the network's own coin is shown as. */
-export function swapTakerRequest(platform: WalletPlatform, offerFile: string, offer: OfferSummary, names: Readonly<Record<string, AssetRef>>, memo: string, ticker: string = ROOT_REF.symbol): GuardedRequest {
+export function swapTakerRequest(
+  platform: WalletPlatform, offerFile: string, offer: OfferSummary, names: Readonly<Record<string, AssetRef>>,
+  memo: string, ticker: string = ROOT_REF.symbol, expired?: () => boolean,
+): GuardedRequest {
   return build(platform, 'id_draft_swap', { offerFile }, memo, 'swap', (op) => {
     const shown = (op['offer'] ?? {}) as Operation;
     const give = (shown['give'] ?? {}) as Operation; const want = (shown['want'] ?? {}) as Operation;
     need(shown['id'] === offer.id && shown['maker'] === offer.maker && give['asset'] === offer.give.asset && give['amount'] === offer.give.amount
       && want['asset'] === offer.want.asset && want['amount'] === offer.want.amount && shown['expiryHeight'] === offer.expiryHeight && shown['makerNonce'] === offer.makerNonce);
+    const incoming = named(names, offer.give.asset, ticker);
+    const outgoing = named(names, offer.want.asset, ticker);
+    const lookAlike = lookAlikeWarning([incoming, outgoing], ticker);
+    const distinguish = lookAlike !== null || incoming.symbol === outgoing.symbol;
+    const receive = swapLeg('You get', offer.give, incoming, ticker, distinguish);
+    const pay = swapLeg('You pay', offer.want, outgoing, ticker, distinguish);
+    const paysNative = offer.want.asset === ROOT_ASSET_ID;
     return {
-      title: 'Swap', rootDebit: offer.want.asset === ROOT_ASSET_ID ? BigInt(offer.want.amount) : 0n,
+      title: 'Swap', swap: { pay, receive, paysNative },
+      rootDebit: paysNative ? BigInt(offer.want.amount) : 0n,
+      rootCredit: offer.give.asset === ROOT_ASSET_ID ? BigInt(offer.give.amount) : 0n,
+      ...(lookAlike === null ? {} : { lookAlike }),
       rows: [{ label: 'Maker', value: offer.maker, mono: true },
-        ...sideRows('You get', offer.give, names, ticker), ...sideRows('You pay', offer.want, names, ticker),
+        receive.row, pay.row,
+        ...(lookAlike === null ? [] : [{ label: 'Check the asset', value: lookAlike }]),
         { label: 'Offer id', value: offer.id, mono: true },
         { label: 'Expiry block', value: String(offer.expiryHeight), note: `First block that excludes the offer; last possible fill block is ${offer.expiryHeight - 1}.` },
         { label: 'What it means', value: `Both sides move in one step: you pay and get the other asset, or nothing happens. The network fee is paid by you, in ${ticker}.` }],
     };
   }, async (link, key) => {
     await platform.command('id_check_offer_expiry', { link, key, expiryHeight: offer.expiryHeight });
-  }, { spends: [{ asset: named(names, offer.want.asset, ticker), amount: BigInt(offer.want.amount) }] });
+  }, {
+    spends: [{ asset: named(names, offer.want.asset, ticker), amount: BigInt(offer.want.amount) }],
+    requireBalance: true,
+    verifyOffer: reader => requireOfferMaker(reader, offer, offer.give.asset === ROOT_ASSET_ID ? ROOT_REF : names[offer.give.asset], expired),
+  });
 }
 
 // ---- keys --------------------------------------------------------------------------------------------
 
 export type KeyHolder = { readonly name: string; readonly address: string };
 
-export function secondKeyRequest(platform: WalletPlatform, secondHandle: number, holder: KeyHolder, memo: string): GuardedRequest {
-  return build(platform, 'id_draft_second_key_register', { secondKey: secondHandle }, memo, 'second-key-register', (op) => {
-    need(typeof op['keyId'] === 'string' && isId(op['keyId'] as string));
+export type SelectedKey = KeyHolder & {
+  readonly handle: number;
+  readonly readId: () => Promise<string | null>;
+  readonly isCurrent: () => boolean;
+};
+
+/** Resolve the selected wallet's ID before building, then check it again against the unsigned preview. */
+function keyCheck(holder: SelectedKey, checkId?: (id: string) => void) {
+  let expected: string | undefined;
+  return {
+    before: async () => {
+      expected = undefined;
+      const id = holder.isCurrent() ? await holder.readId() : null;
+      if (!isKeyId(id) || !holder.isCurrent()) throw new Error('This wallet’s key could not be checked.');
+      checkId?.(id);
+      expected = id;
+    },
+    verify: (shown: unknown) => {
+      if (!expected || shown !== expected || !holder.isCurrent()) throw mismatch();
+      return expected;
+    },
+  };
+}
+
+/** Check the selected public key against both occupied roles, including changes during review. */
+function accountKeyChange(holder: SelectedKey, action: 'add' | 'account' | 'second') {
+  let reviewed: AccountRecord | undefined;
+  let selected: string | undefined;
+  const checkFree = (account: AccountRecord, id: string) => {
+    if (isAccountKey(account, holder.address, id)) throw new PreSignRefusal(KEY_ALREADY_HELD);
+  };
+  const key = keyCheck(holder, id => {
+    if (reviewed) checkFree(reviewed, id);
+    selected = id;
+  });
+  async function precheck(reader: HeartwoodReader, address: string) {
+    const current = await readAccountRecord(reader, address).catch(() => undefined);
+    requireMultisigAccount(current);
+    const { state } = current.authentication;
+    if (selected) checkFree(current, selected);
+    if (reviewed && (current.height < reviewed.height || current.nonce !== reviewed.nonce
+      || current.mempoolNonce !== reviewed.mempoolNonce
+      || JSON.stringify(current.authentication) !== JSON.stringify(reviewed.authentication))) {
+      throw new PreSignRefusal('The details changed after the preview.');
+    }
+    if (!holder.isCurrent() || state === 'multisig' || (action === 'add' && state === 'key_and_second')
+      || (action === 'second' && state !== 'key_and_second')) {
+      throw new PreSignRefusal('This wallet’s key could not be checked.');
+    }
+    reviewed ??= current;
+  }
+  return { ...key, guards: { requireBalance: true, precheck } };
+}
+
+export function secondKeyRequest(platform: WalletPlatform, holder: SelectedKey, memo: string): GuardedRequest {
+  const key = accountKeyChange(holder, 'add');
+  return build(platform, 'id_draft_second_key_register', { secondKey: holder.handle }, memo, 'second-key-register', (op) => {
+    const keyId = key.verify(op['keyId']);
     return {
       title: 'Add a second key', rootDebit: 0n,
-      rows: [{ label: 'Second key from', value: holder.name, note: holder.address }, { label: 'Second key id', value: op['keyId'] as string, mono: true },
+      rows: [{ label: 'Second key from', value: holder.name, note: holder.address }, { label: 'Second key id', value: keyId, mono: true },
         { label: 'What it means', value: 'From the next block on, every transaction of this account needs BOTH keys. If you lose either key, you can no longer send from this account and the funds stay in it. Keep both wallets and their recovery words.' }],
     };
-  });
+  }, key.before, key.guards);
 }
 
-export function keyRotateRequest(platform: WalletPlatform, target: 'account' | 'second', newHandle: number, holder: KeyHolder, memo: string): GuardedRequest {
-  return build(platform, 'id_draft_key_rotate', { target, newKey: newHandle }, memo, 'key-rotate', (op) => {
-    need(op['target'] === target && typeof op['newKeyId'] === 'string' && isId(op['newKeyId'] as string));
+export function keyRotateRequest(platform: WalletPlatform, target: 'account' | 'second', holder: SelectedKey, memo: string): GuardedRequest {
+  const key = accountKeyChange(holder, target);
+  return build(platform, 'id_draft_key_rotate', { target, newKey: holder.handle }, memo, 'key-rotate', (op) => {
+    need(op['target'] === target);
+    const keyId = key.verify(op['newKeyId']);
     return {
       title: target === 'account' ? 'Replace the account key' : 'Replace the second key', rootDebit: 0n,
-      rows: [{ label: 'New key from', value: holder.name, note: holder.address }, { label: 'New key id', value: op['newKeyId'] as string, mono: true },
+      rows: [{ label: 'New key from', value: holder.name, note: holder.address }, { label: 'New key id', value: keyId, mono: true },
         { label: 'What it means', value: 'The old key stops working for this account at once; only the new key signs from the next block on. If you lose the new key, you can no longer send from this account. Keep its wallet and recovery words.' }],
     };
-  });
+  }, key.before, key.guards);
 }
 
-export function multisigRequest(platform: WalletPlatform, threshold: number, members: readonly (KeyHolder & { readonly publicKey: string })[], memo: string): GuardedRequest {
+/** The first transaction carries the wallet's own key. After a replacement the address stays the same. */
+export function isAccountKey(account: AccountRecord, address: string, keyId?: string): boolean {
+  const auth = account.authentication;
+  return (auth.state === 'none' && account.address === address)
+    || (keyId !== undefined && (keyId === auth.keyId || keyId === auth.secondKeyId));
+}
+
+export function isKeyId(value: unknown): value is string {
+  return typeof value === 'string' && isId(value);
+}
+
+export function requireMultisigAccount(account: AccountRecord | undefined): asserts account is AccountRecord {
+  const auth = account?.authentication;
+  if (!auth || ((auth.state === 'key' || auth.state === 'key_and_second') && !auth.keyId)
+    || (auth.state === 'key_and_second' && !auth.secondKeyId)) {
+    throw new PreSignRefusal('The network did not return the full signing requirements.');
+  }
+}
+
+type MultisigMember = KeyHolder & { readonly publicKey: string; readonly keyId: string };
+
+export function multisigRequest(platform: WalletPlatform, threshold: number, selected: readonly MultisigMember[], memo: string,
+  stillHeld: () => boolean): GuardedRequest {
+  const members = selected.map(member => ({ ...member }));
   if (members.length < 2 || members.length > 5) throw new Error('A multisig account has 2 to 5 members.');
   if (!Number.isInteger(threshold) || threshold < 1 || threshold > members.length) throw new Error('The number of signatures needed is from 1 to the number of members.');
-  if (new Set(members.map(member => member.publicKey)).size !== members.length) throw new Error('Each member must be a different key.');
+  need(members.every(member => isKeyId(member.keyId)));
+  if (new Set(members.map(member => member.publicKey)).size !== members.length
+    || new Set(members.map(member => member.keyId)).size !== members.length) throw new Error('Each member must be a different key.');
+  let account: AccountRecord | undefined;
+  function checkMembers(current: AccountRecord) {
+    if (!stillHeld()) throw new PreSignRefusal('This wallet’s key could not be checked.');
+    if (members.some(member => isAccountKey(current, member.address, member.keyId))) {
+      throw new PreSignRefusal('A member already holds a key of this account. Choose a different member and review again.');
+    }
+  }
   return build(platform, 'id_draft_multisig_register', { threshold, members: JSON.stringify(members.map(member => member.publicKey)) }, memo, 'multisig-register', (op) => {
     const ids = Array.isArray(op['members']) ? op['members'] as unknown[] : [];
-    need(op['threshold'] === threshold && op['memberCount'] === members.length && ids.length === members.length && ids.every(id => typeof id === 'string' && isId(id)));
+    need(op['threshold'] === threshold && op['memberCount'] === members.length && ids.length === members.length);
+    need(members.every((member, index) => ids[index] === member.keyId));
+    const current = account;
+    requireMultisigAccount(current);
+    checkMembers(current);
     return {
       title: `Make this account ${threshold} of ${members.length}`, rootDebit: 0n,
       rows: [{ label: 'Signatures needed', value: `${threshold} of ${members.length}` },
-        ...members.map((member, index) => ({ label: `Member ${index + 1}`, value: member.name, note: `${member.address} · key id ${ids[index] as string}` })),
+        ...members.map((member, index) => ({ label: `Member ${index + 1}`, value: member.name, note: `${member.address} · key id ${member.keyId}` })),
         { label: 'What it means', value: `From the next block on, this account is signed by ${threshold} of these ${members.length} keys together. If fewer than ${threshold} of the keys are kept, the funds in this account can never be moved. Keep every member wallet and its recovery words.` }],
     };
+  }, undefined, {
+    precheck: async (reader, address) => {
+      account = await readAccountRecord(reader, address).catch(() => undefined);
+      requireMultisigAccount(account);
+    },
+    verifyMembers: async (reader, address) => {
+      const reviewed = account;
+      requireMultisigAccount(reviewed);
+      const current = await readAccountRecord(reader, address).catch(() => undefined);
+      requireMultisigAccount(current);
+      checkMembers(current);
+      if (current.address !== reviewed.address || current.height < reviewed.height || current.nonce !== reviewed.nonce || current.mempoolNonce !== reviewed.mempoolNonce
+        || JSON.stringify(current.authentication) !== JSON.stringify(reviewed.authentication)) {
+        throw new PreSignRefusal('The details changed after the preview. Nothing was signed. Review the transaction again.');
+      }
+    },
   });
 }
 
@@ -540,18 +862,20 @@ export function multisigRequest(platform: WalletPlatform, threshold: number, mem
 export type ValidatorSlot = 'consensus' | 'node';
 
 /** Updates one key of this account's validator to the key of a wallet that is open. The mobile and browser wallets have no such command. */
-export function validatorUpdateRequest(platform: WalletPlatform, slot: ValidatorSlot, newHandle: number, holder: KeyHolder, memo: string): GuardedRequest {
-  return build(platform, 'id_draft_validator_update', { slot, newKey: newHandle }, memo, 'validator-update', (op) => {
-    need(op['slot'] === slot && typeof op['keyId'] === 'string' && isId(op['keyId'] as string));
+export function validatorUpdateRequest(platform: WalletPlatform, slot: ValidatorSlot, holder: SelectedKey, memo: string): GuardedRequest {
+  const key = keyCheck(holder);
+  return build(platform, 'id_draft_validator_update', { slot, newKey: holder.handle }, memo, 'validator-update', (op) => {
+    need(op['slot'] === slot);
+    const keyId = key.verify(op['keyId']);
     return {
       title: `Change the ${slot} key of your validator`, rootDebit: 0n,
       rows: [{ label: 'Key to change', value: slot === 'consensus' ? 'Consensus key (signs blocks)' : 'Node key (names the node to its peers)' },
-        { label: 'New key from', value: holder.name, note: holder.address }, { label: 'New key id', value: op['keyId'] as string, mono: true },
+        { label: 'New key from', value: holder.name, note: holder.address }, { label: 'New key id', value: keyId, mono: true },
         { label: 'What it means', value: slot === 'consensus'
           ? 'The new consensus key does not sign at the next block: it takes over at a round boundary, some blocks after this one is included. Your forger must run with the matching key file by then, or this validator stops signing. Keep the wallet that holds the new key and its recovery words.'
           : 'The new node key names your node to its peers once this transaction is included. Your relay must run with the matching key file, or it cannot connect. Keep the wallet that holds the new key and its recovery words.' }],
     };
-  });
+  }, key.before);
 }
 
 /** Declares how much of this validator's rewards go to its voters, how often they are paid, and from which address. */

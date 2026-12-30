@@ -45,6 +45,24 @@ async function connect(page: Page) {
     if (path === "/search/missed-slots") json = list("missed_slots", slot => ({ slot, time_ms: stamp.timestamp, next_block_identifier: stamp.block_identifier }));
     if (path === "/validator/rounds") json = list("rounds", round => ({ round, rank: 1, seated: true, vote_weight: "1", voters: 1, snapshot_time_ms: stamp.timestamp }));
     if (path === "/validator/voters") json = list("voters", n => ({ address: "voter" + n, basis_points: 10000, counts: true, weight: String(n) }));
+    if (path === "/validator/terms") {
+      const term = (index: number, share: number, days: number, effective: number) => ({
+        ...stamp, block_identifier: { ...stamp.block_identifier, index }, transaction_identifier: { hash: "7".repeat(64) },
+        share_basis_points: share, interval_days: days, payout_address: address, effective_from_ms: effective, effective_from_seconds: 0,
+      });
+      // The later declaration takes effect first, so the earlier one never takes force.
+      const weekly = term(28_447, 9800, 7, Date.UTC(2026, 11, 18, 18));
+      const daily = term(33_850, 9500, 1, Date.UTC(2026, 11, 16, 18));
+      json = { ...stamp, in_force: daily, terms: [weekly, daily], total_count: 2 };
+    }
+    if (path === "/validator/sharing") json = {
+      ...list("intervals", n => ({
+        start_seconds: n, end_seconds: n + 1, start_ms: Date.UTC(2026, 0, 1) + n * 86_400_000, end_ms: Date.UTC(2026, 0, 1) + (n + 1) * 86_400_000, state: "closed",
+        terms: { share_basis_points: 9500, interval_days: 1, payout_address: address },
+        pool: "100", owed: "95", expected: "95", credited: "95", shortfall: "0", paid_total: "0", ratio_ppm: 1_000_000, shows_shortfall: false, snapshots: 1,
+      })),
+      summary: { closed_intervals: total, intervals_with_shortfall: 0, expected: "1", credited: "1", shortfall: "0", ratio_ppm: 1_000_000 },
+    };
     if (path === "/search/blocks") json = body.validator_identifier ? list("blocks", index => ({
       ...block, producer: address, block_identifier: { ...stamp.block_identifier, index },
     })) : recorded.blocks;
@@ -70,19 +88,19 @@ test("missed slots, voters and rewards page in both directions and earlier round
   ] as const) {
     await page.getByRole("button", { name: section, exact: true }).click();
     const rows = page.getByRole("table", { name: caption }).locator("tbody tr");
-    const older = page.getByRole("button", { name: "Older", exact: true });
-    const newer = page.getByRole("button", { name: "Newer", exact: true });
+    const next = page.getByRole("button", { name: section === "Voters" ? "Next" : "Older", exact: true });
+    const previous = page.getByRole("button", { name: section === "Voters" ? "Previous" : "Newer", exact: true });
     const top = rows.first().locator("th, td").first();
     await expect(top).toHaveText(prefix + "100");
-    await expect(newer).toBeDisabled();
-    await older.click();
+    await expect(previous).toBeDisabled();
+    await next.click();
     await expect(top).toHaveText(prefix + "75");
     await expect(rows).toHaveCount(25);
-    await older.click();
+    await next.click();
     await expect(top).toHaveText(prefix + "50");
     await expect(rows).toHaveCount(1);
-    await expect(older).toBeDisabled();
-    await newer.click();
+    await expect(next).toBeDisabled();
+    await previous.click();
     await expect(top).toHaveText(prefix + "75");
   }
   await page.getByRole("button", { name: "Ranking history", exact: true }).click();
@@ -91,6 +109,24 @@ test("missed slots, voters and rewards page in both directions and earlier round
   await page.getByRole("button", { name: "Show earlier rounds" }).click();
   await expect(rounds).toHaveCount(51);
   await expect(rounds.last().locator("th")).toHaveText("50");
+});
+
+test("sharing marks a declaration that never takes force and lists every period, ten at a time", async ({ page }) => {
+  await connect(page);
+  await openWalletAction(page, "Validator dashboard");
+  await page.getByRole("button", { name: "Sharing", exact: true }).click();
+  const declared = page.getByRole("table", { name: "Declared terms, oldest first" }).locator("tbody tr");
+  await expect(declared.first()).toContainText("Never in force: replaced by the declaration at height 33850");
+  await expect(declared.last()).toContainText("2026-12-16 18:00:00 UTC");
+  const rows = page.getByRole("table", { name: "Sharing intervals, newest first" }).locator("tbody tr");
+  const older = page.getByRole("button", { name: "Older", exact: true });
+  await expect(rows).toHaveCount(10);
+  await expect(page.getByText("Periods 1 to 10 of 51 in the last 30 days.")).toBeVisible();
+  await expect(rows.first()).toContainText("95% · Daily");
+  for (let step = 0; step < 5; step += 1) await older.click();
+  await expect(page.getByText("Periods 51 to 51 of 51 in the last 30 days.")).toBeVisible();
+  await expect(rows).toHaveCount(1);
+  await expect(older).toBeDisabled();
 });
 
 test("wallet history and asset holdings reach their last row in a short window", async ({ page }) => {

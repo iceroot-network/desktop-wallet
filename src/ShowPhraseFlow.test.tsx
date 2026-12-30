@@ -32,7 +32,7 @@ const { PASSWORD, LEGACY_PASSWORD, PHRASE } = fx;
 const opened = fx;
 vi.mock("./profileVault", async original => {
   const real = await original<typeof import("./profileVault")>();
-  const { PqError } = await import("./pqKeys");
+  const { PqError, toPqError } = await import("./pqKeys");
   const owners: Record<string, { address: string; phrase: string; legacy?: boolean }> = {
     main: { address: fx.ADDRESS, phrase: fx.PHRASE },
     other: { address: fx.OTHER_ADDRESS, phrase: fx.OTHER_PHRASE },
@@ -44,7 +44,7 @@ vi.mock("./profileVault", async original => {
       fx.started += 1;
       fx.during?.();
       if (password !== fx.PASSWORD) throw new PqError("WrongPassword", "That password did not unlock this profile.");
-      if (fx.activeWallet === "missing") throw new PqError("KeystoreMissing", "The saved keystore file for this wallet could not be found.");
+      if (fx.activeWallet === "missing") throw toPqError({ code: "KeystoreMissing" });
       const owner = owners[fx.activeWallet];
       if (owner.legacy) {
         if (!legacyPassword) throw new PqError("LegacyWalletPasswordRequired", "This wallet still uses its previous wallet password. Enter it once to update it to your profile password.");
@@ -175,6 +175,21 @@ test("a wrong password shows no word, empties the field and stays on the passwor
   expect(currentStep()).toBe("Password");
   await reveal();
   expect(shownWords()).toEqual(phrase.split(" "));
+});
+
+test("a lock during an unused keystore reveal discards the reply without opening a profile", async () => {
+  const revealOrphan = vi.fn(async (_password: string) => {
+    lockAll();
+    return PHRASE.split(" ");
+  });
+  render(<ShowPhraseFlow profileId="old" wallet={{ id: "w1", name: "an unused keystore" }} revealOrphan={revealOrphan} onExit={() => {}} />);
+  fireEvent.change(screen.getByLabelText(/^Keystore password/), { target: { value: PASSWORD } });
+  fireEvent.click(screen.getByRole("button", { name: "Show recovery phrase" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("The wallet locked");
+  expect(revealOrphan).toHaveBeenCalledExactlyOnceWith(PASSWORD);
+  expect(opened.started).toBe(0);
+  expect(card()).toBeNull();
+  expect(shownWords()).toEqual([]);
 });
 
 /** The step that folds away after a step change (Flow.tsx), kept for a moment and hidden from screen readers. */
@@ -486,7 +501,8 @@ test("a missing keystore, wrong wallet, or legacy wallet password shows the righ
   fx.activeWallet = "missing";
   render(view());
   await submit();
-  expect((await screen.findByRole("alert")).textContent).toBe("The saved keystore file for this wallet could not be found.");
+  const { toPqError } = await import("./pqKeys");
+  expect((await screen.findByRole("alert")).textContent).toBe(toPqError({ code: "KeystoreMissing" }).message);
   expect(shownWords()).toEqual([]);
   cleanup();
 
@@ -527,7 +543,8 @@ test("the intro's recovery phrase link names what it opens and opens the keystor
   const link = within(intro).getByRole("button", { name: "recovery phrase, what is a recovery phrase?" });
   fireEvent.click(link);
   const dialog = screen.getByRole("dialog", { name: "What is a recovery phrase?" });
-  expect(within(dialog).getByText(/^The password you set in the Password step only unlocks/)).toBeTruthy();
+  expect(within(dialog).getByText("Your profile password protects the encrypted copy on this device. It does not replace your recovery words.")).toBeTruthy();
+  expect(within(dialog).getByText(/You can also import a phrase of 18, 21 or 24 words\./)).toBeTruthy();
 });
 
 test("a hide that takes the focused link or its open dialog with the words leaves focus on the step's button", async () => {

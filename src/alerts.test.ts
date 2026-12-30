@@ -2,7 +2,7 @@ import { beforeAll, expect, test, vi } from "vitest";
 import type { Network, TxRecord } from "./chainTypes";
 import { Amount } from "./amount";
 import { NodeUnavailable } from "./test/chainErrors";
-import { CATCH_UP_MS, alertTargets, chainLabel, alertText, alertToast, boundText, createAlertReader, parseBound, readErrorText, ruleFrom, ruleSummary, savedName, shownAlert, transferAlert, type Alert, type AlertTarget, type HistoryPage, type IdentityGate, type ReadFailure } from "./alerts";
+import { CATCH_UP_MS, MAX_PAGES, alertTargets, chainLabel, alertText, alertToast, boundText, createAlertReader, parseBound, readErrorText, ruleFrom, ruleSummary, savedName, shownAlert, transferAlert, type Alert, type AlertTarget, type HistoryPage, type IdentityGate, type ReadFailure } from "./alerts";
 import type { AlertRule, Contact, WalletReference } from "./storage";
 import { formatAmount, historyOf, loadWalletData, type WalletData } from "./walletData";
 import { recordedAddresses, recordedHistories, recordedNetwork } from "./test/replay";
@@ -242,6 +242,141 @@ const FUNDER_TARGET = () => both(FUNDER, "w2");
 /** A confirmed transfer to MAIN that the recorded history does not hold. */
 const arrived = () => ({ ...funding, id: "ab".repeat(32) });
 
+test.each(["late", "failed", "lagging", "removed"] as const)("startup alerts retain the start block for a %s first history", async mode => {
+  const { reader: alerting, history, alerts } = reader();
+  const targets = [MAIN_TARGET(), FUNDER_TARGET()];
+  const older = { ...funding, block: { ...funding.block!, height: read.height } };
+  const later = { ...arrived(), block: { ...funding.block!, height: read.height + 1n } };
+  const other = { ...later, id: "bc".repeat(32), block: { ...later.block, height: read.height + 2n } };
+  const next = { ...moved(1n), height: read.height + 2n };
+  history.state.pageSize = 1;
+  history.pages.set(FUNDER, [older]);
+  history.pages.set(MAIN, [older]);
+  if (mode === "late") history.state.held = true;
+  else history.failing.set(MAIN, new Error("offline"));
+  try {
+    alerting.update(read, targets);
+    await flush();
+    expect(alerts).toEqual([]);
+    history.failing.clear();
+    if (mode === "removed") alerting.update(next, [FUNDER_TARGET()]);
+    if (mode === "lagging") {
+      alerting.update(next, targets);
+      await flush();
+      expect(alerts).toEqual([]);
+    }
+    history.pages.set(MAIN, [other, later, older]);
+    if (mode === "late") history.release();
+    else alerting.update(next, targets);
+    await flush();
+    const expected = mode === "removed" ? [] : [`${later.id}:w1`, `${other.id}:w1`];
+    expect(alerts.flat().map(item => item.key)).toEqual(expected);
+    alerting.update({ ...moved(2n), height: next.height + 1n }, targets);
+    await flush();
+    expect(alerts.flat().map(item => item.key)).toEqual(expected);
+  } finally { alerting.stop(); }
+});
+
+test("a payment refresh does not advance alert checks on other accounts", async () => {
+  const { reader: alerting, history } = reader();
+  const targets = [MAIN_TARGET(), FUNDER_TARGET()];
+  const partial = { ...read, wallets: read.wallets.map(w => w.ref.address === MAIN ? w : { ...w, awaitingRefresh: true as const }) };
+  try {
+    alerting.update(partial, targets);
+    await flush();
+    expect(history.count(MAIN)).toBe(1);
+    expect(history.count(FUNDER)).toBe(0);
+    alerting.update(read, targets);
+    await flush();
+    expect(history.count(FUNDER)).toBe(1);
+  } finally { alerting.stop(); }
+});
+
+test("startup alerts use the same starting height for wallets whose account reads finish in different blocks", async () => {
+  const { reader: alerting, history, alerts } = reader();
+  const { height } = read;
+  const payment = { ...arrived(), block: { ...funding.block!, height: height + 1n } };
+  const old = { ...funding, block: { ...funding.block!, height } };
+  const targets = [MAIN_TARGET(), FUNDER_TARGET()];
+  for (const target of targets) history.pages.set(target.address, [payment, old]);
+  const wallets = read.wallets.map((wallet, index) => ({
+    ...wallet, info: { ...wallet.info, heartwood: { height: Number(height) + index } },
+  }));
+  try {
+    alerting.update({ ...read, wallets }, targets);
+    await flush();
+    expect(alerts.flat().map(item => item.key).sort()).toEqual([`${payment.id}:w1`, `${payment.id}:w2`]);
+    alerting.update({ ...read, wallets }, targets);
+    await flush();
+    expect(alerts.flat()).toHaveLength(2);
+  } finally { alerting.stop(); }
+});
+
+test("startup alerts after an empty delayed response ignore earlier payments and duplicates", async () => {
+  const { reader: alerting, history, alerts } = reader();
+  const target = MAIN_TARGET();
+  const first = { ...funding, block: { ...funding.block!, height: read.height } };
+  const next = { ...moved(1n), height: read.height + 1n };
+  const payment = { ...arrived(), block: { ...funding.block!, height: next.height } };
+  try {
+    history.failing.set(MAIN, new Error("offline"));
+    alerting.update(read, [target]);
+    await flush();
+    history.failing.clear();
+    alerting.update(next, [target]);
+    await flush();
+    history.pages.set(MAIN, [payment, payment, first]);
+    alerting.update(next, [target]);
+    await flush();
+    expect(alerts.flat().map(item => item.key)).toEqual([`${payment.id}:w1`]);
+  } finally { alerting.stop(); }
+});
+
+test("startup alerts respect the history limit and wait for a verified identity", async () => {
+  const { reader: alerting, history, identity, alerts } = reader();
+  const recent = Array.from({ length: MAX_PAGES + 2 }, (_, index) => ({
+    ...arrived(), id: index.toString(16).padStart(64, "0"),
+    block: { ...funding.block!, height: read.height + BigInt(MAX_PAGES + 2 - index) },
+  }));
+  history.state.pageSize = 1;
+  history.pages.set(MAIN, recent);
+  identity.state.settled = "pending";
+  try {
+    alerting.update(read, [MAIN_TARGET()]);
+    await flush();
+    expect(history.count(MAIN)).toBe(MAX_PAGES);
+    expect(alerts).toHaveLength(0);
+    identity.pass();
+    await flush();
+    expect(alerts.flat().map(item => item.key)).toEqual(recent.slice(0, MAX_PAGES).reverse().map(item => `${item.id}:w1`));
+  } finally { alerting.stop(); }
+});
+
+test("startup alerts do not inherit an older rule when a different wallet tracks the same address", async () => {
+  const { reader: alerting, history, alerts } = reader();
+  const old = { ...arrived(), block: { ...funding.block!, height: read.height + 1n } };
+  const target = both(MAIN, "replacement");
+  const replacement = (step: bigint) => ({
+    ...read, height: read.height + step,
+    wallets: moved(step).wallets.map(row => ({ ...row, ref: { ...row.ref, id: row.ref.address === MAIN ? target.id : row.ref.id } })),
+  });
+  try {
+    history.state.held = true;
+    alerting.update(read, [MAIN_TARGET()]);
+    await flush();
+    history.pages.set(MAIN, [old]);
+    alerting.update(replacement(1n), [target]);
+    history.release();
+    await flush();
+    expect(alerts).toEqual([]);
+    const next = { ...old, id: "ba".repeat(32), block: { ...old.block, height: read.height + 2n } };
+    history.pages.set(MAIN, [next, old]);
+    alerting.update(replacement(2n), [target]);
+    await flush();
+    expect(alerts.flat().map(item => item.key)).toEqual([`${next.id}:replacement`]);
+  } finally { alerting.stop(); }
+});
+
 test("a wallet's first read only records its history, an unchanged wallet is not read again, and a new transfer alerts once", async () => {
   const { reader: alerting, history, alerts } = reader();
   history.pages.set(MAIN, [sent, funding]);
@@ -283,6 +418,92 @@ test("a moved wallet whose history shows nothing new is read once more at the ne
   expect(history.count(MAIN)).toBe(5);
   expect(alerts).toHaveLength(1);
   expect(alerts[0].map(alert => alert.key)).toEqual([`${"ab".repeat(32)}:w1`]);
+});
+
+test("a history read under way for the state is not restarted by each later wallet read, so its answer still alerts", async () => {
+  const { reader: alerting, history, alerts } = reader();
+  history.pages.set(MAIN, [sent, funding]);
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(1);
+  history.pages.set(MAIN, [arrived(), sent, funding]);
+  history.state.held = true;
+  for (let block = 0; block < 5; block += 1) { alerting.update(moved(1n), [MAIN_TARGET()]); await flush(); }
+  expect(history.count(MAIN)).toBe(2);
+  expect(alerts).toEqual([]);
+  history.release();
+  await flush();
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0].map(alert => alert.key)).toEqual([`${"ab".repeat(32)}:w1`]);
+  // A state that moves again while a read is under way is read afresh.
+  history.state.held = true;
+  alerting.update(moved(2n), [MAIN_TARGET()]);
+  await flush();
+  alerting.update(moved(3n), [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(4);
+});
+
+test("a first history read under way is not restarted by each wallet read, and a failed read is tried again at the next one", async () => {
+  const { reader: alerting, history } = reader();
+  history.pages.set(MAIN, [sent, funding]);
+  history.state.held = true;
+  for (let block = 0; block < 4; block += 1) { alerting.update(read, [MAIN_TARGET()]); await flush(); }
+  expect(history.count(MAIN)).toBe(1);
+  history.failing.set(MAIN, new Error("slow link"));
+  history.release();
+  await flush();
+  history.failing.delete(MAIN);
+  history.state.held = false;
+  alerting.update(read, [MAIN_TARGET()]);
+  await flush();
+  expect(history.count(MAIN)).toBe(2);
+});
+
+test.each(["empty", "pending", "limit"] as const)("a filtered first history page cannot cause old alerts (%s)", async mode => {
+  const history = fakeHistory();
+  let initial = true;
+  const old = { ...funding, block: { ...funding.block!, height: read.height } };
+  const fresh = { ...arrived(), block: { ...funding.block!, height: read.height + 1n } };
+  const pages: number[] = [];
+  history.read = async (_address, page = 1) => {
+    pages.push(page);
+    if (!initial) return { records: [fresh, old, sent], hasNext: false };
+    if (mode === "limit" || page === 1) {
+      return { records: mode === "pending" ? [{ ...sent, status: "pending", block: undefined }] : [], hasNext: true };
+    }
+    return { records: [old], hasNext: false };
+  };
+  const { reader: alerting, alerts } = reader(history);
+  try {
+    alerting.update(read, [MAIN_TARGET()]);
+    await flush();
+    expect(alerts).toEqual([]);
+    expect(pages).toHaveLength(mode === "limit" ? MAX_PAGES : 2);
+    initial = false;
+    alerting.update({ ...moved(1n), height: read.height + 1n }, [MAIN_TARGET()]);
+    await flush();
+    expect(alerts.map(batch => batch.map(item => item.key))).toEqual([[`${fresh.id}:w1`]]);
+  } finally { alerting.stop(); }
+});
+
+test("an alert scan stops at the first known record and ignores overlapping pages", async () => {
+  const history = fakeHistory();
+  let initial = true;
+  const newest = arrived();
+  history.read = async (_address, page = 1) => {
+    if (initial) return { records: [sent], hasNext: true };
+    return page === 1 ? { records: [newest], hasNext: true } : { records: [newest, sent, funding], hasNext: false };
+  };
+  const { reader: alerting, alerts } = reader(history);
+  try {
+    alerting.update(read, [MAIN_TARGET()]);
+    await flush();
+    initial = false;
+    alerting.update(moved(1n), [MAIN_TARGET()]);
+    await flush();
+    expect(alerts.map(batch => batch.map(item => item.key))).toEqual([[`${newest.id}:w1`]]);
+  } finally { alerting.stop(); }
 });
 
 test("more transfers than one page holds between two reads all alert, each once, and the pages stop at the newest one seen", async () => {
@@ -333,6 +554,161 @@ test("an indexer that lags by several reads still alerts, whatever the balance a
     expect(alerts).toHaveLength(1);
     alerting.stop();
   } finally { vi.useRealTimers(); }
+});
+
+async function waitingForHistory() {
+  const result = reader();
+  const { reader: alerting, history } = result;
+  history.pages.set(MAIN, [sent, funding]);
+  for (const data of [read, moved(1n), moved(1n)]) {
+    alerting.update(data, [MAIN_TARGET()]);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(history.count(MAIN)).toBe(3);
+  return result;
+}
+
+test.each(CATCH_UP_MS.map((_, index) => index))("a failed delayed read at wait %i can recover on the next wallet update", async index => {
+  vi.useFakeTimers();
+  try {
+    const { reader: alerting, history, alerts, errors } = await waitingForHistory();
+    for (const wait of CATCH_UP_MS.slice(0, index)) await vi.advanceTimersByTimeAsync(wait);
+    history.failing.set(MAIN, new NodeUnavailable("temporary"));
+    await vi.advanceTimersByTimeAsync(CATCH_UP_MS[index]);
+    expect(errors.at(-1)?.walletId).toBe("w1");
+    history.failing.clear();
+    history.pages.set(MAIN, [arrived(), sent, funding]);
+    alerting.update(moved(1n), [MAIN_TARGET()]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(alerts.flat().map(alert => alert.key)).toEqual([`${arrived().id}:w1`]);
+    expect(errors.at(-1)).toBeNull();
+    await vi.runAllTimersAsync();
+    expect(history.count(MAIN)).toBe(5 + index);
+    alerting.stop();
+  } finally { vi.useRealTimers(); }
+});
+
+test("a failed delayed read uses only the remaining waits without a wallet update", async () => {
+  vi.useFakeTimers();
+  try {
+    const { reader: alerting, history, alerts, errors } = await waitingForHistory();
+    history.failing.set(MAIN, new NodeUnavailable("temporary"));
+    await vi.advanceTimersByTimeAsync(CATCH_UP_MS[0]);
+    expect(errors.at(-1)?.walletId).toBe("w1");
+    history.failing.clear();
+    await vi.advanceTimersByTimeAsync(CATCH_UP_MS[1] - 1);
+    expect(history.count(MAIN)).toBe(4);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(errors.at(-1)).toBeNull();
+    history.pages.set(MAIN, [arrived(), sent, funding]);
+    await vi.advanceTimersByTimeAsync(CATCH_UP_MS[2]);
+    expect(alerts.flat().map(alert => alert.key)).toEqual([`${arrived().id}:w1`]);
+    expect(history.count(MAIN)).toBe(6);
+    expect(vi.getTimerCount()).toBe(0);
+    alerting.stop();
+  } finally { vi.useRealTimers(); }
+});
+
+test("a failed delayed read waits for a checked wallet before trying an unchecked connection", async () => {
+  vi.useFakeTimers();
+  try {
+    const { reader: alerting, history, alerts, errors, identity } = await waitingForHistory();
+    history.failing.set(MAIN, new NodeUnavailable("temporary"));
+    await vi.advanceTimersByTimeAsync(CATCH_UP_MS[0]);
+    identity.state.checked = false;
+    history.failing.clear();
+    history.pages.set(MAIN, [arrived(), sent, funding]);
+    await vi.advanceTimersByTimeAsync(CATCH_UP_MS[1]);
+    alerting.update(moved(1n), [MAIN_TARGET()]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(history.count(MAIN)).toBe(4);
+    expect(errors.at(-1)?.walletId).toBe("w1");
+    identity.state.checked = true;
+    alerting.update(moved(1n), [MAIN_TARGET()]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(alerts.flat()).toHaveLength(1);
+    expect(errors.at(-1)).toBeNull();
+    alerting.stop();
+  } finally { vi.useRealTimers(); }
+});
+
+function changedAt(height: number) {
+  const view = moved(1n);
+  return { ...view, height: BigInt(height + 10), wallets: view.wallets.map(wallet => ({
+    ...wallet, info: { ...wallet.info, heartwood: { height } },
+  })) };
+}
+
+test.each(["transfer", "asset", "later page"] as const)("a history stamp behind the account keeps looking after an earlier %s", async kind => {
+  const earlier = { ...funding, id: "cd".repeat(32), ...(kind === "asset" ? { asset: { id: "a".repeat(64), decimals: 2, symbol: "GOLD" } } : {}) };
+  const history = fakeHistory();
+  let step = 0;
+  let calls = 0;
+  history.read = async (_address, page = 1) => {
+    calls += 1;
+    if (step === 0) return { records: [sent], indexedHeight: 100n, hasNext: false };
+    if (step === 2) return { records: [arrived(), earlier, sent], indexedHeight: 102n, hasNext: false };
+    if (page === 2) return { records: [sent], indexedHeight: 102n, hasNext: false };
+    const split = kind === "later page";
+    return { records: split ? [earlier] : [earlier, sent], indexedHeight: 101n, hasNext: split };
+  };
+  const { reader: alerting, alerts } = reader(history);
+  try {
+    alerting.update(read, [MAIN_TARGET()]);
+    await flush();
+    step = 1;
+    alerting.update(changedAt(102), [MAIN_TARGET()]);
+    await flush();
+    const first = kind === "asset" ? [] : [`${earlier.id}:w1`];
+    expect(alerts.flat().map(row => row.key)).toEqual(first);
+    step = 2;
+    alerting.update(changedAt(104), [MAIN_TARGET()]);
+    await flush();
+    expect(alerts.flat().map(row => row.key)).toEqual([...first, `${arrived().id}:w1`]);
+    const count = calls;
+    alerting.update(changedAt(105), [MAIN_TARGET()]);
+    await flush();
+    expect(calls).toBe(count);
+  } finally { alerting.stop(); }
+});
+
+test("a history stamp behind the account stays on the original wait budget", async () => {
+  vi.useFakeTimers();
+  try {
+    const history = fakeHistory();
+    let calls = 0;
+    history.read = async () => {
+      calls += 1;
+      const rows = calls === 1 ? [] : [{ ...sent, id: (calls + 10).toString(16).padStart(64, "0") }];
+      return { records: rows, indexedHeight: 99n, hasNext: false };
+    };
+    const { reader: alerting } = reader(history);
+    for (const value of [read, changedAt(100), changedAt(101)]) {
+      alerting.update(value, [MAIN_TARGET()]);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    await vi.runAllTimersAsync();
+    expect(calls).toBe(3 + CATCH_UP_MS.length);
+    alerting.update(changedAt(102), [MAIN_TARGET()]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(3 + CATCH_UP_MS.length);
+    alerting.stop();
+  } finally { vi.useRealTimers(); }
+});
+
+test("a history stamp at the account height needs no extra read for an older transfer", async () => {
+  const history = fakeHistory();
+  let calls = 0;
+  history.read = async () => ({ records: ++calls === 1 ? [sent] : [arrived(), sent], indexedHeight: 100n, hasNext: false });
+  const { reader: alerting, alerts } = reader(history);
+  try {
+    for (const data of [read, changedAt(100), changedAt(101)]) {
+      alerting.update(data, [MAIN_TARGET()]);
+      await flush();
+    }
+    expect(calls).toBe(2);
+    expect(alerts.flat()).toHaveLength(1);
+  } finally { alerting.stop(); }
 });
 
 test("a wallet whose rule is removed is no longer read, and a read under way is dropped", async () => {
