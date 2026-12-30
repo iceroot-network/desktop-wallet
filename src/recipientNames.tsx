@@ -70,7 +70,8 @@ export function nameCheckNotice(values: readonly string[]) {
     ? "Checking registered names. Large lists can take several minutes. Keep this page open." : "";
 }
 
-async function lookup(names: string[], resolve: Resolve | undefined, active: () => boolean, network: Network | null) {
+async function lookup(names: string[], resolve: Resolve | undefined, active: () => boolean, network: Network | null,
+  completed?: (name: string, address: string) => void) {
   const answers = new Map<string, Answer>();
   // A transfer can have many recipients. Ask once per distinct name with bounded concurrency.
   let next = 0;
@@ -81,7 +82,10 @@ async function lookup(names: string[], resolve: Resolve | undefined, active: () 
       try {
         const holder = resolve && await readName(network, resolve, name, () => !unavailable && active());
         if (holder === null) answers.set(name, { address: "", problem: `No registered name found for ${name}.` });
-        else if (holder) answers.set(name, { address: holder, problem: null });
+        else if (holder) {
+          answers.set(name, { address: holder, problem: null });
+          if (active()) completed?.(name, holder);
+        }
         else throw new Error();
       } catch {
         // Stop queuing work on a failed connection. Other requests may already be in flight.
@@ -143,6 +147,10 @@ export function useRecipientNames(entries: readonly TransferEntry[], resolve?: R
   const [saved, setSaved] = useState<{ resolve?: Resolve; session: typeof session; answers: Addresses }>({ resolve, session, answers: new Map() });
   const sameConnection = saved.resolve === resolve && saved.session === session;
   const [review, setReview] = useState<NameReview | null>(null);
+  // Only this editing pass can reuse answers from a list interrupted by a row change.
+  // Both review and confirmation always look up the complete current list.
+  const epoch = lockCount();
+  const finished = useMemo(() => new Map<string, string>(), [resolve, session, history, editing, epoch]);
 
   // A comparison can survive a mode or sender switch. It never provides an address for a payment.
   useEffect(() => {
@@ -156,7 +164,24 @@ export function useRecipientNames(entries: readonly TransferEntry[], resolve?: R
     const names = key ? key.split(",") : [];
     const answers = new Map(sameConnection ? saved.answers : []);
     for (const name of answers.keys()) if (!names.includes(name)) answers.delete(name);
-    if (!sameConnection || answers.size !== saved.answers.size) {
+    function remember(name: string, answer: Answer) {
+      if (!answer.address || check?.(answer.address)) return false;
+      const previous = session?.holders.get(name);
+      if (previous && previous !== answer.address) answer.previous = previous;
+      if (!history.has(name)) history.set(name, previous ?? answer.address);
+      session?.holders.set(name, answer.address);
+      return true;
+    }
+    let changed = !sameConnection || answers.size !== saved.answers.size;
+    for (const [name, address] of finished) {
+      if (!names.includes(name) || answers.has(name)) continue;
+      const answer = { address, problem: null };
+      if (!remember(name, answer)) continue;
+      answers.set(name, answer);
+      changed = true;
+    }
+    finished.clear();
+    if (changed) {
       setSaved({ resolve, session, answers });
       return;
     }
@@ -166,19 +191,15 @@ export function useRecipientNames(entries: readonly TransferEntry[], resolve?: R
     let active = true;
     const pending = () => active && generation === lockCount();
     const timer = setTimeout(async () => {
-      const found = await lookup(missing, resolve, pending, session?.network ?? null);
+      const found = await lookup(missing, resolve, pending, session?.network ?? null,
+        (name, address) => { if (!check?.(address)) finished.set(name, address); });
       if (!pending()) return;
-      for (const [name, answer] of found) {
-        if (!answer.address || check?.(answer.address)) continue;
-        const previous = session?.holders.get(name);
-        if (previous && previous !== answer.address) answer.previous = previous;
-        if (!history.has(name)) history.set(name, previous ?? answer.address);
-        session?.holders.set(name, answer.address);
-      }
+      finished.clear();
+      for (const [name, answer] of found) remember(name, answer);
       setSaved({ resolve, session, answers: new Map([...answers, ...found]) });
     }, 300);
     return () => { active = false; clearTimeout(timer); };
-  }, [key, resolve, saved, editing, history, session, sameConnection]);
+  }, [key, resolve, saved, editing, history, session, sameConnection, finished]);
 
   function retry(name: string) {
     const answers = new Map(saved.answers);
