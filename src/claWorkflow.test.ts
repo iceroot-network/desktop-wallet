@@ -13,6 +13,7 @@ const workflow = fs.readFileSync(file, "utf8").replaceAll("\r\n", "\n");
 const script = workflow.match(/^ +script: &cla \|\n([\s\S]+?)^  verify:/m)?.[1];
 const sha = (n: number) => n.toString(16).padStart(40, "0");
 const person = (id: number) => ({ id, login: "member-" + id });
+const incomplete = "CLA verification could not be completed. Comment `recheck` to try again.";
 type Commit = { sha: string; author: ReturnType<typeof person> | null };
 type Signature = { id: number; comment: string; sha256: string };
 
@@ -30,6 +31,7 @@ function fixture(count = 264) {
   const faults: { status: number; headers?: Record<string, string> }[] = [];
   const notePages: number[] = [];
   const states: string[] = [];
+  const failures: string[] = [];
   const comments: string[] = [];
   const writes: Signature[] = [];
   const options = {
@@ -116,15 +118,17 @@ function fixture(count = 264) {
     };
     await vm.runInNewContext("(async () => {\n" + script + "\n})()", {
       github, context, process: { env }, Buffer,
+      core: { setFailed(message: string) { failures.push(message); } },
       setTimeout: (retry: () => void, ms: number) => { waits.push(ms); retry(); },
     });
   }
-  return { pr, commits, comparison, signatures, options, states, comments, writes,
+  return { pr, commits, comparison, signatures, options, states, comments, writes, failures,
     pages, waits, faults, notePages, listings: () => listings, run };
 }
 
 test("the two CLA jobs use one metadata-only script with separate permissions", () => {
   expect(workflow).toContain("permissions: {}");
+  expect(workflow).toContain("\n  verify:\n    name: Verify contributor agreements\n");
   expect(workflow).toContain("      contents: write\n      pull-requests: read\n");
   expect(workflow).toContain("      contents: read\n      pull-requests: write\n      statuses: write\n");
   expect(workflow).toMatch(/^  verify:[\s\S]+?^ +script: \*cla$/m);
@@ -136,6 +140,7 @@ test.each([1, 249, 250, 251, 264, 300, 301])("checks the complete set of %i comm
   const f = fixture(count);
   f.commits.reverse();
   await f.run("verify");
+  expect(f.failures).toEqual([]);
   expect(f.listings()).toBe(count <= 250 ? Math.ceil(count / 100) : 0);
   expect(f.pages).toEqual(count <= 250 ? [] : Array.from({ length: Math.ceil(count / 100) }, (_, i) => i + 1));
   expect(f.states).toEqual(["pending", "success"]);
@@ -150,6 +155,7 @@ test("requires both the submitter and a contributor omitted from the capped list
   f.signatures.push({ id: 2, comment: "agree", sha256: "old" }, { id: 3, comment: "other", sha256: "current" });
   await f.run("verify");
   expect(f.states).toEqual(["pending", "failure"]);
+  expect(f.failures).toEqual(["See the CLA instructions on this pull request"]);
   expect(f.comments[0]).toContain("@member-2");
   expect(f.comments[0]).toContain("@member-3");
 });
@@ -185,6 +191,7 @@ test.each(invalid)("does not approve or record on %s", async (_, change) => {
     if (job === "verify") f.signatures.push({ id: 2, comment: "agree", sha256: "current" });
     change(f);
     await f.run(job);
+    if (job === "verify") expect(f.failures).toEqual([incomplete]);
     expect(f.states).toEqual(job === "record" ? [] : ["pending", "failure"]);
     expect(f.writes).toEqual([]);
   }
@@ -234,7 +241,8 @@ test("a comparison error cannot authorize the PR or a signature", async () => {
     const f = fixture();
     f.commits[0].author = person(2);
     f.options.fail = true;
-    await expect(f.run(job)).rejects.toThrow("Unavailable");
+    await f.run(job);
+    expect(f.failures).toEqual([incomplete]);
     expect(f.states).toEqual(job === "record" ? [] : ["pending", "failure"]);
     expect(f.writes).toEqual([]);
     expect(f.comments).toEqual([]);
@@ -289,7 +297,8 @@ test("waits for the requested retry delay and reuses the same pinned page", asyn
 test("limits transient read retries across the job", async () => {
   const f = fixture();
   f.faults.push({ status: 503 }, { status: 502 });
-  await expect(f.run("verify")).rejects.toThrow();
+  await f.run("verify");
+  expect(f.failures).toEqual([incomplete]);
   expect(f.pages).toEqual([1, 1]);
   expect(f.waits).toEqual([1000]);
   expect(f.states).not.toContain("success");
@@ -298,7 +307,8 @@ test("limits transient read retries across the job", async () => {
 test.each(["75", "invalid"])("stops immediately for a retry delay of %s", async delay => {
   const f = fixture();
   f.faults.push({ status: 403, headers: { "retry-after": delay } });
-  await expect(f.run("verify")).rejects.toThrow();
+  await f.run("verify");
+  expect(f.failures).toEqual([incomplete]);
   expect(f.waits).toEqual([]);
   expect(f.pages).toEqual([1]);
   expect(f.states).toEqual(["pending"]);
@@ -311,7 +321,8 @@ test("does not use a shorter delay when the primary quota is exhausted", async (
     "retry-after": "1", "x-ratelimit-remaining": "0",
     "x-ratelimit-reset": String(Math.ceil(Date.now() / 1000) + 90),
   } });
-  await expect(f.run("verify")).rejects.toThrow();
+  await f.run("verify");
+  expect(f.failures).toEqual([incomplete]);
   expect(f.waits).toEqual([]);
   expect(f.pages).toEqual([1]);
   expect(f.states).toEqual(["pending"]);
@@ -321,7 +332,8 @@ test("rejects a comparison outside the job budget before fetching a partial list
   for (const job of ["record", "verify"] as const) {
     const f = fixture(5001);
     f.pr.user = person(2);
-    await expect(f.run(job)).rejects.toThrow();
+    await f.run(job);
+    expect(f.failures).toEqual([incomplete]);
     expect(f.pages).toEqual([]);
     expect(f.states).not.toContain("success");
     expect(f.writes).toEqual([]);
@@ -331,7 +343,8 @@ test("rejects a comparison outside the job budget before fetching a partial list
 test("bounds the number of pages read for the existing CLA comment", async () => {
   const f = fixture();
   f.options.manyComments = true;
-  await expect(f.run("verify")).rejects.toThrow();
+  await f.run("verify");
+  expect(f.failures).toEqual([incomplete]);
   expect(f.notePages.length).toBeGreaterThan(0);
   expect(f.notePages.length).toBeLessThan(50);
   expect(f.comments).toEqual([]);
@@ -341,7 +354,8 @@ test("does not replay a signature write after a service error", async () => {
   const f = fixture();
   f.pr.user = person(2);
   f.options.failWrite = true;
-  await expect(f.run("record")).rejects.toThrow();
+  await f.run("record");
+  expect(f.failures).toEqual([incomplete]);
   expect(f.options.failWrite).toBe(false);
   expect(f.waits).toEqual([]);
   expect(f.writes).toEqual([]);
@@ -350,7 +364,8 @@ test("does not replay a signature write after a service error", async () => {
 test.each([403, 429])("makes no further calls on a %i without a safe reset time", async status => {
   const f = fixture();
   f.faults.push({ status });
-  await expect(f.run("verify")).rejects.toThrow();
+  await f.run("verify");
+  expect(f.failures).toEqual([incomplete]);
   expect(f.waits).toEqual([]);
   expect(f.pages).toEqual([1]);
   expect(f.states).toEqual(["pending"]);
@@ -359,7 +374,17 @@ test.each([403, 429])("makes no further calls on a %i without a safe reset time"
 test("stops even when a successful response used the last request", async () => {
   const f = fixture();
   f.options.stopAfterPage = 1;
-  await expect(f.run("verify")).rejects.toThrow();
+  await f.run("verify");
+  expect(f.failures).toEqual([incomplete]);
   expect(f.pages).toEqual([1]);
   expect(f.states).toEqual(["pending"]);
+});
+
+test("an unfinished check fails the job without disclosing the API error", async () => {
+  const f = fixture();
+  f.faults.push({ status: 422 });
+  await f.run("verify");
+  expect(f.failures).toEqual([incomplete]);
+  expect(f.states).not.toContain("success");
+  expect(f.comments).toEqual([]);
 });
