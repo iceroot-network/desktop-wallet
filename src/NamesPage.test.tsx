@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { NamesPage } from "./NamesPage";
+import { ChainError } from "./heartwood";
 import { toPqError } from "./pqKeys";
 import { openHeartwood } from "./heartwoodNetwork";
 import { walletOperations } from "./walletOperations";
@@ -326,6 +327,38 @@ test("tracking a fresh address offers neither paid action", async () => {
 });
 
 const schedule = (addonBytes: unknown) => ({ ...TEST_MILESTONE, "dynamicFees.addonBytes": addonBytes });
+
+test.each(["restore", "leave", "limit"])("missed settings can recover on a later block after the delayed retry (%s)", async mode => {
+  const { props } = testOperationScreen({}, "testnet");
+  props.operations.identity.mockResolvedValue(identity);
+  const failure = mode === "limit"
+    ? new ChainError("rate-limited", "Unavailable", { status: 429, retryAfterSeconds: 15 })
+    : new Error("offline");
+  const read = vi.spyOn(props.operations, "read").mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(failure);
+  vi.useFakeTimers();
+  try {
+    const renderPage = (height: bigint) => <NamesPage {...props} height={height} canSign />;
+    const page = render(renderPage(1n));
+    await act(async () => {});
+    await act(async () => { page.rerender(renderPage(2n)); });
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(screen.getAllByText(/The registration fee could not be read/).length).toBeGreaterThan(0);
+    await act(async () => { page.rerender(renderPage(3n)); });
+    await act(async () => { page.rerender(renderPage(4n)); });
+    if (mode === "leave") page.unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(mode === "limit" ? 14_999 : 4_999); });
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    if (mode !== "leave") {
+      expect(screen.getByText("Registering a name costs 125 tROOT plus the network fee.")).toBeTruthy();
+      await act(async () => { page.rerender(renderPage(5n)); });
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(read).toHaveBeenCalledTimes(mode === "leave" ? 2 : 3);
+  } finally { vi.useRealTimers(); }
+});
 
 test.each(["recover", "leave", "switch"] as const)("name settings retry only once on the original network (%s)", async mode => {
   const { props } = testOperationScreen({}, "testnet");

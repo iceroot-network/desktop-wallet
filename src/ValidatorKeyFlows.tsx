@@ -56,7 +56,7 @@ export function ShareDeclareFlow(props: DataProps) {
   const [days, setDays] = useState(7);
   const [payout, setPayout] = useState(self.address);
   const [memo, setMemo] = useState("");
-  const { release, error } = useRelease(props.operations);
+  const { release, error } = useRelease(props.operations, props.height);
   const surcharge = error ? null : release?.shareDeclareSurcharge ?? null;
   // Whether the account typed under "Paid from address" currently votes for this validator: a non-blocking warning, read for the address typed.
   const typed = payout.trim();

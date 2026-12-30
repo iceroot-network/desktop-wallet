@@ -451,6 +451,43 @@ test("a hash lock explains invalid expiry input without changing it or preparing
   expect(command).not.toHaveBeenCalled();
 });
 
+test.each(["hash", "time", "offer", "share"] as const)("a later block restores missed settings for %s", async kind => {
+  const reader = lockReader([], {}, 40, {
+    blockTime: 9, "htlc.minLockBlocks": 900,
+    "dynamicFees.minFee": "31250000000000", "dynamicFees.addonBytes": { shareDeclare: 800_000 },
+  });
+  const post = reader.post;
+  let editing = kind === "share";
+  let lookups = 0;
+  reader.post = async (base, route, body) => {
+    if (editing && route === "/network/configuration" && ++lookups <= 2) throw new Error("offline");
+    return post(base, route, body);
+  };
+  const { props, command } = account({}, { reader });
+  const Page = kind === "offer" ? SwapPage : kind === "share" ? ShareDeclareFlow : LocksPage;
+  const view = (height: bigint) => <Page {...props} height={height} />;
+  const name = kind === "hash" ? "Lock with a hash" : kind === "time" ? "Lock until a time" : "Make an offer";
+  vi.useFakeTimers();
+  try {
+    const page = render(view(40n));
+    await act(async () => {});
+    editing = true;
+    if (kind !== "share") await act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(lookups).toBe(2);
+    await act(async () => { page.rerender(view(41n)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(lookups).toBe(3);
+    if (kind === "hash") expect(screen.getByText(/Earliest expiry: block 942/)).toBeTruthy();
+    if (kind === "time") expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    if (kind === "offer") expect(screen.getByText(/A block takes 9 seconds/)).toBeTruthy();
+    if (kind === "share") expect(screen.getByText(/declaration surcharge of 25 ROOT/)).toBeTruthy();
+    await act(async () => { page.rerender(view(42n)); });
+    expect(lookups).toBe(3);
+    expect(command).not.toHaveBeenCalledWith("id_draft_sign", expect.anything());
+  } finally { vi.useRealTimers(); }
+});
+
 test.each(["hash", "offer"] as const)("settings retry restores the missing %s hint", async kind => {
   const reader = lockReader([], {}, 40, { blockTime: 9, "htlc.minLockBlocks": 900 });
   const original = reader.post;

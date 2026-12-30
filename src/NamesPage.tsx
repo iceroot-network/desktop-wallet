@@ -49,7 +49,7 @@ type NamesPageProps = Omit<OperationScreenProps, "onExit" | "operations"> & { op
 
 export function NamesPage(props: NamesPageProps) {
   const { value, error, retry } = useOperationRead(props.operations.identity, copy.namesError, props.height);
-  const fees = useRelease(props.operations);
+  const fees = useRelease(props.operations, props.height);
   const [action, setAction] = useState<NameAction | null>(null);
   const open = action && { kind: action, held: value?.name ?? "" };
   if (open) return <NameFlow {...props} {...open} fees={fees} onExit={() => { setAction(null); retry(); }} />;
