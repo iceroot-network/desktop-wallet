@@ -147,6 +147,34 @@ test("the connection status follows the top bar theme in both directions", async
   expect(await theme()).toBe("dark");
 });
 
+test("a profile save with the same accounts keeps the paced wallet subscription", async () => {
+  const watch = vi.spyOn(net, "watch").mockImplementation(() => () => {});
+  const save = testVault.mocks.save.getMockImplementation()!;
+  // The vault returns a fresh array even if only a contact changed.
+  testVault.mocks.save.mockImplementation(profile => save(parseUserProfile(profile)));
+  mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
+  render(<App />);
+  await unlockFromChooser("Test profile");
+  await vi.waitFor(() => expect(watch).toHaveBeenCalled());
+  const starts = watch.mock.calls.length;
+  const nav = within(await screen.findByRole("navigation", { name: "Main navigation" }));
+  fireEvent.click(nav.getByRole("button", { name: "Contacts" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Add contact" }));
+  fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Sample contact" } });
+  fireEvent.change(screen.getByLabelText(/^Address/), { target: { value: recordedAddresses()[1] } });
+  const button = screen.getByRole<HTMLButtonElement>("button", { name: "Save contact" });
+  await vi.waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+  await screen.findByText("Contact saved.");
+  expect(watch).toHaveBeenCalledTimes(starts);
+
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Rename, Watched" }));
+  await renameTo("Revised");
+  await screen.findByRole("button", { name: "Rename, Revised" });
+  expect(watch).toHaveBeenCalledTimes(starts);
+});
+
 test("opens a profile, pins the devnet identity and shows the balance the node reports", async () => {
   mocks.open.mockResolvedValue({ net, nethash: net.chain.nethash });
   render(<App />);

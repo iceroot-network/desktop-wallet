@@ -240,7 +240,7 @@ export default function App() {
   const [assetTarget, setAssetTarget] = useState<{ scope: string; id: string } | null>(null);
   const [flowReturn, setFlowReturn] = useState<FlowReturn | null>(null);
   const [openedWallet, setOpenedWallet] = useState<{ profileId: string; walletId: string } | null>(null);
-  const [data, setData] = useState<WalletData | null>(null);
+  const [readData, setData] = useState<WalletData | null>(null);
   const [net, setNet] = useState<Network | null>(null);
   const [networkError, setNetworkError] = useState("");
   const [identityChange, setIdentityChange] = useState<{ pinned: string; served: string } | null>(null);
@@ -256,6 +256,18 @@ export default function App() {
   const [retry, setRetry] = useState(0);
   const activeProfile = unlocked?.profile ?? null;
   const activeProfileId = activeProfile?.id ?? null;
+  const walletRefs = activeProfile?.wallets;
+  const accounts = JSON.stringify(walletRefs?.map(({ id, address }) => [id, address]));
+  // An in-flight read may still hold the labels from before a local edit.
+  const data = useMemo<WalletData | null>(() => {
+    if (!readData || !walletRefs) return null;
+    const current = new Map(walletRefs.map(ref => [ref.id, ref]));
+    function withCurrentLabel<T extends { ref: { id: string; address: string } }>(row: T) {
+      const ref = current.get(row.ref.id);
+      return ref?.address === row.ref.address ? [{ ...row, ref }] : [];
+    }
+    return { ...readData, wallets: readData.wallets.flatMap(withCurrentLabel), unreadable: readData.unreadable.flatMap(withCurrentLabel) };
+  }, [readData, walletRefs]);
   const networkKey = activeProfile ? `${activeProfile.network.kind}|${activeProfile.network.relay}|${activeProfile.network.indexer ?? ""}` : "";
   const [backgroundPreview, setBackgroundPreview] = useState<{ backgroundId: string; backgroundMotion: boolean } | null>(null);
   const [action, setAction] = useState<AppAction | null>(null);
@@ -611,8 +623,8 @@ export default function App() {
   useEffect(() => () => connectionStore.closed(), []);
 
   // Step 2: read the wallets now, after every new block and after a confirmed transaction.
-  const walletRefs = activeProfile?.wallets;
   const following = useRef<FollowedWallets | null>(null);
+  // A vault save copies the array. Only a new session, network or account list needs a fresh read.
   useEffect(() => {
     if (!net || !walletRefs) return;
     const follow = followWallets(net, walletRefs, {
@@ -622,7 +634,7 @@ export default function App() {
     });
     following.current = follow;
     return () => { following.current = null; follow.stop(); };
-  }, [net, walletRefs]);
+  }, [net, currentSession, accounts]);
 
   function readFailed(message: string, error: unknown) {
     setData(null); setNetworkError(message);
