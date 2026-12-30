@@ -40,11 +40,55 @@ jobs:
             if (recording && (comment.body !== SENTENCE || TEAM_IDS.split(',').includes(String(comment.user.id)))) return
             const number = context.issue.number
             const request = { ...context.repo, pull_number: number }
-            const { data: pr } = await github.rest.pulls.get(request)
+            const failure = 'See the CLA instructions on this pull request'
+
+            // Count every page and retry. Leave time and requests to settle a failed check.
+            const deadline = Date.now() + 240000
+            let remaining = 50
+            let retried = false
+            let throttled = false
+            const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+            async function call(send, mode = 'read') {
+              for (;;) {
+                const closing = mode === 'finish'
+                if (throttled || remaining <= (closing ? 0 : 2) || Date.now() >= deadline + (closing ? 30000 : 0)) {
+                  throw new Error(failure)
+                }
+                remaining--
+                try {
+                  const response = await send()
+                  if (response.headers?.['x-ratelimit-remaining'] === '0') throttled = true
+                  return response
+                } catch (error) {
+                  const headers = error.response?.headers || {}
+                  const after = headers['retry-after']
+                  const exhausted = headers['x-ratelimit-remaining'] === '0'
+                  const limited = after !== undefined || exhausted || error.status === 429 || error.status === 403
+                  if (!limited && ![500, 502, 503, 504].includes(error.status)) throw error
+
+                  // Never replay a write. If GitHub asks for a long or unknown delay, stop this job.
+                  let ms = 1000
+                  if (after !== undefined) ms = /^\d+$/.test(after) ? Math.max(ms, Number(after) * 1000) : Infinity
+                  if (exhausted) {
+                    const reset = headers['x-ratelimit-reset']
+                    ms = /^\d+$/.test(reset) ? Math.max(ms, Number(reset) * 1000 - Date.now() + 1000) : Infinity
+                  }
+                  if (limited && after === undefined && !exhausted) ms = Infinity
+                  if (mode !== 'read' || retried || ms > 30000 || Date.now() + ms >= deadline) {
+                    throttled = limited
+                    throw error
+                  }
+                  retried = true
+                  await sleep(ms)
+                }
+              }
+            }
+
+            const { data: pr } = await call(() => github.rest.pulls.get(request))
             if (pr.state !== 'open') return
-            const status = (state, description) => github.rest.repos.createCommitStatus({
+            const status = (state, description) => call(() => github.rest.repos.createCommitStatus({
               ...context.repo, sha: pr.head.sha, context: 'CLA', state, description, target_url: AGREEMENT
-            })
+            }), state === 'pending' ? 'write' : 'finish')
             const validSha = sha => typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha)
             if (!validSha(pr.head?.sha)) throw new Error('Invalid pull request head')
             if (!recording) await status('pending', 'Checking contributor signatures')
@@ -70,34 +114,32 @@ jobs:
               }
 
               // The pull request endpoint stops at 250 even when paginated.
-              if (count <= 250) {
-                const commits = await github.paginate(github.rest.pulls.listCommits, { ...request, per_page: 100 })
-                if (!add(commits, count)) return null
-              } else {
-                const basehead = pr.base.sha + '...' + pr.head.sha
-                const pages = Math.ceil(count / 100)
-                for (let page = 1; page <= pages; page++) {
-                  const { data, headers } = await github.request('GET /repos/{owner}/{repo}/compare/{basehead}', {
-                    ...context.repo, basehead, per_page: 100, page
-                  })
-                  if (data.base_commit?.sha !== pr.base.sha || data.ahead_by !== count || data.total_commits !== count ||
-                      (page === pages && /rel="next"/.test(headers.link)) ||
-                      !add(data.commits, Math.min(100, count - seen.size))) return null
-                }
+              const pages = Math.ceil(count / 100)
+              if (pages > remaining - 2) throw new Error(failure)
+              const basehead = pr.base.sha + '...' + pr.head.sha
+              for (let page = 1; page <= pages; page++) {
+                const { data, headers } = count <= 250
+                  ? await call(() => github.rest.pulls.listCommits({ ...request, per_page: 100, page }))
+                  : await call(() => github.request('GET /repos/{owner}/{repo}/compare/{basehead}', {
+                      ...context.repo, basehead, per_page: 100, page
+                    }))
+                if (count > 250 && (data.base_commit?.sha !== pr.base.sha ||
+                    data.ahead_by !== count || data.total_commits !== count)) return null
+                if ((page === pages && /rel="next"/.test(headers.link)) ||
+                    !add(count <= 250 ? data : data.commits, Math.min(100, count - seen.size))) return null
               }
               return seen.size === count && seen.has(pr.head.sha) ? accounts : null
             }
 
-            async function stillCurrent() {
-              const { data: now } = await github.rest.pulls.get(request)
+            async function stillCurrent(mode) {
+              const { data: now } = await call(() => github.rest.pulls.get(request), mode)
               return now.state === 'open' && now.commits === pr.commits && now.user?.id === pr.user?.id &&
                 now.base?.sha === pr.base?.sha && now.base?.repo?.id === pr.base?.repo?.id &&
                 now.head?.sha === pr.head.sha && now.head?.repo?.id === pr.head.repo?.id
             }
 
-            const failure = 'See the CLA instructions on this pull request'
             const accounts = await contributors().catch(async error => {
-              if (!recording && await stillCurrent()) await status('failure', failure)
+              if (!recording && await stillCurrent('finish')) await status('failure', failure)
               throw error
             })
             if (recording) {
@@ -105,7 +147,7 @@ jobs:
               if (!accounts?.has(user.id)) return
               const file = { ...context.repo, path: RECORD }
               for (let attempt = 0; ; attempt++) {
-                const { data } = await github.rest.repos.getContent({ ...file, ref: 'refs/heads/' + BRANCH })
+                const { data } = await call(() => github.rest.repos.getContent({ ...file, ref: 'refs/heads/' + BRANCH }))
                 const log = JSON.parse(Buffer.from(data.content, 'base64'))
                 if (log.signedContributors.some(s => s.id === user.id && s.sha256 === AGREEMENT_SHA256)) return
                 log.signedContributors.push({
@@ -114,14 +156,14 @@ jobs:
                 })
                 if (!await stillCurrent()) return
                 try {
-                  await github.rest.repos.createOrUpdateFileContents({
+                  await call(() => github.rest.repos.createOrUpdateFileContents({
                     ...file, branch: BRANCH, sha: data.sha, message: 'Record a CLA signature',
                     content: Buffer.from(JSON.stringify(log, null, 2) + '\n').toString('base64')
-                  })
+                  }), 'write')
                   return
                 } catch (error) {
-                  if (error.status !== 409 || attempt >= 4) throw error
-                  await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)))
+                  if (throttled || error.status !== 409 || attempt >= 4) throw error
+                  await sleep(500 * (attempt + 1))
                 }
               }
             }
@@ -136,9 +178,9 @@ jobs:
             for (const repo of sources) {
               if (!missing.size) break
               try {
-                const { data } = await github.rest.repos.getContent({
+                const { data } = await call(() => github.rest.repos.getContent({
                   owner: context.repo.owner, repo, path: RECORD, ref: 'refs/heads/' + BRANCH
-                })
+                }))
                 const log = JSON.parse(Buffer.from(data.content, 'base64'))
                 for (const s of log.signedContributors) {
                   if (s.sha256 === AGREEMENT_SHA256 && s.comment === SENTENCE) missing.delete(s.id)
@@ -153,8 +195,12 @@ jobs:
               ? 'All contributors are covered' : failure)
             const issue = { ...context.repo, issue_number: number }
             const marker = '<!-- iceroot-cla -->'
-            const comments = await github.paginate(github.rest.issues.listComments, { ...issue, per_page: 100 })
-            const previous = comments.find(c => c.user?.id === 41898282 && c.body?.startsWith(marker))
+            let previous
+            for (let page = 1; !previous; page++) {
+              const { data, headers } = await call(() => github.rest.issues.listComments({ ...issue, per_page: 100, page }))
+              previous = data.find(c => c.user?.id === 41898282 && c.body?.startsWith(marker))
+              if (!/rel="next"/.test(headers.link)) break
+            }
             if (passed && !previous) return
             const lines = [marker, '### Contributor License Agreement']
             if (passed) lines.push('Thank you. All contributors are covered.')
@@ -167,8 +213,8 @@ jobs:
             if (unknown) lines.push('GitHub could not identify every commit author. Link your commit email to your GitHub account, or split a large pull request, then comment `recheck`.')
             const body = lines.join('\n\n')
             if (!await stillCurrent()) return
-            if (!previous) await github.rest.issues.createComment({ ...issue, body })
-            else if (previous.body !== body) await github.rest.issues.updateComment({ ...context.repo, comment_id: previous.id, body })
+            if (!previous) await call(() => github.rest.issues.createComment({ ...issue, body }), 'write')
+            else if (previous.body !== body) await call(() => github.rest.issues.updateComment({ ...context.repo, comment_id: previous.id, body }), 'write')
 
   verify:
     needs: record

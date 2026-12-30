@@ -26,11 +26,15 @@ function fixture(count = 264) {
   const comparison = { base_commit: { sha: pr.base.sha }, total_commits: count, ahead_by: count, behind_by: 3 };
   const signatures: Signature[] = [];
   const pages: number[] = [];
+  const waits: number[] = [];
+  const faults: { status: number; headers?: Record<string, string> }[] = [];
+  const notePages: number[] = [];
   const states: string[] = [];
   const comments: string[] = [];
   const writes: Signature[] = [];
   const options = {
     fail: false, extraPage: false, conflict: false, changeOnRead: 0,
+    manyComments: false, failWrite: false, stopAfterPage: 0,
     change: (current: typeof pr) => { current.head.sha = sha(0); },
   };
   let reads = 0;
@@ -38,20 +42,29 @@ function fixture(count = 264) {
   const github = {
     rest: {
       pulls: {
-        listCommits: "commits",
+        listCommits: async ({ page, per_page }: { page: number; per_page: number }) => {
+          expect(per_page).toBe(100);
+          listings++;
+          return { data: commits.slice((page - 1) * 100, page * 100), headers: {} };
+        },
         get: async () => {
           if (++reads === options.changeOnRead) options.change(pr);
           return { data: structuredClone(pr) };
         },
       },
       issues: {
-        listComments: "comments",
+        listComments: async ({ page }: { page: number }) => {
+          notePages.push(page);
+          const link = options.manyComments ? '<next>; rel="next"' : "";
+          return { data: [], headers: { link } };
+        },
         createComment: async ({ body }: { body: string }) => comments.push(body),
       },
       repos: {
         createCommitStatus: async (status: { sha: string; state: string }) => {
           expect(status.sha).toBe(sha(count));
           states.push(status.state);
+          return { data: { id: states.length }, headers: {} };
         },
         getContent: async () => ({
           data: { content: Buffer.from(JSON.stringify({ signedContributors: signatures })).toString("base64") },
@@ -61,28 +74,33 @@ function fixture(count = 264) {
             options.conflict = false;
             throw Object.assign(new Error(), { status: 409 });
           }
+          if (options.failWrite) {
+            options.failWrite = false;
+            throw Object.assign(new Error("Write failed"), { status: 503 });
+          }
           writes.push(JSON.parse(Buffer.from(content, "base64").toString()).signedContributors.at(-1));
+          return { data: {}, headers: {} };
         },
       },
     },
-    paginate: async (method: string) => {
-      if (method === "comments") return [];
-      expect(method).toBe("commits");
-      listings++;
-      return commits.slice(-250);
-    },
     request: async (route: string, query: { page: number }) => {
       expect(route).toBe("GET /repos/{owner}/{repo}/compare/{basehead}");
-      const page = pages.length + 1;
+      const page = query.page;
       expect(query).toEqual({
         owner: "sample", repo: "project", basehead: pr.base.sha + "..." + pr.head.sha, page, per_page: 100,
       });
       pages.push(page);
+      const fault = faults.shift();
+      if (fault) {
+        throw Object.assign(new Error("Read failed"), {
+          status: fault.status, response: { headers: fault.headers },
+        });
+      }
       if (options.fail && page === 2) throw new Error("Unavailable");
       const link = page * 100 < count || options.extraPage ? '<next>; rel="next"' : "";
       return {
         data: { ...comparison, commits: commits.slice((page - 1) * 100, page * 100) },
-        headers: { link },
+        headers: { link, "x-ratelimit-remaining": page === options.stopAfterPage ? "0" : "20" },
       };
     },
   };
@@ -97,10 +115,12 @@ function fixture(count = 264) {
       payload: { repository: { id: 8 }, comment: { user: person(id), body } },
     };
     await vm.runInNewContext("(async () => {\n" + script + "\n})()", {
-      github, context, process: { env }, Buffer, setTimeout: (retry: () => void) => retry(),
+      github, context, process: { env }, Buffer,
+      setTimeout: (retry: () => void, ms: number) => { waits.push(ms); retry(); },
     });
   }
-  return { pr, commits, comparison, signatures, options, states, comments, writes, pages, listings: () => listings, run };
+  return { pr, commits, comparison, signatures, options, states, comments, writes,
+    pages, waits, faults, notePages, listings: () => listings, run };
 }
 
 test("the two CLA jobs use one metadata-only script with separate permissions", () => {
@@ -116,8 +136,8 @@ test.each([1, 249, 250, 251, 264, 300, 301])("checks the complete set of %i comm
   const f = fixture(count);
   f.commits.reverse();
   await f.run("verify");
-  expect(f.listings()).toBe(count <= 250 ? 1 : 0);
-  expect(f.pages).toHaveLength(count <= 250 ? 0 : Math.ceil(count / 100));
+  expect(f.listings()).toBe(count <= 250 ? Math.ceil(count / 100) : 0);
+  expect(f.pages).toEqual(count <= 250 ? [] : Array.from({ length: Math.ceil(count / 100) }, (_, i) => i + 1));
   expect(f.states).toEqual(["pending", "success"]);
   expect(f.comments).toEqual([]);
   expect(f.writes).toEqual([]);
@@ -255,4 +275,91 @@ test("rechecks the PR before retrying a conflicting signature write", async () =
   await f.run("record");
   expect(f.options.conflict).toBe(false);
   expect(f.writes).toEqual([]);
+});
+
+test("waits for the requested retry delay and reuses the same pinned page", async () => {
+  const f = fixture();
+  f.faults.push({ status: 429, headers: { "retry-after": "3" } });
+  await f.run("verify");
+  expect(f.waits).toEqual([3000]);
+  expect(f.pages).toEqual([1, 1, 2, 3]);
+  expect(f.states).toEqual(["pending", "success"]);
+});
+
+test("limits transient read retries across the job", async () => {
+  const f = fixture();
+  f.faults.push({ status: 503 }, { status: 502 });
+  await expect(f.run("verify")).rejects.toThrow();
+  expect(f.pages).toEqual([1, 1]);
+  expect(f.waits).toEqual([1000]);
+  expect(f.states).not.toContain("success");
+});
+
+test.each(["75", "invalid"])("stops immediately for a retry delay of %s", async delay => {
+  const f = fixture();
+  f.faults.push({ status: 403, headers: { "retry-after": delay } });
+  await expect(f.run("verify")).rejects.toThrow();
+  expect(f.waits).toEqual([]);
+  expect(f.pages).toEqual([1]);
+  expect(f.states).toEqual(["pending"]);
+  expect(f.comments).toEqual([]);
+});
+
+test("does not use a shorter delay when the primary quota is exhausted", async () => {
+  const f = fixture();
+  f.faults.push({ status: 429, headers: {
+    "retry-after": "1", "x-ratelimit-remaining": "0",
+    "x-ratelimit-reset": String(Math.ceil(Date.now() / 1000) + 90),
+  } });
+  await expect(f.run("verify")).rejects.toThrow();
+  expect(f.waits).toEqual([]);
+  expect(f.pages).toEqual([1]);
+  expect(f.states).toEqual(["pending"]);
+});
+
+test("rejects a comparison outside the job budget before fetching a partial list", async () => {
+  for (const job of ["record", "verify"] as const) {
+    const f = fixture(5001);
+    f.pr.user = person(2);
+    await expect(f.run(job)).rejects.toThrow();
+    expect(f.pages).toEqual([]);
+    expect(f.states).not.toContain("success");
+    expect(f.writes).toEqual([]);
+  }
+});
+
+test("bounds the number of pages read for the existing CLA comment", async () => {
+  const f = fixture();
+  f.options.manyComments = true;
+  await expect(f.run("verify")).rejects.toThrow();
+  expect(f.notePages.length).toBeGreaterThan(0);
+  expect(f.notePages.length).toBeLessThan(50);
+  expect(f.comments).toEqual([]);
+});
+
+test("does not replay a signature write after a service error", async () => {
+  const f = fixture();
+  f.pr.user = person(2);
+  f.options.failWrite = true;
+  await expect(f.run("record")).rejects.toThrow();
+  expect(f.options.failWrite).toBe(false);
+  expect(f.waits).toEqual([]);
+  expect(f.writes).toEqual([]);
+});
+
+test.each([403, 429])("makes no further calls on a %i without a safe reset time", async status => {
+  const f = fixture();
+  f.faults.push({ status });
+  await expect(f.run("verify")).rejects.toThrow();
+  expect(f.waits).toEqual([]);
+  expect(f.pages).toEqual([1]);
+  expect(f.states).toEqual(["pending"]);
+});
+
+test("stops even when a successful response used the last request", async () => {
+  const f = fixture();
+  f.options.stopAfterPage = 1;
+  await expect(f.run("verify")).rejects.toThrow();
+  expect(f.pages).toEqual([1]);
+  expect(f.states).toEqual(["pending"]);
 });
