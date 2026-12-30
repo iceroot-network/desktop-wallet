@@ -604,7 +604,7 @@ test("a failed save identifies the second wallet awaiting removal, keeps the thi
   await openSettings();
   await deleteAllFromSettings();
   expect(await screen.findByRole("heading", { name: "Some wallets were not deleted." })).toBeTruthy();
-  const result = within(screen.getByRole("status"));
+  const result = within(await screen.findByRole("status"));
   const listUnder = (text: string) => [...result.getByText(text).nextElementSibling!.querySelectorAll("dt")].map(name => name.textContent);
   expect(listUnder("These wallets were deleted:")).toEqual(["Main"]);
   expect(listUnder("These wallets are still listed without their keystores. Finish deleting them before importing their recovery phrases again.")).toEqual(["Spare"]);
@@ -626,7 +626,7 @@ test("a keystore that cannot be removed stops Delete all wallets there: those be
   await openSettings();
   await deleteAllFromSettings();
   expect(await screen.findByRole("heading", { name: "Some wallets were not deleted." })).toBeTruthy();
-  const result = within(screen.getByRole("status"));
+  const result = within(await screen.findByRole("status"));
   expect(result.getByRole("alert").textContent).toBe("The keystore file is in use.");
   expect([...result.getByText("These wallets are unchanged, with any keystore they had:").nextElementSibling!.querySelectorAll("dt")].map(name => name.textContent)).toEqual(["Spare", "Tracked"]);
   expect(testVault.lastSavedProfile()!.wallets.map(wallet => wallet.id)).toEqual(["spare", "tracked"]);
