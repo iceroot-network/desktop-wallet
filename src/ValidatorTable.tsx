@@ -77,7 +77,7 @@ function PercentBar({ percent, title }: { percent: number; title: string }) {
 function Production({ info }: { info: ValidatorInfo }) {
   const percent = uptime(info);
   return percent === null ? <>No slots yet</> :
-    <PercentBar percent={percent} title={`Produced ${info.production.produced} blocks · missed ${info.production.missed} slots`} />;
+    <PercentBar percent={percent} title={`Produced ${info.production.produced} ${info.production.produced === 1n ? "block" : "blocks"} · missed ${info.production.missed} ${info.production.missed === 1n ? "slot" : "slots"}`} />;
 }
 
 const relativeLabel = "Vote weight as a percentage of the largest vote weight in the directory";

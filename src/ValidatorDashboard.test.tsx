@@ -565,6 +565,20 @@ test("production: forged and missed slots per window with the reason when there 
   await waitFor(() => expect(facts()["Production, last 30 days"]).toBe("99.95% of assigned slots forged"));
 });
 
+test("rewards: a validator registered today has counted 1 day, not 1 days", async () => {
+  show(reads({ blockTime: async height => height === 1 ? TIP - 3_600_000 : TIP - 60_000 }));
+  open("Rewards");
+  await screen.findByText(/^Counted 1 UTC day\. Days are UTC days/);
+});
+
+test("rank over the rounds: a single round is not called a range", async () => {
+  const rounds = { block_identifier: { index: 600, hash: "b".repeat(64) }, timestamp: TIP, total_count: 1, rounds: [
+    { round: 12, snapshot_time_ms: TIP, rank: 3, seated: true, vote_weight: "0", voters: 0 }] };
+  show(reads({ rounds: async () => readRounds(rounds) }));
+  open("Ranking history");
+  await screen.findByRole("img", { name: "Rank 3 in round 12. The table below has every figure." });
+});
+
 test("production: no missed slot is said in words", async () => {
   show(reads());
   open("Production");

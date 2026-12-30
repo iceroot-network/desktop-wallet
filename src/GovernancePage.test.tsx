@@ -437,6 +437,17 @@ test("the directory labels each validator's vote weight and lifetime block produ
   expect(screen.queryByText(formatAmount(net, second.voteWeight))).toBeNull();
 });
 
+test.each([
+  [1n, 1n, "Produced 1 block · missed 1 slot"],
+  [1n, 0n, "Produced 1 block · missed 0 slots"],
+  [98n, 2n, "Produced 98 blocks · missed 2 slots"],
+])("the production figure counts %i produced and %i missed in words", async (produced, missed, title) => {
+  const { wallet, data } = await trackedWallet();
+  const validators = [{ ...data.validators[0], production: { produced, missed } }];
+  render(<WalletGovernance net={net} data={{ ...data, validators }} selectedWalletId={wallet.id} onSelectWallet={() => {}} selected={wallet} />);
+  expect(document.querySelector("tbody span.vt-production")?.getAttribute("title")).toBe(title);
+});
+
 test("a relay without slot counters shows real voters and relative weight, with privacy masking", async () => {
   const { wallet, data } = await trackedWallet();
   const validators = data.validators.map((row, index) => ({

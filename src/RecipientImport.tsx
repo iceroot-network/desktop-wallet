@@ -127,7 +127,9 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
       const checked = await lookup(values, active);
       if (!checked || !active()) return;
       const before = checked.slice(0, existing.length);
-      if (before.some(row => row.problem)) return setMessage("Check the existing recipients before importing.");
+      const refused = before.filter(row => row.problem);
+      if (refused.length) return setMessage(refused.every(row => row.unavailable)
+        ? "Could not check the existing recipients. Please try again." : "Check the existing recipients before importing.");
       const seen = new Set(before.map(row => row.address.toLowerCase()));
       const problems: ImportError[] = [];
       parsed.rows.forEach(({ line }, index) => {
@@ -152,7 +154,7 @@ function ImportDialog({ rows, available, decimals, resolve, check, onAdd, button
       disabled={busy || overLimit || awaitingChoice || !text.trim() || (shared && !amount.trim())}>Add recipients</button>}>
     <div className="recipient-import-fields">
       <div id={help} className="recipient-import-guide">
-        <p className="flow-note">Add up to {available} more. Use one address or registered name per line. Separate columns with a comma, semicolon or tab.</p>
+        <p className="flow-note">Add up to {available} {rows.some(filled) ? "more" : "recipients"}. Use one address or registered name per line. Separate columns with a comma, semicolon or tab.</p>
         <section className="recipient-import-examples">
           <h3>Example formats</h3>
           <div className="recipient-import-columns">

@@ -222,6 +222,25 @@ test("the dialog explains both formats on opening without prefilling any amounts
   expect(screen.queryByLabelText("Amount per recipient")).toBeNull();
 });
 
+test("the guide says how many recipients fit, and \"more\" only when the form already has one", () => {
+  setup([{ recipient: "", amount: "" }]);
+  expect(screen.getByRole("dialog").textContent).toContain("Add up to 3 recipients. Use one address");
+  cleanup();
+  setup([{ recipient: "sample-one", amount: "4" }]);
+  expect(screen.getByRole("dialog").textContent).toContain("Add up to 2 more. Use one address");
+});
+
+test.each([
+  ["a failed name read", async () => { throw new Error("unavailable"); }, "Could not check the existing recipients. Please try again."],
+  ["an unregistered name", async () => null, "Check the existing recipients before importing."],
+])("%s in the form is worded as what it is", async (_, resolve, message) => {
+  const { add, paste, submit } = setup([{ recipient: "orchard", amount: "4" }], resolve);
+  paste("sample-two,1");
+  submit();
+  expect((await screen.findByRole("alert")).textContent).toBe(message);
+  expect(add).not.toHaveBeenCalled();
+});
+
 test("invalid rows leave the entire form untouched and a correction adds just the new recipients", async () => {
   const manual = { recipient: "sample-one", amount: "4" };
   const { add, trigger, paste, submit } = setup([manual]);
