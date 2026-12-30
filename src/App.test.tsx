@@ -569,9 +569,10 @@ async function chooseFromWallets(name: string) {
   return within(heading.closest<HTMLElement>(".wallet-detail-shell")!);
 }
 
-test.each(["current", "legacy", "missing", "stale", "closed", "wrong"] as const)(
+test.each(["current", "legacy", "hidden", "missing", "stale", "closed", "wrong"] as const)(
   "wallet details update only a marked local wallet (%s)", async mode => {
     loadHeldProfile();
+    if (mode === "hidden") testVault.seed({ userProfiles: [{ ...testVault.currentProfile("profile")!, hideBalances: true }] });
     const original = testVault.mocks.unlock.getMockImplementation()!;
     const save = testVault.mocks.save.getMockImplementation()!;
     const marked = mode === "current" ? [] : ["held", "tracked"];
@@ -610,7 +611,11 @@ test.each(["current", "legacy", "missing", "stale", "closed", "wrong"] as const)
       expect(input.type).toBe("password");
       expect(input.autocomplete).toBe("off");
       const [address] = recordedAddresses();
-      expect(within(detail.getByRole("form", button)).getByText(address)).toBeTruthy();
+      const prompt = detail.getByRole("form", button);
+      if (mode === "hidden") {
+        expect(prompt.outerHTML.includes(address)).toBe(false);
+        expect(within(prompt).getByText("••••••••••••")).toBeTruthy();
+      } else expect(within(prompt).getByText(address)).toBeTruthy();
       const [id, wallet, place] = updateWallet.mock.calls[0]!;
       expect([id, wallet]).toEqual(["profile", "held"]);
       expect(place).toMatchObject({ index: 0, address });

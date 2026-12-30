@@ -1570,7 +1570,7 @@ export default function App() {
           {(page === "wallets" || page === "walletDetail") && <Wallets key={selected?.id} tab={walletTab} onTab={setWalletTab} onSaveIcon={saveIcon("wallets")} detail={page === "walletDetail"} isValidator={isValidator} profileId={activeProfile.id} networkName={networkLabel} data={data} net={checkedNet} state={state} selected={selected} calendar={calendar} onSetup={openSetup} onSelect={openWallet} onCopy={copy} onRename={wallet => setAction({ kind: "renameWallet", wallet })} onDelete={wallet => openDeletion({ kind: "deleteWallet", wallet })} onShowPhrase={wallet => setAction({ kind: "showPhrase", wallet })} onNavigate={navigate} onManageAsset={openAuthority}
             localUpdate={page === "walletDetail" && selected?.kind === "phrase" && !!selected.address &&
               <LocalWalletUpdate key={JSON.stringify([profileEpoch, selected.id, selected.address, selected.index])}
-                profileId={activeProfile.id} wallet={selected} needed={!!unlocked?.legacyPasswordWalletIds.includes(selected.id)}
+                profileId={activeProfile.id} wallet={selected} hidden={state.hideBalances} needed={!!unlocked?.legacyPasswordWalletIds.includes(selected.id)}
                 active={() => !!selectedUpdate(selected)} done={() => finishUpdate(selected)} />} />}
           {page === "assets" && (withoutWallets
             ? <EmptyWalletCard name={state.hideName ? null : state.profileName} copy={assetsCopy} notice={creationNotice} onCreate={() => openCreateWallet("create")} onImport={() => openCreateWallet("import")} onTrack={() => openSetup("watch")} />
@@ -1835,8 +1835,8 @@ function WalletBalance({ value }: { value: string }) {
   return <em>{units ? <><b>{units}</b>{value.slice(units.length)}</> : value}</em>;
 }
 
-function LocalWalletUpdate({ profileId, wallet, needed, active, done }: {
-  profileId: string; wallet: Profile; needed: boolean; active: () => boolean; done: () => void;
+function LocalWalletUpdate({ profileId, wallet, hidden, needed, active, done }: {
+  profileId: string; wallet: Profile; hidden: boolean; needed: boolean; active: () => boolean; done: () => void;
 }) {
   const [step, setStep] = useState<"start" | "previous" | "done">("start");
   const [error, setError] = useState("");
@@ -1892,7 +1892,7 @@ function LocalWalletUpdate({ profileId, wallet, needed, active, done }: {
   }
   return <form className="flow-form" aria-label="Update this wallet" onSubmit={run} aria-busy={busy}>
     {step === "previous" && <>
-      <code className="address">{wallet.address}</code>
+      <code className="address">{hidden ? "••••••••••••" : wallet.address}</code>
       <label className="field"><span>Previous password of {wallet.name}</span>
         <input ref={input} type="password" autoComplete="off" disabled={busy} required />
         <small>Enter this wallet’s previous password once to update it to your profile password.</small>
